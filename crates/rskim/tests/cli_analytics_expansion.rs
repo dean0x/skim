@@ -49,6 +49,7 @@ fn read_stats_json(db: &NamedTempFile) -> serde_json::Value {
         .arg("stats")
         .arg("--format")
         .arg("json")
+        .env("SKIM_CACHE_DIR", db.path().parent().unwrap())
         .env("SKIM_ANALYTICS_DB", db.path().as_os_str())
         .output()
         .expect("skim stats must run");
@@ -321,8 +322,7 @@ fn test_plain_file_op_should_record_analytics_no_cache() {
 // ============================================================================
 
 /// AC-N1 e2e: seed a row with compressed_tokens > raw_tokens into the analytics
-/// DB by first running `skim stats` (which opens the DB and applies schema
-/// migrations), then inserting an expansion row via rusqlite into the
+/// DB by first running `skim stats --clear`, then inserting a row via rusqlite into the
 /// properly-migrated schema, and finally asserting `skim stats --format json` shows:
 ///   1. compressed_tokens is the TRUE value (greater than raw_tokens)
 ///   2. tokens_saved for the session is 0 (floored per-row CASE WHEN)
@@ -337,10 +337,10 @@ fn test_plain_file_op_should_record_analytics_no_cache() {
 fn test_expansion_row_stored_true_count_stats_shows_zero_saved() {
     let db = NamedTempFile::new().unwrap();
 
-    // Step 1: run `skim stats` once to let skim open the DB and apply all schema
-    // migrations (so the table has all expected columns including session_id).
+    // Create the empty test database and apply its schema.
     common::skim()
-        .arg("stats")
+        .args(["stats", "--clear"])
+        .env("SKIM_CACHE_DIR", db.path().parent().unwrap())
         .env("SKIM_ANALYTICS_DB", db.path().as_os_str())
         .env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")
@@ -791,9 +791,10 @@ fn test_c1_schema_columns_unchanged() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("analytics.db");
 
-    // Open the DB via a skim stats run to trigger schema migrations.
+    // Create the empty test database and apply its schema.
     common::skim()
-        .arg("stats")
+        .args(["stats", "--clear"])
+        .env("SKIM_CACHE_DIR", dir.path())
         .env("SKIM_ANALYTICS_DB", &db_path)
         .env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")

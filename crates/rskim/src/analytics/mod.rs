@@ -640,6 +640,123 @@ pub(crate) trait AnalyticsStore {
 
 pub(crate) struct AnalyticsDb {
     conn: Connection,
+    closed_wal: Option<ClosedWal>,
+}
+
+/// SQLite may create WAL sidecars on a plain read-only connection. A closed WAL
+/// database can instead serve its checkpointed base file, if that file stays
+/// unchanged and no sidecars appear for the duration of the read.
+struct ClosedWal {
+    path: PathBuf,
+    snapshot: std::fs::Metadata,
+}
+
+impl ClosedWal {
+    fn validate(&self) -> anyhow::Result<()> {
+        let current = self.path.metadata()?;
+        let unchanged = self.snapshot.len() == current.len()
+            && self.snapshot.modified()? == current.modified()?;
+        #[cfg(unix)]
+        let unchanged = {
+            use std::os::unix::fs::MetadataExt;
+            unchanged
+                && self.snapshot.ino() == current.ino()
+                && self.snapshot.dev() == current.dev()
+                && self.snapshot.ctime() == current.ctime()
+                && self.snapshot.ctime_nsec() == current.ctime_nsec()
+        };
+        anyhow::ensure!(
+            unchanged
+                && !sidecar_exists(&self.path, "-wal")?
+                && !sidecar_exists(&self.path, "-shm")?,
+            "Analytics database changed during the read"
+        );
+        Ok(())
+    }
+}
+
+fn sidecar_exists(path: &Path, suffix: &str) -> std::io::Result<bool> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    Path::new(&name).try_exists()
+}
+
+fn sqlite_read_only_uri(path: &Path, options: &str) -> anyhow::Result<String> {
+    use std::fmt::Write;
+    #[cfg(windows)]
+    let path = {
+        let path = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid analytics database path"))?;
+        if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+            format!("////{}", rest.replace('\\', "/"))
+        } else {
+            path.strip_prefix(r"\\?\")
+                .unwrap_or(path)
+                .replace('\\', "/")
+        }
+    };
+    #[cfg(windows)]
+    let bytes = path.as_bytes();
+    #[cfg(not(windows))]
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let mut uri = String::from("file:");
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'.' | b'-' | b'_') {
+            uri.push(char::from(byte));
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri.push('?');
+    uri.push_str(options);
+    Ok(uri)
+}
+
+/// Hold SQLite's own shared database lock before SQLite can touch WAL sidecars.
+/// This stops a normal writer from switching journal modes or removing sidecars
+/// between the checks and the read transaction. Use the same handle for the probe
+/// and the transaction: a separately closed file handle can release POSIX locks.
+fn lock_and_read_header(conn: &Connection) -> anyhow::Result<[u8; 20]> {
+    use rusqlite::ffi;
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    let mut header = [0; 20];
+    // SAFETY: The live connection owns the file and its VFS methods. The file
+    // control writes one file pointer; xRead writes at most the given buffer size.
+    // There is no other use of this connection while the methods run.
+    unsafe {
+        let rc = ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&mut file as *mut *mut ffi::sqlite3_file).cast(),
+        );
+        check_sqlite(rc)?;
+        let methods = file
+            .as_ref()
+            .and_then(|file| file.pMethods.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("No analytics database file"))?;
+        let lock = methods
+            .xLock
+            .ok_or_else(|| anyhow::anyhow!("No database lock method"))?;
+        let read = methods
+            .xRead
+            .ok_or_else(|| anyhow::anyhow!("No database read method"))?;
+        check_sqlite(lock(file, ffi::SQLITE_LOCK_SHARED))?;
+        check_sqlite(read(file, header.as_mut_ptr().cast(), 20, 0))?;
+    }
+    Ok(header)
+}
+
+fn check_sqlite(code: i32) -> rusqlite::Result<()> {
+    if code == rusqlite::ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
 }
 
 impl AnalyticsDb {
@@ -665,20 +782,92 @@ impl AnalyticsDb {
         conn.busy_timeout(Duration::from_millis(5000))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         schema::run_migrations(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            closed_wal: None,
+        })
     }
 
-    /// Open database at default location, or override with SKIM_ANALYTICS_DB env var.
-    ///
-    /// Empty or whitespace-only `SKIM_ANALYTICS_DB` is treated as unset and falls
-    /// back to the default path (mirrors the `SKIM_CACHE_DIR` hardening in
-    /// [`crate::cache::cache_root_from`]).  `SKIM_ANALYTICS_DB` takes precedence
-    /// over `SKIM_CACHE_DIR` when both are set.
-    pub(crate) fn open_default() -> anyhow::Result<Self> {
-        let path = match std::env::var("SKIM_ANALYTICS_DB") {
-            Ok(s) if !s.trim().is_empty() => PathBuf::from(s),
-            _ => crate::cache::get_cache_dir()?.join("analytics.db"),
+    /// Open the analytics database without a migration or write connection.
+    pub(crate) fn open_read_only(path: &Path) -> anyhow::Result<Self> {
+        use rusqlite::OpenFlags;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
+        let path = path.canonicalize()?;
+        let snapshot = path.metadata()?;
+        anyhow::ensure!(snapshot.is_file(), "Expected an analytics database file");
+        let conn =
+            Connection::open_with_flags(sqlite_read_only_uri(&path, "readonly_shm=1")?, flags)?;
+        conn.busy_timeout(Duration::from_secs(1))?;
+        let header = lock_and_read_header(&conn)?;
+        let wal = sidecar_exists(&path, "-wal")?;
+        let shm = sidecar_exists(&path, "-shm")?;
+        let db = if wal || shm {
+            anyhow::ensure!(wal && shm, "Incomplete analytics WAL sidecars");
+            Self {
+                conn,
+                closed_wal: None,
+            }
+        } else if header[19] == 2 {
+            let closed_wal = ClosedWal { path, snapshot };
+            closed_wal.validate()?;
+            let immutable = Connection::open_with_flags(
+                sqlite_read_only_uri(&closed_wal.path, "immutable=1")?,
+                flags,
+            )?;
+            immutable.busy_timeout(Duration::from_secs(1))?;
+            drop(conn);
+            Self {
+                conn: immutable,
+                closed_wal: Some(closed_wal),
+            }
+        } else {
+            Self {
+                conn,
+                closed_wal: None,
+            }
         };
+        // Keep one snapshot across the report's SELECTs.
+        db.conn.execute_batch("BEGIN")?;
+        let valid: bool = db.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'token_savings')",
+            [],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(valid, "Analytics table not found");
+        db.conn.prepare(
+            "SELECT session_id, raw_tokens, compressed_tokens FROM token_savings LIMIT 0",
+        )?;
+        db.validate_read_snapshot()?;
+        Ok(db)
+    }
+
+    /// A closed WAL read is valid only while the base file matches the probe.
+    pub(crate) fn validate_read_snapshot(&self) -> anyhow::Result<()> {
+        if let Some(wal) = &self.closed_wal {
+            wal.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Open the configured database for writes. Create its parent if necessary.
+    pub(crate) fn open_default() -> anyhow::Result<Self> {
+        let path = analytics_db_path()
+            .ok_or_else(|| anyhow::anyhow!("Failed to determine analytics database path"))?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent)?;
+        }
         Self::open(&path)
     }
 
@@ -852,6 +1041,18 @@ impl AnalyticsDb {
         let (where_clause, params) = since_clause(since);
         let compressed_row = Self::COMPRESSED_ROW;
         let delivered_row = Self::DELIVERED_ROW;
+        let delivered_columns: i64 = self.conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('token_savings')
+             WHERE lower(name) IN ('notice_tokens', 'notice_bytes', 'served')",
+            [],
+            |row| row.get(0),
+        )?;
+        let source = if delivered_columns == 3 {
+            "token_savings"
+        } else {
+            "(SELECT timestamp, raw_tokens, compressed_tokens, savings_pct,
+                     NULL AS notice_tokens, NULL AS notice_bytes, NULL AS served FROM token_savings)"
+        };
         let sql = format!(
             "SELECT COUNT(*) AS invocations, \
              COALESCE(SUM(raw_tokens), 0) AS raw_tokens, \
@@ -871,7 +1072,7 @@ impl AnalyticsDb {
              COALESCE(SUM(CASE WHEN {delivered_row} AND served IS NOT 'raw' AND served IS NOT 'transformed' THEN 1 ELSE 0 END), 0) AS delivered_served_other, \
              date(MIN(CASE WHEN {delivered_row} THEN timestamp END), 'unixepoch') AS delivered_first_day, \
              date(MAX(CASE WHEN {delivered_row} THEN timestamp END), 'unixepoch') AS delivered_last_day \
-             FROM token_savings {where_clause}"
+             FROM {source} {where_clause}"
         );
         let reset_at = self.delivered_series_reset_at();
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1208,6 +1409,14 @@ impl AnalyticsStore for AnalyticsDb {
     fn clear(&self) -> anyhow::Result<()> {
         self.conn.execute("DELETE FROM token_savings", [])?;
         Ok(())
+    }
+}
+
+/// Resolve the database path without creating its parent.
+pub(crate) fn analytics_db_path() -> Option<PathBuf> {
+    match std::env::var("SKIM_ANALYTICS_DB") {
+        Ok(path) if !path.trim().is_empty() => Some(PathBuf::from(path)),
+        _ => crate::cache::cache_root().map(|root| root.join("analytics.db")),
     }
 }
 
@@ -1941,6 +2150,41 @@ mod tests {
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
         }
+    }
+
+    #[test]
+    fn read_only_open_does_not_create_a_missing_file_or_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["missing.db", "missing/db"] {
+            let path = dir.path().join(name);
+            assert!(AnalyticsDb::open_read_only(&path).is_err());
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn read_only_open_refuses_foreign_schema_and_exclusive_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("analytics.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("CREATE TABLE token_savings (unrelated TEXT)")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(AnalyticsDb::open_read_only(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        writer.execute_batch("DROP TABLE token_savings;
+            CREATE TABLE token_savings (session_id TEXT, raw_tokens INTEGER, compressed_tokens INTEGER);
+            BEGIN EXCLUSIVE").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(AnalyticsDb::open_read_only(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        writer.execute_batch("ROLLBACK").unwrap();
+        let read = AnalyticsDb::open_read_only(&path).unwrap();
+        assert!(AnalyticsStore::clear(&read).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

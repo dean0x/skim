@@ -21,7 +21,8 @@ mod common;
 fn skim_stats_cmd(db_file: &NamedTempFile) -> assert_cmd::Command {
     let mut cmd = common::skim();
     cmd.arg("stats")
-        .env("SKIM_ANALYTICS_DB", db_file.path().as_os_str());
+        .env("SKIM_ANALYTICS_DB", db_file.path().as_os_str())
+        .env("SKIM_CACHE_DIR", db_file.path().parent().unwrap());
     cmd
 }
 
@@ -54,6 +55,55 @@ fn test_stats_empty_db() {
         .assert()
         .success()
         .stdout(predicate::str::contains("No analytics data found"));
+}
+
+#[test]
+fn stats_does_not_create_a_missing_database_or_cache_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join("missing-cache");
+    let db = home.path().join("missing-db").join("analytics.db");
+
+    for override_path in [None, Some(db.as_path())] {
+        let mut cmd = common::skim_sandboxed(home.path());
+        cmd.arg("stats")
+            .env("SKIM_CACHE_DIR", &cache)
+            .env_remove("SKIM_ANALYTICS_DB");
+        if let Some(path) = override_path {
+            cmd.env("SKIM_ANALYTICS_DB", path);
+        }
+        cmd.assert()
+            .success()
+            .stdout(predicate::str::contains("No analytics data found"));
+        assert!(!cache.exists());
+        assert!(!db.parent().unwrap().exists());
+    }
+}
+
+#[test]
+fn stats_leaves_a_closed_wal_database_unchanged() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("analytics.db");
+    common::skim_sandboxed(home.path())
+        .env("SKIM_CACHE_DIR", home.path())
+        .env("SKIM_ANALYTICS_DB", &db)
+        .args(["stats", "--clear"])
+        .assert()
+        .success();
+    let before = std::fs::read(&db).unwrap();
+    assert_eq!(&before[18..20], &[2, 2], "fixture must use WAL");
+    assert!(!home.path().join("analytics.db-shm").exists());
+    assert!(!home.path().join("analytics.db-wal").exists());
+
+    common::skim_sandboxed(home.path())
+        .env("SKIM_CACHE_DIR", home.path())
+        .env("SKIM_ANALYTICS_DB", &db)
+        .arg("stats")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No analytics data found"));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(!home.path().join("analytics.db-shm").exists());
+    assert!(!home.path().join("analytics.db-wal").exists());
 }
 
 // ============================================================================

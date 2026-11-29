@@ -46,10 +46,8 @@ pub(crate) fn run(
     let format = parse_value_flag(args, "--format");
     let since_str = parse_value_flag(args, "--since");
 
-    let db = AnalyticsDb::open_default()?;
-
     if clear {
-        return run_clear(&db);
+        return run_clear(&AnalyticsDb::open_default()?);
     }
 
     let since_ts = if let Some(s) = &since_str {
@@ -59,21 +57,42 @@ pub(crate) fn run(
         None
     };
 
+    let db = crate::analytics::analytics_db_path()
+        .and_then(|path| AnalyticsDb::open_read_only(&path).ok());
+    let store: &dyn AnalyticsStore = match &db {
+        Some(db) => db,
+        None => &EmptyStore,
+    };
+    let render = |w: &mut dyn Write, store: &dyn AnalyticsStore| {
+        if format.as_deref() == Some("json") {
+            run_json(w, store, since_ts, analytics.input_cost_per_mtok)
+        } else {
+            run_dashboard(
+                w,
+                store,
+                since_ts,
+                verbose,
+                since_str.as_deref(),
+                analytics.input_cost_per_mtok,
+            )
+        }
+    };
+    let mut output = Vec::new();
+    let result = render(&mut output, store);
     let mut stdout = io::stdout().lock();
-
-    if format.as_deref() == Some("json") {
-        return run_json(&mut stdout, &db, since_ts, analytics.input_cost_per_mtok);
+    if db
+        .as_ref()
+        .is_some_and(|db| db.validate_read_snapshot().is_err())
+    {
+        return render(&mut stdout, &EmptyStore);
     }
-
-    run_dashboard(
-        &mut stdout,
-        &db,
-        since_ts,
-        verbose,
-        since_str.as_deref(),
-        analytics.input_cost_per_mtok,
-    )
+    let code = result?;
+    stdout.write_all(&output)?;
+    Ok(code)
 }
+
+struct EmptyStore;
+impl AnalyticsStore for EmptyStore {}
 
 // ============================================================================
 // Flag parsing

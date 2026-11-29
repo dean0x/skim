@@ -156,10 +156,9 @@ fn test_b4_skim_analytics_db_wins_over_cache_dir() {
     let analytics_dir = TempDir::new().unwrap();
     let explicit_db = analytics_dir.path().join("my-analytics.db");
 
-    // Run skim stats (a subcommand that opens the analytics DB read-only)
-    // with both vars set.  We use `skim stats` which opens the default DB.
+    // Use the write open to check where the database is created.
     common::skim()
-        .args(["stats"])
+        .args(["stats", "--clear"])
         .env("SKIM_CACHE_DIR", cache_dir.path().as_os_str())
         .env("SKIM_ANALYTICS_DB", explicit_db.to_str().unwrap())
         .assert()
