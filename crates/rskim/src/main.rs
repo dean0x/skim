@@ -1814,7 +1814,7 @@ fn process_single_arg(
                 args.no_ignore,
             ));
         }
-        if multi::has_glob_pattern(file) {
+        if multi::is_glob_arg(file) {
             return multi::passthrough_paths(&multi::collect_passthrough_paths_glob(
                 file,
                 args.no_ignore,
@@ -1870,7 +1870,7 @@ fn process_single_arg(
         return multi::process_directory(&path, multi_options);
     }
 
-    if multi::has_glob_pattern(file) {
+    if multi::is_glob_arg(file) {
         return multi::process_glob(file, multi_options);
     }
 
@@ -1906,7 +1906,7 @@ fn run_symbol_read(
     let path = PathBuf::from(file);
     let not_a_file = if path.is_dir() {
         Some("a directory")
-    } else if !path.is_file() && multi::has_glob_pattern(file) {
+    } else if multi::is_glob_arg(file) {
         Some("a glob")
     } else {
         None

@@ -5,7 +5,7 @@
 //! which respects `.gitignore`, `.ignore`, and `.git/info/exclude` by default.
 
 use globset::GlobBuilder;
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -51,9 +51,15 @@ pub(crate) struct MultiFileOptions {
 /// Defined once here and re-used in `main.rs::looks_like_file_or_glob`.
 pub(crate) const GLOB_METACHARACTERS: &[char] = &['*', '?', '[', '{'];
 
-/// Check if path contains glob pattern characters
-pub(crate) fn has_glob_pattern(path: &str) -> bool {
+/// Check if path contains glob pattern characters.
+fn has_glob_pattern(path: &str) -> bool {
     path.contains(GLOB_METACHARACTERS)
+}
+
+/// An existing literal path follows the plain-path rules, even with glob characters.
+/// A broken symlink does not name an existing path.
+pub(crate) fn is_glob_arg(arg: &str) -> bool {
+    has_glob_pattern(arg) && !Path::new(arg).exists()
 }
 
 /// Validate glob pattern to prevent path traversal attacks.
@@ -192,6 +198,28 @@ fn no_ignore_hint(no_ignore: bool) -> &'static str {
     } else {
         "\nHint: Files may be excluded by .gitignore. Use --no-ignore to include all files."
     }
+}
+
+/// On a miss, probe the same file predicate with ignore rules off.
+/// Stop at the first match or the entry cap. The walker does not follow links.
+fn probe_no_ignore_hint(
+    root: &Path,
+    no_ignore: bool,
+    matches_file: impl Fn(&DirEntry) -> bool,
+) -> &'static str {
+    if no_ignore {
+        return "";
+    }
+
+    const MAX_PROBE_ENTRIES: usize = 10_000;
+    let mut builder = WalkBuilder::new(root);
+    configure_walker(&mut builder, true);
+    let found = builder
+        .build()
+        .take(MAX_PROBE_ENTRIES)
+        .filter_map(Result::ok)
+        .any(|entry| matches_file(&entry));
+    no_ignore_hint(!found)
 }
 
 type Counter<'a> = dyn Fn(&str) -> Option<usize> + Sync + 'a;
@@ -1184,9 +1212,12 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
 /// Process a list of explicitly specified file arguments.
 ///
 /// Each argument may be:
-/// - A glob pattern (contains `*`, `?`, `[`, or `{`) — expanded via [`process_glob`] logic
-/// - A directory path — files are collected recursively via [`collect_files_from_directory`]
-/// - A plain file path — added directly
+/// - An existing directory path — collect files with [`collect_files_from_directory`]
+/// - An existing file path — add the path directly
+/// - A glob pattern (contains `*`, `?`, `[`, or `{` and names no existing path)
+///   — expand it with the same rules as [`process_glob`]
+///
+/// Existing literal paths follow the plain-path rules, even with glob characters.
 ///
 /// All resolved paths are collected into a single `Vec<PathBuf>` and processed
 /// together. This enables `skim file1.ts file2.ts` and mixed forms like
@@ -1247,7 +1278,7 @@ fn resolve_explicit_paths(args: &[String], no_ignore: bool) -> anyhow::Result<Ve
     let mut errors: Vec<String> = Vec::new();
 
     for arg in args {
-        if has_glob_pattern(arg) {
+        if is_glob_arg(arg) {
             // Glob expansion — validate then walk
             match expand_glob_to_paths(arg, no_ignore) {
                 Ok(mut matched) => paths.append(&mut matched),
@@ -1261,7 +1292,7 @@ fn resolve_explicit_paths(args: &[String], no_ignore: bool) -> anyhow::Result<Ve
                     errors.push(format!(
                         "No files found in directory '{}'{}",
                         path.display(),
-                        no_ignore_hint(no_ignore)
+                        probe_no_ignore_hint(&path, no_ignore, directory_entry_matches)
                     ));
                 } else {
                     paths.append(&mut dir_files);
@@ -1323,29 +1354,30 @@ fn expand_glob_to_paths(pattern: &str, no_ignore: bool) -> anyhow::Result<Vec<Pa
         .build()
         .map_err(|e| anyhow::anyhow!("Invalid glob pattern '{}': {}", pattern, e))?;
     let matcher = glob.compile_matcher();
+    let matches_file = |entry: &DirEntry| {
+        entry.file_type().is_some_and(|ft| ft.is_file())
+            && entry
+                .path()
+                .strip_prefix(walk_root)
+                .ok()
+                .is_some_and(|rel| matcher.is_match(rel))
+    };
 
     let mut builder = WalkBuilder::new(walk_root);
     configure_walker(&mut builder, no_ignore);
 
     let paths: Vec<PathBuf> = builder
         .build()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
-        .filter(|entry| {
-            entry
-                .path()
-                .strip_prefix(walk_root)
-                .ok()
-                .is_some_and(|rel| matcher.is_match(rel))
-        })
-        .map(|entry| entry.into_path())
+        .filter_map(Result::ok)
+        .filter(&matches_file)
+        .map(DirEntry::into_path)
         .collect();
 
     if paths.is_empty() {
         anyhow::bail!(
             "No files found: pattern '{}'{}",
             pattern,
-            no_ignore_hint(no_ignore)
+            probe_no_ignore_hint(Path::new(walk_root), no_ignore, matches_file)
         );
     }
 
@@ -1364,6 +1396,10 @@ pub(crate) fn process_glob(pattern: &str, options: MultiFileOptions) -> anyhow::
     process_files(paths, options)
 }
 
+fn directory_entry_matches(entry: &DirEntry) -> bool {
+    entry.file_type().is_some_and(|ft| ft.is_file()) && Language::from_path(entry.path()).is_some()
+}
+
 /// Collect all supported files from a directory recursively.
 ///
 /// Uses `ignore::WalkBuilder` to walk the directory tree, respecting
@@ -1380,10 +1416,9 @@ fn collect_files_from_directory(dir: &Path, no_ignore: bool) -> Vec<PathBuf> {
 
     builder
         .build()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
-        .filter(|entry| Language::from_path(entry.path()).is_some())
-        .map(|entry| entry.into_path())
+        .filter_map(Result::ok)
+        .filter(directory_entry_matches)
+        .map(DirEntry::into_path)
         .collect()
 }
 
@@ -1395,7 +1430,7 @@ pub(crate) fn process_directory(dir: &Path, options: MultiFileOptions) -> anyhow
         anyhow::bail!(
             "No files found: directory '{}'{}",
             dir.display(),
-            no_ignore_hint(options.no_ignore)
+            probe_no_ignore_hint(dir, options.no_ignore, directory_entry_matches)
         );
     }
 

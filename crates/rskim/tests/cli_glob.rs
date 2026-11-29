@@ -7,6 +7,109 @@ use std::fs;
 use tempfile::TempDir;
 mod common;
 
+const BRACKET_FILE: &str = "[ab].ts";
+const BRACKET_SOURCE: &str = "function literal() { return 1; }\n";
+const EXTRA_SOURCE: &str = "function extra() { return 2; }\n";
+
+fn bracket_file_fixture() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(BRACKET_FILE), BRACKET_SOURCE).unwrap();
+    fs::write(dir.path().join("a.ts"), "function expanded() {}\n").unwrap();
+    dir
+}
+
+#[test]
+fn literal_bracket_file_wins_over_glob() {
+    let dir = bracket_file_fixture();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .arg(BRACKET_FILE)
+        .assert()
+        .stdout(predicate::str::contains("function literal"))
+        .stdout(predicate::str::contains("function expanded").not())
+        .success();
+}
+
+#[test]
+fn literal_bracket_file_works_in_explicit_list() {
+    let dir = bracket_file_fixture();
+    fs::write(dir.path().join("extra.ts"), EXTRA_SOURCE).unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .args([BRACKET_FILE, "extra.ts"])
+        .assert()
+        .stdout(predicate::str::contains("function literal"))
+        .stdout(predicate::str::contains("function extra"))
+        .stdout(predicate::str::contains("function expanded").not())
+        .success();
+}
+
+#[test]
+fn literal_bracket_file_works_in_passthrough() {
+    let dir = bracket_file_fixture();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .env("SKIM_PASSTHROUGH", "1")
+        .arg(BRACKET_FILE)
+        .assert()
+        .stdout(BRACKET_SOURCE)
+        .success();
+}
+
+#[test]
+fn literal_bracket_file_works_in_passthrough_list() {
+    let dir = bracket_file_fixture();
+    fs::write(dir.path().join("extra.ts"), EXTRA_SOURCE).unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .env("SKIM_PASSTHROUGH", "1")
+        .args([BRACKET_FILE, "extra.ts"])
+        .assert()
+        .stdout(format!("{BRACKET_SOURCE}{EXTRA_SOURCE}"))
+        .success();
+}
+
+#[test]
+fn literal_bracket_file_works_with_symbol() {
+    let dir = bracket_file_fixture();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .args([BRACKET_FILE, "--symbol", "literal"])
+        .assert()
+        .stdout(BRACKET_SOURCE)
+        .success();
+}
+
+#[test]
+fn bracket_glob_expands_without_a_literal_file() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("a.ts"), "function first() {}\n").unwrap();
+    fs::write(dir.path().join("b.ts"), "function second() {}\n").unwrap();
+    fs::write(dir.path().join("c.ts"), "function unmatched() {}\n").unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .arg(BRACKET_FILE)
+        .assert()
+        .stdout(predicate::str::contains("function first"))
+        .stdout(predicate::str::contains("function second"))
+        .stdout(predicate::str::contains("function unmatched").not())
+        .success();
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_bracket_symlink_takes_glob_branch() {
+    let dir = TempDir::new().unwrap();
+    std::os::unix::fs::symlink("missing.ts", dir.path().join(BRACKET_FILE)).unwrap();
+    fs::write(dir.path().join("a.ts"), "function expanded() {}\n").unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .arg(BRACKET_FILE)
+        .assert()
+        .stdout(predicate::str::contains("function expanded"))
+        .success();
+}
+
 #[test]
 fn test_glob_single_pattern() {
     let temp_dir = TempDir::new().unwrap();
@@ -97,14 +200,16 @@ fn test_glob_recursive_pattern() {
 fn test_glob_no_matches() {
     let temp_dir = TempDir::new().unwrap();
 
+    fs::write(temp_dir.path().join(".gitignore"), "file.js\n").unwrap();
     fs::write(temp_dir.path().join("file.js"), "function test() {}").unwrap();
 
-    common::skim()
+    common::skim_sandboxed(temp_dir.path())
+        .env("PATH", common::hermetic_path())
         .arg("*.ts")
-        .current_dir(temp_dir.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No files found"));
+        .stderr(predicate::str::contains("No files found"))
+        .stderr(predicate::str::contains("--no-ignore").not());
 }
 
 #[test]
@@ -123,8 +228,12 @@ fn test_glob_absolute_path_accepted() {
 
 #[test]
 fn test_glob_parent_traversal_rejected() {
-    common::skim()
-        .arg("../*.ts")
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .current_dir(dir.path().join("src"))
+        .arg("../[ab].ts")
         .assert()
         .failure()
         .stderr(predicate::str::contains("cannot contain '..'"))
@@ -366,9 +475,9 @@ fn test_glob_no_ignore_hint_in_error() {
     fs::write(temp_dir.path().join(".gitignore"), "*.ts\n").unwrap();
     fs::write(temp_dir.path().join("only.ts"), "function only() {}").unwrap();
 
-    common::skim()
+    common::skim_sandboxed(temp_dir.path())
+        .env("PATH", common::hermetic_path())
         .arg("*.ts")
-        .current_dir(temp_dir.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains("No files found"))
