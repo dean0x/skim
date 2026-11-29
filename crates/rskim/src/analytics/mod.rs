@@ -970,6 +970,7 @@ impl AnalyticsDb {
         db.conn.prepare(
             "SELECT session_id, raw_tokens, compressed_tokens FROM token_savings LIMIT 0",
         )?;
+        schema::validate_raw_basis_columns(&db.conn)?;
         db.validate_read_snapshot()?;
         Ok(db)
     }

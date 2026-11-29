@@ -214,6 +214,55 @@ fn stats_rejects_a_foreign_database_without_writes() {
 }
 
 #[test]
+fn stats_rejects_wrong_basis_column_types_without_writes() {
+    for change in [
+        "ALTER TABLE token_savings DROP COLUMN raw_basis;
+         ALTER TABLE token_savings ADD COLUMN Raw_Basis INTEGER;",
+        "ALTER TABLE token_savings DROP COLUMN raw_basis;
+         ALTER TABLE token_savings DROP COLUMN window_raw_tokens;
+         ALTER TABLE token_savings ADD COLUMN window_raw_tokens TEXT;",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let conn = seed_ledger(&home);
+        conn.execute_batch(change).unwrap();
+        drop(conn);
+        let path = home.path().join("analytics.db");
+        let before = std::fs::read(&path).unwrap();
+
+        assert_read_error(&home);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(home.path().read_dir().unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn stats_reads_an_old_database_without_basis_columns() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+    conn.execute_batch(
+        "ALTER TABLE token_savings DROP COLUMN raw_basis;
+         ALTER TABLE token_savings DROP COLUMN window_raw_tokens;",
+    )
+    .unwrap();
+    drop(conn);
+    let path = home.path().join("analytics.db");
+    let before = std::fs::read(&path).unwrap();
+
+    sandbox_stats(&home)
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .stdout(predicate::str::contains(
+            "Net: 15 tokens (20 saved, 5 lost)",
+        ))
+        .stdout(predicate::str::contains(
+            "Unknown basis: 2 full rows excluded",
+        ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(home.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
 fn stats_rejects_a_locked_database_without_writes() {
     let home = tempfile::tempdir().unwrap();
     let conn = seed_ledger(&home);

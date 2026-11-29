@@ -401,6 +401,41 @@ fn declared_columns(conn: &Connection) -> anyhow::Result<Vec<(String, String)>> 
     Ok(columns)
 }
 
+/// Accept old schemas, but require the declared type of each basis column that exists.
+pub(super) fn validate_raw_basis_columns(conn: &Connection) -> anyhow::Result<()> {
+    let existing = declared_columns(conn)?;
+    for &column in RAW_BASIS_SET.columns {
+        has_declared_column(conn, &existing, RAW_BASIS_SET.label, column)?;
+    }
+    Ok(())
+}
+
+/// Check both name and type before a reader or writer uses an additive column.
+fn has_declared_column(
+    conn: &Connection,
+    existing: &[(String, String)],
+    label: &str,
+    (name, ty): (&str, &str),
+) -> anyhow::Result<bool> {
+    // SQLite identifiers match without regard to ASCII case. Use the same
+    // match here so a case variant does not bypass the type check.
+    let Some((found_name, found_ty)) = existing.iter().find(|(c, _)| c.eq_ignore_ascii_case(name))
+    else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        found_ty.eq_ignore_ascii_case(ty),
+        "analytics: token_savings.{found_name} in database {} is declared \
+         {found_ty}, but the {label} column {name} requires {ty}. A \
+         same-named column of another type belongs to another lineage; \
+         adopting it would publish its quantity as skim's measurement. \
+         Remedy: rename or drop token_savings.{found_name}, or point \
+         `SKIM_ANALYTICS_DB` at a different database.",
+        database_label(conn),
+    );
+    Ok(true)
+}
+
 /// Add the missing columns in this set. Return only the columns this call adds.
 fn add_missing_columns(conn: &Connection, set: &ColumnSet) -> anyhow::Result<Vec<&'static str>> {
     let existing = declared_columns(conn)?;
@@ -421,41 +456,14 @@ fn apply_columns(
     existing: &[(String, String)],
 ) -> anyhow::Result<Vec<&'static str>> {
     let mut added = Vec::new();
-    for (name, ty) in set.columns {
-        // Name match is case-INSENSITIVE because SQLite identifiers are: a
-        // byte-exact gate reads `Notice_Tokens` as absent and then hands SQLite
-        // an `ALTER` it rejects as a duplicate, which since the tolerance below
-        // no longer errors — it silently adopts the column WITHOUT the type
-        // check ever running. The two halves of this gate only work together.
-        if let Some((found_name, found_ty)) =
-            existing.iter().find(|(c, _)| c.eq_ignore_ascii_case(name))
-        {
-            if found_ty.eq_ignore_ascii_case(ty) {
-                continue;
-            }
-            // A same-named column of another declared type is another lineage's
-            // measurement, not ours. SQLite enforces no types, so `served`'s
-            // 'raw'/'transformed' would land in an INTEGER column without
-            // complaint, `record` would write skim's values into a foreign
-            // quantity, and `query_summary` would publish the result as
-            // measured fact — and because the gate then skips the column
-            // forever, that never self-heals. Refuse to adopt it instead: write
-            // nothing rather than write into something unverified.
-            anyhow::bail!(
-                "analytics: token_savings.{found_name} in database {} is declared \
-                 {found_ty}, but the {} column {name} requires {ty}. A \
-                 same-named column of another type belongs to another lineage; \
-                 adopting it would publish its quantity as skim's measurement. \
-                 Remedy: rename or drop token_savings.{found_name}, or point \
-                 `SKIM_ANALYTICS_DB` at a different database.",
-                database_label(conn),
-                set.label,
-            );
+    for &(name, ty) in set.columns {
+        if has_declared_column(conn, existing, set.label, (name, ty))? {
+            continue;
         }
         match conn.execute_batch(&format!(
             "ALTER TABLE token_savings ADD COLUMN {name} {ty};"
         )) {
-            Ok(()) => added.push(*name),
+            Ok(()) => added.push(name),
             // The snapshot above and this write are not one atomic step, and
             // they cannot be: skim records fire-and-forget from background
             // threads, the PreToolUse hook fires on every Bash call, and many
