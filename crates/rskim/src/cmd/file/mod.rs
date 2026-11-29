@@ -53,6 +53,10 @@ const KNOWN_TOOLS: &[&str] = &[
     "df", "diff", "du", "env", "find", "grep", "ls", "printenv", "ps", "rg", "tree", "wc",
 ];
 
+/// File tools that serve raw output by design, not as a parser fallback.
+pub(crate) const RAW_BY_DESIGN_TOOLS: &[&str] =
+    &["df", "du", "find", "grep", "ls", "ps", "rg", "wc"];
+
 /// Shared pure-passthrough parse helper for df, du, find, grep, ps, rg, wc,
 /// and any future byte-faithful pass-through file handlers.
 ///
@@ -229,6 +233,18 @@ pub(super) fn run_passthrough_tool(
     ctx: &RunContext,
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<FileResult>,
 ) -> anyhow::Result<std::process::ExitCode> {
+    debug_assert!(
+        RAW_BY_DESIGN_TOOLS.contains(&spec.program),
+        "unlisted raw-by-design tool: {}",
+        spec.program
+    );
+
+    #[cfg(test)]
+    if let Some(expected) = tests::EXPECTED_RAW_TOOL.take() {
+        assert_eq!(spec.program, expected);
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let stdin = ResolvedStdin::from(spec.stdin.for_args(args));
     let sink = choose_passthrough_sink(SinkInputs {
         json_output: ctx.json_output,
@@ -374,6 +390,36 @@ fn print_help() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Replace process startup only on the thread that checks these handlers.
+    std::thread_local! {
+        pub(super) static EXPECTED_RAW_TOOL: std::cell::Cell<Option<&'static str>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+
+    #[test]
+    fn passthrough_handlers_match_raw_by_design_tools() {
+        let tools = ["df", "du", "find", "grep", "ls", "ps", "rg", "wc"];
+        let analytics = crate::analytics::AnalyticsConfig {
+            enabled: false,
+            input_cost_per_mtok: None,
+            session_id: None,
+        };
+        for tool in tools {
+            EXPECTED_RAW_TOOL.set(Some(tool));
+            assert_eq!(
+                run(&[tool.to_owned()], &analytics).unwrap(),
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                EXPECTED_RAW_TOOL.take(),
+                None,
+                "{tool} did not use passthrough"
+            );
+        }
+        assert_eq!(RAW_BY_DESIGN_TOOLS, tools);
+    }
 
     #[test]
     fn test_sanitize_for_display_clean_input() {
