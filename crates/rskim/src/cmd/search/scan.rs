@@ -251,8 +251,6 @@ pub(super) struct DefBody {
     pub(super) text: String,
     /// Source lines absent from `text`, due to either cap.
     pub(super) lines_hidden: usize,
-    /// Raw bytes the byte cap removes from the line-capped prefix.
-    pub(super) bytes_cut: usize,
     pub(super) text_view: DefText,
 }
 
@@ -1024,7 +1022,7 @@ fn phase_b_file(
 /// Keep at most one body per parsed file, from the same bytes as its labels.
 /// Require one declaration even when several can share one definition line.
 /// Reserve a line for the marker only when the line cap cuts. Apply the byte
-/// cap to the remaining prefix and record both cuts before output can use it.
+/// cap to the remaining prefix and count all hidden lines.
 fn definition_body(text: &str, file: &FileScan, limits: Limits) -> Option<DefBody> {
     let [definition] = file.defs.as_slice() else {
         return None;
@@ -1054,7 +1052,6 @@ fn definition_body(text: &str, file: &FileScan, limits: Limits) -> Option<DefBod
     Some(DefBody {
         text: tail.get(..kept_bytes)?.to_owned(),
         lines_hidden: total_lines - kept_lines,
-        bytes_cut: prefix_bytes - kept_bytes,
         text_view: definition_text_view(tail, total_lines, line_quota, limits.def_text_max_bytes),
     })
 }
