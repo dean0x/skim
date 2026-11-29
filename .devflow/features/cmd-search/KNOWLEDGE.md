@@ -20,7 +20,7 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-11-18
+updated: 2026-11-29
 version: 11
 ---
 
@@ -61,6 +61,7 @@ version: 11
   step `BoundedFile::into_text` in strict UTF-8) and `write_atomic` (random exclusive temp name in the same folder, mode
   set on the open handle, `sync_all`, then rename). Search uses them in `universe.rs` and `hooks.rs`. `skim init`
   guidance and config writes use them too, so a change there changes both.
+- **KB-INV-11** Definition text comes only from the verified phase-B read. The scan owns both body cuts. `render` reads no file.
 - **KB-AP-1** Do not add a flag that starts a program or reads a file the query did not list. The closed flag set and the
   `Containment` open are the trust boundary.
 - **KB-AP-2** Do not decide a bound's behaviour in the output code, and do not infer the cause of a cut from sums. Phase A
@@ -125,13 +126,17 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 ## CLI Flag Surface
 
 `-i`, `-S` (smart case), `-w`, `-F`, `-E`, `-g GLOB`, `-t TYPE` (repeat both; a leading `!` leaves files out; at most
-`MAX_FILTERS` = 64 together), `-l`, `-c`, `-C N` (0 to `MAX_CONTEXT` = 100), `--all`, `--full`, `--json`, `--limit N`
-(at most `MAX_LIMIT` = 1,000,000), `--offset N`, `--root DIR`, `-n` (accepted, does nothing). Short boolean flags join
+`MAX_FILTERS` = 64 together), `-l`, `-c`, `-C N` (0 to `MAX_CONTEXT` = 100), `--all`, `--full`, `--def`, `--json`,
+`--limit N` (at most `MAX_LIMIT` = 1,000,000), `--offset N`, `--root DIR`, `-n` (accepted, does nothing). Short boolean flags join
 (`-iwF`). `-l` and `-c` cannot combine with `--json`.
 
 - A pattern with ASCII whitespace and no `-F` or `-E` is a list of words: split on whitespace, drop empty parts, keep the
   first copy of each, at most `MAX_WORDS` = 16. One word left is a plain pattern.
 - `is_bare_identifier` (`^[\p{XID_Start}_$][\p{XID_Continue}$]*$`) selects the labelled view without `--all`.
+- `--def` requires the original pattern to be a bare identifier. It refuses the word view, `-l`, `-c`, `-E`, `-F`,
+  and an explicit `--offset` (even `0`). These refusals exit 2 with a stderr message. Stdout is empty unless
+  `--json` is present, in which case stdout has one `{"error":"…"}` line.
+- `--def` uses the normal search scope. The body can come from a tracked hidden file or a tracked file that holds secrets.
 - `REMOVED_FLAGS` holds the 15 flags that exit 2 with the replacement named: `--ast`, `--hot`, `--cold`, `--risky`,
   `--blast-radius`, `--weights`, `--phrase`, `--near`, `--build`, `--rebuild`, `--update`, `--stats`, `--install-hooks`,
   `--remove-hooks`, `--lang`. `-j` has its own message. The message quotes the flag name from the table, never the
@@ -180,10 +185,10 @@ One rayon pool of at most `MAX_SCAN_THREADS` = 8 threads. Two phases run one aft
 - **Phase A (`count`)** reads every admitted file once. It counts the matching lines exactly (per word for a word
   query), notes whether a matching line holds a declaration keyword before the match, takes the file prior and a digest of
   the content. It keeps no line text, so memory is O(files).
-- **Phase B (`label`)** visits the matched files in parse order. It re-reads each file and compares the digest (a file
-  that changed is counted under `changed` and not listed), labels the file with one parse, decides the role of
-  every matching line and stores line records up to a fixed cap. Role counts are exact for every matching line, stored
-  or not. With `-C` it then keeps the context lines of the stored records: the files run in waves of at most
+- **Phase B (`label`)** visits the matched files in parse order. It reads each file with `Containment::read` and checks
+  the length and digest against phase A. A file that fails this check has the `changed` reason. Phase B labels each
+  verified file with one parse. It decides the role of every matching line and stores line records up to a fixed cap.
+  Role counts are exact for every matching line, stored or not. With `-C` it then keeps the context lines of the stored records: the files run in waves of at most
   `MAX_SCAN_THREADS`, and after each wave the context budget goes to the files of the wave in parse order, on the lines
   each file needs. A wave holds the text of its files, so that memory is at most `MAX_SCAN_THREADS` files.
 
@@ -200,6 +205,17 @@ stored-line cap, the per-file definition cap and the definition cap over all fil
 (`stored-line cap`, `per-file definition cap`, `definition cap`) and the stderr marker joins the remedy of each cap that
 fired. The per-file cap has its own remedy, `read the file with skim FILE --mode=signatures`, because `-c`, `-l` and a
 narrower pattern do not show the cut definitions of one file.
+
+`--def` sets `ScanConfig.def_text`. Phase B sets `FileScan.def_body` only if the file has one exact `def` role count
+and one stored site with a source range. `DefBody` keeps the exact prefix (line ends intact), the hidden line count,
+and the byte count of the cut from the line-limited prefix. Its `DefText` view keeps a separate prefix for text output.
+Both come from the same verified source, with no extra read. The all-files site cap clears `def_body` if it removes
+its definition record.
+
+`DEF_TEXT_MAX_LINES` = 200 and `DEF_TEXT_MAX_BYTES` = 24,000. When the line cap cuts, reserve one line for the marker.
+Then apply the byte cap on whole lines to each view separately. In text, `escape_text` escapes control characters and
+bidi controls, and each line ends in LF. The byte cap counts these escaped lines and their LF ends, not the marker.
+If the first line alone exceeds the byte cap for a view, that view has no body lines.
 
 Word-view name links use only files phase B already parsed. They add no file read or parse.
 `MAX_CALLED_NAMES_PER_FILE` = 32 bounds distinct called names per file; each keeps its first call line.
@@ -264,6 +280,15 @@ A file with no content match is not parsed. A file left unparsed by a bound cann
   `definitions` (`count`, `at_least`, `sites`), `files` (`path`, `rank`, `score`, `prior`, `labelled`, `words_matched`,
   `words_total`, `line_count`, `roles`, `occurrences`), `searched_files`, `left_out` (the seven keys), `parse`, `cost`,
   `notices` and `duration_ms`. An error is `{"error": "…"}`.
+- With `--def`, `definition_answer` checks the whole scan, not the displayed page. It needs exactly one `def`,
+  no parse budget hit, no unlabelled matched files, and a stored body for the site. If a check fails, the usual view
+  and exit code stay the same. One extra stderr note starts `skim search: --def prints no definition text:`.
+  Its reason gives the applicable counts or the absent body. A zero-hit query still prints its usual no-match note.
+- Text puts the body after `def PATH:FIRST-LAST:`. A cut uses `elision_marker_with_remedy` on stdout with the shown
+  and total line counts and `use skim FILE --symbol NAME`. The header does not count toward the body cap.
+  If any printed lines needed escapes, a stderr note counts them and says `use --json for exact text`.
+- JSON adds `text` only to the selected site in `definitions.sites`. It keeps the original line ends, including CRLF.
+  If the body is cut, `text_lines_hidden` gives the exact omitted line count. Without `--def`, output stays byte-identical.
 - Call assignments show only when the total definition count is at least two. Normal and `-C` call lines add `(def N)`.
   The compact layout separates assigned and other line numbers. An assigned JSON occurrence alone gets `def_line`; its role stays `call`.
   With no assignment, the clash note stays unchanged. Otherwise it adds `; call lines assigned to the one definition in their file: A; call lines not split by definition: U`.
@@ -351,14 +376,14 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 ## Key Files
 
 - `crates/rskim/src/cmd/search/mod.rs`: dispatch, `resolve_scan_root`, `emit`.
-- `crates/rskim/src/cmd/search/args.rs`: flags, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
+- `crates/rskim/src/cmd/search/args.rs`: flags, `--def` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
 - `crates/rskim/src/cmd/search/universe.rs`: the file set, `Containment`, `LeftOut`, policy A.
 - `crates/rskim/src/cmd/safe_fs.rs`: the contained read and the atomic write, shared with init guidance.
 - `crates/rskim/src/cmd/init/helpers.rs`: the `skim init` guidance text on when to use `skim search` or `rg` (the search
   section). It is not search code.
-- `crates/rskim/src/cmd/search/scan.rs`: phase A and phase B, `Limits`.
+- `crates/rskim/src/cmd/search/scan.rs`: phase A and phase B, `Limits`, and both bounded views of `DefBody`.
 - `crates/rskim/src/cmd/search/roles.rs`, `classifier.rs`: roles and fields.
-- `crates/rskim/src/cmd/search/rank.rs`, `render.rs`: order and output.
+- `crates/rskim/src/cmd/search/rank.rs`, `render.rs`: order and output, with the `definition_answer` gate in `render.rs`.
 - `crates/rskim/src/cmd/search/gitdir.rs`: root discovery.
 - `crates/rskim/src/cmd/search/hooks.rs`, `legacy_cache.rs`: old data removal.
 - `crates/rskim/tests/cli_search.rs`, `cli_search_security.rs`, `cli_search_legacy.rs`: the real-binary tests.

@@ -1,11 +1,11 @@
 ---
 feature: symbol-read
 name: Symbol read (skim FILE --symbol NAME) and the rskim-core declaration rule
-description: "Use when changing skim FILE --symbol, the rskim-core declaration rule, parse_bounded, new_for_extension, the symbol cache key, or reusing declarations in search. Keywords: --symbol, Declaration, DeclScan."
+description: "Use when you change --symbol, Markdown sections, declaration rules, parser helpers or the symbol cache. Keywords: markdown_sections, Declaration, DeclScan, parse_bounded, new_for_extension."
 category: domain-knowledge
 directories: [crates/rskim-core/src/, crates/rskim/src/]
 created: 2026-11-12
-updated: 2026-11-12
+updated: 2026-11-29
 ---
 
 # Symbol read and the declaration rule
@@ -16,14 +16,15 @@ updated: 2026-11-12
 - **KB-INV-2** A successful symbol read prints its stderr notice on every run, warm or cold, because the reader sees part of the file. The notice is stored in the cache entry, and the read records no analytics row.
 - **KB-INV-3** A variable declared in a function body (TypeScript, JavaScript, Go) is a local and is not a declaration. A variable at the top level is a declaration.
 - **KB-INV-4** The search engine reuses `Declaration.name_bytes`, `enclosing_declaration`, `DeclScan.truncated` and `Parser::new_for_extension`. Keep their signatures and meaning. Search parses with plain `parse` and has no time bound.
+- **KB-INV-5** Keep Markdown sections out of `declarations`. Share the heading walk with the Markdown transform views, not the section ranges.
 - **KB-AP-1** Never treat a name that is missing from `DeclScan.decls` as absent from the file when `DeclScan.truncated` is true. The walk may not have reached it.
 - **KB-AP-2** Do not expect a declaration for a C or C++ function. Its name sits under the `declarator` field, the generic rule needs a `name` field, so the scan finds nothing.
 
 ## Overview
 
-`skim FILE --symbol NAME` prints the raw source lines of one named declaration. The work has two halves.
+`skim FILE --symbol NAME` prints the raw source lines of a named declaration or Markdown section. The work has two halves.
 
-- `rskim-core` owns the declaration rule (`decl.rs`): one walk over a tree-sitter tree gives a list of `Declaration` values. It reads no file and keeps no state. `Parser` in `types.rs` gives two helpers for it: `new_for_extension` and `parse_bounded` (only tests call `parse_bounded`).
+- `rskim-core` owns the declaration rule (`decl.rs`) and the Markdown section rule (`markdown_section.rs`). Both read a tree and its source. Neither reads the file. `Parser` in `types.rs` gives two helpers for declaration reads: `new_for_extension` and `parse_bounded` (only tests call `parse_bounded`).
 - `rskim` owns the reader. `symbol.rs` holds the pure parts (select, render, notice, errors). `process.rs` holds the pipeline (read, parse, scan, cache). `main.rs` holds the argument checks. `cache.rs` holds the cache identity.
 
 No mode transform runs. The output is the lines `git show` would show for that range. The read uses `Mode::Full` only as a cache-key value.
@@ -53,6 +54,15 @@ The scan finds the nearest ancestor that is a container or a scope. A container 
 
 Top-level `const f = () => {}` in TypeScript is a declaration. A Go `var` or `const` outside a function body is a declaration.
 
+## Markdown sections (`markdown_section.rs`)
+
+- `rskim_core::markdown_sections` returns a `DeclScan` for the symbol reader. `declarations` still returns no declarations for Markdown. Search and `heatmap --map` keep their Markdown output; their CLI fixtures pin it.
+- `collect_markdown_headings` walks the block tree for sections and for `extract_markdown_headers_with_spans` in `transform/structure.rs`. Sections use levels 1–6. The transform applies its own level range before the heading cap. The structure and signatures snapshots stay unchanged.
+- For an ATX heading, use its text without the opening `#` marks or a closing `#` run after a space or tab. The name has no CR characters. For a setext heading, use the first text line above the underline. Skim trims the name and the query, then matches case exactly. `container` is `None`, so a heading has no qualified name.
+- A section starts at the heading line. It ends just before the next heading of the same or a higher level, or at EOF. The section keeps subsections, trailing blank lines, prefixes, and original line ends such as CRLF.
+- Headings in block quotes and list items count. Inside a fence or front matter, a `#` line does not count as a heading. `section_list_includes_setext_quote_and_list_but_not_fence_or_front_matter` pins these parse facts.
+- If the shared walk stops, `markdown_sections` keeps the sections it found and sets `truncated`. The transform instead returns the stop error. The symbol notice or not-found error discloses the stop. It names the heading cap when the walk returns `MAX_MARKDOWN_HEADERS` headings.
+
 ## `Parser` helpers (`types.rs`)
 
 Both `parse` and `parse_bounded` check the grammar limits before they parse. Each returns `SkimError::ComplexityLimit` if the Markdown nesting estimate reaches the limit.
@@ -80,7 +90,7 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 4. `validate_symbol_args` (all `SymbolError::Usage`, exit 2): empty name; not exactly one file, or the file is `-`; `--mode` typed and not `full`; `--tokens` given.
 5. One argument goes to `process_single_arg`. `SKIM_PASSTHROUGH=1` is checked first and prints raw bytes, so `--symbol` is ignored.
 6. `run_symbol_read`: a directory, or a glob that is not an existing file, is `Usage` (exit 2). An existing file with glob characters in its name (`pages/[id].tsx`) is read as a file.
-7. `process_symbol_file`: if the language is known from `--language` or the path, `require_supported` runs before the cache is read, so a refused file never meets a stored entry. Then the cache read. Then `read_and_validate`. Then the language from the shebang; no language gives `Unsupported` (exit 3). Then `Parser::new_for_extension(..).parse`, `declarations`, `select`. An empty selection is `not_found` (exit 1). Then `render`, `bound_and_number`, token counts when `--show-stats`, cache write.
+7. `process_symbol_file` calls `require_supported` before the cache read if the flag or path gives the language. On a miss, it calls `read_and_validate` and checks the shebang if it still needs a language. No language gives `Unsupported` (exit 3). It checks support and parses with `Parser::new_for_path(..).parse`. It calls `markdown_sections` for Markdown and `declarations` for code. Then `select` runs. An empty selection gives `not_found` (exit 1). Then the reader calls `render_markdown` or `render`, applies `bound_and_number`, counts tokens if `--show-stats` is set, and writes the cache.
 8. `main` prints a `SymbolError` as `skim: <message>`, with no `Error:` prefix, and exits with `exit_code()`. Any other error takes the generic path (`Error: ...`; a `ParseError` gives exit 2, `UnsupportedLanguage` gives exit 3, the rest exit 1).
 
 ### `SymbolError` and exit codes
@@ -88,8 +98,10 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 | Variant | Exit | Cause |
 |---|---|---|
 | `Usage` | 2 | The command line cannot mean a symbol read. |
-| `Unsupported` | 3 | Markdown, JSON, YAML, TOML, or no detected language (the message names `--language` as the remedy). |
-| `NotFound` | 1 | The file parsed and no declaration has that name. |
+| `Unsupported` | 3 | JSON, YAML, TOML, no detected language, or the Markdown nesting limit. |
+| `NotFound` | 1 | The scan found no declaration or heading with that name. |
+
+For an unknown language, the error suggests `--language`. For the Markdown nesting limit, `process_symbol_file` maps only the complexity error tagged `MARKDOWN_NESTING_WHAT` to `Unsupported`. It prints no file text. The message names the limit and gives the remedy: `omit --symbol, or use --max-lines`.
 
 `SymbolRead` is not a `ProcessResult`. `ProcessResult` feeds the analytics row, and that row would count the selection as a token saving. `run_symbol_read` records no row.
 
@@ -97,7 +109,8 @@ For `Language::TypeScript` and the extension `tsx` (any case) it loads the TSX g
 
 - `select`: an exact name match wins first, so a declaration whose whole name holds a dot (`sales.orders`) still matches. If no exact match exists, the query splits at the last `::`, or else the last `.`, into container and name. The match is every declaration with that name and that container. There is one qualifier level only: `a::b::c` matches nothing. Matching is exact and case-sensitive.
 - One match prints its lines only. Two or more print one block each, in source order, with a `==> path:A-B name (k of n) <==` header and an empty line between blocks. A source line is printed once: `render` keeps a `next_unseen` cursor (the test `notice_for` uses), and a block prints `lines[first.max(next_unseen)..=last]`. When an earlier block printed some or all of the range, the header ends with `, lines shown above` (all of it) or `, lines A-B shown above` (the head of it). This bounds stdout to the file size plus one header per match, for nested same-name declarations and for a minified one-line file. The `-n` line map holds `0` for a header or separator line. Lines keep their terminators, so CRLF stays CRLF.
-- `not_found` lists at most `MAX_NEAREST_NAMES` unique names: names that contain the query (ignoring case) first, then source order, then an ellipsis when cut. Every name is quoted with `{:?}`, because a name comes from the file and may hold control bytes.
+- `not_found` lists at most `MAX_NEAREST_NAMES` unique names. Names that contain the query (case ignored) come first, then the other names in source order. An ellipsis marks a cut. The list quotes each name with `{:?}`. For Markdown the error says `heading` and `headings`, not `declaration` and `declarations`.
+- Markdown block headers and the not-found name list use `quoted_heading_name`. It caps the label at `MAX_HEADING_NAME_CHARS` = 120 source characters, with the ellipsis inside that limit, then quotes and escapes it. The block header prints the path as given. The source lines are unchanged.
 - `--max-lines` and `--last-lines` apply to the selected text. An elision marker counts toward the bound: `--max-lines N` means at most N lines in total, marker included, with N=1 as the one carve-out. Header lines count as lines. `-n` numbers come from the source: `compose_line_maps` maps the bounded text back to the selected text, and then to the source. Test `symbol_read_max_lines_bounds_the_slice_with_its_marker_included` pins it.
 
 ### Cache identity (`cache.rs`)
@@ -108,11 +121,13 @@ Why the name goes first and has a length prefix: the name is free text. If it ca
 
 `CacheEntry.notice: Option<String>` stores the stderr notice. It uses `serde(default, skip_serializing_if)`, so old entries load with `None`. `cached_symbol_read` does not serve a hit without a notice. A symbol read writes its entry with `view_differs: true` and no mode or tier. Only a read that succeeded writes an entry: a failed read writes nothing. A cache write failure is not fatal. When `--show-stats` is on and a hit lacks token counts, the counts are made again from the file.
 
+Markdown sections use the same cache schema. Earlier Markdown refusals wrote no entry. Code reads keep the same output and notice.
+
 ## Anti-Patterns
 
 ### KB-AP-1, a partial scan read as a complete one
 
-`truncated` is set when the walk reaches the node cap or the depth cap. Declarations before the cap stay in `decls`; those after it are absent. The reader uses the flag in two places. A successful read adds "more declarations with this name may exist" to the notice (`notice_for`). A failed read skips the name list and says "syntax-node or depth cap" (`not_found`). `DeclScan` has no field for the kind of cap, so the message names both. Do not add one: PR 3 relies on `truncated` keeping its signature and meaning. Any new consumer (PR 3) must carry the flag the same way and must not print a partial set as if it were the file.
+For code, `declarations` sets `truncated` when the node or depth cap stops its walk. Declarations before the cap stay in `decls`; those after it are absent. The reader uses the flag in two places. A successful read adds "more declarations with this name may exist" to the notice (`notice_for`). A failed read skips the name list and says "syntax-node or depth cap" (`not_found`). `DeclScan` has no field for the kind of cap, so the message names both. Do not add one: PR 3 relies on `truncated` keeping its signature and meaning. Any new consumer (PR 3) must carry the flag the same way and must not print a partial set as if it were the file.
 
 ### KB-AP-2, expecting a name from the C family
 
@@ -123,18 +138,22 @@ The generic rule needs `child_by_field_name("name")`. In C and C++ the function 
 - **KB-INV-1**: the key has no language field, so `--language` does not separate entries for one file. The key does include mtime in seconds, the line-number flag and the truncation options. Do not add a component to `CacheKeyParams` without a test in `cli_cache.rs`: a wrong key serves another run's stdout without an error.
 - **KB-INV-2**: the notice is loss-bearing, so it is unconditional and is not behind the debug gate. A lossless notice would be debug-gated, but this one never is. Do not move it behind `debug_log!`. Tests drive the real binary through `common::skim_sandboxed`, which gives each child its own parser cache and turns analytics off. A test that passes warm and fails cold is a cache-state problem: isolate the cache.
 - **KB-INV-3**: the local rule uses the nearest ancestor, so a variable in a nested block of a function body is a local, and so is a variable in an arrow function body. A `const` at the top level of a module is not.
-- Cap stop: `not_found` and the match notice both name the "syntax-node or depth cap", because `DeclScan.truncated` is true for either cap. Test `no_match_in_a_file_deeper_than_the_depth_cap_does_not_blame_only_the_node_cap` pins the depth case.
+- Code walk stop: `not_found` and the match notice both name the "syntax-node or depth cap", because `DeclScan.truncated` is true for either cap. Test `no_match_in_a_file_deeper_than_the_depth_cap_does_not_blame_only_the_node_cap` pins the depth case.
 - `--max-lines` and `--last-lines` notice: the notice is built before the bounds run, so it states the whole selected range (for example "lines 3-8 shown") even when the bound hid some of those lines. The marker in stdout gives the number of cut lines.
 - `SKIM_PASSTHROUGH=1` ignores `--symbol` and prints the whole file.
 - No-FILE stdin: `skim --symbol NAME < file` has no FILE, so the "FILE argument is required" check fires first and the exit is 1. Only an explicit `-` reaches `validate_symbol_args` and exits 2.
-- The printed range is the declaration node only. Attributes, doc comments and decorators above it are not in the range.
+- A code read prints only the declaration node. It does not include attributes, doc comments or decorators above the node.
+- A Markdown file with CR-only line ends reads as one line. The renderer splits source lines at LF, not bare CR.
 - A parse failure on the main path (`Parser::parse`) is a generic `SkimError::ParseError`, not a `SymbolError`: it prints with `Error:` and exits 2.
 
 ## Key Files
 
 - `crates/rskim-core/src/decl.rs`: the declaration rule (`declarations`, `enclosing_declaration`, `Declaration`, `DeclScan`).
+- `crates/rskim-core/src/markdown_section.rs`: section names and ranges, the shared heading walk, and its parse tests.
+- `crates/rskim-core/src/transform/structure.rs`: the transform caller of the shared heading walk.
 - `crates/rskim-core/src/types.rs`: `Parser::new_for_extension` and `Parser::parse_bounded`.
-- `crates/rskim-core/src/lib.rs`: re-exports `DeclScan`, `Declaration`, `declarations`, `enclosing_declaration`.
+- `crates/rskim-core/src/parser/grammar_limits.rs`: `MARKDOWN_NESTING_WHAT` and the Markdown parser limit.
+- `crates/rskim-core/src/lib.rs`: re-exports for declaration and Markdown section reads.
 - `crates/rskim-core/tests/decl.rs`: per-language kinds, locals, caps, TSX, `parse_bounded`.
 - `crates/rskim/src/symbol.rs`: `select`, `render`, `not_found`, `SymbolError`, `SymbolRead`.
 - `crates/rskim/src/process.rs`: `process_symbol_file`, `cached_symbol_read`, `bound_and_number`, `write_symbol_result`.
