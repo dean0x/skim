@@ -61,7 +61,6 @@ pub(crate) use guidance_report::NotChecked;
 
 /// Count tokens in the built-in guidance, in (hook, no-hook) order.
 /// Use the current binary's version. Do not read agent files or settings.
-// Phase 5 calls this from stats and removes the allowance.
 pub(crate) fn guidance_token_sizes() -> anyhow::Result<(usize, usize)> {
     use guidance_block::GuidanceHooks;
     use helpers::guidance_content;
