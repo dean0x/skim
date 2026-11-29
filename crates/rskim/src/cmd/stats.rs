@@ -30,32 +30,28 @@ pub(crate) fn run(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    let StatsArgs {
+        since,
+        json,
+        detail: _detail,
+        verbose,
+        clear,
+        cost,
+    } = parse_args(args)?;
+    if super::wants_skim_help(args) {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }
-
-    // Parse flags
-    if args.iter().any(|a| a == "--cost") {
-        eprintln!("skim: --cost is deprecated; cost estimates are now always shown");
+    if cost {
+        let _ = super::execution::write_line_to_stderr(
+            "skim: --cost is deprecated; cost estimates are now always shown",
+        );
     }
-    let clear = args.iter().any(|a| a == "--clear");
-    let verbose = args
-        .iter()
-        .any(|a| matches!(a.as_str(), "--verbose" | "-v"));
-    let format = parse_value_flag(args, "--format");
-    let since_str = parse_value_flag(args, "--since");
-
     if clear {
         return run_clear(&AnalyticsDb::open_default()?);
     }
-
-    let since_ts = if let Some(s) = &since_str {
-        let ts = parse_duration_ago(s)?.duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        Some(ts)
-    } else {
-        None
-    };
+    let since_ts = since.map(|(timestamp, _)| timestamp);
+    let since_str = since.map(|(_, period)| period);
 
     let db = crate::analytics::analytics_db_path()
         .and_then(|path| AnalyticsDb::open_read_only(&path).ok());
@@ -64,7 +60,7 @@ pub(crate) fn run(
         None => &EmptyStore,
     };
     let render = |w: &mut dyn Write, store: &dyn AnalyticsStore| {
-        if format.as_deref() == Some("json") {
+        if json {
             run_json(w, store, since_ts, analytics.input_cost_per_mtok)
         } else {
             run_dashboard(
@@ -98,18 +94,86 @@ impl AnalyticsStore for EmptyStore {}
 // Flag parsing
 // ============================================================================
 
-/// Parse a `--flag value` or `--flag=value` pair from args.
-fn parse_value_flag(args: &[String], flag: &str) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag {
-            return iter.next().cloned();
+const USAGE: &str = "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--verbose] [--clear]";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    Command,
+    Project,
+    Session,
+}
+
+#[derive(Default)]
+struct StatsArgs<'a> {
+    since: Option<(i64, &'a str)>,
+    json: bool,
+    detail: Option<Detail>,
+    verbose: bool,
+    clear: bool,
+    cost: bool,
+}
+
+fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
+    let mut parsed = StatsArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--since" | "--format" | "--detail" => {
+                let value = match inline {
+                    Some(value) => Some(value),
+                    None => {
+                        i += 1;
+                        args.get(i).map(String::as_str)
+                    }
+                };
+                let Some(value) = value.filter(|v| !v.is_empty() && !v.starts_with('-')) else {
+                    anyhow::bail!("{flag} requires a value\n\n{USAGE}");
+                };
+                match flag {
+                    "--since" => {
+                        let ts = parse_duration_ago(value)
+                            .ok()
+                            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                            .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("--since expects a duration such as 7d\n\n{USAGE}")
+                            })?;
+                        parsed.since = Some((ts, value.trim()));
+                    }
+                    "--format" if value == "json" => parsed.json = true,
+                    "--format" => anyhow::bail!("--format only supports json\n\n{USAGE}"),
+                    _ => {
+                        parsed.detail = Some(match value {
+                            "command" => Detail::Command,
+                            "project" => Detail::Project,
+                            "session" => Detail::Session,
+                            _ => anyhow::bail!(
+                                "--detail expects command, project or session\n\n{USAGE}"
+                            ),
+                        });
+                    }
+                }
+            }
+            _ => match arg {
+                "--" if i + 1 == args.len() => break,
+                "--" => anyhow::bail!("stats takes no positional arguments\n\n{USAGE}"),
+                "--debug" | "--disable-analytics" | "--help" | "-h" => {}
+                "--verbose" | "-v" => parsed.verbose = true,
+                "--clear" => parsed.clear = true,
+                "--cost" => parsed.cost = true,
+                other => {
+                    let other = crate::output::escape_text(other);
+                    anyhow::bail!("unknown flag: {other}\n\n{USAGE}");
+                }
+            },
         }
-        if let Some(val) = arg.strip_prefix(&format!("{flag}=")) {
-            return Some(val.to_string());
-        }
+        i += 1;
     }
-    None
+    Ok(parsed)
 }
 
 // ============================================================================

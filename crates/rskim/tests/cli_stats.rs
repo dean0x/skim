@@ -44,6 +44,46 @@ fn test_stats_help() {
         .stdout(predicate::str::contains("--clear"));
 }
 
+#[test]
+fn stats_rejects_unknown_flags_formats_and_positional_args() {
+    let db = NamedTempFile::new().unwrap();
+    for args in [
+        &["--bogus"][..],
+        &["--format", "xml"],
+        &["--format=xml"],
+        &["--format", "--verbose"],
+        &["--since"],
+        &["--since=invalid"],
+        &["--detail=bogus"],
+        &["--", "--help"],
+        &["project"],
+    ] {
+        skim_stats_cmd(&db)
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("Usage: skim stats"));
+    }
+}
+
+#[test]
+fn stats_accepts_global_flags_and_keeps_the_cost_notice() {
+    let db = NamedTempFile::new().unwrap();
+    for args in [
+        &["--session-id", "test-run"][..],
+        &["--session-id=test-run"],
+    ] {
+        skim_stats_cmd(&db)
+            .args(args)
+            .args(["--debug", "--disable-analytics", "--cost", "--"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("No analytics data found"))
+            .stderr(predicate::str::contains("--cost is deprecated"));
+    }
+}
+
 // ============================================================================
 // Empty database — graceful message
 // ============================================================================
