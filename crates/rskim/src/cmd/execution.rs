@@ -362,10 +362,18 @@ pub(crate) fn emit_raw_passthrough_split(
 /// A closed downstream pipe returns [`StdoutStatus::PipeClosed`] rather than an
 /// error — see [`pipe_closed_code`] for why a broken pipe must never become
 /// exit `1`.
-#[allow(clippy::disallowed_methods)] // IS the centralized write_to_stdout channel; cmd/mod.rs policy terminus
 pub(crate) fn write_to_stdout(s: &str) -> anyhow::Result<StdoutStatus> {
+    write_bytes_to_stdout(s.as_bytes())
+}
+
+/// Write opaque bytes without UTF-8 conversion or a final newline.
+/// Keep the same closed-pipe result as the text sink.
+#[allow(clippy::disallowed_methods)] // Central stdout sink; cmd/mod.rs policy terminus.
+pub(crate) fn write_bytes_to_stdout(bytes: &[u8]) -> anyhow::Result<StdoutStatus> {
     let mut handle = io::stdout().lock();
-    Ok(classify_write(write_and_flush(&mut handle, s, false))?)
+    Ok(classify_write(
+        handle.write_all(bytes).and_then(|()| handle.flush()),
+    )?)
 }
 
 /// Write a string plus one unconditional newline to stdout — `println!("{s}")`

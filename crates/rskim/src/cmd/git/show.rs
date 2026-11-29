@@ -79,7 +79,7 @@ use crate::cmd::execution as exec;
 use crate::cmd::{OutputFormat, extract_output_format, user_has_flag};
 use crate::output::canonical::{DiffFileEntry, ShowCommitResult};
 use crate::output::fidelity::Completeness;
-use crate::runner::CommandRunner;
+use crate::runner::{CommandOutput, CommandRunner, MAX_OUTPUT_BYTES};
 
 use rayon::prelude::*;
 
@@ -891,7 +891,7 @@ enum RawReason {
     BlobContract,
     /// No supported language for the path's extension, or a serde-based one.
     UnsupportedLanguage,
-    /// `rskim_core::transform` returned an error under an opt-in `--mode`.
+    /// The blob is not UTF-8, or the requested transform returned an error.
     TransformFailed,
 }
 
@@ -932,59 +932,47 @@ impl RawReason {
     }
 }
 
-/// Emit raw `git show` output unchanged and record analytics/stats.
-///
-/// Three paths share it, all of them emitting git's bytes byte-for-byte:
-/// the ADR-022 blob contract (the default), an unsupported extension, and a
-/// transform error under an opt-in `--mode`. The guardrail-fallback case does
-/// NOT call this function; the guardrail's `into_output()` returns the raw
-/// string directly and the Tier-1 `finalize_git_output` call records the
-/// zero-compression result inline (MEDIUM-23).
-///
-/// Centralising them here ensures consistent analytics accounting: raw == output
-/// so the DB records zero compression gain, matching the behaviour of
-/// `run_passthrough` for other subcommands.
-///
-/// Byte-faithfulness is a property of the sink, not of this function's
-/// intentions: `exec::write_to_stdout` passes `ensure_trailing_newline: false`,
-/// so a blob with no final newline does not acquire one. Do not reroute this to
-/// `exec::emit_raw_passthrough`, whose guard appends one.
-///
-/// `label` is a pre-built String passed from [`run_show_file_content`].  It is
-/// computed via a guarded `if/else` that returns `String::new()` when neither
-/// `--show-stats` nor analytics are enabled, so each branch allocates at most
-/// one String — allocation is deferred to branch-time, not cached (MEDIUM-24).
-///
-/// The banner ([`RawReason::banner`]) reaches stderr only when debug output is
-/// enabled (`--debug` / `SKIM_DEBUG=1`). On the default silent path the
-/// passthrough still fires and analytics are recorded — only the informational
-/// banner is suppressed, because no-loss notices are debug-gated (ADR-011
-/// class 2).
+/// Emit the captured bytes without decoding them or adding a final newline.
+/// Only token stats and analytics need a text approximation when bytes are not UTF-8.
+/// The caller owns the cap notice and the child error diagnostic.
 fn passthrough_file_content(
-    raw: String,
+    raw: Vec<u8>,
     label: String,
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
     duration: std::time::Duration,
-    reason: RawReason,
+    reason: Option<RawReason>,
 ) -> anyhow::Result<exec::StdoutStatus> {
-    if crate::debug::is_debug_enabled() {
+    if crate::debug::is_debug_enabled()
+        && let Some(reason) = reason
+    {
         let _ = exec::write_line_to_stderr(reason.banner());
     }
-    if exec::write_to_stdout(&raw)? == exec::StdoutStatus::PipeClosed {
+    if exec::write_bytes_to_stdout(&raw)? == exec::StdoutStatus::PipeClosed {
         return Ok(exec::StdoutStatus::PipeClosed);
     }
-    // raw == output (passthrough); move raw into finalize_git_output_passthrough
-    // so the analytics path clones once and moves once — 1 allocation total
-    // instead of 2 (PF-018 resolution).
-    super::finalize_git_output_passthrough(
-        raw,
-        label,
-        show_stats,
-        rec.with_tier(reason.tier()),
-        duration,
-    );
+    if show_stats || rec.enabled {
+        let raw = String::from_utf8(raw)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+        super::finalize_git_output_passthrough(
+            raw,
+            label,
+            show_stats,
+            rec.with_tier(reason.map_or("passthrough", RawReason::tier)),
+            duration,
+        );
+    }
     Ok(exec::StdoutStatus::Written)
+}
+
+/// Use one cap notice for the byte prefix, even when the caller requested a view.
+fn blob_cap_marker(kept_bytes: usize, requested_mode: Option<Mode>) -> String {
+    let mut marker =
+        crate::output::fidelity::output_cap_marker("git", kept_bytes, MAX_OUTPUT_BYTES);
+    if requested_mode.is_some() {
+        marker.push_str("; --mode not applied to the partial blob");
+    }
+    marker
 }
 
 /// Run `git show <ref>:<path>` in file-content mode.
@@ -992,9 +980,10 @@ fn passthrough_file_content(
 /// Dispatch, in the order the checks fire:
 ///   `--json`               → exit 2 (unsupported; a blob has no JSON encoding).
 ///   a bad `--mode` value   → `Err` (exit 1, message names the vocabulary).
-///   no `--mode`/`=full`    → blob served verbatim (ADR-022). No transform is
-///                            attempted, so no language detection, no guardrail
-///                            and no marker.
+///   a cut capture         → raw byte prefix with one cap marker. Do not
+///                            transform a prefix as if it were a complete blob.
+///   no `--mode`/`=full`    → complete blob served verbatim, with no transform.
+///   invalid UTF-8 with a transform mode → raw bytes with an explicit marker.
 ///   `--mode=<m>`, Tier 1   → transform via rskim-core + guardrail, and a
 ///                            class-1 marker when the transformed view is the
 ///                            one served.
@@ -1012,9 +1001,9 @@ fn run_show_file_content(
 ) -> anyhow::Result<ExitCode> {
     // --json is not meaningful for file-content mode.
     if user_has_flag(args, &["--json"]) {
-        eprintln!(
+        let _ = exec::write_line_to_stderr(
             "Error: --json is not supported for `git show <ref>:<path>` (file-content mode); \
-             blob extraction answers with the file's bytes, which have no JSON encoding"
+             blob extraction answers with the file's bytes, which have no JSON encoding",
         );
         return Ok(ExitCode::from(2));
     }
@@ -1037,123 +1026,74 @@ fn run_show_file_content(
     full_args.extend_from_slice(&git_args);
 
     let runner = CommandRunner::new();
-    let output = runner.run("git", &as_str_slice(&full_args))?;
-
-    if output.exit_code != Some(0) {
-        if !output.stderr.is_empty()
-            && exec::write_to_stderr(&output.stderr)? == exec::StdoutStatus::PipeClosed
-        {
-            return Ok(exec::pipe_closed_exit());
-        }
-        if !output.stdout.is_empty()
-            && exec::write_to_stdout(&output.stdout)? == exec::StdoutStatus::PipeClosed
-        {
-            return Ok(exec::pipe_closed_exit());
-        }
-        let exit_code = output.exit_code;
-        // Record analytics on the error path so the DB reflects failed
-        // invocations (e.g. `git show HEAD:missing.rs`). Move stdout: 1
-        // allocation (clone) on the analytics path, 0 when disabled (PF-018).
-        super::finalize_git_output_passthrough(
-            output.stdout,
-            build_analytics_label("show", args, show_stats, rec.enabled),
-            show_stats,
-            rec.with_tier("passthrough"),
-            output.duration,
-        );
-        return Ok(map_exit_code(exit_code));
+    let (
+        CommandOutput {
+            stdout: raw,
+            stderr,
+            exit_code,
+            duration,
+        },
+        cut,
+    ) = runner.run_stdout_bytes_degrade("git", &as_str_slice(&full_args))?;
+    if cut {
+        let _ = exec::write_line_to_stderr(&blob_cap_marker(raw.len(), requested_mode));
     }
 
-    let raw = output.stdout;
-    let duration = output.duration;
-
-    let label = build_analytics_label("show", args, show_stats, rec.enabled);
-
-    // ADR-022: `<rev>:<path>` is git's blob-extraction syntax, and its contract
-    // is the file's exact historical bytes. Serve them, and attempt nothing —
-    // this returns before language detection, the transform and the guardrail,
-    // so there is no path on which a byte can move. A transform reached only by
-    // an explicit `--mode` is a view the caller asked for; one reached by
-    // default is an answer to a question nobody asked.
-    let FileContentView::Transformed(mode) = view else {
-        // Move raw: the branch always returns, so Rust knows raw is still
-        // available below for the transformed path.
-        if passthrough_file_content(
-            raw,
-            label,
-            show_stats,
-            rec,
-            duration,
-            RawReason::BlobContract,
-        )? == exec::StdoutStatus::PipeClosed
+    let serve_raw = |raw, reason, code| {
+        let label = build_analytics_label("show", args, show_stats, rec.enabled);
+        if passthrough_file_content(raw, label, show_stats, rec, duration, reason)?
+            == exec::StdoutStatus::PipeClosed
         {
             return Ok(exec::pipe_closed_exit());
         }
-        return Ok(ExitCode::SUCCESS);
+        Ok(code)
     };
 
-    // Extract the path component from `<ref>:<path>` (everything after the last `:`).
-    // Git disallows `:` inside ref names, so any `:` in the token is a ref/path separator.
-    let path_str = split_refpath(refpath);
-
-    // Detect language from path extension.
-    let path = Path::new(path_str);
-    let supported = Language::from_path(path).is_some_and(|l| !l.is_serde_based());
-
-    if !supported {
-        // Tier 2: unsupported or serde-based language — passthrough.
-        // Move raw: this branch always returns, so Rust knows raw is
-        // available after it for the Tier 1 path.
-        if passthrough_file_content(
-            raw,
-            label,
-            show_stats,
-            rec,
-            duration,
-            RawReason::UnsupportedLanguage,
-        )? == exec::StdoutStatus::PipeClosed
-        {
+    // The cap closes Git's pipe. Do not treat the resulting SIGPIPE as a Git error.
+    if cut {
+        return serve_raw(raw, None, ExitCode::SUCCESS);
+    }
+    if exit_code != Some(0) {
+        if !stderr.is_empty() && exec::write_to_stderr(&stderr)? == exec::StdoutStatus::PipeClosed {
             return Ok(exec::pipe_closed_exit());
         }
-        return Ok(ExitCode::SUCCESS);
+        return serve_raw(raw, None, map_exit_code(exit_code));
     }
 
-    // Tier 1: transform in memory, in the mode the caller named. The path picks
-    // the language and the grammar, so a `.tsx` blob parses with the TSX grammar.
-    let transformed = match rskim_core::transform_auto(&raw, path, mode) {
+    let FileContentView::Transformed(mode) = view else {
+        return serve_raw(raw, Some(RawReason::BlobContract), ExitCode::SUCCESS);
+    };
+    let Ok(source) = str::from_utf8(&raw) else {
+        let _ = exec::write_line_to_stderr(
+            "[skim] git show: blob is not valid UTF-8; --mode not applied. Stdout contains raw bytes.",
+        );
+        return serve_raw(raw, Some(RawReason::TransformFailed), ExitCode::SUCCESS);
+    };
+
+    let path_str = split_refpath(refpath);
+    let path = Path::new(path_str);
+    let supported = Language::from_path(path).is_some_and(|l| !l.is_serde_based());
+    if !supported {
+        return serve_raw(raw, Some(RawReason::UnsupportedLanguage), ExitCode::SUCCESS);
+    }
+
+    let transformed = match rskim_core::transform_auto(source, path, mode) {
         Ok(t) => t,
         Err(e) => {
-            // Tier 3: transform failed — fall back to raw passthrough.
-            // Record as a zero-compression pass so analytics and --show-stats
-            // remain consistent with the unsupported-language branch above.
-            // Move raw: the Err arm always returns, so Rust knows raw is
-            // available after the match for the Ok path.
             if crate::debug::is_debug_enabled() {
                 let _ = exec::write_line_to_stderr(&format!(
                     "[skim:debug] git show file-content transform failed for {path_str}: {e}"
                 ));
             }
-            if passthrough_file_content(
-                raw,
-                label,
-                show_stats,
-                rec,
-                duration,
-                RawReason::TransformFailed,
-            )? == exec::StdoutStatus::PipeClosed
-            {
-                return Ok(exec::pipe_closed_exit());
-            }
-            return Ok(ExitCode::SUCCESS);
+            return serve_raw(raw, Some(RawReason::TransformFailed), ExitCode::SUCCESS);
         }
     };
 
-    // Guardrail: if the transform did not shrink the output, emit raw.
-    // Clone raw only here (Tier 1 success path), not on every branch (MEDIUM-18).
-    // `apply_to_stderr` takes ownership of raw; clone it first so we can pass
-    // the original into `finalize_git_output_owned` without a second allocation.
+    // The guardrail takes owned text. Only a successful transform needs it.
+    let raw_text = source.to_owned();
+    drop(raw);
     let raw_for_record = if show_stats || rec.enabled {
-        raw.clone()
+        raw_text.clone()
     } else {
         String::new()
     };
@@ -1166,7 +1106,7 @@ fn run_show_file_content(
     // still served, and is then a net expansion. That is tolerable here in a way
     // it was not before, because reaching this line at all now requires the
     // caller to have typed `--mode`.
-    let guardrail = crate::output::guardrail::apply_to_stderr(raw, transformed)?;
+    let guardrail = crate::output::guardrail::apply_to_stderr(raw_text, transformed)?;
     // Captured before `into_output` consumes the outcome. `Triggered` means the
     // guard served raw, so the reader lost nothing and is owed no marker; the
     // `Passed` branch is strictly-smaller-than-raw and therefore necessarily
@@ -1213,7 +1153,7 @@ fn run_show_file_content(
     finalize_git_output_owned(
         raw_for_record,
         final_output,
-        label,
+        build_analytics_label("show", args, show_stats, rec.enabled),
         show_stats,
         rec.with_tier("full"),
         duration,
@@ -1256,8 +1196,11 @@ fn print_show_help() {
     println!();
     println!("NOTES:");
     println!("    <ref>:<path> is git's blob-extraction syntax, so by default it");
-    println!("    serves the file's exact historical bytes — no transform.  A");
-    println!("    lossy --mode announces itself on stderr (ADR-022).");
+    println!("    serves the file's exact historical bytes — no transform.");
+    println!("    A transform needs valid UTF-8. If it cannot decode the blob,");
+    println!("    skim serves raw bytes and prints a notice on stderr.");
+    println!("    Above 64 MiB, skim serves a raw byte prefix and prints one cap notice.");
+    println!("    A lossy view announces itself on stderr.");
     println!("    --json is not supported in file-content mode (<ref>:<path>).");
     println!("    Passing --json with a file-content ref exits with code 2.");
     println!();
@@ -1282,6 +1225,23 @@ mod tests {
     // hardcoded `TransformConfig::with_mode(Mode::Pseudo)` and the transform
     // takes a `Mode` directly.  Only tests still reach for the config type.
     use rskim_core::TransformConfig;
+
+    #[test]
+    fn test_show_blob_cap_marker_is_one_line_with_or_without_mode() {
+        let raw = blob_cap_marker(1234, None);
+        let view = blob_cap_marker(1234, Some(Mode::Pseudo));
+
+        assert_eq!(raw.lines().count(), 1);
+        assert!(raw.contains("first 1234 bytes"), "{raw}");
+        assert!(
+            raw.contains(&format!("{MAX_OUTPUT_BYTES}-byte memory cap")),
+            "{raw}"
+        );
+        assert!(!raw.contains("partial blob"), "{raw}");
+        assert_eq!(view.lines().count(), 1);
+        assert!(view.starts_with(&raw), "{view}");
+        assert!(view.contains("partial blob"), "{view}");
+    }
 
     /// `Vec<String>` from a slice of `&str`, for argv fixtures.
     fn argv(args: &[&str]) -> Vec<String> {
