@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim search NAME --def` prints the source text of a unique definition when the search can confirm it. Use `--json` for exact source bytes within the limits.
 - `skim FILE.md --symbol "Heading"` prints a Markdown section with its subsections. If the name matches more than once, skim prints numbered blocks.
 
+### Changed
+
+- A net token ledger of 30 lines or fewer replaces the default `skim stats` dashboard. Use `--detail command`, `--detail project` or `--detail session` for more rows. Use `--verbose` to add the earlier dashboard sections.
+- `skim stats --format json` prints one line with `version: 1`, `ledger` and `counts`. It omits `by_original_cmd`.
+- An unknown `skim stats` flag or invalid value exits 1 with a usage line.
+- `skim stats` no longer runs a one-time cleanup. It opens the database read-only and creates no database file. Only `--clear` writes. If no database exists, stats shows the empty ledger.
+- With no `--tokens` budget, full-mode reads with `--max-lines` or `--last-lines` use the requested lines as the ledger baseline. `--show-stats` still uses the whole input.
+
 ### Fixed
 
 - `skim doctor` reports a verified copy of the current binary first on `PATH` as an advisory, not drift.

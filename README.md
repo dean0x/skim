@@ -728,15 +728,22 @@ Uses OpenAI's tiktoken (cl100k_base for GPT-3.5/GPT-4). Output to stderr for cle
 
 ## Analytics
 
-Skim automatically tracks token savings from every invocation in a local SQLite database (`~/.cache/skim/analytics.db`). View your savings with the `stats` subcommand:
+Skim records token counts in a local SQLite database. The default `skim stats` view is a net ledger of 30 lines or fewer. It shows tokens saved and lost, expansions, and passthrough rows.
 
 ```bash
-skim stats                       # All-time dashboard (cost estimates always shown)
+skim stats                       # All-time net ledger
 skim stats --since 7d            # Last 7 days
-skim stats --format json         # Machine-readable output
-skim stats --verbose             # Include parse quality details
-skim stats --clear               # Reset analytics data
+skim stats --detail command      # Up to 25 command rows
+skim stats --format json         # One line with version: 1
+skim stats --verbose             # Add the earlier dashboard sections
+skim stats --clear               # Delete all analytics data
 ```
+
+Use `--detail command`, `--detail project` or `--detail session` to show up to 25 rows in that section. The JSON output adds `ledger` and `counts` and omits `by_original_cmd`. The ledger also shows the token size of the built-in guidance and an estimate across recorded sessions.
+
+The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. `--show-stats` still uses the whole input.
+
+`skim stats` opens the database read-only. It creates no file and deletes no row. Only `skim stats --clear` writes to the database. If no database exists, `skim stats` shows the empty ledger. An unknown flag or invalid value exits 1 with a usage line on stderr.
 
 **Environment variables:**
 
@@ -748,7 +755,7 @@ skim stats --clear               # Reset analytics data
 | `SKIM_ANALYTICS_DB` | Override analytics database path |
 | `SKIM_DEPTH` | Set by skim. Do not set it yourself. It counts the skim processes in one chain of starts. When the count is more than 32, skim prints one error line and exits with status 126 |
 
-Analytics recording is fire-and-forget (non-blocking) and does not affect command performance. Data is automatically pruned after 90 days.
+Skim records analytics in the background. The recorder checks for rows older than 90 days and deletes them at most once per day.
 
 ## Security
 
@@ -866,7 +873,7 @@ cargo bench
 
 ✅ **Analytics & Intelligence:**
 - `skim heatmap` — git history risk analysis: a short ranked view, `--detail` sections, per-file cards and a token-bounded `--map`
-- `skim stats` — persistent SQLite dashboard with cost estimation
+- `skim stats` — net token ledger of 30 lines or fewer, with detail views, JSON and cost estimates
 - `skim discover` — missed optimization finder across agent sessions
 - `skim learn` — CLI error pattern detection and correction rules
 
