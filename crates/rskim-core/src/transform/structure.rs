@@ -17,6 +17,7 @@
 //! structure-mode fixtures. Do not narrow the range again until something that
 //! runs in CI measures it per language.
 
+use crate::markdown_section::{Heading, HeadingWalk, collect_markdown_headings};
 use crate::transform::compute_line_starts;
 use crate::transform::minimal::{MAX_AST_DEPTH, MAX_AST_NODES};
 use crate::transform::truncate::NodeSpan;
@@ -24,9 +25,6 @@ use crate::transform::utils::{FunctionNodeTypes, to_static_node_kind};
 use crate::{Language, Result, SkimError, TransformConfig};
 use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
-
-/// Maximum number of markdown headers to prevent memory exhaustion
-const MAX_MARKDOWN_HEADERS: usize = 10_000;
 
 /// Transform to structure-only (strip implementations)
 ///
@@ -550,123 +548,47 @@ pub(crate) fn extract_markdown_headers_with_spans(
     min_level: u32,
     max_level: u32,
 ) -> Result<(String, Vec<NodeSpan>, Vec<usize>)> {
-    // Headers: (text, node_kind, source_start_line_1indexed)
-    let mut headers: Vec<(String, &'static str, usize)> = Vec::new();
-    let root = tree.root_node();
-
-    let mut visit_stack = vec![(0_usize, root)];
-
-    while let Some((depth, node)) = visit_stack.pop() {
-        if depth > MAX_AST_DEPTH {
-            return Err(SkimError::ParseError(format!(
-                "Maximum markdown depth exceeded: {} (possible malicious input)",
-                MAX_AST_DEPTH
-            )));
-        }
-
-        // Markdown-header count over the cap: a legitimate but very large document.
-        // Signal a complexity limit so the dispatcher degrades to passthrough. (#317)
-        if headers.len() > MAX_MARKDOWN_HEADERS {
-            return Err(SkimError::ComplexityLimit {
-                what: "markdown headers",
-                count: headers.len(),
-                max: MAX_MARKDOWN_HEADERS,
-            });
-        }
-
-        let node_type = node.kind();
-
-        if node_type == "atx_heading" {
-            let mut cursor = node.walk();
-            let marker = node.children(&mut cursor).find(|child| {
-                child.kind().starts_with("atx_h") && child.kind().ends_with("_marker")
-            });
-
-            if let Some(marker) = marker {
-                let marker_kind = marker.kind();
-                let level = marker_kind
-                    .chars()
-                    .find(|c| c.is_ascii_digit())
-                    .and_then(|c| c.to_digit(10))
-                    .unwrap_or(1);
-
-                if level >= min_level && level <= max_level {
-                    let header_text = node.utf8_text(source.as_bytes()).map_err(|e| {
-                        SkimError::ParseError(format!("UTF-8 error in header: {}", e))
-                    })?;
-                    let source_start_line = node.start_position().row + 1;
-                    headers.push((header_text.to_string(), "atx_heading", source_start_line));
-                }
-            }
-        } else if node_type == "setext_heading" {
-            let mut cursor = node.walk();
-            let underline = node.children(&mut cursor).find(|child| {
-                let kind = child.kind();
-                kind == "setext_h1_underline" || kind == "setext_h2_underline"
-            });
-
-            let level = if let Some(underline_node) = underline {
-                if underline_node.kind() == "setext_h1_underline" {
-                    1
-                } else {
-                    2
-                }
-            } else {
-                1
-            };
-
-            if level >= min_level && level <= max_level {
-                let header_text = node.utf8_text(source.as_bytes()).map_err(|e| {
-                    SkimError::ParseError(format!("UTF-8 error in setext header: {}", e))
-                })?;
-                let source_start_line = node.start_position().row + 1;
-                headers.push((header_text.to_string(), "setext_heading", source_start_line));
-            }
-        }
-
-        let mut child_cursor = node.walk();
-        for child in node.children(&mut child_cursor) {
-            visit_stack.push((depth + 1, child));
-        }
+    let HeadingWalk { headings, stop } =
+        collect_markdown_headings(source, tree, min_level, max_level);
+    if let Some(error) = stop {
+        return Err(error);
     }
 
-    // Sort headers into document order (ascending source start line).
-    // The LIFO visit_stack produces children in reverse sibling order, so without
-    // this sort siblings appear reversed in output.  Stable sort ensures that
-    // setext headings (which share a start line with their underline) remain in
-    // insertion order when source lines are equal (in practice, distinct headers
-    // always have distinct start lines).
-    // A1 invariant: output is now in document order; texts/spans/source_line_map
-    // are all derived from the sorted slice so they remain consistent.
-    headers.sort_by_key(|h| h.2);
-
     // Build text, spans, and source line map
-    let mut spans = Vec::with_capacity(headers.len());
+    let mut spans = Vec::with_capacity(headings.len());
     let mut source_line_map: Vec<usize> = Vec::new();
     let mut current_output_line = 0;
 
-    let texts: Vec<String> = headers
+    let texts: Vec<&str> = headings
         .into_iter()
-        .map(|(text, kind, source_start_line)| {
-            let line_count = text.lines().count().max(1);
-            // ADR-011 source-space marker counts: the header text is verbatim
-            // source, so this span shows `line_count` consecutive source lines
-            // starting at `source_start_line` (1-indexed here, 0-indexed in the
-            // span). This mirrors the source_line_map built just below.
-            let source_first_line = source_start_line.saturating_sub(1);
-            spans.push(NodeSpan::with_source(
-                current_output_line..current_output_line + line_count,
-                kind,
-                source_first_line..source_first_line.saturating_add(line_count),
-            ));
-            // Map each output line to consecutive source lines from source_start_line.
-            // ATX headings are always 1 line; setext headings span 2 lines (text + underline).
-            for i in 0..line_count {
-                source_line_map.push(source_start_line + i);
-            }
-            current_output_line += line_count;
-            text
-        })
+        .map(
+            |Heading {
+                 text,
+                 kind,
+                 start_row,
+                 ..
+             }| {
+                let source_start_line = start_row + 1;
+                let line_count = text.lines().count().max(1);
+                // ADR-011 source-space marker counts: the header text is verbatim
+                // source, so this span shows `line_count` consecutive source lines
+                // starting at `source_start_line` (1-indexed here, 0-indexed in the
+                // span). This mirrors the source_line_map built just below.
+                let source_first_line = source_start_line.saturating_sub(1);
+                spans.push(NodeSpan::with_source(
+                    current_output_line..current_output_line + line_count,
+                    kind,
+                    source_first_line..source_first_line.saturating_add(line_count),
+                ));
+                // Map each output line to consecutive source lines from source_start_line.
+                // ATX headings are always 1 line; setext headings span 2 lines (text + underline).
+                for i in 0..line_count {
+                    source_line_map.push(source_start_line + i);
+                }
+                current_output_line += line_count;
+                text
+            },
+        )
         .collect();
 
     Ok((texts.join("\n"), spans, source_line_map))

@@ -58,6 +58,15 @@ fn many_rust_functions(count: usize) -> String {
         .collect()
 }
 
+#[test]
+fn markdown_headings_are_not_code_declarations() {
+    let source = "# Install\n\nUsage\n-----\n\n> ## Example\n";
+    let scan = scan(Language::Markdown, "md", source);
+
+    assert!(scan.decls.is_empty(), "{:?}", scan.decls);
+    assert!(!scan.truncated);
+}
+
 // ============================================================================
 // TP-44: declarations gives name, kind, name range and row range
 // ============================================================================

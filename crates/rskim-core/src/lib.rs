@@ -47,6 +47,8 @@ pub use ast_walk::{
 };
 
 pub use decl::{DeclScan, Declaration, declarations, enclosing_declaration};
+pub use markdown_section::markdown_sections;
+pub use parser::grammar_limits::MARKDOWN_NESTING_WHAT;
 
 /// Elision-marker vocabulary shared with the CLI so every truncation path
 /// spells the marker the same way (ADR-011 class 1).
@@ -87,6 +89,7 @@ pub fn node_kind_priority(kind: &str) -> u8 {
 
 pub mod ast_walk;
 mod decl;
+mod markdown_section;
 mod parser;
 mod transform;
 mod types;
