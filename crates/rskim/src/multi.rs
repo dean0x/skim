@@ -25,7 +25,8 @@ use crate::output::{
     run_trailer_line, run_view_marker, within_output_limit,
 };
 use crate::process::{
-    ProcessOptions, ProcessResult, process_file, report_token_stats, run_budget_applies,
+    ProcessOptions, ProcessResult, line_segments, process_file, report_token_stats,
+    run_budget_applies,
 };
 use crate::run_budget::{
     Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, core_cut_share, plan_char_cut, plan_cut,
@@ -404,7 +405,11 @@ fn make_piece<'a>(
         // Raw cuts keep the hint and always end the marker with a newline.
         let mut marker = elision_marker_line(
             language,
-            output.lines().count(),
+            if raw {
+                line_segments(&output).count()
+            } else {
+                output.lines().count()
+            },
             ElidedSide::Truncated,
             raw.then_some(ELISION_HINT),
         );
