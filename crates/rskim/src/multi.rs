@@ -1195,30 +1195,18 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
         // direction), which is worse than the mis-attribution it would fix. The
         // rows still feed the continuity series through `raw_tokens` /
         // `compressed_tokens`, and still record `served`.
+        let window = crate::process::raw_window(process_options.mode, process_options.trunc);
         let rows: Vec<crate::analytics::FileOpRow> = results
             .into_iter()
             .filter_map(|(path, result)| {
-                let pr = result.ok()?; // skip Err entries
+                let pr = result.ok()?;
                 let served = pr.served;
-                let counts = match (pr.original_tokens, pr.transformed_tokens) {
-                    (Some(raw), Some(comp)) => {
-                        // --show-stats (or count-carrying cache hit): counts already known.
-                        crate::analytics::FileCounts::Known {
-                            raw,
-                            compressed: comp,
-                        }
-                    }
-                    _ => {
-                        // Plain run / cold cache: tokenize off the main thread.
-                        // F14: if the file is deleted/changed between here and the
-                        // background re-read, read_source returns Err → row silently
-                        // skipped; sibling rows still recorded.
-                        crate::analytics::FileCounts::Tokenize {
-                            raw: crate::analytics::RawSource::Reread(path.clone()),
-                            compressed: pr.output,
-                        }
-                    }
-                };
+                let counts = crate::analytics::FileCounts::for_read(
+                    (pr.original_tokens, pr.transformed_tokens),
+                    window,
+                    pr.output,
+                    || Some(crate::analytics::RawSource::Reread(path.clone())),
+                )?;
                 Some(crate::analytics::FileOpRow {
                     counts,
                     original_cmd: format!("skim {}", path.display()),

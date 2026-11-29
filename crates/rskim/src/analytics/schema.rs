@@ -77,6 +77,34 @@ const DELIVERED_SERIES_OPENED_AT: &str = "delivered_series_opened_at";
 /// database, which cannot happen without something having dropped them.
 pub(super) const DELIVERED_SERIES_RESET_AT: &str = "delivered_series_reset_at";
 
+const RAW_BASIS_COLUMNS: &[(&str, &str)] =
+    &[("raw_basis", "TEXT"), ("window_raw_tokens", "INTEGER")];
+const RAW_BASIS_OPENED_AT: &str = "raw_basis_opened_at";
+pub(super) const RAW_BASIS_RESET_AT: &str = "raw_basis_reset_at";
+
+/// An additive series has its own set of columns and marks. A rebuild can
+/// drop one series without changing the other.
+struct ColumnSet {
+    columns: &'static [(&'static str, &'static str)],
+    opened_key: &'static str,
+    reset_key: &'static str,
+    label: &'static str,
+}
+
+const DELIVERED_COST_SET: ColumnSet = ColumnSet {
+    columns: DELIVERED_COST_COLUMNS,
+    opened_key: DELIVERED_SERIES_OPENED_AT,
+    reset_key: DELIVERED_SERIES_RESET_AT,
+    label: "delivered-cost",
+};
+
+const RAW_BASIS_SET: ColumnSet = ColumnSet {
+    columns: RAW_BASIS_COLUMNS,
+    opened_key: RAW_BASIS_OPENED_AT,
+    reset_key: RAW_BASIS_RESET_AT,
+    label: "raw-basis",
+};
+
 /// Run all database migrations.
 ///
 /// # Two idioms live here and they are NOT interchangeable
@@ -156,9 +184,8 @@ fn run_versioned_migrations(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The presence-gated reconcile for the [`DELIVERED_COST_COLUMNS`]: add
-/// whichever `token_savings` lacks, claim no `user_version`, and record the
-/// reconcile in `analytics_meta` so a later silent loss stays recoverable.
+/// Add missing columns for each series without a `user_version` stamp.
+/// Store each series' marks in `analytics_meta` so they survive a rebuild.
 ///
 /// Idempotent and order-independent, which is what makes it correct at ANY
 /// version — the property the comment block in the body exists to justify, and
@@ -208,7 +235,7 @@ fn reconcile_additive_columns(conn: &Connection) -> anyhow::Result<()> {
     // a NAME is not a contract. The gate therefore matches name AND declared
     // type and refuses a same-named column of another type rather than writing
     // skim's measurements into another lineage's quantity — see
-    // `apply_delivered_cost_columns`.
+    // `apply_columns`.
     //
     // ALSO NOT DONE HERE, deliberately: no `bail!` when `version` exceeds what
     // this build knows. Adopting `ticket/306`'s forward guard here would turn
@@ -235,7 +262,7 @@ fn reconcile_additive_columns(conn: &Connection) -> anyhow::Result<()> {
     // on the next open, `query_summary` reports `rows = 0`, and
     // `render_delivered` returns early on zero rows, so the dashboard just
     // stops printing the delivered line. Silent series reset — which is why
-    // `note_delivered_columns_reconciled` leaves a mark OUTSIDE `token_savings`
+    // `note_columns_reconciled` leaves a mark OUTSIDE `token_savings`
     // where a rebuild of that table cannot reach it.
     //
     // (Not hypothetical: the live 151 MB database's `token_savings` is already
@@ -279,14 +306,13 @@ fn reconcile_additive_columns(conn: &Connection) -> anyhow::Result<()> {
     // failing forever into the silent `persist_record` discard, whereas this
     // costs a one-time drop that the presence-gate then self-heals.
     //
-    // THE MERGE-TIME FIX IS ONE LINE OF DILIGENCE: carry `notice_tokens`,
-    // `notice_bytes` and `served` in the rebuild's CREATE list and in BOTH
-    // halves of its `INSERT ... SELECT`. A rebuild that forgets them does not
-    // fail — it deletes.
+    // A rebuild must carry both additive column sets in its CREATE list and
+    // in both halves of its INSERT ... SELECT. A rebuild that omits a set
+    // discards its values. Reconcile records a separate reset for each set.
     //
     // And the obligation runs both ways: **every column a rebuild adds must be
     // nullable or carry a `DEFAULT`, or this lineage's INSERT dies silently.**
-    // `AnalyticsDb::record` names a fixed 15 columns and omits every column it
+    // `AnalyticsDb::record` names a fixed 17 columns and omits every column it
     // does not know about, so a `NOT NULL` column with no `DEFAULT` makes that
     // statement violate a constraint on every row, forever, into
     // `persist_record`'s discard. Nothing self-heals it — unlike the drop
@@ -300,8 +326,10 @@ fn reconcile_additive_columns(conn: &Connection) -> anyhow::Result<()> {
     // file, not a rule anything enforces, which is why it is written down here
     // rather than relied on.)
     require_table(conn, "token_savings")?;
-    let added = add_missing_delivered_cost_columns(conn)?;
-    note_delivered_columns_reconciled(conn, &added)?;
+    for set in [&DELIVERED_COST_SET, &RAW_BASIS_SET] {
+        let added = add_missing_columns(conn, set)?;
+        note_columns_reconciled(conn, set, &added)?;
+    }
 
     Ok(())
 }
@@ -373,16 +401,10 @@ fn declared_columns(conn: &Connection) -> anyhow::Result<Vec<(String, String)>> 
     Ok(columns)
 }
 
-/// Add any [`DELIVERED_COST_COLUMNS`] the `token_savings` table does not
-/// already have.
-///
-/// Returns the columns added by THIS call, so a test can assert the second pass
-/// is a no-op rather than inferring idempotence from the absence of an error,
-/// and so [`note_delivered_columns_reconciled`] can tell a first reconcile from
-/// a re-add.
-fn add_missing_delivered_cost_columns(conn: &Connection) -> anyhow::Result<Vec<&'static str>> {
+/// Add the missing columns in this set. Return only the columns this call adds.
+fn add_missing_columns(conn: &Connection, set: &ColumnSet) -> anyhow::Result<Vec<&'static str>> {
     let existing = declared_columns(conn)?;
-    apply_delivered_cost_columns(conn, &existing)
+    apply_columns(conn, set, &existing)
 }
 
 /// The gate itself, taking the `PRAGMA table_info` snapshot as an argument.
@@ -391,16 +413,15 @@ fn add_missing_delivered_cost_columns(conn: &Connection) -> anyhow::Result<Vec<&
 /// case, and it is unreachable through the combined function on one connection.
 ///
 /// The `ALTER` statements interpolate `name`/`ty` because SQLite does not bind
-/// identifiers; both come from the [`DELIVERED_COST_COLUMNS`] const, so no
-/// caller-supplied text reaches the statement. The table name is a literal here
-/// for the same reason — it is not a parameter of this function and cannot
-/// become one.
-fn apply_delivered_cost_columns(
+/// identifiers. Both come from a private constant column set. The table name
+/// is a literal. No input from outside the program reaches the statement.
+fn apply_columns(
     conn: &Connection,
+    set: &ColumnSet,
     existing: &[(String, String)],
 ) -> anyhow::Result<Vec<&'static str>> {
     let mut added = Vec::new();
-    for (name, ty) in DELIVERED_COST_COLUMNS {
+    for (name, ty) in set.columns {
         // Name match is case-INSENSITIVE because SQLite identifiers are: a
         // byte-exact gate reads `Notice_Tokens` as absent and then hands SQLite
         // an `ALTER` it rejects as a duplicate, which since the tolerance below
@@ -422,12 +443,13 @@ fn apply_delivered_cost_columns(
             // nothing rather than write into something unverified.
             anyhow::bail!(
                 "analytics: token_savings.{found_name} in database {} is declared \
-                 {found_ty}, but the delivered-cost column {name} requires {ty}. A \
+                 {found_ty}, but the {} column {name} requires {ty}. A \
                  same-named column of another type belongs to another lineage; \
                  adopting it would publish its quantity as skim's measurement. \
                  Remedy: rename or drop token_savings.{found_name}, or point \
                  `SKIM_ANALYTICS_DB` at a different database.",
                 database_label(conn),
+                set.label,
             );
         }
         match conn.execute_batch(&format!(
@@ -498,8 +520,9 @@ fn is_duplicate_column(err: &rusqlite::Error) -> bool {
 /// leaves the loser having created only a subset. That trades a missed mark in
 /// the narrow case of two processes splitting the re-add for never claiming a
 /// reset that did not happen.
-fn note_delivered_columns_reconciled(
+fn note_columns_reconciled(
     conn: &Connection,
+    set: &ColumnSet,
     added: &[&'static str],
 ) -> anyhow::Result<()> {
     // `analytics_meta`'s own rung is v2, and every rung is skipped on a database
@@ -519,7 +542,7 @@ fn note_delivered_columns_reconciled(
 
     let already_noted: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM analytics_meta WHERE key = ?1)",
-        [DELIVERED_SERIES_OPENED_AT],
+        [set.opened_key],
         |row| row.get(0),
     )?;
 
@@ -528,19 +551,19 @@ fn note_delivered_columns_reconciled(
     if !already_noted {
         conn.execute(
             "INSERT OR IGNORE INTO analytics_meta (key, value) VALUES (?1, ?2)",
-            rusqlite::params![DELIVERED_SERIES_OPENED_AT, now],
+            rusqlite::params![set.opened_key, now],
         )?;
         return Ok(());
     }
 
-    if added.len() == DELIVERED_COST_COLUMNS.len() {
+    if added.len() == set.columns.len() {
         // The opening timestamp is left alone: it records when the series first
         // opened, which the reset did not change. `OR REPLACE` on the reset key
         // keeps the MOST RECENT reset, since only the latest one bounds what
         // survives.
         conn.execute(
             "INSERT OR REPLACE INTO analytics_meta (key, value) VALUES (?1, ?2)",
-            rusqlite::params![DELIVERED_SERIES_RESET_AT, now],
+            rusqlite::params![set.reset_key, now],
         )?;
     }
 
@@ -639,7 +662,7 @@ mod tests {
         run_migrations(&conn).unwrap();
         let version_after_first = user_version(&conn);
 
-        let added = add_missing_delivered_cost_columns(&conn).unwrap();
+        let added = add_missing_columns(&conn, &DELIVERED_COST_SET).unwrap();
         assert!(added.is_empty(), "second pass added {added:?}");
 
         run_migrations(&conn).unwrap();
@@ -782,14 +805,14 @@ mod tests {
             "fixture: the loser must snapshot the table BEFORE the columns exist"
         );
 
-        let won = add_missing_delivered_cost_columns(&winner).unwrap();
+        let won = add_missing_columns(&winner, &DELIVERED_COST_SET).unwrap();
         assert_eq!(
             won.len(),
             DELIVERED_COST_COLUMNS.len(),
             "fixture: the winner must add all three"
         );
 
-        let lost = apply_delivered_cost_columns(&loser, &stale).unwrap();
+        let lost = apply_columns(&loser, &DELIVERED_COST_SET, &stale).unwrap();
         assert!(
             lost.is_empty(),
             "the loser must add nothing and must not error; got {lost:?}"
@@ -935,6 +958,71 @@ mod tests {
             Some(opened),
             "the original opening must survive the reset rather than be overwritten"
         );
+    }
+
+    #[test]
+    fn raw_basis_columns_open_at_the_current_version_and_stay_open() {
+        for version in [3, 5] {
+            let conn = Connection::open_in_memory().unwrap();
+            if version == 5 {
+                run_versioned_migrations(&conn).unwrap();
+                conn.execute_batch("PRAGMA user_version = 5;").unwrap();
+            }
+
+            run_migrations(&conn).unwrap();
+            let opened = meta(&conn, "raw_basis_opened_at").expect("opening recorded");
+            run_migrations(&conn).unwrap();
+
+            let cols = declared_columns(&conn).unwrap();
+            assert!(cols.contains(&("raw_basis".into(), "TEXT".into())));
+            assert!(cols.contains(&("window_raw_tokens".into(), "INTEGER".into())));
+            assert_eq!(user_version(&conn), version);
+            assert_eq!(meta(&conn, "raw_basis_opened_at"), Some(opened));
+            assert_eq!(meta(&conn, "raw_basis_reset_at"), None);
+        }
+    }
+
+    #[test]
+    fn rebuild_of_only_raw_basis_columns_leaves_only_a_raw_basis_reset_mark() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let opened = meta(&conn, "raw_basis_opened_at");
+        conn.execute_batch(
+            "ALTER TABLE token_savings DROP COLUMN raw_basis;
+             ALTER TABLE token_savings DROP COLUMN window_raw_tokens;",
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        assert!(meta(&conn, "raw_basis_reset_at").is_some());
+        assert_eq!(meta(&conn, "raw_basis_opened_at"), opened);
+        assert_eq!(meta(&conn, DELIVERED_SERIES_RESET_AT), None);
+        assert_eq!(user_version(&conn), 3);
+        let cols = columns(&conn);
+        assert!(cols.iter().any(|c| c == "raw_basis"));
+        assert!(cols.iter().any(|c| c == "window_raw_tokens"));
+    }
+
+    #[test]
+    fn raw_basis_column_with_wrong_type_is_refused_with_remedy() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_versioned_migrations(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE token_savings ADD COLUMN raw_basis INTEGER;")
+            .unwrap();
+
+        let err = run_migrations(&conn).unwrap_err().to_string();
+
+        assert!(err.contains("raw_basis in database"), "{err}");
+        assert!(
+            err.contains("raw-basis column raw_basis requires TEXT"),
+            "{err}"
+        );
+        assert!(
+            err.contains("Remedy: rename or drop token_savings.raw_basis"),
+            "{err}"
+        );
+        assert_eq!(meta(&conn, "raw_basis_opened_at"), None);
     }
 
     /// NULL and 0 must stay distinguishable — "not measured in this regime"

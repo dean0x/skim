@@ -151,6 +151,25 @@ pub(crate) struct TokenSavingsRecord {
     pub(crate) session_id: Option<String>,
     /// `Delivery::default()` on every path that takes no such measurement.
     pub(crate) delivery: Delivery,
+    pub(crate) basis: RawBasis,
+}
+
+/// Raw token baseline for a file row. Subcommands have no file baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RawBasis {
+    NotRecorded,
+    Whole,
+    Window { tokens: usize },
+}
+
+impl RawBasis {
+    fn columns(self) -> (Option<&'static str>, Option<usize>) {
+        match self {
+            Self::NotRecorded => (None, None),
+            Self::Whole => (Some("whole"), None),
+            Self::Window { tokens } => (Some("window"), Some(tokens)),
+        }
+    }
 }
 
 // ============================================================================
@@ -701,7 +720,7 @@ impl AnalyticsDb {
     /// The `original_cmd` field is truncated to [`Self::MAX_CMD_LEN`] characters
     /// before storage to bound database row size.
     ///
-    /// # This INSERT names a FIXED 15 columns, and that is a dependency
+    /// # This INSERT names a FIXED 17 columns, and that is a dependency
     ///
     /// It omits every column it does not know about, which is safe only while
     /// each of those is nullable or carries a `DEFAULT`. Nothing in this build
@@ -727,9 +746,10 @@ impl AnalyticsDb {
         } else {
             &r.original_cmd
         };
+        let (raw_basis, window_raw_tokens) = r.basis.columns();
         self.conn.execute(
-            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             rusqlite::params![
                 r.timestamp,
                 r.command_type.as_str(),
@@ -748,6 +768,8 @@ impl AnalyticsDb {
                 r.delivery.notice_tokens.map(|n| n as i64),
                 r.delivery.notice_bytes.map(|n| n as i64),
                 r.delivery.served.map(Served::as_str),
+                raw_basis,
+                window_raw_tokens.map(|n| n as i64),
             ],
         )?;
         Ok(())
@@ -1107,42 +1129,6 @@ impl AnalyticsDb {
                 [now as i64],
             );
         }
-    }
-
-    /// Delete records where compressed_tokens > raw_tokens (invalid data from
-    /// pre-fix versions that did not clamp at recording time).
-    ///
-    /// Gated behind an `analytics_meta` sentinel key `invalid_records_cleaned`
-    /// so the DELETE only runs once, not on every `skim stats` invocation.
-    /// After cleaning, the sentinel is written so subsequent calls are no-ops.
-    pub(crate) fn clean_invalid_records(&self) -> anyhow::Result<usize> {
-        // Check sentinel — if already cleaned, skip the full table scan.
-        let already_cleaned: bool = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM analytics_meta WHERE key = 'invalid_records_cleaned'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            > 0;
-
-        if already_cleaned {
-            return Ok(0);
-        }
-
-        let count = self.conn.execute(
-            "DELETE FROM token_savings WHERE compressed_tokens > raw_tokens",
-            [],
-        )?;
-
-        // Write sentinel so this never runs again.
-        let _ = self.conn.execute(
-            "INSERT OR REPLACE INTO analytics_meta (key, value) VALUES ('invalid_records_cleaned', 1)",
-            [],
-        );
-
-        Ok(count)
     }
 
     /// Query per-session statistics grouped by session_id.
@@ -1505,6 +1491,7 @@ fn record_fire_and_forget(
             // exist here, and commit 14's build-family marker is deliberately
             // NOT charged. Nothing was measured, so nothing is claimed.
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
         };
         persist_record(&record);
     }));
@@ -1570,8 +1557,56 @@ pub(crate) enum RawSource {
 pub(crate) enum FileCounts {
     /// `--show-stats` or count-carrying cache hit: counts already computed, no re-work.
     Known { raw: usize, compressed: usize },
-    /// Plain run / cold cache: tokenize raw + compressed off the main thread.
-    Tokenize { raw: RawSource, compressed: String },
+    /// Count delivered text, whole raw text and any raw window off the main thread.
+    Tokenize {
+        raw: RawSource,
+        compressed: String,
+        window: Option<crate::process::RawWindow>,
+    },
+}
+
+impl FileCounts {
+    /// Use known counts only if they cover all the measurements for this row.
+    pub(crate) fn for_read(
+        known: (Option<usize>, Option<usize>),
+        window: Option<crate::process::RawWindow>,
+        compressed: String,
+        raw_source: impl FnOnce() -> Option<RawSource>,
+    ) -> Option<Self> {
+        match (known, window) {
+            ((Some(raw), Some(compressed)), None) => Some(Self::Known { raw, compressed }),
+            _ => Some(Self::Tokenize {
+                raw: raw_source()?,
+                compressed,
+                window,
+            }),
+        }
+    }
+
+    /// Resolve counts on the worker. Skip a file if its source cannot be read.
+    fn measure(self) -> Option<(usize, usize, RawBasis)> {
+        match self {
+            Self::Known { raw, compressed } => Some((raw, compressed, RawBasis::Whole)),
+            Self::Tokenize {
+                raw,
+                compressed,
+                window,
+            } => {
+                let text = match raw {
+                    RawSource::Reread(path) => crate::process::read_source(&path).ok()?,
+                    RawSource::Inline(text) => text,
+                };
+                let basis = window.map_or(RawBasis::Whole, |window| RawBasis::Window {
+                    tokens: count_tokens_bounded(window.slice(&text)),
+                });
+                Some((
+                    count_tokens_bounded(&text),
+                    count_tokens_bounded(&compressed),
+                    basis,
+                ))
+            }
+        }
+    }
 }
 
 /// Per-file data for a single analytics row.
@@ -1711,21 +1746,7 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
         let records: Vec<TokenSavingsRecord> = rows
             .into_par_iter()
             .filter_map(|r| {
-                let (raw, comp) = match r.counts {
-                    FileCounts::Known { raw, compressed } => (raw, compressed),
-                    FileCounts::Tokenize { raw, compressed } => {
-                        let text = match raw {
-                            // Best-effort: skip row on read or UTF-8 error.
-                            // This also naturally rejects TOCTOU-grown files (size guard
-                            // in read_source rejects anything over the 50 MB limit).
-                            RawSource::Reread(p) => crate::process::read_source(&p).ok()?,
-                            RawSource::Inline(s) => s,
-                        };
-                        let raw_tok = count_tokens_bounded(&text);
-                        let comp_tok = count_tokens_bounded(&compressed);
-                        (raw_tok, comp_tok)
-                    }
-                };
+                let (raw, comp, basis) = r.counts.measure()?;
                 // Where a cost is measured at all, it is measured off the very
                 // String the emitter wrote to stderr, so it is the emitted cost
                 // rather than a second estimate of it — and it is tokenised
@@ -1756,6 +1777,7 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
                     parse_tier: r.parse_tier,
                     session_id: common.session_id.clone(),
                     delivery,
+                    basis,
                 })
             })
             .collect();
@@ -1876,6 +1898,7 @@ pub(crate) fn try_record_command_with_counts(
             parse_tier: rec.parse_tier.map(str::to_string),
             session_id: rec.session_id.map(str::to_string),
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
         },
     );
 }
@@ -1916,6 +1939,55 @@ mod tests {
             parse_tier: None,
             session_id: None,
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
+        }
+    }
+
+    #[test]
+    fn window_counts_use_raw_text_even_when_display_counts_are_known() {
+        let raw = "first line\nsecond line\n";
+        let counts = FileCounts::for_read(
+            (Some(123), Some(456)),
+            crate::process::raw_window(
+                rskim_core::Mode::Full,
+                crate::cascade::TruncationOptions {
+                    max_lines: Some(1),
+                    ..Default::default()
+                },
+            ),
+            "served".into(),
+            || Some(RawSource::Inline(raw.into())),
+        )
+        .unwrap();
+
+        assert_eq!(
+            counts.measure(),
+            Some((
+                tokens::count_tokens(raw).unwrap(),
+                tokens::count_tokens("served").unwrap(),
+                RawBasis::Window {
+                    tokens: tokens::count_tokens("first line\n").unwrap()
+                },
+            ))
+        );
+    }
+
+    #[test]
+    fn token_budget_with_line_limits_still_counts_the_whole_raw_text() {
+        for (max_lines, last_lines) in [(Some(5), None), (None, Some(5))] {
+            let window = crate::process::raw_window(
+                rskim_core::Mode::Full,
+                crate::cascade::TruncationOptions {
+                    max_lines,
+                    last_lines,
+                    token_budget: Some(100),
+                    ..Default::default()
+                },
+            );
+            let counts =
+                FileCounts::for_read((Some(123), Some(45)), window, String::new(), || None)
+                    .expect("whole reads can use known counts without the raw text");
+            assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole)));
         }
     }
 
@@ -2308,28 +2380,6 @@ mod tests {
     // ========================================================================
     // savings_percentage underflow guard tests
     // ========================================================================
-
-    #[test]
-    fn test_clean_invalid_records() {
-        let (db, _tmp) = test_db();
-        // Insert a valid record
-        db.record(&sample_record()).unwrap();
-        // Insert an invalid record directly (compressed > raw)
-        db.conn
-            .execute(
-                "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path)
-                 VALUES (1711300000, 'file', 'test', 10, 20, -100.0, 5, '/tmp')",
-                [],
-            )
-            .unwrap();
-        let cleaned = db.clean_invalid_records().unwrap();
-        assert_eq!(cleaned, 1, "should remove exactly the 1 invalid record");
-        let summary = db.query_summary(None).unwrap();
-        assert_eq!(
-            summary.invocations, 1,
-            "only the valid record should remain"
-        );
-    }
 
     #[test]
     fn test_query_negative_savings_returns_zero() {
@@ -2930,6 +2980,7 @@ mod tests {
             parse_tier: None,
             session_id: None,
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
         };
         db.record(&record).unwrap();
 
@@ -3032,6 +3083,7 @@ mod tests {
                 parse_tier: None,
                 session_id: None,
                 delivery: Delivery::default(),
+                basis: RawBasis::NotRecorded,
             };
             db.record(&r).unwrap();
         }

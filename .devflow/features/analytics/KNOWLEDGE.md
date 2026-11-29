@@ -65,9 +65,11 @@ The mutex is poison-recovered (`into_inner()`) so a prior thread panic does not 
 
 ### Rule 4: FileCounts determines whether the background thread re-reads disk
 
-`FileCounts::Known { raw, compressed }` — counts were already computed (e.g. `--show-stats` was on, or a count-carrying cache hit). No re-read, no double tokenization work.
+`FileCounts::Known { raw, compressed }` uses existing whole-input counts from `--show-stats` or the cache. It does not read or count the text again.
 
-`FileCounts::Tokenize { raw: RawSource, compressed }` — plain run / cold cache. For single files the background thread re-reads the file via `read_source`. For stdin the raw buffer is captured in `ProcessResult.stdin_raw` (stdin cannot be re-read) and moved as `RawSource::Inline`. TOCTOU: if the file is deleted or grown past the 50 MB guard between the main-thread run and the background re-read, `read_source` returns `Err` and the row is silently dropped via `filter_map`. Sibling rows in the same batch are unaffected.
+`FileCounts::Tokenize { raw, compressed, window }` counts the text on the worker. The worker reads files through `read_source`. It uses `ProcessResult.stdin_raw` for stdin. If a file read fails, the worker skips that row and keeps the other rows.
+
+Full-mode reads with `--max-lines` or `--last-lines` and no token budget record `raw_basis = 'window'`. The worker counts the requested raw lines, with no marker, in `window_raw_tokens`. `raw_tokens` and `--show-stats` still use the whole input. Other file rows use `raw_basis = 'whole'` and a NULL window. Subcommand rows leave both columns NULL.
 
 ### Rule 5: Parallel tokenization, serial persist
 
@@ -107,13 +109,13 @@ All cache subsystems (parser cache, tee output, hook.log, default analytics.db p
 
 `session_id` on `TokenSavingsRecord` is nullable (schema v3 `ALTER TABLE … ADD COLUMN session_id TEXT`). Pre-v3 rows have NULL and are excluded from per-session average calculations.
 
-### Schema migrations — forward-only via PRAGMA user_version
+### Schema migrations
 
-Migrations in `schema::run_migrations` are guarded by `PRAGMA user_version` and run in ascending version order. Each is idempotent. A DB written by a newer version will have a higher `user_version` and no older migration will re-run. Current versions: v1 (token_savings table + indexes), v2 (analytics_meta table for prune tracking), v3 (session_id column + index).
+Versioned migrations run in ascending `PRAGMA user_version` order: v1 `token_savings`, v2 `analytics_meta`, and v3 `session_id`. The presence reconcile adds missing nullable columns without a version stamp. The delivered-cost set and the raw-basis set have separate marks in `analytics_meta`. If a rebuild drops a full set, the reconcile can restore its columns and mark the reset, but not restore its values.
 
-### Auto-pruning and DB growth bounds
+### Retention and database size
 
-`AnalyticsDb::maybe_prune()` runs after each `persist_record` call. It prunes rows older than 90 days, gated behind `analytics_meta` key `last_prune` so the full table scan only runs once per 24h. The `invalid_records_cleaned` sentinel in `analytics_meta` ensures a one-time cleanup of pre-fix rows where `compressed_tokens > raw_tokens` runs at most once.
+The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 days. The `last_prune` mark in `analytics_meta` limits this scan to once per 24 hours. The stats view preserves rows where the output costs more than the input.
 
 `original_cmd` is truncated to 500 bytes (UTF-8 boundary-safe) before INSERT to bound row size.
 

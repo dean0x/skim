@@ -52,14 +52,6 @@ pub(crate) fn run(
         return run_clear(&db);
     }
 
-    // Auto-clean: one-time self-healing for pre-fix corrupt records where
-    // compressed_tokens > raw_tokens.  Runs on concrete AnalyticsDb, reports
-    // to stderr so it never pollutes JSON stdout.
-    let cleaned = db.clean_invalid_records().unwrap_or(0);
-    if cleaned > 0 {
-        eprintln!("skim: cleaned {cleaned} invalid analytics record(s)");
-    }
-
     let since_ts = if let Some(s) = &since_str {
         let ts = parse_duration_ago(s)?.duration_since(UNIX_EPOCH)?.as_secs() as i64;
         Some(ts)

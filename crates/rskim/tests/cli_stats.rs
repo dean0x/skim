@@ -122,6 +122,32 @@ fn test_stats_clear() {
         .stdout(predicate::str::contains("Analytics data cleared"));
 }
 
+#[test]
+fn stats_preserves_recent_and_old_expansion_rows() {
+    let db = NamedTempFile::new().unwrap();
+    skim_stats_cmd(&db).arg("--clear").assert().success();
+    let conn = rusqlite::Connection::open(db.path()).unwrap();
+    conn.execute_batch(
+        "INSERT INTO token_savings
+           (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
+            savings_pct, duration_ms, project_path)
+         VALUES (unixepoch(), 'file', 'skim recent.ts', 10, 15, 0, 0, '/p'),
+                (1704067200, 'file', 'skim old.ts', 20, 30, 0, 0, '/p');",
+    )
+    .unwrap();
+
+    skim_stats_cmd(&db).assert().success();
+
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM token_savings WHERE compressed_tokens > raw_tokens",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 2, "stats must keep both expansion rows");
+}
+
 // ============================================================================
 // Cost estimate — always present in JSON output
 // ============================================================================

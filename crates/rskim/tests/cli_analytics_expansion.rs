@@ -63,6 +63,155 @@ fn read_stats_json(db: &NamedTempFile) -> serde_json::Value {
         .unwrap_or_else(|e| panic!("Expected valid JSON from skim stats: {e}\nstdout: {stdout}"))
 }
 
+type BasisRow = (String, usize, Option<String>, Option<usize>);
+
+fn basis_rows(db: &std::path::Path) -> Vec<BasisRow> {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .prepare(
+            "SELECT command_type, raw_tokens, raw_basis, window_raw_tokens
+             FROM token_savings ORDER BY original_cmd",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn window_fixture(prefix: &str) -> (String, String, String) {
+    let head = format!("// {prefix}\r\n").repeat(5);
+    let middle = "// middle\r\n".repeat(30);
+    let tail = "// a different tail\r\n".repeat(4) + "// no final newline";
+    (format!("{head}{middle}{tail}"), head, tail)
+}
+
+fn expected_window_row(raw: &str, window: &str) -> BasisRow {
+    let counter = rskim_tokens::Counter::new(rskim_tokens::Encoding::Cl100k).unwrap();
+    (
+        "file".into(),
+        counter.count(raw),
+        Some("window".into()),
+        Some(counter.count(window)),
+    )
+}
+
+fn basis_cmd(db: &std::path::Path) -> assert_cmd::Command {
+    let mut cmd = common::skim_with_analytics(db);
+    cmd.env("SKIM_CACHE_DIR", db.parent().unwrap())
+        .env_remove("SKIM_PASSTHROUGH");
+    cmd
+}
+
+#[test]
+fn full_file_head_and_tail_record_requested_raw_lines() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sample.ts");
+    let (raw, head, tail) = window_fixture("head");
+    std::fs::write(&path, &raw).unwrap();
+    for (flag, window) in [("--max-lines", head), ("--last-lines", tail)] {
+        let db = dir.path().join(format!("{flag}.db"));
+        basis_cmd(&db)
+            .arg(&path)
+            .args(["--no-cache", "--mode=full", flag, "5"])
+            .assert()
+            .success();
+        assert_eq!(basis_rows(&db), vec![expected_window_row(&raw, &window)]);
+    }
+}
+
+#[test]
+fn full_batch_head_records_each_raw_window_even_with_show_stats() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    let mut cmd = basis_cmd(&db);
+    let mut expected = Vec::new();
+    for (name, prefix) in [("a.ts", "head"), ("b.ts", "longer second header")] {
+        let path = dir.path().join(name);
+        let (raw, head, _) = window_fixture(prefix);
+        std::fs::write(&path, &raw).unwrap();
+        cmd.arg(path);
+        expected.push(expected_window_row(&raw, &head));
+    }
+    cmd.args(["--no-cache", "--show-stats", "--mode=full", "--max-lines=5"])
+        .assert()
+        .success();
+
+    assert_eq!(basis_rows(&db), expected);
+}
+
+#[test]
+fn full_stdin_tail_records_the_raw_window_even_with_show_stats() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    let (raw, _, tail) = window_fixture("head");
+    basis_cmd(&db)
+        .args([
+            "-",
+            "--language=typescript",
+            "--show-stats",
+            "--mode=full",
+            "--last-lines=5",
+        ])
+        .write_stdin(raw.as_str())
+        .assert()
+        .success();
+
+    assert_eq!(basis_rows(&db), vec![expected_window_row(&raw, &tail)]);
+}
+
+#[test]
+fn other_file_reads_record_whole_basis_without_a_window() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sample.ts");
+    let raw = "const sample = 'a value';\n".repeat(1500);
+    let whole = rskim_tokens::Counter::new(rskim_tokens::Encoding::Cl100k)
+        .unwrap()
+        .count(&raw);
+    std::fs::write(&path, &raw).unwrap();
+    for (index, args) in [
+        &["--tokens=100"][..],
+        &[],
+        &["--mode=structure", "--max-lines=5"],
+        &["--mode=full"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let db = dir.path().join(format!("{index}.db"));
+        let result = basis_cmd(&db)
+            .arg(&path)
+            .arg("--no-cache")
+            .args(args)
+            .assert()
+            .success();
+        if args.is_empty() {
+            let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+            assert!(stderr.contains("-character output limit"), "{stderr}");
+        }
+        assert_eq!(
+            basis_rows(&db),
+            vec![("file".into(), whole, Some("whole".into()), None)]
+        );
+    }
+}
+
+#[test]
+fn streamed_subcommand_keeps_both_basis_columns_null() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    basis_cmd(&db)
+        .args(["wc", "-l"])
+        .write_stdin("one\ntwo\n")
+        .assert()
+        .success();
+
+    let rows = basis_rows(&db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "fileops");
+    assert_eq!((rows[0].2.as_deref(), rows[0].3), (None, None));
+}
+
 /// A small but real file that skim can process (used for --show-stats tests).
 fn fixture_file() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
