@@ -190,7 +190,9 @@ fn print_help() {
     println!();
     println!("  The default net token ledger replaces the dashboard. It has at most 30 lines.");
     println!("  Stats opens the database read-only and creates no database file.");
-    println!("  With no database, stats shows the empty ledger.");
+    println!(
+        "  Stats shows the empty ledger if the database is absent or the WAL file has no SHM file."
+    );
     println!("  Stats does not run a one-time cleanup. Only --clear writes.");
     println!("  Unknown flags and invalid values exit 1 with a usage line.");
     println!(

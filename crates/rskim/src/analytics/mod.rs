@@ -924,8 +924,9 @@ impl AnalyticsDb {
         let header = lock_and_read_header(&conn)?;
         let wal = sidecar_exists(&path, "-wal")?;
         let shm = sidecar_exists(&path, "-shm")?;
+        anyhow::ensure!(!wal || shm, ClosedWalUnavailable);
         let db = if wal || shm {
-            anyhow::ensure!(wal && shm, "Incomplete analytics WAL sidecars");
+            anyhow::ensure!(wal, "Incomplete analytics WAL sidecars");
             Self {
                 conn,
                 closed_wal: None,

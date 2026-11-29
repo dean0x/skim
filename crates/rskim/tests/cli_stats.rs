@@ -357,6 +357,34 @@ fn stats_leaves_a_closed_wal_database_unchanged() {
     assert!(!home.path().join("analytics.db-wal").exists());
 }
 
+#[test]
+fn stats_leaves_wal_without_shm_unchanged() {
+    let source = tempfile::tempdir().unwrap();
+    let _writer = seed_ledger(&source);
+    let home = tempfile::tempdir().unwrap();
+    let files = ["analytics.db", "analytics.db-wal"];
+    let before = files.map(|name| {
+        let bytes = std::fs::read(source.path().join(name)).unwrap();
+        std::fs::write(home.path().join(name), &bytes).unwrap();
+        bytes
+    });
+    assert_eq!(&before[0][18..20], &[2, 2], "fixture must use WAL");
+    assert!(before[1].len() > 32, "fixture must have WAL frames");
+
+    sandbox_stats(&home)
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .stdout(
+            predicate::str::contains("Net: 12 tokens")
+                .or(predicate::str::contains("No analytics data found")),
+        );
+    for (name, bytes) in files.into_iter().zip(before) {
+        assert_eq!(std::fs::read(home.path().join(name)).unwrap(), bytes);
+    }
+    assert_eq!(home.path().read_dir().unwrap().count(), files.len());
+}
+
 // ============================================================================
 // JSON format — empty database should produce valid JSON
 // ============================================================================
