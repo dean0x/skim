@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `skim search NAME --def` prints the source text of a unique definition when the search can confirm it. Use `--json` for exact source bytes within the limits.
+- `skim FILE.md --symbol "Heading"` prints a Markdown section with its subsections. If the name matches more than once, skim prints numbered blocks.
+
 ## [3.3.0] - 2026-11-24
 
 ### Added
