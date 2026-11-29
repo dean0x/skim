@@ -5,7 +5,7 @@ description: "Use when changing the default skim FILE or stdin output limit, the
 category: domain-knowledge
 directories: [crates/rskim/src/, crates/rskim-core/src/transform/]
 created: 2026-11-18
-updated: 2026-11-18
+updated: 2026-11-29
 ---
 
 # Default single-input view output limit
@@ -15,7 +15,7 @@ updated: 2026-11-18
 - **KB-INV-1** The limit is strict: stdout characters plus the printed stderr notice characters must be below `MAX_STDOUT_CHARS`. Count Unicode scalar values (`chars().count()`), not bytes. `output::within_output_limit` is the one predicate; the post-hook capture check uses it too.
 - **KB-INV-2** `default_read` is true when the user gives no `--mode`, `--max-lines`, `--last-lines`, `--tokens` or `--symbol`. `mode_given` comes from clap `value_source`, not from the mode value. `file_process_options` sets `trunc.char_budget` only for a default single-file or stdin read. A default batch uses `RunBudget::Chars` for the whole run instead. Raw reads bypass both paths.
 - **KB-INV-3** The rung walk order is structure, signatures, types. The walk returns `Fits`, `NoneFits`, `AllEmpty` or `NoOutput`. A rung that is empty after `trim()`, or degraded, never fits.
-- **KB-INV-4** The cut budget is `limit - 1 - trailing_newline - notice_chars`. The `1` is the strict margin. The `trailing_newline` is 1 when the rung text ends with `\n`, because the core adds that newline after its search. The notice is the one built with `cut: true`.
+- **KB-INV-4** Transformed default views and default cuts end with LF. Count it before the strict fit check. A core cut reserves one character for LF; a raw segment cut counts it in the candidate. Both reserve the strict margin and the `cut: true` notice. An unchanged single-input raw fallback keeps its final byte.
 - **KB-INV-5** `truncate_with_count_source` re-measures after the literal pull-back. A pull-back keeps fewer lines, so the omitted count can gain digits and the marker can grow.
 - **KB-INV-6** `enforce_default_assembly` is the last check. It fails closed: a total at or above the limit becomes the marker line only, with `cut` set. It never panics in release.
 - **KB-INV-7** A warm cache hit re-checks stored content bytes plus the rebuilt notice against the limit. A total at or above the limit is a miss, not a hit.
@@ -27,7 +27,8 @@ updated: 2026-11-18
 - **KB-AP-2** Do not reserve only the strict margin. An exact candidate fit then gives a view that has only the marker.
 - **KB-AP-3** Do not add a second notice line or a second notice builder. A bound outcome replaces the legacy notice. A second builder makes the printed and charged costs differ silently.
 - **KB-AP-4** Do not serve cached bytes because the stored state says "fired". The stored state is not the authority for the limit. Re-measure.
-- **KB-AP-5** Do not cut a view without a source line map when a map exists. Without the map, the omitted count is in view space and the count is wrong.
+- **KB-INV-12** Raw budget cuts use `line_segments` for LF, CRLF and lone CR. A raw cut keeps the byte prefix and counts the omitted segments. A transformed cut uses view counts if its source contains lone CR. Explicit head and tail limits still split on LF.
+- **KB-AP-5** Use a complete source map only if its LF coordinates match the source. If the source has lone CR, the view count is the valid count.
 
 ## Overview
 
@@ -44,22 +45,23 @@ For a single input, `process.rs` (`default_view`) chooses the view. `cascade.rs`
 3. Otherwise walk the rungs. `Fits` serves that mode with `cut: false`. `NoneFits` cuts the last non-empty rung on whole lines with `cut: true`. `AllEmpty` and `NoOutput` (no language, or degraded parse) cut the raw text with `raw_line_cut` and the notice names mode full.
 4. Run `enforce_default_assembly` on the result.
 
-The first rung is reused from the caller when its mode matches the requested mode and the guard did not replace it. Later rungs are transformed again with line numbers on, so a source line map always exists for an exact omitted count. JSON, YAML and TOML (serde languages) have one structure rung; they do not step down.
+Skim reuses the first rung when its mode matches the requested mode and the guard did not replace it. Later rungs ask for a source map even without `-n`. JSON, YAML and TOML have one structure rung and do not step down.
 
 ## Cut details
 
-- The count source is `LineMap` when the map covers all view lines. It counts source lines after the last kept source line. Map value 0 marks a synthetic line and does not advance the source cut. With a short or absent map the source is `ViewLines`: hidden view lines.
-- `SourceTotal` is the older rule (source total minus kept view lines). The token budget path still uses it.
-- When line numbers are shown, the measure adds a prefix width per line: `ilog10(source lines) + 2`. The marker has no number.
-- The core pull-back moves the cut out of a multi-line string literal or Markdown fence. If no clean prefix fits, it keeps the marker.
+- `LineMap` counts omitted source lines when the map covers the full LF-based view and the source has no lone CR. Map value 0 marks a synthetic line and does not advance the source cut. With no usable map, use `ViewLines`.
+- `SourceTotal` subtracts kept view lines from the source total in the token path. If the source has lone CR, use view counts instead.
+- A view with lone CR uses the raw segment cutter and has no valid LF-based map. A raw cut keeps the terminators. With `-n`, a raw cut numbers the kept segments and does not number the LF-terminated marker.
+- When the cut measures line numbers, it adds a prefix width per line: `ilog10(source lines) + 2`. The marker has no number.
+- The core pull-back moves the cut out of a multi-line string literal or Markdown fence. If no clean prefix fits, it keeps the marker. If a raw line has no internal line end and is too large, the default cut can show only a marker.
 
 ## Cache
 
-`BoundState::Fired` stores the served mode name, the original view size and `cut`. A read parses the mode with `Mode::parse` and requires the stored effective mode to equal it; otherwise it is a miss. The cache shape is always `File`; stdin is not cached. A default read and an explicit `--mode structure` read use different keys, so neither serves the other in either order.
+`BoundState::Fired` stores the served mode name, the original view size and `cut`. A read parses the mode with `Mode::parse` and requires it to match the stored effective mode. The cache shape is always `File`; stdin does not use the cache. A default read and an explicit `--mode structure` read use different keys. Schema 8 accounts for the CR cut changes. Schema 9 accounts for the final LF and is the current schema.
 
 ## Anti-Patterns
 
-**KB-AP-1, KB-AP-2.** The fit test uses a `cut: false` notice, because a fitting view has no cut clause. The cut path uses a `cut: true` notice, which has the extra clause. The core adds the final newline after its own budget search, so reserve it apart from the strict margin. Pinned by `cut_rung_reserves_the_final_newline_at_an_exact_candidate_boundary` (cases with and without a trailing newline, `extra` 0 and 1).
+**KB-AP-1, KB-AP-2.** The fit test uses a `cut: false` notice. The cut path uses a `cut: true` notice. Reserve the final LF apart from the strict margin in the core cut. Do this whether the core keeps it or CLI assembly adds it. `cut_rung_reserves_the_final_newline_at_an_exact_candidate_boundary` tests both cases.
 
 **KB-AP-3.** `write_result_and_stats` prints the line and `record_file_analytics` charges it through `file_analytics_notice`. Both call `single_file_notice` with the same mode name, `view_differs` and bound. Keep both calls adjacent in the flow.
 
@@ -75,7 +77,7 @@ The first rung is reused from the caller when its mode matches the requested mod
 
 **KB-INV-6.** The assembly fallback marker is built from the raw line count. It is not a view of the content; it only keeps the output below the limit.
 
-**KB-INV-8.** Unbudgeted inputs keep their old hashes, so no cache of a typed mode is lost. A change of the bound state shape needs a schema version bump.
+**KB-INV-8.** The `char_budget` suffix does not change unbudgeted keys. A schema bump changes all keys, including typed-mode keys. Bump the schema when stored output bytes or bound state change.
 
 **KB-INV-10.** Test the boundary on both sides. A test at limit-1 only does not detect a `<=` mutation. Change the production comparison by one character and see the test fail; a test that stays green does not discriminate.
 
@@ -83,7 +85,7 @@ The first rung is reused from the caller when its mode matches the requested mod
 
 ## Key Files
 
-- `crates/rskim/src/process.rs`: `default_view`, `enforce_default_assembly`, `try_cached_result`, `single_file_notice`, `notice_chars`, `raw_line_cut`, stdin passthrough with `BoundShape::Stdin`.
+- `crates/rskim/src/process.rs`: `default_view`, `enforce_default_assembly`, `try_cached_result`, `single_file_notice`, `notice_chars`, `raw_line_cut`, `line_segments`, default stdin views with `BoundShape::Stdin`.
 - `crates/rskim/src/cascade.rs`: `RungWalk`, `walk_rungs`, `select_for_char_budget`, `CharBudgetRung`.
 - `crates/rskim/src/cache.rs`: `BoundState`, `CACHE_SCHEMA_VERSION`, key suffix `char_budget`.
 - `crates/rskim/src/main.rs`: `file_process_options`, `file_analytics_notice`, `record_file_analytics`.

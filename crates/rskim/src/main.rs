@@ -305,6 +305,12 @@ const VERSION: &str = concat!(
     skim . --jobs 8                          Process current directory with 8 threads\n  \
     skim file.ts --no-cache                  Disable caching for pure transformation\n  \
     skim --clear-cache                       Clear the parser cache and old search index data\n\n\
+INPUT NOTES:\n  \
+    Skim reads existing paths literally, even if they contain glob characters.\n  \
+    With SKIM_PASSTHROUGH=1, skim - and skim log copy stdin bytes unchanged.\n  \
+    On Unix, npm ls/list/outdated, yarn/pnpm outdated, pip list, ls and tree can read stdin.\n  \
+    If an eligible pipe or socket gives no data or EOF within 300 ms, skim runs the tool without stdin.\n  \
+    Skim prints a notice. On Windows and other non-Unix systems, the read can still block.\n\n\
 SUBCOMMANDS:\n  \
     cargo <test|build|clippy|nextest|audit>  Cargo subcommand compression\n  \
     go test                                  Go test compression\n  \
@@ -338,7 +344,8 @@ struct Args {
     #[arg(help = "Transformation mode: structure, signatures, types, full, minimal, or pseudo")]
     mode: ModeArg,
 
-    /// Override language detection; stdin without this flag, --filename, or a shebang degrades to lossless passthrough (exit 0)
+    /// Override language detection. Without a detected language, stdin uses the raw text view.
+    /// The default character limit still applies to that view.
     #[arg(short, long, alias = "lang", value_enum)]
     #[arg(
         help = "Programming language: typescript, javascript, python, rust, go, java, c, cpp, csharp, ruby, sql, kotlin, swift, bash, markdown, json, yaml, toml (or use --filename for auto-detection from stdin)"

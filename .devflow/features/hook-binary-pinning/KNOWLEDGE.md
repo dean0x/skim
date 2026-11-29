@@ -5,7 +5,7 @@ description: "Use when changing hook install, pinning, rewrite dispatch, force-r
 category: domain-knowledge
 directories: [crates/rskim/src/cmd/hooks, crates/rskim/src/cmd/init, crates/rskim/src/cmd/doctor, crates/rskim/src/cmd/rewrite, crates/rskim/src/cmd/permissions, crates/rskim/src/cmd/session, crates/rskim/src/cmd/safe_fs.rs, crates/rskim/src/cmd/security.rs, crates/rskim/src/main.rs, crates/rskim/src/runner.rs]
 created: 2026-07-04
-updated: 2026-11-17
+updated: 2026-11-29
 ---
 
 # Agent Hook Install, Binary Pinning & Handshake (+ Permissions Seeding)
@@ -30,6 +30,7 @@ updated: 2026-11-17
 - **KB-AP-8** Do not add a guidance-only agent row (`targets.rs`) for a file the agent reads before its other instruction files (`AGENTS.md`, `global_rules.md`), and do not create the agent's `root` folder: skim writes only into an installed agent's rules folder.
 - **KB-AP-9** Do not write or back up a config or guidance file with a fixed temp name, `fs::copy`, or a chmod after the write; use `safe_fs::write_atomic` or `backup_config_file`, so no earlier link or file at a known name is followed and no partial file is published.
 - **KB-INV-8** The doctor Guidance section is notes only: it never changes the drift verdict or the exit code, it lists a file only when it holds a skim block or cannot be checked, and it covers agents with no hook (Codex) and the guidance-only agents.
+- **KB-INV-10** A PATH winner at a different path is advisory only if its bytes, version and known commit match the running binary. If skim cannot prove the match, the winner is drift. This check is separate from the advisory hook path pin.
 
 ## Overview
 
@@ -77,7 +78,7 @@ static WRAPPER_TARGETS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 **Critical Invariant 4 (reintroducing this is a known bug):** `dispatch_for_wrapper()` must be the wrapper-surface entry point; `dispatch_inner()` must never be called directly on the wrapper surface. The D3/D4/D5 gates live **inside** `dispatch_inner` behind `if surface == Surface::Wrapper { … }`, making them structural rather than social: any future call site that writes `dispatch_inner(Surface::Wrapper, …)` directly still runs all three gates.
 
 `dispatch_for_wrapper` is a **one-line tag** — stamps the surface as `Surface::Wrapper` and delegates to `dispatch_inner`. The gates, in order inside `dispatch_inner`:
-- **D3** (checked via `args_before_separator`): Universal help/version passthrough — `--help`, `-h`, `--version`, `-V` exec the real tool's own help via `run_raw_passthrough`. Note: `-h` is `host` for `psql`/`mysql` — over-broad but fail-safe.
+- **D3** uses `args_before_separator`. It passes `--help`, `-h`, `--version` and `-V` before `--` to the real tool. For `env` or `printenv`, only help in the first argument can take this path. `-h` means `host` for `psql` and `mysql`, so that flag also passes through.
 - **D4** (via `arg_matches_flag` + `skip_flags_for_tool`): Tool-owned skip flags — e.g., `rg --json` enables rg's own JSON output. `redaction_is_mandatory(subcommand)` blocks this gate for `env`/`printenv` so credential redaction always runs.
 - **D5** (interactive-tool gate, via `interactive_tool_for` + `require_flags_for_tool`): If `interactive_tool_for(subcommand)` returns true and no required flags are present, exec via `run_inherited_passthrough` with inherited stdio so TTY line-editing works. `interactive_tool_for` asks "would this tool open a readline session?"; `require_flags_for_tool` asks "does the rewrite rule need this flag?". D4 and D5 use `arg_matches_flag` so `psql --command=…` is accepted on both surfaces. `require_flags_for_tool` reads the same `rules::all_rules()` table as `skip_flags_for_tool` — adding a required flag in rules.rs propagates to both D4 and D5 automatically.
 
@@ -172,7 +173,9 @@ On macOS, `/tmp → /private/tmp`. On Homebrew installs, the binary sits behind 
 
 **`hook_is_current()`**: version matches && pinned format && commit matches. Does NOT check path — that is `pin_is_current()`'s job.
 
-**`pin_is_current()`**: compares `hook_binary_pin` against `resolve_skim_binary()`. Used only by `hook_status_line` in `skim doctor` — it is **not a fast-path gate** (the pin is advisory: doctor reports a mismatch, and it never gates install or sets exit 1).
+**`pin_is_current()`** compares `hook_binary_pin` with `resolve_skim_binary()`. The hook path mismatch is advisory. It does not gate install or set exit 1. Doctor's PATH winner has a separate check.
+
+**KB-INV-10 — PATH winner proof.** The PATH scan compares the file sizes and then SHA-256 digests with a fixed-size buffer. The report also requires exact version and commit matches. If the running path is unknown, the compiled commit is `unknown`, or the candidate cannot supply proof, doctor reports drift. A verified copy prints `[⚠ same file as the running binary]`. It does not change exit 0 by itself.
 
 **Fast-path** (every condition must hold; `run_install_single`):
 ```
@@ -356,7 +359,7 @@ detect_state()
 
 **`detect_installed_agents()` in override-mode requires config dir to exist.** Tests must `create_dir_all(home.join(".claude"))` before calling init or the agent appears uninstalled.
 
-**`skim doctor` scans `$PATH` — use `hermetic_path()` in tests.** Without restricting PATH, doctor may detect PATH drift from an unrelated release build.
+**KB-INV-10 — use `hermetic_path()` for doctor tests.** An unrelated build can cause PATH drift. Test the PATH copy advisory with a byte copy and test drift with a different file. Do not substitute a version match for the byte check.
 
 ## Key Files
 
@@ -367,7 +370,7 @@ detect_state()
 - `crates/rskim/src/cmd/rewrite/hook.rs` — `run_hook_mode()`; `hook_cwd` / `local_bin_probe` / `hook_rewrite` (the PreToolUse hook alone probes `node_modules/.bin`; the `skim rewrite` CLI and `discover` do not); five early returns before `set_force_raw`; `check_hook_integrity()` (ClaudeCode-only); `warn_once_daily`/`should_warn_today` (shared rate-limiter, `.hook-{kind}-warned-{agent}` stamp, UTC calendar day); `DriftKind` (`version`/`binary`/`commit`/`unpinned`); `log_declined_multiline`/`DECLINED_MULTILINE_KIND` (F12 — interior-newline rewrite bail signal, stderr-notice class 2)
 - `crates/rskim/src/cmd/session_sidecar.rs` — `set_force_raw`/`read_force_raw`; `{ppid}.{tool}.raw` key; wildcard `{ppid}.raw`; `FORCE_RAW_MAX_AGE` (300 s)
 - `crates/rskim/src/main.rs` — `wrapper_flag_zone` (empty) and `skim_flag_zone`; `plan_wrapper_path` / `demote_self_dirs` (wrapper-surface PATH order and the self-check; the scan stops at the first other executable `<tool>`), `enter_skim_level` (`SKIM_DEPTH`, `SKIM_WRAPPER_PARENT`, exit 126), `find_refusal_line` (the exact refusal line that the latch reads); `dispatch_for_wrapper` call site; `dispatch_explicit` call site; `stdout_should_serve_raw()` (`isatty(1)`, not `is_char_device()`); `force_raw_requested()`
-- `crates/rskim/src/cmd/integrity.rs` — `ScriptIntegrity` enum; `classify_script_integrity()`; `verify_script_integrity`; `compute_file_hash()`; `write_hash_manifest()`
+- `crates/rskim/src/cmd/integrity.rs` — `ScriptIntegrity`, `classify_script_integrity`, `verify_script_integrity`, `compute_file_hash`, `write_hash_manifest`, `same_file_contents`.
 - `crates/rskim/src/cmd/init/mod.rs` — `run()` init dispatch; `script_has_pinned_marker()`; `HookFacts`; `hook_facts()`
 - `crates/rskim/src/cmd/init/helpers.rs` — `resolve_skim_binary()` (single canonical path source); `confirm_grant()` (TTY-gated consent gate); `atomic_write_settings()` (via `safe_fs::write_atomic`, mode 0600); `backup_config_file()`, `config_backup_name()`; `guidance_content()`, `render_file()`
 - `crates/rskim/src/cmd/init/install.rs` — `run_install_single()` (fast path; wrappers inside fast path; relative-guidance-path check first); `run_install_auto_detect()` (guidance-only targets before the early returns); `execute_install()`; `is_guidance_current()`; `create_hook_script()`; `atomic_write_executable()` (atomic write with mode `0755`); `patch_settings()`; `maybe_install_wrappers()`
@@ -392,7 +395,7 @@ detect_state()
 - `crates/rskim/tests/cli_wrapper_path_loop.rs` — links and copies outside the wrappers folder: the real tool is reached once, a self-only `PATH` or a same-tool parent exits 126, the `SKIM_DEPTH` limit and the depth that a child inherits, a shim that runs `skim git` again starts git once per level, a tool that exits 126 for its own reason is no refusal; private `PATH`, `common::run_bounded`
 - `crates/rskim/tests/cli_npx_local_bin.rs` — `skim <tool> --via-npx` handler paths (argv, exit 127 when the bin is gone, raw npm failure) and the PreToolUse probe for the ten npx rules; stub `npx`, private `PATH`
 - `crates/rskim/tests/cli_wrapper_argv0.rs` — D5 tests with fake psql/mysql on PATH; env controls
-- `crates/rskim/tests/cli_doctor.rs` — `hermetic_path()`; `test_doctor_exits_0_on_binary_pin_mismatch` (copy-binary technique; exit 0 because pin mismatch is advisory, not drift); guidance tests such as `test_doctor_guidance_notes_change_neither_the_exit_code_nor_any_other_section`
+- `crates/rskim/tests/cli_doctor.rs` — `hermetic_path()`; separate tests for an advisory hook pin mismatch, an advisory PATH copy and PATH drift with the same version and commit; guidance tests such as `test_doctor_guidance_notes_change_neither_the_exit_code_nor_any_other_section`.
 - `crates/rskim/tests/cli_init.rs` — guidance path-display, hookless uninstall (`test_codex_uninstall_without_hook_keeps_guidance_while_crush_is_set_up`), shared project link and guidance-only agent tests (`test_init_skips_the_guidance_only_agents_under_agent_project_and_no_guidance`)
 - `crates/rskim/tests/cli_init_guidance_env.rs` — relative config-folder variable stops install and uninstall before any write; empty variable counts as unset
 

@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim search NAME --def` prints the source text of a unique definition when the search can confirm it. Use `--json` for exact source bytes within the limits.
 - `skim FILE.md --symbol "Heading"` prints a Markdown section with its subsections. If the name matches more than once, skim prints numbered blocks.
 
+### Fixed
+
+- `skim doctor` reports a verified copy of the current binary first on `PATH` as an advisory, not drift.
+- Skim passes `--help` and `-h` after `--` to the wrapped tool.
+- On Unix, selected read-only queries run without stdin after 300 ms on a silent pipe or socket; Windows still waits.
+- Skim reads an existing path with glob characters literally and suggests `--no-ignore` only if it finds a match without ignore rules.
+- `skim git show <rev>:<path>` preserves blob bytes, including binary data and text that is not UTF-8, up to the 64 MiB capture limit.
+- In passthrough mode, `skim -` and `skim log` copy stdin bytes unchanged.
+- Output size limits count LF, CRLF and lone CR as line ends in raw text cuts.
+- Default views count the final newline in the character limit, and headerless views keep file bodies on separate lines.
+- Default multi-file cuts use spare space to show more content within the same limit.
+
 ## [3.3.0] - 2026-11-24
 
 ### Added

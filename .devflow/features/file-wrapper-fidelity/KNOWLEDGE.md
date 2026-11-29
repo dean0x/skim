@@ -12,7 +12,7 @@ directories:
   - crates/rskim/src/cascade.rs
   - crates/rskim/src/runner.rs
 created: 2026-07-25
-updated: 2026-11-10
+updated: 2026-11-29
 ---
 
 # File-Wrapper Output Fidelity
@@ -21,6 +21,8 @@ updated: 2026-11-10
 
 - **KB-INV-1** `git::run_passthrough` serves a successful run byte-for-byte; the URL user-info scrub touches both streams only on a non-zero exit, through `scrubbed_if_changed` (whole stream, no copy when nothing changes).
 - **KB-INV-2** `run_passthrough` returns git's own exit code through `crate::cmd::build::exit_code_from_status`, so `--quiet`/`--exit-code` callers can tell "differences found" (1) from an error (128); pinned by `gated_runs_forward_gits_error_status_and_not_a_one` in `cli_git_contract_flags.rs`.
+- **KB-INV-3** Blob extraction and stdin passthrough for `skim -` and `skim log` write bytes without text decoding. Do not send them through the text capture layer.
+- **KB-INV-4** The explicit wrapper help checks match supported flags only before `--`. `wants_skim_help` matches `--help` and `-h`; file, infra and database dispatchers intercept only `--help`.
 - **KB-AP-1** Do not collapse the git passthrough exit code to 0/1 (the old `map_exit_code` shape): a caller loses the code that carries the answer.
 - **KB-AP-2** Do not use `shared::scrub_lines` for the passthrough scrub: it rewrites `\r\n` and drops the trailing newline, which a byte-faithful serve must not do.
 - **KB-AP-3** `strip_git_view_flags` drops the token after a bare `--mode` only when `rskim_core::Mode::parse` accepts it; any other token is the caller's revision or pathspec and is forwarded. Dropping it makes git answer a different question at exit 0.
@@ -158,7 +160,7 @@ Two public entry points gate access to the shared `dispatch_inner(Surface, …)`
 `Surface` is a `pub(crate)` enum (`Surface::Explicit`, `Surface::Wrapper`) that makes the dispatch path a compile-time discriminant rather than a runtime flag.
 
 **Wrapper gates D3/D4/D5** (all inside `dispatch_inner`, gated on `if surface == Surface::Wrapper`):
-- **D3** (checked via `args_before_separator`): `--help`, `-h`, `--version`, `-V` exec the real tool's own help via `run_raw_passthrough`.
+- **D3** checks `--help`, `-h`, `--version` and `-V` before `--` for raw tool help or version output. For `env` and `printenv`, only a help flag as the first argument can take this route.
 - **D4** (via `arg_matches_flag` + `skip_flags_for_tool`): tool-owned flags skim must not intercept (e.g., `rg --json`). `redaction_is_mandatory(subcommand)` blocks this gate for `env`/`printenv` — skipping it would serve unredacted credentials.
 - **D5** (interactive-tool gate, via `interactive_tool_for` + `require_flags_for_tool`): if `interactive_tool_for(subcommand)` returns true and no required flags are present, exec via `run_inherited_passthrough` with inherited stdio so TTY line-editing works. `interactive_tool_for` asks "would this tool open a readline session?"; `require_flags_for_tool` asks "does the rewrite rule need this flag?" — both D4 and D5 use `arg_matches_flag` for consistent flag parsing.
 
@@ -232,13 +234,13 @@ Uses `runner.run_stdout_degrade()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ceiling. W
 
 ### git show `<rev>:<path>` — ADR-022 Verbatim Default (supersedes `AD-GIT-SHOW-PSEUDO`)
 
-`run_show_file_content` has no transform ladder on the default path. `select_file_content_view(mode)` maps `None` (no `--mode`) **and** `Some(Mode::Full)` to `FileContentView::Verbatim` — served with no language detection, no guardrail, and no marker — and any other `Mode` to `FileContentView::Transformed(mode)`, which transforms via `rskim_core::transform_auto` (the blob path picks the language and the grammar, so a `.tsx` blob parses with the TSX grammar) and discloses (ADR-011 class 1, unconditional) only when the guardrail actually serves the transformed view (`served_transformed = !guardrail.was_triggered()`).
+`run_show_file_content` uses `run_stdout_bytes_degrade` to capture the blob. `select_file_content_view` maps no `--mode` or `--mode=full` to `Verbatim`. For a complete blob, that branch skips language detection and the guardrail. Other modes use `rskim_core::transform_auto` only on valid UTF-8. The blob path selects the grammar, so `.tsx` uses TSX. If the guardrail serves a changed view, skim prints an unconditional notice.
 
 **`Mode::Full` takes the same Verbatim branch rather than routing through the transform** — `Mode::Full` is defined as "no transformation," so serving the blob verbatim honours it exactly without making byte-faithfulness contingent on tree-sitter parsing the blob or the guardrail's tie-rule electing raw, neither of which has any say in what `full` means.
 
-**What this replaced.** The prior default routed the blob through `Mode::Pseudo` (`AD-GIT-SHOW-PSEUDO`, previously pinned by three tests, now amended) — measured 18 of 50 lines differing on a TypeScript blob (`ok: boolean;` → `ok`, `const out: T[] = [];` → `const out = []`), with the loss undisclosed even under `SKIM_DEBUG=1` (no `lossy_view_marker` call existed anywhere under `cmd/git/` before this fix, though `process.rs` already emitted one for the identical transform on the plain file-read path), and no working escape hatch (`--mode=full` on `git show` was `fatal: unrecognized argument`, exit 1). `extract_show_mode_flag` now strips `--mode`/`--mode=<val>` before the child `git show` sees it (the same leak `strip_git_view_flags` closes for the ADR-022 gate above, on a different call path).
+`extract_show_mode_flag` removes skim's `--mode` option before the child `git show` starts. `strip_git_view_flags` serves that purpose on the separate machine-contract path.
 
-**Scope the fidelity claim to valid-UTF-8 blobs.** `CommandRunner::run` (and its siblings) convert the child's stdout via `String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(...))` — a non-UTF-8 blob (a binary file, or text with invalid byte sequences) is already lossily reencoded by the runner layer *before* `run_show_file_content` ever sees it, independent of ADR-022. "Verbatim" here means "no transform is applied," not "immune to the process layer's own UTF-8 boundary."
+**KB-INV-3 — blob bytes.** The raw paths use `write_bytes_to_stdout`, even for binary blobs or blobs without a final LF. A capture above 64 MiB returns the byte prefix with one notice and skips any mode request. A transformed mode on a complete non-UTF-8 blob returns the raw bytes with an explicit notice. A lossy text copy for stats or analytics does not enter stdout.
 
 **Pseudo mode on Rust is token-neutral, so the `Transformed` branch is unreachable at the CLI for that language.** `rskim-core`'s Rust `PseudoRules` has empty `strip_kinds`/`strip_keywords`; the declaration-terminator/array-length `;` removal is its only content-affecting lever, and that removal was measured token-neutral (205 semicolons removed, 1129 → 1129 BPE tokens, 0.0%, because the tokenizer folds `;` into an adjacent token). Since `guardrail::apply_to_stderr` keeps the transformed side only when strictly smaller in *both* bytes and tokens, its `Keep` branch is unreachable for Rust input at any size that has been measured — `skim git show HEAD:foo.rs --mode=pseudo` on a Rust file resolves to the raw blob via the guardrail, and silently (no class-1 marker fires, because `served_transformed` is false). This is a property of the transform, not of `show.rs` specifically — it applies to any caller of `rskim_core::transform(_, Language::Rust, Mode::Pseudo)`, including the plain file-read path in `process.rs`.
 
@@ -288,7 +290,7 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 
 **`to_json_envelope()` panics on `RawPassthrough` at runtime.** The `unreachable!()` is intentional — `execution.rs` handles this path before `serialize_output`.
 
-**`SKIM_PASSTHROUGH=1` is a NO-OP in filter role.** `handler_reads_stdin(...)` returning true blocks the exec.
+**KB-INV-3 — stdin bytes.** `skim -` and `skim log` use `copy_stdin_raw` in passthrough mode. It streams without a size cap or UTF-8 conversion and flushes stdout. A closed stdout pipe exits 141 on Unix. Wrapped filters are separate: their `handler_reads_stdin` gate can block exec passthrough, and text filters can replace invalid UTF-8.
 
 **`compact_marker_without_hint` is a string scan, not a structural check.** It looks for `"lines truncated)"` and absence of the hint literal. Do not change the marker wording without updating this function.
 
@@ -320,10 +322,10 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 - `crates/rskim/src/cmd/git/diff/render.rs` — `emit_source_line`; `EmittedCursor`; `verify_ast_render` (4 checks, all modes); `render_raw_hunks`
 - `crates/rskim/src/cmd/git/status.rs` — `CONFLICTING_SHORT_OPTS`; `AheadBehind` enum; `Completeness::Lossy`; `is_conflicting_status_flag`'s arms are defense-in-depth behind the ADR-022 gate
 - `crates/rskim/src/cmd/git/log.rs` — `run_stdout_degrade`; unconditional elision on truncation; `Completeness::Lossy`; `commit_shape_is_broken_by` (consumed by `json_envelope_would_misreport` in `mod.rs`)
-- `crates/rskim/src/cmd/git/show.rs` — ADR-022: `FileContentView` (`Verbatim`/`Transformed`), `select_file_content_view`, `extract_show_mode_flag` (strips `--mode` before the child `git show`); commit view: `Completeness::Reencoded`/`Lossy` split (D3/#510 patch-carrying rule); `is_show: true` passed to `render_diff_file`, forwarded to `get_file_source` (`diff/source.rs`)
+- `crates/rskim/src/cmd/git/show.rs` — `FileContentView`, `extract_show_mode_flag`, `run_show_file_content`, `blob_cap_marker`; the commit view uses the `Completeness::Reencoded`/`Lossy` split and sets `is_show: true` for `render_diff_file`.
 - `crates/rskim/src/cmd/git/diff/mod.rs` — `Completeness::Reencoded`/`Lossy`; its own former `--stat`/`--name-only`/`--check` passthrough gate is now hoisted into the shared ADR-022 gate in `cmd/git/mod.rs`
 - `crates/rskim/src/cmd/session_sidecar.rs` — `set_force_raw`/`read_force_raw`; `{ppid}.{tool}.raw` key; wildcard fallback; 300 s reap clock
-- `crates/rskim/src/runner.rs` — `CommandRunner`; `MAX_OUTPUT_BYTES` (64 MiB); `read_pipe_degrade`; `run_stdout_degrade`; stdout is decoded via `String::from_utf8(...).unwrap_or_else(|e| String::from_utf8_lossy(...))` — the lossy-on-invalid-UTF-8 boundary the git show subsection above scopes its verbatim claim against
+- `crates/rskim/src/runner.rs` — `CommandRunner`; `MAX_OUTPUT_BYTES` (64 MiB); `run_stdout_bytes_degrade` preserves stdout bytes for blobs; text capture still decodes invalid UTF-8 with replacement.
 
 ## Related
 
