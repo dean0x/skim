@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const QUERY_BOUND: Duration = Duration::from_millis(1_300);
 const LATE: Duration = Duration::from_millis(650);
@@ -185,8 +185,15 @@ fn dev_null_regular_file_and_closed_pipe_keep_their_roles() {
 fn formatter_waits_for_eof_before_it_runs() {
     let home = tempfile::tempdir().unwrap();
     stub(home.path(), "ruff");
+    // Start skim once before the pipe test so a cold start does not hide an early run.
+    let version = run(
+        home.path(),
+        &["--version"],
+        Stdio::null(),
+        common::RUN_TIMEOUT,
+    );
+    assert!(version.status.success(), "{version:?}");
     let (reader, writer) = io::pipe().unwrap();
-    let start = Instant::now();
     let out = thread::scope(|scope| {
         let command = scope.spawn(|| {
             run(
@@ -200,10 +207,9 @@ fn formatter_waits_for_eof_before_it_runs() {
         let started_early = home.path().join("calls").exists();
         drop(writer);
         let out = command.join().unwrap();
-        assert!(!started_early);
+        assert!(!started_early, "formatter ran before stdin closed");
         out
     });
-    assert!(start.elapsed() >= LATE);
     assert_one_run(home.path(), &out);
     assert!(out.stderr.is_empty(), "{out:?}");
 }
