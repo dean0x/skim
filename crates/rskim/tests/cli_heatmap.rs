@@ -4773,6 +4773,69 @@ fn create_map_repo(root: &Path) {
 }
 
 #[test]
+fn test_heatmap_map_with_markdown_matches_the_golden_file() {
+    use gix::date::{Time, time::format::SHORT};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("markdown-fixture");
+    let git_config_file = dir.path().join("gitconfig");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("guide.md"),
+        include_bytes!("fixtures/markdown_section/guide.md"),
+    )
+    .unwrap();
+    let timestamp = MAP_COMMIT_TIME.to_string();
+    let commands: &[&[&str]] = &[
+        &["init", "-q"],
+        &["add", "guide.md"],
+        &["commit", "-qm", "docs: add guide"],
+    ];
+    for args in commands {
+        let output = StdCommand::new("git")
+            .args(*args)
+            .current_dir(&root)
+            .env("HOME", dir.path())
+            .env("GIT_CONFIG_GLOBAL", &git_config_file)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_AUTHOR_NAME", "Test User")
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_AUTHOR_EMAIL", "fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture")
+            .env("GIT_AUTHOR_DATE", &timestamp)
+            .env("GIT_COMMITTER_DATE", &timestamp)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    let before = Time::now_utc();
+    let result = common::skim_sandboxed(dir.path())
+        .current_dir(&root)
+        .env("GIT_CONFIG_GLOBAL", &git_config_file)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("heatmap")
+        .args(MAP_ARGS)
+        .arg("--include-docs")
+        .assert()
+        .success()
+        .stderr("");
+    let after = Time::now_utc();
+
+    // The header uses the current UTC date, not the last commit date.
+    // Accept both dates if the command runs across UTC midnight.
+    let golden = include_str!("fixtures/markdown_section/heatmap.stdout");
+    let expected =
+        |time: Time| golden.replacen("..2026-11-29,", &format!("..{},", time.format(SHORT)), 1);
+    if result.get_output().stdout != expected(before).as_bytes() {
+        result.stdout(expected(after).into_bytes());
+    }
+}
+
+#[test]
 fn test_heatmap_map_shows_ranked_file_blocks_with_symbols_and_partners() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("map-fixture");

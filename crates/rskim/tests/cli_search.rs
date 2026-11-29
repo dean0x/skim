@@ -90,6 +90,23 @@ fn word_headers(stdout: &str) -> Vec<String> {
 // ============================================================================
 
 #[test]
+fn markdown_search_output_matches_the_golden_file() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "guide.md",
+        include_bytes!("fixtures/markdown_section/guide.md"),
+    );
+    repo.git(&["add", "guide.md"]);
+
+    repo.skim()
+        .args(["search", "--all", "Setup"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(&include_bytes!("fixtures/markdown_section/search.stdout")[..]);
+}
+
+#[test]
 fn a_bare_identifier_gives_the_definition_the_calls_and_counts_that_add_up() {
     let repo = launch_repo();
     let run = repo.search(&["launch_worker"]);
