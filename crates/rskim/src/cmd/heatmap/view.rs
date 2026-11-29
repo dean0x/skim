@@ -7,9 +7,12 @@
 //! nothing. The gates themselves live in `noise.rs`.
 
 use std::cmp::Ordering;
+use std::fmt;
 use std::path::Path;
 
 use serde::Serialize;
+
+use crate::cmd::report_view::{self, DETAIL_ROWS};
 
 use super::card::{Card, serialize_path, shown_path};
 use super::metrics::edge_order;
@@ -30,7 +33,7 @@ const COUPLING_DEFAULT: usize = 5;
 /// Fix-risk rows in the default view.
 const FIX_RISK_DEFAULT: usize = 5;
 /// Rows of the section that `--detail` names, when `--top` is not given.
-const DETAIL_DEFAULT: usize = 25;
+const DETAIL_DEFAULT: usize = DETAIL_ROWS;
 /// Insight rows.
 const INSIGHTS_DEFAULT: usize = 20;
 /// Cards, one for each file argument.
@@ -196,17 +199,19 @@ pub(crate) enum MoreRemedy {
     Top,
 }
 
-/// The line that tells how many rows are hidden and which flag shows them,
-/// or `None` when no row is hidden.
+impl fmt::Display for MoreRemedy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Detail(section) => write!(f, "--detail {}", section.name()),
+            Self::Top => f.write_str("raise --top"),
+        }
+    }
+}
+
+/// The heatmap line for hidden rows and the flag that shows them.
 #[must_use]
 pub(crate) fn more_line(hidden: usize, remedy: MoreRemedy) -> Option<String> {
-    if hidden == 0 {
-        return None;
-    }
-    Some(match remedy {
-        MoreRemedy::Detail(section) => format!("{hidden} more (--detail {})", section.name()),
-        MoreRemedy::Top => format!("{hidden} more (raise --top)"),
-    })
+    report_view::more_line(hidden, remedy)
 }
 
 /// The "more" line with the count of rows that the non-code rule left out

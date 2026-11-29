@@ -81,6 +81,7 @@ mod permissions;
 mod pkg;
 #[cfg(feature = "proxy")]
 mod proxy;
+mod report_view;
 mod rewrite;
 mod safe_fs;
 pub(crate) use safe_fs::{FileCopyError, copy_file_raw};
