@@ -12,7 +12,10 @@ use std::process::{Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
-const QUERY_BOUND: Duration = Duration::from_millis(1_300);
+// The writer stays open for the whole run, so a skim that waits for EOF still
+// fails this bound. The exact notice proves the 300 ms path. The bound has
+// room for a slow start under suite load.
+const QUERY_BOUND: Duration = Duration::from_secs(5);
 const LATE: Duration = Duration::from_millis(650);
 const NOTICE: &str = "[skim] no stdin data within 300 ms; ran the tool with stdin set to null.\n";
 const TOOL_OUTPUT: &[u8] = b"child output\n";

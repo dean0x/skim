@@ -107,7 +107,7 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 
 `SKIM_PASSTHROUGH=1` or `--passthrough` serves raw bytes in run order with no headers, view notice or size limit. It bypasses the run budget. `resolve_explicit_paths` shares command-line order, first-occurrence duplicate removal and path diagnostics with the transform path for a list.
 
-`is_glob_arg` gives an existing literal path priority, even if it contains glob characters. This rule also applies to the single-input and symbol routes. The glob path keeps its own pattern checks. A no-match glob suggests `--no-ignore` only if a second walk finds a match without ignore rules.
+`is_glob_arg` gives an existing literal path priority, even if it contains glob characters. This rule also applies to the single-input and symbol routes. The glob path keeps its own pattern checks. A no-match glob suggests `--no-ignore` only if a second walk finds a match without ignore rules. That walk (`probe_no_ignore_hint` in `multi.rs`) stops at `MAX_PROBE_ENTRIES` (10,000). If the cap stops it before a match, the error says that the check stopped and suggests `--no-ignore`; a complete walk with no match prints no hint.
 
 `passthrough_paths` serves the resolved paths for a list, directory or glob. It reports each input error and continues. If at least one file succeeds, the exit code is 0. A non-empty set in which every file fails exits 1. An empty set exits 0; a glob with no matches still fails during path resolution. An output error stops the run. A closed stdout pipe exits 141 on Unix.
 
