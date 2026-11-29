@@ -1270,6 +1270,33 @@ fn definition_text_reserves_a_marker_line_only_when_the_line_cap_cuts() {
 }
 
 #[test]
+fn definition_text_keeps_the_exact_byte_cap_but_drops_a_line_one_byte_over() {
+    let tree = Tree::new();
+    let exact = "fn needle() {}\r\n";
+    let limits = Limits {
+        def_text_max_bytes: exact.len(),
+        ..Limits::default()
+    };
+    let query = pattern("needle", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, limits, 0)
+    };
+
+    for (source, expected, hidden) in [(exact, exact, 0), ("fn needle() { }\r\n", "", 1)] {
+        tree.write("a.rs", source);
+
+        let out = count_definition(&tree, &config).label();
+
+        let body = file(&out, "a.rs").def_body.as_ref().unwrap();
+        assert_eq!(
+            (body.text.as_bytes(), body.lines_hidden),
+            (expected.as_bytes(), hidden)
+        );
+    }
+}
+
+#[test]
 fn definition_text_keeps_no_partial_line_when_the_first_line_exceeds_the_byte_cap() {
     let tree = Tree::new();
     let source = format!("fn needle() {{ /* {} */ }}\n", "é".repeat(15_000));
@@ -1334,6 +1361,41 @@ fn definition_text_rejects_two_declarations_on_one_line() {
     assert_eq!(probe.defs.len(), 1);
     assert!(probe.def_body.is_none(), "two declarations share the line");
     assert_eq!(probe.def_declarations, 2);
+}
+
+#[test]
+fn definition_text_ignores_longer_declaration_names() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn lookup() {}\nfn lookup_extra() {}\n");
+    let query = pattern("lookup", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+
+    assert_eq!(file(&out, "a.rs").def_declarations, 1);
+    let report = Report {
+        query: &QueryInfo {
+            text: "lookup".into(),
+            words: Vec::new(),
+            mode: MatchMode::Literal,
+            ignore_case: false,
+        },
+        scan: &out,
+        layout: Layout {
+            def: true,
+            ..Layout::default()
+        },
+        duration_ms: 0,
+    };
+    let text = render(&report, Format::Text);
+    assert!(
+        text.stdout.starts_with("def a.rs:1-1:\nfn lookup() {}\n"),
+        "stdout: {}",
+        text.stdout
+    );
 }
 
 #[test]
