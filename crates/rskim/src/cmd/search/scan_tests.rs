@@ -1238,13 +1238,10 @@ fn definition_text_keeps_the_exact_inclusive_lines() {
 
     let out = count_definition(&tree, &config).label();
 
+    let body = file(&out, "a.rs").def_body.as_ref().unwrap();
     assert_eq!(
-        file(&out, "a.rs").def_body,
-        Some(DefBody {
-            text: definition.into(),
-            lines_hidden: 0,
-            bytes_cut: 0
-        })
+        (body.text.as_str(), body.lines_hidden, body.bytes_cut),
+        (definition, 0, 0)
     );
 }
 
@@ -1264,13 +1261,10 @@ fn definition_text_reserves_a_marker_line_only_when_the_line_cap_cuts() {
         let out = count_definition(&tree, &config).label();
 
         let expected: String = source.split_inclusive('\n').take(kept).collect();
+        let body = file(&out, "a.rs").def_body.as_ref().unwrap();
         assert_eq!(
-            file(&out, "a.rs").def_body,
-            Some(DefBody {
-                text: expected,
-                lines_hidden: total - kept,
-                bytes_cut: 0
-            })
+            (body.text.as_str(), body.lines_hidden, body.bytes_cut),
+            (expected.as_str(), total - kept, 0)
         );
     }
 }
@@ -1288,13 +1282,10 @@ fn definition_text_keeps_no_partial_line_when_the_first_line_exceeds_the_byte_ca
 
     let out = count_definition(&tree, &config).label();
 
+    let body = file(&out, "a.rs").def_body.as_ref().unwrap();
     assert_eq!(
-        file(&out, "a.rs").def_body,
-        Some(DefBody {
-            text: String::new(),
-            lines_hidden: 1,
-            bytes_cut: source.len()
-        })
+        (body.text.as_str(), body.lines_hidden, body.bytes_cut),
+        ("", 1, source.len())
     );
 }
 

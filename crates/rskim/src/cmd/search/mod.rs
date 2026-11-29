@@ -382,6 +382,7 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         context: flags.context,
         limit: flags.limit,
         offset: flags.offset,
+        def: flags.def,
         limits,
     };
     let report = Report {

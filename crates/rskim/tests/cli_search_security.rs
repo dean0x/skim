@@ -108,6 +108,76 @@ fn a_tracked_path_below_a_symlinked_folder_is_outside_the_root() {
     assert!(text.stdout.contains("1 outside_root"), "{}", text.stdout);
 }
 
+#[cfg(unix)]
+#[test]
+fn def_does_not_read_a_definition_below_a_linked_parent_outside_the_root() {
+    let repo = SearchRepo::new();
+    repo.write("sub/file.rs", "fn lookup() {}\n");
+    repo.write("keep.rs", "fn lookup() {\n    inside();\n}\n");
+    repo.git(&["add", "sub/file.rs", "keep.rs"]);
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(
+        outside.path().join("file.rs"),
+        "fn lookup() { outside(); }\n",
+    )
+    .unwrap();
+    fs::remove_dir_all(repo.root().join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), repo.root().join("sub")).unwrap();
+
+    let text = repo.search(&["lookup", "--def"]);
+    assert_eq!(text.code, 0);
+    assert!(
+        text.stdout
+            .starts_with("def keep.rs:1-3:\nfn lookup() {\n    inside();\n}\n")
+    );
+    assert!(!text.stdout.contains("outside();"));
+    assert!(!text.stdout.contains("sub/file.rs"));
+    assert!(text.stdout.contains("1 outside_root"));
+
+    let json_run = repo.search(&["lookup", "--def", "--json"]);
+    assert_eq!(json_run.code, 0);
+    let json = json_of(&json_run);
+    assert_eq!(json["left_out"]["outside_root"], 1);
+    assert_eq!(json["definitions"]["count"], 1);
+    let [site] = json["definitions"]["sites"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one definition: {json}");
+    };
+    assert_eq!(site["path"], "keep.rs");
+    assert_eq!(site["text"], "fn lookup() {\n    inside();\n}\n");
+    assert!(!json_run.stdout.contains("outside();"));
+}
+
+#[test]
+fn def_escapes_unsafe_body_lines_and_counts_lines_not_characters() {
+    let repo = SearchRepo::new();
+    let source = "fn lookup() {\n    // \x1b\u{202e}\x7f\n    // \x1b\n}\n";
+    repo.write("a.rs", source);
+
+    let text = repo.search(&["lookup", "--def"]);
+    assert_eq!(text.code, 0);
+    assert!(
+        text.stdout.starts_with(concat!(
+            "def a.rs:1-4:\nfn lookup() {\n",
+            "    // \\x1B\\u{202e}\\x7F\n    // \\x1B\n}\n",
+        )),
+        "{:?}",
+        text.stdout,
+    );
+    assert!(!text.stdout.contains(['\x1b', '\u{202e}', '\x7f']));
+    assert_eq!(
+        text.stderr,
+        "skim search: --def escaped 2 definition lines; use --json for exact text\n",
+    );
+
+    let json_run = repo.search(&["lookup", "--def", "--json"]);
+    assert_eq!(json_run.code, 0);
+    assert_eq!(json_run.stderr, "");
+    assert_eq!(
+        json_of(&json_run)["definitions"]["sites"][0]["text"],
+        source
+    );
+}
+
 #[test]
 fn a_glob_with_an_absolute_path_or_a_parent_component_finds_no_file_outside_the_root() {
     let repo = SearchRepo::new();

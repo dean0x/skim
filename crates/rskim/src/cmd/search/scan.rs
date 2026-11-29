@@ -48,6 +48,7 @@ use super::matcher::{Matcher, name_holds_word};
 use super::rank::{
     FilePrior, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior, rank_words,
 };
+use super::render::escape_text;
 use super::roles::{
     CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, SingleDef,
     Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
@@ -96,7 +97,7 @@ pub(super) const MAX_CALLED_SHOWN: usize = 10;
 
 /// Most lines for the body of one definition, with room for a marker if cut.
 pub(super) const DEF_TEXT_MAX_LINES: usize = 200;
-/// Most source bytes kept for one definition, including exact line endings.
+/// Most body bytes kept for one definition, including the line endings of the view.
 pub(super) const DEF_TEXT_MAX_BYTES: usize = 24_000;
 
 /// The bounds of one scan.
@@ -252,6 +253,20 @@ pub(super) struct DefBody {
     pub(super) lines_hidden: usize,
     /// Raw bytes the byte cap removes from the line-capped prefix.
     pub(super) bytes_cut: usize,
+    pub(super) text_view: DefText,
+}
+
+/// The independently bounded plain-text body. Escaping can expand a line,
+/// and replacing CRLF with LF can shrink it, so the JSON cut cannot serve
+/// both views. Both prefixes come from the same verified source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DefText {
+    /// Escaped whole lines with LF endings.
+    pub(super) text: String,
+    pub(super) lines_shown: usize,
+    pub(super) lines_hidden: usize,
+    /// Only count escaped lines actually in `text`.
+    pub(super) lines_escaped: usize,
 }
 
 /// One matched file.
@@ -1032,7 +1047,45 @@ fn definition_body(text: &str, file: &FileScan, limits: Limits) -> Option<DefBod
         text: tail.get(..kept_bytes)?.to_owned(),
         lines_hidden: total_lines - kept_lines,
         bytes_cut: prefix_bytes - kept_bytes,
+        text_view: definition_text_view(tail, total_lines, line_quota, limits.def_text_max_bytes),
     })
+}
+
+/// Cut the text view on whole escaped lines. Count the LF the view writes,
+/// but do not charge the disclosure marker to the body byte cap.
+fn definition_text_view(
+    source: &str,
+    total_lines: usize,
+    line_quota: usize,
+    byte_cap: usize,
+) -> DefText {
+    let mut text = String::new();
+    let mut lines_shown = 0;
+    let mut lines_escaped = 0;
+    for raw in source.split_inclusive('\n').take(line_quota) {
+        let line = raw
+            .strip_suffix('\n')
+            .map_or(raw, |line| line.strip_suffix('\r').unwrap_or(line));
+        // Escaping never shrinks text. Do not allocate an escape for an
+        // overlong line that cannot fit even before the escape.
+        if text.len() + line.len() + 1 > byte_cap {
+            break;
+        }
+        let escaped = escape_text(line);
+        if text.len() + escaped.len() + 1 > byte_cap {
+            break;
+        }
+        text.push_str(&escaped);
+        text.push('\n');
+        lines_shown += 1;
+        lines_escaped += usize::from(escaped.len() != line.len());
+    }
+    DefText {
+        text,
+        lines_shown,
+        lines_hidden: total_lines - lines_shown,
+        lines_escaped,
+    }
 }
 
 /// Reuse only the phase-B tree and its verified source. Non-code labels return

@@ -86,6 +86,105 @@ fn word_headers(stdout: &str) -> Vec<String> {
 }
 
 // ============================================================================
+// Definition text
+// ============================================================================
+
+#[test]
+fn def_prints_the_exact_lf_source_slice_below_the_site() {
+    let repo = SearchRepo::new();
+    let text = b"// before\nfn lookup() {\n    step();\n}\n// after\n";
+    repo.write("a.rs", text);
+    let expected = &text[b"// before\n".len()..text.len() - b"// after\n".len()];
+
+    let run = repo.search(&["lookup", "--def"]);
+
+    assert_eq!(run.code, 0);
+    assert_eq!(run.stderr, "");
+    let after_header = run.stdout.strip_prefix("def a.rs:2-4:\n").unwrap();
+    let (body, _) = after_header.split_once("total: ").unwrap();
+    assert_eq!(body.as_bytes(), expected);
+}
+
+#[test]
+fn def_json_keeps_the_exact_crlf_source_slice_on_the_site() {
+    let repo = SearchRepo::new();
+    let text = b"// before\r\nfn lookup() {\r\n    step();\r\n}\r\n// after\r\n";
+    repo.write("a.rs", text);
+    let expected = &text[b"// before\r\n".len()..text.len() - b"// after\r\n".len()];
+
+    let run = repo.search(&["lookup", "--def", "--json", "--limit", "1"]);
+
+    assert_eq!(run.code, 0);
+    assert_eq!(run.stderr, "");
+    let json = json_of(&run);
+    let definitions = &json["definitions"];
+    assert_eq!(definitions["count"], 1);
+    assert_eq!(definitions["at_least"], false);
+    let [site] = definitions["sites"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one site: {definitions}");
+    };
+    assert_eq!(site["path"], "a.rs");
+    assert_eq!(site["line"], 2);
+    assert_eq!(site["first_line"], 2);
+    assert_eq!(site["end_line"], 4);
+    assert_eq!(site["text"].as_str().unwrap().as_bytes(), expected);
+    assert!(site.get("text_lines_hidden").is_none());
+}
+
+#[test]
+fn def_without_a_unique_definition_keeps_the_view_and_exit_code() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn clash() {}\nfn run() { caller(); }\n");
+    repo.write("b.rs", "fn clash() {}\n");
+
+    for (name, count, code) in [("missing", 0, 1), ("caller", 0, 0), ("clash", 2, 0)] {
+        let plain = repo.search(&[name, "--limit", "1"]);
+        let def = repo.search(&[name, "--limit", "1", "--def"]);
+        assert_eq!(def.code, code, "{name}");
+        assert_eq!(def.code, plain.code, "{name}");
+        assert_eq!(def.stdout, plain.stdout, "{name}");
+        assert_eq!(
+            def.stderr,
+            format!(
+                "{}skim search: --def prints no definition text: {count} definitions (needs exactly 1)\n",
+                plain.stderr,
+            ),
+            "{name}",
+        );
+    }
+}
+
+#[test]
+fn def_rejects_incompatible_cli_flags_and_patterns_in_both_formats() {
+    let repo = SearchRepo::new();
+    let cases: &[(&[&str], &str)] = &[
+        (&["lookup", "-l"], "--def cannot be combined with -l"),
+        (&["lookup", "-c"], "--def cannot be combined with -c"),
+        (&["lookup", "-E"], "--def cannot be combined with -E"),
+        (&["lookup", "-F"], "--def cannot be combined with -F"),
+        (
+            &["lookup", "--offset", "0"],
+            "--def cannot be combined with --offset",
+        ),
+        (&["two words"], "--def does not apply to the word view"),
+        (&["a.b"], "--def requires a bare identifier"),
+    ];
+    for (args, message) in cases {
+        let mut args = args.to_vec();
+        args.push("--def");
+        let run = repo.search(&args);
+        assert_eq!(run.code, 2, "{args:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert_eq!(run.stderr, format!("skim search: {message}\n"));
+
+        args.push("--json");
+        let run = repo.search(&args);
+        assert_eq!(run.code, 2, "{args:?}");
+        assert_eq!(json_of(&run), serde_json::json!({ "error": message }));
+    }
+}
+
+// ============================================================================
 // The labelled view
 // ============================================================================
 
