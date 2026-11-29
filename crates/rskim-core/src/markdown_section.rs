@@ -268,6 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn bare_cr_headings_share_one_source_line() {
+        let source = "# A\r# B\r";
+        let sections = scan(source);
+        let mut actual: Vec<_> = sections
+            .decls
+            .iter()
+            .map(|d| {
+                (
+                    d.name.as_str(),
+                    d.first_row,
+                    d.last_row,
+                    source.get(d.byte_range.clone()),
+                )
+            })
+            .collect();
+        actual.sort_unstable_by_key(|&(name, ..)| name);
+
+        assert_eq!(
+            actual,
+            [("A", 0, 0, Some(source)), ("B", 0, 0, Some(source))]
+        );
+    }
+
+    #[test]
     fn section_list_includes_setext_quote_and_list_but_not_fence_or_front_matter() {
         let source = "---\n# Front matter\n---\n  Title\nsecond line\n=====\n\n\
                       ```md\n# Fenced\n```\n\n> ## Quoted\n> Body\n\n\
