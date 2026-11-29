@@ -23,11 +23,11 @@ updated: 2026-11-29
 - **KB-INV-9** One constructor, `process::single_file_notice`, builds the notice for the fit measure, the printed line and the analytics charge. `bound_outcomes_measure_print_and_charge_one_notice` pins this.
 - **KB-INV-10** Boundary tests use the totals limit-1 (accepted) and limit (refused). Prove each test by one-character mutation of the production line, not by reading the test.
 - **KB-INV-11** A unit test that writes the cache has `#[serial_test::serial]` and sets its own tempdir `SKIM_CACHE_DIR`. It restores the old value at the end.
+- **KB-INV-12** Raw budget cuts use `line_segments` for LF, CRLF and lone CR. A raw cut keeps the byte prefix and counts the omitted segments. A transformed cut uses view counts if its source contains lone CR. Explicit head and tail limits still split on LF.
 - **KB-AP-1** Do not measure the fit with a notice that has `cut: false` and then cut with that notice. The cut notice is longer. Use the `cut: true` notice for the cut budget.
 - **KB-AP-2** Do not reserve only the strict margin. An exact candidate fit then gives a view that has only the marker.
 - **KB-AP-3** Do not add a second notice line or a second notice builder. A bound outcome replaces the legacy notice. A second builder makes the printed and charged costs differ silently.
 - **KB-AP-4** Do not serve cached bytes because the stored state says "fired". The stored state is not the authority for the limit. Re-measure.
-- **KB-INV-12** Raw budget cuts use `line_segments` for LF, CRLF and lone CR. A raw cut keeps the byte prefix and counts the omitted segments. A transformed cut uses view counts if its source contains lone CR. Explicit head and tail limits still split on LF.
 - **KB-AP-5** Use a complete source map only if its LF coordinates match the source. If the source has lone CR, the view count is the valid count.
 
 ## Overview

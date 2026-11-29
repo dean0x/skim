@@ -193,12 +193,12 @@ fn glob_walk_root(pattern: &str) -> (&str, &str) {
     }
 }
 
-/// Format a hint about `--no-ignore` when gitignore filtering is active.
-fn no_ignore_hint(no_ignore: bool) -> &'static str {
-    if no_ignore {
-        ""
-    } else {
+/// Return the `--no-ignore` hint if the caller requests it. Otherwise, return an empty string.
+fn no_ignore_hint(show_hint: bool) -> &'static str {
+    if show_hint {
         "\nHint: Files may be excluded by .gitignore. Use --no-ignore to include all files."
+    } else {
+        ""
     }
 }
 
@@ -221,7 +221,7 @@ fn probe_no_ignore_hint(
         .take(MAX_PROBE_ENTRIES)
         .filter_map(Result::ok)
         .any(|entry| matches_file(&entry));
-    no_ignore_hint(!found)
+    no_ignore_hint(found)
 }
 
 type Counter<'a> = dyn Fn(&str) -> Option<usize> + Sync + 'a;
@@ -1350,7 +1350,7 @@ fn resolve_explicit_paths(args: &[String], no_ignore: bool) -> anyhow::Result<Ve
     if paths.is_empty() {
         anyhow::bail!(
             "No files found for the given arguments{}",
-            no_ignore_hint(no_ignore)
+            no_ignore_hint(!no_ignore)
         );
     }
 
