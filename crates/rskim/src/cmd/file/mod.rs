@@ -25,7 +25,9 @@
 //! [`choose_passthrough_sink`] for the four cases that still need the complete
 //! string.
 
-use super::{RunContext, ToolRunConfig, run_tool};
+use super::execution::{ToolRoute, run_tool_inner};
+use super::stdin_wait::{ResolvedStdin, StdinRead};
+use super::{RunContext, ToolRunConfig};
 use crate::output::ParseResult;
 use crate::output::canonical::FileResult;
 use crate::runner::CommandOutput;
@@ -73,6 +75,8 @@ pub(super) fn passthrough_parse(_output: &CommandOutput) -> ParseResult<FileResu
 /// boilerplate — including the single write of `skip_ansi_strip: true` —
 /// lives in exactly one place for the whole family.
 pub(super) struct PassthroughSpec<'a> {
+    /// Only listings may leave filter mode when a pipe has no data.
+    pub stdin: StdinRead,
     /// Binary name (e.g. `"grep"`, `"wc"`).
     pub program: &'a str,
     /// Text printed when the tool binary is not found.
@@ -210,7 +214,7 @@ pub(super) const fn choose_passthrough_sink(inputs: SinkInputs) -> PassthroughSi
 /// Execute a pure-passthrough file tool.
 ///
 /// Routes to the streaming sink ([`passthrough_stream::run_passthrough_streamed`])
-/// or the buffered one ([`passthrough_config`] + [`run_tool`]) per
+/// or the buffered one ([`passthrough_config`] + [`run_tool_inner`]) per
 /// [`choose_passthrough_sink`].  Branching *here* rather than inside
 /// `execution.rs` is what makes streaming safe: this is the single entry point
 /// for the family, and it knows *statically* that the tool is pure passthrough
@@ -225,17 +229,24 @@ pub(super) fn run_passthrough_tool(
     ctx: &RunContext,
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<FileResult>,
 ) -> anyhow::Result<std::process::ExitCode> {
+    let stdin = ResolvedStdin::from(spec.stdin.for_args(args));
     let sink = choose_passthrough_sink(SinkInputs {
         json_output: ctx.json_output,
         show_stats: ctx.show_stats,
-        reads_stdin: super::should_read_stdin(args),
+        reads_stdin: stdin.reads_stdin(),
         passthrough_mode: super::is_passthrough_mode(),
     });
 
     match sink {
-        PassthroughSink::Streamed => passthrough_stream::run_passthrough_streamed(&spec, args, ctx),
+        PassthroughSink::Streamed => {
+            passthrough_stream::run_passthrough_streamed(&spec, args, ctx, stdin.child_stdin())
+        }
         PassthroughSink::Buffered => {
-            run_tool(passthrough_config(spec), args, ctx, |_| {}, parse_fn)
+            let route = match spec.stdin {
+                StdinRead::IfReady => ToolRoute::Query(stdin),
+                _ => ToolRoute::Plain,
+            };
+            run_tool_inner(passthrough_config(spec), args, ctx, |_| {}, parse_fn, route)
         }
     }
 }
@@ -394,6 +405,7 @@ mod tests {
     #[test]
     fn test_passthrough_config_always_sets_skip_ansi_strip() {
         let spec = PassthroughSpec {
+            stdin: StdinRead::ToEof,
             program: "test-tool",
             install_hint: "install hint",
             expected_exit_codes: &[],
@@ -419,6 +431,7 @@ mod tests {
         // grep and rg: exit 1 == "no match" (benign)
         for program in &["grep", "rg"] {
             let config = passthrough_config(PassthroughSpec {
+                stdin: StdinRead::ToEof,
                 program,
                 install_hint: "hint",
                 expected_exit_codes: &[1],
@@ -432,6 +445,7 @@ mod tests {
 
         // A tool with no special exit codes must not inherit &[1]
         let config = passthrough_config(PassthroughSpec {
+            stdin: StdinRead::ToEof,
             program: "wc",
             install_hint: "hint",
             expected_exit_codes: &[],

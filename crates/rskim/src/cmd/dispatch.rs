@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 
 use super::execution::{is_broken_pipe, pipe_closed_exit};
 use super::stream_pump::{PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail};
-use crate::runner::{Launch, NpxTool, VIA_NPX_FLAG};
+use crate::runner::{ChildStdin, Launch, NpxTool, VIA_NPX_FLAG};
 
 #[cfg(feature = "proxy")]
 use super::proxy;
@@ -547,6 +547,7 @@ pub(crate) fn run_raw_passthrough(
             program,
             args,
             env_overrides: env,
+            stdin: ChildStdin::Inherit,
         },
         &mut sink,
     )?;
@@ -940,7 +941,7 @@ const HANDLER_CONSUMED_TOKENS: &[(&str, &str)] = &[("cypress", "run"), ("playwri
 ///   nothing at all.
 ///
 /// The filter role is already implemented per-family, with the correct exit-code
-/// semantics, by `cmd/test/shared.rs::run_passthrough` and by the `use_stdin`
+/// semantics, by `cmd/test/shared.rs::run_passthrough` and by the stdin filter
 /// arm of `execution::run_parsed_command_with_mode`.  The gate therefore
 /// DECLINES in that role and lets those paths serve it, rather than
 /// re-implementing them here against a different arg shape.
@@ -1251,6 +1252,7 @@ fn dispatch_inner(
             passthrough_args,
             &[],
             PASSTHROUGH_INSTALL_HINT,
+            ChildStdin::Inherit,
         );
     }
 

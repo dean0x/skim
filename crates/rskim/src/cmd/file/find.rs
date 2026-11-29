@@ -23,6 +23,7 @@ pub(crate) fn run(
     // find has no useful flag injections — its output format is always line-per-path.
     super::run_passthrough_tool(
         super::PassthroughSpec {
+            stdin: super::StdinRead::ToEof,
             program: "find",
             install_hint: "find is typically pre-installed on Unix systems",
             expected_exit_codes: &[],

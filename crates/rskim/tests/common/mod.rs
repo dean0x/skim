@@ -228,7 +228,12 @@ pub fn skim_sandboxed_with_bin(
     home: &std::path::Path,
     bin: &std::path::Path,
 ) -> assert_cmd::Command {
-    let mut c = assert_cmd::Command::new(bin);
+    assert_cmd::Command::from_std(skim_sandboxed_std(home, bin))
+}
+
+/// Use the same sandbox when a test needs to set a custom stdin descriptor.
+pub fn skim_sandboxed_std(home: &std::path::Path, bin: &std::path::Path) -> std::process::Command {
+    let mut c = std::process::Command::new(bin);
     c.current_dir(home);
     for (var, relative) in SANDBOX_REDIRECTED_VARS {
         c.env(var, sandbox_var_path(home, relative));
@@ -417,17 +422,26 @@ fn spawn_retrying_text_file_busy(cmd: &mut std::process::Command) -> std::proces
 /// we poll.  Keep it that way.
 #[cfg(unix)]
 pub fn run_bounded(mut cmd: std::process::Command) -> std::process::Output {
+    cmd.stdin(std::process::Stdio::null());
+    run_bounded_with_stdin(cmd, RUN_TIMEOUT)
+}
+
+/// Run with the caller's stdin descriptor and a test-specific wall-clock bound.
+#[cfg(unix)]
+pub fn run_bounded_with_stdin(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> std::process::Output {
     use std::io::Read as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
 
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
     let mut child = spawn_retrying_text_file_busy(&mut cmd);
     let pgid = child.id() as libc::pid_t;
-    let deadline = std::time::Instant::now() + RUN_TIMEOUT;
+    let deadline = std::time::Instant::now() + timeout;
 
     let status = loop {
         match child.try_wait().expect("try_wait on the child") {
@@ -435,7 +449,7 @@ pub fn run_bounded(mut cmd: std::process::Command) -> std::process::Output {
             None if std::time::Instant::now() >= deadline => {
                 kill_group(pgid);
                 let _ = child.wait();
-                panic!("child ran longer than {RUN_TIMEOUT:?}; its process group was killed");
+                panic!("child ran longer than {timeout:?}; its process group was killed");
             }
             None => std::thread::sleep(POLL_INTERVAL),
         }

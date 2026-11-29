@@ -82,7 +82,9 @@ use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 
 use crate::cmd::execution::is_broken_pipe;
-use crate::runner::{ChildGuard, MAX_OUTPUT_BYTES, ensure_chain_open, note_finished_child};
+use crate::runner::{
+    ChildGuard, ChildStdin, MAX_OUTPUT_BYTES, ensure_chain_open, note_finished_child,
+};
 
 /// Chunk size for the stdout pump and the stderr drain (64 KiB).
 ///
@@ -232,6 +234,7 @@ pub(crate) struct StreamSpec<'a> {
     /// Environment overrides applied to the child, matching
     /// `CommandRunner::run_with_env`.  Pass `&[]` when there are none.
     pub env_overrides: &'a [(&'a str, &'a str)],
+    pub stdin: ChildStdin,
 }
 
 /// A run whose stdout reached the reader in full.
@@ -293,6 +296,7 @@ pub(crate) fn stream_child(
     ensure_chain_open().map_err(io::Error::other)?;
     let mut cmd = Command::new(spec.program);
     cmd.args(spec.args)
+        .stdin(Stdio::from(spec.stdin))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for &(key, value) in spec.env_overrides {

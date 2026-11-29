@@ -22,6 +22,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<std::process::ExitCode> {
     super::run_passthrough_tool(
         super::PassthroughSpec {
+            stdin: super::StdinRead::ToEof,
             program: "du",
             install_hint: "du is typically pre-installed on Unix systems",
             expected_exit_codes: &[],

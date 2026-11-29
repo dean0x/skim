@@ -33,6 +33,7 @@ pub(super) fn run_audit(
         super::PkgSubcommandConfig {
             program: "yarn",
             subcommand: "audit",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: YARN_AUDIT_EXIT_CODES,
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],

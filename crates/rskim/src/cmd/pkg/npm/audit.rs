@@ -48,6 +48,7 @@ pub(super) fn run_audit(
         super::PkgSubcommandConfig {
             program: "npm",
             subcommand: "audit",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],

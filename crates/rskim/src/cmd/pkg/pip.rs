@@ -91,6 +91,7 @@ fn run_install(
         super::PkgSubcommandConfig {
             program: "pip",
             subcommand: "install",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],
@@ -155,6 +156,7 @@ fn run_check(
         super::PkgSubcommandConfig {
             program: "pip",
             subcommand: "check",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],
@@ -234,6 +236,7 @@ fn run_list(
         super::PkgSubcommandConfig {
             program: "pip",
             subcommand: "list",
+            stdin: crate::cmd::stdin_wait::StdinRead::IfReady,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],

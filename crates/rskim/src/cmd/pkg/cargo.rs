@@ -75,6 +75,7 @@ fn run_audit(
         super::PkgSubcommandConfig {
             program: "cargo",
             subcommand: "audit",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("CARGO_TERM_COLOR", "never")],

@@ -24,6 +24,7 @@ pub(crate) fn run(
     // No flag injection for grep — native path:line:content is already minimal.
     super::run_passthrough_tool(
         super::PassthroughSpec {
+            stdin: super::StdinRead::ToEof,
             program: "grep",
             install_hint: "grep is typically pre-installed. For better compression, install ripgrep: https://github.com/BurntSushi/ripgrep",
             // grep exits 1 when there is no match — this is benign, not an error.

@@ -80,7 +80,7 @@ pub(super) fn run_script(
     cmd_args.push(subcmd.to_string());
     cmd_args.extend_from_slice(args);
 
-    let use_stdin = crate::cmd::should_read_stdin(args);
+    let stdin = crate::cmd::stdin_wait::StdinRead::ToEof.for_args(args);
     let env_overrides: &[(&str, &str)] = &[("NO_COLOR", "1")];
 
     // Cannot use run_pkg_subcommand here: (1) json_output needs conditional
@@ -92,7 +92,7 @@ pub(super) fn run_script(
             args: &cmd_args,
             env_overrides,
             install_hint: "Install Node.js from https://nodejs.org",
-            use_stdin,
+            stdin,
             show_stats,
             output_format: if json_output {
                 crate::cmd::OutputFormat::Json

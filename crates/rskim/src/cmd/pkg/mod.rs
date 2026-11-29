@@ -75,6 +75,8 @@ pub(super) use super::combine_output;
 pub(super) struct PkgSubcommandConfig<'a> {
     pub program: &'a str,
     pub subcommand: &'a str,
+    /// Only read-only query routes may use the bounded readiness window.
+    pub stdin: crate::cmd::stdin_wait::StdinRead,
     /// Exit codes that mean "ran fine, findings present" rather than an
     /// unexpected failure (#317). Most subcommands exit `1` on findings, but
     /// `yarn audit` uses a severity bitmask (`1|2|4|8|16`, OR-combined), so it
@@ -110,7 +112,7 @@ where
     cmd_args.extend(user_args.iter().cloned());
     inject_flags(&mut cmd_args);
 
-    let use_stdin = crate::cmd::should_read_stdin(user_args);
+    let stdin = config.stdin.for_args(user_args);
 
     crate::cmd::run_parsed_command_with_mode(
         crate::cmd::ParsedCommandConfig {
@@ -118,7 +120,7 @@ where
             args: &cmd_args,
             env_overrides: config.env_overrides,
             install_hint: config.install_hint,
-            use_stdin,
+            stdin,
             show_stats,
             output_format: crate::cmd::OutputFormat::default(),
             family: "pkg",

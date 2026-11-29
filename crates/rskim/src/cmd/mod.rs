@@ -88,6 +88,7 @@ mod search;
 mod session;
 pub(crate) mod session_sidecar;
 mod stats;
+mod stdin_wait;
 pub(crate) mod test;
 pub(crate) mod ux;
 
@@ -146,7 +147,8 @@ use std::sync::LazyLock;
 /// Note: this is a generic predicate shared by every tool family that supports
 /// piped stdin (test, lint, infra, pkg, gh). The `run` exception's rationale is
 /// rooted in test-runner semantics, but the check is applied uniformly wherever
-/// stdin-eligibility is decided.
+/// stdin-eligibility is decided. This predicate does not wait for input.
+/// Read-only query routes apply their readiness window after this check.
 pub(crate) fn should_read_stdin(args: &[String]) -> bool {
     use std::io::IsTerminal;
     let no_real_args = args.is_empty() || (args.len() == 1 && args[0] == "run");

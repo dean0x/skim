@@ -45,6 +45,22 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
+/// Child stdin is inherited unless the route deliberately abandons the input source.
+#[derive(Clone, Copy)]
+pub(crate) enum ChildStdin {
+    Inherit,
+    Null,
+}
+
+impl From<ChildStdin> for Stdio {
+    fn from(stdin: ChildStdin) -> Self {
+        match stdin {
+            ChildStdin::Inherit => Stdio::inherit(),
+            ChildStdin::Null => Stdio::null(),
+        }
+    }
+}
+
 /// Output captured from a completed command.
 #[derive(Debug, Clone)]
 #[must_use]
@@ -174,11 +190,34 @@ impl CommandRunner {
         args: &[&str],
         env_vars: &[(&str, &str)],
     ) -> anyhow::Result<CommandOutput> {
+        self.run_with_env_inner(program, args, env_vars, ChildStdin::Inherit)
+    }
+
+    /// Run a query after its stdin source stayed silent past the readiness window.
+    pub(crate) fn run_with_null_stdin(
+        &self,
+        program: &str,
+        args: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> anyhow::Result<CommandOutput> {
+        self.run_with_env_inner(program, args, env_vars, ChildStdin::Null)
+    }
+
+    fn run_with_env_inner(
+        &self,
+        program: &str,
+        args: &[&str],
+        env_vars: &[(&str, &str)],
+        stdin: ChildStdin,
+    ) -> anyhow::Result<CommandOutput> {
         ensure_chain_open()?;
         let start = Instant::now();
 
         let mut cmd = Command::new(program);
-        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args)
+            .stdin(Stdio::from(stdin))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
 
         for (key, value) in env_vars {
             cmd.env(key, value);

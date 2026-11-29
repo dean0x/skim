@@ -34,8 +34,9 @@ use crate::output::canonical::FileResult;
 use crate::runner::CommandOutput;
 
 use super::{MAX_DISPLAY_ENTRIES, MAX_INPUT_LINES};
+use super::{StdinRead, ToolRoute, run_tool_inner};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 /// Maximum byte length of JSON input accepted for Tier 1 tree JSON parsing.
 ///
@@ -86,9 +87,17 @@ pub(crate) fn run(
     tool_name: &str,
 ) -> anyhow::Result<std::process::ExitCode> {
     match tool_name {
-        "tree" => run_tool(CONFIG_TREE, args, ctx, prepare_tree_args, parse_tree),
+        "tree" => run_tool_inner(
+            CONFIG_TREE,
+            args,
+            ctx,
+            prepare_tree_args,
+            parse_tree,
+            ToolRoute::Query(StdinRead::IfReady.for_args(args).into()),
+        ),
         _ => super::run_passthrough_tool(
             super::PassthroughSpec {
+                stdin: StdinRead::IfReady,
                 program: "ls",
                 install_hint: "ls is typically pre-installed on Unix systems",
                 // ls exits 0 on success and non-zero on errors (no benign non-zero codes).

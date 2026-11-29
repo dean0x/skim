@@ -22,7 +22,7 @@ use regex::Regex;
 
 use crate::cmd::{
     OutputFormat, ParsedCommandConfig, inject_flag_before_separator, run_parsed_command_with_exit,
-    should_read_stdin, user_has_flag,
+    user_has_flag,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
@@ -118,7 +118,7 @@ pub(crate) fn run(
     // Determine whether to read from stdin or execute the command.
     // Delegates to cmd::should_read_stdin for the same guard used by all
     // test parsers: stdin must be piped AND no user args provided.
-    let use_stdin = should_read_stdin(args);
+    let stdin = crate::cmd::stdin_wait::StdinRead::ToEof.for_args(args);
 
     // Which non-zero exits mean "tests failed" (compress) vs "program error"
     // (forward raw). nextest writes to stderr, so its failures must forward raw
@@ -131,7 +131,7 @@ pub(crate) fn run(
             args: &cmd_args,
             env_overrides: &[("CARGO_TERM_COLOR", "never")],
             install_hint: "Install Rust via https://rustup.rs",
-            use_stdin,
+            stdin,
             show_stats,
             output_format: OutputFormat::default(),
             family: "test",
