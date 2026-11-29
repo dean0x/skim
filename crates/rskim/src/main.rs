@@ -1800,11 +1800,8 @@ fn process_single_arg(
     // All three use the transform collectors and the same no_ignore value.
     if cmd::is_passthrough_mode() {
         if file == "-" {
-            use std::io::Write as _;
-            let stdout = std::io::stdout();
-            let mut out = stdout.lock();
-            let buf = cmd::read_stdin_bounded()?;
-            out.write_all(buf.as_bytes())?;
+            let mut out = std::io::stdout().lock();
+            cmd::copy_stdin_raw(std::io::stdin().lock(), &mut out)?;
             return Ok(());
         }
         let path = std::path::Path::new(file);

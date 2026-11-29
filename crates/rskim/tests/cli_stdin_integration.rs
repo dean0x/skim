@@ -112,6 +112,61 @@ fn test_stdin_binary_input_fails() {
         .stderr(predicate::str::contains("UTF-8").or(predicate::str::contains("utf-8")));
 }
 
+fn assert_stdin_passthrough_keeps_invalid_utf8(arg: &str) {
+    let home = TempDir::new().unwrap();
+    let input: &[u8] = b"start\r\n\x00\xe9\xffend";
+
+    let output = common::skim_sandboxed(home.path())
+        .env("PATH", common::hermetic_path())
+        .env("SKIM_PASSTHROUGH", "1")
+        .arg(arg)
+        .write_stdin(input)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "skim {arg}: {}", output.status);
+    assert_eq!(output.stdout, input, "skim {arg}");
+    assert!(output.stderr.is_empty(), "skim {arg}: {:?}", output.stderr);
+}
+
+#[test]
+fn test_dash_stdin_passthrough_keeps_invalid_utf8() {
+    assert_stdin_passthrough_keeps_invalid_utf8("-");
+}
+
+#[test]
+fn test_log_stdin_passthrough_keeps_invalid_utf8() {
+    assert_stdin_passthrough_keeps_invalid_utf8("log");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_stdin_passthrough_exits_141_when_stdout_pipe_is_closed() {
+    use std::io::{Write, pipe};
+    use std::process::Stdio;
+
+    let home = TempDir::new().unwrap();
+    for arg in ["-", "log"] {
+        let (stdin_read, mut stdin_write) = pipe().unwrap();
+        stdin_write.write_all(b"no final newline").unwrap();
+        drop(stdin_write);
+        let (stdout_read, stdout_write) = pipe().unwrap();
+        drop(stdout_read);
+
+        let output = common::skim_sandboxed_std(home.path(), &common::skim_bin())
+            .env("PATH", common::hermetic_path())
+            .env("SKIM_PASSTHROUGH", "1")
+            .arg(arg)
+            .stdin(Stdio::from(stdin_read))
+            .stdout(Stdio::from(stdout_write))
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(141), "skim {arg}");
+        assert!(output.stderr.is_empty(), "skim {arg}: {:?}", output.stderr);
+    }
+}
+
 #[test]
 fn test_stdin_max_lines_and_stats() {
     // Use functions with substantial bodies so the B5 elision-hint overhead

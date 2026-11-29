@@ -251,6 +251,15 @@ pub(crate) fn read_stdin_bounded() -> anyhow::Result<String> {
 // SKIM_PASSTHROUGH helpers
 // ============================================================================
 
+/// Stream raw stdin with bounded memory, without a size cap or UTF-8 conversion.
+///
+/// Flush stdout so a short final write also reports a closed pipe. Preserve the
+/// I/O error so the main entry point can return the pipe-closed exit code.
+pub(crate) fn copy_stdin_raw(mut input: impl Read, out: &mut impl io::Write) -> io::Result<()> {
+    io::copy(&mut input, out)?;
+    out.flush()
+}
+
 /// Check if `SKIM_PASSTHROUGH` is set to a truthy value (`1`, `true`, or `yes`,
 /// case-insensitive).
 ///
@@ -712,14 +721,18 @@ mod tests {
 
     #[test]
     fn test_read_bounded_invalid_utf8_falls_back_to_lossy() {
-        // 0xFF is not valid UTF-8; the function must fall back to lossy
-        // conversion and include the U+FFFD replacement character.
-        let data: &[u8] = &[0xFF, 0xFE, b'o', b'k'];
+        let data: &[u8] = b"\xff\xfeok";
         let result = read_bounded(data, 1024).unwrap();
-        assert!(
-            result.contains('\u{FFFD}'),
-            "expected U+FFFD replacement, got: {result:?}"
-        );
+        assert_eq!(result, "\u{FFFD}\u{FFFD}ok");
+    }
+
+    #[test]
+    fn test_copy_stdin_raw_preserves_valid_and_invalid_utf8() {
+        for input in ["café\r\nlog".as_bytes(), b"caf\xe9\r\n\0log"] {
+            let mut out = Vec::new();
+            copy_stdin_raw(input, &mut out).unwrap();
+            assert_eq!(out, input);
+        }
     }
 
     #[test]
