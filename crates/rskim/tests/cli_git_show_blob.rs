@@ -457,6 +457,40 @@ fn failed_git_show_keeps_stdout_bytes() {
     assert_eq!(out.stdout, b"\xff\0x");
 }
 
+/// The writer has more than a pipe buffer left when skim closes the pipe.
+/// `exec` makes Git's replacement die by SIGPIPE, not exit through the shell.
+#[cfg(unix)]
+#[test]
+fn capped_git_writer_sigpipe_serves_the_prefix_and_succeeds() {
+    const CAP: usize = 64 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "git",
+        "#!/bin/sh\nexec dd if=/dev/zero bs=1048576 count=66 2>/dev/null\n",
+    );
+    let mut cmd = skim_git(dir.path(), &["show", "HEAD:fixture.ts"]);
+    cmd.env(
+        "PATH",
+        format!("{}:{}", dir.path().display(), common::hermetic_path()),
+    );
+    let out = assert_cmd::Command::from_std(cmd)
+        .timeout(common::RUN_TIMEOUT)
+        .output()
+        .unwrap();
+
+    let stderr = std::str::from_utf8(&out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(out.stdout.len(), CAP);
+    assert!(out.stdout.iter().all(|&byte| byte == 0));
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!("{CAP}-byte memory cap")),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("first {CAP} bytes")), "{stderr}");
+}
+
 #[cfg(unix)]
 #[test]
 fn capped_git_failure_preserves_the_diagnostic_and_fails() {
