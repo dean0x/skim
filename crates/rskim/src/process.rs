@@ -1028,14 +1028,23 @@ fn annotated_chars(text: &str, options: &ProcessOptions, map: Option<&[usize]>) 
     text.chars().count()
 }
 
+/// Terminate transformed default views before their final cost check. A raw
+/// fallback keeps the source bytes and does not use this rule.
+fn terminate_default_view(text: &mut String) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
 /// Release-shaped final check. A bad assembly fails closed without a panic.
 fn enforce_default_assembly(
-    output: String,
+    mut output: String,
     raw: &str,
     language: Option<Language>,
     bound: &mut crate::output::BoundNotice,
     limit: usize,
 ) -> String {
+    terminate_default_view(&mut output);
     let count = output.chars().count() + notice_chars(bound.mode, true, Some(*bound));
     let output = if count >= limit || !crate::output::within_output_limit(count) {
         bound.cut = true;
@@ -1072,17 +1081,24 @@ fn default_view(
         .char_budget
         .unwrap_or(crate::output::MAX_STDOUT_CHARS);
     let cascade::CharBudgetRung {
-        text,
+        mut text,
         line_map,
         has_errors,
         degraded,
     } = initial;
+    let adds_newline = !text.ends_with('\n');
+    terminate_default_view(&mut text);
     let view_notice = view_notice_absolute(options);
-    // Step A charges the same structure notice as the legacy path. The bound
+    // The guard trims both bodies before it measures them. Pass the new LF
+    // with the differential cost so a byte tie still selects raw. The bound
     // path below does not consult the guard again.
     let charged = prospective_view_notice(view_notice.as_deref(), &options.trunc, raw);
-    let outcome =
-        crate::output::guardrail::apply_to_stderr_with_notice(raw.to_owned(), text, charged)?;
+    let charged_with_newline = adds_newline.then(|| format!("\n{}", charged.unwrap_or_default()));
+    let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
+        raw.to_owned(),
+        text,
+        charged_with_newline.as_deref().or(charged),
+    )?;
     let triggered = outcome.was_triggered();
     let text = outcome.into_output();
     let raw_map = options
@@ -1158,6 +1174,7 @@ fn default_view(
             },
             |mode, rung| {
                 annotated_chars(&rung.text, options, rung.line_map.as_deref())
+                    + usize::from(!rung.text.ends_with('\n'))
                     + notice_chars(mode, true, Some(make_bound(mode, false)))
             },
         )?
@@ -1168,9 +1185,9 @@ fn default_view(
         cascade::RungWalk::Fits { mode, rung } => (rung, make_bound(mode, false)),
         cascade::RungWalk::NoneFits { mode, mut rung } => {
             let bound = make_bound(mode, true);
-            // The core measures content plus marker, then adds the input's final
-            // newline. Reserve that newline apart from the strict-limit margin.
-            let trailing = usize::from(rung.text.ends_with('\n'));
+            // The raw cutter measures the final LF. For all other cuts reserve
+            // it here, whether the core keeps it or assembly adds it.
+            let trailing = usize::from(!has_lone_cr(&rung.text));
             let budget = limit.saturating_sub(1 + trailing + notice_chars(mode, true, Some(bound)));
             if has_lone_cr(&rung.text) {
                 // A verbatim span can retain CR. The LF-based core cutter and
@@ -2270,6 +2287,7 @@ mod tests {
             let bound = BoundNotice {
                 mode: Mode::Structure,
                 default_view_chars: text.chars().count()
+                    + usize::from(trailing.is_empty())
                     + notice_chars(Mode::Structure, true, None),
                 cut: true,
                 shape: BoundShape::File,
@@ -2312,9 +2330,9 @@ mod tests {
                     BoundShape::File,
                 )
                 .unwrap();
-                let kept = if trailing.is_empty() { 2 } else { 1 + extra };
+                let kept = 1 + extra;
                 let expected = format!(
-                    "{}\n{}{trailing}",
+                    "{}\n{}\n",
                     vec!["a".repeat(100); kept].join("\n"),
                     elision_marker_line(
                         Some(Language::Json),
@@ -2343,10 +2361,10 @@ mod tests {
             cut: false,
             shape: BoundShape::File,
         };
-        let output = "界".repeat(limit - 1 - notice_chars(Mode::Full, true, Some(bound)));
-        let result =
-            enforce_default_assembly(output.clone(), "first\nsecond\n", None, &mut bound, limit);
-        assert_eq!(result, output);
+        let output = "界".repeat(limit - 2 - notice_chars(Mode::Full, true, Some(bound)));
+        let expected = format!("{output}\n");
+        let result = enforce_default_assembly(output, "first\nsecond\n", None, &mut bound, limit);
+        assert_eq!(result, expected);
         assert!(!bound.cut);
         assert_eq!(
             result.chars().count() + notice_chars(Mode::Full, true, Some(bound)),
@@ -2367,7 +2385,7 @@ mod tests {
         );
         let raw = "x".repeat(5000);
         for shortfall in [1, 0] {
-            let text = "a".repeat(limit - shortfall - notice_chars(options.mode, true, None));
+            let text = "a".repeat(limit - shortfall - 1 - notice_chars(options.mode, true, None));
             let view = default_view(
                 &raw,
                 None,
@@ -2383,7 +2401,7 @@ mod tests {
             )
             .unwrap();
             if shortfall == 1 {
-                assert_eq!(view.output, text);
+                assert_eq!(view.output, format!("{text}\n"));
                 assert_eq!(view.bound, None);
                 assert_eq!(view.served, Some(crate::output::Served::Transformed));
             } else {
@@ -2391,6 +2409,37 @@ mod tests {
                 assert!(view.bound.unwrap().cut);
             }
         }
+    }
+
+    #[test]
+    fn added_default_newline_does_not_turn_a_byte_saving_into_a_tie() {
+        let options = notice_opts(
+            Mode::Structure,
+            TruncationOptions {
+                char_budget: Some(crate::output::MAX_STDOUT_CHARS),
+                ..Default::default()
+            },
+            false,
+        );
+        let text = "a".repeat(5_000);
+        let notice = view_notice_absolute(&options).unwrap();
+        let raw = "x".repeat(text.len() + notice.len() + 1);
+        let view = default_view(
+            &raw,
+            None,
+            None,
+            &options,
+            cascade::CharBudgetRung {
+                text,
+                line_map: None,
+                has_errors: false,
+                degraded: false,
+            },
+            crate::output::BoundShape::File,
+        )
+        .unwrap();
+        assert!(view.guardrail_triggered);
+        assert_eq!(view.output, raw);
     }
 
     #[test]

@@ -100,33 +100,45 @@ impl Body<'_> {
 /// One fit rule for pass 1 and every rung. Bytes give a count-free upper bound.
 /// Otherwise each piece must fit N, the saturating sum must fit 2N, and the
 /// exact joined count must fit N. A missing count fails closed.
-pub(crate) fn set_fits(pieces: &[Piece<'_>], n: usize, count: &Counter<'_>) -> Option<String> {
-    set_fits_with_trailer(pieces, n, count, None).ok().flatten()
+pub(crate) fn set_fits(
+    pieces: &[Piece<'_>],
+    budget: RunBudget,
+    n: usize,
+    count: &Counter<'_>,
+) -> Option<String> {
+    set_fits_with_trailer(pieces, budget, n, count, None)
+        .ok()
+        .flatten()
 }
 
 struct CountFailed;
 
 fn set_fits_with_trailer(
     pieces: &[Piece<'_>],
+    budget: RunBudget,
     n: usize,
     count: &Counter<'_>,
     trailer: Option<&str>,
 ) -> Result<Option<String>, CountFailed> {
-    let mut bytes = pieces.iter().fold(0usize, |sum, p| {
-        sum.saturating_add(p.prefix.len())
-            .saturating_add(p.body.len())
+    let (bytes, last_byte) = pieces.iter().fold((0usize, None), |(sum, last_byte), p| {
+        let separator = piece_separator(last_byte, &p.prefix);
+        let end = p
+            .body
+            .last_byte()
+            .or_else(|| p.prefix.as_bytes().last().copied())
+            .or_else(|| separator.as_bytes().last().copied())
+            .or(last_byte);
+        (
+            sum.saturating_add(separator.len())
+                .saturating_add(p.prefix.len())
+                .saturating_add(p.body.len()),
+            end,
+        )
     });
-    if let Some(trailer) = trailer {
-        let last_byte = pieces.iter().rev().find_map(|piece| {
-            piece
-                .body
-                .last_byte()
-                .or_else(|| piece.prefix.as_bytes().last().copied())
-        });
-        bytes = bytes
-            .saturating_add(trailer.len())
-            .saturating_add(usize::from(needs_trailer_separator(last_byte)));
-    }
+    let (separator, trailer) = run_suffix(last_byte, budget, trailer);
+    let bytes = bytes
+        .saturating_add(separator.len())
+        .saturating_add(trailer.len());
     if bytes > n {
         let sum = pieces
             .iter()
@@ -135,12 +147,17 @@ fn set_fits_with_trailer(
             return Ok(None);
         }
     }
-    let mut output = String::new();
+    let mut output = String::with_capacity(bytes);
     for p in pieces {
+        output.push_str(piece_separator(
+            output.as_bytes().last().copied(),
+            &p.prefix,
+        ));
         output.push_str(&p.prefix);
         p.body.append_to(&mut output);
     }
-    append_trailer(&mut output, trailer);
+    output.push_str(separator);
+    output.push_str(trailer);
     Ok((bytes <= n || count(&output).ok_or(CountFailed)? <= n).then_some(output))
 }
 
@@ -173,20 +190,27 @@ fn trailer_cost(total: usize, count: &Counter<'_>) -> usize {
 /// small bodies their full demand and splits the rest at one max-min level.
 fn shares(
     pieces: &[Piece<'_>],
+    kept: usize,
+    budget: RunBudget,
     n: usize,
     trailer: usize,
     count: &Counter<'_>,
 ) -> Option<Vec<(usize, usize)>> {
     let mut available = n.saturating_sub(trailer);
-    let mut result = Vec::with_capacity(pieces.len());
-    let mut demands = Vec::with_capacity(pieces.len());
-    for (idx, p) in pieces.iter().enumerate() {
+    let mut result = Vec::with_capacity(kept);
+    let mut demands = Vec::with_capacity(kept);
+    for (idx, p) in pieces[..kept].iter().enumerate() {
         let prefix = count(&p.prefix)?;
         available = available.saturating_sub(prefix);
+        let boundary = body_boundary(pieces.get(idx + 1).map(|next| next.prefix.as_str()), budget);
+        let join = boundary.map_or(0, |prefix| {
+            piece_separator(p.body.last_byte(), prefix).len()
+        });
         let real = match &p.body {
             Body::Whole(s) | Body::Fixed(s) => count(s)?,
             Body::PreCut { marked_count, .. } => *marked_count,
-        };
+        }
+        .saturating_add(join);
         let floor = if matches!(p.body, Body::Fixed(_)) {
             real
         } else {
@@ -251,18 +275,24 @@ fn cut_piece(
     real: usize,
     count: &Counter<'_>,
     budget: RunBudget,
+    boundary: Option<&str>,
 ) -> Option<PlannedBody> {
+    let core_share = |text: &str| {
+        share.saturating_sub(boundary.map_or(0, |prefix| {
+            piece_separator(text.as_bytes().last().copied(), prefix).len()
+        }))
+    };
     let output = match &p.body {
         Body::Fixed(_) => return Some(p.body.whole()),
         Body::Whole(_) if real <= share => return Some(p.body.whole()),
-        Body::PreCut {
-            marked_count, kept, ..
-        } if *marked_count <= share || kept.is_empty() => return Some(p.body.whole()),
+        Body::PreCut { kept, .. } if real <= share || kept.is_empty() => {
+            return Some(p.body.whole());
+        }
         Body::Whole(s) => match p.cut_language {
             Some(language) => core_cut(
                 s,
                 language,
-                share,
+                core_share(s),
                 real,
                 count,
                 TruncationCountSource::ViewLines,
@@ -283,7 +313,7 @@ fn cut_piece(
         } => core_cut(
             kept,
             p.cut_language?,
-            share,
+            core_share(kept),
             *marked_count,
             count,
             TruncationCountSource::SourceTotal(*total_view_lines),
@@ -296,22 +326,43 @@ fn cut_piece(
     })
 }
 
-fn needs_trailer_separator(last_byte: Option<u8>) -> bool {
-    last_byte.is_some_and(|byte| byte != b'\n')
-}
-
-fn append_trailer(output: &mut String, trailer: Option<&str>) {
-    if let Some(trailer) = trailer {
-        if needs_trailer_separator(output.as_bytes().last().copied()) {
-            output.push('\n');
-        }
-        output.push_str(trailer);
+/// A header already separates bodies. Without one, complete the previous line.
+pub(crate) fn piece_separator(last_byte: Option<u8>, next_prefix: &str) -> &'static str {
+    if next_prefix.is_empty() && last_byte.is_some_and(|byte| byte != b'\n') {
+        "\n"
+    } else {
+        ""
     }
 }
 
-fn join_plan(pieces: &[Piece<'_>], bodies: &[PlannedBody], trailer: Option<&str>) -> String {
+/// Only the default character budget terminates a run that has no trailer.
+fn run_suffix(last_byte: Option<u8>, budget: RunBudget, trailer: Option<&str>) -> (&str, &str) {
+    let separator = if trailer.is_some() || matches!(budget, RunBudget::Chars(_)) {
+        piece_separator(last_byte, "")
+    } else {
+        ""
+    };
+    (separator, trailer.unwrap_or_default())
+}
+
+/// The next prefix controls the join cost. A character run also counts the
+/// final line end. Token runs count only the separators between bodies.
+pub(crate) fn body_boundary(next_prefix: Option<&str>, budget: RunBudget) -> Option<&str> {
+    next_prefix.or_else(|| matches!(budget, RunBudget::Chars(_)).then_some(""))
+}
+
+fn join_plan(
+    pieces: &[Piece<'_>],
+    bodies: &[PlannedBody],
+    budget: RunBudget,
+    trailer: Option<&str>,
+) -> String {
     let mut output = String::new();
     for (p, body) in pieces.iter().zip(bodies) {
+        output.push_str(piece_separator(
+            output.as_bytes().last().copied(),
+            &p.prefix,
+        ));
         output.push_str(&p.prefix);
         if let Some(text) = &body.replacement {
             output.push_str(text);
@@ -319,7 +370,9 @@ fn join_plan(pieces: &[Piece<'_>], bodies: &[PlannedBody], trailer: Option<&str>
             p.body.append_to(&mut output);
         }
     }
-    append_trailer(&mut output, trailer);
+    let (separator, trailer) = run_suffix(output.as_bytes().last().copied(), budget, trailer);
+    output.push_str(separator);
+    output.push_str(trailer);
     output
 }
 
@@ -368,7 +421,7 @@ pub(crate) fn plan_cut_with_trailer(
         omitted: total,
     };
     let full_trailer = trailer_line(total, total);
-    match set_fits_with_trailer(pieces, n, count, full_trailer.as_deref()) {
+    match set_fits_with_trailer(pieces, budget, n, count, full_trailer.as_deref()) {
         Ok(Some(output)) => {
             return CutPlan {
                 output,
@@ -398,20 +451,25 @@ pub(crate) fn plan_cut_with_trailer(
     } else {
         0
     };
-    let Some(shares) = shares(&pieces[..k], n, share_reserve, count) else {
+    let Some(shares) = shares(pieces, k, budget, n, share_reserve, count) else {
         return trailer_only();
     };
     let Some(mut bodies): Option<Vec<_>> = pieces[..k]
         .par_iter()
         .zip(shares)
-        .map(|(p, (share, real))| cut_piece(p, share, real, count, budget))
+        .enumerate()
+        .map(|(idx, (p, (share, real)))| {
+            let boundary =
+                body_boundary(pieces.get(idx + 1).map(|next| next.prefix.as_str()), budget);
+            cut_piece(p, share, real, count, budget, boundary)
+        })
         .collect()
     else {
         return trailer_only();
     };
     for attempt in 0..=MAX_DROP_RETRIES {
         let trailer = trailer_line(bodies.len(), total);
-        let output = join_plan(pieces, &bodies, trailer.as_deref());
+        let output = join_plan(pieces, &bodies, budget, trailer.as_deref());
         let Some(cost) = count(&output) else {
             break;
         };
@@ -490,7 +548,7 @@ mod tests {
         );
         for ending in ["", "\n"] {
             let input = whole(&format!("{first}\n// {}{ending}", "é".repeat(200)));
-            let expected = format!("{first}\n{marker}{ending}");
+            let expected = format!("{first}\n{marker}\n");
             let share = expected.chars().count();
             let plan = plan_char_cut(&[input], share, &chars);
             assert_eq!(plan.output, expected);
@@ -602,8 +660,10 @@ mod tests {
     fn byte_fit_never_calls_the_counter() {
         let pieces = [whole("abc"), whole("def")];
         assert_eq!(
-            set_fits(&pieces, 6, &|_| panic!("byte fit needs no count")),
-            Some("abcdef".to_owned())
+            set_fits(&pieces, RunBudget::Tokens(7), 7, &|_| panic!(
+                "byte fit needs no count"
+            )),
+            Some("abc\ndef".to_owned())
         );
     }
 
@@ -845,16 +905,22 @@ mod tests {
         for p in &mut pieces {
             p.count = 10;
         }
-        assert_eq!(set_fits(&pieces, 10, &count), None); // sum over 2N
+        assert_eq!(set_fits(&pieces, RunBudget::Tokens(10), 10, &count), None); // sum over 2N
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         pieces[0].count = 11;
-        assert_eq!(set_fits(&pieces[..1], 10, &count), None); // one piece over N
+        assert_eq!(
+            set_fits(&pieces[..1], RunBudget::Tokens(10), 10, &count),
+            None
+        ); // one piece over N
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         pieces[0].count = 10;
-        assert_eq!(set_fits(&pieces[..1], 10, &count), None); // exact join over N
+        assert_eq!(
+            set_fits(&pieces[..1], RunBudget::Tokens(10), 10, &count),
+            None
+        ); // exact join over N
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(
-            set_fits(&pieces[..1], 10, &|_| Some(10)),
+            set_fits(&pieces[..1], RunBudget::Tokens(10), 10, &|_| Some(10)),
             Some("a".repeat(100))
         );
         assert_eq!(RUN_SUM_STOP_FACTOR, 2);
@@ -863,11 +929,11 @@ mod tests {
     #[test]
     fn whole_set_fit_does_not_reserve_an_unneeded_trailer() {
         let pieces = [whole("abc"), whole("def")];
-        let plan = plan_cut(&pieces, 6, &bytes);
-        assert_eq!(plan.output, "abcdef");
+        let plan = plan_cut(&pieces, 7, &bytes);
+        assert_eq!(plan.output, "abc\ndef");
         assert_eq!(plan.bodies.len(), 2);
         assert_eq!(plan.omitted, 0);
-        assert!(run_trailer_line(0, 2).unwrap().len() > 6);
+        assert!(run_trailer_line(0, 2).unwrap().len() > 7);
     }
 
     #[test]

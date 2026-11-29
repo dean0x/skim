@@ -29,7 +29,8 @@ use crate::process::{
     run_budget_applies,
 };
 use crate::run_budget::{
-    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, core_cut_share, plan_char_cut, plan_cut,
+    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, body_boundary, core_cut_share, piece_separator,
+    plan_char_cut, plan_cut,
 };
 
 /// Options for multi-file processing
@@ -298,9 +299,9 @@ impl RunSelection {
 }
 
 impl RungSet<'_> {
-    fn fitting(&self, n: usize, count: &Counter<'_>) -> Option<String> {
+    fn fitting(&self, budget: RunBudget, n: usize, count: &Counter<'_>) -> Option<String> {
         self.complete
-            .then(|| crate::run_budget::set_fits(&self.pieces, n, count))
+            .then(|| crate::run_budget::set_fits(&self.pieces, budget, n, count))
             .flatten()
     }
 
@@ -325,13 +326,15 @@ fn pass_one_set<'a>(files: &[RunFile<'a>], budget: RunBudget, count: &Counter<'_
     RungSet {
         pieces: files
             .par_iter()
-            .map(|f| {
+            .enumerate()
+            .map(|(idx, f)| {
                 make_piece(
                     f.prefix.clone(),
                     Cow::Borrowed(&f.pass_1.output),
                     None,
                     true,
                     budget,
+                    files.get(idx + 1).map(|next| next.prefix.as_str()),
                     count,
                 )
             })
@@ -388,17 +391,26 @@ fn piece_count(prefix: &str, body: &str, budget: RunBudget, count: &Counter<'_>)
     }
 }
 
+/// The floor includes a separator when its whole body or marker needs one.
 fn make_piece<'a>(
     prefix: String,
     output: Cow<'a, str>,
     language: Option<Language>,
     fixed: bool,
     budget: RunBudget,
+    next_prefix: Option<&str>,
     count: &Counter<'_>,
 ) -> Piece<'a> {
     let cost = piece_count(&prefix, &output, budget, count);
+    let boundary = body_boundary(next_prefix, budget);
+    let join = |text: &str| {
+        boundary.map_or(0, |prefix| {
+            piece_separator(text.as_bytes().last().copied(), prefix).len()
+        })
+    };
+    let whole_floor = cost.saturating_add(join(&output));
     let floor = if fixed {
-        cost
+        whole_floor
     } else {
         let chars = matches!(budget, RunBudget::Chars(_));
         let raw = chars && language.is_none();
@@ -416,7 +428,7 @@ fn make_piece<'a>(
         if chars && (raw || output.ends_with('\n')) {
             marker.push('\n');
         }
-        cost.min(piece_count(&prefix, &marker, budget, count))
+        whole_floor.min(piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker)))
     };
     Piece {
         prefix,
@@ -501,7 +513,8 @@ fn run_rung<'a>(
     let sum = AtomicUsize::new(0);
     let workers: Vec<_> = files
         .par_iter()
-        .map(|file| {
+        .enumerate()
+        .map(|(idx, file)| {
             let language = opts
                 .explicit_lang
                 .or_else(|| detect_language_from_path(file.path));
@@ -540,6 +553,7 @@ fn run_rung<'a>(
                 language,
                 fixed,
                 stage.budget,
+                files.get(idx + 1).map(|next| next.prefix.as_str()),
                 count,
             );
             if matches!(kind, RungKind::Probe) {
@@ -582,7 +596,7 @@ fn select_run(
 ) -> anyhow::Result<RunSelection> {
     let Limits { fit, rung, cut } = stage.limits;
     let pass_1 = pass_one_set(files, stage.budget, count);
-    if let Some(output) = pass_1.fitting(fit, count) {
+    if let Some(output) = pass_1.fitting(stage.budget, fit, count) {
         return Ok(pass_1.accept(output, opts.mode, opts.mode));
     }
     drop(pass_1);
@@ -603,7 +617,7 @@ fn select_run(
         },
         |set| set.is_empty,
         |_, set| {
-            accepted = set.fitting(rung, count);
+            accepted = set.fitting(stage.budget, rung, count);
             accepted.is_some()
         },
     )?;
@@ -1020,16 +1034,23 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
     if let Some(run) = &run {
         write_run(&mut writer, &run.selection.output)?;
     }
+    let mut last_byte = None;
     for (idx, (path, result)) in results.iter().enumerate() {
         match result {
             Ok(process_result) => {
                 if run.is_none() {
-                    write!(
-                        writer,
-                        "{}{}",
-                        piece_prefix(idx, path, show_headers),
-                        process_result.output
-                    )?;
+                    let prefix = piece_prefix(idx, path, show_headers);
+                    let body = process_result.output.as_bytes();
+                    let separator = piece_separator(last_byte, &prefix);
+                    writer.write_all(separator.as_bytes())?;
+                    writer.write_all(prefix.as_bytes())?;
+                    writer.write_all(body)?;
+                    last_byte = body
+                        .last()
+                        .copied()
+                        .or_else(|| prefix.as_bytes().last().copied())
+                        .or_else(|| separator.as_bytes().last().copied())
+                        .or(last_byte);
                 }
                 success_count += 1;
 
@@ -1697,7 +1718,10 @@ mod tests {
         );
         assert_eq!(set.pieces.len(), 1);
         assert_eq!(
-            crate::run_budget::set_fits(&set.pieces, 100, &|s| Some(s.len())).unwrap(),
+            crate::run_budget::set_fits(&set.pieces, RunBudget::Tokens(100), 100, &|s| Some(
+                s.len()
+            ))
+            .unwrap(),
             "rung\n"
         );
     }
@@ -1937,7 +1961,10 @@ mod tests {
             assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 8);
             assert!(!set.complete);
             assert!(!set.is_empty);
-            assert!(set.fitting(100, &|s| Some(s.len())).is_none());
+            assert!(
+                set.fitting(RunBudget::Tokens(100), 100, &|s| Some(s.len()))
+                    .is_none()
+            );
         }
     }
 
