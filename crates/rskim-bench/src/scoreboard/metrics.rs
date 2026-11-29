@@ -39,8 +39,8 @@ use serde::{Deserialize, Serialize};
 use crate::scoreboard::MAX_PAGES;
 use crate::scoreboard::fmt::{round4, sample};
 use crate::scoreboard::golden::{
-    CallDef, ClashEntry, ClashSplit, DefSite, GoldenFile, RefsEntry, SiteRole, StakesEntry,
-    StakesExpect, StakesRun,
+    CallDef, ClashEntry, ClashSplit, DefSite, GoldenFile, LookupEntry, RefsEntry, SiteRole,
+    StakesEntry, StakesExpect, StakesRun,
 };
 use crate::scoreboard::oracle::{
     LexicalQuery, baseline_alphabetical, baseline_occurrence_count, ground_truth, line_truth,
@@ -68,7 +68,7 @@ pub enum Target {
         first: Option<Vec<String>>,
     },
     /// `[[lexical]]` / `[[pagination]]` / `[[prefix]]`, and the entries
-    /// judged against frozen answers (`[[refs]]`, `[[clash]]`, `[[stakes]]`).
+    /// with frozen answers (`[[refs]]`, `[[clash]]`, `[[stakes]]`, `[[lookup]]`).
     None,
 }
 
@@ -84,6 +84,8 @@ pub enum Oracle {
     Clash(ClashEntry),
     /// The regex oracle's reading of a plain-text query (`[[stakes]]`).
     Stakes(StakesOracle),
+    /// The pinned source range for a `[[lookup]]` query.
+    Lookup(LookupEntry),
 }
 
 /// A `[[stakes]]` entry with its regex-oracle reading, resolved once by
@@ -147,6 +149,14 @@ impl PlannedQuery {
         }
     }
 
+    /// The pinned source range of a `[[lookup]]` entry.
+    fn lookup_entry(&self) -> Option<&LookupEntry> {
+        match &self.oracle {
+            Oracle::Lookup(entry) => Some(entry),
+            _ => None,
+        }
+    }
+
     /// The acceptable first files of a `[[concept]]` entry that freezes them.
     pub fn first_files(&self) -> Option<&[String]> {
         match &self.target {
@@ -179,7 +189,8 @@ impl PlannedQuery {
     /// - `ident.def_first`: `[[ident]]` entries;
     /// - `concept.first_right_top5`: `[[concept]]` entries with `first`;
     /// - `stakes.lines` / `files` / `counts` / `exit`: the `[[stakes]]`
-    ///   entries whose `expect` names it.
+    ///   entries whose `expect` names it;
+    /// - `lookup.def_text`: the only check on a `[[lookup]]` entry.
     ///
     /// A check runs only on the entry kinds it [applies to](CheckId::applies_to),
     /// so the ledger and the plan never disagree.
@@ -211,6 +222,7 @@ impl PlannedQuery {
             CheckId::StakesFiles => self.stakes_expects(StakesExpect::Files),
             CheckId::StakesCounts => self.stakes_expects(StakesExpect::Counts),
             CheckId::StakesExit => self.stakes_expects(StakesExpect::Exit),
+            CheckId::LookupDefText => true,
         }
     }
 
@@ -331,6 +343,15 @@ pub fn plan(golden: &GoldenFile) -> anyhow::Result<Vec<PlannedQuery>> {
             &e.query,
             e.flags.clone(),
             Oracle::Stakes(stakes),
+        ));
+    }
+    for e in &golden.lookups {
+        out.push(frozen_entry(
+            &e.id,
+            EntryKind::Lookup,
+            &e.query,
+            vec!["--def".into()],
+            Oracle::Lookup(e.clone()),
         ));
     }
     Ok(out)
@@ -714,10 +735,11 @@ pub fn check_clash_def_count(page: &ResultPage, entry: &ClashEntry) -> CheckOutc
         return CheckOutcome::Pass;
     }
     let unlabelled = page.unlabelled_files;
-    if definitions.at_least && count <= frozen && frozen <= count.saturating_add(unlabelled) {
+    let at_least = definitions.at_least == Some(true);
+    if at_least && count <= frozen && frozen <= count.saturating_add(unlabelled) {
         return CheckOutcome::Pass;
     }
-    let stated = if definitions.at_least {
+    let stated = if at_least {
         format!("at least {count} (with {unlabelled} unlabelled file(s))")
     } else {
         count.to_string()
@@ -726,6 +748,43 @@ pub fn check_clash_def_count(page: &ResultPage, entry: &ClashEntry) -> CheckOutc
         "definitions.count is {stated}, expected {frozen} definition(s) of {}",
         entry.query
     ))
+}
+
+/// `lookup.def_text`: require an explicit exact count and one complete site.
+/// Compare its body with the oracle's pinned bytes, not a normalised view or
+/// a second search result. Do not put the body in failure messages.
+fn check_lookup_def_text(page: &ResultPage, entry: &LookupEntry, source: &str) -> CheckOutcome {
+    if page.exit_code != 0 {
+        return CheckOutcome::fail(format!("exit code is {}, expected 0", page.exit_code));
+    }
+    let Some(definitions) = &page.definitions else {
+        return CheckOutcome::fail("the output reports no definitions");
+    };
+    if definitions.count != Some(1) || definitions.at_least != Some(false) {
+        return CheckOutcome::fail("the output does not state exactly one definition");
+    }
+    let [site] = definitions.sites.as_slice() else {
+        return CheckOutcome::fail("the output does not state one definition site");
+    };
+    let def = &entry.def;
+    if site.path != def.path
+        || site.line != def.line
+        || site.first_line != Some(def.first_line)
+        || site.end_line != Some(def.end_line)
+    {
+        return CheckOutcome::fail(format!(
+            "definition site differs from pinned {}:{}-{} (name line {})",
+            def.path, def.first_line, def.end_line, def.line
+        ));
+    }
+    if site.text_lines_hidden.is_some() {
+        return CheckOutcome::fail("the output reports a cut definition body");
+    }
+    match site.text.as_deref() {
+        Some(text) if text == source => CheckOutcome::Pass,
+        Some(_) => CheckOutcome::fail("definition text differs from the pinned bytes"),
+        None => CheckOutcome::fail("the output states no definition text"),
+    }
 }
 
 /// `clash.calls_recall`: every frozen call site of either definition is an
@@ -2033,6 +2092,11 @@ pub fn evaluate(
             outcomes.push((q.id.clone(), check, outcome));
         }
 
+        // Lookup grades exact bytes only. Keep its cost and role labels out
+        // of the same populations as the other golden entries.
+        if q.kind == EntryKind::Lookup {
+            continue;
+        }
         let gt = oracle.ground_truth();
         match &q.target {
             Target::Definition(def) => {
@@ -2131,8 +2195,7 @@ enum OracleEval {
         gt: Vec<String>,
     },
     /// A frozen answer or the regex oracle (`[[refs]]`, `[[clash]]`,
-    /// `[[stakes]]`): the checks read the entry itself, and nothing ratchets
-    /// per entry.
+    /// `[[stakes]]`, `[[lookup]]`): the checks read the entry itself.
     Frozen,
 }
 
@@ -2153,7 +2216,9 @@ fn eval_oracle(q: &PlannedQuery, text: &TextUniverse) -> OracleEval {
         Oracle::Lexical(query) => OracleEval::Lexical {
             gt: ground_truth(text.files(), query),
         },
-        Oracle::Refs(_) | Oracle::Clash(_) | Oracle::Stakes(_) => OracleEval::Frozen,
+        Oracle::Refs(_) | Oracle::Clash(_) | Oracle::Stakes(_) | Oracle::Lookup(_) => {
+            OracleEval::Frozen
+        }
     }
 }
 
@@ -2213,6 +2278,10 @@ fn run_check(
         CheckId::ClashDefCount => check_clash_def_count(&obs.full, clash()?),
         CheckId::ClashCallsRecall => check_clash_calls_recall(&obs.full, clash()?),
         CheckId::ClashSplitRight => check_clash_split_right(&obs.full, clash()?),
+        CheckId::LookupDefText => {
+            let entry = q.lookup_entry().context("not a [[lookup]] entry")?;
+            check_lookup_def_text(&obs.full, entry, entry.def.source(inputs.text)?)
+        }
         CheckId::LexicalRecallTracked => check_recall_tracked(&obs.full.rows, gt()?),
         CheckId::UniverseAccounted => check_universe_accounted(&obs.full, inputs.text),
         CheckId::IdentDefFirst => match &q.target {

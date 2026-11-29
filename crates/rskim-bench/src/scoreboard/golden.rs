@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use regex::Regex;
@@ -40,7 +41,7 @@ pub struct DefSite {
     pub line: u32,
 }
 
-/// Where an `[[ident]]` entry came from.
+/// Where an `[[ident]]` or `[[lookup]]` entry came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Origin {
@@ -61,6 +62,79 @@ pub struct IdentEntry {
     pub query: String,
     pub def: DefSite,
     pub origin: Origin,
+}
+
+/// `[[lookup]]`: one definition whose source range comes from the pinned file.
+/// Freeze the location by hand, not from search output.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookupEntry {
+    pub id: String,
+    pub query: String,
+    pub def: LookupDef,
+    pub origin: Origin,
+}
+
+/// A repo-relative path, the name line, and the full inclusive source range.
+/// All line numbers are 1-based.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookupDef {
+    pub path: String,
+    pub line: u32,
+    pub first_line: u32,
+    pub end_line: u32,
+}
+
+/// Independent copies of the definition body caps in
+/// `crates/rskim/src/cmd/search/scan.rs`. A change on either side can fail
+/// the check. Golden entries must fit without a cut.
+const LOOKUP_MAX_LINES: u32 = 200;
+const LOOKUP_MAX_BYTES: usize = 24_000;
+
+impl LookupDef {
+    fn line_count(&self) -> anyhow::Result<u32> {
+        anyhow::ensure!(
+            self.first_line >= 1 && self.first_line <= self.line && self.line <= self.end_line,
+            "need 1 <= first_line <= line <= end_line, got {} <= {} <= {}",
+            self.first_line,
+            self.line,
+            self.end_line
+        );
+        Ok(self.end_line - self.first_line + 1)
+    }
+
+    /// Borrow the exact pinned bytes. Count lines by LF, retain CRLF, and
+    /// do not add a final LF or count a phantom line after a final LF.
+    ///
+    /// # Errors
+    ///
+    /// The range is invalid, the path is absent, or the range exceeds EOF.
+    pub(crate) fn source<'a>(&self, universe: &'a TextUniverse) -> anyhow::Result<&'a str> {
+        let count = usize::try_from(self.line_count()?)?;
+        let text = universe.text(&self.path).with_context(|| {
+            format!(
+                "{} is not in the oracle's text universe at the pinned commit",
+                self.path
+            )
+        })?;
+        let mut lines = text.split_inclusive('\n');
+        let start: usize = lines
+            .by_ref()
+            .take(usize::try_from(self.first_line - 1)?)
+            .map(str::len)
+            .sum();
+        let (found, bytes) = lines.take(count).fold((0, 0), |(found, bytes), line| {
+            (found + 1, bytes + line.len())
+        });
+        anyhow::ensure!(
+            found == count,
+            "{} has no line {}",
+            self.path,
+            self.end_line
+        );
+        Ok(&text[start..start + bytes])
+    }
 }
 
 /// `[[concept]]`: a ranking query whose relevance is a regex declared up
@@ -489,11 +563,13 @@ pub struct GoldenFile {
     pub clashes: Vec<ClashEntry>,
     #[serde(default, rename = "stakes")]
     pub stakes: Vec<StakesEntry>,
+    #[serde(default, rename = "lookup")]
+    pub lookups: Vec<LookupEntry>,
 }
 
 impl GoldenFile {
     /// Every `(id, kind)`, in file order within each kind (ident, concept,
-    /// lexical, pagination, prefix, refs, clash, stakes).
+    /// lexical, pagination, prefix, refs, clash, stakes, lookup).
     pub fn ids(&self) -> impl Iterator<Item = (&str, EntryKind)> {
         let idents = self
             .idents
@@ -532,6 +608,11 @@ impl GoldenFile {
             .chain(refs)
             .chain(clashes)
             .chain(stakes)
+            .chain(
+                self.lookups
+                    .iter()
+                    .map(|e| (e.id.as_str(), EntryKind::Lookup)),
+            )
     }
 
     /// The kind of the entry with `id`.
@@ -798,6 +879,9 @@ pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<I
     for e in &golden.stakes {
         v.entry_err(&e.id, check_stakes(e, ctx.universe));
     }
+    for e in &golden.lookups {
+        v.entry_err(&e.id, check_lookup(e, ctx.universe));
+    }
     check_ledger(golden, ctx.ledger, &mut v);
 
     v.0
@@ -806,10 +890,19 @@ pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<I
 fn check_ids(golden: &GoldenFile, corpus: &str, v: &mut Violations) {
     let prefix = format!("{corpus}-");
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    for (id, _) in golden.ids() {
+    for (id, kind) in golden.ids() {
         *seen.entry(id).or_insert(0) += 1;
-        if !id.starts_with(&prefix) || id.len() == prefix.len() {
+        let Some(suffix) = id.strip_prefix(&prefix).filter(|s| !s.is_empty()) else {
             v.entry(id, format!("id must start with {prefix:?}"));
+            continue;
+        };
+        if kind == EntryKind::Lookup
+            && !matches!(suffix.as_bytes(), [b'U', b'0'..=b'9', b'0'..=b'9'])
+        {
+            v.entry(
+                id,
+                format!("lookup id must match {prefix}Uxx (two ASCII digits)"),
+            );
         }
     }
     for (id, n) in seen {
@@ -1035,6 +1128,42 @@ fn check_clash(e: &ClashEntry, universe: Option<&TextUniverse>) -> anyhow::Resul
         check_word_line(universe, &word, &c.path, c.line)?;
     }
     Ok(())
+}
+
+/// The `--def` spelling of a bare identifier. This independently mirrors
+/// `crates/rskim/src/cmd/search/args.rs` rather than the older refs rule.
+static LOOKUP_IDENT: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$"));
+
+/// Refuse a lookup that cannot return a complete pinned source slice.
+fn check_lookup(e: &LookupEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {
+    let pattern = LOOKUP_IDENT
+        .as_ref()
+        .context("invalid lookup identifier rule")?;
+    anyhow::ensure!(
+        pattern.is_match(&e.query),
+        "query {:?} is not a bare identifier",
+        e.query
+    );
+    let count = e.def.line_count()?;
+    anyhow::ensure!(
+        count <= LOOKUP_MAX_LINES,
+        "definition slice has {count} lines (limit {LOOKUP_MAX_LINES})"
+    );
+    let Some(universe) = universe else {
+        return Ok(());
+    };
+    let bytes = e.def.source(universe)?.len();
+    anyhow::ensure!(
+        bytes <= LOOKUP_MAX_BYTES,
+        "definition slice has {bytes} bytes (limit {LOOKUP_MAX_BYTES})"
+    );
+    check_word_line(
+        universe,
+        &LineQuery::whole_word(&e.query)?,
+        &e.def.path,
+        e.def.line,
+    )
 }
 
 /// A `[[stakes]]` entry has known flags, a query the regex oracle can read

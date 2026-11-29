@@ -216,6 +216,7 @@ pub struct EntryObservation {
     pub id: String,
     /// The full list (`--limit` [`FULL_LIST_LIMIT`], no offset). A
     /// `[[stakes]]` entry's list is read from the call its flags need.
+    /// A `[[lookup]]` entry adds `--def` to this JSON call and skips text mode.
     pub full: ResultPage,
     /// One sweep per limit (`[[pagination]]` only).
     pub sweeps: Vec<Sweep>,

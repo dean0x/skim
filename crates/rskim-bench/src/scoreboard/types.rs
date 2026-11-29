@@ -114,6 +114,13 @@ pub struct DefinitionSite {
     pub path: String,
     /// 1-based line that holds the name.
     pub line: u32,
+    /// The inclusive source range, when the output states it.
+    pub first_line: Option<u32>,
+    pub end_line: Option<u32>,
+    /// The raw body from `--def`, with its original line ends.
+    pub text: Option<String>,
+    /// Present when the body had to omit source lines.
+    pub text_lines_hidden: Option<u64>,
 }
 
 /// The definitions of the queried name that a page reports.
@@ -123,8 +130,8 @@ pub struct Definitions {
     /// no count.
     pub count: Option<u64>,
     /// The count is a lower bound: the parse budget ran out, so some matched
-    /// files have no labels.
-    pub at_least: bool,
+    /// files have no labels. `None` means the output does not state it.
+    pub at_least: Option<bool>,
     /// The definition sites, in the engine's order: the first is the one the
     /// result anchors on.
     pub sites: Vec<DefinitionSite>,
@@ -375,11 +382,15 @@ fn parse_definitions(value: &Value) -> anyhow::Result<Definitions> {
         Ok(DefinitionSite {
             path: req_str(site, "path")?.to_string(),
             line: req(site, "line", as_line, "a line number")?,
+            first_line: opt(site, "first_line", as_line, "a line number")?,
+            end_line: opt(site, "end_line", as_line, "a line number")?,
+            text: opt_str(site, "text")?.map(str::to_owned),
+            text_lines_hidden: opt(site, "text_lines_hidden", Value::as_u64, "an integer")?,
         })
     })?;
     Ok(Definitions {
         count: Some(req_u64(obj, "count")?),
-        at_least: opt_bool(obj, "at_least")?.unwrap_or(false),
+        at_least: opt_bool(obj, "at_least")?,
         sites,
     })
 }
@@ -490,6 +501,8 @@ pub enum EntryKind {
     /// `[[stakes]]`: a plain-text query whose lines, files, counts or exit
     /// code are compared with the regex oracle (#540).
     Stakes,
+    /// `[[lookup]]`: the full source of one frozen definition.
+    Lookup,
 }
 
 /// A HARD check (tolerance 0; the ledger in `known_failures.toml` names
@@ -558,6 +571,8 @@ pub enum CheckId {
     /// `[[stakes]]` with `expect = "exit"`: the exit code equals the frozen
     /// one.
     StakesExit,
+    /// `[[lookup]]`: one complete definition equals its pinned source bytes.
+    LookupDefText,
 }
 
 impl CheckId {
@@ -587,6 +602,7 @@ impl CheckId {
         CheckId::StakesFiles,
         CheckId::StakesCounts,
         CheckId::StakesExit,
+        CheckId::LookupDefText,
     ];
 
     /// The dotted name used in reports and the ledger.
@@ -616,6 +632,7 @@ impl CheckId {
             CheckId::StakesFiles => "stakes.files",
             CheckId::StakesCounts => "stakes.counts",
             CheckId::StakesExit => "stakes.exit",
+            CheckId::LookupDefText => "lookup.def_text",
         }
     }
 
@@ -643,9 +660,9 @@ impl CheckId {
                     | EntryKind::Pagination
                     | EntryKind::Prefix
             ),
-            // Every entry kind fetches a full list of file rows, one row per
-            // path, so the check applies to the new kinds too.
-            CheckId::ResultsUniquePaths => true,
+            // Lookup grades the definition site, not the result list.
+            CheckId::ResultsUniquePaths => kind != EntryKind::Lookup,
+            CheckId::LookupDefText => kind == EntryKind::Lookup,
             CheckId::RefsRecall | CheckId::RefsCallsRecall | CheckId::UniverseAccounted => {
                 kind == EntryKind::Refs
             }
@@ -817,10 +834,14 @@ mod tests {
             p.definitions,
             Some(Definitions {
                 count: Some(1),
-                at_least: false,
+                at_least: Some(false),
                 sites: vec![DefinitionSite {
                     path: "src/a.rs".into(),
-                    line: 7
+                    line: 7,
+                    first_line: Some(7),
+                    end_line: Some(9),
+                    text: None,
+                    text_lines_hidden: None,
                 }],
             })
         );
@@ -1004,7 +1025,7 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", check.as_str()));
             assert_eq!(serde_json::from_str::<CheckId>(&json).unwrap(), *check);
         }
-        assert_eq!(CheckId::ALL.len(), 24);
+        assert_eq!(CheckId::ALL.len(), 25);
         assert!("lexical.recal".parse::<CheckId>().is_err());
     }
 
@@ -1029,11 +1050,15 @@ mod tests {
         assert!(CheckId::OrderScoreMonotone.applies_to(EntryKind::Prefix));
         assert!(CheckId::LexicalRecall.applies_to(EntryKind::Concept));
         for kind in ALL_KINDS {
-            assert!(CheckId::ResultsUniquePaths.applies_to(kind), "{kind:?}");
+            assert_eq!(
+                CheckId::ResultsUniquePaths.applies_to(kind),
+                kind != EntryKind::Lookup,
+                "{kind:?}"
+            );
         }
     }
 
-    const ALL_KINDS: [EntryKind; 8] = [
+    const ALL_KINDS: [EntryKind; 9] = [
         EntryKind::Ident,
         EntryKind::Concept,
         EntryKind::Lexical,
@@ -1042,6 +1067,7 @@ mod tests {
         EntryKind::Refs,
         EntryKind::Clash,
         EntryKind::Stakes,
+        EntryKind::Lookup,
     ];
 
     #[test]
@@ -1073,7 +1099,7 @@ mod tests {
 
     #[test]
     fn the_new_checks_have_the_dotted_names_of_the_plan_and_run_on_their_own_kind_only() {
-        let table: [(CheckId, &str, EntryKind); 14] = [
+        let table: [(CheckId, &str, EntryKind); 15] = [
             (CheckId::RefsRecall, "refs.recall", EntryKind::Refs),
             (
                 CheckId::RefsCallsRecall,
@@ -1116,6 +1142,7 @@ mod tests {
             (CheckId::StakesFiles, "stakes.files", EntryKind::Stakes),
             (CheckId::StakesCounts, "stakes.counts", EntryKind::Stakes),
             (CheckId::StakesExit, "stakes.exit", EntryKind::Stakes),
+            (CheckId::LookupDefText, "lookup.def_text", EntryKind::Lookup),
         ];
         for (check, name, own) in table {
             assert_eq!(check.as_str(), name);
