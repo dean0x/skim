@@ -105,9 +105,24 @@ fn stats_ledger_and_json_show_net_and_keep_labels_short() {
     );
     assert!(text.contains("git/(other)"), "{text}");
 
-    for args in [&["--format=json"][..], &["--verbose"]] {
+    for args in [
+        &[][..],
+        &["--format=json"],
+        &["--detail=command"],
+        &["--detail=project"],
+        &["--detail=session"],
+        &["--verbose"],
+    ] {
         let output = sandbox_stats(&home).args(args).assert().success();
         let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        for filename in ["old.rs", "cut.rs", "old-full.rs"] {
+            assert!(!stdout.contains(filename), "{args:?} shows {filename}");
+        }
+        if args == ["--verbose"] {
+            let (_, table) = stdout.split_once("AVG TIME").unwrap();
+            assert!(table.contains("file/structure"), "{table}");
+            assert!(table.contains("file/full"), "{table}");
+        }
         assert!(!stdout.contains("/discard-this-parent"), "{stdout}");
         assert!(!stdout.contains("--sample-argument"), "{stdout}");
         assert!(!stdout.contains("discard-this-program"), "{stdout}");

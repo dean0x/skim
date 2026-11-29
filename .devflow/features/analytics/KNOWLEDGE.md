@@ -158,7 +158,7 @@ The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 
 
 **Known limitations, documented in code:** both `scrub_db_args` and `scrub_infra_args` join argv then `split_whitespace()` again, so a secret containing a space (`-Dsonar.password=my pass`) leaves its tail (`pass`) in the label; and `scrub_infra_args`'s `-H`/`--header` branch (`RedactAuthHeader`) unconditionally consumes the next token for any literal `-H`, which can over-redact a benign argument on `build`/`test`/`pkg` where `-H` means something else. Both failure directions are the safe one — over-redaction, not leakage.
 
-`token_savings.original_cmd` stores at most 500 bytes. The ledger uses a safe program word, or `(other)`, for the command key. File reads use `file/<mode>`. The text view escapes stored labels with `escape_text`. JSON has no `by_original_cmd` field. The `--verbose` table keeps the 15-group SQL limit, but `render_by_original_cmd` prints only a safe command prefix, not the stored arguments.
+`token_savings.original_cmd` stores at most 500 bytes. The ledger uses a safe program word, or `(other)`, for the command key. File reads use `file/<mode>`. The text view escapes stored labels with `escape_text`. JSON has no `by_original_cmd` field. The `--verbose` table keeps the 15-group SQL limit. It groups file reads by mode and prints `file/<mode>`. For other rows, it prints only a safe command prefix.
 
 ## Error Handling and Recovery
 

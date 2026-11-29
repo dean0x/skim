@@ -16,8 +16,8 @@ use std::time::UNIX_EPOCH;
 use colored::{ColoredString, Colorize};
 
 use crate::analytics::{
-    AnalyticsDb, AnalyticsStore, Ledger, LedgerTotals, OriginalCommandStats, PricingModel,
-    SessionStats,
+    AnalyticsDb, AnalyticsStore, Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats,
+    PricingModel, SessionStats, file_command_key,
 };
 use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line};
 use crate::cmd::session::types::parse_duration_ago;
@@ -1195,14 +1195,19 @@ fn render_by_original_cmd(
         "COMMAND", "CALLS", "SAVED", "REDUCTION", "AVG TIME"
     )?;
     for cmd in by_original_cmd {
-        let escaped = escape_text(&cmd.original_cmd);
-        let mut words = escaped.split_ascii_whitespace();
-        let program = safe_label(words.next().unwrap_or_default());
-        let prefix = match (program, words.next()) {
-            ("skim", Some(family)) if super::is_known_subcommand(family) => {
-                format!("skim {family}")
+        let prefix = match &cmd.label {
+            OriginalCommandLabel::FileMode(mode) => file_command_key(mode),
+            OriginalCommandLabel::Command(command) => {
+                let escaped = escape_text(command);
+                let mut words = escaped.split_ascii_whitespace();
+                let program = safe_label(words.next().unwrap_or_default());
+                match (program, words.next()) {
+                    ("skim", Some(family)) if super::is_known_subcommand(family) => {
+                        format!("skim {family}")
+                    }
+                    _ => program.to_owned(),
+                }
             }
-            _ => program.to_owned(),
         };
         let display = truncate_cmd_display(&prefix, DISPLAY_CMD_LEN);
         writeln!(
@@ -1540,7 +1545,7 @@ mod tests {
                     passthrough_pct: 2.0,
                 },
                 by_original_cmd: vec![OriginalCommandStats {
-                    original_cmd: "cargo build 2>&1".to_string(),
+                    label: OriginalCommandLabel::Command("cargo build 2>&1".to_string()),
                     invocations: 42,
                     tokens_saved: 55_000,
                     avg_savings_pct: 72.0,
@@ -1724,8 +1729,8 @@ mod tests {
             .ledger
             .by_project
             .insert("dir/proj\u{1b}\u{202e}".to_owned(), LedgerTotals::default());
-        store.by_original_cmd[0].original_cmd =
-            "bad\u{1b}\u{202e}extra --sample-argument".to_owned();
+        store.by_original_cmd[0].label =
+            OriginalCommandLabel::Command("bad\u{1b}\u{202e}extra --sample-argument".to_owned());
         let text = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(text.contains(r"dir/proj\x1B\u{202e}"), "{text}");
         assert!(text.contains("(other)"), "{text}");
@@ -2646,7 +2651,7 @@ mod tests {
         // A command longer than DISPLAY_CMD_LEN should be truncated with "..."
         let long_cmd = "a".repeat(50);
         let cmds = vec![OriginalCommandStats {
-            original_cmd: long_cmd,
+            label: OriginalCommandLabel::Command(long_cmd),
             invocations: 1,
             tokens_saved: 100,
             avg_savings_pct: 80.0,
