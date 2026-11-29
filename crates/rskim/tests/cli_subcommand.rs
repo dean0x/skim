@@ -46,6 +46,76 @@ fn test_npm_run_forwards_help_after_separator() {
         .stderr("");
 }
 
+/// Family help belongs to skim before `--` and to the child after `--`.
+#[cfg(unix)]
+fn assert_family_help_boundary(tool: &str, args: &[&str], forwarded: &'static str, help: &str) {
+    let dir = TempDir::new().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        tool,
+        "#!/bin/sh\nprintf 'run\\n' >> calls\nprintf 'arg=%s\\n' \"$@\"\n",
+    );
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    let command = || {
+        let mut cmd = common::skim_sandboxed(dir.path());
+        cmd.env("PATH", &path)
+            .arg(tool)
+            .timeout(common::RUN_TIMEOUT);
+        cmd
+    };
+
+    command()
+        .args(["--help", "--", "path"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(help))
+        .stderr("");
+    assert!(
+        !dir.path().join("calls").exists(),
+        "{tool} ran for skim help"
+    );
+
+    command()
+        .args(args)
+        .assert()
+        .success()
+        .stdout(forwarded)
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_grep_forwards_help_after_separator() {
+    assert_family_help_boundary(
+        "grep",
+        &["--", "--help", "a.rs"],
+        "arg=--\narg=--help\narg=a.rs\n",
+        "Run file operation tools",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_psql_forwards_help_after_separator() {
+    assert_family_help_boundary(
+        "psql",
+        &["--", "--help"],
+        "arg=--\narg=--help\n",
+        "Run database tools",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_docker_forwards_help_after_separator() {
+    assert_family_help_boundary(
+        "docker",
+        &["--", "--help"],
+        "arg=--\narg=--help\n",
+        "Run infrastructure tools",
+    );
+}
+
 #[test]
 fn test_help_before_separator_prints_skim_help() {
     let dir = TempDir::new().unwrap();
