@@ -177,7 +177,16 @@ fn def_counts_declarations_on_the_same_line_and_across_files() {
                     plain.stderr,
                 ),
             );
-            assert_eq!(def.stdout, plain.stdout);
+            if args.contains(&"--json") {
+                let [def_json, plain_json] = [&def, &plain].map(|run| {
+                    let mut json = json_of(run);
+                    json.as_object_mut().unwrap().remove("duration_ms");
+                    json
+                });
+                assert_eq!(def_json, plain_json);
+            } else {
+                assert_eq!(def.stdout, plain.stdout);
+            }
         }
     }
 }
