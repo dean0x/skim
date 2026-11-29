@@ -816,11 +816,11 @@ pub(crate) fn raw_line_cut(
     raw_cut_candidate(text, language, total, lo)
 }
 
-fn raw_cut_candidate(text: &str, language: Option<Language>, total: usize, n: usize) -> String {
-    if n >= total {
+/// Probe a count of retained segments. The fit check prices the marker separately.
+fn raw_cut_candidate(text: &str, language: Option<Language>, total: usize, kept: usize) -> String {
+    if kept >= total {
         return text.to_owned();
     }
-    let kept = if n > 1 { n - 1 } else { n };
     let end = line_segments(text).take(kept).map(str::len).sum();
     let marker = elision_marker_line(
         language,

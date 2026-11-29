@@ -457,6 +457,27 @@ fn failed_git_show_keeps_stdout_bytes() {
     assert_eq!(out.stdout, b"\xff\0x");
 }
 
+#[cfg(unix)]
+#[test]
+fn capped_git_failure_preserves_the_diagnostic_and_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "git",
+        "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=64 2>/dev/null\nprintf x\nprintf 'git read failed\\n' >&2\nexit 1\n",
+    );
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    let out = skim_git(dir.path(), &["show", "HEAD:fixture.ts"])
+        .env("PATH", path)
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = show(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("memory cap").count(), 1, "{stderr}");
+    assert!(stderr.contains("git read failed"), "{stderr}");
+}
+
 #[test]
 fn transform_mode_preserves_non_utf8_and_explains_the_raw_view() {
     let body = b"const name = 'caf\xe9';";

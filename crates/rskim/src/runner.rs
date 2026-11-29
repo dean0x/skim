@@ -389,10 +389,9 @@ impl CommandRunner {
     /// Stderr still uses the hard-error [`read_pipe`] cap: git log errors are
     /// typically short, and a flooded stderr is a real problem worth surfacing.
     ///
-    /// The caller decides whether to use the partial output or reject it.
-    ///
-    /// Applies ADR-002 (degrade instead of error at the size cap) scoped to
-    /// the git-log output path (reliability-01 / #317 compress-never-truncate).
+    /// The caller decides whether to use the partial output or reject it. On
+    /// Unix, a cap-induced SIGPIPE counts as success. Other child failures keep
+    /// their status, even when the capture is partial.
     pub(crate) fn run_stdout_bytes_degrade(
         &self,
         program: &str,
@@ -441,17 +440,32 @@ impl CommandRunner {
 
         note_finished_child(status.code(), stderr.as_bytes())?;
 
+        #[cfg(unix)]
+        let exit_code = capture_exit_code(status, stdout_truncated);
+        #[cfg(not(unix))]
+        let exit_code = status.code();
         let duration = start.elapsed();
 
         Ok((
             CommandOutput {
                 stdout,
                 stderr,
-                exit_code: status.code(),
+                exit_code,
                 duration,
             },
             stdout_truncated,
         ))
+    }
+}
+
+/// Only a pipe close after the capture limit can explain a successful partial read.
+#[cfg(unix)]
+fn capture_exit_code(status: std::process::ExitStatus, cut: bool) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt as _;
+    if cut && status.signal() == Some(libc::SIGPIPE) {
+        Some(0)
+    } else {
+        status.code()
     }
 }
 
@@ -1060,6 +1074,23 @@ fn read_pipe_degrade<R: Read>(reader: R) -> io::Result<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_capped_pipe_signal_counts_as_a_successful_capture() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
+        for (signal, cut, expected) in [
+            (libc::SIGPIPE, true, Some(0)),
+            (libc::SIGPIPE, false, None),
+            (libc::SIGTERM, true, None),
+        ] {
+            assert_eq!(
+                capture_exit_code(ExitStatus::from_raw(signal), cut),
+                expected
+            );
+        }
+    }
 
     /// A reader that produces exactly `remaining` bytes of `b'A'`, then EOF.
     struct FixedSizeReader {

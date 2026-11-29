@@ -471,6 +471,22 @@ fn default_cr_only_file_keeps_a_byte_prefix_and_counts_hidden_segments() {
 }
 
 #[test]
+fn raw_cut_keeps_the_penultimate_segment_when_only_the_last_is_too_long() {
+    let home = TempDir::new().unwrap();
+    for eol in ["\r", "\n", "\r\n"] {
+        let prefix = format!("first{eol}second{eol}");
+        let source = format!("{prefix}{}", "x".repeat(LIMIT));
+        let view = stdin(home.path(), &source, &[]);
+        bounded(&view);
+        let marker = view
+            .out
+            .strip_prefix(&prefix)
+            .expect("keep both short lines");
+        assert_eq!(hidden_count(marker), 1);
+    }
+}
+
+#[test]
 fn default_cr_only_stdin_keeps_a_byte_prefix_and_counts_hidden_segments() {
     let source = CR_SEGMENT.repeat(CR_LINES);
     let home = TempDir::new().unwrap();

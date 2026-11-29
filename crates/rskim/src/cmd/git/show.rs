@@ -1049,15 +1049,14 @@ fn run_show_file_content(
         Ok(code)
     };
 
-    // The cap closes Git's pipe. Do not treat the resulting SIGPIPE as a Git error.
-    if cut {
-        return serve_raw(raw, None, ExitCode::SUCCESS);
-    }
     if exit_code != Some(0) {
         if !stderr.is_empty() && exec::write_to_stderr(&stderr)? == exec::StdoutStatus::PipeClosed {
             return Ok(exec::pipe_closed_exit());
         }
         return serve_raw(raw, None, map_exit_code(exit_code));
+    }
+    if cut {
+        return serve_raw(raw, None, ExitCode::SUCCESS);
     }
 
     let FileContentView::Transformed(mode) = view else {
