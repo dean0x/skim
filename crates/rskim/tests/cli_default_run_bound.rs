@@ -139,6 +139,61 @@ fn cut_fixture() -> Fixture {
     fixture
 }
 
+fn fill_fixture() -> Fixture {
+    let mut fixture = Fixture::new(0, 0);
+    for file in 0..244 {
+        let source = if file < 20 {
+            "pub type Small = u8;\n".to_owned()
+        } else {
+            (0..8)
+                .map(|record| {
+                    format!(
+                        "pub struct Model{file:03}Variant{record:03}WithALongDescriptiveTypeName {{\n    pub value: i32,\n    pub label: String,\n}}\n"
+                    )
+                })
+                .collect()
+        };
+        fixture.add(
+            format!("src/module_{file:03}_definitions/file_{file:03}.rs"),
+            &source,
+        );
+    }
+    fixture
+}
+
+fn run_fill_fixture() -> Output {
+    let fixture = fill_fixture();
+    run(fixture.command().args(["--no-cache", "src"]))
+}
+
+// Release measurements on this fixture: 17,519 to 28,816 characters and
+// 20 to 136 files with content. Keep at least 90% of each measured gain.
+const MIN_FILL_CHARS: usize = 17_519 + (28_816 - 17_519) * 9 / 10;
+const MIN_FILL_FILES: usize = 20 + (136 - 20) * 9 / 10;
+
+#[test]
+fn default_cut_uses_more_of_the_character_limit() {
+    let output = run_fill_fixture();
+    let used = stdout(&output).chars().count() + bounded_notice(&output).chars().count();
+    assert!(used >= MIN_FILL_CHARS, "used {used} of {LIMIT} characters");
+}
+
+#[test]
+fn default_cut_shows_content_in_more_files() {
+    let output = run_fill_fixture();
+    let with_content = blocks(stdout(&output))
+        .iter()
+        .filter(|(_, body)| {
+            body.lines()
+                .any(|line| !line.trim().is_empty() && !line.starts_with("// ... ("))
+        })
+        .count();
+    assert!(
+        with_content >= MIN_FILL_FILES,
+        "{with_content} files have content"
+    );
+}
+
 fn assert_omissions(fixture: &Fixture, output: &Output, shown: usize) {
     let total = fixture.paths.len();
     assert!((1..total).contains(&shown), "{shown} shown out of {total}");
