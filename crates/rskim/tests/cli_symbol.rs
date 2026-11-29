@@ -571,6 +571,24 @@ fn markdown_heading_is_quoted_escaped_and_capped_in_headers_and_name_list() {
 }
 
 #[test]
+fn markdown_heading_label_caps_only_names_above_120_characters() {
+    let home = TempDir::new().unwrap();
+    let exact = "é".repeat(120);
+    put(home.path(), "guide.md", &format!("# {exact}\n# {exact}z\n"));
+
+    let out = run(home.path(), &["guide.md", "--symbol", "absent"]);
+
+    assert_eq!(out.code, Some(1));
+    assert_eq!(
+        out.stderr,
+        format!(
+            "skim: no heading named \"absent\" in \"guide.md\"; headings: \"{exact}\", \"{}…\"\n",
+            "é".repeat(119)
+        )
+    );
+}
+
+#[test]
 fn markdown_no_match_exits_1_and_lists_heading_names() {
     let home = TempDir::new().unwrap();
     put(home.path(), "guide.md", "# Guide\n## Install\n");
