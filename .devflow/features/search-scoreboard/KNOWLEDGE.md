@@ -1,7 +1,7 @@
 ---
 feature: search-scoreboard
 name: Search scoreboard (quality gate) and the role oracle
-description: "Use when a search PR's Search Scoreboard CI job fails, when changing skim search retrieval, ranking, pagination, the file universe or the text and JSON output, when running the scoreboard locally, when ledgering or promoting a known HARD failure, when blessing baseline.json (incl. --accept-regression), when adding golden queries or frozen answers ([[refs]], [[clash]], [[stakes]]), bumping a corpus pin or a tree-sitter grammar, when editing the role oracle in crates/rskim-oracle, or when editing the scoreboard harness (regex oracle, text universe, runner, gate, bless), the CI search-path filter, or rskim-research pinned-clone and subprocess-timeout code. Keywords: scoreboard, Search Scoreboard, run, check, bless, golden-gen, rskim-oracle, role oracle, roles.rs, tests/independence.rs, ALLOWED, text_universe, LEFT_OUT_REASONS, refs.recall, refs.calls_recall, clash.defs_complete, stakes.exit, universe.accounted, ident.def_first, concept.first_right_top5, roles.precision, cost.files_parsed_median, baseline.json, known_failures.toml, ledger, XFAIL, XPASS, promote, HARD, RATCHET, INFO, bless required, --accept-regression, accepted_regressions, corpora.toml, universe.delta, results.unique_paths, silent_fn, harness error, exit 2, SEARCH_PATHS, --no-renames, skim-release, scoreboard-report, ensure_pinned_history_clone, OWNERSHIP_MARKER, process_group, git_output_with_timeout, KILL_GRACE, caffeinate, .bench-corpus/scoreboard, eol=lf."
+description: "Use when you run the search gate, fix CI failures, freeze queries or lookups, change an oracle or corpus pin, or bless results. Keywords: scoreboard, lookup.def_text, HARD, RATCHET, baseline.json, SEARCH_PATHS."
 category: domain-knowledge
 directories: [crates/rskim-bench/src/scoreboard/, crates/rskim-bench/src/bin/scoreboard.rs, crates/rskim-bench/scoreboard/, crates/rskim-bench/tests/scoreboard.rs, crates/rskim-oracle/, crates/rskim-research/src/clone.rs, .github/workflows/ci.yml]
 referencedFiles:
@@ -23,7 +23,7 @@ referencedFiles:
   - crates/rskim-research/src/clone.rs
   - .github/workflows/ci.yml
 created: 2026-09-25
-updated: 2026-11-18
+updated: 2026-11-29
 ---
 
 # Search scoreboard (quality gate) and the role oracle
@@ -36,8 +36,8 @@ corpora (skim, ripgrep, flask, zod; the pins are in `corpora.toml`, never the li
 oracles that share no code with skim's search code, and compares ranking with naive baselines. It replaced the manual
 dog-food campaign as the standing gate. Manual dog-food remains only where the scoreboard is blind:
 
-- the text layout of the labelled view, the word view and the notices (the checks read the JSON envelope, the `-l` and
-  `-c` output and the exit code);
+- the text layout of the labelled view, the word view and the notices. Lookup runs check JSON and the exit code.
+  They do not measure tokens per call or compare `--def` with search plus `--symbol`;
 - role precision outside the frozen names (`refs.call_precision` covers the `[[refs]]` names only; `roles.precision.*`
   covers the `[[refs]]` and `[[clash]]` names only);
 - call assignment outside the frozen `[[clash]]` entries (`clash.split_right` checks assigned calls; `clash.split_assigned` counts assigned frozen calls);
@@ -54,8 +54,8 @@ couple across the crates, which invariant is enforced where, and the traps.
   on skim's side shows up as a scoreboard diff. `crates/rskim-bench/tests/independence.rs` fails the build when the
   manifest of `rskim-bench` names another `rskim-*` crate, or the manifest of `rskim-research` names any (`rskim-bench`
   may name itself, for its `test-utils` dev-dependency).
-- **KB-INV-2** Golden data and frozen answers come from `git grep -nw` at the pin plus a hand read, never from skim's
-  output, and CI never regenerates them.
+- **KB-INV-2** Freeze answers from the pinned source, never from skim's output. Use a hand read for lookup ranges and
+  `git grep -nw` plus a hand read for whole-word sites. CI never regenerates the answers.
 - **KB-INV-3** `rskim-oracle` has no `rskim-*`, `path` or `git` dependency, no `build.rs`, no `include!` and no
   `#[path]` that leaves its directory. `tests/independence.rs` fails the build otherwise.
 - **KB-INV-4** Every report, baseline and oracle-answer map is a `BTreeMap` or a struct, never a `HashMap`. The
@@ -95,16 +95,16 @@ same plan, so a ledger entry can never name a check that does not run):
 - `lexical.recall`, `.precision`, `.silent_fn` compare skim's full list with the regex oracle's files that hold every
   word of the query (an AND set).
 - `pagination.*` only on `[[pagination]]`, `order.prefix_consistent` only on `[[prefix]]` entries.
-  `results.unique_paths` runs on every entry, within each list.
+  `results.unique_paths` runs within each list on every entry except `[[lookup]]`.
 - The frozen-answer checks run on their own entry kind only (next section). No `lexical.*` or ordering check runs on
-  `[[refs]]`, `[[clash]]` or `[[stakes]]` entries.
+  `[[refs]]`, `[[clash]]`, `[[stakes]]` or `[[lookup]]` entries. `lookup.def_text` is the only check on `[[lookup]]`.
 
 Pagination and prefix checks compare skim with **its own full list** (`--limit 1_000_000`), so oracle-less entries can
 be pagination entries. `lexical.silent_fn` fails when a ground-truth file is missing from the list.
 
-### Frozen answers (#540): `[[refs]]`, `[[clash]]`, `[[stakes]]`, concept `first`, the text universe
+### Frozen answers: `[[refs]]`, `[[clash]]`, `[[stakes]]`, `[[lookup]]`, concept `first`, the text universe
 
-Every frozen set comes from `git grep -nw` at the pin plus a hand read of each line. Golden integrity (exit 2) checks
+Freeze whole-word site sets with `git grep -nw` at the pin and a hand read of each line. Golden integrity (exit 2) checks
 the sets against the oracle, so a missing or an extra site cannot move the target. The oracle reads `-w` as `rg -w`
 does; `git grep -w` takes each byte from 0x80 up as a non-word character, so a site that git froze next to a mark or a
 connector character fails integrity and is settled by hand. Each corpus holds 3+ `[[refs]]`
@@ -123,9 +123,23 @@ from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of 
 | `[[ident]]` | `ident.def_first` (the first definition site is the frozen `def` path and line) | HARD |
 | `[[concept]]` `first` (optional) | `concept.first_right_top5` (a frozen first file is among the first 5 files) | HARD |
 | `[[stakes]]` | `stakes.lines`, `stakes.files`, `stakes.counts` (against the regex oracle), `stakes.exit` (the frozen exit code) | HARD |
+| `[[lookup]]` | `lookup.def_text` (one complete definition site has the exact pinned source text) | HARD |
 | role oracle, cost counters | `roles.precision.<lang>`, `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET (no value until the output states the data; an absent row fails nothing and is not blessed) |
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
+- **Lookup data** (`golden.rs`): each `[[lookup]]` has `id`, `query`, `def {path, line, first_line, end_line}` and
+  `origin` (`seed`, `curated` or `generated`). Each corpus has 10 curated entries for names with one definition.
+  Freeze the definition range by hand at the pin. The path is relative to the repository. Line numbers start at 1;
+  `line` is the name line and the range from `first_line` to `end_line` is inclusive.
+- **Lookup integrity** (`check_ids`, `check_lookup`): `<corpus>-Uxx` ends in two ASCII digits. IDs are unique across
+  all tables. The query must be a bare identifier. At the pin, the path must be in the oracle's text universe and the
+  range must satisfy `1 <= first_line <= line <= end_line` and fit in the file. The name line must contain the query
+  as a case-sensitive whole word. The range must fit both caps, with line ends included. The schema refuses missing
+  or unknown fields. Bad entries cause a harness error (exit 2).
+- **Lookup check** (`metrics.rs` `check_lookup_def_text`): require exit 0, `definitions.count = 1`,
+  `definitions.at_least = false`, and exactly one site. Its path and all three line numbers must match the frozen
+  site. Its decoded `text` must equal the pinned bytes, with original line ends intact. An absent `text` or a
+  `text_lines_hidden` value fails the check. Failure messages do not print the body.
 - **Text universe** (`universe.rs` `text_universe`, one function, an independent re-implementation of the engine's
   `cmd/search/universe.rs`): `git ls-files -z` plus untracked, not-ignored files with no hidden path component.
   Gitlinks and skip-worktree entries are dropped. No language allow-list, no minified gate and no file cap. Hidden and
@@ -192,6 +206,8 @@ cited copy**, so a policy change on skim's side shows up as a scoreboard diff in
 - `oracle.rs`: the `-w` rule (`compile_whole_word`: `\b{start-half}(?:PATTERN)\b{end-half}` with the `regex` crate `\w`,
   as `rg` 14+ builds it), the `rg` `-t` type table and the `-g` glob subset, `LANGS`;
 - `universe.rs`: `MAX_FILE_BYTES` (5 MiB), the left-out reasons, the hidden-component rule for untracked files;
+- `golden.rs`: `LOOKUP_MAX_LINES` (200) and `LOOKUP_MAX_BYTES` (24,000) copy the search definition text caps.
+  `LOOKUP_IDENT` also has its own copy of the bare-identifier rule;
 - `rskim-oracle`: `structural.rs` carries the language table (`OracleLang`, `classify`, `EXT_CLASSES`).
 
 Independence holds at two strengths: **compile time** for `rskim-oracle` (below), and for `rskim-bench` because its
@@ -249,7 +265,9 @@ The scan engine reads the files on every call, so a run has no build step, no st
   (`ResultPage::exit_code`). A signal, a timeout, non-JSON stdout or an `error` envelope is a harness error.
 - `observe` makes: the full list (`FULL_LIST_LIMIT`); for `[[pagination]]` one sweep per limit (at most `MAX_PAGES` =
   64 pages); for `[[prefix]]` one limited list per limit; for `[[ident]]` and `[[concept]]` one text-mode run; for
-  `[[stakes]]` the one call its flags name.
+  `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
+- A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
+  It adds no sample to any existing metric row, including the cost and role rows.
 - Byte metrics come from the text-mode run at the default limit and count **stdout + stderr** (`text_bytes`).
   `bytes_through_def_line` runs to the `def <path>:` line (ident); `bytes_through_file_block` runs to the end of the
   first relevant file's block (concept).
@@ -411,9 +429,9 @@ leaves an older passing report for `bless --from`.
 - `crates/rskim-bench/src/bin/scoreboard.rs`: CLI (`run|check|bless|golden-gen`), exit codes, sandbox HOME.
 - `crates/rskim-bench/src/scoreboard/pipeline.rs`: per-corpus orchestration, exit-2 guards.
 - `crates/rskim-bench/src/scoreboard/runner.rs`: skim subprocess contract, `SkimSandbox`, `observe`, `observe_stakes`.
-- `crates/rskim-bench/src/scoreboard/metrics.rs`: `plan` / `checks`, HARD checks, `RATCHET_METRICS`, `compare_ratchet`.
+- `crates/rskim-bench/src/scoreboard/metrics.rs`: `plan` / `checks`, HARD checks (including `check_lookup_def_text`), `RATCHET_METRICS`, `compare_ratchet`.
 - `crates/rskim-bench/src/scoreboard/gate.rs` / `baseline.rs`: ledger, `classify`, `evaluate`; `baseline.json` and `bless`.
-- `crates/rskim-bench/src/scoreboard/golden.rs` / `golden_gen.rs`: schema, integrity, digest; proposals.
+- `crates/rskim-bench/src/scoreboard/golden.rs` / `golden_gen.rs`: schema, integrity, lookup caps and pinned slices, digest; proposals.
 - `crates/rskim-bench/src/scoreboard/oracle.rs` / `universe.rs`: regex oracle, `rg` type and glob copies; the text universe.
 - `crates/rskim-bench/src/scoreboard/types.rs`: `CheckId`, `Role`, `ResultPage` and the envelope parser.
 - `crates/rskim-oracle/src/roles.rs` (+ `roles_tests.rs`): the role oracle. `src/structural.rs`: language table and scratch.

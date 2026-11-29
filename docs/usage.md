@@ -156,7 +156,7 @@ skim src/ --no-header
 --symbol <NAME>
 ```
 
-Print the source lines of one named declaration. Use it when you need one function, method, type or constant and not the whole file.
+Print the source lines of a named declaration or Markdown section. Use it when you need part of one file.
 
 **Examples:**
 ```bash
@@ -166,7 +166,7 @@ skim src/app.ts --symbol Router.run     # only run inside the class Router
 skim src/app.ts --symbol run -n         # lines are numbered from the first line of the declaration
 ```
 
-**What it prints:**
+**What it prints for declarations:**
 - stdout: the raw source lines of the declaration, from its first line to its last line. Skim does not change them.
 - stderr: one notice line, always. It states which lines you see and how many lines are not shown:
   `[skim] --symbol "norm": lines 12-15 of 35 shown (11 above, 20 below not shown) — omit --symbol for the whole file`
@@ -190,16 +190,31 @@ skim src/app.ts --symbol run -n         # lines are numbered from the first line
 
 | Code | Cause |
 |------|-------|
-| 0 | The name matched at least one declaration. |
-| 1 | No declaration has that name. The message lists up to 10 declaration names of the file. If the search stopped at its limit of 100,000 syntax nodes or at its nesting depth of 500, the message names both limits and lists no names. The name can be in the part of the file that skim did not search. |
+| 0 | The name matches at least one declaration or heading. |
+| 1 | No declaration or heading has that name. The message lists up to 10 names. If the walk stops at a limit, the message reports the stop instead. The name can be in the part of the file that skim did not read. |
 | 2 | The command is not a symbol read: stdin, two or more files, a glob, a directory, an empty name, `--tokens`, or a `--mode` other than `full`. |
-| 3 | The file is Markdown, JSON, YAML or TOML, or skim cannot detect its language. For the last case, add `--language`. |
+| 3 | The file is JSON, YAML or TOML, exceeds the Markdown nesting limit, or has no detected language. For an unknown language, add `--language`. |
+
+**Markdown sections:**
+
+```bash
+skim guide.md --symbol "Install"
+```
+
+Use the heading text without the opening or closing `#` marks. For an underlined heading, use the text above the underline. Skim trims space at each end and matches case exactly.
+
+Skim prints from the heading line to just before the next heading of the same or a higher level. If there is no such heading, the section ends at the end of the file. The section keeps its subsections, the blank lines before the next heading, and the original line ends, such as CRLF.
+
+If two or more headings have the same name, skim prints them in file order. The first header can be `==> guide.md:2-3 "Usage" (1 of 2) <==`. Each header shows the path as given and quotes and escapes the heading label. The label has at most 120 source characters, with an ellipsis if skim cuts it. If blocks share source lines, skim prints those lines only once.
+
+A successful read prints one notice on stderr. For example, two matches can give: `[skim] --symbol "Usage": 2 headings, 4 of 5 lines shown (1 not shown) — omit --symbol for the whole file`. If the walk stops at 10,000 headings, the notice or the error says so. For a miss after a complete walk, the error lists up to 10 distinct heading names with the same quotes, escapes and limit. At the Markdown nesting limit, skim names the limit and prints no file text. Omit `--symbol` or use `--max-lines` instead.
 
 **Known limits:**
 - `--symbol` prints raw source only. It has no structure, signatures or types view.
-- Markdown and the data formats (JSON, YAML, TOML) exit with code 3.
+- For declarations, the walk stops at 100,000 syntax nodes or a nesting depth of 500.
 - Functions in C and C++ files are not found. Their name is inside the declarator.
-- The printed range holds the declaration only. Attributes, doc comments and decorators above the declaration are not in it.
+- The printed declaration range does not include attributes, doc comments or decorators above it.
+- Headings inside block quotes and list items count as headings. A Markdown file with only CR line ends reads as one line.
 
 ### Caching Control
 

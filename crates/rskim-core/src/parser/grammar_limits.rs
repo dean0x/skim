@@ -7,6 +7,9 @@ use crate::{Language, Result, SkimError};
 /// past that depth, it reads block markers as text.
 const MARKDOWN_NESTING_LIMIT: usize = 200;
 
+/// The `ComplexityLimit::what` value for the Markdown nesting check.
+pub const MARKDOWN_NESTING_WHAT: &str = "markdown nesting depth";
+
 #[must_use = "the input limit must pass before the parse"]
 pub(crate) fn check_grammar_limits(language: Language, source: &str) -> Result<()> {
     match language {
@@ -35,7 +38,7 @@ fn check_markdown_limits(source: &str) -> Result<()> {
     let count = markdown_nesting_estimate(source);
     if count >= MARKDOWN_NESTING_LIMIT {
         return Err(SkimError::ComplexityLimit {
-            what: "markdown nesting depth",
+            what: MARKDOWN_NESTING_WHAT,
             count,
             max: MARKDOWN_NESTING_LIMIT - 1,
         });

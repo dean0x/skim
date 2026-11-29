@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "golden_sha256": "1f4abedbc5580644ab8b60d3848406887a118a1f76cf924dd196fc9cd023f8e4",
+  "golden_sha256": "4e3e84703fbaa91bcddc5c749d6ad7ae7769f4f193172476b22659531c278a4d",
   "corpora": {
     "flask": {
       "commit": "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392",
-      "golden_sha256": "ac924454ff0164975aee452ffd199de4adaec8a68b0d1991298420a6729a015e",
+      "golden_sha256": "994d6fa105d9848f8a74c4931e98f57fc9b0a7798a38e4ce465dcf2fde7906eb",
       "hard": {
         "flask-C01": {
           "lexical.precision": "pass",
@@ -465,6 +465,36 @@
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
         },
+        "flask-U01": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U02": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U03": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U04": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U05": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U06": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U07": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U08": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U09": {
+          "lookup.def_text": "pass"
+        },
+        "flask-U10": {
+          "lookup.def_text": "pass"
+        },
         "flask-X01": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
@@ -572,7 +602,7 @@
     },
     "ripgrep": {
       "commit": "4519153e5e461527f4bca45b042fff45c4ec6fb9",
-      "golden_sha256": "c5c5e87225bae143a3bf469fda933167c330dcc1fe9b977cad71fa80a694c506",
+      "golden_sha256": "cff418fde4e783b0cc1ed8a63ebd988a75cf2e3cf26488a6be41e586cb4e379f",
       "hard": {
         "ripgrep-C01": {
           "lexical.precision": "pass",
@@ -1016,6 +1046,36 @@
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
         },
+        "ripgrep-U01": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U02": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U03": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U04": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U05": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U06": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U07": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U08": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U09": {
+          "lookup.def_text": "pass"
+        },
+        "ripgrep-U10": {
+          "lookup.def_text": "pass"
+        },
         "ripgrep-X01": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
@@ -1124,7 +1184,7 @@
     },
     "skim": {
       "commit": "b8a0a79463382347820f1c2572bde37b68e87c76",
-      "golden_sha256": "d4d995180f78e729fc5c547c878d2a11a9c04eadcf3973d7fa3fe32aa139f4b3",
+      "golden_sha256": "c30ce8c5d8b71b135e4847b9c446182645eeceead171c37b68df600dec3781e6",
       "hard": {
         "skim-C01": {
           "lexical.precision": "pass",
@@ -1643,6 +1703,36 @@
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
         },
+        "skim-U01": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U02": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U03": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U04": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U05": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U06": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U07": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U08": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U09": {
+          "lookup.def_text": "pass"
+        },
+        "skim-U10": {
+          "lookup.def_text": "pass"
+        },
         "skim-X01": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
@@ -1758,7 +1848,7 @@
     },
     "zod": {
       "commit": "bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5",
-      "golden_sha256": "96be044d678b6d970a505f8b09a9427baae5aabd5ca60b003eb205b50f0f6fb2",
+      "golden_sha256": "8b658e31e398d92b0e4c9109954101084d40f78aec380e4a9cc53c836752530c",
       "hard": {
         "zod-C01": {
           "lexical.precision": "pass",
@@ -2210,6 +2300,36 @@
           "lexical.silent_fn": "pass",
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
+        },
+        "zod-U01": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U02": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U03": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U04": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U05": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U06": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U07": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U08": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U09": {
+          "lookup.def_text": "pass"
+        },
+        "zod-U10": {
+          "lookup.def_text": "pass"
         },
         "zod-X01": {
           "lexical.precision": "pass",

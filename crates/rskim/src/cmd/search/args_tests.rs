@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::*;
 
 /// Every flag the query form accepts, in the spelling the help text shows.
-const KNOWN_FLAGS: [&str; 30] = [
+const KNOWN_FLAGS: [&str; 31] = [
     "-i",
     "--ignore-case",
     "-S",
@@ -32,6 +32,7 @@ const KNOWN_FLAGS: [&str; 30] = [
     "--line-number",
     "--all",
     "--full",
+    "--def",
     "--json",
     "--limit",
     "--offset",
@@ -146,6 +147,14 @@ fn the_help_text_explains_the_repeated_subcommand_error() {
 fn the_help_text_states_the_rule_for_hidden_and_secret_files() {
     assert!(SEARCH_HELP_TEXT.contains("hidden or"));
     assert!(SEARCH_HELP_TEXT.contains("may hold secrets"));
+    assert!(SEARCH_HELP_TEXT.lines().any(|line| {
+        line.trim_start().starts_with("--def ")
+            && line.contains("Print the body of one definition for a bare identifier")
+    }));
+    assert!(
+        SEARCH_HELP_TEXT
+            .contains("Tracked secret files are searched. --def prints whole definition bodies")
+    );
 }
 
 #[test]
@@ -477,6 +486,66 @@ fn conflicting_flag_pairs_exit_2() {
     ];
     for (parts, expected) in cases {
         assert_eq!(error(parts), expected, "{parts:?}");
+    }
+}
+
+#[test]
+fn def_rejects_flags_that_hide_or_disable_definitions() {
+    for (extra, conflict) in [
+        (&["-l"][..], "-l"),
+        (&["-c"][..], "-c"),
+        (&["-E"][..], "-E"),
+        (&["-F"][..], "-F"),
+        (&["--offset", "0"][..], "--offset"),
+        (&["--offset=1"][..], "--offset"),
+    ] {
+        let mut parts = vec!["name", "--def"];
+        parts.extend_from_slice(extra);
+        let expected = format!("--def cannot be combined with {conflict}");
+        assert_eq!(error(&parts), expected, "{parts:?}");
+        parts.push("--json");
+        assert_eq!(error(&parts), expected, "{parts:?}");
+    }
+}
+
+#[test]
+fn def_requires_a_bare_identifier() {
+    for (pattern, expected) in [
+        ("two words", "--def does not apply to the word view"),
+        ("a.b", "--def requires a bare identifier"),
+        (" name ", "--def requires a bare identifier"),
+    ] {
+        assert_eq!(error(&[pattern, "--def"]), expected);
+        assert_eq!(error(&[pattern, "--def", "--json"]), expected);
+    }
+}
+
+#[test]
+fn def_allows_match_filters_and_labelled_view_flags() {
+    let parts = [
+        "Größe", "-w", "-t", "rust", "-g", "*.rs", "--root", "dir", "--json", "-C2", "--all",
+        "--full", "--limit", "1",
+    ];
+    for mode in ["-i", "-S"] {
+        let mut with_def = parts.to_vec();
+        with_def.extend([mode, "--def"]);
+        let flags = query(&with_def);
+        assert!(flags.def);
+        assert_eq!(
+            flags.case,
+            if mode == "-i" {
+                CaseMode::Insensitive
+            } else {
+                CaseMode::Smart
+            }
+        );
+        assert_eq!(pattern_of(&flags), ("Größe", true));
+        assert!(flags.word && flags.json && flags.all && flags.full);
+        assert_eq!(flags.context, 2);
+        assert_eq!(flags.limit, Some(1));
+        assert_eq!(flags.types, ["rust"]);
+        assert_eq!(flags.globs, ["*.rs"]);
+        assert_eq!(flags.root, Some(PathBuf::from("dir")));
     }
 }
 

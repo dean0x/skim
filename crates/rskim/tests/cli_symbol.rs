@@ -448,14 +448,221 @@ fn a_qualifier_with_no_such_container_finds_nothing() {
 }
 
 // ============================================================================
-// TP-34 (AC-12): Markdown and data formats exit 3
+// Markdown sections (issue 647)
 // ============================================================================
 
 #[test]
-fn markdown_and_data_formats_exit_3_and_name_the_language() {
+fn markdown_section_keeps_subsections_and_stops_before_the_next_peer() {
+    let home = TempDir::new().unwrap();
+    let source = "# Guide\n\n## Install ##\nSetup\n\n### Linux\nSteps\n\n## Usage\nRun\n";
+    put(home.path(), "guide.md", source);
+
+    for _ in 0..2 {
+        let out = run(home.path(), &["guide.md", "--symbol", " Install "]);
+
+        assert_eq!(out.code, Some(0), "stderr: {}", out.stderr);
+        assert_eq!(out.stdout, lines(source, 3, 8));
+        assert_eq!(
+            out.stderr,
+            "[skim] --symbol \"Install\": lines 3-8 of 10 shown (2 above, 2 below not shown) — omit --symbol for the whole file\n"
+        );
+    }
+}
+
+#[test]
+fn symbol_cache_keeps_rust_and_markdown_reads_separate_in_both_orders() {
+    let code = ["f.rs", "--symbol", "foo"];
+    let heading = ["f.rs", "--symbol", "foo", "--language", "markdown"];
+    let source = "fn foo() {}\n/*\n\n# foo\nText\n\n# End\n*/\n";
+    let read_in_order = |order: [&[&str]; 4]| {
+        let home = TempDir::new().unwrap();
+        put(home.path(), "f.rs", source);
+        order.map(|args| run(home.path(), args))
+    };
+
+    let [code_cold, heading_after_code, code_warm, heading_warm] =
+        read_in_order([&code, &heading, &code, &heading]);
+    let [heading_cold, code_after_heading, _, _] =
+        read_in_order([&heading, &code, &heading, &code]);
+    let outputs = |runs: [Run; 3]| runs.map(|out| (out.code, out.stdout));
+
+    assert_eq!(
+        [
+            outputs([code_cold, code_warm, code_after_heading]),
+            outputs([heading_cold, heading_warm, heading_after_code]),
+        ],
+        [
+            std::array::from_fn(|_| (Some(0), lines(source, 1, 1))),
+            std::array::from_fn(|_| (Some(0), lines(source, 4, 6))),
+        ],
+    );
+}
+
+#[test]
+fn markdown_last_section_keeps_crlf_and_the_file_end() {
+    let home = TempDir::new().unwrap();
+    let section = "Usage\r\n-----\r\n\r\nRun without a final newline";
+    let source = format!("# Guide\r\n\r\n{section}");
+    put(home.path(), "guide.md", &source);
+
+    let out = run(home.path(), &["guide.md", "--symbol", "Usage"]);
+
+    assert_eq!(out.code, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(out.stdout.as_bytes(), section.as_bytes());
+    assert_eq!(
+        out.stderr,
+        "[skim] --symbol \"Usage\": lines 3-6 of 6 shown (2 above, 0 below not shown) — omit --symbol for the whole file\n"
+    );
+}
+
+#[test]
+fn duplicate_markdown_headings_print_numbered_blocks() {
+    let home = TempDir::new().unwrap();
+    let source = "# Guide\n## Usage\nFirst\n## Usage\nSecond\n";
+    put(home.path(), "guide.md", source);
+
+    let out = run(home.path(), &["guide.md", "--symbol", "Usage"]);
+
+    assert_eq!(out.code, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        format!(
+            "==> guide.md:2-3 \"Usage\" (1 of 2) <==\n{}\n==> guide.md:4-5 \"Usage\" (2 of 2) <==\n{}",
+            lines(source, 2, 3),
+            lines(source, 4, 5),
+        )
+    );
+    assert_eq!(
+        out.stderr,
+        "[skim] --symbol \"Usage\": 2 headings, 4 of 5 lines shown (1 not shown) — omit --symbol for the whole file\n"
+    );
+}
+
+#[test]
+fn markdown_heading_is_quoted_escaped_and_capped_in_headers_and_name_list() {
+    let home = TempDir::new().unwrap();
+    let prefix = "\u{1b}[31m ==> other.md:9-9 \"Fake\" (1 of 2) <== ";
+    let name = format!("{prefix}{}UNLISTED_SUFFIX", "é".repeat(120));
+    let source = format!("# {name}\nFirst\n# {name}\nSecond\n");
+    put(home.path(), "guide.md", &source);
+
+    let found = run(home.path(), &["guide.md", "--symbol", &name]);
+    let missing = run(home.path(), &["guide.md", "--symbol", "absent"]);
+
+    let display = format!(
+        "\"\\u{{1b}}[31m ==> other.md:9-9 \\\"Fake\\\" (1 of 2) <== {}…\"",
+        "é".repeat(119 - prefix.chars().count()),
+    );
+    assert_eq!(found.code, Some(0), "stderr: {}", found.stderr);
+    assert_eq!(
+        found.stdout,
+        format!(
+            "==> guide.md:1-2 {display} (1 of 2) <==\n{}\n==> guide.md:3-4 {display} (2 of 2) <==\n{}",
+            lines(&source, 1, 2),
+            lines(&source, 3, 4),
+        )
+    );
+    assert_eq!(missing.code, Some(1));
+    assert_eq!(missing.stdout, "");
+    assert_eq!(
+        missing.stderr,
+        format!("skim: no heading named \"absent\" in \"guide.md\"; headings: {display}\n")
+    );
+}
+
+#[test]
+fn markdown_heading_label_caps_only_names_above_120_characters() {
+    let home = TempDir::new().unwrap();
+    let exact = "é".repeat(120);
+    put(home.path(), "guide.md", &format!("# {exact}\n# {exact}z\n"));
+
+    let out = run(home.path(), &["guide.md", "--symbol", "absent"]);
+
+    assert_eq!(out.code, Some(1));
+    assert_eq!(
+        out.stderr,
+        format!(
+            "skim: no heading named \"absent\" in \"guide.md\"; headings: \"{exact}\", \"{}…\"\n",
+            "é".repeat(119)
+        )
+    );
+}
+
+#[test]
+fn markdown_no_match_exits_1_and_lists_heading_names() {
+    let home = TempDir::new().unwrap();
+    put(home.path(), "guide.md", "# Guide\n## Install\n");
+
+    for name in ["install", "## Install"] {
+        let out = run(home.path(), &["guide.md", "--symbol", name]);
+        let headings = if name == "install" {
+            "\"Install\", \"Guide\""
+        } else {
+            "\"Guide\", \"Install\""
+        };
+
+        assert_eq!(out.code, Some(1));
+        assert_eq!(out.stdout, "");
+        assert_eq!(
+            out.stderr,
+            format!("skim: no heading named {name:?} in \"guide.md\"; headings: {headings}\n")
+        );
+    }
+}
+
+#[test]
+fn markdown_nesting_limit_exits_3_with_remedy_and_no_file_text() {
+    const MARKER: &str = "SYMBOL_NESTING_FIXTURE_ONLY_79D4";
+    let home = TempDir::new().unwrap();
+    let source = format!("# Report\n\n{} {MARKER}\n", ">".repeat(200));
+    put(home.path(), "deep.md", &source);
+
+    let out = run(home.path(), &["deep.md", "--symbol", "Report"]);
+
+    assert!(!out.stdout.contains(MARKER));
+    assert!(!out.stderr.contains(MARKER));
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.code, Some(3));
+    assert_eq!(
+        out.stderr,
+        "skim: --symbol cannot read Markdown (file \"deep.md\"): markdown nesting depth exceeded \
+         safety cap: 200 (max: 199); omit --symbol, or use --max-lines\n"
+    );
+}
+
+#[test]
+fn markdown_heading_walk_stop_is_reported_for_a_match_and_a_miss() {
+    let home = TempDir::new().unwrap();
+    let source = format!("{}# Final\n", "# Heading\n".repeat(10_000));
+    put(home.path(), "guide.md", &source);
+
+    let found = run(home.path(), &["guide.md", "--symbol", "Final"]);
+    let missing = run(home.path(), &["guide.md", "--symbol", "absent"]);
+
+    assert_eq!(found.code, Some(0), "stderr: {}", found.stderr);
+    assert_eq!(found.stdout, "# Final\n");
+    assert_eq!(
+        found.stderr,
+        "[skim] --symbol \"Final\": lines 10001-10001 of 10001 shown (10000 above, 0 below not shown); \
+         the heading walk stopped at 10000 headings, so more headings with this name may exist — omit --symbol for the whole file\n"
+    );
+    assert_eq!(missing.code, Some(1));
+    assert_eq!(missing.stdout, "");
+    assert_eq!(
+        missing.stderr,
+        "skim: no heading named \"absent\" in \"guide.md\": the heading walk stopped at 10000 headings, \
+         so the name may lie beyond it\n"
+    );
+}
+
+// ============================================================================
+// TP-34 (AC-12): Data formats exit 3
+// ============================================================================
+
+#[test]
+fn data_formats_exit_3_and_name_the_language() {
     // TP-34
     let cases = [
-        ("notes.md", "# Title\n\ntext\n", "Markdown"),
         ("data.json", "{\"a\": 1}\n", "JSON"),
         ("data.yaml", "a: 1\n", "YAML"),
         ("data.toml", "a = 1\n", "TOML"),

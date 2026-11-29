@@ -523,3 +523,65 @@ id = "ripgrep-Q17"
 query = 'Searcher'
 flags = ["-S"]
 expect = "lines"
+
+# Exact definition text. Use git grep -nw at the pin and read the declaration by hand.
+
+[[lookup]]
+id = "ripgrep-U01"
+query = "SinkContextKind"
+def = { path = "crates/searcher/src/sink.rs", line = 430, first_line = 430, end_line = 438 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U02"
+query = "add_bytes_printed"
+def = { path = "crates/printer/src/stats.rs", line = 92, first_line = 92, end_line = 94 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U03"
+query = "is_ignore"
+def = { path = "crates/ignore/src/lib.rs", line = 432, first_line = 432, end_line = 437 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U04"
+query = "long_glob"
+def = { path = "crates/globset/benches/bench.rs", line = 63, first_line = 63, end_line = 66 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U05"
+query = "Version"
+def = { path = "crates/core/flags/defs.rs", line = 7294, first_line = 7294, end_line = 7294 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U06"
+query = "ParseSizeError"
+def = { path = "crates/cli/src/human.rs", line = 6, first_line = 6, end_line = 9 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U07"
+query = "GlobSetBuilder"
+def = { path = "crates/globset/src/lib.rs", line = 566, first_line = 566, end_line = 568 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U08"
+query = "has_command"
+def = { path = "crates/cli/src/decompress.rs", line = 191, first_line = 191, end_line = 193 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U09"
+query = "SearcherBuilder"
+def = { path = "crates/searcher/src/searcher/mod.rs", line = 298, first_line = 298, end_line = 300 }
+origin = "curated"
+
+[[lookup]]
+id = "ripgrep-U10"
+query = "new_regex"
+def = { path = "crates/globset/src/lib.rs", line = 271, first_line = 271, end_line = 285 }
+origin = "curated"

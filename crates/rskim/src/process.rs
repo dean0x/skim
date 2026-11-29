@@ -1762,10 +1762,15 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
 /// (stdin, several files, a mode, a token budget). A [`symbol::SymbolError`]
 /// in the error chain carries the exit code of the other refusals.
 ///
-/// A cache entry is keyed by the symbol name and carries the stderr notice, so
-/// a warm read prints what the cold read printed. Only a read that succeeded
-/// writes an entry. The result is not a [`ProcessResult`] because the caller
-/// records no analytics row for it.
+/// A cache entry is keyed by the symbol name and any explicit language. It
+/// carries the stderr notice, so a warm read prints what the cold read printed.
+/// Only a read that succeeded writes an entry. The result is not a
+/// [`ProcessResult`] because the caller records no analytics row for it.
+/// Markdown needs no new cache schema. A prior Markdown refusal wrote no
+/// entry, and code reads keep the same output and notice.
+///
+/// The Markdown nesting check uses exit 3 because a section is unavailable
+/// without a parse. The whole-file reader can still serve the original bytes.
 pub(crate) fn process_symbol_file(
     path: &Path,
     name: &str,
@@ -1786,7 +1791,10 @@ pub(crate) fn process_symbol_file(
         trunc: options.trunc,
         line_numbers: options.line_numbers,
         notice_bytes: 0,
-        symbol: Some(name),
+        symbol: Some(cache::SymbolKey {
+            name,
+            explicit_lang: options.explicit_lang,
+        }),
     };
 
     if options.use_cache
@@ -1801,14 +1809,34 @@ pub(crate) fn process_symbol_file(
         .ok_or_else(|| symbol::unknown_language(path))?;
     symbol::require_supported(language, path)?;
 
-    let tree = Parser::new_for_path(language, path)?.parse(&contents)?;
-    let scan = declarations(&tree, &contents, language);
-    let matches = symbol::select(&scan.decls, name);
+    use rskim_core::{MARKDOWN_NESTING_WHAT, SkimError, markdown_sections};
+
+    let tree = Parser::new_for_path(language, path)?
+        .parse(&contents)
+        .map_err(|error| match error {
+            SkimError::ComplexityLimit {
+                what: MARKDOWN_NESTING_WHAT,
+                ..
+            } => anyhow::Error::from(symbol::SymbolError::Unsupported(format!(
+                "--symbol cannot read Markdown (file {path:?}): {error}; omit --symbol, or use --max-lines"
+            ))),
+            other => other.into(),
+        })?;
+    let (scan, query) = if language == Language::Markdown {
+        (markdown_sections(&tree, &contents), name.trim())
+    } else {
+        (declarations(&tree, &contents, language), name)
+    };
+    let matches = symbol::select(&scan.decls, query);
     if matches.is_empty() {
-        return Err(symbol::not_found(path, name, &scan).into());
+        return Err(symbol::not_found(path, query, &scan, language).into());
     }
 
-    let selected = symbol::render(path, &contents, &matches, name, scan.truncated);
+    let selected = if language == Language::Markdown {
+        symbol::render_markdown(path, &contents, &matches, query, &scan)
+    } else {
+        symbol::render(path, &contents, &matches, query, scan.truncated)
+    };
     let output = bound_and_number(&selected, language, options);
 
     let (original_tokens, transformed_tokens) = if options.show_stats {
@@ -3380,18 +3408,30 @@ fn last() {}
     }
 
     #[test]
-    fn symbol_read_of_markdown_or_an_undetected_language_is_exit_3() {
+    fn symbol_read_of_an_undetected_language_is_exit_3() {
         let dir = tempfile::tempdir().unwrap();
-        let markdown = write_source(&dir, "notes.md", "# Title\n\nbody\n");
         let unknown = write_source(&dir, "LICENSE", "MIT License\n");
         let opts = symbol_opts(TruncationOptions::default(), false);
 
-        let markdown_error = process_symbol_file(&markdown, "Title", opts).unwrap_err();
-        assert_eq!(exit_code_of(&markdown_error), Some(3));
-        assert!(markdown_error.to_string().contains("Markdown"));
-
         let unknown_error = process_symbol_file(&unknown, "x", opts).unwrap_err();
         assert_eq!(exit_code_of(&unknown_error), Some(3));
+    }
+
+    #[test]
+    fn symbol_read_of_a_last_markdown_section_keeps_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let section = "## Usage\r\n\r\nRun\r\n";
+        let source = format!("# Guide\r\n\r\n{section}");
+        let path = write_source(&dir, "guide.md", &source);
+
+        let read = process_symbol_file(
+            &path,
+            "Usage",
+            symbol_opts(TruncationOptions::default(), false),
+        )
+        .unwrap();
+
+        assert_eq!(read.output.as_bytes(), section.as_bytes());
     }
 
     #[test]
@@ -3421,6 +3461,35 @@ function Footer() {
         );
     }
 
+    #[test]
+    #[serial_test::serial]
+    fn symbol_read_cache_keeps_inferred_and_explicit_languages_separate() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let path = write_source(
+            &src_dir,
+            "a.rs",
+            "fn foo() {}\n/*\n\n# foo\nText\n\n# End\n*/\n",
+        );
+        let opts = ProcessOptions {
+            use_cache: true,
+            ..symbol_opts(TruncationOptions::default(), false)
+        };
+        let markdown_opts = ProcessOptions {
+            explicit_lang: Some(Language::Markdown),
+            ..opts
+        };
+
+        // SAFETY: test-only, serial-gated.
+        unsafe { std::env::set_var("SKIM_CACHE_DIR", cache_dir.path()) };
+        let code = process_symbol_file(&path, "foo", opts);
+        let section = process_symbol_file(&path, "foo", markdown_opts);
+        unsafe { std::env::remove_var("SKIM_CACHE_DIR") };
+
+        assert_eq!(code.unwrap().output, "fn foo() {}\n");
+        assert_eq!(section.unwrap().output, "# foo\nText\n\n");
+    }
+
     /// A warm read is served from the entry the cold read wrote: it prints the
     /// stored stdout and the stored notice, not a fresh read of the source;
     /// another name never reads that entry; and a read that failed leaves
@@ -3431,7 +3500,8 @@ function Footer() {
         let cache_dir = tempfile::tempdir().unwrap();
         let src_dir = tempfile::tempdir().unwrap();
         let path = write_source(&src_dir, "a.rs", SYMBOL_RUST);
-        let markdown = write_source(&src_dir, "notes.md", "# T\n");
+        let nested = format!("# T\n\n{} body\n", ">".repeat(200));
+        let markdown = write_source(&src_dir, "notes.md", &nested);
         let opts = ProcessOptions {
             use_cache: true,
             ..symbol_opts(TruncationOptions::default(), false)

@@ -140,6 +140,7 @@ pub(super) struct QueryFlags {
     pub(super) context: usize,
     pub(super) all: bool,
     pub(super) full: bool,
+    pub(super) def: bool,
     pub(super) json: bool,
     pub(super) limit: Option<usize>,
     pub(super) offset: usize,
@@ -225,6 +226,7 @@ enum SwitchFlag {
     LineNumber,
     All,
     Full,
+    Def,
     Json,
 }
 
@@ -241,6 +243,7 @@ impl SwitchFlag {
             "line-number" => Some(SwitchFlag::LineNumber),
             "all" => Some(SwitchFlag::All),
             "full" => Some(SwitchFlag::Full),
+            "def" => Some(SwitchFlag::Def),
             "json" => Some(SwitchFlag::Json),
             _ => None,
         }
@@ -274,10 +277,11 @@ struct Draft {
     count: bool,
     all: bool,
     full: bool,
+    def: bool,
     json: bool,
     context: Option<usize>,
     limit: Option<usize>,
-    offset: usize,
+    offset: Option<usize>,
     root: Option<PathBuf>,
     globs: Vec<String>,
     types: Vec<String>,
@@ -435,6 +439,7 @@ impl Draft {
             SwitchFlag::LineNumber => {}
             SwitchFlag::All => self.all = true,
             SwitchFlag::Full => self.full = true,
+            SwitchFlag::Def => self.def = true,
             SwitchFlag::Json => self.json = true,
         }
     }
@@ -472,7 +477,12 @@ impl Draft {
                 )?));
             }
             ValueFlag::Offset => {
-                self.offset = to_usize(parse_number("--offset", value, 0, u64::from(u32::MAX))?);
+                self.offset = Some(to_usize(parse_number(
+                    "--offset",
+                    value,
+                    0,
+                    u64::from(u32::MAX),
+                )?));
             }
             ValueFlag::Root => {
                 if value.is_empty() {
@@ -485,6 +495,9 @@ impl Draft {
     }
 
     /// Check the conflicts and build the action.
+    ///
+    /// Definition text needs a bare name in the labelled view. An explicit
+    /// offset can hide the answer, so refuse it even when its value is zero.
     fn finish(self) -> Result<SearchAction, UsageError> {
         let Some(pattern) = self.pattern.as_deref() else {
             return Err(UsageError::new(
@@ -502,6 +515,20 @@ impl Draft {
             (_, true) => ListMode::Counts,
             _ => ListMode::Lines,
         };
+        if self.def {
+            let with = [
+                ("-l", self.files),
+                ("-c", self.count),
+                ("-E", self.regex),
+                ("-F", self.fixed),
+                ("--offset", self.offset.is_some()),
+            ];
+            if let Some((other, _)) = with.iter().find(|(_, set)| *set) {
+                return Err(UsageError::new(format!(
+                    "--def cannot be combined with {other}"
+                )));
+            }
+        }
         if list != ListMode::Lines {
             let flag = if list == ListMode::Files { "-l" } else { "-c" };
             let with = [
@@ -517,6 +544,18 @@ impl Draft {
             }
         }
         let shape = query_shape(pattern, self.fixed || self.regex)?;
+        if self.def {
+            match &shape {
+                QueryShape::Words(_) => {
+                    return Err(UsageError::new("--def does not apply to the word view"));
+                }
+                QueryShape::Pattern {
+                    text,
+                    identifier: true,
+                } if text == pattern => {}
+                _ => return Err(UsageError::new("--def requires a bare identifier")),
+            }
+        }
         if list != ListMode::Lines && matches!(shape, QueryShape::Words(_)) {
             return Err(UsageError::new(
                 "-l and -c take one pattern, not a list of words; \
@@ -557,9 +596,10 @@ impl Draft {
             context: self.context.unwrap_or(0),
             all: self.all,
             full: self.full,
+            def: self.def,
             json: self.json,
             limit: self.limit,
-            offset: self.offset,
+            offset: self.offset.unwrap_or(0),
             root: self.root,
         })))
     }
@@ -682,6 +722,8 @@ Which files:
   Every tracked text file is searched, and so is every untracked file that the
   ignore files allow. Tracked files are searched also when they are hidden or
   may hold secrets (.env, key files): use -g '!NAME' to leave them out.
+  Tracked secret files are searched. --def prints whole definition bodies
+  within its line and byte limits.
   A later release can change this default. One function and one constant in
   the source set it.
   A file that is binary, not UTF-8, above 5 MiB, unreadable, missing, a link,
@@ -698,6 +740,7 @@ Output:
   --full                  Print the text of every line, also in a long section
                           -C, --all and --full apply to the labelled view
                           only. The word view exits 2 with them.
+  --def                   Print the body of one definition for a bare identifier
   --json                  Print one JSON object on one line
   --limit N               List the first N files in rank order (1 to 1000000)
   --offset N              Skip the first N files

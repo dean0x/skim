@@ -1,4 +1,4 @@
-//! `skim FILE --symbol NAME`: print the source lines of one named declaration.
+//! `skim FILE --symbol NAME`: print the source lines of a declaration or Markdown section.
 //!
 //! The pure parts of the flag live here: which declarations a name selects,
 //! the stdout text and `-n` line map of the selection, the stderr notice, and
@@ -13,8 +13,15 @@ use std::path::Path;
 
 use rskim_core::{AstWalkConfig, DeclScan, Declaration, Language};
 
-/// Most declaration names a "no declaration" message lists.
+/// Most names a not-found message lists.
 pub(crate) const MAX_NEAREST_NAMES: usize = 10;
+
+/// Cap a heading label at 120 characters, including any ellipsis, before
+/// debug quotes escape control characters. The source lines stay exact.
+const MAX_HEADING_NAME_CHARS: usize = 120;
+
+/// The number of headings that the core walk can retain at its heading cap.
+const MARKDOWN_HEADING_CAP: usize = 10_000;
 
 /// Why a `--symbol` read printed nothing. Each variant is one exit code.
 ///
@@ -25,11 +32,10 @@ pub(crate) enum SymbolError {
     /// The command line cannot mean a symbol read. Exit 2.
     #[error("{0}")]
     Usage(String),
-    /// The file has no declaration rule: a data format, Markdown, or no
-    /// detected language. Exit 3.
+    /// The file has no symbol rule or exceeds the Markdown nesting limit. Exit 3.
     #[error("{0}")]
     Unsupported(String),
-    /// The file parsed and holds no declaration with that name. Exit 1.
+    /// The scan found no declaration or heading with that name. Exit 1.
     #[error("{0}")]
     NotFound(String),
 }
@@ -76,13 +82,9 @@ pub(crate) struct Rendered {
     pub(crate) notice: String,
 }
 
-/// Reject a language that has no declaration rule.
-///
-/// Markdown parses with tree-sitter but has no declaring node, and JSON, YAML
-/// and TOML do not parse with it, so all four are refused instead of printing
-/// "no declaration" for every name.
+/// Refuse data formats, which have no symbol rule.
 pub(crate) fn require_supported(language: Language, path: &Path) -> Result<(), SymbolError> {
-    if language == Language::Markdown || language.is_serde_based() {
+    if language.is_serde_based() {
         return Err(SymbolError::Unsupported(format!(
             "--symbol does not support {} (file {path:?})",
             language.name()
@@ -132,8 +134,20 @@ pub(crate) fn select<'a>(decls: &'a [Declaration], query: &str) -> Vec<&'a Decla
 /// [`MAX_NEAREST_NAMES`] names: those that contain the query (ignoring case)
 /// first, then the rest in source order. Every name is quoted, because a name
 /// comes from the file.
-pub(crate) fn not_found(path: &Path, query: &str, scan: &DeclScan) -> SymbolError {
+pub(crate) fn not_found(
+    path: &Path,
+    query: &str,
+    scan: &DeclScan,
+    language: Language,
+) -> SymbolError {
+    let markdown = language == Language::Markdown;
     if scan.truncated {
+        if markdown {
+            let stop = heading_walk_stop(scan.decls.len());
+            return SymbolError::NotFound(format!(
+                "no heading named {query:?} in {path:?}: {stop}, so the name may lie beyond it"
+            ));
+        }
         return SymbolError::NotFound(format!(
             "no declaration named {query:?} in {path:?}: the declaration walk stopped at its \
              syntax-node or depth cap ({} nodes, depth {}), so the name may lie beyond it",
@@ -150,9 +164,12 @@ pub(crate) fn not_found(path: &Path, query: &str, scan: &DeclScan) -> SymbolErro
         .filter(|name| seen.insert(*name))
         .collect();
 
-    let needle = split_qualified(query)
-        .map_or(query, |(_, name)| name)
-        .to_lowercase();
+    let needle = if markdown {
+        query
+    } else {
+        split_qualified(query).map_or(query, |(_, name)| name)
+    }
+    .to_lowercase();
     let (near, rest): (Vec<&str>, Vec<&str>) = unique
         .iter()
         .copied()
@@ -162,7 +179,13 @@ pub(crate) fn not_found(path: &Path, query: &str, scan: &DeclScan) -> SymbolErro
         .into_iter()
         .chain(rest)
         .take(MAX_NEAREST_NAMES)
-        .map(|name| format!("{name:?}"))
+        .map(|name| {
+            if markdown {
+                quoted_heading_name(name)
+            } else {
+                format!("{name:?}")
+            }
+        })
         .collect();
     if listed.is_empty() {
         listed.push("(none)".to_string());
@@ -170,10 +193,38 @@ pub(crate) fn not_found(path: &Path, query: &str, scan: &DeclScan) -> SymbolErro
         listed.push("…".to_string());
     }
 
+    let (noun, plural) = if markdown {
+        ("heading", "headings")
+    } else {
+        ("declaration", "declarations")
+    };
     SymbolError::NotFound(format!(
-        "no declaration named {query:?} in {path:?}; declarations: {}",
+        "no {noun} named {query:?} in {path:?}; {plural}: {}",
         listed.join(", ")
     ))
+}
+
+/// Quote a file-supplied heading. The cap counts source characters, not bytes
+/// or characters added to escape the label.
+fn quoted_heading_name(name: &str) -> String {
+    let mut chars = name.char_indices();
+    if let Some((end, _)) = chars.nth(MAX_HEADING_NAME_CHARS - 1)
+        && chars.next().is_some()
+    {
+        let short = format!("{}…", &name[..end]);
+        return format!("{short:?}");
+    }
+    format!("{name:?}")
+}
+
+/// A partial scan does not prove a heading is absent. Name the count cap only
+/// if the walk returned that many headings, since another bound can stop it.
+fn heading_walk_stop(headings: usize) -> String {
+    if headings == MARKDOWN_HEADING_CAP {
+        format!("the heading walk stopped at {headings} headings")
+    } else {
+        "the heading walk stopped before the end of the file".to_owned()
+    }
 }
 
 /// Build the stdout text, line map and notice for the selected declarations.
@@ -250,11 +301,47 @@ pub(crate) fn render(
     }
 }
 
+/// Render sections with the shared source-line selection and a heading notice.
+pub(crate) fn render_markdown(
+    path: &Path,
+    source: &str,
+    matches: &[&Declaration],
+    query: &str,
+    scan: &DeclScan,
+) -> Rendered {
+    let mut rendered = render(path, source, matches, query, false);
+    if matches.len() == 1 && !scan.truncated {
+        return rendered;
+    }
+
+    let cap = if scan.truncated {
+        let stop = heading_walk_stop(scan.decls.len());
+        format!("; {stop}, so more headings with this name may exist")
+    } else {
+        String::new()
+    };
+    let total = source.lines().count();
+    let mut rows = rendered.line_map.iter().copied().filter(|row| *row != 0);
+    if matches.len() == 1 {
+        if let Some(first) = rows.next() {
+            let last = rows.next_back().unwrap_or(first);
+            rendered.notice = single_notice(query, first, last, total, &cap);
+        }
+    } else {
+        rendered.notice =
+            multiple_notice(query, matches.len(), "headings", rows.count(), total, &cap);
+    }
+    rendered
+}
+
 /// The header line of one block in a multi-match read.
 ///
 /// `rows` is the 0-based first and last row of the match, `start` the first row
 /// the block prints. When an earlier block printed some or all of the match,
 /// the header says so, because the block then holds fewer lines than its range.
+///
+/// Quote the heading name, which comes from the file. Keep the path as supplied
+/// by the caller, so code files keep the same header.
 fn block_header(
     path: &Path,
     decl: &Declaration,
@@ -269,12 +356,16 @@ fn block_header(
     } else {
         format!(", lines {}-{start} shown above", first + 1)
     };
+    let label = if matches!(decl.kind, "atx_heading" | "setext_heading") {
+        std::borrow::Cow::Owned(quoted_heading_name(&decl.name))
+    } else {
+        std::borrow::Cow::Borrowed(decl.name.as_str())
+    };
     format!(
-        "==> {}:{}-{} {} ({} of {count}){shown_above} <==\n",
+        "==> {}:{}-{} {label} ({} of {count}){shown_above} <==\n",
         path.display(),
         first + 1,
         last + 1,
-        decl.name,
         k + 1,
     )
 }
@@ -286,7 +377,6 @@ fn notice_for(
     total: usize,
     walk_truncated: bool,
 ) -> String {
-    const REMEDY: &str = "omit --symbol for the whole file";
     // The reader may see fewer declarations than the file has, so the notice
     // must say so (the read is loss-bearing either way).
     let cap = if walk_truncated {
@@ -295,13 +385,7 @@ fn notice_for(
         ""
     };
     if let [(first, last)] = ranges {
-        let above = *first;
-        let below = total - 1 - *last;
-        return format!(
-            "[skim] --symbol {query:?}: lines {}-{} of {total} shown ({above} above, {below} below not shown){cap} — {REMEDY}",
-            first + 1,
-            last + 1
-        );
+        return single_notice(query, first + 1, last + 1, total, cap);
     }
 
     // Blocks come in source order, and one block can sit inside another, so
@@ -315,9 +399,29 @@ fn notice_for(
             next_unseen = last + 1;
         }
     }
+    multiple_notice(query, ranges.len(), "declarations", shown, total, cap)
+}
+
+const WHOLE_FILE_REMEDY: &str = "omit --symbol for the whole file";
+
+fn single_notice(query: &str, first: usize, last: usize, total: usize, cap: &str) -> String {
+    let above = first - 1;
+    let below = total - last;
     format!(
-        "[skim] --symbol {query:?}: {} declarations, {shown} of {total} lines shown ({} not shown){cap} — {REMEDY}",
-        ranges.len(),
+        "[skim] --symbol {query:?}: lines {first}-{last} of {total} shown ({above} above, {below} below not shown){cap} — {WHOLE_FILE_REMEDY}"
+    )
+}
+
+fn multiple_notice(
+    query: &str,
+    count: usize,
+    plural: &str,
+    shown: usize,
+    total: usize,
+    cap: &str,
+) -> String {
+    format!(
+        "[skim] --symbol {query:?}: {count} {plural}, {shown} of {total} lines shown ({} not shown){cap} — {WHOLE_FILE_REMEDY}",
         total - shown
     )
 }
@@ -671,7 +775,7 @@ fn f() {} fn f() {
     #[test]
     fn not_found_lists_declaration_names_quoted() {
         let scan = scan(RUST, Language::Rust);
-        let error = not_found(Path::new("lib.rs"), "missing", &scan);
+        let error = not_found(Path::new("lib.rs"), "missing", &scan, Language::Rust);
 
         assert_eq!(error.exit_code(), 1);
         assert_eq!(
@@ -686,7 +790,7 @@ fn f() {} fn f() {
         let source: String = (0..14).map(|i| format!("fn f{i:02}() {{}}\n")).collect();
         let source = format!("{source}fn the_RUN_loop() {{}}\n");
         let scan = scan(&source, Language::Rust);
-        let error = not_found(Path::new("a.rs"), "run", &scan);
+        let error = not_found(Path::new("a.rs"), "run", &scan, Language::Rust);
 
         let text = message(error);
         let listed = text.split("declarations: ").nth(1).unwrap();
@@ -712,7 +816,7 @@ fn f() {} fn f() {
             }],
             truncated: false,
         };
-        let text = message(not_found(Path::new("a.rs"), "x\ny", &scan));
+        let text = message(not_found(Path::new("a.rs"), "x\ny", &scan, Language::Rust));
 
         assert!(
             !text.contains('\u{1b}'),
@@ -729,7 +833,7 @@ fn f() {} fn f() {
             decls: Vec::new(),
             truncated: true,
         };
-        let error = not_found(Path::new("big.rs"), "late", &scan);
+        let error = not_found(Path::new("big.rs"), "late", &scan, Language::Rust);
 
         assert_eq!(error.exit_code(), 1);
         assert_eq!(
@@ -740,9 +844,8 @@ fn f() {} fn f() {
     }
 
     #[test]
-    fn require_supported_refuses_data_formats_and_markdown_with_exit_3() {
+    fn require_supported_refuses_data_formats_with_exit_3() {
         for (language, name) in [
-            (Language::Markdown, "Markdown"),
             (Language::Json, "JSON"),
             (Language::Yaml, "YAML"),
             (Language::Toml, "TOML"),

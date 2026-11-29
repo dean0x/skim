@@ -29,7 +29,7 @@ text universe), or the answer is frozen in the golden file from a hand read.
 
 | Class | Checks | Rule |
 |---|---|---|
-| **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
+| **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
@@ -153,7 +153,8 @@ an `id` that is unique and prefixed with `<corpus>-`. The existing id scheme:
 - `S..` / `X..` / `K..` / `Z..` lexical cases, plus the seed's two-digit `G01` / `G02` language cases;
 - `G0xx` pagination, `F0xx` prefix;
 - `R..` frozen sites of one name (`[[refs]]`), `D..` a name with two or more definitions (`[[clash]]`), `Q..` stakes
-  (`[[stakes]]`). The tables are described under [Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe).
+  (`[[stakes]]`), and `<corpus>-Uxx` for exact definition text (`[[lookup]]`), with two ASCII digits in place of `xx`.
+  See [Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe).
 
 ```toml
 [[ident]]      # definition ranking: def.line must contain `query` at the pinned commit
@@ -214,6 +215,9 @@ comes from `git grep -nw` at the pin plus a hand read of every line, never from 
 `[[refs]]` entries, 1 `[[clash]]` entry (a name with two definitions at the pin), 2 concept entries with `first`, and
 17 `[[stakes]]` entries (the same set of subjects on every corpus).
 
+Each corpus also holds 10 `[[lookup]]` entries, from `U01` to `U10`. For each name, read the full definition range
+at the pin by hand. Use `origin = "curated"`.
+
 The oracle reads `-w` as `rg -w` does (`compile_whole_word` in `src/scoreboard/oracle.rs`, its own copy of the rule): the
 pattern sits between two half word boundaries, and a word character is a character of the `regex` crate `\w`
 (letters, marks, decimal digits, connector punctuation, join controls). `git grep -w` takes each byte from 0x80 up as a
@@ -227,6 +231,17 @@ a change to the oracle.
 | `[[clash]]` | `id`, `query`, `defs [{path, line}]` (2 or more), `calls [{path, line, def}]`, `split`, `origin`. A name with two or more definitions. `def` of a call is an index into `defs` or `"unassigned"`. | At least 2 `defs` and at least 1 call; each call index is in range; every def and call line holds the name as a whole word; `split` is `"none"` or `"exact"`. With `"exact"`, every call must have a definition index. With `"none"`, calls can be `"unassigned"`. |
 | `[[stakes]]` | `id`, `query`, `flags` (rg-style, from a closed list), `expect` (`lines`, `files`, `counts` or `exit`) and `exit` for `expect = "exit"`. A plain-text query judged against the regex oracle. | `exit` is present exactly when `expect = "exit"`, and it is `0`, `1` or `2`. `1` needs no matching line in the text universe, `0` needs one, and `2` needs a query or flag set that the oracle rejects. A `lines`, `files` or `counts` entry needs at least one matching line, because an empty oracle answer passes any output. |
 | `[[concept]]` `first` | An optional list of paths: the files that hold the answer to a plain-word question. A concept entry without `first` still loads. | Each path is a file of the text universe at the pin. |
+| `[[lookup]]` | `id`, `query` (a bare identifier), `def {path, line, first_line, end_line}`, `origin` (`seed`, `generated` or `curated`). `line` is the name line. The range is inclusive and line numbers start at 1. | The ID matches `<corpus>-Uxx` and is unique across all tables. The path belongs to the pinned text universe, and `1 <= first_line <= line <= end_line` fits in the file. The name line contains the case-sensitive query as a whole word. The range has at most 200 lines and 24,000 UTF-8 bytes, with line ends. Missing or unknown fields fail the load. |
+
+```toml
+[[lookup]]
+id = "skim-U01"
+query = "lookup"
+def = { path = "lib.rs", line = 3, first_line = 2, end_line = 4 }
+origin = "curated"
+```
+
+The example uses a sample file. Use the path and line numbers from the pinned file in a real entry.
 
 The `ripgrep-D01` and `zod-D01` clash entries use `split = "exact"` from a hand read at their pins.
 The `flask-D01` and `skim-D01` entries keep `split = "none"`.
@@ -256,13 +271,14 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 | `stakes.files` | HARD | `[[stakes]]` with `expect = "files"` | the matching files equal the regex oracle's |
 | `stakes.counts` | HARD | `[[stakes]]` with `expect = "counts"` | the matching lines per file equal the regex oracle's |
 | `stakes.exit` | HARD | `[[stakes]]` with `expect = "exit"` | the exit code equals the frozen one (`0` for a match, `1` for no match, `2` for a rejected query) |
+| `lookup.def_text` | HARD | `[[lookup]]` | `skim search --def --json` exits 0 and reports `definitions.count = 1`, `definitions.at_least = false` and one site. The path and all three line numbers match the frozen site. The decoded `text` equals the pinned bytes, with line ends intact. The site has no `text_lines_hidden`. |
 | `refs.call_precision` | RATCHET | `[[refs]]` | of the occurrences labelled `call`, the share that are frozen calls (4 dp); no value when the output labels no `call` |
 | `roles.precision.<lang>` | RATCHET | role oracle (`rskim-oracle`) | of the `def`, `call` and `import` labels that the full lists of the `[[refs]]` and `[[clash]]` queries put on files of the language, the share whose line the role oracle lists for the same role and name (4 dp, pooled over the corpora). A label on a file outside the oracle universe counts as not confirmed. A language with no label has no value: at this commit `tsx`, `javascript` and `go` have none, because the four corpora give no labelled site in them |
-| `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET | every call that states its cost | the median of each work counter (lower is better); no value while the output states no cost |
+| `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET | calls that state their cost, except `[[lookup]]` | the median of each work counter (lower is better); no value while the output states no cost |
 | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO | `[[ident]]`, `[[concept]]` | output bytes of the `rg -nw` simulation (the search an agent types for a bare identifier): in total, and through the definition line. Recorded in `info.reference` of `report.json`, never gated |
 
-`results.unique_paths` also runs on these tables. A RATCHET row with no value is absent from the report values: it
-fails nothing, and `bless` does not record it.
+Lookup entries add only `lookup.def_text` to the gate. `results.unique_paths` also runs on the other tables.
+A RATCHET row with no value is absent from the report values: it fails nothing, and `bless` does not record it.
 
 **The text universe.** One function, `text_universe` (`src/scoreboard/universe.rs`), gives the universe that
 `lexical.recall`, `lexical.recall_tracked`, `universe.accounted` and the whole-word checks of golden integrity read. It

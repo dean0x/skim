@@ -67,6 +67,156 @@ fn detail(o: &CheckOutcome) -> String {
     o.detail().unwrap_or_default().to_string()
 }
 
+const LOOKUP_TOML: &str = r#"
+[[lookup]]
+id = "skim-U01"
+query = "lookup"
+def = { path = "lib.rs", line = 3, first_line = 2, end_line = 4 }
+origin = "curated"
+"#;
+const LOOKUP_TEXT: &str = "#[inline]\r\nfn lookup() {\r\n}";
+
+fn lookup_repo() -> FixtureRepo {
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", format!("// header\n{LOOKUP_TEXT}"));
+    repo.commit_all("init");
+    repo
+}
+
+fn lookup_json() -> serde_json::Value {
+    serde_json::json!({
+        "files": [], "parse": { "unlabelled_files": 0 }, "searched_files": 1, "left_out": {},
+        "cost": { "files_read": 88, "bytes_read": 900, "files_parsed": 1, "bytes_parsed": 900 },
+        "definitions": { "count": 1, "at_least": false, "sites": [{
+            "path": "lib.rs", "line": 3, "first_line": 2, "end_line": 4, "holder": null,
+            "text": LOOKUP_TEXT
+        }] }
+    })
+}
+
+fn lookup_observation(page: serde_json::Value) -> EntryObservation {
+    EntryObservation {
+        id: "skim-U01".to_owned(),
+        full: ResultPage::from_json(&page).unwrap(),
+        sweeps: Vec::new(),
+        limited: Vec::new(),
+        text: None,
+    }
+}
+
+const LEXICAL_TOML: &str =
+    "[[lexical]]\nid = \"skim-X01\"\nquery = \"lookup\"\ncategory = \"substr\"\n";
+
+fn lexical_observation() -> EntryObservation {
+    let mut obs = lookup_observation(lookup_json());
+    obs.id = "skim-X01".to_owned();
+    obs.full.rows = rows(&["lib.rs"]);
+    obs.full.cost = Some(cost(1, 2, 3));
+    obs
+}
+
+#[test]
+fn lookup_def_text_passes_exact_bytes_and_fails_a_one_byte_change() {
+    let repo = lookup_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let planned = plan(&golden_with(&format!("{LEXICAL_TOML}{LOOKUP_TOML}"))).unwrap();
+    let run = |page| lookup_outcome(&text, &planned, lookup_observation(page));
+    assert!(run(lookup_json()).is_pass());
+    let mut changed = lookup_json();
+    changed["definitions"]["sites"][0]["text"] = LOOKUP_TEXT.replace('{', "(").into();
+    assert_eq!(
+        detail(&run(changed)),
+        "definition text differs from the pinned bytes"
+    );
+}
+
+#[test]
+fn lookup_def_text_fails_when_the_page_does_not_state_one_complete_frozen_site() {
+    let repo = lookup_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let planned = plan(&golden_with(&format!("{LEXICAL_TOML}{LOOKUP_TOML}"))).unwrap();
+    for (pointer, value) in [
+        ("/definitions/count", 2.into()),
+        ("/definitions/at_least", true.into()),
+        ("/definitions/at_least", serde_json::Value::Null),
+        ("/definitions/sites", serde_json::json!([])),
+        ("/definitions/sites/0/path", "other.rs".into()),
+        ("/definitions/sites/0/line", 2.into()),
+        ("/definitions/sites/0/first_line", 3.into()),
+        ("/definitions/sites/0/first_line", serde_json::Value::Null),
+        ("/definitions/sites/0/end_line", 3.into()),
+        ("/definitions/sites/0/text", serde_json::Value::Null),
+    ] {
+        let mut page = lookup_json();
+        *page.pointer_mut(pointer).unwrap() = value;
+        assert!(
+            is_fail(&lookup_outcome(&text, &planned, lookup_observation(page))),
+            "{pointer}"
+        );
+    }
+    let mut cut = lookup_json();
+    cut["definitions"]["sites"][0]["text_lines_hidden"] = 1.into();
+    assert!(is_fail(&lookup_outcome(
+        &text,
+        &planned,
+        lookup_observation(cut)
+    )));
+    let mut nonzero = lookup_observation(lookup_json());
+    nonzero.full.exit_code = 1;
+    assert!(is_fail(&lookup_outcome(&text, &planned, nonzero)));
+}
+
+fn lookup_outcome(
+    text: &TextUniverse,
+    planned: &[PlannedQuery],
+    obs: EntryObservation,
+) -> CheckOutcome {
+    let result = evaluate(text, planned, &[lexical_observation(), obs]).unwrap();
+    result
+        .outcomes
+        .into_iter()
+        .find(|(id, check, _)| id == "skim-U01" && check.as_str() == "lookup.def_text")
+        .expect("lookup.def_text must run")
+        .2
+}
+
+#[test]
+fn lookup_adds_only_its_hard_outcome_and_no_samples_to_existing_rows() {
+    let repo = lookup_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let base_plan = plan(&golden_with(LEXICAL_TOML)).unwrap();
+    let base = evaluate(&text, &base_plan, &[lexical_observation()]).unwrap();
+    assert!(
+        base.outcomes
+            .iter()
+            .all(|(_, check, _)| check.as_str() != "lookup.def_text")
+    );
+    assert_eq!(base.samples.costs, vec![cost(1, 2, 3)]);
+
+    let plan = plan(&golden_with(&format!("{LEXICAL_TOML}{LOOKUP_TOML}"))).unwrap();
+    let mut lookup = lookup_observation(lookup_json());
+    lookup.full.occurrences = vec![occ("lib.rs", 3, Some(Role::Def))];
+    let result = evaluate(&text, &plan, &[lexical_observation(), lookup]).unwrap();
+    assert_eq!(result.samples, base.samples);
+    let (own, existing): (Vec<_>, Vec<_>) = result
+        .outcomes
+        .into_iter()
+        .partition(|(id, _, _)| id == "skim-U01");
+    assert_eq!(existing, base.outcomes);
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].1.as_str(), "lookup.def_text");
+    assert!(own[0].2.is_pass());
+    assert!(matches!(plan[1].target, Target::None));
+    assert!(!plan[1].measures_text());
+    assert_eq!(plan[1].flags, ["--def"]);
+    let args =
+        crate::scoreboard::runner::search_args(repo.root(), &plan[1].query, &plan[1].flags, 50, 0);
+    assert_eq!(
+        args[3..],
+        ["--json", "--limit", "50", "--def", "--", "lookup"]
+    );
+}
+
 // --- plan ---------------------------------------------------------------------
 
 fn golden_with(body: &str) -> GoldenFile {
@@ -816,12 +966,16 @@ fn with_definitions(count: Option<u64>, at_least: bool, sites: &[(&str, u32)]) -
     ResultPage {
         definitions: Some(Definitions {
             count,
-            at_least,
+            at_least: Some(at_least),
             sites: sites
                 .iter()
                 .map(|(p, l)| DefinitionSite {
                     path: p.to_string(),
                     line: *l,
+                    first_line: None,
+                    end_line: None,
+                    text: None,
+                    text_lines_hidden: None,
                 })
                 .collect(),
         }),

@@ -63,6 +63,8 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
         links: Default::default(),
         defs,
+        def_declarations: 0,
+        def_body: None,
         records: rest,
         context: Vec::new(),
     }
@@ -164,6 +166,160 @@ fn assignment_scan() -> ScanOutput {
             vec![definition(1, 1, 1, "dup", "fn dup() {}")],
         ),
     ])
+}
+
+// ============================================================================
+// Definition text
+// ============================================================================
+
+fn scan_definition(source: &str) -> ScanOutput {
+    use crate::cmd::search::{args, build_query, scan, universe};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), source).unwrap();
+    let args = ["needle".to_owned(), "--def".to_owned()];
+    let args::SearchAction::Query(flags) = args::parse_flags(&args).unwrap() else {
+        panic!("expected query flags");
+    };
+    let (query, _) = build_query(&flags).unwrap();
+    let config = scan::ScanConfig {
+        root: dir.path(),
+        query: &query,
+        limits: Limits::default(),
+        context: 0,
+        def_text: true,
+    };
+    scan::count(&config, universe::list_universe(dir.path()).unwrap())
+        .unwrap()
+        .label()
+}
+
+fn def_layout() -> Layout {
+    Layout {
+        def: true,
+        ..Layout::default()
+    }
+}
+
+#[test]
+fn def_json_adds_exact_crlf_text_only_to_the_site() {
+    let source = "fn needle() {\r\n    step();\r\n}";
+    let query = pattern("needle");
+    let scan = scan_definition(source);
+    let plain = json_of(&query, &scan, Layout::default());
+    let mut actual = json_of(&query, &scan, def_layout());
+    let site = actual["definitions"]["sites"][0].as_object_mut().unwrap();
+    assert_eq!(site.remove("text"), Some(json!(source)));
+    assert_eq!(actual, plain);
+}
+
+#[test]
+fn def_keeps_normal_output_and_adds_one_note_if_uniqueness_is_not_known() {
+    let query = pattern("needle");
+    let one = scan_definition("fn needle() {\n    step();\n}\n");
+    let mut two = one.clone();
+    let mut other = two.files[0].clone();
+    other.path = "b.rs".into();
+    two.files.push(other);
+    let mut unlabelled = one.clone();
+    unlabelled.parse.unlabelled_files = 1;
+    unlabelled.parse.by_reason.insert(Unlabelled::Changed, 1);
+    let mut budget = one.clone();
+    budget.parse.budget_hit = true;
+    let mut no_body = one;
+    no_body.files[0].def_body = None;
+
+    for (scan, reason) in [
+        (scan_of(vec![]), "0 definitions (needs exactly 1)"),
+        (two, "2 definitions (needs exactly 1)"),
+        (
+            budget,
+            "parse budget hit (1 definition, 0 unlabelled matched files)",
+        ),
+        (unlabelled, "1 unlabelled matched file"),
+        (no_body, "no stored body for 1 definition"),
+    ] {
+        for format in [Format::Text, Format::Json] {
+            let mut plain = render_with(&query, &scan, Layout::default(), format);
+            let actual = render_with(&query, &scan, def_layout(), format);
+            plain.stderr.push(format!(
+                "skim search: --def prints no definition text: {reason}"
+            ));
+            assert_eq!(actual, plain, "{format:?}: {reason}");
+        }
+    }
+}
+
+#[test]
+fn def_line_cap_reserves_space_for_the_exact_hidden_count() {
+    let source = format!("fn needle() {{\n{}}}\n", "    step();\n".repeat(448));
+    let query = pattern("needle");
+    let scan = scan_definition(&source);
+    let expected: String = source.split_inclusive('\n').take(199).collect();
+    let text = render_with(&query, &scan, def_layout(), Format::Text);
+    let body = text.stdout.strip_prefix("def a.rs:1-450:\n").unwrap();
+    let (body, _) = body.split_once("total: ").unwrap();
+    assert_eq!(body.lines().count(), 200);
+    assert_eq!(
+        body,
+        format!("{expected}[skim] lines elided beyond 199 of 450 — use skim FILE --symbol NAME\n")
+    );
+    assert!(text.stderr.is_empty());
+
+    let json = json_of(&query, &scan, def_layout());
+    let site = &json["definitions"]["sites"][0];
+    assert_eq!(site["text"], expected);
+    assert_eq!(site["text_lines_hidden"], 251);
+}
+
+#[test]
+fn def_byte_cap_counts_escaped_bytes_and_drops_an_overlong_first_line() {
+    let query = pattern("needle");
+    for (fill, json_hidden) in [("é".repeat(15_000), 1), ("\x1b".repeat(7_000), 0)] {
+        let source = format!("fn needle() {{ /* {fill} */ }}\n");
+        let scan = scan_definition(&source);
+        let text = render_with(&query, &scan, def_layout(), Format::Text);
+        assert!(
+            text.stdout.starts_with(concat!(
+                "def a.rs:1-1:\n",
+                "[skim] lines elided beyond 0 of 1 — use skim FILE --symbol NAME\n",
+            )),
+            "expected the marker directly below the header; got {} bytes",
+            text.stdout.len(),
+        );
+        assert_eq!(text.stdout.lines().count(), 3);
+        assert!(text.stderr.is_empty(), "no escaped lines were shown");
+
+        let json = json_of(&query, &scan, def_layout());
+        let site = &json["definitions"]["sites"][0];
+        if json_hidden == 0 {
+            assert_eq!(site["text"], source);
+            assert!(site.get("text_lines_hidden").is_none());
+        } else {
+            assert_eq!(site["text"], "");
+            assert_eq!(site["text_lines_hidden"], json_hidden);
+        }
+    }
+}
+
+#[test]
+fn def_text_can_fit_a_crlf_line_that_exceeds_the_exact_byte_cap() {
+    let prefix = "fn needle() { /* ";
+    let suffix = " */ }\r\n";
+    let padding = "a".repeat(24_001 - prefix.len() - suffix.len());
+    let source = format!("{prefix}{padding}{suffix}");
+    let query = pattern("needle");
+    let scan = scan_definition(&source);
+    let text = render_with(&query, &scan, def_layout(), Format::Text);
+    let body = text.stdout.strip_prefix("def a.rs:1-1:\n").unwrap();
+    let (body, _) = body.split_once("total: ").unwrap();
+    assert_eq!(body, format!("{}\n", source.strip_suffix("\r\n").unwrap()));
+    assert!(text.stderr.is_empty());
+
+    let json = json_of(&query, &scan, def_layout());
+    let site = &json["definitions"]["sites"][0];
+    assert_eq!(site["text"], "");
+    assert_eq!(site["text_lines_hidden"], 1);
 }
 
 // ============================================================================

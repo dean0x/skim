@@ -73,6 +73,7 @@ fn config<'a>(
         query,
         limits,
         context,
+        def_text: false,
     }
 }
 
@@ -1217,8 +1218,230 @@ fn the_context_budget_gives_equal_results_over_many_files_and_runs() {
 }
 
 // ============================================================================
-// The second read
+// Definition text and the second read
 // ============================================================================
+
+fn count_definition<'a>(tree: &Tree, config: &'a ScanConfig<'a>) -> Counted<'a> {
+    count(config, list_universe(&tree.root).unwrap()).unwrap()
+}
+
+#[test]
+fn definition_text_keeps_the_exact_inclusive_lines() {
+    let tree = Tree::new();
+    let definition = "fn needle() {\r\n    let _ = \"Größe\";\r\n}";
+    tree.write("a.rs", format!("// before\r\n{definition}"));
+    let query = pattern("needle", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+
+    let body = file(&out, "a.rs").def_body.as_ref().unwrap();
+    assert_eq!((body.text.as_str(), body.lines_hidden), (definition, 0));
+}
+
+#[test]
+fn definition_text_reserves_a_marker_line_only_when_the_line_cap_cuts() {
+    let tree = Tree::new();
+    let query = pattern("needle", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    for (total, kept) in [(200, 200), (450, 199)] {
+        let source = format!("fn needle() {{\n{}}}\n", "    step();\n".repeat(total - 2));
+        tree.write("a.rs", &source);
+
+        let out = count_definition(&tree, &config).label();
+
+        let expected: String = source.split_inclusive('\n').take(kept).collect();
+        let body = file(&out, "a.rs").def_body.as_ref().unwrap();
+        assert_eq!(
+            (body.text.as_str(), body.lines_hidden),
+            (expected.as_str(), total - kept)
+        );
+    }
+}
+
+#[test]
+fn definition_text_keeps_the_exact_byte_cap_but_drops_a_line_one_byte_over() {
+    let tree = Tree::new();
+    let exact = "fn needle() {}\r\n";
+    let limits = Limits {
+        def_text_max_bytes: exact.len(),
+        ..Limits::default()
+    };
+    let query = pattern("needle", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, limits, 0)
+    };
+
+    for (source, expected, hidden) in [(exact, exact, 0), ("fn needle() { }\r\n", "", 1)] {
+        tree.write("a.rs", source);
+
+        let out = count_definition(&tree, &config).label();
+
+        let body = file(&out, "a.rs").def_body.as_ref().unwrap();
+        assert_eq!(
+            (body.text.as_bytes(), body.lines_hidden),
+            (expected.as_bytes(), hidden)
+        );
+    }
+}
+
+#[test]
+fn definition_text_keeps_no_partial_line_when_the_first_line_exceeds_the_byte_cap() {
+    let tree = Tree::new();
+    let source = format!("fn needle() {{ /* {} */ }}\n", "é".repeat(15_000));
+    tree.write("a.rs", &source);
+    let query = pattern("needle", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+
+    let body = file(&out, "a.rs").def_body.as_ref().unwrap();
+    assert_eq!((body.text.as_str(), body.lines_hidden), ("", 1));
+}
+
+#[test]
+fn definition_text_requires_one_exact_role_and_one_retained_site() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn needle() {}\nfn needle() {}\n");
+    tree.write("b.rs", "fn needle() {}\n");
+    let query = pattern("needle", true);
+    let limits = Limits {
+        max_def_sites_per_file: 1,
+        max_def_sites: 1,
+        ..Limits::default()
+    };
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, limits, 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+
+    let multiple = file(&out, "a.rs");
+    assert_eq!(multiple.roles.get(Role::Def), 2);
+    assert_eq!(multiple.defs.len(), 1);
+    assert!(multiple.def_body.is_none());
+    let cut = file(&out, "b.rs");
+    assert_eq!(cut.roles.get(Role::Def), 1);
+    assert!(cut.defs.is_empty());
+    assert!(cut.def_body.is_none());
+}
+
+#[test]
+fn definition_text_rejects_two_declarations_on_one_line() {
+    let tree = Tree::new();
+    tree.write("probe.js", "class A { view() {} } class B { view() {} }\n");
+    let query = pattern("view", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+    let probe = file(&out, "probe.js");
+
+    assert_eq!(probe.roles.get(Role::Def), 1);
+    assert_eq!(probe.defs.len(), 1);
+    assert!(probe.def_body.is_none(), "two declarations share the line");
+    assert_eq!(probe.def_declarations, 2);
+}
+
+#[test]
+fn definition_text_ignores_longer_declaration_names() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn lookup() {}\nfn lookup_extra() {}\n");
+    let query = pattern("lookup", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+
+    assert_eq!(file(&out, "a.rs").def_declarations, 1);
+    let report = Report {
+        query: &QueryInfo {
+            text: "lookup".into(),
+            words: Vec::new(),
+            mode: MatchMode::Literal,
+            ignore_case: false,
+        },
+        scan: &out,
+        layout: Layout {
+            def: true,
+            ..Layout::default()
+        },
+        duration_ms: 0,
+    };
+    let text = render(&report, Format::Text);
+    assert!(
+        text.stdout.starts_with("def a.rs:1-1:\nfn lookup() {}\n"),
+        "stdout: {}",
+        text.stdout
+    );
+}
+
+#[test]
+fn definition_text_is_absent_without_the_flag_even_if_a_site_is_retained() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn needle() {}\n");
+    tree.write("b.rs", "fn needle() { step(); }\n");
+
+    let out = scan(&tree, &pattern("needle", true), Limits::default(), 0);
+
+    assert_eq!(out.files.len(), 2);
+    for file in out.files {
+        assert_eq!(file.defs.len(), 1);
+        assert!(file.def_body.is_none());
+    }
+}
+
+#[test]
+fn definition_text_uses_the_verified_read_and_refuses_changed_files() {
+    let tree = Tree::new();
+    let original = "fn needle() { one(); }\n";
+    let replacement = "fn needle() { two(); }\n";
+    tree.write("a.rs", original);
+    tree.write("b.rs", original);
+    let query = pattern("needle", true);
+    let limits = Limits::default();
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, limits, 0)
+    };
+    let counted = count_definition(&tree, &config);
+    tree.write("a.rs", replacement);
+
+    let out = counted.label_with_read(|containment, candidate| {
+        let read = containment.read(candidate);
+        // A later read of b.rs would see the replacement, not the verified buffer.
+        if candidate.rel == Path::new("b.rs") {
+            tree.write("b.rs", replacement);
+        }
+        read
+    });
+
+    let changed = file(&out, "a.rs");
+    assert_eq!(changed.unlabelled, Some(Unlabelled::Changed));
+    assert!(changed.def_body.is_none());
+    assert!(
+        rendered(&out, "needle", limits, 0)
+            .stdout
+            .contains("changed during the search")
+    );
+    assert_eq!(file(&out, "b.rs").def_body.as_ref().unwrap().text, original);
+}
 
 #[test]
 fn a_file_that_changes_between_the_reads_is_counted_as_changed_and_not_listed() {

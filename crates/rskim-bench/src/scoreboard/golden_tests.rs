@@ -65,6 +65,106 @@ fn header() -> String {
     format!("corpus = \"skim\"\ncommit = \"{SHA}\"\n")
 }
 
+fn lookup_golden(query: &str, first: u32, line: u32, end: u32) -> anyhow::Result<GoldenFile> {
+    parse_golden(&format!(
+        "{}\n[[lookup]]\nid = \"skim-U01\"\nquery = {query:?}\n\
+         def = {{ path = \"lib.rs\", first_line = {first}, line = {line}, end_line = {end} }}\n\
+         origin = \"curated\"\n",
+        header()
+    ))
+}
+
+#[test]
+fn lookup_integrity_checks_the_frozen_range_and_whole_name_at_the_pin() {
+    let repo = FixtureRepo::new();
+    repo.write(
+        "lib.rs",
+        "#[inline]\r\nfn lookup() {}\r\nfn lookup_extra() {}",
+    );
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let ctx = IntegrityContext {
+        universe: Some(&text),
+        ..ctx(&[])
+    };
+    let valid = lookup_golden("lookup", 1, 2, 2);
+    assert!(
+        valid.is_ok(),
+        "the lookup schema must accept the frozen entry: {valid:?}"
+    );
+    assert!(check_integrity(&valid.unwrap(), &ctx).is_empty());
+    let mut invalid_id = lookup_golden("lookup", 1, 2, 2).unwrap();
+    invalid_id.lookups[0].id = "skim-U1".into();
+    assert_eq!(
+        check_integrity(&invalid_id, &ctx)[0].to_string(),
+        "skim-U1: lookup id must match skim-Uxx (two ASCII digits)"
+    );
+
+    for (query, first, line, end, reason) in [
+        ("9lookup", 1, 2, 2, "is not a bare identifier"),
+        (
+            "lookup",
+            0,
+            2,
+            2,
+            "need 1 <= first_line <= line <= end_line",
+        ),
+        (
+            "lookup",
+            2,
+            1,
+            2,
+            "need 1 <= first_line <= line <= end_line",
+        ),
+        (
+            "lookup",
+            1,
+            2,
+            1,
+            "need 1 <= first_line <= line <= end_line",
+        ),
+        ("lookup", 1, 2, 4, "lib.rs has no line 4"),
+        (
+            "lookup",
+            1,
+            3,
+            3,
+            "does not contain \"lookup\" as a whole word",
+        ),
+    ] {
+        let errors = check_integrity(&lookup_golden(query, first, line, end).unwrap(), &ctx);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            flagged(&errors, "skim-U01") && errors[0].to_string().contains(reason),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn lookup_integrity_accepts_exact_caps_and_refuses_one_line_or_one_byte_more() {
+    let repo = FixtureRepo::new();
+    let body = format!("fn lookup() {{}}\n{}\n\n", "é".repeat(11_992));
+    assert_eq!(body.len(), 24_001);
+    repo.write("lib.rs", format!("{body}{}", "\n".repeat(198)));
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let with_text = IntegrityContext {
+        universe: Some(&text),
+        ..ctx(&[])
+    };
+    let errors = |end| check_integrity(&lookup_golden("lookup", 1, 1, end).unwrap(), &with_text);
+    assert!(errors(2).is_empty(), "the byte cap is inclusive");
+    assert!(
+        errors(3)[0]
+            .to_string()
+            .contains("24001 bytes (limit 24000)")
+    );
+    assert!(errors(201)[0].to_string().contains("201 lines (limit 200)"));
+    let no_universe = check_integrity(&lookup_golden("lookup", 2, 2, 201).unwrap(), &ctx(&[]));
+    assert!(no_universe.is_empty(), "the line cap is inclusive");
+}
+
 // --- schema ---------------------------------------------------------------
 
 #[test]

@@ -47,7 +47,7 @@ use super::rank::{
     WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_words,
 };
 use super::roles::{Role, Unlabelled, WordDeclaration};
-use super::scan::{CapsHit, FileScan, Limits, Record, ScanOutput};
+use super::scan::{CapsHit, DefBody, DefText, FileScan, Limits, Record, ScanOutput};
 use super::universe::LeftOut;
 use crate::output::elision_marker_with_remedy;
 
@@ -167,6 +167,8 @@ pub(super) struct Layout {
     pub(super) limit: Option<usize>,
     /// `--offset N`.
     pub(super) offset: usize,
+    /// `--def`: include the body only for one known definition.
+    pub(super) def: bool,
     /// The bounds the scan ran with, for the notes that name them.
     pub(super) limits: Limits,
 }
@@ -204,15 +206,17 @@ pub(super) struct Rendered {
 /// in the text forms, a JSON envelope with `total_lines: 0` in JSON, and one
 /// line on stderr in all forms.
 pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
+    let request = report.layout.def.then(|| definition_answer(report.scan));
+    let answer = request.as_ref().and_then(|result| result.as_ref().ok());
     let no_match = report.scan.total_lines() == 0;
     let mut rendered = match (format, no_match) {
         (Format::Json, _) => Rendered {
-            stdout: json_line(report),
+            stdout: json_line(report, answer),
             stderr: Vec::new(),
         },
         (_, true) => Rendered::default(),
         (Format::Text, false) => match report.query.view() {
-            View::Labelled => labelled_text(report),
+            View::Labelled => labelled_text(report, answer),
             View::Words => words_text(report),
         },
         (Format::FilesWithMatches, false) => files_with_matches(report),
@@ -222,6 +226,21 @@ pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
         rendered
             .stderr
             .push(no_match_line(report.query, report.scan));
+    }
+    match request {
+        Some(Err(reason)) => rendered.stderr.push(format!(
+            "skim search: --def prints no definition text: {reason}"
+        )),
+        Some(Ok(answer)) if format == Format::Text && answer.body.text_view.lines_escaped > 0 => {
+            rendered.stderr.push(format!(
+                "skim search: --def escaped {}; use --json for exact text",
+                plural(
+                    answer.body.text_view.lines_escaped as u64,
+                    "definition line"
+                )
+            ));
+        }
+        _ => {}
     }
     rendered
 }
@@ -892,12 +911,59 @@ fn holder_prefix(record: &Record) -> String {
     }
 }
 
-/// The exact definition count covers all files, not just the displayed page.
+/// Count definition-role lines for the normal view, including files off the page.
 fn definition_count(scan: &ScanOutput) -> u64 {
     scan.files
         .iter()
         .map(|file| u64::from(file.roles.get(Role::Def)))
         .sum()
+}
+
+struct DefinitionAnswer<'a> {
+    path: &'a Path,
+    body: &'a DefBody,
+}
+
+impl<'a> DefinitionAnswer<'a> {
+    fn body_at(&self, file: &FileScan) -> Option<&'a DefBody> {
+        (self.path == file.path).then_some(self.body)
+    }
+}
+
+/// Select a body only if the whole scan proves the site is unique. A page
+/// cannot prove uniqueness, and a partial scan cannot rule out another site.
+fn definition_answer(scan: &ScanOutput) -> Result<DefinitionAnswer<'_>, String> {
+    let count = scan
+        .files
+        .iter()
+        .map(|file| file.def_declarations)
+        .sum::<u64>();
+    let unlabelled = scan.parse.unlabelled_files;
+    if scan.parse.budget_hit {
+        return Err(format!(
+            "parse budget hit ({}, {})",
+            plural(count, "definition"),
+            plural(unlabelled, "unlabelled matched file")
+        ));
+    }
+    if unlabelled > 0 {
+        return Err(plural(unlabelled, "unlabelled matched file"));
+    }
+    if count != 1 {
+        return Err(format!("{count} definitions (needs exactly 1)"));
+    }
+    scan.files
+        .iter()
+        .find_map(|file| {
+            let [_] = file.defs.as_slice() else {
+                return None;
+            };
+            file.def_body.as_ref().map(|body| DefinitionAnswer {
+                path: &file.path,
+                body,
+            })
+        })
+        .ok_or_else(|| "no stored body for 1 definition".to_owned())
 }
 
 /// Only call records expose an assignment, under the shared output gate.
@@ -938,6 +1004,22 @@ fn def_line(file: &FileScan, record: &Record) -> String {
         quote_path(&file.path),
         shown_text(&record.text, record.truncated_bytes, true)
     )
+}
+
+/// Write the range header, the scan's bounded body and its disclosure marker.
+/// Only the marker uses a display line from the cap, not the site header.
+fn write_definition_text(out: &mut Text, file: &FileScan, record: &Record, text: &DefText) {
+    let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
+    out.line(&format!("def {}:{first}-{last}:", quote_path(&file.path)));
+    out.0.push_str(&text.text);
+    if let Some(marker) = elision_marker_with_remedy(
+        text.lines_shown,
+        text.lines_shown + text.lines_hidden,
+        "lines",
+        "use skim FILE --symbol NAME",
+    ) {
+        out.line(&marker);
+    }
 }
 
 /// The stored lines of a file by number: definitions, records and context.
@@ -1166,7 +1248,7 @@ fn clash_note(
     note
 }
 
-fn labelled_text(report: &Report<'_>) -> Rendered {
+fn labelled_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Rendered {
     let scan = report.scan;
     let layout = &report.layout;
     let ranked = ranked_files(report);
@@ -1181,7 +1263,11 @@ fn labelled_text(report: &Report<'_>) -> Rendered {
     for ranked_file in page {
         let file = &scan.files[ranked_file.index];
         for record in &file.defs {
-            out.line(&def_line(file, record));
+            if let Some(body) = answer.and_then(|answer| answer.body_at(file)) {
+                write_definition_text(&mut out, file, record, &body.text_view);
+            } else {
+                out.line(&def_line(file, record));
+            }
         }
     }
     if hidden > 0 {
@@ -1492,7 +1578,13 @@ fn file_json(
     Value::Object(map)
 }
 
-fn definitions_json(report: &Report<'_>, ranked: &[Ranked]) -> Value {
+/// Only the selected site gains body fields. Keep the envelope and all site
+/// metadata identical when the flag is absent or the body cannot be selected.
+fn definitions_json(
+    report: &Report<'_>,
+    ranked: &[Ranked],
+    answer: Option<&DefinitionAnswer<'_>>,
+) -> Value {
     let scan = report.scan;
     let count = definition_count(scan);
     let mut sites = Vec::new();
@@ -1509,6 +1601,12 @@ fn definitions_json(report: &Report<'_>, ranked: &[Ranked]) -> Value {
                 "holder".to_owned(),
                 json!(record.holder.as_ref().map(|h| h.name.as_str())),
             );
+            if let Some(body) = answer.and_then(|answer| answer.body_at(file)) {
+                site.insert("text".to_owned(), json!(body.text));
+                if body.lines_hidden > 0 {
+                    site.insert("text_lines_hidden".to_owned(), json!(body.lines_hidden));
+                }
+            }
             sites.push(Value::Object(site));
         }
     }
@@ -1536,7 +1634,7 @@ fn called_definition_json(pointer: &CalledDefinition<'_>) -> Value {
     Value::Object(map)
 }
 
-fn json_line(report: &Report<'_>) -> String {
+fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> String {
     let scan = report.scan;
     let query = report.query;
     let view = query.view();
@@ -1603,7 +1701,10 @@ fn json_line(report: &Report<'_>) -> String {
     envelope.insert("total_lines".to_owned(), json!(scan.total_lines()));
     envelope.insert("total_files".to_owned(), json!(list.len()));
     envelope.insert("has_more".to_owned(), json!(has_more));
-    envelope.insert("definitions".to_owned(), definitions_json(report, &ranked));
+    envelope.insert(
+        "definitions".to_owned(),
+        definitions_json(report, &ranked, answer),
+    );
     let called = called_definitions(report, page);
     envelope.insert(
         "called_definitions".to_owned(),

@@ -1,0 +1,6 @@
+def: none in labelled files
+text: 3 lines in 1 file
+guide.md:1: # Setup
+guide.md:3: Use this Setup guide to prepare the workspace.
+guide.md:9: Setup
+total: 3 lines in 1 file, all listed or counted; 1 files searched, 0 left out
