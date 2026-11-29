@@ -630,12 +630,9 @@ pub(crate) trait AnalyticsStore {
             untagged_invocations: 0,
         })
     }
-    // Phase 5 calls these methods from the ledger view.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
         Ok(Ledger::default())
     }
-    #[cfg_attr(not(test), allow(dead_code))]
     fn query_session_ledgers(
         &self,
         _since: Option<i64>,
@@ -663,8 +660,6 @@ pub(crate) struct LedgerTotals {
 }
 
 impl LedgerTotals {
-    // Phase 5 displays this value.
-    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub(crate) fn net_tokens(&self) -> i128 {
         self.tokens_saved as i128 - self.tokens_lost as i128
@@ -764,6 +759,11 @@ pub(crate) struct AnalyticsDb {
     closed_wal: Option<ClosedWal>,
 }
 
+/// A WAL snapshot could not be read without sidecars or without a write.
+#[derive(Debug, thiserror::Error)]
+#[error("Analytics WAL snapshot unavailable")]
+pub(crate) struct ClosedWalUnavailable;
+
 /// SQLite may create WAL sidecars on a plain read-only connection. A closed WAL
 /// database can instead serve its checkpointed base file, if that file stays
 /// unchanged and no sidecars appear for the duration of the read.
@@ -790,7 +790,7 @@ impl ClosedWal {
             unchanged
                 && !sidecar_exists(&self.path, "-wal")?
                 && !sidecar_exists(&self.path, "-shm")?,
-            "Analytics database changed during the read"
+            ClosedWalUnavailable
         );
         Ok(())
     }

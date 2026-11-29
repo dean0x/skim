@@ -1190,8 +1190,16 @@ fn dispatch_inner(
     // The hook no longer injects this flag, but an OLD hook might. Without
     // stripping, the flag would reach the underlying tool and cause "unrecognised
     // option" failures. This is a forward-compat / backward-compat safety net.
+    // Stats rejects every token after `--`, including session flags.
+    let flag_len = if subcommand == "stats" {
+        args_before_separator(args).len()
+    } else {
+        args.len()
+    };
+    let (flags, tail) = args.split_at(flag_len);
     let stripped;
-    let args = if let Some(clean) = strip_session_id_flag(args) {
+    let args = if let Some(mut clean) = strip_session_id_flag(flags) {
+        clean.extend_from_slice(tail);
         stripped = clean;
         &stripped
     } else {

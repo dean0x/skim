@@ -391,6 +391,12 @@ fn test_expansion_row_stored_true_count_stats_shows_zero_saved() {
         "tokens_saved must be 0 for an expansion row (compressed > raw)"
     );
 
+    let headline = &stats["ledger"]["headline"];
+    assert_eq!(headline["tokens_saved"], 0);
+    assert_eq!(headline["tokens_lost"], 50);
+    assert_eq!(headline["expansions"], 1);
+    assert_eq!(headline["net_tokens"], -50);
+
     // Daily breakdown must also show 0 tokens_saved for this day.
     // daily lives at top level, not nested under summary.
     let daily = stats["daily"].as_array().expect("daily must be an array");
