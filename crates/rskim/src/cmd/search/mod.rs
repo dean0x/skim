@@ -350,6 +350,7 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         query: &query,
         limits,
         context: flags.context,
+        def_text: flags.def,
     };
 
     let stage = Instant::now();

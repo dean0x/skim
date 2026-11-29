@@ -16,8 +16,9 @@
 //! and compares the digest (a file that changed is counted and not listed), then
 //! labels the file with one bounded parse, decides the role of every matching
 //! line, and stores line records up to a fixed cap. Role counts are exact for
-//! every matching line, stored or not. With `-C`, it then keeps the context
-//! lines of the stored records.
+//! every matching line, stored or not. With `--def`, a parsed file can keep
+//! one bounded definition body from the verified text. With `-C`, phase B
+//! also keeps the context lines of the stored records.
 //!
 //! # Bounds
 //!
@@ -93,12 +94,19 @@ pub(super) const MAX_NAME_BYTES: usize = 256;
 /// Most called declarations listed in the word view.
 pub(super) const MAX_CALLED_SHOWN: usize = 10;
 
+/// Most lines for the body of one definition, with room for a marker if cut.
+pub(super) const DEF_TEXT_MAX_LINES: usize = 200;
+/// Most source bytes kept for one definition, including exact line endings.
+pub(super) const DEF_TEXT_MAX_BYTES: usize = 24_000;
+
 /// The bounds of one scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Limits {
     pub(super) max_stored_lines: usize,
     pub(super) max_def_sites: usize,
     pub(super) max_def_sites_per_file: usize,
+    pub(super) def_text_max_lines: usize,
+    pub(super) def_text_max_bytes: usize,
     pub(super) max_context_lines: usize,
     pub(super) max_called_names_per_file: usize,
     pub(super) max_word_defs_per_file: usize,
@@ -116,6 +124,8 @@ impl Default for Limits {
             max_stored_lines: MAX_STORED_LINES,
             max_def_sites: MAX_DEF_SITES,
             max_def_sites_per_file: MAX_DEF_SITES_PER_FILE,
+            def_text_max_lines: DEF_TEXT_MAX_LINES,
+            def_text_max_bytes: DEF_TEXT_MAX_BYTES,
             max_context_lines: MAX_CONTEXT_LINES,
             max_called_names_per_file: MAX_CALLED_NAMES_PER_FILE,
             max_word_defs_per_file: MAX_WORD_DEFS_PER_FILE,
@@ -166,6 +176,8 @@ pub(super) struct ScanConfig<'a> {
     pub(super) limits: Limits,
     /// Context lines kept above and below each stored record (`-C`).
     pub(super) context: usize,
+    /// Keep the body of a single definition (`--def`).
+    pub(super) def_text: bool,
 }
 
 /// Why a scan cannot run.
@@ -231,6 +243,17 @@ pub(super) struct NameLinks {
     pub(super) long_names: u64,
 }
 
+/// A prefix of the source lines of one definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DefBody {
+    /// Exact whole source lines, with line endings intact; may be empty.
+    pub(super) text: String,
+    /// Source lines absent from `text`, due to either cap.
+    pub(super) lines_hidden: usize,
+    /// Raw bytes the byte cap removes from the line-capped prefix.
+    pub(super) bytes_cut: usize,
+}
+
 /// One matched file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FileScan {
@@ -252,6 +275,7 @@ pub(super) struct FileScan {
     pub(super) links: NameLinks,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
     pub(super) defs: Vec<Record>,
+    pub(super) def_body: Option<DefBody>,
     /// Other stored lines, in line order.
     pub(super) records: Vec<Record>,
     /// Context lines of the stored records, in line order, no line a record.
@@ -760,7 +784,11 @@ impl Counted<'_> {
     /// a file that needs few lines leaves the rest to the files after it. A
     /// wave holds the text of its files, so that memory is at most
     /// [`MAX_SCAN_THREADS`] files.
-    fn run_jobs(&self, jobs: &[Job]) -> Vec<Labelled> {
+    fn run_jobs(
+        &self,
+        jobs: &[Job],
+        read: &(impl Fn(&Containment, &Candidate) -> Read + Sync),
+    ) -> Vec<Labelled> {
         let context = self.config.context;
         let wave = if context == 0 {
             jobs.len().max(1)
@@ -770,9 +798,11 @@ impl Counted<'_> {
         let mut context_left = self.config.limits.max_context_lines;
         let mut results = Vec::with_capacity(jobs.len());
         for jobs in jobs.chunks(wave) {
-            let mut labelled: Vec<Labelled> = self
-                .pool
-                .install(|| jobs.par_iter().map(|job| phase_b_file(job, self)).collect());
+            let mut labelled: Vec<Labelled> = self.pool.install(|| {
+                jobs.par_iter()
+                    .map(|job| phase_b_file(job, self, read))
+                    .collect()
+            });
             for result in &mut labelled {
                 result.keep_context(context, &mut context_left);
             }
@@ -783,8 +813,14 @@ impl Counted<'_> {
 
     /// Run phase B: label the matched files and keep the line records.
     pub(super) fn label(self) -> ScanOutput {
+        self.label_with_read(Containment::read)
+    }
+
+    /// Use the same reader for each phase-B job. The test reader can change
+    /// its fixture just after a read without a race between threads.
+    fn label_with_read(self, read: impl Fn(&Containment, &Candidate) -> Read + Sync) -> ScanOutput {
         let (jobs, budget_hit) = plan_jobs(&self);
-        let results = self.run_jobs(&jobs);
+        let results = self.run_jobs(&jobs, &read);
 
         let mut parse = ParseStats {
             budget_hit,
@@ -806,8 +842,9 @@ impl Counted<'_> {
             if result.file.defs.len() > room {
                 caps.all_defs = true;
                 result.file.defs.truncate(room);
-                // Assignment already requires one stored definition. Any cut
-                // here removes that witness, after the per-file final check.
+                // Both features require one stored definition. The cut
+                // removes that definition after the per-file check.
+                result.file.def_body = None;
                 result.file.clear_call_assignments();
             }
             // Count each site at its cut, after the per-file cap, in parse order.
@@ -866,6 +903,7 @@ fn file_scan(
         assigned_calls: 0,
         links: NameLinks::default(),
         defs: Vec::new(),
+        def_body: None,
         records: Vec::new(),
         context: Vec::new(),
     }
@@ -894,13 +932,17 @@ impl Labelled {
     }
 }
 
-fn phase_b_file(job: &Job, counted: &Counted<'_>) -> Labelled {
+fn phase_b_file(
+    job: &Job,
+    counted: &Counted<'_>,
+    read: &impl Fn(&Containment, &Candidate) -> Read,
+) -> Labelled {
     let m = &counted.matched[job.matched];
     let candidate = &counted.candidates[m.candidate];
     let config = counted.config;
 
     // The file must still be what phase A matched.
-    let text = match counted.containment.read(candidate) {
+    let text = match read(&counted.containment, candidate) {
         Read::Text(text) if text.len() == m.len && digest(&text) == m.digest => text,
         _ => return changed(candidate, m),
     };
@@ -937,6 +979,9 @@ fn phase_b_file(job: &Job, counted: &Counted<'_>) -> Labelled {
         defs: config.limits.max_def_sites_per_file,
     };
     let mut caps = collect_lines(&text, &labelling, config.query, select, quota, &mut file);
+    if config.def_text {
+        file.def_body = definition_body(&text, &file, config.limits);
+    }
     if let (QueryPlan::Words(_), Labelling::Labelled(labels)) = (&config.query.plan, &labelling) {
         file.links = name_links(&text, labels, config.query, file.prior, config.limits);
         caps.called_names = file.links.called_dropped > 0;
@@ -951,6 +996,43 @@ fn phase_b_file(job: &Job, counted: &Counted<'_>) -> Labelled {
         text,
         context_hidden: 0,
     }
+}
+
+/// Keep at most one body per parsed file, from the same bytes as its labels.
+/// The exact role count rules out a second definition line lost to a site cap.
+/// Reserve a line for the marker only when the line cap cuts. Apply the byte
+/// cap to the remaining prefix and record both cuts before output can use it.
+fn definition_body(text: &str, file: &FileScan, limits: Limits) -> Option<DefBody> {
+    let [definition] = file.defs.as_slice() else {
+        return None;
+    };
+    if file.roles.get(Role::Def) != 1 {
+        return None;
+    }
+    let (first, last) = definition.def_lines?;
+    let total_lines = last.checked_sub(first)? as usize + 1;
+    let (_, start, _) = numbered_lines(text).nth(first.checked_sub(1)? as usize)?;
+    let tail = text.get(start..)?;
+    let line_quota = if total_lines > limits.def_text_max_lines {
+        limits.def_text_max_lines.saturating_sub(1)
+    } else {
+        total_lines
+    };
+    let mut prefix_bytes = 0;
+    let mut kept_bytes = 0;
+    let mut kept_lines = 0;
+    for line in tail.split_inclusive('\n').take(line_quota) {
+        prefix_bytes += line.len();
+        if prefix_bytes <= limits.def_text_max_bytes {
+            kept_bytes = prefix_bytes;
+            kept_lines += 1;
+        }
+    }
+    Some(DefBody {
+        text: tail.get(..kept_bytes)?.to_owned(),
+        lines_hidden: total_lines - kept_lines,
+        bytes_cut: prefix_bytes - kept_bytes,
+    })
 }
 
 /// Reuse only the phase-B tree and its verified source. Non-code labels return

@@ -63,6 +63,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
         links: Default::default(),
         defs,
+        def_body: None,
         records: rest,
         context: Vec::new(),
     }
