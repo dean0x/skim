@@ -365,7 +365,9 @@ skim - --language typescript   # Stdin (recommended; shebang auto-detected)
 Skim reads an existing path literally, even if its name contains glob characters such as `[` or `*`.
 If no literal path exists, skim can expand the pattern.
 This rule also applies to file lists, `--symbol` and passthrough reads.
-If a glob has no matches, skim suggests `--no-ignore` only if a search without ignore rules finds a match.
+If a glob has no matches with ignore rules on, skim checks again with the rules off.
+Skim suggests `--no-ignore` if this check finds a match.
+If the check reaches its 10,000-entry limit before it checks all entries, skim reports the limit and suggests `--no-ignore`.
 
 For wrapped tools, `--help` and `-h` after `--` belong to the tool.
 A help flag that skim supports can show skim help before `--`.

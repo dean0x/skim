@@ -481,5 +481,51 @@ fn test_glob_no_ignore_hint_in_error() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("No files found"))
-        .stderr(predicate::str::contains("--no-ignore"));
+        .stderr(predicate::str::contains(
+            "Hint: Files may be excluded by .gitignore",
+        ))
+        .stderr(predicate::str::contains("--no-ignore"))
+        .stderr(predicate::str::contains("check stopped").not());
+}
+
+#[test]
+fn test_glob_reports_incomplete_check_before_late_ignored_match() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path();
+    init_fake_git_repo(root);
+    fs::write(root.join(".gitignore"), "zz/\n").unwrap();
+    fs::create_dir(root.join("zz")).unwrap();
+    fs::write(root.join("zz/x.rs"), "fn late() {}\n").unwrap();
+    fs::create_dir(root.join("aa")).unwrap();
+    for index in 0..10_001 {
+        fs::write(root.join(format!("aa/{index}.txt")), "").unwrap();
+    }
+
+    common::skim_sandboxed(root)
+        .env("PATH", common::hermetic_path())
+        .arg("**/*.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No files found"))
+        .stderr(predicate::str::contains(
+            "Ignore check stopped after 10000 entries. Use --no-ignore to include all files.",
+        ))
+        .stderr(predicate::str::contains("Files may be excluded by .gitignore").not());
+}
+
+#[test]
+fn test_glob_omits_hint_when_complete_check_finds_no_match() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path();
+    init_fake_git_repo(root);
+    fs::write(root.join(".gitignore"), "*.txt\n").unwrap();
+    fs::write(root.join("notes.txt"), "Some notes.\n").unwrap();
+
+    common::skim_sandboxed(root)
+        .env("PATH", common::hermetic_path())
+        .arg("**/*.rs")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No files found"))
+        .stderr(predicate::str::contains("--no-ignore").not());
 }

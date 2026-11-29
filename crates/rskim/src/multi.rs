@@ -202,26 +202,36 @@ fn no_ignore_hint(show_hint: bool) -> &'static str {
     }
 }
 
-/// On a miss, probe the same file predicate with ignore rules off.
-/// Stop at the first match or the entry cap. The walker does not follow links.
+/// On a miss, check the same file predicate with ignore rules off.
+/// Check one extra entry for exhaustion, not for a match. Report the cap only
+/// if it left entries unchecked. The walker does not follow links.
 fn probe_no_ignore_hint(
     root: &Path,
     no_ignore: bool,
     matches_file: impl Fn(&DirEntry) -> bool,
-) -> &'static str {
+) -> Cow<'static, str> {
     if no_ignore {
-        return "";
+        return Cow::Borrowed("");
     }
 
     const MAX_PROBE_ENTRIES: usize = 10_000;
     let mut builder = WalkBuilder::new(root);
     configure_walker(&mut builder, true);
-    let found = builder
-        .build()
+    let mut entries = builder.build();
+    let found = entries
+        .by_ref()
         .take(MAX_PROBE_ENTRIES)
         .filter_map(Result::ok)
         .any(|entry| matches_file(&entry));
-    no_ignore_hint(found)
+    if found {
+        Cow::Borrowed(no_ignore_hint(true))
+    } else if entries.next().is_some() {
+        Cow::Owned(format!(
+            "\nIgnore check stopped after {MAX_PROBE_ENTRIES} entries. Use --no-ignore to include all files."
+        ))
+    } else {
+        Cow::Borrowed("")
+    }
 }
 
 type Counter<'a> = dyn Fn(&str) -> Option<usize> + Sync + 'a;
