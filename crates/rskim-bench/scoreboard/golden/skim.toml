@@ -651,3 +651,65 @@ id = "skim-Q17"
 query = 'ADR-016'
 flags = ["-S"]
 expect = "lines"
+
+# Exact definition text. Use git grep -nw at the pin and read the declaration by hand.
+
+[[lookup]]
+id = "skim-U01"
+query = "default_ast_weights_json_path"
+def = { path = "crates/rskim-research/src/ast_codegen.rs", line = 412, first_line = 412, end_line = 415 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U02"
+query = "emit_json_envelope"
+def = { path = "crates/rskim/src/cmd/execution.rs", line = 336, first_line = 336, end_line = 379 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U03"
+query = "to_tree_sitter"
+def = { path = "crates/rskim-core/src/types.rs", line = 289, first_line = 289, end_line = 310 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U04"
+query = "PairEntry"
+def = { path = "crates/rskim-search/src/cochange/format.rs", line = 99, first_line = 99, end_line = 106 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U05"
+query = "deep_clone"
+def = { path = "crates/rskim-research/src/config.rs", line = 27, first_line = 27, end_line = 27 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U06"
+query = "extract_repo_name"
+def = { path = "crates/rskim-research/src/clone.rs", line = 100, first_line = 100, end_line = 114 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U07"
+query = "read_cache_dir_env"
+def = { path = "crates/rskim/src/cache.rs", line = 60, first_line = 60, end_line = 62 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U08"
+query = "is_bare_cat_pipeline"
+def = { path = "crates/rskim/src/cmd/rewrite/compound.rs", line = 948, first_line = 948, end_line = 962 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U09"
+query = "transform_toml"
+def = { path = "crates/rskim-core/src/transform/toml.rs", line = 45, first_line = 45, end_line = 52 }
+origin = "curated"
+
+[[lookup]]
+id = "skim-U10"
+query = "remove_search_hooks"
+def = { path = "crates/rskim/src/cmd/search/hooks.rs", line = 369, first_line = 369, end_line = 401 }
+origin = "curated"

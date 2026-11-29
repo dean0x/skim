@@ -534,3 +534,65 @@ id = "zod-Q17"
 query = 'ZodError'
 flags = ["-S"]
 expect = "lines"
+
+# Exact definition text. Use git grep -nw at the pin and read the declaration by hand.
+
+[[lookup]]
+id = "zod-U01"
+query = "nullProcessor"
+def = { path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 114, first_line = 114, end_line = 122 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U02"
+query = "setProcessor"
+def = { path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 268, first_line = 268, end_line = 272 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U03"
+query = "returns"
+def = { path = "packages/zod/src/v3/types.ts", line = 3921, first_line = 3921, end_line = 3926 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U04"
+query = "ZodCoercedNumber"
+def = { path = "packages/zod/src/v4/classic/coerce.ts", line = 9, first_line = 9, end_line = 9 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U05"
+query = "_positive"
+def = { path = "packages/zod/src/v4/core/api.ts", line = 916, first_line = 916, end_line = 918 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U06"
+query = "_safeEncodeAsync"
+def = { path = "packages/zod/src/v4/core/parse.ts", line = 178, first_line = 178, end_line = 181 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U07"
+query = "isNANOID"
+def = { path = "packages/zod/src/v3/types.ts", line = 1282, first_line = 1282, end_line = 1284 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U08"
+query = "Params"
+def = { path = "packages/zod/src/v4/core/api.ts", line = 8, first_line = 8, end_line = 25 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U09"
+query = "terrificSymbol"
+def = { path = "packages/zod/src/v3/tests/literal.test.ts", line = 10, first_line = 10, end_line = 10 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U10"
+query = "ZodEnumDef"
+def = { path = "packages/zod/src/v3/types.ts", line = 4049, first_line = 4049, end_line = 4052 }
+origin = "curated"

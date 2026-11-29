@@ -541,3 +541,65 @@ id = "flask-Q17"
 query = 'jinja2'
 flags = ["-S"]
 expect = "lines"
+
+# Exact definition text. Use git grep -nw at the pin and read the declaration by hand.
+
+[[lookup]]
+id = "flask-U01"
+query = "test_login"
+def = { path = "examples/tutorial/tests/test_auth.py", line = 39, first_line = 39, end_line = 52 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U02"
+query = "ConfigAttribute"
+def = { path = "src/flask/config.py", line = 20, first_line = 20, end_line = 47 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U03"
+query = "match_request"
+def = { path = "src/flask/ctx.py", line = 405, first_line = 405, end_line = 414 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U04"
+query = "from_mapping"
+def = { path = "src/flask/config.py", line = 304, first_line = 304, end_line = 321 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U05"
+query = "do_teardown_appcontext"
+def = { path = "src/flask/app.py", line = 1453, first_line = 1453, end_line = 1479 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U06"
+query = "get_post"
+def = { path = "examples/tutorial/flaskr/blog.py", line = 28, first_line = 28, end_line = 57 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U07"
+query = "jinja_loader"
+def = { path = "src/flask/sansio/scaffold.py", line = 272, first_line = 272, end_line = 282 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U08"
+query = "SessionMixin"
+def = { path = "src/flask/sessions.py", line = 24, first_line = 24, end_line = 54 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U09"
+query = "get_namespace"
+def = { path = "src/flask/config.py", line = 323, first_line = 323, end_line = 364 }
+origin = "curated"
+
+[[lookup]]
+id = "flask-U10"
+query = "test_delete"
+def = { path = "examples/tutorial/tests/test_blog.py", line = 75, first_line = 75, end_line = 83 }
+origin = "curated"
