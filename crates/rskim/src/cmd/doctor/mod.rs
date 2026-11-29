@@ -4,8 +4,8 @@
 //! wrapper dir, cache/analytics paths, and staleness vs. repository HEAD.
 //!
 //! Exit codes:
-//!   0 = healthy (no drift detected)
-//!   1 = drift (unpinned hook, path/version/commit mismatch, or ≥1 commit behind HEAD)
+//!   0 = healthy (a verified copy of the running binary on PATH is advisory)
+//!   1 = drift (an unverified winner at another path, hook drift, or ≥1 commit behind HEAD)
 //!
 //! A hook that credibly declares dev mode (ADR-019 — `HOOK_DEV_MARKER` plus a
 //! `ScriptIntegrity::Verified` manifest) narrows that second row: the
@@ -21,11 +21,12 @@
 //! makes `skim doctor | grep dev-pinned` a usable one-line CI guard even when
 //! the exit code is 1.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use crate::analytics::AnalyticsConfig;
+use crate::cmd::integrity::same_file_contents;
 use crate::cmd::search::legacy_cache::{
     LegacyFinding, LegacyReport, format_megabytes, legacy_index_report,
 };
@@ -64,7 +65,7 @@ pub(crate) fn run(args: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
 
     // 2. $PATH scan
     let path_entries = scan_path_for_skim(running_path.as_deref());
-    let path_drift = print_path_section(&path_entries);
+    let path_drift = print_path_section(&path_entries, compiled_version, compiled_commit);
     if path_drift {
         drift = true;
     }
@@ -141,14 +142,15 @@ struct PathEntry {
     is_running: bool,
     /// True when this is the first (winning) entry on $PATH.
     wins: bool,
+    /// Byte proof for a winner at a different path.
+    matches_running_bytes: bool,
 }
 
 /// Scan $PATH directories for `skim` executables and return ordered entries.
 ///
-/// Deduplicates by canonical path so symlinks and wrapper-dir entries that
-/// resolve to the same binary appear only once. The first executable found
-/// on PATH is marked as the winner (standard Unix PATH semantics).
-fn scan_path_for_skim(running_path: Option<&std::path::Path>) -> Vec<PathEntry> {
+/// Deduplicate by canonical path. Compare file bytes only for a winner at a
+/// different path. The renderer can then report the verdict without file I/O.
+fn scan_path_for_skim(running_path: Option<&Path>) -> Vec<PathEntry> {
     let path_var = match std::env::var_os("PATH") {
         Some(p) => p,
         None => return Vec::new(),
@@ -180,6 +182,8 @@ fn scan_path_for_skim(running_path: Option<&std::path::Path>) -> Vec<PathEntry> 
         }
 
         let info = query_binary_info(&canonical);
+        let matches_running_bytes =
+            wins && !is_running && path_matches_running_bytes(&canonical, running_path);
 
         entries.push(PathEntry {
             path: canonical,
@@ -187,10 +191,17 @@ fn scan_path_for_skim(running_path: Option<&std::path::Path>) -> Vec<PathEntry> 
             commit: info.commit,
             is_running,
             wins,
+            matches_running_bytes,
         });
     }
 
     entries
+}
+
+/// Without a known running path or a successful comparison, there is no proof.
+fn path_matches_running_bytes(candidate: &Path, running_path: Option<&Path>) -> bool {
+    running_path
+        .is_some_and(|running| same_file_contents(candidate, running).is_ok_and(|same| same))
 }
 
 /// Combined binary info resolved in a single `--version` invocation.
@@ -326,8 +337,13 @@ fn query_binary_commit_flag(path: &std::path::Path) -> Option<String> {
 
 /// Print the $PATH section and return true if drift is detected.
 ///
-/// Drift: the first skim entry on $PATH is not the running binary.
-fn print_path_section(entries: &[PathEntry]) -> bool {
+/// A winner at a different path is advisory only with matching file bytes
+/// and known version and commit values that match the running binary exactly.
+fn print_path_section(
+    entries: &[PathEntry],
+    compiled_version: &str,
+    compiled_commit: &str,
+) -> bool {
     println!("$PATH  ({} skim found)", entries.len());
 
     if entries.is_empty() {
@@ -347,8 +363,16 @@ fn print_path_section(entries: &[PathEntry]) -> bool {
             tags.push("[running]");
         }
         if entry.wins && !entry.is_running {
-            tags.push("[WINS — not the running binary]");
-            drift = true;
+            if entry.matches_running_bytes
+                && compiled_commit != "unknown"
+                && entry.version.as_deref() == Some(compiled_version)
+                && entry.commit.as_deref() == Some(compiled_commit)
+            {
+                tags.push("[⚠ same file as the running binary]");
+            } else {
+                tags.push("[WINS — not the running binary]");
+                drift = true;
+            }
         }
         let tag = if tags.is_empty() {
             String::new()
@@ -1353,11 +1377,13 @@ fn print_help() {
     println!("  Staleness vs. HEAD (run from the skim source directory for accurate results)");
     println!();
     println!("Exit codes:");
-    println!("  0 = healthy");
-    println!("  1 = drift (unpinned hook, version/commit mismatch, or ≥1 commit behind HEAD)");
-    println!("      — except when a hook is dev-pinned: behind-HEAD becomes advisory");
-    println!("      (⚠, exit 0) and the commit check is waived. Version mismatch,");
-    println!("      unpinned, tampered and unreadable stay drift.");
+    println!("  0 = healthy (a verified copy of the running binary on PATH is advisory)");
+    println!(
+        "  1 = drift (an unverified winner at another path, hook drift, or ≥1 commit behind HEAD)"
+    );
+    println!("      A hook with a dev pin makes the behind-HEAD count advisory.");
+    println!("      Its commit check is waived. Version mismatch, unpinned hooks,");
+    println!("      and tampered or unreadable hooks stay drift.");
 }
 
 // ============================================================================
@@ -1429,34 +1455,96 @@ mod tests {
 
     #[test]
     fn test_print_path_section_empty_no_drift() {
-        let drift = print_path_section(&[]);
+        let drift = print_path_section(&[], "2.11.0", "abc1234");
         assert!(!drift, "empty PATH scan must not report drift");
     }
 
     #[test]
     fn test_print_path_section_running_wins_no_drift() {
-        let entries = vec![PathEntry {
+        let entries = [PathEntry {
             path: PathBuf::from("/usr/local/bin/skim"),
             version: Some("2.11.0".to_string()),
             commit: Some("abc1234".to_string()),
             is_running: true,
             wins: true,
+            matches_running_bytes: false,
         }];
-        let drift = print_path_section(&entries);
+        let drift = print_path_section(&entries, "2.11.0", "abc1234");
         assert!(!drift, "running binary winning must not report drift");
     }
 
     #[test]
-    fn test_print_path_section_other_wins_drift() {
-        let entries = vec![PathEntry {
-            path: PathBuf::from("/other/bin/skim"),
-            version: Some("2.11.0".to_string()),
-            commit: Some("def5678".to_string()),
-            is_running: false,
-            wins: true,
-        }];
-        let drift = print_path_section(&entries);
-        assert!(drift, "non-running binary winning must report drift");
+    fn test_print_path_section_copy_requires_byte_proof_and_known_exact_provenance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        for (name, contents) in [
+            ("running", "binary"),
+            ("copy", "binary"),
+            ("longer", "binaries"),
+            ("different", "differ"),
+        ] {
+            std::fs::write(dir.join(name), contents).unwrap();
+        }
+        let running = dir.join("running");
+        let known_running = Some(running.as_path());
+        for (case, name, running_path, expected_drift) in [
+            ("same bytes", "copy", known_running, false),
+            ("unknown path", "copy", None, true),
+            ("size mismatch", "longer", known_running, true),
+            (
+                "same size, different bytes",
+                "different",
+                known_running,
+                true,
+            ),
+            ("cannot read", "missing", known_running, true),
+        ] {
+            let path = dir.join(name);
+            let entry = PathEntry {
+                matches_running_bytes: path_matches_running_bytes(&path, running_path),
+                path,
+                version: Some("2.11.0".to_string()),
+                commit: Some("abc1234".to_string()),
+                is_running: false,
+                wins: true,
+            };
+            assert_eq!(
+                print_path_section(&[entry], "2.11.0", "abc1234"),
+                expected_drift,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_print_path_section_copy_needs_known_exact_provenance() {
+        let version = Some("2.11.0");
+        let commit = Some("abc1234");
+        for (case, version, commit, compiled_commit) in [
+            (
+                "unknown compiled commit",
+                version,
+                Some("unknown"),
+                "unknown",
+            ),
+            ("missing version", None, commit, "abc1234"),
+            ("missing commit", version, None, "abc1234"),
+            ("different version", Some("2.11.1"), commit, "abc1234"),
+            ("commit prefix", version, Some("abc123"), "abc1234"),
+        ] {
+            let entry = PathEntry {
+                path: PathBuf::from("/other/bin/skim"),
+                version: version.map(str::to_owned),
+                commit: commit.map(str::to_owned),
+                is_running: false,
+                wins: true,
+                matches_running_bytes: true,
+            };
+            assert!(
+                print_path_section(&[entry], "2.11.0", compiled_commit),
+                "{case}"
+            );
+        }
     }
 
     // ---- parse_commit_from_version_output ----

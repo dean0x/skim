@@ -502,6 +502,71 @@ fn test_doctor_exits_0_on_binary_pin_mismatch() {
         ));
 }
 
+/// A second install path is healthy when the winner has the same file bytes.
+#[cfg(unix)]
+#[test]
+fn test_doctor_path_copy_wins_with_advisory() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let winner = dir.join("skim");
+    std::fs::copy(common::skim_bin(), &winner).unwrap();
+
+    let output = common::skim_sandboxed(&dir)
+        .arg("doctor")
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), common::hermetic_path()),
+        )
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let winner_prefix = format!("  → {}  v", winner.display());
+    assert!(
+        stdout.lines().any(|line| line.starts_with(&winner_prefix)
+            && line.ends_with("[⚠ same file as the running binary]")),
+        "expected a byte-identity advisory on the winning line:\n{stdout}"
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+/// Matching provenance text does not make a different executable healthy.
+#[cfg(unix)]
+#[test]
+fn test_doctor_path_shim_with_same_version_and_commit_stays_drift() {
+    use predicates::prelude::*;
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let version_output = common::skim_sandboxed(&dir)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version_output.status.success());
+    let version_line = String::from_utf8(version_output.stdout).unwrap();
+    let (version, commit) = version_line
+        .trim()
+        .strip_prefix("skim ")
+        .unwrap()
+        .split_once(" (")
+        .unwrap();
+    let commit = commit.strip_suffix(')').unwrap();
+    assert_ne!(commit, "unknown");
+    common::make_stub(&dir, "skim", &version_line, "", 0);
+
+    common::skim_sandboxed(&dir)
+        .arg("doctor")
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), common::hermetic_path()),
+        )
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(format!(
+            "  → {}  v{version}  commit {commit}  [WINS — not the running binary]\n",
+            dir.join("skim").display(),
+        )));
+}
+
 /// When the SHA-256 manifest is deleted (simulating a pre-manifest install),
 /// `skim doctor` must exit 0 — `NoManifest` is advisory, not drift.
 ///
