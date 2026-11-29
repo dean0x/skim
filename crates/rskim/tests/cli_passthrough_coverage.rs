@@ -137,7 +137,7 @@ fn test_read_path_passthrough_outputs_raw_bytes() {
         .stderr(predicate::str::is_empty());
 }
 
-/// A batch owns cascade notices, but keeps each file's selected bytes.
+/// A batch owns cascade notices and separates the selected file bodies with a line break if necessary.
 #[test]
 fn tokens_batch_keeps_selected_bytes_without_per_file_lines() {
     let dir = TempDir::new().unwrap();
@@ -168,7 +168,13 @@ fn tokens_batch_keeps_selected_bytes_without_per_file_lines() {
         .stdout(single.stdout.clone())
         .stderr(single.stderr);
     let counter = rskim_tokens::Counter::new(rskim_tokens::Encoding::Cl100k).unwrap();
-    let expected = single.stdout.repeat(2);
+    let body = single.stdout.as_slice();
+    let separator: &[u8] = if body.last().is_some_and(|&byte| byte != b'\n') {
+        b"\n"
+    } else {
+        b""
+    };
+    let expected = [body, separator, body].concat();
     assert!(counter.count(std::str::from_utf8(&expected).unwrap()) <= 100);
 
     skim()
