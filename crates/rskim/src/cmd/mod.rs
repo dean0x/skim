@@ -67,6 +67,7 @@ mod db;
 mod discover;
 mod doctor;
 mod file;
+pub(crate) use file::RAW_BY_DESIGN_TOOLS;
 mod git;
 mod heatmap;
 pub(crate) mod hook_log;

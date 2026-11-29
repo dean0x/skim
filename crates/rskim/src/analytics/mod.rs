@@ -34,6 +34,7 @@
 
 mod schema;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -629,6 +630,19 @@ pub(crate) trait AnalyticsStore {
             untagged_invocations: 0,
         })
     }
+    // Phase 5 calls these methods from the ledger view.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
+        Ok(Ledger::default())
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn query_session_ledgers(
+        &self,
+        _since: Option<i64>,
+        _ids: Option<&[&str]>,
+    ) -> anyhow::Result<BTreeMap<String, LedgerTotals>> {
+        Ok(BTreeMap::new())
+    }
     fn clear(&self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -637,6 +651,113 @@ pub(crate) trait AnalyticsStore {
 // ============================================================================
 // AnalyticsDb
 // ============================================================================
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct LedgerTotals {
+    pub(crate) rows: u64,
+    pub(crate) tokens_saved: u128,
+    pub(crate) tokens_lost: u128,
+    pub(crate) expansions: u64,
+    pub(crate) passthrough_rows: u64,
+    pub(crate) passthrough_eligible_rows: u64,
+}
+
+impl LedgerTotals {
+    // Phase 5 displays this value.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub(crate) fn net_tokens(&self) -> i128 {
+        self.tokens_saved as i128 - self.tokens_lost as i128
+    }
+
+    fn add(&mut self, row: &LedgerRow<'_>) {
+        self.rows += 1;
+        let (Some(raw), Some(compressed)) = (row.raw, row.compressed) else {
+            return;
+        };
+        self.tokens_saved += u128::from(raw.saturating_sub(compressed));
+        self.tokens_lost += u128::from(compressed.saturating_sub(raw));
+        self.expansions += u64::from(compressed > raw);
+    }
+
+    fn add_passthrough(&mut self, row: &LedgerRow<'_>, program: Option<&str>) {
+        if row.mode != "full"
+            && !program.is_some_and(|name| crate::cmd::RAW_BY_DESIGN_TOOLS.contains(&name))
+        {
+            self.passthrough_eligible_rows += 1;
+            self.passthrough_rows += u64::from(row.parse_tier == Some("passthrough"));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ledger {
+    pub(crate) headline: LedgerTotals,
+    pub(crate) by_command: BTreeMap<String, LedgerTotals>,
+    pub(crate) by_project: BTreeMap<String, LedgerTotals>,
+    pub(crate) unknown_basis_full_rows: u64,
+}
+
+struct LedgerRow<'a> {
+    raw: Option<u64>,
+    compressed: Option<u64>,
+    included: bool,
+    command_type: &'a str,
+    original_cmd: &'a str,
+    mode: &'a str,
+    parse_tier: Option<&'a str>,
+    project_path: &'a str,
+    session_id: Option<&'a str>,
+}
+
+impl<'a> LedgerRow<'a> {
+    fn read(row: &'a rusqlite::Row<'_>) -> anyhow::Result<Self> {
+        Ok(Self {
+            raw: row.get(0)?,
+            compressed: row.get(1)?,
+            included: row.get(2)?,
+            command_type: row.get_ref(3)?.as_str()?,
+            original_cmd: row.get_ref(4)?.as_str()?,
+            mode: row.get_ref(5)?.as_str()?,
+            parse_tier: row.get_ref(6)?.as_str_or_null()?,
+            project_path: row.get_ref(7)?.as_str()?,
+            session_id: row.get_ref(8)?.as_str_or_null()?,
+        })
+    }
+
+    fn program(&self) -> Option<&'a str> {
+        let mut words = self.original_cmd.split_ascii_whitespace();
+        let family = if self.command_type == "fileops" {
+            "file"
+        } else {
+            self.command_type
+        };
+        if family == "file" && self.command_type == "file" {
+            return None;
+        }
+        match (words.next(), words.next(), words.next()) {
+            (Some("skim"), Some(actual), Some(program)) if actual == family => {
+                Some(program).filter(|word| crate::cmd::session_sidecar::is_safe_marker_tool(word))
+            }
+            _ => None,
+        }
+    }
+
+    fn command_key(&self, program: Option<&str>) -> String {
+        let safe = crate::cmd::session_sidecar::is_safe_marker_tool;
+        let family = if safe(self.command_type) {
+            self.command_type
+        } else {
+            "(other)"
+        };
+        let leaf = if family == "file" {
+            rskim_core::Mode::parse(self.mode).map(rskim_core::Mode::name)
+        } else {
+            program
+        };
+        format!("{family}/{}", leaf.unwrap_or("(other)"))
+    }
+}
 
 pub(crate) struct AnalyticsDb {
     conn: Connection,
@@ -1406,10 +1527,201 @@ impl AnalyticsStore for AnalyticsDb {
     fn query_session_stats(&self, since: Option<i64>) -> anyhow::Result<SessionStats> {
         self.query_session_stats(since)
     }
+    fn query_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<Ledger> {
+        let (clause, params) = since_clause(since);
+        let mut stmt = self.conn.prepare(&ledger_select(&self.conn, &clause)?)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut ledger = Ledger::default();
+        let mut projects = BTreeMap::<String, LedgerTotals>::new();
+        // The result set bounds the fold. Keep one total per key, not one row per invocation.
+        while let Some(row) = rows.next()? {
+            let row = LedgerRow::read(row)?;
+            if !row.included {
+                ledger.unknown_basis_full_rows += 1;
+                continue;
+            }
+            let program = row.program();
+            let command = ledger
+                .by_command
+                .entry(row.command_key(program))
+                .or_default();
+            let project = match projects.get_mut(row.project_path) {
+                Some(totals) => totals,
+                None => projects.entry(row.project_path.to_owned()).or_default(),
+            };
+            for totals in [&mut ledger.headline, command, project] {
+                totals.add(&row);
+                totals.add_passthrough(&row, program);
+            }
+        }
+        ledger.by_project = label_projects(projects, dirs::home_dir().as_deref());
+        self.validate_read_snapshot()?;
+        Ok(ledger)
+    }
+
+    fn query_session_ledgers(
+        &self,
+        since: Option<i64>,
+        ids: Option<&[&str]>,
+    ) -> anyhow::Result<BTreeMap<String, LedgerTotals>> {
+        let mut totals = BTreeMap::new();
+        let (clause, params) = since_clause_with_extra(since, "session_id IS NOT NULL");
+        let sql = ledger_select(&self.conn, &clause)?;
+        match ids {
+            None => fold_sessions(&self.conn, &sql, &params, &[], &mut totals)?,
+            Some(ids) => {
+                const IDS_PER_QUERY: usize = 500;
+                let ids: BTreeSet<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| is_safe_session_id(id))
+                    .collect();
+                let ids: Vec<_> = ids.into_iter().collect();
+                for chunk in ids.chunks(IDS_PER_QUERY) {
+                    // Only placeholders enter SQL text; every ID is a bound value.
+                    let slots = vec!["?"; chunk.len()].join(",");
+                    let sql = format!("{sql} AND session_id IN ({slots})");
+                    fold_sessions(&self.conn, &sql, &params, chunk, &mut totals)?;
+                }
+            }
+        }
+        self.validate_read_snapshot()?;
+        Ok(totals)
+    }
+
     fn clear(&self) -> anyhow::Result<()> {
         self.conn.execute("DELETE FROM token_savings", [])?;
         Ok(())
     }
+}
+
+/// Only old full-mode reads have an unknown baseline. Subcommand mode is NULL.
+const LEDGER_MEASURED_ROW: &str = "NOT (mode = 'full' AND raw_basis IS NULL)";
+
+/// Project absent raw-basis columns as NULL. Never alter the schema to read a ledger.
+fn ledger_select(conn: &Connection, clause: &str) -> anyhow::Result<String> {
+    let columns: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('token_savings')
+         WHERE lower(name) IN ('raw_basis', 'window_raw_tokens')",
+        [],
+        |row| row.get(0),
+    )?;
+    let basis = if columns == 2 {
+        "raw_basis, window_raw_tokens"
+    } else {
+        "NULL AS raw_basis, NULL AS window_raw_tokens"
+    };
+    Ok(format!(
+        "WITH ledger_rows AS (
+            SELECT raw_tokens, compressed_tokens, command_type, original_cmd,
+                   COALESCE(mode, '') AS mode, parse_tier, project_path, session_id, {basis}
+            FROM token_savings {clause}
+        )
+        SELECT CASE raw_basis WHEN 'window' THEN window_raw_tokens ELSE raw_tokens END,
+               compressed_tokens, {LEDGER_MEASURED_ROW}, command_type, original_cmd,
+               mode, parse_tier, project_path, session_id
+        FROM ledger_rows WHERE 1 = 1"
+    ))
+}
+
+fn fold_sessions(
+    conn: &Connection,
+    sql: &str,
+    since_params: &[i64],
+    ids: &[&str],
+    totals: &mut BTreeMap<String, LedgerTotals>,
+) -> anyhow::Result<()> {
+    use rusqlite::ToSql;
+    let params = since_params
+        .iter()
+        .map(|value| value as &dyn ToSql)
+        .chain(ids.iter().map(|id| id as &dyn ToSql));
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    while let Some(row) = rows.next()? {
+        let row = LedgerRow::read(row)?;
+        // The unfiltered query also excludes unsafe values stored in old databases.
+        let Some(id) = row
+            .session_id
+            .filter(|id| !ids.is_empty() || is_safe_session_id(id))
+        else {
+            continue;
+        };
+        if row.included {
+            let session = match totals.get_mut(id) {
+                Some(totals) => totals,
+                None => totals.entry(id.to_owned()).or_default(),
+            };
+            session.add(&row);
+            session.add_passthrough(&row, row.program());
+        }
+    }
+    Ok(())
+}
+
+/// Keep a suffix of at most two path parts, without the user's home name.
+fn project_label(path: &Path, home: Option<&Path>) -> String {
+    use std::ffi::OsStr;
+    use std::path::Component;
+    let user = home.and_then(Path::file_name);
+    let (path, in_home) = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(relative) => (relative, true),
+        None => (path, false),
+    };
+    let mut parts = path.components().rev().filter_map(|part| match part {
+        Component::Normal(name) if Some(name) == user => Some(OsStr::new("~")),
+        Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    match (parts.next(), parts.next(), in_home) {
+        (Some(leaf), Some(parent), _) => {
+            format!("{}/{}", parent.to_string_lossy(), leaf.to_string_lossy())
+        }
+        (Some(leaf), None, true) => format!("~/{}", leaf.to_string_lossy()),
+        (Some(leaf), None, false) => leaf.to_string_lossy().into_owned(),
+        (None, _, true) => "~".to_owned(),
+        (None, _, false) => "(other)".to_owned(),
+    }
+}
+
+fn label_projects(
+    projects: BTreeMap<String, LedgerTotals>,
+    home: Option<&Path>,
+) -> BTreeMap<String, LedgerTotals> {
+    use sha2::{Digest, Sha256};
+    let labels: Vec<_> = projects
+        .into_iter()
+        .map(|(path, totals)| {
+            let label = project_label(Path::new(&path), home);
+            (label, path, totals)
+        })
+        .collect();
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for (label, _, _) in &labels {
+        *counts.entry(label).or_default() += 1;
+    }
+    let mut result = BTreeMap::new();
+    let mut collisions = BTreeMap::<String, usize>::new();
+    for (label, path, totals) in &labels {
+        if counts[label.as_str()] == 1 {
+            result.insert(label.clone(), *totals);
+            continue;
+        }
+        let hash = Sha256::digest(path.as_bytes());
+        let base = format!("{label}-{:02x}{:02x}{:02x}", hash[0], hash[1], hash[2]);
+        // A six-digit hash can collide. Keep each total, including one whose
+        // literal path already ends in this suffix.
+        let sequence = collisions.entry(base.clone()).or_default();
+        *sequence += 1;
+        let key = if *sequence == 1 && !counts.contains_key(base.as_str()) {
+            base
+        } else {
+            // This separator cannot appear in a label with at most two parts.
+            format!("{base}//{sequence}")
+        };
+        result.insert(key, *totals);
+    }
+    result
 }
 
 /// Resolve the database path without creating its parent.
@@ -2185,6 +2497,108 @@ mod tests {
         assert!(AnalyticsStore::clear(&read).is_err());
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn ledger_counts_losses_and_only_excludes_unmeasured_full_rows() {
+        let (db, _tmp) = test_db();
+        db.conn.execute_batch(
+            "INSERT INTO token_savings
+               (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
+                savings_pct, duration_ms, project_path, mode, raw_basis, window_raw_tokens, session_id)
+             VALUES (1704067200, 'build', 'skim build cargo --private-argument', 10, 15, 0, 0, '/a/work/app', NULL, NULL, NULL, 'one'),
+                    (2, 'file', 'skim app.rs', 30, 10, 0, 0, '/b/work/app', 'structure', NULL, NULL, 'one'),
+                    (2, 'file', 'skim app.rs', 100, 12, 0, 0, '/b/work/app', 'full', 'window', 9, 'two'),
+                    (2, 'file', 'skim app.rs', 100, 1, 0, 0, '/b/work/app', 'full', NULL, NULL, 'one');",
+        ).unwrap();
+
+        let ledger = AnalyticsStore::query_ledger_rows(&db, None).unwrap();
+        assert_eq!(ledger.headline.tokens_saved, 20);
+        assert_eq!(ledger.headline.tokens_lost, 8);
+        assert_eq!(ledger.headline.net_tokens(), 12);
+        assert_eq!(ledger.headline.expansions, 2);
+        assert_eq!(ledger.unknown_basis_full_rows, 1);
+        assert_eq!(ledger.by_command["build/cargo"].expansions, 1);
+        assert_eq!(ledger.by_command["file/full"].tokens_lost, 3);
+        let labels: Vec<_> = ledger.by_project.keys().collect();
+        assert_eq!(labels.len(), 2);
+        for label in labels {
+            let suffix = label.strip_prefix("work/app-").unwrap();
+            assert_eq!(suffix.len(), 6);
+            assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        let recent = AnalyticsStore::query_ledger_rows(&db, Some(1704067200)).unwrap();
+        assert_eq!(recent.headline.net_tokens(), -5);
+        assert_eq!(recent.unknown_basis_full_rows, 0);
+        let sessions = AnalyticsStore::query_session_ledgers(&db, None, None).unwrap();
+        assert_eq!(sessions["one"].net_tokens(), 15);
+        assert_eq!(sessions["two"].net_tokens(), -3);
+    }
+
+    #[test]
+    fn ledger_excludes_raw_by_design_and_full_rows_from_passthrough_rate() {
+        let (db, _tmp) = test_db();
+        db.conn.execute_batch(
+            "INSERT INTO token_savings
+               (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
+                savings_pct, duration_ms, project_path, mode, raw_basis, parse_tier)
+             VALUES (1, 'fileops', 'skim file grep needle', 10, 10, 0, 0, '/p', NULL, NULL, 'passthrough'),
+                    (1, 'file', 'skim app.rs', 10, 10, 0, 0, '/p', 'full', 'whole', 'passthrough'),
+                    (1, 'git', 'skim git log', 10, 10, 0, 0, '/p', NULL, NULL, 'passthrough'),
+                    (1, 'git', 'skim git /unsafe', 10, 1, 0, 0, '/p', NULL, NULL, 'full');",
+        ).unwrap();
+
+        let ledger = AnalyticsStore::query_ledger_rows(&db, None).unwrap();
+        assert_eq!(ledger.headline.passthrough_rows, 1);
+        assert_eq!(ledger.headline.passthrough_eligible_rows, 2);
+        assert_eq!(ledger.by_command["git/(other)"].tokens_saved, 9);
+    }
+
+    #[test]
+    fn session_ledger_binds_safe_chunks_on_an_old_schema() {
+        let db = AnalyticsDb {
+            conn: Connection::open_in_memory().unwrap(),
+            closed_wal: None,
+        };
+        db.conn.execute_batch(
+            "CREATE TABLE token_savings (
+               timestamp INTEGER, command_type TEXT, original_cmd TEXT, raw_tokens INTEGER,
+               compressed_tokens INTEGER, project_path TEXT, mode TEXT, parse_tier TEXT, session_id TEXT);
+             INSERT INTO token_savings VALUES
+               (1, 'git', 'skim git log', 30, 10, '/p', NULL, 'full', 'a'),
+               (2, 'file', 'skim app.rs', 10, 13, '/p', 'structure', NULL, 'a'),
+               (2, 'git', 'skim git log', 20, 10, '/p', NULL, 'full', 'z'),
+               (2, 'git', 'skim git log', 15, 10, '/p', NULL, 'full', 'a''b'),
+               (2, 'file', 'skim app.rs', 100, 1, '/p', 'full', NULL, 'z');",
+        ).unwrap();
+        let missing: Vec<_> = (0..500).map(|i| format!("missing-{i}")).collect();
+        let mut ids: Vec<_> = missing.iter().map(String::as_str).collect();
+        ids.extend(["a", "a'b", "z", "a"]);
+
+        let result = AnalyticsStore::query_session_ledgers(&db, Some(2), Some(&ids)).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result["a"].net_tokens(), -3);
+        assert_eq!(result["z"].net_tokens(), 10);
+        assert!(
+            AnalyticsStore::query_session_ledgers(&db, None, Some(&["a'b"]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn project_labels_hide_home_and_keep_at_most_two_parts() {
+        let home = Some(Path::new("/Users/example-user"));
+        for (path, label) in [
+            ("/Users/example-user", "~"),
+            ("/Users/example-user/app", "~/app"),
+            ("/Users/example-user/dev/work/app", "work/app"),
+            ("/work/foo/app", "foo/app"),
+            ("/other/example-user/app", "~/app"),
+            ("/", "(other)"),
+        ] {
+            assert_eq!(project_label(Path::new(path), home), label);
+        }
     }
 
     #[test]
