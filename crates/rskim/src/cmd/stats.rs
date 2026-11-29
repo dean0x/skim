@@ -1,9 +1,8 @@
-//! Stats subcommand — token analytics dashboard (#56)
+//! Stats subcommand — net token ledger
 //!
-//! Queries the analytics SQLite database and displays a summary of token
-//! savings across all skim invocations. Supports time filtering (`--since`),
-//! JSON output (`--format json`), verbose parse-quality output (`--verbose`),
-//! and data clearing (`--clear`). Cost estimates are always shown.
+//! Reads the analytics database to report tokens saved and lost. Use
+//! `--verbose` for the dashboard sections or `--format json` for JSON v1.
+//! Only `--clear` writes to the database.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -189,18 +188,26 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
 fn print_help() {
     println!("skim stats");
     println!();
-    println!("  Show the net token ledger without changes to the database.");
+    println!("  The default net token ledger replaces the dashboard. It has at most 30 lines.");
+    println!("  Stats opens the database read-only and creates no database file.");
+    println!("  With no database, stats shows the empty ledger.");
+    println!("  Stats does not run a one-time cleanup. Only --clear writes.");
+    println!("  Unknown flags and invalid values exit 1 with a usage line.");
+    println!(
+        "  Without --tokens, full mode with a line limit uses the requested lines as its baseline."
+    );
     println!("  {USAGE}");
     println!();
     println!("FLAGS:");
     println!("  --since <DURATION>    Filter to recent data (e.g., 7d, 24h, 4w)");
-    println!("  --format json         Output as JSON");
+    println!("  --format json         Print one line with version: 1, ledger and counts");
+    println!("                        The JSON has no by_original_cmd field.");
     println!("  --detail <SECTION>    Show up to 25 command, project or session rows");
     println!("  --verbose, -v         Add the category, command and parse quality sections");
     println!("  --clear               Delete all analytics data");
     println!();
     println!("EXAMPLES:");
-    println!("  skim stats                   Show all-time summary");
+    println!("  skim stats                   Show the all-time net ledger");
     println!("  skim stats --since 7d        Last 7 days");
     println!("  skim stats --format json     Machine-readable output");
     println!("  skim stats --verbose         Include parse quality details");
