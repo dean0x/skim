@@ -6,9 +6,12 @@
 
 use std::io::Write as _;
 
-use rskim_core::{Language, Mode, TransformConfig, truncate_to_token_budget};
+use rskim_core::{
+    ElidedSide, Language, Mode, TransformConfig, elision_marker_line, truncate_to_token_budget,
+};
 
 use crate::output::ELISION_HINT;
+use crate::process::{has_lone_cr, line_segments, raw_line_cut};
 use crate::tokens;
 
 /// Groups the optional truncation parameters that frequently travel
@@ -134,17 +137,15 @@ pub(crate) enum CascadeLines {
 ///
 /// Emits a diagnostic to stderr and delegates to `truncate_to_token_budget`.
 ///
-/// `source_line_count` is the number of lines in the **original source file**.
-/// It is forwarded to `truncate_to_token_budget` so the elision marker reports
-/// how many source lines were omitted (ADR-017 / reliability-8), rather than
-/// an output-space count that includes synthetic marker lines from a prior pass.
+/// Use a source total only when it shares the core cutter's LF coordinates.
+/// If the view itself retains lone CR, cut its original segments instead.
 fn fallback_line_truncate(
     output: &str,
     language: Language,
     token_budget: usize,
     mode: Mode,
     known_token_count: Option<usize>,
-    source_line_count: usize,
+    source_line_count: Option<usize>,
     lines: CascadeLines,
 ) -> anyhow::Result<(String, Mode)> {
     if lines == CascadeLines::Print {
@@ -153,19 +154,31 @@ fn fallback_line_truncate(
             mode.name(),
         );
     }
-    // B5: pass the CLI-level remedy hint so the token-budget truncation marker
-    // carries the SKIM_PASSTHROUGH=1 remedy clause (ADR-011 class 1).
-    // reliability-8: pass source_line_count so the elision count is in source
-    // space, not output space.
-    let truncated = truncate_to_token_budget(
-        output,
-        language,
-        token_budget,
-        count_tokens_or_max,
-        known_token_count,
-        Some(ELISION_HINT),
-        Some(source_line_count),
-    )?;
+    let truncated = if has_lone_cr(output) {
+        let cut = raw_line_cut(output, Some(language), 0, |text| {
+            count_tokens_or_max(text) <= token_budget
+        });
+        if count_tokens_or_max(&cut) > token_budget {
+            elision_marker_line(
+                Some(language),
+                line_segments(output).count(),
+                ElidedSide::Truncated,
+                None,
+            )
+        } else {
+            cut
+        }
+    } else {
+        truncate_to_token_budget(
+            output,
+            language,
+            token_budget,
+            count_tokens_or_max,
+            known_token_count,
+            Some(ELISION_HINT),
+            source_line_count,
+        )?
+    };
     // ADR-016 / ADR-011 class 1: when the budget is too tight to include the
     // remedy hint inline on stdout (compact marker form), emit it on stderr so
     // the reader always sees SKIM_PASSTHROUGH=1 regardless of how tight the
@@ -189,16 +202,14 @@ fn fallback_line_truncate(
 /// If no mode fits, applies line-based truncation as a final fallback.
 /// Diagnostics are emitted to stderr only when escalating beyond the starting mode.
 ///
-/// `source_line_count` is the number of lines in the original source file.
-/// It is threaded to the final `fallback_line_truncate` call so the elision
-/// marker reports a source-space count rather than an output-space count
-/// (ADR-017 / reliability-8).
+/// `source_line_count` is absent when the source has lone CR. In that case
+/// the fallback counts view lines, not source lines.
 pub(crate) fn cascade_for_token_budget<F>(
     starting_mode: Mode,
     trunc: &TruncationOptions,
     token_budget: usize,
     language: Language,
-    source_line_count: usize,
+    source_line_count: Option<usize>,
     lines: CascadeLines,
     transform_fn: F,
 ) -> anyhow::Result<(String, Mode)>
@@ -374,7 +385,7 @@ fn cascade_serde<F>(
     trunc: &TruncationOptions,
     token_budget: usize,
     language: Language,
-    source_line_count: usize,
+    source_line_count: Option<usize>,
     lines: CascadeLines,
     transform_fn: &F,
 ) -> anyhow::Result<(String, Mode)>
@@ -587,7 +598,7 @@ mod tests {
                 &trunc,
                 9,
                 Language::Rust,
-                1,
+                Some(1),
                 CascadeLines::Print,
                 transform,
             )
@@ -670,7 +681,7 @@ mod tests {
                     &trunc,
                     5,
                     language,
-                    100,
+                    Some(100),
                     lines,
                     mock_transform(&source, sizes),
                 )
@@ -684,7 +695,7 @@ mod tests {
         }
         for language in [Language::Rust, Language::Json] {
             let run = |lines| {
-                cascade_for_token_budget(Structure, &trunc, 5, language, 100, lines, |_| {
+                cascade_for_token_budget(Structure, &trunc, 5, language, Some(100), lines, |_| {
                     Err(anyhow::anyhow!("transform failed"))
                 })
                 .map_err(|error| error.to_string())
@@ -712,7 +723,7 @@ mod tests {
             &trunc,
             10,
             Language::TypeScript,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -739,7 +750,7 @@ mod tests {
             &trunc,
             10,
             Language::TypeScript,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -765,7 +776,7 @@ mod tests {
             &trunc,
             5,
             Language::TypeScript,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -801,7 +812,7 @@ mod tests {
             &trunc,
             10,
             Language::TypeScript,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -823,7 +834,7 @@ mod tests {
             &trunc,
             100,
             Language::TypeScript,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         );
@@ -853,7 +864,7 @@ mod tests {
             &trunc,
             10,
             Language::Json,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -876,7 +887,7 @@ mod tests {
             &trunc,
             10,
             Language::Json,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -900,7 +911,7 @@ mod tests {
             &trunc,
             5,
             Language::Json,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -932,7 +943,7 @@ mod tests {
             &trunc,
             5,
             Language::Yaml,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -962,7 +973,7 @@ mod tests {
             &trunc,
             100,
             Language::Toml,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         );
@@ -1087,7 +1098,7 @@ mod tests {
             &trunc,
             5,
             Language::Rust,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )
@@ -1130,7 +1141,7 @@ mod tests {
             &trunc,
             5,
             Language::Rust,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         );
@@ -1168,7 +1179,7 @@ mod tests {
             &trunc,
             10,
             Language::Rust,
-            100,
+            Some(100),
             CascadeLines::Print,
             transform,
         )

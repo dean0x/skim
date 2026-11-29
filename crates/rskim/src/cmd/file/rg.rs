@@ -23,6 +23,7 @@ pub(crate) fn run(
     // minimal and safe for downstream pipes.
     super::run_passthrough_tool(
         super::PassthroughSpec {
+            stdin: super::StdinRead::ToEof,
             program: "rg",
             install_hint: "Install ripgrep: https://github.com/BurntSushi/ripgrep",
             // rg exits 1 when there is no match — this is benign, not an error.

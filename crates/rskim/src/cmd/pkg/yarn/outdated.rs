@@ -24,6 +24,7 @@ pub(super) fn run_outdated(
         super::PkgSubcommandConfig {
             program: "yarn",
             subcommand: "outdated",
+            stdin: crate::cmd::stdin_wait::StdinRead::IfReady,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],

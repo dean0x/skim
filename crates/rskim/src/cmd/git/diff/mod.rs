@@ -330,7 +330,7 @@ pub(super) fn run_diff(
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
-    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if crate::cmd::wants_skim_help(args) {
         print_diff_help();
         return Ok(ExitCode::SUCCESS);
     }

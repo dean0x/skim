@@ -303,7 +303,9 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// entry of a `.tsx` file holds the view of the TypeScript grammar.
 /// v6: a Markdown file whose nesting estimate reaches the bound prints raw.
 /// v7: tree-sitter-md 0.5.4 can change Markdown output. Skim skips all v6 entries.
-const CACHE_SCHEMA_VERSION: u32 = 7;
+/// v8: measured cuts account for lone CR line ends.
+/// v9: transformed default views end in LF.
+const CACHE_SCHEMA_VERSION: u32 = 9;
 
 /// Generate the cache key for the entry `p` identifies, as of `mtime`.
 ///
@@ -1074,8 +1076,8 @@ mod tests {
         let key_production = cache_key(&key_params(path, Mode::Structure, trunc), mtime).unwrap();
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 7,
-            "the tree-sitter-md 0.5.4 update requires cache schema 7"
+            CACHE_SCHEMA_VERSION, 9,
+            "Terminated default views require cache schema 9"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

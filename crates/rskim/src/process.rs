@@ -632,9 +632,7 @@ fn run_transform(
 
             // AC-10: Token counting for mode selection does NOT include line number annotations.
             // Run cascade WITHOUT line_numbers to select the best mode.
-            // reliability-8: pass the source line count so fallback_line_truncate can
-            // report a source-space omission count rather than an output-space count.
-            let source_line_count = contents.lines().count();
+            let source_line_count = cut_source_total(contents);
             let (output, mode) = cascade::cascade_for_token_budget(
                 options.mode,
                 &options.trunc,
@@ -743,7 +741,55 @@ pub(crate) fn cut_line_map(cut: &str, full: &str, full_map: &[usize]) -> Vec<usi
         .collect()
 }
 
-/// Cut raw text on whole lines. `min_lines` selects the smallest line-bound probe.
+/// Split text after LF, CRLF or lone CR. Keep each terminator with its segment.
+/// The ASCII delimiters are UTF-8 boundaries. A final terminator adds no segment.
+pub(crate) fn line_segments(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let end = memchr::memchr2(b'\n', b'\r', bytes).map_or(bytes.len(), |i| {
+            i + 1 + usize::from(bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n'))
+        });
+        let (segment, rest) = text.split_at(end);
+        text = rest;
+        Some(segment)
+    })
+}
+
+pub(crate) fn has_lone_cr(text: &str) -> bool {
+    line_segments(text).any(|segment| segment.ends_with('\r'))
+}
+
+/// Keep source totals only when the source uses LF-based coordinates.
+/// With lone CR, the parser's line indices cannot count the source segments.
+fn cut_source_total(text: &str) -> Option<usize> {
+    line_segments(text).try_fold(0, |count, segment| {
+        (!segment.ends_with('\r')).then_some(count + 1)
+    })
+}
+
+/// Number retained raw segments without changing their terminators.
+/// Leave the final LF-terminated marker unnumbered.
+fn number_raw_segment_cut(cut: &str) -> String {
+    use std::fmt::Write;
+
+    let mut numbered = String::with_capacity(cut.len());
+    let mut segments = line_segments(cut).peekable();
+    for i in 1..=cut.len() {
+        let Some(segment) = segments.next() else {
+            break;
+        };
+        if segments.peek().is_some() {
+            let _ = write!(numbered, "{i}\t");
+        }
+        numbered.push_str(segment);
+    }
+    numbered
+}
+
+/// Cut raw text on whole segments for measured budgets, not for head or tail.
 /// A floor of one keeps the token path's one-content-line carve-out.
 pub(crate) fn raw_line_cut(
     text: &str,
@@ -753,20 +799,36 @@ pub(crate) fn raw_line_cut(
 ) -> String {
     assert!(min_lines <= 1, "raw line-cut floor must be zero or one");
     let mut lo = min_lines;
-    let mut hi = text.lines().count();
+    let total = line_segments(text).count();
+    let mut hi = total;
     for _ in 0..64 {
         if lo >= hi {
             break;
         }
         let mid = lo + (hi - lo).div_ceil(2);
-        let candidate = passthrough_with_truncation(text, language, Some(mid), None);
+        let candidate = raw_cut_candidate(text, language, total, mid);
         if fits(&candidate) {
             lo = mid;
         } else {
             hi = mid.saturating_sub(1);
         }
     }
-    passthrough_with_truncation(text, language, Some(lo), None)
+    raw_cut_candidate(text, language, total, lo)
+}
+
+/// Probe a count of retained segments. The fit check prices the marker separately.
+fn raw_cut_candidate(text: &str, language: Option<Language>, total: usize, kept: usize) -> String {
+    if kept >= total {
+        return text.to_owned();
+    }
+    let end = line_segments(text).take(kept).map(str::len).sum();
+    let marker = elision_marker_line(
+        language,
+        total - kept,
+        ElidedSide::Truncated,
+        Some(ELISION_HINT),
+    );
+    format!("{}{marker}\n", &text[..end])
 }
 
 /// Apply optional line-count truncation to a raw view for the unknown-language path.
@@ -795,8 +857,8 @@ fn passthrough_with_truncation(
         // Count before allocating: the no-op case (text already within budget)
         // is the common one on the hot path. A plain count avoids building the
         // Vec when the early return fires (performance-2 / CLAUDE.md MUST).
-        // split_inclusive('\n') keeps each segment's original \r\n or \n
-        // terminator, so the retained portion is byte-faithful (#317 / ADR-002).
+        // Use LF boundaries as head and tail do. Preserve the original bytes,
+        // including CRLF and any lone CR within an LF-delimited segment.
         let total = text.split_inclusive('\n').count();
         if total <= n {
             return text.to_string();
@@ -966,14 +1028,23 @@ fn annotated_chars(text: &str, options: &ProcessOptions, map: Option<&[usize]>) 
     text.chars().count()
 }
 
+/// Terminate transformed default views before their final cost check. A raw
+/// fallback keeps the source bytes and does not use this rule.
+fn terminate_default_view(text: &mut String) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
 /// Release-shaped final check. A bad assembly fails closed without a panic.
 fn enforce_default_assembly(
-    output: String,
+    mut output: String,
     raw: &str,
     language: Option<Language>,
     bound: &mut crate::output::BoundNotice,
     limit: usize,
 ) -> String {
+    terminate_default_view(&mut output);
     let count = output.chars().count() + notice_chars(bound.mode, true, Some(*bound));
     let output = if count >= limit || !crate::output::within_output_limit(count) {
         bound.cut = true;
@@ -981,7 +1052,7 @@ fn enforce_default_assembly(
             "{}\n",
             elision_marker_line(
                 language,
-                raw.lines().count(),
+                line_segments(raw).count(),
                 ElidedSide::Truncated,
                 Some(ELISION_HINT)
             )
@@ -1010,17 +1081,24 @@ fn default_view(
         .char_budget
         .unwrap_or(crate::output::MAX_STDOUT_CHARS);
     let cascade::CharBudgetRung {
-        text,
+        mut text,
         line_map,
         has_errors,
         degraded,
     } = initial;
+    let adds_newline = !text.ends_with('\n');
+    terminate_default_view(&mut text);
     let view_notice = view_notice_absolute(options);
-    // Step A charges the same structure notice as the legacy path. The bound
+    // The guard trims both bodies before it measures them. Pass the new LF
+    // with the differential cost so a byte tie still selects raw. The bound
     // path below does not consult the guard again.
     let charged = prospective_view_notice(view_notice.as_deref(), &options.trunc, raw);
-    let outcome =
-        crate::output::guardrail::apply_to_stderr_with_notice(raw.to_owned(), text, charged)?;
+    let charged_with_newline = adds_newline.then(|| format!("\n{}", charged.unwrap_or_default()));
+    let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
+        raw.to_owned(),
+        text,
+        charged_with_newline.as_deref().or(charged),
+    )?;
     let triggered = outcome.was_triggered();
     let text = outcome.into_output();
     let raw_map = options
@@ -1096,6 +1174,7 @@ fn default_view(
             },
             |mode, rung| {
                 annotated_chars(&rung.text, options, rung.line_map.as_deref())
+                    + usize::from(!rung.text.ends_with('\n'))
                     + notice_chars(mode, true, Some(make_bound(mode, false)))
             },
         )?
@@ -1106,51 +1185,64 @@ fn default_view(
         cascade::RungWalk::Fits { mode, rung } => (rung, make_bound(mode, false)),
         cascade::RungWalk::NoneFits { mode, mut rung } => {
             let bound = make_bound(mode, true);
-            // The core measures content plus marker, then adds the input's final
-            // newline. Reserve that newline apart from the strict-limit margin.
-            let trailing = usize::from(rung.text.ends_with('\n'));
+            // The raw cutter measures the final LF. For all other cuts reserve
+            // it here, whether the core keeps it or assembly adds it.
+            let trailing = usize::from(!has_lone_cr(&rung.text));
             let budget = limit.saturating_sub(1 + trailing + notice_chars(mode, true, Some(bound)));
-            let prefix_width = if options.line_numbers && rung.line_map.is_some() {
-                raw.lines().count().max(1).ilog10() as usize + 2
+            if has_lone_cr(&rung.text) {
+                // A verbatim span can retain CR. The LF-based core cutter and
+                // source map cannot address its segments. Keep the view bytes.
+                rung.text = raw_line_cut(&rung.text, language, 0, |text| {
+                    text.chars().count() <= budget
+                });
+                rung.line_map = None;
             } else {
-                0
-            };
-            let count_source = match rung.line_map.as_deref() {
-                Some(map) if map.len() >= rung.text.lines().count() => {
-                    rskim_core::TruncationCountSource::LineMap {
-                        map,
-                        source_total: raw.lines().count(),
+                let prefix_width = if options.line_numbers && rung.line_map.is_some() {
+                    line_segments(raw).count().max(1).ilog10() as usize + 2
+                } else {
+                    0
+                };
+                // The core map indexes LF rows. With lone CR in the source,
+                // both the cut and omission count use the view's coordinates.
+                let count_source = match (rung.line_map.as_deref(), cut_source_total(raw)) {
+                    (Some(map), Some(source_total)) if map.len() >= rung.text.lines().count() => {
+                        rskim_core::TruncationCountSource::LineMap { map, source_total }
                     }
-                }
-                _ => rskim_core::TruncationCountSource::ViewLines,
-            };
-            let cut = rskim_core::truncate_with_count_source(
-                &rung.text,
-                language.unwrap_or(Language::Rust),
-                budget,
-                |text| text.chars().count() + text.lines().count() * prefix_width,
-                None,
-                Some(ELISION_HINT),
-                count_source,
-            )?;
-            rung.line_map = rung
-                .line_map
-                .map(|map| cut_line_map(&cut, &rung.text, &map));
-            rung.text = cut;
+                    _ => rskim_core::TruncationCountSource::ViewLines,
+                };
+                let cut = rskim_core::truncate_with_count_source(
+                    &rung.text,
+                    language.unwrap_or(Language::Rust),
+                    budget,
+                    |text| text.chars().count() + line_segments(text).count() * prefix_width,
+                    None,
+                    Some(ELISION_HINT),
+                    count_source,
+                )?;
+                rung.line_map = rung
+                    .line_map
+                    .map(|map| cut_line_map(&cut, &rung.text, &map));
+                rung.text = cut;
+            }
             (rung, bound)
         }
         cascade::RungWalk::AllEmpty | cascade::RungWalk::NoOutput => {
             let bound = make_bound(Mode::Full, true);
             let budget = limit.saturating_sub(1 + notice_chars(Mode::Full, true, Some(bound)));
             let prefix_width = if options.line_numbers {
-                raw.lines().count().max(1).ilog10() as usize + 2
+                line_segments(raw).count().max(1).ilog10() as usize + 2
             } else {
                 0
             };
             let cut = raw_line_cut(raw, language, 0, |text| {
-                text.chars().count() + text.lines().count() * prefix_width <= budget
+                text.chars().count() + line_segments(text).count() * prefix_width <= budget
             });
-            let line_map = raw_map.map(|map| cut_line_map(&cut, raw, &map));
+            let (cut, line_map) = if options.line_numbers && has_lone_cr(raw) {
+                (number_raw_segment_cut(&cut), None)
+            } else {
+                let map = raw_map.map(|map| cut_line_map(&cut, raw, &map));
+                (cut, map)
+            };
             (
                 cascade::CharBudgetRung {
                     text: cut,
@@ -1303,9 +1395,7 @@ pub(crate) fn process_stdin(
         match options.trunc.token_budget {
             Some(budget) => {
                 // AC-10: Cascade mode selection without line numbers, then re-run with line numbers.
-                // reliability-8: pass the source line count so fallback_line_truncate can
-                // report a source-space omission count rather than an output-space count.
-                let source_line_count = buffer.lines().count();
+                let source_line_count = cut_source_total(&buffer);
                 let (output, mode) = cascade::cascade_for_token_budget(
                     options.mode,
                     &options.trunc,
@@ -2197,6 +2287,7 @@ mod tests {
             let bound = BoundNotice {
                 mode: Mode::Structure,
                 default_view_chars: text.chars().count()
+                    + usize::from(trailing.is_empty())
                     + notice_chars(Mode::Structure, true, None),
                 cut: true,
                 shape: BoundShape::File,
@@ -2239,9 +2330,9 @@ mod tests {
                     BoundShape::File,
                 )
                 .unwrap();
-                let kept = if trailing.is_empty() { 2 } else { 1 + extra };
+                let kept = 1 + extra;
                 let expected = format!(
-                    "{}\n{}{trailing}",
+                    "{}\n{}\n",
                     vec!["a".repeat(100); kept].join("\n"),
                     elision_marker_line(
                         Some(Language::Json),
@@ -2270,10 +2361,10 @@ mod tests {
             cut: false,
             shape: BoundShape::File,
         };
-        let output = "界".repeat(limit - 1 - notice_chars(Mode::Full, true, Some(bound)));
-        let result =
-            enforce_default_assembly(output.clone(), "first\nsecond\n", None, &mut bound, limit);
-        assert_eq!(result, output);
+        let output = "界".repeat(limit - 2 - notice_chars(Mode::Full, true, Some(bound)));
+        let expected = format!("{output}\n");
+        let result = enforce_default_assembly(output, "first\nsecond\n", None, &mut bound, limit);
+        assert_eq!(result, expected);
         assert!(!bound.cut);
         assert_eq!(
             result.chars().count() + notice_chars(Mode::Full, true, Some(bound)),
@@ -2294,7 +2385,7 @@ mod tests {
         );
         let raw = "x".repeat(5000);
         for shortfall in [1, 0] {
-            let text = "a".repeat(limit - shortfall - notice_chars(options.mode, true, None));
+            let text = "a".repeat(limit - shortfall - 1 - notice_chars(options.mode, true, None));
             let view = default_view(
                 &raw,
                 None,
@@ -2310,7 +2401,7 @@ mod tests {
             )
             .unwrap();
             if shortfall == 1 {
-                assert_eq!(view.output, text);
+                assert_eq!(view.output, format!("{text}\n"));
                 assert_eq!(view.bound, None);
                 assert_eq!(view.served, Some(crate::output::Served::Transformed));
             } else {
@@ -2318,6 +2409,37 @@ mod tests {
                 assert!(view.bound.unwrap().cut);
             }
         }
+    }
+
+    #[test]
+    fn added_default_newline_does_not_turn_a_byte_saving_into_a_tie() {
+        let options = notice_opts(
+            Mode::Structure,
+            TruncationOptions {
+                char_budget: Some(crate::output::MAX_STDOUT_CHARS),
+                ..Default::default()
+            },
+            false,
+        );
+        let text = "a".repeat(5_000);
+        let notice = view_notice_absolute(&options).unwrap();
+        let raw = "x".repeat(text.len() + notice.len() + 1);
+        let view = default_view(
+            &raw,
+            None,
+            None,
+            &options,
+            cascade::CharBudgetRung {
+                text,
+                line_map: None,
+                has_errors: false,
+                degraded: false,
+            },
+            crate::output::BoundShape::File,
+        )
+        .unwrap();
+        assert!(view.guardrail_triggered);
+        assert_eq!(view.output, raw);
     }
 
     #[test]
@@ -2613,6 +2735,30 @@ mod tests {
         );
         assert_eq!(cut_line_map("same\nnext\n", "same\nnext\n", &[7]), [7]);
         assert!(cut_line_map("marker\n", "content\n", &[7]).is_empty());
+    }
+
+    #[test]
+    fn line_segments_keep_each_terminator_and_treat_crlf_as_one() {
+        let source = "a\rb\nc\r\nd\re\n";
+        let segments: Vec<_> = line_segments(source).collect();
+        assert_eq!(segments, ["a\r", "b\n", "c\r\n", "d\r", "e\n"]);
+        assert_eq!(segments.concat(), source);
+        assert_eq!(
+            line_segments("é\r\r界").collect::<Vec<_>>(),
+            ["é\r", "\r", "界"]
+        );
+        assert_eq!(line_segments("").count(), 0);
+    }
+
+    #[test]
+    fn numbered_raw_cr_cut_keeps_the_last_terminator_and_leaves_the_marker_unnumbered() {
+        let source = "first\rsecond\rthird\rfourth";
+        let cut = raw_line_cut(source, None, 0, |text| !text.contains("third"));
+        let marker = elision_marker_line(None, 2, ElidedSide::Truncated, Some(ELISION_HINT));
+        assert_eq!(
+            number_raw_segment_cut(&cut),
+            format!("1\tfirst\r2\tsecond\r{marker}\n")
+        );
     }
 
     #[test]

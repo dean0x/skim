@@ -69,6 +69,7 @@ fn python_home() -> TempDir {
 
 fn run(home: &TempDir, args: &[&str]) -> Output {
     common::skim_sandboxed(home.path())
+        .env("PATH", common::hermetic_path())
         .args(args)
         .arg("--no-cache")
         .assert()
@@ -151,6 +152,22 @@ fn help_describes_the_whole_run_budget_mode_order_and_floor() {
             assert!(help.contains(fact), "{flag} must say {fact:?}: {help}");
         }
     }
+}
+
+#[test]
+fn headerless_join_counts_toward_the_token_budget() {
+    let home = home(&[("a.txt", "a".into()), ("b.txt", "b".into())]);
+    let joined = "a\nb";
+    assert_eq!(tokens(joined), 3);
+    let read = |n| {
+        run(
+            &home,
+            &["input/a.txt", "input/b.txt", "--no-header", "--tokens", n],
+        )
+    };
+    assert_eq!(stdout(&read("3")), joined);
+    let over = read("2");
+    assert_eq!(stdout(&over), trailer(0, 2));
 }
 
 #[test]

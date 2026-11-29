@@ -14,7 +14,7 @@
 //! `rskim-core` MUST NOT gain `regex` (AC26), so the log machinery lives in the
 //! `rskim-compress` crate where `regex` is an allowed dep.
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
 use crate::cmd::execution as exec;
@@ -78,16 +78,10 @@ pub(crate) fn run(
 
     // B1 / ADR-011: passthrough gate for the `log` meta-subcommand.
     // `log` is META (not a PATH-wrapper target) so it is excluded from the
-    // dispatch-level convergence gate. We must add it here explicitly.
-    // When SKIM_PASSTHROUGH=1, copy stdin → stdout with no compression.
+    // dispatch-level convergence gate.
     if super::is_passthrough_mode() {
-        let stdin_buf = super::read_stdin_bounded()?;
-        let stdout = io::stdout();
-        let mut out = stdout.lock();
-        // architecture-1: bare `?` preserves the `io::Error` as the chain head
-        // so `is_broken_pipe_chain` at the top-level boundary can detect EPIPE
-        // and exit 141 instead of 1.
-        out.write_all(stdin_buf.as_bytes())?;
+        let mut out = io::stdout().lock();
+        super::copy_stdin_raw(io::stdin().lock(), &mut out)?;
         return Ok(ExitCode::SUCCESS);
     }
 

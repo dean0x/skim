@@ -44,7 +44,9 @@ impl Fixture {
     }
 
     fn command(&self) -> assert_cmd::Command {
-        common::skim_sandboxed(self.home.path())
+        let mut cmd = common::skim_sandboxed(self.home.path());
+        cmd.env("PATH", common::hermetic_path());
+        cmd
     }
 
     fn add(&mut self, path: String, source: &str) {
@@ -135,6 +137,61 @@ fn cut_fixture() -> Fixture {
         fixture.add(format!("{dir}/file_{i:03}.rs"), &source);
     }
     fixture
+}
+
+fn fill_fixture() -> Fixture {
+    let mut fixture = Fixture::new(0, 0);
+    for file in 0..244 {
+        let source = if file < 20 {
+            "pub type Small = u8;\n".to_owned()
+        } else {
+            (0..8)
+                .map(|record| {
+                    format!(
+                        "pub struct Model{file:03}Variant{record:03}WithALongDescriptiveTypeName {{\n    pub value: i32,\n    pub label: String,\n}}\n"
+                    )
+                })
+                .collect()
+        };
+        fixture.add(
+            format!("src/module_{file:03}_definitions/file_{file:03}.rs"),
+            &source,
+        );
+    }
+    fixture
+}
+
+fn run_fill_fixture() -> Output {
+    let fixture = fill_fixture();
+    run(fixture.command().args(["--no-cache", "src"]))
+}
+
+// Release measurements on this fixture: 17,519 to 28,816 characters and
+// 20 to 136 files with content. Keep at least 90% of each measured gain.
+const MIN_FILL_CHARS: usize = 17_519 + (28_816 - 17_519) * 9 / 10;
+const MIN_FILL_FILES: usize = 20 + (136 - 20) * 9 / 10;
+
+#[test]
+fn default_cut_uses_more_of_the_character_limit() {
+    let output = run_fill_fixture();
+    let used = stdout(&output).chars().count() + bounded_notice(&output).chars().count();
+    assert!(used >= MIN_FILL_CHARS, "used {used} of {LIMIT} characters");
+}
+
+#[test]
+fn default_cut_shows_content_in_more_files() {
+    let output = run_fill_fixture();
+    let with_content = blocks(stdout(&output))
+        .iter()
+        .filter(|(_, body)| {
+            body.lines()
+                .any(|line| !line.trim().is_empty() && !line.starts_with("// ... ("))
+        })
+        .count();
+    assert!(
+        with_content >= MIN_FILL_FILES,
+        "{with_content} files have content"
+    );
 }
 
 fn assert_omissions(fixture: &Fixture, output: &Output, shown: usize) {
@@ -280,6 +337,95 @@ fn exact_character_boundary_keeps_limit_minus_one_but_not_limit() {
             }
         }
     }
+}
+
+#[test]
+fn final_newline_counts_at_the_strict_run_boundary() {
+    for target in [LIMIT - 1, LIMIT] {
+        let mut fixture = Fixture::new(2, 10);
+        pad_to(&mut fixture, target, 'x');
+        let path = fixture.home.path().join("zz_pad.txt");
+        let terminated = fs::read_to_string(&path).unwrap();
+        fs::write(&path, terminated.strip_suffix('\n').unwrap()).unwrap();
+        let typed = fixture.run(&["--mode=structure"]);
+        assert_eq!(total_chars(&typed), target - 1);
+        let default = fixture.run(&[]);
+        if target < LIMIT {
+            assert_eq!(stdout(&default), format!("{}\n", stdout(&typed)));
+            assert_eq!(default.stderr, typed.stderr);
+        } else {
+            assert!(bounded_notice(&default).contains("stepped down from structure"));
+            assert!(stdout(&default).ends_with('\n'));
+        }
+    }
+}
+
+#[test]
+fn directory_rung_fit_ends_in_newline_without_omissions() {
+    let mut fixture = Fixture::new(0, 0);
+    for index in 0..2 {
+        let source = (0..250)
+            .map(|i| {
+                format!(
+                    "/// {}\npub fn f{i}() {{ let _ = 42; }}\n",
+                    "doc ".repeat(20)
+                )
+            })
+            .collect::<String>();
+        fixture.add(format!("input/a{index}.rs"), &source);
+    }
+    fixture.add("input/zz.rs".into(), "const END: &str = \"unbroken tail\";");
+    let output = run(fixture.command().args(["--no-cache", "input"]));
+    let notice = bounded_notice(&output);
+    assert!(notice.contains("stepped down from structure"));
+    assert!(!notice.contains("is cut") && !notice.contains("are cut"));
+    assert!(!notice.contains("omitted"));
+    assert!(stdout(&output).ends_with("unbroken tail\";\n"));
+}
+
+#[test]
+fn directory_cut_ends_in_newline_without_omissions() {
+    let mut fixture = Fixture::new(0, 0);
+    let source = (0..2_000)
+        .map(|i| format!("pub fn unique_function_with_a_long_name_{i}() {{ let _ = 42; }}\n"))
+        .collect::<String>();
+    fixture.add("input/a.rs".into(), &source);
+    fixture.add("input/zz.rs".into(), "const END: &str = \"unbroken tail\";");
+    let output = run(fixture.command().args(["--no-cache", "input"]));
+    let notice = bounded_notice(&output);
+    assert!(notice.contains("1 file is cut") && !notice.contains("omitted"));
+    assert!(stdout(&output).ends_with("unbroken tail\";\n"));
+}
+
+#[test]
+fn headerless_bodies_stay_on_separate_lines_in_every_mode() {
+    let mut fixture = Fixture::new(0, 0);
+    fixture.add("a.txt".into(), "alpha");
+    fixture.add("b.txt".into(), "bravo");
+    for mode in [
+        "full",
+        "minimal",
+        "pseudo",
+        "structure",
+        "signatures",
+        "types",
+    ] {
+        let output = fixture.run(&["--no-header", "--mode", mode]);
+        assert_eq!(stdout(&output), "alpha\nbravo", "{mode}");
+    }
+    for flag in ["--max-lines", "--last-lines"] {
+        let output = fixture.run(&["--no-header", flag, "2"]);
+        assert_eq!(stdout(&output), "alpha\nbravo", "{flag}");
+    }
+    assert_eq!(stdout(&fixture.run(&["--no-header"])), "alpha\nbravo\n");
+    assert_eq!(
+        stdout(&fixture.run(&["--no-header", "--passthrough"])),
+        "alphabravo"
+    );
+    assert_eq!(
+        stdout(&fixture.run(&["--mode=full"])),
+        "// a.txt\nalpha\n// b.txt\nbravo"
+    );
 }
 
 #[test]
@@ -653,7 +799,8 @@ fn deep_paths_do_not_charge_cut_clauses_to_the_signatures_rung() {
         "{notice}"
     );
     assert!(!notice.contains("omitted"));
-    assert_eq!(stdout(&output), stdout(&signatures));
+    assert!(!stdout(&signatures).ends_with('\n'));
+    assert_eq!(stdout(&output), format!("{}\n", stdout(&signatures)));
 }
 
 #[test]

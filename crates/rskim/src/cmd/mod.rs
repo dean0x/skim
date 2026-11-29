@@ -88,6 +88,7 @@ mod search;
 mod session;
 pub(crate) mod session_sidecar;
 mod stats;
+mod stdin_wait;
 pub(crate) mod test;
 pub(crate) mod ux;
 
@@ -146,7 +147,8 @@ use std::sync::LazyLock;
 /// Note: this is a generic predicate shared by every tool family that supports
 /// piped stdin (test, lint, infra, pkg, gh). The `run` exception's rationale is
 /// rooted in test-runner semantics, but the check is applied uniformly wherever
-/// stdin-eligibility is decided.
+/// stdin-eligibility is decided. This predicate does not wait for input.
+/// Read-only query routes apply their readiness window after this check.
 pub(crate) fn should_read_stdin(args: &[String]) -> bool {
     use std::io::IsTerminal;
     let no_real_args = args.is_empty() || (args.len() == 1 && args[0] == "run");
@@ -248,6 +250,15 @@ pub(crate) fn read_stdin_bounded() -> anyhow::Result<String> {
 // ============================================================================
 // SKIM_PASSTHROUGH helpers
 // ============================================================================
+
+/// Stream raw stdin with bounded memory, without a size cap or UTF-8 conversion.
+///
+/// Flush stdout so a short final write also reports a closed pipe. Preserve the
+/// I/O error so the main entry point can return the pipe-closed exit code.
+pub(crate) fn copy_stdin_raw(mut input: impl Read, out: &mut impl io::Write) -> io::Result<()> {
+    io::copy(&mut input, out)?;
+    out.flush()
+}
 
 /// Check if `SKIM_PASSTHROUGH` is set to a truthy value (`1`, `true`, or `yes`,
 /// case-insensitive).
@@ -366,6 +377,15 @@ pub(crate) fn user_has_flag(args: &[String], flags: &[&str]) -> bool {
             a == flag || (a.starts_with(flag) && a.as_bytes().get(flag.len()) == Some(&b'='))
         })
     })
+}
+
+/// Match exact help flags before `--`; later tokens belong to the tool.
+/// Callers decide whether an empty argument list also requests help.
+#[must_use]
+pub(crate) fn wants_skim_help(args: &[String]) -> bool {
+    rewrite::args_before_separator(args)
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
 }
 
 /// Extract the `--show-stats` flag from args, returning filtered args and whether
@@ -493,6 +513,23 @@ pub(crate) fn is_repo_relative_safe(rel: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_wants_skim_help_matches_exact_flags_before_separator() {
+        for (args, expected) in [
+            (&[][..], false),
+            (&["--"][..], false),
+            (&["--help"][..], true),
+            (&["run", "-h", "--", "file"][..], true),
+            (&["run", "--help", "--", "file"][..], true),
+            (&["--", "--help"][..], false),
+            (&["run", "--", "-h"][..], false),
+            (&["--help=value", "-h=value"][..], false),
+        ] {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            assert_eq!(wants_skim_help(&args), expected, "{args:?}");
+        }
+    }
 
     // ========================================================================
     // check_passthrough_value / stderr hint guard
@@ -684,14 +721,18 @@ mod tests {
 
     #[test]
     fn test_read_bounded_invalid_utf8_falls_back_to_lossy() {
-        // 0xFF is not valid UTF-8; the function must fall back to lossy
-        // conversion and include the U+FFFD replacement character.
-        let data: &[u8] = &[0xFF, 0xFE, b'o', b'k'];
+        let data: &[u8] = b"\xff\xfeok";
         let result = read_bounded(data, 1024).unwrap();
-        assert!(
-            result.contains('\u{FFFD}'),
-            "expected U+FFFD replacement, got: {result:?}"
-        );
+        assert_eq!(result, "\u{FFFD}\u{FFFD}ok");
+    }
+
+    #[test]
+    fn test_copy_stdin_raw_preserves_valid_and_invalid_utf8() {
+        for input in ["café\r\nlog".as_bytes(), b"caf\xe9\r\n\0log"] {
+            let mut out = Vec::new();
+            copy_stdin_raw(input, &mut out).unwrap();
+            assert_eq!(out, input);
+        }
     }
 
     #[test]

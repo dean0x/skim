@@ -32,7 +32,7 @@ pub(crate) fn run(
     json_output: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if args.is_empty() || crate::cmd::wants_skim_help(args) {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }
@@ -87,6 +87,7 @@ fn run_install(
         super::PkgSubcommandConfig {
             program: "pnpm",
             subcommand: "install",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],
@@ -166,6 +167,7 @@ fn run_audit(
         super::PkgSubcommandConfig {
             program: "pnpm",
             subcommand: "audit",
+            stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],
@@ -268,6 +270,7 @@ fn run_outdated(
         super::PkgSubcommandConfig {
             program: "pnpm",
             subcommand: "outdated",
+            stdin: crate::cmd::stdin_wait::StdinRead::IfReady,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],

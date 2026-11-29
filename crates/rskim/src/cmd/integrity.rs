@@ -15,9 +15,11 @@
 
 use anyhow::Context;
 use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::cmd::safe_fs;
+use crate::cmd::safe_fs::{self, ReadFailure};
 
 /// Compute SHA-256 hash of file contents, returning the hex-encoded digest.
 ///
@@ -31,6 +33,42 @@ pub(crate) fn compute_file_hash(path: &Path) -> anyhow::Result<String> {
     hasher.update(&contents);
     let result = hasher.finalize();
     Ok(format!("{:x}", result))
+}
+
+/// Compare the contents of two regular files at canonical paths.
+///
+/// Check sizes on the open handles before the hash reads. Stream equal-size
+/// files so the memory cost does not grow with the size of either binary.
+/// An open, inspection, or read failure cannot prove equality.
+#[must_use = "a read error does not prove the files are equal"]
+pub(crate) fn same_file_contents(left: &Path, right: &Path) -> Result<bool, ReadFailure> {
+    let left = safe_fs::open_no_follow(left)?;
+    let right = safe_fs::open_no_follow(right)?;
+    let left_meta = left.metadata().map_err(ReadFailure::Inspect)?;
+    let right_meta = right.metadata().map_err(ReadFailure::Inspect)?;
+    if !left_meta.is_file() || !right_meta.is_file() {
+        return Err(ReadFailure::NotRegular);
+    }
+    let size = left_meta.len();
+    if size != right_meta.len() {
+        return Ok(false);
+    }
+    let left_hash = stream_file_hash(left, size).map_err(ReadFailure::Read)?;
+    let right_hash = stream_file_hash(right, size).map_err(ReadFailure::Read)?;
+    Ok(left_hash == right_hash)
+}
+
+/// Read at most one byte past the inspected size. Reject a change in length.
+fn stream_file_hash(file: File, size: u64) -> io::Result<sha2::digest::Output<Sha256>> {
+    let mut hash = Sha256::new();
+    let count = io::copy(&mut file.take(size.saturating_add(1)), &mut hash)?;
+    if count != size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file length changed during hash read",
+        ));
+    }
+    Ok(hash.finalize())
 }
 
 /// Write a hash manifest for an agent's hook script atomically.

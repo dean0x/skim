@@ -1,4 +1,6 @@
 //! Default single-input views stay below the character limit, notice included.
+mod common;
+
 use assert_cmd::Command;
 use std::fs;
 use std::path::Path;
@@ -7,16 +9,16 @@ use tempfile::TempDir;
 const LIMIT: usize = 29_000;
 
 fn skim_cmd(cache: &Path) -> Command {
-    Command::from_std(skim_std_cmd(cache))
+    let mut cmd = common::skim_sandboxed(cache);
+    cmd.env("PATH", common::hermetic_path())
+        .env("SKIM_CACHE_DIR", cache);
+    cmd
 }
 
 fn skim_std_cmd(cache: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin!("skim"));
-    cmd.env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_REWRITTEN_FROM")
-        .env_remove("SKIM_DEBUG")
-        .env("SKIM_CACHE_DIR", cache)
-        .env("SKIM_DISABLE_ANALYTICS", "1");
+    let mut cmd = common::skim_sandboxed_std(cache, &common::skim_bin());
+    cmd.env("PATH", common::hermetic_path())
+        .env("SKIM_CACHE_DIR", cache);
     cmd
 }
 
@@ -102,16 +104,70 @@ fn over_structure(home: &Path, file: &Path, source: &str, args: &[&str]) -> Stre
 }
 
 #[test]
+fn default_file_and_stdin_end_transformed_views_but_preserve_raw_bytes() {
+    let source = functions(2, false).trim_end_matches('\n').to_owned();
+    let (home, file) = fixture("without_newline.rs", &source);
+    let typed = run(home.path(), &file, &["--mode=structure"]);
+    assert_ne!(typed.out, source);
+    assert!(!typed.out.ends_with('\n'));
+    let default = run(home.path(), &file, &[]);
+    let expected = format!("{}\n", typed.out);
+    assert_eq!(default.out, expected);
+    assert_eq!(run(home.path(), &file, &[]), default, "warm cache");
+    assert_eq!(
+        stdin(home.path(), &source, &["--language=rust"]).out,
+        expected
+    );
+    assert_eq!(run(home.path(), &file, &["--passthrough"]).out, source);
+    assert_eq!(stdin(home.path(), &source, &["--passthrough"]).out, source);
+    assert_eq!(
+        stdin(home.path(), "unlabelled plain text", &[]).out,
+        "unlabelled plain text"
+    );
+}
+
+#[test]
+fn final_newline_counts_at_the_strict_single_input_boundary() {
+    let base = format!("{}const PAD: &str = \"\";", functions(2, false));
+    let (home, file) = fixture("boundary.rs", &base);
+    let args = ["--mode=structure", "--no-cache"];
+    let typed = run(home.path(), &file, &args);
+    let base_count = typed.out.chars().count() + typed.err.chars().count();
+    for target in [LIMIT - 1, LIMIT] {
+        let padding = "é".repeat(target - 1 - base_count);
+        let source = base.replace("\"\"", &format!("\"{padding}\""));
+        fs::write(&file, &source).unwrap();
+        let typed = run(home.path(), &file, &args);
+        assert!(!typed.out.ends_with('\n'));
+        assert_eq!(
+            typed.out.chars().count() + typed.err.chars().count(),
+            target - 1
+        );
+        let default = run(home.path(), &file, &["--no-cache"]);
+        let piped = stdin(home.path(), &source, &["--language=rust"]);
+        if target < LIMIT {
+            let expected = format!("{}\n", typed.out);
+            assert_eq!(default.out, expected);
+            assert_eq!(piped.out, expected);
+        } else {
+            for view in [&default, &piped] {
+                bounded(view);
+                assert!(view.out.ends_with('\n'));
+            }
+        }
+    }
+}
+
+#[test]
 fn default_steps_to_signatures_with_one_exact_notice() {
     let source = functions(100, true).replace("Documentation_", "probe_word_unique_");
     let (home, file) = fixture("probe_word_unique.rs", &source);
     let typed = over_structure(home.path(), &file, &source, &[]);
     let view = run(home.path(), &file, &[]);
     bounded(&view);
-    assert_eq!(
-        view.out,
-        run(home.path(), &file, &["--mode=signatures"]).out
-    );
+    let signatures = run(home.path(), &file, &["--mode=signatures"]);
+    assert!(!signatures.out.ends_with('\n'));
+    assert_eq!(view.out, format!("{}\n", signatures.out));
     assert_eq!(
         view.err,
         format!(
@@ -156,7 +212,9 @@ fn default_steps_to_types_when_signatures_exceed_the_limit() {
     );
     let view = run(home.path(), &file, &[]);
     bounded(&view);
-    assert_eq!(view.out, run(home.path(), &file, &["--mode=types"]).out);
+    let types = run(home.path(), &file, &["--mode=types"]);
+    assert!(!types.out.ends_with('\n'));
+    assert_eq!(view.out, format!("{}\n", types.out));
     assert!(
         view.err
             .starts_with("[skim] types view: all but types removed;")
@@ -173,10 +231,9 @@ fn line_prefixes_can_trigger_the_bound() {
     let view = run(home.path(), &file, &["-n"]);
     bounded(&view);
     assert!(view.err.starts_with("[skim] signatures view:"));
-    assert_eq!(
-        view.out,
-        run(home.path(), &file, &["--mode=signatures", "-n"]).out
-    );
+    let signatures = run(home.path(), &file, &["--mode=signatures", "-n"]);
+    assert!(!signatures.out.ends_with('\n'));
+    assert_eq!(view.out, format!("{}\n", signatures.out));
 }
 
 #[test]
@@ -386,6 +443,150 @@ fn unknown_file_and_stdin_cut_raw_with_exact_counts() {
             source.lines().count() - (view.out.lines().count() - 1)
         );
     }
+}
+
+const CR_LINES: usize = 2000;
+const CR_SEGMENT: &str = "unknown source line with no grammar\r";
+
+fn assert_cr_raw_cut(source: &str, view: &Streams) {
+    bounded(view);
+    let (kept, marker) = view
+        .out
+        .rsplit_once('\r')
+        .expect("keep at least one CR line");
+    assert!(source.starts_with(&view.out[..kept.len() + 1]));
+    assert!(marker.starts_with("# ... ("));
+    assert!(marker.ends_with('\n'));
+    let kept_count = kept.split('\r').count();
+    assert_eq!(hidden_count(marker), CR_LINES - kept_count);
+}
+
+#[test]
+fn default_cr_only_file_keeps_a_byte_prefix_and_counts_hidden_segments() {
+    let source = CR_SEGMENT.repeat(CR_LINES);
+    let (home, file) = fixture("raw.unknown", &source);
+    let cold = run(home.path(), &file, &[]);
+    assert_cr_raw_cut(&source, &cold);
+    assert_eq!(run(home.path(), &file, &[]), cold);
+}
+
+#[test]
+fn raw_cut_keeps_the_penultimate_segment_when_only_the_last_is_too_long() {
+    let home = TempDir::new().unwrap();
+    for eol in ["\r", "\n", "\r\n"] {
+        let prefix = format!("first{eol}second{eol}");
+        let source = format!("{prefix}{}", "x".repeat(LIMIT));
+        let view = stdin(home.path(), &source, &[]);
+        bounded(&view);
+        let marker = view
+            .out
+            .strip_prefix(&prefix)
+            .expect("keep both short lines");
+        assert_eq!(hidden_count(marker), 1);
+    }
+}
+
+#[test]
+fn default_cr_only_stdin_keeps_a_byte_prefix_and_counts_hidden_segments() {
+    let source = CR_SEGMENT.repeat(CR_LINES);
+    let home = TempDir::new().unwrap();
+    assert_cr_raw_cut(&source, &stdin(home.path(), &source, &[]));
+}
+
+fn assert_cr_code_cuts(source: &str, view_separator: char) {
+    let home = TempDir::new().unwrap();
+    let (types, ..) = rskim_core::transform_with_line_map(
+        source,
+        rskim_core::Language::Rust,
+        &rskim_core::TransformConfig::with_mode(rskim_core::Mode::Types),
+    )
+    .unwrap();
+    assert!(types.contains(view_separator));
+    assert!(!types.contains(if view_separator == '\r' { '\n' } else { '\r' }));
+    let total = types.split_terminator(view_separator).count();
+    assert!(total > 1 && types.chars().count() > LIMIT);
+    let default = stdin(home.path(), source, &["--language", "rust"]);
+    bounded(&default);
+    assert!(default.err.starts_with("[skim] types view:"));
+    let token = stdin(
+        home.path(),
+        source,
+        &["--language", "rust", "--tokens", "1000"],
+    );
+    assert!(token.err.contains("applying line truncation (types mode)"));
+    for view in [default, token] {
+        let (kept, marker) = view
+            .out
+            .trim_end_matches('\n')
+            .rsplit_once(view_separator)
+            .unwrap();
+        assert!(types.starts_with(&view.out[..kept.len() + 1]));
+        let kept = kept.split(view_separator).count();
+        assert!(kept < total);
+        assert_eq!(hidden_count(marker), total - kept);
+    }
+}
+
+#[test]
+fn cr_only_code_on_stdin_counts_hidden_lf_view_lines() {
+    let source: String = (0..2000)
+        .map(|i| {
+            format!("/* Source comment */\r/* More source text */\rpub type Alias_{i} = usize;\r")
+        })
+        .collect();
+    assert_cr_code_cuts(&source, '\n');
+}
+
+#[test]
+fn cr_only_code_on_stdin_counts_hidden_cr_view_lines() {
+    assert_cr_code_cuts(&fields().replace('\n', "\r"), '\r');
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_cr_only_line_limits_match_head_and_tail() {
+    let source = CR_SEGMENT.repeat(CR_LINES);
+    let (home, file) = fixture("raw.unknown", &source);
+    for (tool, flag) in [
+        ("/usr/bin/head", "--max-lines"),
+        ("/usr/bin/tail", "--last-lines"),
+    ] {
+        let raw = std::process::Command::new(tool)
+            .args(["-n", "2"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(raw.status.success());
+        assert_eq!(
+            run(home.path(), &file, &[flag, "2"]).out.as_bytes(),
+            raw.stdout
+        );
+        assert_eq!(
+            stdin(home.path(), &source, &[flag, "2"]).out.as_bytes(),
+            raw.stdout
+        );
+    }
+}
+
+#[test]
+fn default_numbered_cr_cut_preserves_terminators_and_counts_segments() {
+    let source = CR_SEGMENT.repeat(CR_LINES);
+    let (home, file) = fixture("raw.unknown", &source);
+    let view = run(home.path(), &file, &["-n"]);
+    bounded(&view);
+    let (kept, marker) = view
+        .out
+        .rsplit_once('\r')
+        .expect("keep at least one CR line");
+    for (i, line) in kept.split('\r').enumerate() {
+        assert_eq!(
+            line,
+            format!("{}\t{}", i + 1, CR_SEGMENT.trim_end_matches('\r'))
+        );
+    }
+    assert!(marker.starts_with("# ... ("));
+    assert!(marker.ends_with('\n'));
+    assert_eq!(hidden_count(marker), CR_LINES - kept.split('\r').count());
 }
 
 #[test]

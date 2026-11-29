@@ -5,7 +5,7 @@ description: "Use when changing --tokens for a file list or glob, the run planne
 category: domain-knowledge
 directories: [crates/rskim/src/multi.rs, crates/rskim/src/run_budget.rs, crates/rskim/src/cascade.rs, crates/rskim/src/process.rs, crates/rskim/src/output/mod.rs, crates/rskim/src/main.rs, crates/rskim/src/cmd/heatmap/map.rs, crates/rskim/src/cmd/heatmap/mod.rs, crates/rskim/tests/]
 created: 2026-11-18
-updated: 2026-11-24
+updated: 2026-11-29
 ---
 
 # Multi-file --tokens run budget and the shared run-budget planner
@@ -15,7 +15,7 @@ updated: 2026-11-24
 - **KB-INV-1** One `--tokens N` budget covers the exact final stdout of a multi-file run: headers, `-n` numbers and markers. stderr is not counted. `cli_tokens_run_budget` counts the captured stdout with the same cl100k counter.
 - **KB-INV-2** `run_budget_applies` is token-only: it is true when `batch` and a token budget are set. It selects `RunBudget::Tokens` and gives the run stage the `--tokens` stderr lines. A default batch selects `RunBudget::Chars` instead. `process_files` resolves the budget once; `RunBudget` lives in `output/mod.rs`.
 - **KB-INV-3** Only the multi-file options set `batch`. Single-file and stdin reads keep the per-file cascade and its stderr lines. They never take the run stage.
-- **KB-INV-4** A run that fits N writes the same stdout bytes as before the run stage. `RUN_SUM_STOP_FACTOR` and `MAX_DROP_RETRIES` bound the extra work. The goldens in `tests/fixtures/tokens_run_budget/` pin the bytes.
+- **KB-INV-4** A fitting token run writes the same stdout as the stream writer. The goldens in `tests/fixtures/tokens_run_budget/` pin the bytes with headers. `RUN_SUM_STOP_FACTOR` and `MAX_DROP_RETRIES` bound the extra work.
 - **KB-INV-5** Step-down follows the cascade order from the start mode, one mode for the whole run. The walk skips a rung only when that rung empties every body that pass 1 left non-empty.
 - **KB-INV-6** `write_run` writes the exact string whose joined count passed. No second assembly exists. `piece_prefix` builds the header bytes for the streaming writer and the run stage.
 - **KB-INV-7** A changed run prints exactly one run notice on stderr, and it replaces the aggregate notice. A run that fits prints the aggregate notice as before.
@@ -23,10 +23,12 @@ updated: 2026-11-24
 - **KB-INV-9** Exit is 0 for a cut or an omission. The run fails only when every file fails. The notice total counts successes only.
 - **KB-INV-10** Output is the same for any `--jobs` value. An explicit list keeps command-line order. Each glob or folder is sorted by path inside its own argument. A direct list compares resolved path text and keeps the first match. `z.ts` and `./z.ts` count as two paths. Rewritten `cat`, `head`, and `tail` keep repeated operands. `process_files` uses one rayon pool for plan and stats counts.
 - **KB-INV-11** A run-level cut is never cached. Only plain `--mode m` rung results enter the cache. A warm run gives the same stdout and stderr as the cold run.
-- **KB-INV-12** Budget arithmetic saturates. A missing count means over budget (`usize::MAX`). No content candidate leaves the planner without an exact count or a byte bound. A failed count at any planner stage gives the trailer-only result, for a multi-file run as for any other caller.
+- **KB-INV-12** Budget arithmetic saturates. No content candidate leaves the planner without an accepted exact count or byte bound. A failed count on the primary plan gives the trailer-only result. A failed count on a speculative change does not invalidate the prior plan.
 - **KB-INV-13** `plan_cut_with_trailer` is the one planner core. The caller gives the budget kind, the counter, a trailer-line function and a lazy trailer-cost function. `plan_cut` and `plan_char_cut` are the multi-file callers with `run_trailer_line`, and `set_fits` stays the count-free fit rule. Their output bytes did not change when the core took a caller trailer.
 - **KB-INV-14** `skim heatmap --map` is the second caller. Every map piece is `Fixed` with floor equal to count. The first piece is the header, not a file. The trailer says `[skim] S of T files`, with S as kept pieces minus the header. If the header is over the budget or any count fails, stdout is the trailer-only line. A heuristic count is refused: `map_token_count` returns no count until cl100k is ready.
-- **KB-AP-1** Do not print a candidate that the exact count did not accept. The planner returns the trailer only after the retries fail, or at once when a count fails.
+- **KB-INV-15** `piece_separator` adds LF between bodies if the next prefix is empty and the preceding output does not end with LF. The stream writer and the planner use it. Count the separator in the byte bound and in the exact join. Only a character run adds a final LF when there is no trailer.
+- **KB-INV-16** Only character runs reuse unused cut shares. Give each cut file room for one more line if it fits, then give the rest of the space in run order. Use at most two rounds. Keep the last accepted body if a re-cut fails or does not add content. Keep the final exact check and `seal_run`.
+- **KB-AP-1** Do not print a candidate without an accepted count or byte bound. Outside a speculative character re-cut, a failed planner count gives the trailer only. A failed speculative re-cut does not replace the prior body.
 - **KB-AP-2** Do not add a per-file cascade stderr line to a multi-file `--tokens` run. Pass 1 uses `CascadeLines::Quiet`. The run notice carries the remedy.
 - **KB-AP-3** Do not cut a `Fixed` body. In a token run, retained pass-1 bodies and line-bound bodies stay whole or are omitted. A character run can cut retained pass-1 bodies.
 - **KB-AP-4** Do not add a second notice type. The run notice shares one line builder with the default bounded notice. Do not charge it to an analytics row.
@@ -48,10 +50,10 @@ The planner in `run_budget.rs` has a second caller: `skim heatmap --map` (`cmd/h
 `prepare_results` in `multi.rs` is the entry. It runs in the pool that `process_files` builds.
 
 1. **Pass 1.** `process_file` runs for each path with the real options. Each success gets a `Fixed` piece that borrows the pass-1 body. Character piece counts add the prefix and body counts. Token piece counts use the joined text.
-2. **Fit test.** `select_run` calls `set_fits` on the pass-1 set. A set that fits goes out unchanged, with the aggregate notice as before.
-3. **Rung walk.** `walk_rungs` (from `cascade.rs`) goes over the modes after the start mode. For each rung, `run_rung` with `RungKind::Probe` transforms every file with `token_budget: None`. It stops counting when one piece is over N or the running sum is over 2N. Workers still transform after the stop, because the empty test needs every body.
-4. **Cut base.** When no rung fits, reuse the last non-empty probe if it is complete. If it is incomplete, rebuild that rung with `RungKind::CutBase`. If no probe gives a cut base, use the start mode. Each worker pre-cuts only cuttable bodies over N.
-5. **Plan.** `plan_cut` (or `plan_char_cut`) in `run_budget.rs` chooses how many files stay (`kept_prefix`). It splits the budget with `shares` (max-min). It cuts over-share bodies that permit cuts, then counts the joined string.
+2. **Fit test.** `select_run` calls `set_fits` on the pass-1 set. A set that fits keeps its bodies and uses the aggregate notice.
+3. **Rung walk.** `walk_rungs` (from `cascade.rs`) tries modes after the start mode. For each rung, `run_rung` with `RungKind::Probe` transforms every file with `token_budget: None`. The count stops when one piece is over N or the sum is over 2N. Workers still transform because the empty test needs every body.
+4. **Cut base.** When no rung fits, reuse the complete last non-empty probe or rebuild it with `RungKind::CutBase`. If no probe gives a cut base, use the start mode. Each worker pre-cuts only cuttable bodies over N.
+5. **Plan.** `plan_cut` or `plan_char_cut` selects the `kept_prefix`. `shares` splits the budget (max-min), then workers cut bodies that exceed their share. Character plans reuse spare shares before the last exact count.
 6. **Write.** `write_run` writes the accepted string. Error lines, the notice, stats and analytics follow, from the final bodies.
 
 `final_results` uses the final bodies and clears stale token counts for a changed run. Stats and analytics still count tokens. Omitted files get no row, and both notice columns stay NULL for shown files.
@@ -69,13 +71,14 @@ The limits saturate and satisfy `cut <= rung <= fit`. `seal_run` checks the exac
 ## Planner rules (`run_budget.rs`)
 
 - **`Body`** has three forms. `Whole` can be cut. `PreCut` stores the worker's kept lines, its own marker, the total view lines and the marked count. `Fixed` keeps the body as-is, or the planner omits it.
-- **`set_fits`** is the one fit rule for pass 1 and every rung. A set whose bytes are at most N fits with no count. Otherwise it fails when a piece count is over N or the sum is over `RUN_SUM_STOP_FACTOR` times N. If neither fails, one exact count of the joined string decides. A failed count means no fit.
+- **`set_fits`** is the one fit rule for pass 1 and every rung. Its byte bound includes each join and final LF that applies. A set of at most N bytes fits with no count. Otherwise it fails when a piece count is over N or the sum is over `RUN_SUM_STOP_FACTOR` times N. If neither fails, one exact count of the joined string decides. A failed count means no fit.
 - **`plan_cut_with_trailer`** is the core. `plan_cut` (tokens) and `plan_char_cut` (characters) call it with `run_trailer_line` and a trailer cost of `trailer_cost(pieces.len(), count)`. The caller gives `trailer_line(kept, total)`, which returns a line with a final newline or `None`, and `reserve`, which returns the budget cost of the widest trailer (`usize::MAX` if its count fails). The kept and total counts can include a header piece.
 - **Full-set check first.** The planner tries the full set with the full trailer through the same fit rule, including the trailer bytes and its separator newline. `reserve` is lazy: the planner calls it only after this check misses. A full set with no trailer (`None`) needs no reserve.
 - **`kept_prefix`** sums file floors in run order. A `Fixed` floor is the full piece count. Other floors use the lesser of the whole piece and its prefix plus the shortest available marker. If all character floors fit and the full set has no trailer, no trailer reserve is necessary. Otherwise the planner reserves the trailer with its widest numbers and, for characters, its join newline. Token runs always reserve the trailer for prefix selection. A kept prefix of zero gives the trailer-only result.
 - **Cuts** count hidden view lines (`ViewLines`). A `PreCut` body whose marked count fits its share keeps the worker marker as it is. Otherwise the core cuts `kept` again with `SourceTotal(total_view_lines)`. A `Fixed` body is never cut, so a caller with only `Fixed` pieces gets keep-or-drop.
+- **Character fill.** Workers price and re-cut candidates in the caller's Rayon pool. Grants follow run order, not worker order. Accept a round only if its exact join fits. Token and map runs do not use this step.
 - **Retries.** If the exact count is over N, the planner drops the last kept file, at most `MAX_DROP_RETRIES` times. Then it returns the trailer only.
-- **Failed count.** A failed count gives the trailer-only result at once: in the full-set check, in `shares`, in a worker cut, or in the join count of the retry loop. The planner does not drop a file after a failed count. `failed_counter_returns_only_the_trailer`, `failed_cut_count_returns_the_caller_trailer_without_a_drop` and `caller_trailer_does_not_require_another_count_if_the_first_count_fails` pin this.
+- **Failed count.** A failed count in the full-set check, `shares`, the initial worker cut or the final join gives only the trailer. The planner does not drop a file after such a failure. A failure in the optional character fill keeps the last accepted output.
 - **Floor.** When N is below the trailer cost, stdout is the trailer line only. This is the one case where stdout can be over N. `--tokens 0` and values over `MAX_TOKEN_BUDGET` are still usage errors.
 
 ## Second caller: `skim heatmap --map` (`cmd/heatmap/map.rs`)
@@ -104,11 +107,13 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 
 `SKIM_PASSTHROUGH=1` or `--passthrough` serves raw bytes in run order with no headers, view notice or size limit. It bypasses the run budget. `resolve_explicit_paths` shares command-line order, first-occurrence duplicate removal and path diagnostics with the transform path for a list.
 
+`is_glob_arg` gives an existing literal path priority, even if it contains glob characters. This rule also applies to the single-input and symbol routes. The glob path keeps its own pattern checks. A no-match glob suggests `--no-ignore` only if a second walk finds a match without ignore rules. That walk (`probe_no_ignore_hint` in `multi.rs`) stops at `MAX_PROBE_ENTRIES` (10,000). If the cap stops it before a match, the error says that the check stopped and suggests `--no-ignore`; a complete walk with no match prints no hint.
+
 `passthrough_paths` serves the resolved paths for a list, directory or glob. It reports each input error and continues. If at least one file succeeds, the exit code is 0. A non-empty set in which every file fails exits 1. An empty set exits 0; a glob with no matches still fails during path resolution. An output error stops the run. A closed stdout pipe exits 141 on Unix.
 
 ## Anti-Patterns
 
-**KB-AP-1.** The 2N stop and the byte-length shortcut only reject or accept early. The exact count of the joined string is the last check. BPE joins can add tokens, so a sum of piece counts is not a bound. `joined_overcounts_stop_after_three_drops` pins the retry count. A failed count is not a retry case: the planner returns the trailer only and never prints content it could not count. In the map, `test_piece_count_failure_discards_all_map_content` and `test_exact_join_count_failure_discards_all_map_content` pin this.
+**KB-AP-1.** BPE joins can add tokens, so a sum of piece counts is not a bound. The exact count of the joined string is the last check. `joined_overcounts_stop_after_three_drops` tests the retry limit. A failed count on the primary plan returns the trailer only. A failed count in the optional character fill keeps the prior body or round. In the map, `test_piece_count_failure_discards_all_map_content` and `test_exact_join_count_failure_discards_all_map_content` test the trailer fallback.
 
 **KB-AP-2.** `cascade_for_token_budget` prints in its fit arm, in `fallback_line_truncate` and in the serde cascade. A multi-file pass 1 calls it, so the call must be quiet. Stdout bytes and the returned mode are equal for `Print` and `Quiet`. The cascade tests cover each arm. The count-failure warning always prints.
 
@@ -136,7 +141,7 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 
 **KB-INV-7.** The aggregate notice counts all paths. The run notice counts successes. Both are correct for their own case. A cold fitting run no longer names the stepped-down view of one file, because the per-file lines stop.
 
-**KB-INV-8.** The trailer keeps the shared marker form, with a dash and "1 files" for one file. It also prints with `--no-header`. A body with no final newline gets a newline before the trailer.
+**KB-INV-8, KB-INV-15.** The trailer keeps the shared marker form, with a dash and "1 files" for one file. It also prints with `--no-header`. If the preceding body has no final LF, add one before the trailer in either budget. Without a trailer, do not add a final LF to token or typed output.
 
 **KB-INV-12, KB-INV-13.** The trailer-only result is the planner's own fail-closed path: `trailer_only` calls `trailer_line(0, total)` and returns an empty body list with `omitted` equal to the piece count. A multi-file run gets it on a failed count too. The planner's `total` is the piece count. A caller whose pieces include a header must not copy that total into its trailer.
 

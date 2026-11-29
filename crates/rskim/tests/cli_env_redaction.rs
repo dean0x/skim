@@ -698,21 +698,58 @@ mod env_redaction {
         assert!(stdout.contains("fake-keep-me"), "got {stdout:?}");
     }
 
-    /// A help flag as the value of `-u` does not run the real `env`.
+    #[test]
+    fn env_and_printenv_forward_help_after_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            super::common::hermetic_path()
+        );
+        for tool in ["env", "printenv"] {
+            super::common::write_stub_script(
+                dir.path(),
+                tool,
+                "#!/bin/sh\nprintf 'tool rejected: <%s> <%s>\\n' \"$1\" \"$2\" >&2\nexit 1\n",
+            );
+            super::common::skim_sandboxed(dir.path())
+                .env("PATH", &path)
+                .env("SKIM_TEST_TOKEN", "fake-help-value-xyz")
+                .args([tool, "--", "--help"])
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr("tool rejected: <--> <--help>\n");
+        }
+    }
+
+    /// A help flag as the value of `-u` does not bypass the masked view.
     #[test]
     fn env_help_flag_as_option_value_is_masked_on_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        super::common::write_stub_script(
+            dir.path(),
+            "env",
+            "#!/bin/sh\nprintf 'SKIM_TEST_TOKEN=%s\\n' \"$SKIM_TEST_TOKEN\"\n",
+        );
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            super::common::hermetic_path()
+        );
         for spelling in [["-u", "-h"], ["-u", "--version"]] {
             let output = base_wrapper_cmd("env")
+                .current_dir(dir.path())
                 .args(spelling)
+                .env("PATH", &path)
                 .env("SKIM_TEST_TOKEN", "fake-help-value-xyz")
                 .stdin(Stdio::null())
                 .output()
                 .expect("skim binary must be spawnable");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !stdout.contains("fake-help-value-xyz"),
-                "env {spelling:?}: got {stdout:?}"
-            );
+            assert!(output.status.success(), "env {spelling:?}: {output:?}");
+            assert!(stdout.contains("SKIM_TEST_TOKEN=***"), "got {stdout:?}");
+            assert!(!stdout.contains("fake-help-value-xyz"), "got {stdout:?}");
         }
     }
 }

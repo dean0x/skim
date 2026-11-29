@@ -28,6 +28,7 @@ use crate::cmd::execution::{
 use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
+use crate::runner::{ChildStdin, Launch};
 
 /// Run a pure-passthrough file tool, streaming its stdout to skim's stdout.
 ///
@@ -67,7 +68,12 @@ pub(super) fn run_passthrough_streamed(
     spec: &PassthroughSpec<'_>,
     args: &[String],
     ctx: &RunContext,
+    stdin: ChildStdin,
 ) -> anyhow::Result<ExitCode> {
+    let launch = match Launch::resolve(spec.program, args) {
+        Ok(launch) => launch,
+        Err(gone) => return Ok(gone.report()),
+    };
     let start = Instant::now();
 
     // Parity with `ParseResult::emit_markers` on the buffered path: this family
@@ -78,9 +84,10 @@ pub(super) fn run_passthrough_streamed(
     let mut sink = BufWriter::with_capacity(PUMP_BUF_BYTES, io::stdout().lock());
     let outcome = stream_child(
         &StreamSpec {
-            program: spec.program,
-            args,
+            program: &launch.spawn,
+            args: &launch.argv,
             env_overrides: &[],
+            stdin,
         },
         &mut sink,
     )?;

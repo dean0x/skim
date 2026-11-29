@@ -124,15 +124,48 @@ fn test_directory_no_header_flag() {
 }
 
 #[test]
+fn literal_bracket_directory_works_in_explicit_list() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("[ab]")).unwrap();
+    fs::write(dir.path().join("[ab]/inside.ts"), "function inside() {}\n").unwrap();
+    fs::write(dir.path().join("extra.ts"), "function extra() {}\n").unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .args(["[ab]", "extra.ts"])
+        .assert()
+        .stdout(predicate::str::contains("function inside"))
+        .stdout(predicate::str::contains("function extra"))
+        .success();
+}
+
+#[test]
 fn test_directory_empty() {
     let temp_dir = TempDir::new().unwrap();
 
-    // Empty directory - no supported files
-    common::skim()
-        .arg(temp_dir.path())
+    common::skim_sandboxed(temp_dir.path())
+        .env("PATH", common::hermetic_path())
+        .arg(".")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No files found"));
+        .stderr(predicate::str::contains("No files found"))
+        .stderr(predicate::str::contains("--no-ignore").not());
+}
+
+#[test]
+fn empty_directory_in_list_has_no_ignore_hint() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    fs::write(dir.path().join("extra.ts"), "function extra() {}\n").unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .args(["empty", "extra.ts"])
+        .assert()
+        .stderr(predicate::str::contains(
+            "No files found in directory 'empty'",
+        ))
+        .stderr(predicate::str::contains("--no-ignore").not())
+        .stdout(predicate::str::contains("function extra"))
+        .success();
 }
 
 #[test]
@@ -560,10 +593,31 @@ fn test_directory_no_ignore_hint_in_error() {
     fs::write(temp_dir.path().join(".gitignore"), "*.ts\n").unwrap();
     fs::write(temp_dir.path().join("only.ts"), "function only() {}").unwrap();
 
-    common::skim()
-        .arg(temp_dir.path())
+    common::skim_sandboxed(temp_dir.path())
+        .env("PATH", common::hermetic_path())
+        .arg(".")
         .assert()
         .failure()
         .stderr(predicate::str::contains("No files found"))
         .stderr(predicate::str::contains("--no-ignore"));
+}
+
+#[test]
+fn ignored_file_in_list_directory_gives_ignore_hint() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "src/only.ts\n").unwrap();
+    fs::write(dir.path().join("src/only.ts"), "function only() {}\n").unwrap();
+    fs::write(dir.path().join("extra.ts"), "function extra() {}\n").unwrap();
+    common::skim_sandboxed(dir.path())
+        .env("PATH", common::hermetic_path())
+        .args(["src", "extra.ts"])
+        .assert()
+        .stderr(predicate::str::contains(
+            "No files found in directory 'src'",
+        ))
+        .stderr(predicate::str::contains("--no-ignore"))
+        .stdout(predicate::str::contains("function extra"))
+        .stdout(predicate::str::contains("function only").not())
+        .success();
 }

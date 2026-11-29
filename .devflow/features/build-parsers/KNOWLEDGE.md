@@ -30,22 +30,24 @@ referencedFiles:
   - crates/rskim/src/cmd/rewrite/hook.rs
   - crates/rskim/src/cmd/rewrite/types.rs
 created: 2026-05-14
-updated: 2026-11-12
-version: 20
+updated: 2026-11-29
+version: 21
 ---
 
 # Build Tool Output Parsers
 
 ## Rules
 
-The Rules below cover the npx project-local launcher and the rewrite facts it changed. The older Anti-Patterns and Gotchas sections stay the reference for the rest of the area.
+These rules cover the project-local npx launcher, help dispatch and stdin policy. See Anti-Patterns and Gotchas for other build parser rules.
 
 - **KB-INV-1** `--via-npx` is skim's own flag and exists on the explicit surface only. Only `dispatch_explicit` calls `take_via_npx`. The wrapper surface never reads the flag, so a link named for a tool cannot be sent to npx by an argument. The flag has one valid place: right after one of the tool's flag tails (`rules::npx_flag_tails`). Any other `--via-npx` stays in the tool's arguments.
-- **KB-INV-2** Every place that starts a child asks `Launch::resolve` first: `obtain_output` and `stream_passthrough_raw` in `execution.rs`, `run_parsed_command` in `build/mod.rs`, and `run_inherited_passthrough` in `dispatch.rs`. A new start site must do the same. Otherwise it ignores the npx request.
+- **KB-INV-2** Every place that starts a child asks `Launch::resolve` first: `obtain_output` and `stream_passthrough_raw` in `execution.rs`, `run_parsed_command` in `build/mod.rs`, `run_inherited_passthrough` in `dispatch.rs`, and `run_passthrough_streamed` in `file/passthrough_stream.rs`. A new start site must do the same. Otherwise it ignores the npx request.
 - **KB-INV-3** When the project-local bin is gone at start time, skim starts nothing: no `npx`, no bare tool. It prints an `error:` line and a `hint:` line and exits 127 (`LocalBinGone::report`).
 - **KB-INV-4** A failed npx start (non-zero exit or signal, and empty stdout) is npm's text. Both capture sites forward it raw with the same exit code, before `classify_exit` and before any parser: `obtain_output` and build `run_parsed_command`.
 - **KB-INV-5** The npx request is one process-wide `OnceLock` (`NPX_REQUEST` in `runner.rs`). Only `request_npx` sets it, only `dispatch_explicit` calls that, and only `Launch::resolve` reads it. No unit test sets the latch. Tests drive the pure `Launch::plan`.
 - **KB-INV-6** `RewriteResult.npx_tool` comes from `rules::npx_local_tool` (a rule in `NPX_LOCAL_BIN_RULES`). In a compound command only the first segment keeps it. A later `npx` segment stays as typed, because an earlier `cd` can move it out of the checked folder.
+- **KB-INV-7** `wants_skim_help` checks exact `--help` and `-h` tokens before `--`. The caller owns the empty-argument rule. File, infra and database handlers check only `--help`. A bare `--` as the first cargo argument goes to cargo unchanged.
+- **KB-INV-8** `should_read_stdin` decides filter eligibility; it does not wait. Only read-only query routes opt into `StdinRead::IfReady`. Other filters keep their read to EOF.
 - **KB-AP-1** Do not move a tool in `NpxTool` onto `RawFallback` (`run_tool_rerunnable`). `RawFallback::resolve` still starts the bare program and does not use `Launch`. It is safe only while these tools use `run_tool` or the build `run_parsed_command`. Today only `gh` uses the rerunnable path.
 - **KB-AP-2** Do not add an `npx <tool>` rule without a decision. Put it in `NPX_LOCAL_BIN_RULES`, or in the test-only `NPX_RULES_NOT_LOCAL_BIN` with a reason. `test_every_npx_rule_is_in_exactly_one_list` fails otherwise.
 - **KB-AP-3** Do not give the file system a tool name taken from command text. The name comes from `NpxTool::bin` only. Do not cache `local_node_bin`, and do not put its answer in the `program_resolves` cache: the answer depends on a folder and the folder can change.
@@ -520,7 +522,7 @@ Always use these functions — never construct elision notices inline. `elision_
 
 `CommandRunner` (in `crates/rskim/src/runner.rs`) is a **stateless unit struct** (`#[derive(Default)]`, `new()` takes no args). It imposes no internal wall-clock timeout. `run_with_env` blocks on a plain `wait()` until the child process exits naturally.
 
-**No timeout inside skim.** Callers that need a time bound must apply one externally:
+**No child runtime timeout in `CommandRunner`.** The query stdin window limits the wait before a child start, not the child's runtime. To bound the runtime, use an external control:
 - CI step timeout (GitHub Actions `timeout-minutes:`)
 - The shell `timeout(1)` utility
 - Agent tool timeout
@@ -561,7 +563,7 @@ Tests: `crates/rskim/tests/cli_npx_local_bin.rs` runs the built binary with a st
 Key design principles:
 - **Program-aware, not flag-generic.** Detection is keyed on specific program + flag combinations. Generic patterns like "any `-f` flag" would misfire on `grep -f`, `rm -f`, `git push -f`.
 - **Conservative.** A missed daemon degrades to the buffered capture path (64 MiB cap still applies; `SKIM_PASSTHROUGH=1` is an escape hatch). A false-positive only loses compression for that run, never correctness.
-- **`--help`/`--version`/`-h`/`-V` always short-circuit to finite.** Without this guard, `skim vitest --help` would be misclassified as indefinite and routed to `run_inherited_passthrough` (exiting 127 if the real binary is absent) instead of printing skim's own help. Check is applied before the program-specific match.
+- **Help and version tokens make the classifier return finite.** `has_help_or_version_flag` checks the full tail before the program-specific match. It does not decide who owns the flags. The separate dispatch checks decide whether a help flag before `--` requests skim help.
 - **Leading env-var assignment tokens are skipped.** `NODE_ENV=dev npm run dev` — the function walks past any leading `KEY=VALUE` tokens (containing `=`) to find the real program name. `program_idx` is the position of the first token without `=`; `program = tokens[program_idx]`; `rest = &tokens[program_idx + 1..]`.
 
 Categories recognized as indefinite:
@@ -581,7 +583,9 @@ Categories recognized as indefinite:
 1. **Hook / rewrite path** — when the rewrite engine detects an indefinite command it returns no-rewrite, leaving the command unchanged.
 2. **`dispatch()` in `cmd/dispatch.rs`** — before routing to any handler, calls `is_indefinite_command` and, when true and `!is_passthrough_mode()`, delegates to `run_inherited_passthrough(subcommand, args)`. This spawns the real binary with fully inherited stdio (stdin, stdout, stderr) — no capture, no compression, no analytics. The check fires regardless of whether stdin is a TTY.
 
-**`should_read_stdin` and the `vitest run` exception**: `should_read_stdin(args)` returns `true` when stdin is not a terminal AND `args` is empty OR `args == ["run"]`. The `["run"]` exception allows `cat output | skim vitest run` to compress piped input — `run` is a routing hint for vitest's finite mode, not a real test-file argument. Bare `cat output | skim vitest` now routes to `run_inherited_passthrough` (indefinite guard fires first) and runs vitest live instead.
+**KB-INV-8 — stdin eligibility.** `should_read_stdin(args)` is true for non-terminal stdin if the arguments are empty or equal `["run"]`. The `run` exception lets `cat output | skim vitest run` read the pipe. Bare `skim vitest` starts the live tool instead.
+
+**Query stdin policy (`cmd/stdin_wait.rs`).** `npm ls`/`list`/`outdated`, `yarn outdated`, `pnpm outdated`, `pip list`, `ls` and `tree` opt into `StdinRead::IfReady`. If eligible stdin is a Unix pipe or socket, skim waits up to 300 ms for first data or EOF. Data or EOF keeps the filter role. If the pipe or socket stays silent, skim prints one stderr notice and starts the tool once with `ChildStdin::Null`. Skim caches the readiness verdict per process. Windows and other non-Unix systems retain the blocking read. Other filter routes, regular files and `/dev/null` do not use the readiness window.
 
 ## Rewrite Engine — Fix A through Fix F (PR #340)
 
@@ -746,7 +750,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 
 - **Using a generic watch-flag check for `is_indefinite_command`**: the function is keyed on specific program + flag pairs. Never add a generic "any command with `-f`" or "any command with `--watch`" branch — that would misfire on `grep -f`, `rm -f`, `git push -f`, etc. Add program-specific branches only.
 
-- **Forgetting the `--help`/`--version` short-circuit in new indefinite programs**: when adding a new program to `is_indefinite_command`, the `has_help_or_version_flag` guard at the top of the function already protects all programs. Do not add per-program help checks — the universal guard handles it.
+- **Use the correct help check.** `has_help_or_version_flag` only classifies a run as finite. Use `wants_skim_help` to select skim help in a dispatcher that supports both help flags. That decision must ignore tokens after `--`.
 
 - **Omitting `expected_exit_codes` and `forward_stderr` when constructing `ToolRunConfig` or `ParsedCommandConfig`**: both fields have no defaults — every construction site must supply them explicitly. Missing them will fail to compile. Audit the appropriate values for the tool (see the Exit-Disposition Matrix section above).
 

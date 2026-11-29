@@ -9,12 +9,13 @@ use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::process::ExitCode;
 
+use super::stdin_wait::{ResolvedStdin, StdinRead};
 use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
 use crate::output::ParseResult;
 use crate::output::fidelity::{Completeness, RemedyCtx, remedy_for};
-use crate::runner::{CommandOutput, CommandRunner, Launch};
+use crate::runner::{ChildStdin, CommandOutput, CommandRunner, Launch};
 
 // ============================================================================
 // Net-savings guard (#317 / Cluster C)
@@ -361,10 +362,18 @@ pub(crate) fn emit_raw_passthrough_split(
 /// A closed downstream pipe returns [`StdoutStatus::PipeClosed`] rather than an
 /// error — see [`pipe_closed_code`] for why a broken pipe must never become
 /// exit `1`.
-#[allow(clippy::disallowed_methods)] // IS the centralized write_to_stdout channel; cmd/mod.rs policy terminus
 pub(crate) fn write_to_stdout(s: &str) -> anyhow::Result<StdoutStatus> {
+    write_bytes_to_stdout(s.as_bytes())
+}
+
+/// Write opaque bytes without UTF-8 conversion or a final newline.
+/// Keep the same closed-pipe result as the text sink.
+#[allow(clippy::disallowed_methods)] // Central stdout sink; cmd/mod.rs policy terminus.
+pub(crate) fn write_bytes_to_stdout(bytes: &[u8]) -> anyhow::Result<StdoutStatus> {
     let mut handle = io::stdout().lock();
-    Ok(classify_write(write_and_flush(&mut handle, s, false))?)
+    Ok(classify_write(
+        handle.write_all(bytes).and_then(|()| handle.flush()),
+    )?)
 }
 
 /// Write a string plus one unconditional newline to stdout — `println!("{s}")`
@@ -512,7 +521,7 @@ pub(crate) fn emit_json_envelope(
     Ok(status)
 }
 
-use super::{is_passthrough_mode, read_stdin_bounded, should_read_stdin};
+use super::{is_passthrough_mode, read_stdin_bounded};
 use super::{redact_mandatory_assignments, scrub_db_args, scrub_infra_args};
 
 /// Controls the output format of parsed command results.
@@ -569,12 +578,12 @@ impl RunContext {
 /// once by each family dispatcher.  `run_parsed_command_with_mode` calls
 /// `rec.with_tier(result.tier_name())` at the recording site — no
 /// decompose-then-reconstruct at the call site.
-pub(crate) struct ParsedCommandConfig<'a> {
+pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     pub program: &'a str,
     pub args: &'a [String],
     pub env_overrides: &'a [(&'a str, &'a str)],
     pub install_hint: &'a str,
-    pub use_stdin: bool,
+    pub stdin: S,
     pub show_stats: bool,
     pub output_format: OutputFormat,
     /// Family name used to build analytics labels (e.g. `"lint"`, `"infra"`, `"file"`).
@@ -927,8 +936,8 @@ pub(crate) fn combine_output(output: &CommandOutput) -> Cow<'_, str> {
 
 /// Obtain command output from stdin or by spawning the command.
 ///
-/// When `use_stdin` is `true`, reads stdin first. If stdin contains only
-/// whitespace (e.g., a CI pipe that opens but writes nothing), the function
+/// When stdin is the input source, read it to EOF. If it contains only
+/// whitespace or is empty, the function
 /// falls through silently to the spawn path so the real command runs with
 /// its actual exit code instead of producing empty output.
 ///
@@ -947,9 +956,9 @@ fn obtain_output(
     args: &[String],
     env_overrides: &[(&str, &str)],
     install_hint: &str,
-    use_stdin: bool,
+    stdin: ResolvedStdin,
 ) -> anyhow::Result<ControlFlow<ExitCode, CommandOutput>> {
-    if use_stdin {
+    if stdin.reads_stdin() {
         let stdin_buf = read_stdin_bounded()?;
         if stdin_buf.bytes().any(|b| !b.is_ascii_whitespace()) {
             return Ok(ControlFlow::Continue(CommandOutput {
@@ -966,7 +975,12 @@ fn obtain_output(
         Err(gone) => return Ok(ControlFlow::Break(gone.report())),
     };
     let runner = CommandRunner::new();
-    match runner.run_with_env(&launch.spawn, &launch.argv_refs(), env_overrides) {
+    let argv = launch.argv_refs();
+    let output = match stdin.child_stdin() {
+        ChildStdin::Inherit => runner.run_with_env(&launch.spawn, &argv, env_overrides),
+        ChildStdin::Null => runner.run_with_null_stdin(&launch.spawn, &argv, env_overrides),
+    };
+    match output {
         Ok(out) if launch.npx_failed(&out) => passthrough_raw(&out).map(ControlFlow::Break),
         Ok(out) => Ok(ControlFlow::Continue(out)),
         Err(e) => {
@@ -1121,6 +1135,7 @@ pub(crate) fn stream_passthrough_raw(
     args: &[String],
     env_overrides: &[(&str, &str)],
     install_hint: &str,
+    stdin: ChildStdin,
 ) -> anyhow::Result<ExitCode> {
     let launch = match Launch::resolve(program, args) {
         Ok(launch) => launch,
@@ -1132,6 +1147,7 @@ pub(crate) fn stream_passthrough_raw(
             program: &launch.spawn,
             args: &launch.argv,
             env_overrides,
+            stdin,
         },
         &mut sink,
     )?;
@@ -1330,9 +1346,8 @@ fn record_and_report(report: RecordReport<'_>) {
 /// three-tier degradation pattern. Delegates stdin/spawn to [`obtain_output`]
 /// and rendering to [`render_output`].
 ///
-/// `config.use_stdin` — when `true`, reads stdin instead of spawning the command.
-/// Callers should set this based on their own heuristics (e.g., only read
-/// stdin when no user args are provided AND stdin is piped).
+/// The stdin policy selects the filter role before the streaming branch.
+/// Only read-only queries may abandon a silent input source.
 pub(crate) fn run_parsed_command_with_mode<T>(
     config: ParsedCommandConfig<'_>,
     parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
@@ -1372,7 +1387,7 @@ where
 /// the user typed, which only the `run_tool` bridge has (`prepare_args` has
 /// already mutated the copy this function receives).
 fn run_parsed_command_with_fallback<T>(
-    config: ParsedCommandConfig<'_>,
+    config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
     parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
     derive_exit: impl FnOnce(&ParseResult<T>) -> Option<i32>,
     raw_fallback: Option<RawFallback<'_>>,
@@ -1385,7 +1400,7 @@ where
         args,
         env_overrides,
         install_hint,
-        use_stdin,
+        stdin,
         show_stats,
         output_format,
         family,
@@ -1398,6 +1413,7 @@ where
         raw_override,
         never_passthrough,
     } = config;
+    let stdin = stdin.into();
 
     // Passthrough mode: bypass all compression and forward raw output.
     //
@@ -1413,7 +1429,7 @@ where
     // credential redaction).  SKIM_PASSTHROUGH=1 bypasses compression, not
     // non-negotiable safety properties.
     let passthrough = is_passthrough_mode() && !never_passthrough;
-    if passthrough && !use_stdin {
+    if passthrough && !stdin.reads_stdin() {
         // A1: when the handler pre-captured the user's literal command output,
         // emit those bytes instead of streaming the (potentially injected) command.
         // raw_override = None falls through to the original streaming path so
@@ -1425,10 +1441,16 @@ where
             }
             return Ok(ExitCode::SUCCESS);
         }
-        return stream_passthrough_raw(program, args, env_overrides, install_hint);
+        return stream_passthrough_raw(
+            program,
+            args,
+            env_overrides,
+            install_hint,
+            stdin.child_stdin(),
+        );
     }
 
-    let output = match obtain_output(program, args, env_overrides, install_hint, use_stdin)? {
+    let output = match obtain_output(program, args, env_overrides, install_hint, stdin)? {
         ControlFlow::Continue(output) => output,
         ControlFlow::Break(code) => return Ok(code),
     };
@@ -1900,7 +1922,7 @@ pub(crate) fn format_analytics_label(family: &str, program: &str, rest: &str) ->
 ///
 /// The split is intentional: `ToolRunConfig` carries only static, caller-supplied
 /// fields.  `ParsedCommandConfig` additionally requires runtime-computed fields
-/// (`use_stdin`, `show_stats`, `output_format`, `rec`) derived from `RunContext`
+/// (`stdin`, `show_stats`, `output_format`, `rec`) derived from `RunContext`
 /// and the actual argument list — values unavailable at `ToolRunConfig`
 /// construction time.  `Into<ParsedCommandConfig>` would therefore be unsound
 /// without also accepting `&[String]` and `&RunContext`, which defeats the
@@ -2016,7 +2038,7 @@ pub(crate) fn run_tool<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_tool_inner(config, args, ctx, prepare_args, parse_fn, false)
+    run_tool_inner(config, args, ctx, prepare_args, parse_fn, ToolRoute::Plain)
 }
 
 /// Whether the ADR-001 raw fallback should be armed for this invocation.
@@ -2072,21 +2094,38 @@ pub(crate) fn run_tool_rerunnable<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_tool_inner(config, args, ctx, prepare_args, parse_fn, true)
+    run_tool_inner(
+        config,
+        args,
+        ctx,
+        prepare_args,
+        parse_fn,
+        ToolRoute::Rerunnable,
+    )
 }
 
-/// Shared body of [`run_tool`] and [`run_tool_rerunnable`].
-fn run_tool_inner<T>(
+/// Route policy belongs to the subcommand, not to the tool config.
+#[derive(Clone, Copy)]
+pub(crate) enum ToolRoute {
+    Plain,
+    Rerunnable,
+    /// Resolve stdin before sink selection. A query never re-runs for raw output.
+    Query(ResolvedStdin),
+}
+
+/// Shared execution path for plain, rerunnable, and query routes.
+pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
     prepare_args: impl FnOnce(&mut Vec<String>),
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
-    rerunnable: bool,
+    route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
 {
+    let rerunnable = matches!(route, ToolRoute::Rerunnable);
     // Determine synthesis eligibility BEFORE prepare_args mutates the arg list.
     // If the user already had the injected format flag, they own the output
     // format and any empty result is their own choice — do not synthesize.
@@ -2136,14 +2175,17 @@ where
         )
     });
 
-    let use_stdin = should_read_stdin(args);
+    let stdin = match route {
+        ToolRoute::Query(stdin) => stdin,
+        ToolRoute::Plain | ToolRoute::Rerunnable => StdinRead::ToEof.for_args(args).into(),
+    };
     run_parsed_command_with_fallback(
         ParsedCommandConfig {
             program: config.program,
             args: &cmd_args,
             env_overrides: config.env_overrides,
             install_hint: config.install_hint,
-            use_stdin,
+            stdin,
             show_stats: ctx.show_stats,
             output_format: ctx.output_format(),
             family: config.family,
@@ -3375,7 +3417,7 @@ mod tests {
             args: &[],
             env_overrides: &[],
             install_hint: "",
-            use_stdin: false,
+            stdin: StdinRead::No,
             show_stats: false,
             output_format: crate::cmd::OutputFormat::Text,
             family: "test",

@@ -18,16 +18,8 @@
 //! explicitly.  What it cannot do is observe fd 1.  Spawning the binary is the
 //! only layer that can, which is what each test below does.
 //!
-//! # Scope: valid UTF-8 only
-//!
-//! Byte-faithfulness holds for **valid-UTF-8 blobs**.  `CommandRunner::run`
-//! performs a lossy UTF-8 conversion (`runner.rs:472/498/506`), so a blob
-//! containing invalid UTF-8 has those bytes replaced with U+FFFD before
-//! `run_show_file_content` ever sees them.  That is pre-existing, predates
-//! ADR-022, and is filed separately — do not add a test here asserting
-//! invalid-UTF-8 fidelity and do not read the assertions below as covering it.
-//! [`BLOB_FIXTURE`] does carry a multi-byte character, so multi-byte *valid*
-//! UTF-8 is in scope and is exercised.
+//! The fixtures cover valid UTF-8, invalid UTF-8, NUL bytes, and a blob with no
+//! final newline. A separate fixture exceeds the capture limit.
 //!
 //! # Measurement discipline (PF-026)
 //!
@@ -43,7 +35,7 @@
 //!
 //! Under an ADR-001 raw passthrough stdout **is** the source file, so a naive
 //! "stdout equals the blob" assertion passes green against a completely unfixed
-//! binary.  Every test here therefore calls
+//! binary. The two verbatim-view tests with the TypeScript fixture call
 //! [`assert_transform_is_observable`] *before* asserting anything about the
 //! verbatim contract.  No constant or fixture size may be adjusted to make an
 //! assertion pass.  Nothing reads this repository's history or pins a SHA: the
@@ -81,6 +73,7 @@ const HERMETIC_GIT_REMOVED: &[&str] = &["GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "G
 /// A `git` command that cannot see the developer's configuration.
 fn hermetic_git() -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
+    cmd.env("PATH", common::hermetic_path());
     for (var, value) in HERMETIC_GIT_ENV {
         cmd.env(var, value);
     }
@@ -206,7 +199,10 @@ fn blob_repo() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 /// A hermetic repo holding `content` at `path` in one commit.
-fn repo_with_file(path: &str, content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+fn repo_with_file(
+    path: &str,
+    content: impl AsRef<[u8]>,
+) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir must succeed");
     let repo = dir.path().join("repo");
     let blob = repo.join(path);
@@ -240,28 +236,27 @@ fn repo_with_file(path: &str, content: &str) -> (tempfile::TempDir, std::path::P
 /// bytes" — and a stronger one than `git show`, which is the invocation the
 /// production path itself makes.
 fn raw_blob(repo: &std::path::Path) -> Vec<u8> {
+    cat_file_blob(repo, BLOB_REFPATH)
+}
+
+fn cat_file_blob(repo: &std::path::Path, refpath: &str) -> Vec<u8> {
     let out = hermetic_git()
-        .args(["cat-file", "blob", BLOB_REFPATH])
+        .args(["cat-file", "blob", refpath])
         .current_dir(repo)
         .output()
         .expect("raw control `git cat-file blob` must spawn");
     assert!(
         out.status.success(),
-        "raw control `git cat-file blob {BLOB_REFPATH}` failed;\nstderr={}",
+        "raw control `git cat-file blob {refpath}` failed;\nstderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
     out.stdout
 }
 
 fn skim_git(repo: &std::path::Path, args: &[&str]) -> std::process::Command {
-    let mut cmd = std::process::Command::new(common::skim_bin());
-    cmd.env("SKIM_DISABLE_ANALYTICS", "1").env("NO_COLOR", "1");
+    let mut cmd = common::skim_sandboxed_std(repo, &common::skim_bin());
+    cmd.env("PATH", common::hermetic_path());
     cmd.env_remove("SKIM_REWRITTEN_FROM");
-    // PF-026: the escape hatch would make every assertion below vacuous, and a
-    // debug banner would satisfy a marker assertion that exists to pin an
-    // unconditional one.
-    cmd.env_remove("SKIM_PASSTHROUGH");
-    cmd.env_remove("SKIM_DEBUG");
     // `skim git …` spawns git, and the child inherits this environment.
     for (var, value) in HERMETIC_GIT_ENV {
         cmd.env(var, value);
@@ -413,6 +408,148 @@ fn test_blob_default_is_byte_identical_to_git_cat_file_blob() {
         out.stderr.len(),
         show(&out.stderr),
     );
+}
+
+fn assert_blob_bytes(body: &[u8]) {
+    let (_dir, repo) = repo_with_file("fixture.ts", body);
+    let refpath = "HEAD:fixture.ts";
+    let raw = cat_file_blob(&repo, refpath);
+    let out = served(&repo, &["show", refpath]);
+
+    assert_eq!(raw, body);
+    assert!(out.status.success(), "stderr: {}", show(&out.stderr));
+    assert_eq!(out.stdout, raw);
+    assert!(out.stderr.is_empty(), "stderr: {}", show(&out.stderr));
+}
+
+#[test]
+fn latin1_blob_uses_the_bytes_from_git_cat_file() {
+    assert_blob_bytes(b"caf\xe9\n");
+}
+
+#[test]
+fn binary_blob_uses_the_bytes_from_git_cat_file() {
+    assert_blob_bytes(b"\0\xff\x80\0\n");
+}
+
+#[test]
+fn blob_without_final_newline_uses_the_bytes_from_git_cat_file() {
+    assert_blob_bytes(b"const value = 42;");
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_git_show_keeps_stdout_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A missing blob yields no stdout. Stub Git to exercise non-empty failure output.
+    let dir = tempfile::tempdir().unwrap();
+    let git = dir.path().join("git");
+    std::fs::write(&git, "#!/bin/sh\nprintf '\\377\\000x'\nexit 1\n").unwrap();
+    std::fs::set_permissions(git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    let out = skim_git(dir.path(), &["show", "HEAD:fixture.ts"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"\xff\0x");
+}
+
+/// The writer has more than a pipe buffer left when skim closes the pipe.
+/// `exec` makes Git's replacement die by SIGPIPE, not exit through the shell.
+#[cfg(unix)]
+#[test]
+fn capped_git_writer_sigpipe_serves_the_prefix_and_succeeds() {
+    const CAP: usize = 64 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "git",
+        "#!/bin/sh\nexec dd if=/dev/zero bs=1048576 count=66 2>/dev/null\n",
+    );
+    let mut cmd = skim_git(dir.path(), &["show", "HEAD:fixture.ts"]);
+    cmd.env(
+        "PATH",
+        format!("{}:{}", dir.path().display(), common::hermetic_path()),
+    );
+    let out = assert_cmd::Command::from_std(cmd)
+        .timeout(common::RUN_TIMEOUT)
+        .output()
+        .unwrap();
+
+    let stderr = std::str::from_utf8(&out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(out.stdout.len(), CAP);
+    assert!(out.stdout.iter().all(|&byte| byte == 0));
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!("{CAP}-byte memory cap")),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("first {CAP} bytes")), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn capped_git_failure_preserves_the_diagnostic_and_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "git",
+        "#!/bin/sh\ndd if=/dev/zero bs=1048576 count=64 2>/dev/null\nprintf x\nprintf 'git read failed\\n' >&2\nexit 1\n",
+    );
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    let out = skim_git(dir.path(), &["show", "HEAD:fixture.ts"])
+        .env("PATH", path)
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = show(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("memory cap").count(), 1, "{stderr}");
+    assert!(stderr.contains("git read failed"), "{stderr}");
+}
+
+#[test]
+fn transform_mode_preserves_non_utf8_and_explains_the_raw_view() {
+    let body = b"const name = 'caf\xe9';";
+    let (_dir, repo) = repo_with_file("fixture.ts", body);
+    let out = served(&repo, &["show", "--mode=pseudo", "HEAD:fixture.ts"]);
+
+    assert!(out.status.success(), "stderr: {}", show(&out.stderr));
+    assert_eq!(out.stdout, body);
+    let stderr = std::str::from_utf8(&out.stderr).unwrap();
+    assert!(stderr.contains("not valid UTF-8"), "{stderr}");
+    assert!(stderr.contains("raw bytes"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+#[test]
+fn oversized_blob_serves_a_raw_prefix_with_one_cap_marker() {
+    const CAP: usize = 64 * 1024 * 1024;
+    // The fixture takes about 64 MiB on disk. Git compresses the zero-filled body.
+    let mut body = vec![0; CAP + 1];
+    body[0] = 0xff;
+    let (_dir, repo) = repo_with_file("large.ts", &body);
+    let out = served(&repo, &["show", "--mode=pseudo", "HEAD:large.ts"]);
+
+    assert!(out.status.success(), "stderr: {}", show(&out.stderr));
+    let kept = out.stdout.len();
+    assert!((CAP - 8192..=CAP).contains(&kept), "kept {kept} bytes");
+    assert!(
+        body.starts_with(&out.stdout),
+        "stdout must match the prefix"
+    );
+    let stderr = std::str::from_utf8(&out.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!("{CAP}-byte memory cap")),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("first {kept} bytes")), "{stderr}");
+    assert!(stderr.contains("partial blob"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }
 
 // ============================================================================

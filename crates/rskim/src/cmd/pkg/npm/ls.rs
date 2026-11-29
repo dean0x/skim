@@ -17,6 +17,7 @@ pub(super) fn run_ls(
         super::PkgSubcommandConfig {
             program: "npm",
             subcommand: "ls",
+            stdin: crate::cmd::stdin_wait::StdinRead::IfReady,
             expected_exit_codes: &[1],
             forward_stderr: false,
             env_overrides: &[("NO_COLOR", "1")],

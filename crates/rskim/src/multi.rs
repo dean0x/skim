@@ -5,7 +5,7 @@
 //! which respects `.gitignore`, `.ignore`, and `.git/info/exclude` by default.
 
 use globset::GlobBuilder;
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -25,10 +25,12 @@ use crate::output::{
     run_trailer_line, run_view_marker, within_output_limit,
 };
 use crate::process::{
-    ProcessOptions, ProcessResult, process_file, report_token_stats, run_budget_applies,
+    ProcessOptions, ProcessResult, line_segments, process_file, report_token_stats,
+    run_budget_applies,
 };
 use crate::run_budget::{
-    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, core_cut_share, plan_char_cut, plan_cut,
+    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, body_boundary, core_cut_share, piece_separator,
+    plan_char_cut, plan_cut,
 };
 
 /// Options for multi-file processing
@@ -51,9 +53,15 @@ pub(crate) struct MultiFileOptions {
 /// Defined once here and re-used in `main.rs::looks_like_file_or_glob`.
 pub(crate) const GLOB_METACHARACTERS: &[char] = &['*', '?', '[', '{'];
 
-/// Check if path contains glob pattern characters
-pub(crate) fn has_glob_pattern(path: &str) -> bool {
+/// Check if path contains glob pattern characters.
+fn has_glob_pattern(path: &str) -> bool {
     path.contains(GLOB_METACHARACTERS)
+}
+
+/// An existing literal path follows the plain-path rules, even with glob characters.
+/// A broken symlink does not name an existing path.
+pub(crate) fn is_glob_arg(arg: &str) -> bool {
+    has_glob_pattern(arg) && !Path::new(arg).exists()
 }
 
 /// Validate glob pattern to prevent path traversal attacks.
@@ -185,12 +193,44 @@ fn glob_walk_root(pattern: &str) -> (&str, &str) {
     }
 }
 
-/// Format a hint about `--no-ignore` when gitignore filtering is active.
-fn no_ignore_hint(no_ignore: bool) -> &'static str {
-    if no_ignore {
-        ""
-    } else {
+/// Return the `--no-ignore` hint if the caller requests it. Otherwise, return an empty string.
+fn no_ignore_hint(show_hint: bool) -> &'static str {
+    if show_hint {
         "\nHint: Files may be excluded by .gitignore. Use --no-ignore to include all files."
+    } else {
+        ""
+    }
+}
+
+/// On a miss, check the same file predicate with ignore rules off.
+/// Check one extra entry for exhaustion, not for a match. Report the cap only
+/// if it left entries unchecked. The walker does not follow links.
+fn probe_no_ignore_hint(
+    root: &Path,
+    no_ignore: bool,
+    matches_file: impl Fn(&DirEntry) -> bool,
+) -> Cow<'static, str> {
+    if no_ignore {
+        return Cow::Borrowed("");
+    }
+
+    const MAX_PROBE_ENTRIES: usize = 10_000;
+    let mut builder = WalkBuilder::new(root);
+    configure_walker(&mut builder, true);
+    let mut entries = builder.build();
+    let found = entries
+        .by_ref()
+        .take(MAX_PROBE_ENTRIES)
+        .filter_map(Result::ok)
+        .any(|entry| matches_file(&entry));
+    if found {
+        Cow::Borrowed(no_ignore_hint(true))
+    } else if entries.next().is_some() {
+        Cow::Owned(format!(
+            "\nIgnore check stopped after {MAX_PROBE_ENTRIES} entries. Use --no-ignore to include all files."
+        ))
+    } else {
+        Cow::Borrowed("")
     }
 }
 
@@ -269,9 +309,9 @@ impl RunSelection {
 }
 
 impl RungSet<'_> {
-    fn fitting(&self, n: usize, count: &Counter<'_>) -> Option<String> {
+    fn fitting(&self, budget: RunBudget, n: usize, count: &Counter<'_>) -> Option<String> {
         self.complete
-            .then(|| crate::run_budget::set_fits(&self.pieces, n, count))
+            .then(|| crate::run_budget::set_fits(&self.pieces, budget, n, count))
             .flatten()
     }
 
@@ -296,13 +336,15 @@ fn pass_one_set<'a>(files: &[RunFile<'a>], budget: RunBudget, count: &Counter<'_
     RungSet {
         pieces: files
             .par_iter()
-            .map(|f| {
+            .enumerate()
+            .map(|(idx, f)| {
                 make_piece(
                     f.prefix.clone(),
                     Cow::Borrowed(&f.pass_1.output),
                     None,
                     true,
                     budget,
+                    files.get(idx + 1).map(|next| next.prefix.as_str()),
                     count,
                 )
             })
@@ -359,31 +401,44 @@ fn piece_count(prefix: &str, body: &str, budget: RunBudget, count: &Counter<'_>)
     }
 }
 
+/// The floor includes a separator when its whole body or marker needs one.
 fn make_piece<'a>(
     prefix: String,
     output: Cow<'a, str>,
     language: Option<Language>,
     fixed: bool,
     budget: RunBudget,
+    next_prefix: Option<&str>,
     count: &Counter<'_>,
 ) -> Piece<'a> {
     let cost = piece_count(&prefix, &output, budget, count);
+    let boundary = body_boundary(next_prefix, budget);
+    let join = |text: &str| {
+        boundary.map_or(0, |prefix| {
+            piece_separator(text.as_bytes().last().copied(), prefix).len()
+        })
+    };
+    let whole_floor = cost.saturating_add(join(&output));
     let floor = if fixed {
-        cost
+        whole_floor
     } else {
         let chars = matches!(budget, RunBudget::Chars(_));
         let raw = chars && language.is_none();
         // Raw cuts keep the hint and always end the marker with a newline.
         let mut marker = elision_marker_line(
             language,
-            output.lines().count(),
+            if raw {
+                line_segments(&output).count()
+            } else {
+                output.lines().count()
+            },
             ElidedSide::Truncated,
             raw.then_some(ELISION_HINT),
         );
         if chars && (raw || output.ends_with('\n')) {
             marker.push('\n');
         }
-        cost.min(piece_count(&prefix, &marker, budget, count))
+        whole_floor.min(piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker)))
     };
     Piece {
         prefix,
@@ -468,7 +523,8 @@ fn run_rung<'a>(
     let sum = AtomicUsize::new(0);
     let workers: Vec<_> = files
         .par_iter()
-        .map(|file| {
+        .enumerate()
+        .map(|(idx, file)| {
             let language = opts
                 .explicit_lang
                 .or_else(|| detect_language_from_path(file.path));
@@ -507,6 +563,7 @@ fn run_rung<'a>(
                 language,
                 fixed,
                 stage.budget,
+                files.get(idx + 1).map(|next| next.prefix.as_str()),
                 count,
             );
             if matches!(kind, RungKind::Probe) {
@@ -549,7 +606,7 @@ fn select_run(
 ) -> anyhow::Result<RunSelection> {
     let Limits { fit, rung, cut } = stage.limits;
     let pass_1 = pass_one_set(files, stage.budget, count);
-    if let Some(output) = pass_1.fitting(fit, count) {
+    if let Some(output) = pass_1.fitting(stage.budget, fit, count) {
         return Ok(pass_1.accept(output, opts.mode, opts.mode));
     }
     drop(pass_1);
@@ -570,7 +627,7 @@ fn select_run(
         },
         |set| set.is_empty,
         |_, set| {
-            accepted = set.fitting(rung, count);
+            accepted = set.fitting(stage.budget, rung, count);
             accepted.is_some()
         },
     )?;
@@ -987,16 +1044,23 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
     if let Some(run) = &run {
         write_run(&mut writer, &run.selection.output)?;
     }
+    let mut last_byte = None;
     for (idx, (path, result)) in results.iter().enumerate() {
         match result {
             Ok(process_result) => {
                 if run.is_none() {
-                    write!(
-                        writer,
-                        "{}{}",
-                        piece_prefix(idx, path, show_headers),
-                        process_result.output
-                    )?;
+                    let prefix = piece_prefix(idx, path, show_headers);
+                    let body = process_result.output.as_bytes();
+                    let separator = piece_separator(last_byte, &prefix);
+                    writer.write_all(separator.as_bytes())?;
+                    writer.write_all(prefix.as_bytes())?;
+                    writer.write_all(body)?;
+                    last_byte = body
+                        .last()
+                        .copied()
+                        .or_else(|| prefix.as_bytes().last().copied())
+                        .or_else(|| separator.as_bytes().last().copied())
+                        .or(last_byte);
                 }
                 success_count += 1;
 
@@ -1184,9 +1248,12 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
 /// Process a list of explicitly specified file arguments.
 ///
 /// Each argument may be:
-/// - A glob pattern (contains `*`, `?`, `[`, or `{`) — expanded via [`process_glob`] logic
-/// - A directory path — files are collected recursively via [`collect_files_from_directory`]
-/// - A plain file path — added directly
+/// - An existing directory path — collect files with [`collect_files_from_directory`]
+/// - An existing file path — add the path directly
+/// - A glob pattern (contains `*`, `?`, `[`, or `{` and names no existing path)
+///   — expand it with the same rules as [`process_glob`]
+///
+/// Existing literal paths follow the plain-path rules, even with glob characters.
 ///
 /// All resolved paths are collected into a single `Vec<PathBuf>` and processed
 /// together. This enables `skim file1.ts file2.ts` and mixed forms like
@@ -1247,7 +1314,7 @@ fn resolve_explicit_paths(args: &[String], no_ignore: bool) -> anyhow::Result<Ve
     let mut errors: Vec<String> = Vec::new();
 
     for arg in args {
-        if has_glob_pattern(arg) {
+        if is_glob_arg(arg) {
             // Glob expansion — validate then walk
             match expand_glob_to_paths(arg, no_ignore) {
                 Ok(mut matched) => paths.append(&mut matched),
@@ -1261,7 +1328,7 @@ fn resolve_explicit_paths(args: &[String], no_ignore: bool) -> anyhow::Result<Ve
                     errors.push(format!(
                         "No files found in directory '{}'{}",
                         path.display(),
-                        no_ignore_hint(no_ignore)
+                        probe_no_ignore_hint(&path, no_ignore, directory_entry_matches)
                     ));
                 } else {
                     paths.append(&mut dir_files);
@@ -1293,7 +1360,7 @@ fn resolve_explicit_paths(args: &[String], no_ignore: bool) -> anyhow::Result<Ve
     if paths.is_empty() {
         anyhow::bail!(
             "No files found for the given arguments{}",
-            no_ignore_hint(no_ignore)
+            no_ignore_hint(!no_ignore)
         );
     }
 
@@ -1323,29 +1390,30 @@ fn expand_glob_to_paths(pattern: &str, no_ignore: bool) -> anyhow::Result<Vec<Pa
         .build()
         .map_err(|e| anyhow::anyhow!("Invalid glob pattern '{}': {}", pattern, e))?;
     let matcher = glob.compile_matcher();
+    let matches_file = |entry: &DirEntry| {
+        entry.file_type().is_some_and(|ft| ft.is_file())
+            && entry
+                .path()
+                .strip_prefix(walk_root)
+                .ok()
+                .is_some_and(|rel| matcher.is_match(rel))
+    };
 
     let mut builder = WalkBuilder::new(walk_root);
     configure_walker(&mut builder, no_ignore);
 
     let paths: Vec<PathBuf> = builder
         .build()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
-        .filter(|entry| {
-            entry
-                .path()
-                .strip_prefix(walk_root)
-                .ok()
-                .is_some_and(|rel| matcher.is_match(rel))
-        })
-        .map(|entry| entry.into_path())
+        .filter_map(Result::ok)
+        .filter(&matches_file)
+        .map(DirEntry::into_path)
         .collect();
 
     if paths.is_empty() {
         anyhow::bail!(
             "No files found: pattern '{}'{}",
             pattern,
-            no_ignore_hint(no_ignore)
+            probe_no_ignore_hint(Path::new(walk_root), no_ignore, matches_file)
         );
     }
 
@@ -1364,6 +1432,10 @@ pub(crate) fn process_glob(pattern: &str, options: MultiFileOptions) -> anyhow::
     process_files(paths, options)
 }
 
+fn directory_entry_matches(entry: &DirEntry) -> bool {
+    entry.file_type().is_some_and(|ft| ft.is_file()) && Language::from_path(entry.path()).is_some()
+}
+
 /// Collect all supported files from a directory recursively.
 ///
 /// Uses `ignore::WalkBuilder` to walk the directory tree, respecting
@@ -1380,10 +1452,9 @@ fn collect_files_from_directory(dir: &Path, no_ignore: bool) -> Vec<PathBuf> {
 
     builder
         .build()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
-        .filter(|entry| Language::from_path(entry.path()).is_some())
-        .map(|entry| entry.into_path())
+        .filter_map(Result::ok)
+        .filter(directory_entry_matches)
+        .map(DirEntry::into_path)
         .collect()
 }
 
@@ -1395,7 +1466,7 @@ pub(crate) fn process_directory(dir: &Path, options: MultiFileOptions) -> anyhow
         anyhow::bail!(
             "No files found: directory '{}'{}",
             dir.display(),
-            no_ignore_hint(options.no_ignore)
+            probe_no_ignore_hint(dir, options.no_ignore, directory_entry_matches)
         );
     }
 
@@ -1657,7 +1728,10 @@ mod tests {
         );
         assert_eq!(set.pieces.len(), 1);
         assert_eq!(
-            crate::run_budget::set_fits(&set.pieces, 100, &|s| Some(s.len())).unwrap(),
+            crate::run_budget::set_fits(&set.pieces, RunBudget::Tokens(100), 100, &|s| Some(
+                s.len()
+            ))
+            .unwrap(),
             "rung\n"
         );
     }
@@ -1897,7 +1971,10 @@ mod tests {
             assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 8);
             assert!(!set.complete);
             assert!(!set.is_empty);
-            assert!(set.fitting(100, &|s| Some(s.len())).is_none());
+            assert!(
+                set.fitting(RunBudget::Tokens(100), 100, &|s| Some(s.len()))
+                    .is_none()
+            );
         }
     }
 

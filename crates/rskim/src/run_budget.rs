@@ -1,10 +1,13 @@
 //! Pure run-budget selection. The caller owns paths, I/O and the rayon pool.
 
 use crate::output::{ELISION_HINT, RunBudget, run_trailer_line};
-use crate::process::raw_line_cut;
+use crate::process::{line_segments, raw_line_cut};
 use rayon::prelude::*;
-use rskim_core::{Language, TruncationCountSource, truncate_with_count_source};
+use rskim_core::{
+    ElidedSide, Language, TruncationCountSource, elision_marker_line, truncate_with_count_source,
+};
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Counter<'a> = dyn Fn(&str) -> Option<usize> + Sync + 'a;
 /// Chosen default, not measured. The conservative 2N stop can reject a BPE join
@@ -100,33 +103,45 @@ impl Body<'_> {
 /// One fit rule for pass 1 and every rung. Bytes give a count-free upper bound.
 /// Otherwise each piece must fit N, the saturating sum must fit 2N, and the
 /// exact joined count must fit N. A missing count fails closed.
-pub(crate) fn set_fits(pieces: &[Piece<'_>], n: usize, count: &Counter<'_>) -> Option<String> {
-    set_fits_with_trailer(pieces, n, count, None).ok().flatten()
+pub(crate) fn set_fits(
+    pieces: &[Piece<'_>],
+    budget: RunBudget,
+    n: usize,
+    count: &Counter<'_>,
+) -> Option<String> {
+    set_fits_with_trailer(pieces, budget, n, count, None)
+        .ok()
+        .flatten()
 }
 
 struct CountFailed;
 
 fn set_fits_with_trailer(
     pieces: &[Piece<'_>],
+    budget: RunBudget,
     n: usize,
     count: &Counter<'_>,
     trailer: Option<&str>,
 ) -> Result<Option<String>, CountFailed> {
-    let mut bytes = pieces.iter().fold(0usize, |sum, p| {
-        sum.saturating_add(p.prefix.len())
-            .saturating_add(p.body.len())
+    let (bytes, last_byte) = pieces.iter().fold((0usize, None), |(sum, last_byte), p| {
+        let separator = piece_separator(last_byte, &p.prefix);
+        let end = p
+            .body
+            .last_byte()
+            .or_else(|| p.prefix.as_bytes().last().copied())
+            .or_else(|| separator.as_bytes().last().copied())
+            .or(last_byte);
+        (
+            sum.saturating_add(separator.len())
+                .saturating_add(p.prefix.len())
+                .saturating_add(p.body.len()),
+            end,
+        )
     });
-    if let Some(trailer) = trailer {
-        let last_byte = pieces.iter().rev().find_map(|piece| {
-            piece
-                .body
-                .last_byte()
-                .or_else(|| piece.prefix.as_bytes().last().copied())
-        });
-        bytes = bytes
-            .saturating_add(trailer.len())
-            .saturating_add(usize::from(needs_trailer_separator(last_byte)));
-    }
+    let (separator, trailer) = run_suffix(last_byte, budget, trailer);
+    let bytes = bytes
+        .saturating_add(separator.len())
+        .saturating_add(trailer.len());
     if bytes > n {
         let sum = pieces
             .iter()
@@ -135,12 +150,17 @@ fn set_fits_with_trailer(
             return Ok(None);
         }
     }
-    let mut output = String::new();
+    let mut output = String::with_capacity(bytes);
     for p in pieces {
+        output.push_str(piece_separator(
+            output.as_bytes().last().copied(),
+            &p.prefix,
+        ));
         output.push_str(&p.prefix);
         p.body.append_to(&mut output);
     }
-    append_trailer(&mut output, trailer);
+    output.push_str(separator);
+    output.push_str(trailer);
     Ok((bytes <= n || count(&output).ok_or(CountFailed)? <= n).then_some(output))
 }
 
@@ -173,20 +193,27 @@ fn trailer_cost(total: usize, count: &Counter<'_>) -> usize {
 /// small bodies their full demand and splits the rest at one max-min level.
 fn shares(
     pieces: &[Piece<'_>],
+    kept: usize,
+    budget: RunBudget,
     n: usize,
     trailer: usize,
     count: &Counter<'_>,
 ) -> Option<Vec<(usize, usize)>> {
     let mut available = n.saturating_sub(trailer);
-    let mut result = Vec::with_capacity(pieces.len());
-    let mut demands = Vec::with_capacity(pieces.len());
-    for (idx, p) in pieces.iter().enumerate() {
+    let mut result = Vec::with_capacity(kept);
+    let mut demands = Vec::with_capacity(kept);
+    for (idx, p) in pieces[..kept].iter().enumerate() {
         let prefix = count(&p.prefix)?;
         available = available.saturating_sub(prefix);
+        let boundary = body_boundary(pieces.get(idx + 1).map(|next| next.prefix.as_str()), budget);
+        let join = boundary.map_or(0, |prefix| {
+            piece_separator(p.body.last_byte(), prefix).len()
+        });
         let real = match &p.body {
             Body::Whole(s) | Body::Fixed(s) => count(s)?,
             Body::PreCut { marked_count, .. } => *marked_count,
-        };
+        }
+        .saturating_add(join);
         let floor = if matches!(p.body, Body::Fixed(_)) {
             real
         } else {
@@ -251,18 +278,24 @@ fn cut_piece(
     real: usize,
     count: &Counter<'_>,
     budget: RunBudget,
+    boundary: Option<&str>,
 ) -> Option<PlannedBody> {
+    let core_share = |text: &str| {
+        share.saturating_sub(boundary.map_or(0, |prefix| {
+            piece_separator(text.as_bytes().last().copied(), prefix).len()
+        }))
+    };
     let output = match &p.body {
         Body::Fixed(_) => return Some(p.body.whole()),
         Body::Whole(_) if real <= share => return Some(p.body.whole()),
-        Body::PreCut {
-            marked_count, kept, ..
-        } if *marked_count <= share || kept.is_empty() => return Some(p.body.whole()),
+        Body::PreCut { kept, .. } if real <= share || kept.is_empty() => {
+            return Some(p.body.whole());
+        }
         Body::Whole(s) => match p.cut_language {
             Some(language) => core_cut(
                 s,
                 language,
-                share,
+                core_share(s),
                 real,
                 count,
                 TruncationCountSource::ViewLines,
@@ -283,7 +316,7 @@ fn cut_piece(
         } => core_cut(
             kept,
             p.cut_language?,
-            share,
+            core_share(kept),
             *marked_count,
             count,
             TruncationCountSource::SourceTotal(*total_view_lines),
@@ -296,22 +329,43 @@ fn cut_piece(
     })
 }
 
-fn needs_trailer_separator(last_byte: Option<u8>) -> bool {
-    last_byte.is_some_and(|byte| byte != b'\n')
-}
-
-fn append_trailer(output: &mut String, trailer: Option<&str>) {
-    if let Some(trailer) = trailer {
-        if needs_trailer_separator(output.as_bytes().last().copied()) {
-            output.push('\n');
-        }
-        output.push_str(trailer);
+/// A header already separates bodies. Without one, complete the previous line.
+pub(crate) fn piece_separator(last_byte: Option<u8>, next_prefix: &str) -> &'static str {
+    if next_prefix.is_empty() && last_byte.is_some_and(|byte| byte != b'\n') {
+        "\n"
+    } else {
+        ""
     }
 }
 
-fn join_plan(pieces: &[Piece<'_>], bodies: &[PlannedBody], trailer: Option<&str>) -> String {
+/// Only the default character budget terminates a run that has no trailer.
+fn run_suffix(last_byte: Option<u8>, budget: RunBudget, trailer: Option<&str>) -> (&str, &str) {
+    let separator = if trailer.is_some() || matches!(budget, RunBudget::Chars(_)) {
+        piece_separator(last_byte, "")
+    } else {
+        ""
+    };
+    (separator, trailer.unwrap_or_default())
+}
+
+/// The next prefix controls the join cost. A character run also counts the
+/// final line end. Token runs count only the separators between bodies.
+pub(crate) fn body_boundary(next_prefix: Option<&str>, budget: RunBudget) -> Option<&str> {
+    next_prefix.or_else(|| matches!(budget, RunBudget::Chars(_)).then_some(""))
+}
+
+fn join_plan<'a>(
+    pieces: &[Piece<'_>],
+    bodies: impl IntoIterator<Item = &'a PlannedBody>,
+    budget: RunBudget,
+    trailer: Option<&str>,
+) -> String {
     let mut output = String::new();
     for (p, body) in pieces.iter().zip(bodies) {
+        output.push_str(piece_separator(
+            output.as_bytes().last().copied(),
+            &p.prefix,
+        ));
         output.push_str(&p.prefix);
         if let Some(text) = &body.replacement {
             output.push_str(text);
@@ -319,8 +373,189 @@ fn join_plan(pieces: &[Piece<'_>], bodies: &[PlannedBody], trailer: Option<&str>
             p.body.append_to(&mut output);
         }
     }
-    append_trailer(&mut output, trailer);
+    let (separator, trailer) = run_suffix(output.as_bytes().last().copied(), budget, trailer);
+    output.push_str(separator);
+    output.push_str(trailer);
     output
+}
+
+/// The cutter places its marker after the retained lines. Raw cuts can end a
+/// retained line with CR instead of LF.
+fn cut_content(text: &str, raw: bool) -> &str {
+    let without_final_lf = text.strip_suffix('\n').unwrap_or(text);
+    let end = if raw {
+        without_final_lf.rfind(['\n', '\r'])
+    } else {
+        without_final_lf.rfind('\n')
+    };
+    end.map_or("", |end| &text[..=end])
+}
+
+fn char_body_cost(text: &str, boundary: &str, count: &Counter<'_>) -> Option<usize> {
+    Some(
+        count(text)?
+            .saturating_add(piece_separator(text.as_bytes().last().copied(), boundary).len()),
+    )
+}
+
+/// Price the next line with its full marker, not the shorter marker-only form.
+/// This is a share estimate. The cutter still decides the safe prefix.
+fn next_line_share(
+    p: &Piece<'_>,
+    kept: &str,
+    real: usize,
+    boundary: &str,
+    count: &Counter<'_>,
+) -> Option<usize> {
+    let (source, total) = match &p.body {
+        Body::Whole(text) => (text.as_ref(), None),
+        Body::PreCut {
+            kept,
+            total_view_lines,
+            ..
+        } => (kept.as_str(), Some(*total_view_lines)),
+        Body::Fixed(_) => return None,
+    };
+    let (next, omitted, eol) = if p.cut_language.is_none() {
+        let mut rest = line_segments(source).skip(line_segments(kept).count());
+        (count(rest.next()?)?, rest.count(), 1)
+    } else {
+        let shown = kept.lines().count();
+        let mut rest = source.lines().skip(shown);
+        let next = count(rest.next()?)?.saturating_add(1);
+        let omitted = total.map_or_else(|| rest.count(), |total| total.saturating_sub(shown + 1));
+        let eol = usize::from(source.ends_with('\n') || boundary.is_empty());
+        (next, omitted, eol)
+    };
+    if omitted == 0 {
+        return Some(real);
+    }
+    let marker = elision_marker_line(
+        p.cut_language,
+        omitted,
+        ElidedSide::Truncated,
+        Some(ELISION_HINT),
+    );
+    let cost = count(kept)?
+        .saturating_add(next)
+        .saturating_add(count(&marker)?)
+        .saturating_add(eol);
+    Some(cost.min(real))
+}
+
+/// A speculative re-cut must expose more content. A failed count leaves the
+/// prior body in place even if the cutter could fall back to a compact marker.
+fn grow_piece(
+    p: &Piece<'_>,
+    kept: &str,
+    share: usize,
+    real: usize,
+    count: &Counter<'_>,
+    budget: RunBudget,
+    boundary: &str,
+) -> Option<PlannedBody> {
+    let failed = AtomicBool::new(false);
+    let checked_count = |text: &str| {
+        let cost = count(text);
+        if cost.is_none() {
+            failed.store(true, Ordering::Relaxed);
+        }
+        cost
+    };
+    let body = cut_piece(p, share, real, &checked_count, budget, Some(boundary))?;
+    let text = match (body.replacement.as_deref(), &p.body) {
+        (Some(text), _) => text,
+        (None, Body::Whole(text)) => text.as_ref(),
+        _ => return None,
+    };
+    let content = if body.cut {
+        cut_content(text, p.cut_language.is_none())
+    } else {
+        text
+    };
+    if failed.load(Ordering::Relaxed)
+        || content.len() <= kept.len()
+        || char_body_cost(text, boundary, count)? > share
+    {
+        return None;
+    }
+    Some(body)
+}
+
+/// Share slack first by next-line need, then by remaining demand. Each round
+/// prices and re-cuts at most one candidate per kept file. Only the serial
+/// grants decide priority; worker order has no effect on the result.
+fn fill_char_slack(
+    pieces: &[Piece<'_>],
+    bodies: &mut [PlannedBody],
+    shares: &[(usize, usize)],
+    n: usize,
+    count: &Counter<'_>,
+    trailer: Option<&str>,
+) {
+    let budget = RunBudget::Chars(n);
+    let Some(mut used) = count(&join_plan(pieces, &*bodies, budget, trailer)) else {
+        return;
+    };
+    let boundary = |idx: usize| pieces.get(idx + 1).map_or("", |p| p.prefix.as_str());
+    for fill_rest in [false, true] {
+        let mut slack = n.saturating_sub(used);
+        if slack == 0 {
+            break;
+        }
+        let needs: Vec<_> = pieces
+            .par_iter()
+            .zip(&*bodies)
+            .zip(shares)
+            .enumerate()
+            .map(|(idx, ((p, body), &(_, real)))| {
+                let text = body.replacement.as_deref().filter(|_| body.cut)?;
+                let kept = cut_content(text, p.cut_language.is_none());
+                let used = char_body_cost(text, boundary(idx), count)?;
+                let next = next_line_share(p, kept, real, boundary(idx), count)?;
+                Some((kept, used, next, real))
+            })
+            .collect();
+        let grants: Vec<_> = needs
+            .into_iter()
+            .map(|need| {
+                let (kept, used, next, real) = need?;
+                if next > used.saturating_add(slack) {
+                    return None;
+                }
+                let target = if fill_rest { real } else { next };
+                let extra = target.saturating_sub(used).min(slack);
+                slack -= extra;
+                Some((kept, used.saturating_add(extra), real))
+            })
+            .collect();
+        let proposals: Vec<_> = pieces
+            .par_iter()
+            .zip(grants)
+            .enumerate()
+            .map(|(idx, (p, grant))| {
+                let (kept, share, real) = grant?;
+                grow_piece(p, kept, share, real, count, budget, boundary(idx))
+            })
+            .collect();
+        if proposals.iter().all(Option::is_none) {
+            continue;
+        }
+        let candidate = bodies
+            .iter()
+            .zip(&proposals)
+            .map(|(old, new)| new.as_ref().unwrap_or(old));
+        if let Some(cost) =
+            count(&join_plan(pieces, candidate, budget, trailer)).filter(|&cost| cost <= n)
+        {
+            used = cost;
+            for (body, proposal) in bodies.iter_mut().zip(proposals) {
+                if let Some(proposal) = proposal {
+                    *body = proposal;
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn plan_cut(pieces: &[Piece<'_>], n: usize, count: &Counter<'_>) -> CutPlan {
@@ -339,10 +574,11 @@ pub(crate) fn plan_char_cut(pieces: &[Piece<'_>], n: usize, count: &Counter<'_>)
     })
 }
 
-/// Plan once, cut each over-share body once in the caller's rayon pool, then
-/// verify the exact stdout string. At most three last-file drops follow the
-/// first exact check. The sole floor exception is the trailer-only result,
-/// which can exceed a tiny N. Returned bodies match the accepted string.
+/// Cut over-share bodies in the caller's rayon pool. Character runs can reuse
+/// slack in two rounds: one more line per cut file, then fill in path order.
+/// Keep the prior body if a re-cut fails or the exact join does not fit.
+/// The final check can drop at most three last files. Only the trailer-only
+/// result can exceed a tiny N. Returned bodies match the accepted string.
 ///
 /// `trailer_line` receives the kept and total piece counts. It returns a line
 /// with a final newline, or `None`. The counts can include a header piece.
@@ -368,7 +604,7 @@ pub(crate) fn plan_cut_with_trailer(
         omitted: total,
     };
     let full_trailer = trailer_line(total, total);
-    match set_fits_with_trailer(pieces, n, count, full_trailer.as_deref()) {
+    match set_fits_with_trailer(pieces, budget, n, count, full_trailer.as_deref()) {
         Ok(Some(output)) => {
             return CutPlan {
                 output,
@@ -398,20 +634,36 @@ pub(crate) fn plan_cut_with_trailer(
     } else {
         0
     };
-    let Some(shares) = shares(&pieces[..k], n, share_reserve, count) else {
+    let Some(shares) = shares(pieces, k, budget, n, share_reserve, count) else {
         return trailer_only();
     };
     let Some(mut bodies): Option<Vec<_>> = pieces[..k]
         .par_iter()
-        .zip(shares)
-        .map(|(p, (share, real))| cut_piece(p, share, real, count, budget))
+        .zip(&shares)
+        .enumerate()
+        .map(|(idx, (p, &(share, real)))| {
+            let boundary =
+                body_boundary(pieces.get(idx + 1).map(|next| next.prefix.as_str()), budget);
+            cut_piece(p, share, real, count, budget, boundary)
+        })
         .collect()
     else {
         return trailer_only();
     };
+    if matches!(budget, RunBudget::Chars(_)) {
+        let trailer = trailer_line(k, total);
+        fill_char_slack(
+            &pieces[..k],
+            &mut bodies,
+            &shares,
+            n,
+            count,
+            trailer.as_deref(),
+        );
+    }
     for attempt in 0..=MAX_DROP_RETRIES {
         let trailer = trailer_line(bodies.len(), total);
-        let output = join_plan(pieces, &bodies, trailer.as_deref());
+        let output = join_plan(pieces, &bodies, budget, trailer.as_deref());
         let Some(cost) = count(&output) else {
             break;
         };
@@ -478,6 +730,61 @@ mod tests {
         (0..n).map(|i| format!("let x{i} = {i};\n")).collect()
     }
 
+    fn fill_pieces() -> [Piece<'static>; 3] {
+        ["fn a();\n", "fn b();\n", "fn c();\n"].map(|line| whole(&line.repeat(20)))
+    }
+
+    fn fill_cut(line: &str, kept: usize) -> String {
+        let marker = elision_marker_line(
+            Some(Language::Rust),
+            20 - kept,
+            ElidedSide::Truncated,
+            (kept > 0).then_some(ELISION_HINT),
+        );
+        format!("{}{marker}\n", line.repeat(kept))
+    }
+
+    #[test]
+    fn char_cut_gives_each_file_one_line_before_it_fills_in_path_order() {
+        let expected =
+            fill_cut("fn a();\n", 5) + &fill_cut("fn b();\n", 1) + &fill_cut("fn c();\n", 0);
+        let plan = plan_char_cut(&fill_pieces(), expected.len(), &bytes);
+        assert_eq!(plan.output, expected);
+    }
+
+    #[test]
+    fn char_cut_keeps_the_first_body_if_its_recut_count_fails() {
+        let count = |s: &str| {
+            (!(s.starts_with("fn a();\nfn a();\n") && s.contains("lines truncated")))
+                .then_some(s.len())
+        };
+        let limit = fill_cut("fn a();\n", 5).len()
+            + fill_cut("fn b();\n", 1).len()
+            + fill_cut("fn c();\n", 0).len();
+        let plan = plan_char_cut(&fill_pieces(), limit, &count);
+        assert!(plan.output.starts_with(&fill_cut("fn a();\n", 0)));
+        assert!(plan.output.contains("fn b();\n"));
+        assert!(plan.output.len() <= limit);
+    }
+
+    #[test]
+    fn char_cut_keeps_the_first_join_after_two_failed_redistributions() {
+        let rejected = AtomicUsize::new(0);
+        let count = |s: &str| {
+            if s.starts_with("fn a();\n") && s.matches("lines truncated").count() == 3 {
+                rejected.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            bytes(s)
+        };
+        let limit = fill_cut("fn a();\n", 5).len()
+            + fill_cut("fn b();\n", 1).len()
+            + fill_cut("fn c();\n", 0).len();
+        let plan = plan_char_cut(&fill_pieces(), limit, &count);
+        assert_eq!(plan.output, fill_cut("", 0).repeat(3));
+        assert_eq!(rejected.load(Ordering::Relaxed), 2);
+    }
+
     #[test]
     fn char_core_cut_fits_the_final_newline_at_the_exact_share() {
         let chars = |s: &str| Some(s.chars().count());
@@ -490,7 +797,7 @@ mod tests {
         );
         for ending in ["", "\n"] {
             let input = whole(&format!("{first}\n// {}{ending}", "é".repeat(200)));
-            let expected = format!("{first}\n{marker}{ending}");
+            let expected = format!("{first}\n{marker}\n");
             let share = expected.chars().count();
             let plan = plan_char_cut(&[input], share, &chars);
             assert_eq!(plan.output, expected);
@@ -602,8 +909,10 @@ mod tests {
     fn byte_fit_never_calls_the_counter() {
         let pieces = [whole("abc"), whole("def")];
         assert_eq!(
-            set_fits(&pieces, 6, &|_| panic!("byte fit needs no count")),
-            Some("abcdef".to_owned())
+            set_fits(&pieces, RunBudget::Tokens(7), 7, &|_| panic!(
+                "byte fit needs no count"
+            )),
+            Some("abc\ndef".to_owned())
         );
     }
 
@@ -845,16 +1154,22 @@ mod tests {
         for p in &mut pieces {
             p.count = 10;
         }
-        assert_eq!(set_fits(&pieces, 10, &count), None); // sum over 2N
+        assert_eq!(set_fits(&pieces, RunBudget::Tokens(10), 10, &count), None); // sum over 2N
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         pieces[0].count = 11;
-        assert_eq!(set_fits(&pieces[..1], 10, &count), None); // one piece over N
+        assert_eq!(
+            set_fits(&pieces[..1], RunBudget::Tokens(10), 10, &count),
+            None
+        ); // one piece over N
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         pieces[0].count = 10;
-        assert_eq!(set_fits(&pieces[..1], 10, &count), None); // exact join over N
+        assert_eq!(
+            set_fits(&pieces[..1], RunBudget::Tokens(10), 10, &count),
+            None
+        ); // exact join over N
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(
-            set_fits(&pieces[..1], 10, &|_| Some(10)),
+            set_fits(&pieces[..1], RunBudget::Tokens(10), 10, &|_| Some(10)),
             Some("a".repeat(100))
         );
         assert_eq!(RUN_SUM_STOP_FACTOR, 2);
@@ -863,11 +1178,11 @@ mod tests {
     #[test]
     fn whole_set_fit_does_not_reserve_an_unneeded_trailer() {
         let pieces = [whole("abc"), whole("def")];
-        let plan = plan_cut(&pieces, 6, &bytes);
-        assert_eq!(plan.output, "abcdef");
+        let plan = plan_cut(&pieces, 7, &bytes);
+        assert_eq!(plan.output, "abc\ndef");
         assert_eq!(plan.bodies.len(), 2);
         assert_eq!(plan.omitted, 0);
-        assert!(run_trailer_line(0, 2).unwrap().len() > 6);
+        assert!(run_trailer_line(0, 2).unwrap().len() > 7);
     }
 
     #[test]

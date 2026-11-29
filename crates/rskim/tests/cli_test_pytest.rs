@@ -20,6 +20,28 @@ fn skim_cmd() -> Command {
 // Help and subcommand routing
 // ============================================================================
 
+#[cfg(unix)]
+#[test]
+fn test_pytest_forwards_help_after_separator_without_skim_help() {
+    let dir = tempfile::tempdir().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "pytest",
+        "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n",
+    );
+
+    common::skim_sandboxed(dir.path())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), common::hermetic_path()),
+        )
+        .args(["pytest", "--tb=short", "-q", "--", "--help"])
+        .assert()
+        .success()
+        .stdout("arg=--tb=short\narg=-q\narg=--\narg=--help\n")
+        .stderr("");
+}
+
 #[test]
 fn test_skim_pytest_help() {
     // v2.8.0: `skim pytest --help` — "test" is no longer a subcommand.

@@ -28,6 +28,161 @@ fn skim_cmd() -> Command {
     cmd
 }
 
+#[cfg(unix)]
+#[test]
+fn test_npm_run_forwards_help_after_separator() {
+    let dir = TempDir::new().unwrap();
+    common::write_stub_script(dir.path(), "npm", "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n");
+
+    common::skim_sandboxed(dir.path())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), common::hermetic_path()),
+        )
+        .args(["npm", "run", "demo", "--", "--help"])
+        .assert()
+        .success()
+        .stdout("arg=run\narg=demo\narg=--\narg=--help\n")
+        .stderr("");
+}
+
+/// Family help belongs to skim before `--` and to the child after `--`.
+#[cfg(unix)]
+fn assert_family_help_boundary(tool: &str, args: &[&str], forwarded: &'static str, help: &str) {
+    let dir = TempDir::new().unwrap();
+    common::write_stub_script(
+        dir.path(),
+        tool,
+        "#!/bin/sh\nprintf 'run\\n' >> calls\nprintf 'arg=%s\\n' \"$@\"\n",
+    );
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    let command = || {
+        let mut cmd = common::skim_sandboxed(dir.path());
+        cmd.env("PATH", &path)
+            .arg(tool)
+            .timeout(common::RUN_TIMEOUT);
+        cmd
+    };
+
+    command()
+        .args(["--help", "--", "path"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(help))
+        .stderr("");
+    assert!(
+        !dir.path().join("calls").exists(),
+        "{tool} ran for skim help"
+    );
+
+    command()
+        .args(args)
+        .assert()
+        .success()
+        .stdout(forwarded)
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_grep_forwards_help_after_separator() {
+    assert_family_help_boundary(
+        "grep",
+        &["--", "--help", "a.rs"],
+        "arg=--\narg=--help\narg=a.rs\n",
+        "Run file operation tools",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_psql_forwards_help_after_separator() {
+    assert_family_help_boundary(
+        "psql",
+        &["--", "--help"],
+        "arg=--\narg=--help\n",
+        "Run database tools",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_docker_forwards_help_after_separator() {
+    assert_family_help_boundary(
+        "docker",
+        &["--", "--help"],
+        "arg=--\narg=--help\n",
+        "Run infrastructure tools",
+    );
+}
+
+#[test]
+fn test_help_before_separator_prints_skim_help() {
+    let dir = TempDir::new().unwrap();
+    for (tool, help_text) in [
+        ("npm", "Parse package manager output"),
+        ("cargo", "Usage: skim cargo <SUBCOMMAND>"),
+        ("go", "Usage: skim go <SUBCOMMAND>"),
+        ("swift", "Usage: skim swift <SUBCOMMAND>"),
+        ("dotnet", "Usage: skim dotnet <SUBCOMMAND>"),
+        ("pytest", "Run tests through a runner"),
+        ("ruff", "Run linters and parse the output"),
+        ("make", "Run build tools and compress output"),
+    ] {
+        common::skim_sandboxed(dir.path())
+            .env("PATH", common::hermetic_path())
+            .args([tool, "-h", "--", "path"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(help_text))
+            .stderr("");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_multi_level_tools_forward_separator_without_subcommand() {
+    let dir = TempDir::new().unwrap();
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    for tool in ["cargo", "go", "swift", "dotnet"] {
+        common::write_stub_script(dir.path(), tool, "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n");
+        for (args, expected) in [
+            (&["--", "--help"][..], "arg=--\narg=--help\n"),
+            (
+                &["--version", "--", "test", "-h"][..],
+                "arg=--version\narg=--\narg=test\narg=-h\n",
+            ),
+        ] {
+            common::skim_sandboxed(dir.path())
+                .env("PATH", &path)
+                .arg(tool)
+                .args(args)
+                .assert()
+                .success()
+                .stdout(expected)
+                .stderr("");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_git_show_forwards_short_help_pathspec() {
+    let dir = TempDir::new().unwrap();
+    common::write_stub_script(dir.path(), "git", "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n");
+
+    common::skim_sandboxed(dir.path())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), common::hermetic_path()),
+        )
+        .args(["git", "show", "HEAD", "--", "-h"])
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("arg=HEAD\narg=--\narg=-h\n"))
+        .stderr("");
+}
+
 // ============================================================================
 // File operation routing (backward compatibility)
 // ============================================================================
