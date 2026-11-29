@@ -290,6 +290,8 @@ pub(super) struct FileScan {
     pub(super) links: NameLinks,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
     pub(super) defs: Vec<Record>,
+    /// Matching declarations in the verified parse, only counted for `--def`.
+    pub(super) def_declarations: u64,
     pub(super) def_body: Option<DefBody>,
     /// Other stored lines, in line order.
     pub(super) records: Vec<Record>,
@@ -918,6 +920,7 @@ fn file_scan(
         assigned_calls: 0,
         links: NameLinks::default(),
         defs: Vec::new(),
+        def_declarations: 0,
         def_body: None,
         records: Vec::new(),
         context: Vec::new(),
@@ -994,7 +997,12 @@ fn phase_b_file(
         defs: config.limits.max_def_sites_per_file,
     };
     let mut caps = collect_lines(&text, &labelling, config.query, select, quota, &mut file);
-    if config.def_text {
+    if config.def_text
+        && let (QueryPlan::Pattern(matcher), Labelling::Labelled(labels)) =
+            (&config.query.plan, &labelling)
+    {
+        file.def_declarations = labels
+            .declaration_count(|name| matcher.matches(name).any(|range| range == (0..name.len())));
         file.def_body = definition_body(&text, &file, config.limits);
     }
     if let (QueryPlan::Words(_), Labelling::Labelled(labels)) = (&config.query.plan, &labelling) {
@@ -1014,14 +1022,14 @@ fn phase_b_file(
 }
 
 /// Keep at most one body per parsed file, from the same bytes as its labels.
-/// The exact role count rules out a second definition line lost to a site cap.
+/// Require one declaration even when several can share one definition line.
 /// Reserve a line for the marker only when the line cap cuts. Apply the byte
 /// cap to the remaining prefix and record both cuts before output can use it.
 fn definition_body(text: &str, file: &FileScan, limits: Limits) -> Option<DefBody> {
     let [definition] = file.defs.as_slice() else {
         return None;
     };
-    if file.roles.get(Role::Def) != 1 {
+    if file.def_declarations != 1 || file.roles.get(Role::Def) != 1 {
         return None;
     }
     let (first, last) = definition.def_lines?;

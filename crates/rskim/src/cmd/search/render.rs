@@ -911,7 +911,7 @@ fn holder_prefix(record: &Record) -> String {
     }
 }
 
-/// The exact definition count covers all files, not just the displayed page.
+/// Count definition-role lines for the normal view, including files off the page.
 fn definition_count(scan: &ScanOutput) -> u64 {
     scan.files
         .iter()
@@ -933,7 +933,11 @@ impl<'a> DefinitionAnswer<'a> {
 /// Select a body only if the whole scan proves the site is unique. A page
 /// cannot prove uniqueness, and a partial scan cannot rule out another site.
 fn definition_answer(scan: &ScanOutput) -> Result<DefinitionAnswer<'_>, String> {
-    let count = definition_count(scan);
+    let count = scan
+        .files
+        .iter()
+        .map(|file| file.def_declarations)
+        .sum::<u64>();
     let unlabelled = scan.parse.unlabelled_files;
     if scan.parse.budget_hit {
         return Err(format!(

@@ -206,8 +206,10 @@ stored-line cap, the per-file definition cap and the definition cap over all fil
 fired. The per-file cap has its own remedy, `read the file with skim FILE --mode=signatures`, because `-c`, `-l` and a
 narrower pattern do not show the cut definitions of one file.
 
-`--def` sets `ScanConfig.def_text`. Phase B sets `FileScan.def_body` only if the file has one exact `def` role count
-and one stored site with a source range. `DefBody` keeps the exact prefix (line ends intact), the hidden line count,
+`--def` sets `ScanConfig.def_text`. Phase B records the declaration count for the query in `FileScan.def_declarations`.
+It sets `FileScan.def_body` only for one declaration, one `def` role line and one stored site with a source range.
+The `--def` note counts declarations across the scan. Normal search counts definition-role lines.
+`DefBody` keeps the exact prefix (line ends intact), the hidden line count,
 and the byte count of the cut from the line-limited prefix. Its `DefText` view keeps a separate prefix for text output.
 Both come from the same verified source, with no extra read. The all-files site cap clears `def_body` if it removes
 its definition record.

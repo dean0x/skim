@@ -1318,6 +1318,25 @@ fn definition_text_requires_one_exact_role_and_one_retained_site() {
 }
 
 #[test]
+fn definition_text_rejects_two_declarations_on_one_line() {
+    let tree = Tree::new();
+    tree.write("probe.js", "class A { view() {} } class B { view() {} }\n");
+    let query = pattern("view", true);
+    let config = ScanConfig {
+        def_text: true,
+        ..config(&tree.root, &query, Limits::default(), 0)
+    };
+
+    let out = count_definition(&tree, &config).label();
+    let probe = file(&out, "probe.js");
+
+    assert_eq!(probe.roles.get(Role::Def), 1);
+    assert_eq!(probe.defs.len(), 1);
+    assert!(probe.def_body.is_none(), "two declarations share the line");
+    assert_eq!(probe.def_declarations, 2);
+}
+
+#[test]
 fn definition_text_is_absent_without_the_flag_even_if_a_site_is_retained() {
     let tree = Tree::new();
     tree.write("a.rs", "fn needle() {}\n");

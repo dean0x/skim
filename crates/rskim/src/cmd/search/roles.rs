@@ -490,6 +490,16 @@ impl Labels {
         (CallShape::Other, name)
     }
 
+    /// Count declarations from the verified parse, even if they share a line.
+    pub(super) fn declaration_count(&self, is_name: impl Fn(&str) -> bool) -> u64 {
+        match &self.parts {
+            Parts::Code { decls, .. } => {
+                decls.iter().filter(|decl| is_name(&decl.name)).count() as u64
+            }
+            Parts::Text | Parts::Fields(_) => 0,
+        }
+    }
+
     /// Require one declaration, not just one callable declaration or def line.
     /// A field or a second declaration on the same line still makes it ambiguous.
     pub(super) fn single_callable_def(

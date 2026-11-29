@@ -155,6 +155,34 @@ fn def_without_a_unique_definition_keeps_the_view_and_exit_code() {
 }
 
 #[test]
+fn def_counts_declarations_on_the_same_line_and_across_files() {
+    let repo = SearchRepo::new();
+    repo.write("probe.js", "class A { view() {} } class B { view() {} }\n");
+
+    for count in [2, 3] {
+        if count == 3 {
+            repo.write("other.js", "class C { view() {} }\n");
+        }
+        for mut args in [vec!["view"], vec!["view", "--json"]] {
+            let plain = repo.search(&args);
+            args.push("--def");
+            let def = repo.search(&args);
+
+            assert_eq!(plain.code, 0);
+            assert_eq!(def.code, plain.code);
+            assert_eq!(
+                def.stderr,
+                format!(
+                    "{}skim search: --def prints no definition text: {count} definitions (needs exactly 1)\n",
+                    plain.stderr,
+                ),
+            );
+            assert_eq!(def.stdout, plain.stdout);
+        }
+    }
+}
+
+#[test]
 fn def_rejects_incompatible_cli_flags_and_patterns_in_both_formats() {
     let repo = SearchRepo::new();
     let cases: &[(&[&str], &str)] = &[
