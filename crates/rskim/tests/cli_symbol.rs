@@ -470,6 +470,35 @@ fn markdown_section_keeps_subsections_and_stops_before_the_next_peer() {
 }
 
 #[test]
+fn symbol_cache_keeps_rust_and_markdown_reads_separate_in_both_orders() {
+    let code = ["f.rs", "--symbol", "foo"];
+    let heading = ["f.rs", "--symbol", "foo", "--language", "markdown"];
+    let source = "fn foo() {}\n/*\n\n# foo\nText\n\n# End\n*/\n";
+    let read_in_order = |order: [&[&str]; 4]| {
+        let home = TempDir::new().unwrap();
+        put(home.path(), "f.rs", source);
+        order.map(|args| run(home.path(), args))
+    };
+
+    let [code_cold, heading_after_code, code_warm, heading_warm] =
+        read_in_order([&code, &heading, &code, &heading]);
+    let [heading_cold, code_after_heading, _, _] =
+        read_in_order([&heading, &code, &heading, &code]);
+    let outputs = |runs: [Run; 3]| runs.map(|out| (out.code, out.stdout));
+
+    assert_eq!(
+        [
+            outputs([code_cold, code_warm, code_after_heading]),
+            outputs([heading_cold, heading_warm, heading_after_code]),
+        ],
+        [
+            std::array::from_fn(|_| (Some(0), lines(source, 1, 1))),
+            std::array::from_fn(|_| (Some(0), lines(source, 4, 6))),
+        ],
+    );
+}
+
+#[test]
 fn markdown_last_section_keeps_crlf_and_the_file_end() {
     let home = TempDir::new().unwrap();
     let section = "Usage\r\n-----\r\n\r\nRun without a final newline";

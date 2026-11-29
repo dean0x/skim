@@ -36,7 +36,7 @@
 //! surprise.
 
 use anyhow::Result;
-use rskim_core::Mode;
+use rskim_core::{Language, Mode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -214,11 +214,15 @@ pub(crate) struct CacheKeyParams<'a> {
     /// `process::view_notice_cache_bytes`, which is the sole producer of this
     /// value on the live path.
     pub(crate) notice_bytes: usize,
-    /// The `--symbol` name this read selects, or `None` for a whole-file read.
-    ///
-    /// The selected lines are a different stdout from the whole file and from
-    /// every other name, so the name is part of the entry's identity.
-    pub(crate) symbol: Option<&'a str>,
+    /// The symbol selection, or `None` for a whole-file read.
+    pub(crate) symbol: Option<SymbolKey<'a>>,
+}
+
+/// The inputs that select lines from a file in a symbol read.
+#[derive(Clone, Copy)]
+pub(crate) struct SymbolKey<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) explicit_lang: Option<Language>,
 }
 
 /// Parameters for writing a cache entry.
@@ -340,20 +344,20 @@ fn cache_key(p: &CacheKeyParams<'_>, mtime: SystemTime) -> Result<String> {
 
     let opt_str = |opt: Option<usize>| opt.map_or("none".to_string(), |n| n.to_string());
 
-    // A symbol read puts `symbol:<byte length>:<name>|` between the schema
-    // version and the path; a whole-file read puts nothing there, so its hash
-    // input is byte-identical to the one it had before this field existed and
-    // warm entries stay valid.
-    //
-    // The name is free text, so WHERE it sits decides whether the input is
-    // unambiguous. Placed last, a file whose own name spells the trailing
-    // numeric fields could make another file's whole-file input read exactly
-    // like a symbol input (the collision test pins this). Placed first, the
-    // two input families cannot meet: a whole-file input has a canonical
-    // absolute path after the version, which never begins with `symbol:`, and
-    // inside the symbol family the length prefix fixes where the name ends.
-    let symbol_part = p.symbol.map_or_else(String::new, |name| {
-        format!("symbol:{}:{}|", name.len(), name)
+    // The length prefix fixes the end of the free-text name. The absolute
+    // path cannot start with either tag. Put both tags before the path to
+    // keep a file name that spells the trailing fields from sharing a key.
+    // Omit the language tag for inferred symbol reads to preserve their keys.
+    let symbol_part = p.symbol.map_or_else(String::new, |symbol| {
+        let name = symbol.name;
+        match symbol.explicit_lang {
+            Some(language) => format!(
+                "symbol:{}:{name}|language:{}|",
+                name.len(),
+                language.as_str()
+            ),
+            None => format!("symbol:{}:{name}|", name.len()),
+        }
     });
 
     // Bound out because inline format args take an identifier, not a field
@@ -1188,8 +1192,11 @@ mod tests {
         write!(temp_file, "fn a() {{}}\nfn b() {{}}\n").unwrap();
         let path = temp_file.path();
         let trunc = TruncationOptions::default();
-        let for_symbol = |symbol| CacheKeyParams {
-            symbol,
+        let for_symbol = |symbol: Option<&'static str>| CacheKeyParams {
+            symbol: symbol.map(|name| SymbolKey {
+                name,
+                explicit_lang: None,
+            }),
             ..key_params(path, Mode::Full, trunc)
         };
 
@@ -1245,7 +1252,7 @@ mod tests {
         write!(temp_file, "fn a() {{}}\nfn b() {{}}\n").unwrap();
         let path = temp_file.path();
         let mtime = fs::metadata(path).unwrap().modified().unwrap();
-        let key_of = |symbol: Option<&str>| {
+        let key_of = |symbol: Option<SymbolKey<'_>>| {
             cache_key(
                 &CacheKeyParams {
                     symbol,
@@ -1255,25 +1262,43 @@ mod tests {
             )
             .unwrap()
         };
-
+        let symbol = |name, explicit_lang| {
+            Some(SymbolKey {
+                name,
+                explicit_lang,
+            })
+        };
         let keys = [
             key_of(None),
-            key_of(Some("a")),
-            key_of(Some("b")),
-            key_of(Some("a::b")),
-            key_of(Some("ab")),
-            key_of(Some("")),
+            key_of(symbol("a", None)),
+            key_of(symbol("b", None)),
+            key_of(symbol("a::b", None)),
+            key_of(symbol("ab", None)),
+            key_of(symbol("", None)),
+            key_of(symbol("a", Some(Language::Rust))),
+            key_of(symbol("a", Some(Language::Markdown))),
+            key_of(symbol("a|language:markdown", None)),
         ];
         for (i, left) in keys.iter().enumerate() {
             for (j, right) in keys.iter().enumerate().skip(i + 1) {
                 assert_ne!(left, right, "keys {i} and {j} must differ");
             }
         }
-        assert_eq!(
-            key_of(Some("a")),
-            key_of(Some("a")),
-            "the same symbol must hit the same entry"
-        );
+        let canonical = path.canonicalize().unwrap();
+        let mtime_secs = mtime
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for (language, segment) in [(None, ""), (Some(Language::Markdown), "language:markdown|")] {
+            let input = format!(
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|symbol:2:é|{segment}{}|{mtime_secs}|Full|none|none|none|0|0",
+                canonical.display(),
+            );
+            assert_eq!(
+                key_of(symbol("é", language)),
+                format!("{:x}", Sha256::digest(input.as_bytes())),
+            );
+        }
     }
 
     /// A read without `--symbol` keeps the same hash input apart from the schema version.
@@ -1360,7 +1385,10 @@ mod tests {
         let trunc = TruncationOptions::default();
         let symbol_key = cache_key(
             &CacheKeyParams {
-                symbol: Some(&symbol),
+                symbol: Some(SymbolKey {
+                    name: &symbol,
+                    explicit_lang: None,
+                }),
                 ..key_params(&plain, Mode::Full, trunc)
             },
             at(symbol_mtime),

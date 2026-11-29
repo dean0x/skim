@@ -1762,10 +1762,10 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
 /// (stdin, several files, a mode, a token budget). A [`symbol::SymbolError`]
 /// in the error chain carries the exit code of the other refusals.
 ///
-/// A cache entry is keyed by the symbol name and carries the stderr notice, so
-/// a warm read prints what the cold read printed. Only a read that succeeded
-/// writes an entry. The result is not a [`ProcessResult`] because the caller
-/// records no analytics row for it.
+/// A cache entry is keyed by the symbol name and any explicit language. It
+/// carries the stderr notice, so a warm read prints what the cold read printed.
+/// Only a read that succeeded writes an entry. The result is not a
+/// [`ProcessResult`] because the caller records no analytics row for it.
 /// Markdown needs no new cache schema. A prior Markdown refusal wrote no
 /// entry, and code reads keep the same output and notice.
 ///
@@ -1791,7 +1791,10 @@ pub(crate) fn process_symbol_file(
         trunc: options.trunc,
         line_numbers: options.line_numbers,
         notice_bytes: 0,
-        symbol: Some(name),
+        symbol: Some(cache::SymbolKey {
+            name,
+            explicit_lang: options.explicit_lang,
+        }),
     };
 
     if options.use_cache
@@ -3456,6 +3459,35 @@ function Footer() {
             read.output,
             "function Footer() {\n  return <footer />;\n}\n"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn symbol_read_cache_keeps_inferred_and_explicit_languages_separate() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let path = write_source(
+            &src_dir,
+            "a.rs",
+            "fn foo() {}\n/*\n\n# foo\nText\n\n# End\n*/\n",
+        );
+        let opts = ProcessOptions {
+            use_cache: true,
+            ..symbol_opts(TruncationOptions::default(), false)
+        };
+        let markdown_opts = ProcessOptions {
+            explicit_lang: Some(Language::Markdown),
+            ..opts
+        };
+
+        // SAFETY: test-only, serial-gated.
+        unsafe { std::env::set_var("SKIM_CACHE_DIR", cache_dir.path()) };
+        let code = process_symbol_file(&path, "foo", opts);
+        let section = process_symbol_file(&path, "foo", markdown_opts);
+        unsafe { std::env::remove_var("SKIM_CACHE_DIR") };
+
+        assert_eq!(code.unwrap().output, "fn foo() {}\n");
+        assert_eq!(section.unwrap().output, "# foo\nText\n\n");
     }
 
     /// A warm read is served from the entry the cold read wrote: it prints the
