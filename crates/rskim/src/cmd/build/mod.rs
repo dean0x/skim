@@ -31,7 +31,7 @@ pub(crate) fn run(
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
     // Handle --help / -h
-    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if crate::cmd::wants_skim_help(args) {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }

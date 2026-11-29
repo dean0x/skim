@@ -52,9 +52,9 @@ pub(crate) fn run(
         return shared::run_passthrough(args, build_args, run_pytest);
     }
 
-    // Intercept --help/-h: show skim's pytest help, then forward to real pytest
+    // For --help/-h before --, show skim's help, then start pytest
     // so the user sees both skim's flags and pytest's own options.
-    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if crate::cmd::wants_skim_help(args) {
         print_pytest_help();
     }
 

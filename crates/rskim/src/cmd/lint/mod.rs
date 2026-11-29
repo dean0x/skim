@@ -49,7 +49,7 @@ pub(crate) fn run(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if args.is_empty() || crate::cmd::wants_skim_help(args) {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }

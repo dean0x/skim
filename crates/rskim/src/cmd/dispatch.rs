@@ -361,23 +361,28 @@ fn without_index(args: &[String], skip_idx: usize) -> Vec<String> {
 /// we skip leading flags to find the first positional (the subcommand token),
 /// then the caller decides which args to forward.
 ///
-/// Returns `Ok(Some((subcmd_str, subcmd_idx)))` when a subcommand is found, or
-/// `Ok(None)` after printing the missing-subcommand error (caller should return
-/// `ExitCode::FAILURE`).  The `tool` parameter is used only in the error message.
+/// Only a positional argument before `--` can name a subcommand. If there is
+/// no such argument, return the separator so the caller forwards the full list.
+/// Without a subcommand or separator, report the error and return `Ok(None)`.
 fn extract_subcmd<'a>(
     tool: &str,
     args: &'a [String],
     usage: &str,
     supported: &str,
 ) -> anyhow::Result<Option<(&'a str, usize)>> {
-    match args.iter().position(|a| !a.starts_with('-')) {
-        Some(idx) => Ok(Some((args[idx].as_str(), idx))),
+    let before_separator = rewrite::args_before_separator(args);
+    let idx = before_separator
+        .iter()
+        .position(|arg| !arg.starts_with('-'))
+        .unwrap_or(before_separator.len());
+    match args.get(idx) {
+        Some(subcmd) => Ok(Some((subcmd.as_str(), idx))),
         None => {
-            eprintln!(
+            let _ = super::execution::write_line_to_stderr(&format!(
                 "skim {tool}: missing subcommand\n\n\
                  Usage: {usage}\n\n\
                  Supported subcommands: {supported}"
-            );
+            ));
             Ok(None)
         }
     }
@@ -603,9 +608,8 @@ pub(crate) fn run_raw_passthrough(
 
 /// Pass through an unknown subcommand to the underlying tool unchanged.
 ///
-/// Logs a warning to stderr naming the unknown subcommand, then reconstructs
-/// the full argument list (`unknown` + remaining `args` with the subcmd at
-/// `subcmd_idx` stripped) and delegates to [`run_raw_passthrough`].
+/// Leave `--` and the flags before it in place when there is no subcommand.
+/// For other unknown subcommands, put the subcommand first as usual.
 ///
 /// Used by multi-category dispatchers (`swift`, `dotnet`) where unknown
 /// subcommands are forwarded rather than rejected.
@@ -623,7 +627,11 @@ fn passthrough_subcmd(
     crate::debug_log!(
         "skim {tool}: unknown subcommand '{safe}' — passing through (supported: {supported})"
     );
-    run_raw_passthrough(tool, &prepend_without(unknown, args, subcmd_idx), env)
+    if unknown == "--" {
+        run_raw_passthrough(tool, args, env)
+    } else {
+        run_raw_passthrough(tool, &prepend_without(unknown, args, subcmd_idx), env)
+    }
 }
 
 // ============================================================================
@@ -742,7 +750,7 @@ fn dispatch_cargo(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if args.is_empty() || crate::cmd::wants_skim_help(args) {
         print_cargo_help();
         return Ok(ExitCode::SUCCESS);
     }
@@ -798,7 +806,7 @@ fn dispatch_go(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if args.is_empty() || crate::cmd::wants_skim_help(args) {
         print_go_help();
         return Ok(ExitCode::SUCCESS);
     }
@@ -828,7 +836,7 @@ fn dispatch_swift(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if args.is_empty() || crate::cmd::wants_skim_help(args) {
         print_swift_help();
         return Ok(ExitCode::SUCCESS);
     }
@@ -852,7 +860,7 @@ fn dispatch_dotnet(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    if args.is_empty() || crate::cmd::wants_skim_help(args) {
         print_dotnet_help();
         return Ok(ExitCode::SUCCESS);
     }
@@ -2074,6 +2082,13 @@ mod tests {
         let args: Vec<String> = vec!["--show-stats".into(), "build".into(), "--release".into()];
         let result = extract_subcmd("cargo", &args, "usage", "build").unwrap();
         assert_eq!(result, Some(("build", 1)));
+    }
+
+    #[test]
+    fn test_extract_subcmd_uses_separator_instead_of_later_positional() {
+        let args = ["--version".into(), "--".into(), "test".into()];
+        let result = extract_subcmd("cargo", &args, "usage", "test").unwrap();
+        assert_eq!(result, Some(("--", 1)));
     }
 
     /// When every arg starts with `-` there is no subcommand; the function

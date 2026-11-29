@@ -28,6 +28,91 @@ fn skim_cmd() -> Command {
     cmd
 }
 
+#[cfg(unix)]
+#[test]
+fn test_npm_run_forwards_help_after_separator() {
+    let dir = TempDir::new().unwrap();
+    common::write_stub_script(dir.path(), "npm", "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n");
+
+    common::skim_sandboxed(dir.path())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), common::hermetic_path()),
+        )
+        .args(["npm", "run", "demo", "--", "--help"])
+        .assert()
+        .success()
+        .stdout("arg=run\narg=demo\narg=--\narg=--help\n")
+        .stderr("");
+}
+
+#[test]
+fn test_help_before_separator_prints_skim_help() {
+    let dir = TempDir::new().unwrap();
+    for (tool, help_text) in [
+        ("npm", "Parse package manager output"),
+        ("cargo", "Usage: skim cargo <SUBCOMMAND>"),
+        ("go", "Usage: skim go <SUBCOMMAND>"),
+        ("swift", "Usage: skim swift <SUBCOMMAND>"),
+        ("dotnet", "Usage: skim dotnet <SUBCOMMAND>"),
+        ("pytest", "Run tests through a runner"),
+        ("ruff", "Run linters and parse the output"),
+        ("make", "Run build tools and compress output"),
+    ] {
+        common::skim_sandboxed(dir.path())
+            .env("PATH", common::hermetic_path())
+            .args([tool, "-h", "--", "path"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(help_text))
+            .stderr("");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_multi_level_tools_forward_separator_without_subcommand() {
+    let dir = TempDir::new().unwrap();
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+    for tool in ["cargo", "go", "swift", "dotnet"] {
+        common::write_stub_script(dir.path(), tool, "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n");
+        for (args, expected) in [
+            (&["--", "--help"][..], "arg=--\narg=--help\n"),
+            (
+                &["--version", "--", "test", "-h"][..],
+                "arg=--version\narg=--\narg=test\narg=-h\n",
+            ),
+        ] {
+            common::skim_sandboxed(dir.path())
+                .env("PATH", &path)
+                .arg(tool)
+                .args(args)
+                .assert()
+                .success()
+                .stdout(expected)
+                .stderr("");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_git_show_forwards_short_help_pathspec() {
+    let dir = TempDir::new().unwrap();
+    common::write_stub_script(dir.path(), "git", "#!/bin/sh\nprintf 'arg=%s\\n' \"$@\"\n");
+
+    common::skim_sandboxed(dir.path())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), common::hermetic_path()),
+        )
+        .args(["git", "show", "HEAD", "--", "-h"])
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("arg=HEAD\narg=--\narg=-h\n"))
+        .stderr("");
+}
+
 // ============================================================================
 // File operation routing (backward compatibility)
 // ============================================================================

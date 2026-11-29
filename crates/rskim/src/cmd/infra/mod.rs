@@ -34,13 +34,17 @@ const KNOWN_TOOLS: &[&str] = &[
 
 /// Entry point for `skim <tool> [args...]` (infra handler).
 ///
-/// If no tool is specified or `--help` is passed, prints usage and exits.
+/// Print usage if no tool is specified or if `--help` occurs before `--`.
 /// Otherwise dispatches to the tool-specific handler.
 pub(crate) fn run(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| a == "--help") {
+    if args.is_empty()
+        || super::rewrite::args_before_separator(args)
+            .iter()
+            .any(|arg| arg == "--help")
+    {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }

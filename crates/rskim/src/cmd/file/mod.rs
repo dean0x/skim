@@ -255,7 +255,7 @@ pub(crate) const MAX_INPUT_LINES: usize = 100_000;
 
 /// Entry point for `skim <tool> [args...]` (file handler).
 ///
-/// If no tool is specified or `--help` is passed, prints usage and exits.
+/// Print usage if no tool is specified or if `--help` occurs before `--`.
 /// `-h` is intentionally NOT intercepted here: file tools use `-h` with
 /// tool-level semantics (`grep -h` = no-filename, `ls -h`/`du -h`/`df -h` =
 /// human-readable sizes), mirroring the `db/mod.rs` hostname-flag precedent.
@@ -264,7 +264,11 @@ pub(crate) fn run(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.is_empty() || args.iter().any(|a| a == "--help") {
+    if args.is_empty()
+        || super::rewrite::args_before_separator(args)
+            .iter()
+            .any(|arg| arg == "--help")
+    {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }

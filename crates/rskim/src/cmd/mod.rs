@@ -368,6 +368,15 @@ pub(crate) fn user_has_flag(args: &[String], flags: &[&str]) -> bool {
     })
 }
 
+/// Match exact help flags before `--`; later tokens belong to the tool.
+/// Callers decide whether an empty argument list also requests help.
+#[must_use]
+pub(crate) fn wants_skim_help(args: &[String]) -> bool {
+    rewrite::args_before_separator(args)
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+}
+
 /// Extract the `--show-stats` flag from args, returning filtered args and whether
 /// the flag was present.
 ///
@@ -493,6 +502,23 @@ pub(crate) fn is_repo_relative_safe(rel: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_wants_skim_help_matches_exact_flags_before_separator() {
+        for (args, expected) in [
+            (&[][..], false),
+            (&["--"][..], false),
+            (&["--help"][..], true),
+            (&["run", "-h", "--", "file"][..], true),
+            (&["run", "--help", "--", "file"][..], true),
+            (&["--", "--help"][..], false),
+            (&["run", "--", "-h"][..], false),
+            (&["--help=value", "-h=value"][..], false),
+        ] {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            assert_eq!(wants_skim_help(&args), expected, "{args:?}");
+        }
+    }
 
     // ========================================================================
     // check_passthrough_value / stderr hint guard
