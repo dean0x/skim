@@ -373,11 +373,25 @@ fn stats_accepts_global_flags_and_keeps_the_cost_notice() {
 #[test]
 fn test_stats_empty_db() {
     let db = NamedTempFile::new().unwrap();
-    skim_stats_cmd(&db).arg("--clear").assert().success();
     skim_stats_cmd(&db)
         .assert()
         .success()
         .stdout(predicate::str::contains("No analytics data found"));
+}
+
+#[test]
+fn stats_on_a_zero_byte_database_file() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("analytics.db");
+    std::fs::File::create(&db).unwrap();
+
+    sandbox_stats(&home)
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .stdout(predicate::str::contains("\nNo analytics data found.\n"));
+    assert_eq!(db.metadata().unwrap().len(), 0);
+    assert_eq!(home.path().read_dir().unwrap().count(), 1);
 }
 
 #[test]
@@ -412,19 +426,48 @@ fn stats_leaves_a_closed_wal_database_unchanged() {
     assert!(!home.path().join("analytics.db-shm").exists());
     assert!(!home.path().join("analytics.db-wal").exists());
 
-    sandbox_stats(&home).assert().success().stdout(
-        predicate::str::contains("Net: 12 tokens")
-            .or(predicate::str::contains("No analytics data found")),
-    );
+    sandbox_stats(&home)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\nNet: 12 tokens (20 saved, 8 lost)\n",
+        ));
     assert_eq!(std::fs::read(&db).unwrap(), before);
     assert!(!home.path().join("analytics.db-shm").exists());
     assert!(!home.path().join("analytics.db-wal").exists());
 }
 
 #[test]
+fn stats_rejects_shm_without_wal_without_writes() {
+    let home = tempfile::tempdir().unwrap();
+    drop(seed_ledger(&home));
+    let files = ["analytics.db", "analytics.db-shm"].map(|name| home.path().join(name));
+    assert!(!home.path().join("analytics.db-wal").exists());
+    std::fs::write(&files[1], [0; 32 * 1024]).unwrap();
+    let before = files.each_ref().map(|path| std::fs::read(path).unwrap());
+
+    assert_read_error(&home);
+
+    assert_eq!(
+        files.each_ref().map(|path| std::fs::read(path).unwrap()),
+        before
+    );
+    assert_eq!(home.path().read_dir().unwrap().count(), files.len());
+}
+
+#[test]
 fn stats_leaves_wal_without_shm_unchanged() {
     let source = tempfile::tempdir().unwrap();
-    let _writer = seed_ledger(&source);
+    let writer = seed_ledger(&source);
+    writer
+        .execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens,
+                 compressed_tokens, savings_pct, duration_ms, project_path)
+             VALUES (1, 'git', 'skim git log', 30, 10, 0, 0, '.'),
+                    (2, 'git', 'skim git status', 10, 15, 0, 0, '.');",
+        )
+        .unwrap();
     let home = tempfile::tempdir().unwrap();
     let files = ["analytics.db", "analytics.db-wal"];
     let before = files.map(|name| {
@@ -439,10 +482,10 @@ fn stats_leaves_wal_without_shm_unchanged() {
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(
-            predicate::str::contains("Net: 12 tokens")
-                .or(predicate::str::contains("No analytics data found")),
-        );
+        .stdout(predicate::str::contains("\nNo analytics data found.\n"))
+        .stdout(predicate::str::contains(
+            "\nNet: 0 tokens (0 saved, 0 lost)\n",
+        ));
     for (name, bytes) in files.into_iter().zip(before) {
         assert_eq!(std::fs::read(home.path().join(name)).unwrap(), bytes);
     }

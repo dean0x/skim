@@ -125,7 +125,9 @@ The first reconcile records the open mark. If a rebuild drops a full set, a late
 
 `skim stats` uses `AnalyticsDb::open_read_only()`. It creates no file or folder and sets no database pragma. It runs no migration, prune or cleanup. Only `stats --clear` uses the write open.
 
-The read-only open checks for both `-wal` and `-shm` under a shared database lock. If neither exists for a closed WAL database, it can read the checkpointed base file as an immutable snapshot. It checks that the file is unchanged and that no sidecars appear. The empty view exits 0 if the database is absent, the WAL file has no SHM file, or the closed WAL snapshot changes. A locked database, foreign schema or SHM file with no WAL file gives one error line and exit 1.
+The read-only open checks for both `-wal` and `-shm` under a shared database lock. It retries a busy shared lock for about one second. If neither sidecar exists for a closed WAL database, it can read the checkpointed base file as an immutable snapshot. It checks that the file is unchanged and that no sidecars appear. If the snapshot check fails, stats retries the open and report. It prints no part of a rejected report.
+
+Stats shows the empty view at exit 0 if the database is absent, has zero bytes and no sidecars, or has a WAL file but no SHM file at open time. A database that stays locked, a foreign schema, or an SHM file with no WAL file gives one error line and exit 1. Stats gives the same error if all snapshot attempts fail.
 
 `query_ledger_rows` totals saved and lost tokens by command and project. `query_session_ledgers` totals them by session. It skips unsafe IDs and binds each requested ID as a SQL value. Both queries use `window_raw_tokens` for `raw_basis = 'window'` and `raw_tokens` otherwise. The read-only open uses the writer's type check for each basis column that exists. If either basis column is absent, both queries treat both columns as NULL. They exclude full-mode rows with a NULL basis. The headline reports how many such rows it excludes.
 

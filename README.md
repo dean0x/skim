@@ -743,7 +743,7 @@ Use `--detail command`, `--detail project` or `--detail session` to show up to 2
 
 The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. `--show-stats` still uses the whole input.
 
-`skim stats` opens the database read-only. It creates no file and deletes no row. Only `skim stats --clear` writes to the database. Stats shows the empty ledger if the database is absent or the WAL file has no SHM file. An unknown flag or invalid value exits 1 with a usage line on stderr.
+`skim stats` opens the database read-only. It creates no file and deletes no row. Only `skim stats --clear` writes to the database. Stats shows the empty ledger if the database is absent, has zero bytes and no sidecars, or has a WAL file but no SHM file at open time. If a closed WAL snapshot changes, stats retries the read. If all attempts fail, stats exits 1 with one error line, as it does for a database that stays locked. An unknown flag or invalid value exits 1 with a usage line on stderr.
 
 **Environment variables:**
 

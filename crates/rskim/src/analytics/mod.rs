@@ -768,10 +768,20 @@ pub(crate) struct AnalyticsDb {
     closed_wal: Option<ClosedWal>,
 }
 
-/// A WAL snapshot could not be read without sidecars or without a write.
+/// The WAL file exists but no SHM file is available at open time.
 #[derive(Debug, thiserror::Error)]
 #[error("Analytics WAL snapshot unavailable")]
 pub(crate) struct ClosedWalUnavailable;
+
+/// A closed WAL read can no longer verify its immutable snapshot.
+#[derive(Debug, thiserror::Error)]
+#[error("Analytics WAL snapshot changed")]
+pub(crate) struct ClosedWalChanged;
+
+/// The database file has no bytes and no sidecars.
+#[derive(Debug, thiserror::Error)]
+#[error("Empty analytics database file")]
+pub(crate) struct EmptyAnalyticsFile;
 
 /// SQLite may create WAL sidecars on a plain read-only connection. A closed WAL
 /// database can instead serve its checkpointed base file, if that file stays
@@ -783,6 +793,15 @@ struct ClosedWal {
 
 impl ClosedWal {
     fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::Context;
+        anyhow::ensure!(
+            self.matches_snapshot().context(ClosedWalChanged)?,
+            ClosedWalChanged
+        );
+        Ok(())
+    }
+
+    fn matches_snapshot(&self) -> std::io::Result<bool> {
         let current = self.path.metadata()?;
         let unchanged = self.snapshot.len() == current.len()
             && self.snapshot.modified()? == current.modified()?;
@@ -795,13 +814,9 @@ impl ClosedWal {
                 && self.snapshot.ctime() == current.ctime()
                 && self.snapshot.ctime_nsec() == current.ctime_nsec()
         };
-        anyhow::ensure!(
-            unchanged
-                && !sidecar_exists(&self.path, "-wal")?
-                && !sidecar_exists(&self.path, "-shm")?,
-            ClosedWalUnavailable
-        );
-        Ok(())
+        Ok(unchanged
+            && !sidecar_exists(&self.path, "-wal")?
+            && !sidecar_exists(&self.path, "-shm")?)
     }
 }
 
@@ -847,13 +862,15 @@ fn sqlite_read_only_uri(path: &Path, options: &str) -> anyhow::Result<String> {
 /// This stops a normal writer from switching journal modes or removing sidecars
 /// between the checks and the read transaction. Use the same handle for the probe
 /// and the transaction: a separately closed file handle can release POSIX locks.
-fn lock_and_read_header(conn: &Connection) -> anyhow::Result<[u8; 20]> {
+fn lock_and_read_header(conn: &Connection) -> anyhow::Result<Option<[u8; 20]>> {
     use rusqlite::ffi;
+    const SHARED_LOCK_ATTEMPTS: usize = 20;
+    const SHARED_LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
     let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
     let mut header = [0; 20];
     // SAFETY: The live connection owns the file and its VFS methods. The file
-    // control writes one file pointer; xRead writes at most the given buffer size.
-    // There is no other use of this connection while the methods run.
+    // control writes one file pointer. xRead writes at most the buffer size.
+    // xFileSize writes one sqlite3_int64. The connection has no concurrent use.
     unsafe {
         let rc = ffi::sqlite3_file_control(
             conn.handle(),
@@ -872,10 +889,31 @@ fn lock_and_read_header(conn: &Connection) -> anyhow::Result<[u8; 20]> {
         let read = methods
             .xRead
             .ok_or_else(|| anyhow::anyhow!("No database read method"))?;
-        check_sqlite(lock(file, ffi::SQLITE_LOCK_SHARED))?;
-        check_sqlite(read(file, header.as_mut_ptr().cast(), 20, 0))?;
+        // The direct VFS lock call does not run SQLite's busy handler.
+        let mut rc = lock(file, ffi::SQLITE_LOCK_SHARED);
+        for _ in 1..SHARED_LOCK_ATTEMPTS {
+            if rc & 0xff != ffi::SQLITE_BUSY {
+                break;
+            }
+            std::thread::sleep(SHARED_LOCK_RETRY_DELAY);
+            rc = lock(file, ffi::SQLITE_LOCK_SHARED);
+        }
+        check_sqlite(rc)?;
+
+        let rc = read(file, header.as_mut_ptr().cast(), 20, 0);
+        if rc == ffi::SQLITE_IOERR_SHORT_READ {
+            let file_size = methods
+                .xFileSize
+                .ok_or_else(|| anyhow::anyhow!("No database file size method"))?;
+            let mut size = 0;
+            check_sqlite(file_size(file, &mut size))?;
+            if size == 0 {
+                return Ok(None);
+            }
+        }
+        check_sqlite(rc)?;
     }
-    Ok(header)
+    Ok(Some(header))
 }
 
 fn check_sqlite(code: i32) -> rusqlite::Result<()> {
@@ -933,6 +971,10 @@ impl AnalyticsDb {
         let header = lock_and_read_header(&conn)?;
         let wal = sidecar_exists(&path, "-wal")?;
         let shm = sidecar_exists(&path, "-shm")?;
+        let Some(header) = header else {
+            anyhow::ensure!(!wal && !shm, "Empty analytics database with WAL sidecars");
+            return Err(EmptyAnalyticsFile.into());
+        };
         anyhow::ensure!(!wal || shm, ClosedWalUnavailable);
         let db = if wal || shm {
             anyhow::ensure!(wal, "Incomplete analytics WAL sidecars");
@@ -959,20 +1001,25 @@ impl AnalyticsDb {
                 closed_wal: None,
             }
         };
+        let result = db.begin_read();
+        db.validate_read_snapshot()?;
+        result?;
+        Ok(db)
+    }
+
+    fn begin_read(&self) -> anyhow::Result<()> {
         // Keep one snapshot across the report's SELECTs.
-        db.conn.execute_batch("BEGIN")?;
-        let valid: bool = db.conn.query_row(
+        self.conn.execute_batch("BEGIN")?;
+        let valid: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'token_savings')",
             [],
             |row| row.get(0),
         )?;
         anyhow::ensure!(valid, "Analytics table not found");
-        db.conn.prepare(
+        self.conn.prepare(
             "SELECT session_id, raw_tokens, compressed_tokens FROM token_savings LIMIT 0",
         )?;
-        schema::validate_raw_basis_columns(&db.conn)?;
-        db.validate_read_snapshot()?;
-        Ok(db)
+        schema::validate_raw_basis_columns(&self.conn)
     }
 
     /// A closed WAL read is valid only while the base file matches the probe.
@@ -2489,6 +2536,46 @@ mod tests {
             assert!(AnalyticsDb::open_read_only(&path).is_err());
             assert_eq!(dir.path().read_dir().unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn closed_wal_read_fails_closed_when_a_writer_appears() {
+        let (db, file) = test_db();
+        drop(db);
+        let path = file.path();
+        assert!(!sidecar_exists(path, "-wal").unwrap());
+        assert!(!sidecar_exists(path, "-shm").unwrap());
+        let reader = AnalyticsDb::open_read_only(path).unwrap();
+        assert!(reader.closed_wal.is_some());
+
+        let writer = AnalyticsDb::open(path).unwrap();
+        writer.record(&sample_record()).unwrap();
+        assert!(reader.validate_read_snapshot().is_err());
+        assert!(AnalyticsStore::query_ledger_rows(&reader, None).is_err());
+        drop(writer);
+        assert!(!sidecar_exists(path, "-wal").unwrap());
+        assert!(!sidecar_exists(path, "-shm").unwrap());
+        assert!(reader.validate_read_snapshot().is_err());
+    }
+
+    #[test]
+    fn read_only_open_waits_for_a_short_exclusive_lock() {
+        let (writer, file) = test_db();
+        writer.record(&sample_record()).unwrap();
+        writer
+            .conn
+            .execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            writer.conn.execute_batch("ROLLBACK").unwrap();
+        });
+        let reader = AnalyticsDb::open_read_only(file.path());
+        release.join().unwrap();
+
+        let ledger = AnalyticsStore::query_ledger_rows(&reader.unwrap(), None).unwrap();
+        assert_eq!(ledger.headline.net_tokens(), 800);
     }
 
     #[test]

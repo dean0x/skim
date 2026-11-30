@@ -16,8 +16,9 @@ use std::time::UNIX_EPOCH;
 use colored::{ColoredString, Colorize};
 
 use crate::analytics::{
-    AnalyticsDb, AnalyticsStore, Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats,
-    PricingModel, SessionStats, file_command_key,
+    AnalyticsDb, AnalyticsStore, ClosedWalChanged, ClosedWalUnavailable, EmptyAnalyticsFile,
+    Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats, PricingModel, SessionStats,
+    file_command_key,
 };
 use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line};
 use crate::cmd::session::types::parse_duration_ago;
@@ -44,8 +45,14 @@ pub(crate) fn run(
         cost_notice(options.cost);
         return run_clear(&AnalyticsDb::open_default()?);
     }
-    let output = read_report(&options, analytics.input_cost_per_mtok)
-        .map_err(|_| anyhow::anyhow!("Cannot read analytics database."))?;
+    let path = crate::analytics::analytics_db_path();
+    let output = read_report(&options, analytics.input_cost_per_mtok, || {
+        match path.as_deref() {
+            Some(path) => open_for_report(path),
+            None => Ok(None),
+        }
+    })
+    .map_err(|_| anyhow::anyhow!("Cannot read analytics database."))?;
     cost_notice(options.cost);
     io::stdout().lock().write_all(&output)?;
     Ok(ExitCode::SUCCESS)
@@ -59,22 +66,28 @@ fn cost_notice(show: bool) {
     }
 }
 
-fn read_report(options: &StatsArgs<'_>, cost: Option<f64>) -> anyhow::Result<Vec<u8>> {
-    let db = match crate::analytics::analytics_db_path().as_deref() {
-        Some(path) => open_for_report(path)?,
-        None => None,
-    };
+fn read_report(
+    options: &StatsArgs<'_>,
+    cost: Option<f64>,
+    mut open: impl FnMut() -> anyhow::Result<Option<AnalyticsDb>>,
+) -> anyhow::Result<Vec<u8>> {
+    const SNAPSHOT_ATTEMPTS: usize = 3;
     let mut output = Vec::new();
-    if let Some(db) = db {
-        let result = run_report(&mut output, &db, options, cost);
-        if db.validate_read_snapshot().is_ok() {
-            result?;
-            return Ok(output);
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let result = match open() {
+            Ok(Some(db)) => {
+                let result = run_report(&mut output, &db, options, cost);
+                db.validate_read_snapshot().and(result)
+            }
+            Ok(None) => run_report(&mut output, &EmptyStore, options, cost),
+            Err(error) => Err(error),
+        };
+        match result {
+            Err(error) if error.is::<ClosedWalChanged>() => output.clear(),
+            result => return result.map(|()| output),
         }
-        output.clear();
     }
-    run_report(&mut output, &EmptyStore, options, cost)?;
-    Ok(output)
+    Err(ClosedWalChanged.into())
 }
 
 fn open_for_report(path: &Path) -> anyhow::Result<Option<AnalyticsDb>> {
@@ -84,7 +97,8 @@ fn open_for_report(path: &Path) -> anyhow::Result<Option<AnalyticsDb>> {
             if error
                 .downcast_ref::<io::Error>()
                 .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
-                || error.is::<crate::analytics::ClosedWalUnavailable>() =>
+                || error.is::<ClosedWalUnavailable>()
+                || error.is::<EmptyAnalyticsFile>() =>
         {
             Ok(None)
         }
@@ -1341,6 +1355,45 @@ fn render_verbose(
 mod tests {
     use super::*;
     use crate::analytics::*;
+
+    #[test]
+    fn read_report_reopens_a_changed_snapshot_or_returns_an_error() {
+        for invalidated_attempts in [1, 3] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            drop(AnalyticsDb::open(file.path()).unwrap());
+            let mut attempts = 0;
+            let output = read_report(&StatsArgs::default(), None, || {
+                attempts += 1;
+                let reader = open_for_report(file.path())?;
+                if attempts <= invalidated_attempts {
+                    let writer = rusqlite::Connection::open(file.path())?;
+                    writer.execute(
+                        "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens,
+                            compressed_tokens, savings_pct, duration_ms, project_path)
+                         VALUES (1, 'git', 'skim git log', 30, 10, 0, 0, '/test')",
+                        [],
+                    )?;
+                }
+                Ok(reader)
+            });
+
+            if invalidated_attempts == 1 {
+                let text = String::from_utf8(output.unwrap()).unwrap();
+                assert!(
+                    text.contains("\nNet: 20 tokens (20 saved, 0 lost)\n"),
+                    "{text}"
+                );
+                assert_eq!(
+                    text.lines().filter(|line| line.starts_with("Net:")).count(),
+                    1
+                );
+                assert_eq!(attempts, 2);
+            } else {
+                assert!(output.is_err());
+                assert_eq!(attempts, 3);
+            }
+        }
+    }
 
     // ========================================================================
     // format_tokens tests
