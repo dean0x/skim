@@ -2332,11 +2332,12 @@ mod tests {
 
         let db = crate::analytics::AnalyticsDb::open(tmp.path()).unwrap();
         let cmds = db.query_by_original_cmd(None).unwrap();
+        let expected =
+            crate::analytics::OriginalCommandLabel::Command("skim heatmap --insights".to_owned());
         assert!(
-            cmds.iter()
-                .any(|c| c.original_cmd == "skim heatmap --insights"),
+            cmds.iter().any(|c| c.label == expected),
             "expected 'skim heatmap --insights' in recorded commands, got: {:?}",
-            cmds.iter().map(|c| &c.original_cmd).collect::<Vec<_>>()
+            cmds.iter().map(|c| &c.label).collect::<Vec<_>>()
         );
 
         // SAFETY: test is single-threaded; no concurrent env reads.

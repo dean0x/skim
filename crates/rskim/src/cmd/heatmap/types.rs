@@ -27,6 +27,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::cmd::report_view::Count;
+
 // ============================================================================
 // Git history records
 // ============================================================================
@@ -494,21 +496,6 @@ pub(crate) struct Insight {
     /// rate, bus factor the top-author share, coupling the confidence,
     /// encapsulation `(100 - pct) / 100`.
     pub(crate) score: f64,
-}
-
-/// Rows that passed the gates of a list, and the rows shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct Count {
-    pub(crate) total: usize,
-    pub(crate) shown: usize,
-}
-
-impl Count {
-    /// Rows that the cap hides.
-    #[must_use]
-    pub(crate) fn hidden(self) -> usize {
-        self.total.saturating_sub(self.shown)
-    }
 }
 
 /// True when `n` is zero (a serde `skip_serializing_if` predicate).

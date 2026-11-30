@@ -10,6 +10,7 @@ referencedFiles:
   - crates/rskim/src/cmd/file/env.rs
   - crates/rskim/src/analytics/mod.rs
   - crates/rskim/src/analytics/schema.rs
+  - crates/rskim/src/cmd/stats.rs
   - crates/rskim/src/cache.rs
   - crates/rskim/src/cmd/hook_log.rs
   - crates/rskim/src/process.rs
@@ -17,14 +18,14 @@ referencedFiles:
   - crates/rskim/src/multi.rs
   - crates/rskim/tests/common/mod.rs
 created: 2026-06-25
-updated: 2026-09-27
+updated: 2026-11-30
 ---
 
 # File-Op Analytics Recording & Cache-Dir Resolution
 
 ## Overview
 
-This subsystem records per-invocation token-savings data to a local SQLite database (`~/.cache/skim/analytics.db`) so `skim stats` can show dashboards. The core challenge — which produced PF-001 — is that recording must happen AFTER stdout is flushed (streaming contract), token counting is expensive, and short-lived processes exit before background threads finish writing. The subsystem also resolves where all cache state lives; a prior drift caused `SKIM_CACHE_DIR` to relocate only the parser cache but not `analytics.db`.
+This subsystem records token counts in a local SQLite database. `skim stats` uses those counts to show a net token ledger. The recorder counts tokens after stdout flushes. Short-lived processes must wait for their background writes before exit. The database path follows the same cache root as other cache state, unless `SKIM_ANALYTICS_DB` sets the path.
 
 Two recording paths exist and must not be conflated: the **file-op path** (`record_file_ops`) for `skim <file>` invocations, and the **subcommand path** (`record_fire_and_forget` / `try_record_command` / `try_record_command_with_counts`) for wrapped tool output (cargo, git, etc.).
 
@@ -65,9 +66,11 @@ The mutex is poison-recovered (`into_inner()`) so a prior thread panic does not 
 
 ### Rule 4: FileCounts determines whether the background thread re-reads disk
 
-`FileCounts::Known { raw, compressed }` — counts were already computed (e.g. `--show-stats` was on, or a count-carrying cache hit). No re-read, no double tokenization work.
+`FileCounts::Known { raw, compressed }` uses existing whole-input counts from `--show-stats` or the cache. It does not read or count the text again.
 
-`FileCounts::Tokenize { raw: RawSource, compressed }` — plain run / cold cache. For single files the background thread re-reads the file via `read_source`. For stdin the raw buffer is captured in `ProcessResult.stdin_raw` (stdin cannot be re-read) and moved as `RawSource::Inline`. TOCTOU: if the file is deleted or grown past the 50 MB guard between the main-thread run and the background re-read, `read_source` returns `Err` and the row is silently dropped via `filter_map`. Sibling rows in the same batch are unaffected.
+`FileCounts::Tokenize { raw, compressed, window }` counts the text on the worker. The worker reads files through `read_source`. It uses `ProcessResult.stdin_raw` for stdin. If a file read fails, the worker skips that row and keeps the other rows.
+
+Full-mode reads with `--max-lines` or `--last-lines` and no token budget record `raw_basis = 'window'`. The worker counts the requested raw lines, with no marker, in `window_raw_tokens`. `raw_tokens` and `--show-stats` still use the whole input. Other file rows use `raw_basis = 'whole'` and a NULL window. Subcommand rows leave both columns NULL.
 
 ### Rule 5: Parallel tokenization, serial persist
 
@@ -87,7 +90,7 @@ All cache subsystems (parser cache, tee output, hook.log, default analytics.db p
 
 ### Rule 7: SKIM_ANALYTICS_DB wins over SKIM_CACHE_DIR for the DB
 
-`AnalyticsDb::open_default()` checks `SKIM_ANALYTICS_DB` first; if set, that path is used regardless of `SKIM_CACHE_DIR`. If unset, falls back to `cache::get_cache_dir()?.join("analytics.db")`.
+`analytics_db_path()` uses a nonblank `SKIM_ANALYTICS_DB` in place of `cache::cache_root().join("analytics.db")`. This resolver does not create a folder. `AnalyticsDb::open_default()` creates the parent folder for a write open.
 
 ## Technical Implementation Patterns
 
@@ -107,13 +110,32 @@ All cache subsystems (parser cache, tee output, hook.log, default analytics.db p
 
 `session_id` on `TokenSavingsRecord` is nullable (schema v3 `ALTER TABLE … ADD COLUMN session_id TEXT`). Pre-v3 rows have NULL and are excluded from per-session average calculations.
 
-### Schema migrations — forward-only via PRAGMA user_version
+### Schema migrations
 
-Migrations in `schema::run_migrations` are guarded by `PRAGMA user_version` and run in ascending version order. Each is idempotent. A DB written by a newer version will have a higher `user_version` and no older migration will re-run. Current versions: v1 (token_savings table + indexes), v2 (analytics_meta table for prune tracking), v3 (session_id column + index).
+Versioned migrations run in ascending `PRAGMA user_version` order: v1 `token_savings`, v2 `analytics_meta`, and v3 `session_id`. The presence reconcile adds missing nullable columns without a version stamp:
 
-### Auto-pruning and DB growth bounds
+| Column list | Columns | Marks in `analytics_meta` |
+|---|---|---|
+| `DELIVERED_COST_COLUMNS` | `notice_tokens`, `notice_bytes`, `served` | `delivered_series_opened_at`, `delivered_series_reset_at` |
+| `RAW_BASIS_COLUMNS` | `raw_basis` (TEXT), `window_raw_tokens` (INTEGER) | `raw_basis_opened_at`, `raw_basis_reset_at` |
 
-`AnalyticsDb::maybe_prune()` runs after each `persist_record` call. It prunes rows older than 90 days, gated behind `analytics_meta` key `last_prune` so the full table scan only runs once per 24h. The `invalid_records_cleaned` sentinel in `analytics_meta` ensures a one-time cleanup of pre-fix rows where `compressed_tokens > raw_tokens` runs at most once.
+The first reconcile records the open mark. If a rebuild drops a full set, a later reconcile adds its columns and records its reset mark. It cannot restore their values.
+
+### Read-only stats and ledger queries
+
+`skim stats` uses `AnalyticsDb::open_read_only()`. It creates no file or folder and sets no database pragma. It runs no migration, prune or cleanup. Only `stats --clear` uses the write open.
+
+The read-only open checks for both `-wal` and `-shm` under a shared database lock. It retries a busy shared lock for about one second. If neither sidecar exists for a closed WAL database, it can read the checkpointed base file as an immutable snapshot. It checks that the file is unchanged and that no sidecars appear. If the snapshot check fails, stats retries the open and report. It prints no part of a rejected report.
+
+Stats shows the empty view at exit 0 if the database is absent, has zero bytes and no sidecars, or has a WAL file but no SHM file at open time. A database that stays locked, a foreign schema, or an SHM file with no WAL file gives one error line and exit 1. Stats gives the same error if all snapshot attempts fail.
+
+`query_ledger_rows` totals saved and lost tokens by command and project. `query_session_ledgers` totals them by session. It skips unsafe IDs and binds each requested ID as a SQL value. Both queries use `window_raw_tokens` for `raw_basis = 'window'` and `raw_tokens` otherwise. The read-only open uses the writer's type check for each basis column that exists. If either basis column is absent, both queries treat both columns as NULL. They exclude full-mode rows with a NULL basis. The headline reports how many such rows it excludes.
+
+JSON v1 prints one line. `ledger.by_command` includes `tokens_lost`, `expansions` and `passthrough_rows`. `counts` gives `total` and `shown` for each of `command`, `project` and `session`. The earlier JSON aggregates keep their whole-input basis.
+
+### Retention and database size
+
+The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 days. The `last_prune` mark in `analytics_meta` limits this scan to once per 24 hours. The stats view preserves rows where the output costs more than the input.
 
 `original_cmd` is truncated to 500 bytes (UTF-8 boundary-safe) before INSERT to bound row size.
 
@@ -138,7 +160,7 @@ Migrations in `schema::run_migrations` are guarded by `PRAGMA user_version` and 
 
 **Known limitations, documented in code:** both `scrub_db_args` and `scrub_infra_args` join argv then `split_whitespace()` again, so a secret containing a space (`-Dsonar.password=my pass`) leaves its tail (`pass`) in the label; and `scrub_infra_args`'s `-H`/`--header` branch (`RedactAuthHeader`) unconditionally consumes the next token for any literal `-H`, which can over-redact a benign argument on `build`/`test`/`pkg` where `-H` means something else. Both failure directions are the safe one — over-redaction, not leakage.
 
-`original_cmd` reaches exactly one persistent sink: `token_savings.original_cmd` (500-char truncated). Verified NOT to reach `hook.log`, stderr, or the session sidecar — no other call site in the crate touches the field. Read-back surfaces are `skim stats --format json` (`by_original_cmd`, untruncated) and the human table (`render_by_original_cmd`, truncated to `DISPLAY_CMD_LEN`).
+`token_savings.original_cmd` stores at most 500 bytes. The ledger uses a safe program word, or `(other)`, for the command key. File reads use `file/<mode>`. The text view escapes stored labels with `escape_text`. JSON has no `by_original_cmd` field. The `--verbose` table keeps the 15-group SQL limit. It groups file reads by mode and prints `file/<mode>`. For other rows, it prints only a safe command prefix.
 
 ## Error Handling and Recovery
 
@@ -170,7 +192,8 @@ Migrations in `schema::run_migrations` are guarded by `PRAGMA user_version` and 
 ## Key Files
 
 - `crates/rskim/src/analytics/mod.rs` — all recording logic: `record_file_ops`, `record_fire_and_forget`, `register_thread`, `flush_pending`, `AnalyticsDb`, `AnalyticsConfig`, `FileCounts`, `FileOpRow`, `FileOpCommon`, `RawSource`
-- `crates/rskim/src/analytics/schema.rs` — forward-only SQLite migrations (v1–v3)
+- `crates/rskim/src/analytics/schema.rs` — SQLite migrations (v1–v3), column checks and marks
+- `crates/rskim/src/cmd/stats.rs` — stats flags, net ledger views and JSON v1
 - `crates/rskim/src/cmd/execution.rs` — `format_analytics_label()` (the family-keyed scrub gate: `db` / `infra`+`build`+`test`+`pkg` / unscrubbed `lint`)
 - `crates/rskim/src/cmd/security.rs` — `scrub_db_args`, `scrub_infra_args`, `classify_infra_token`, `INFRA_SENSITIVE_FLAGS`, `SENSITIVE_PROPERTY_FRAGMENTS`, `SENSITIVE_PROPERTY_NAME_SUFFIXES`, `NPM_CONFIG_SECRET_SUFFIXES`, `is_sensitive_bare_assignment`
 - `crates/rskim/src/cmd/file/env.rs` — `is_sensitive_key()` (`pub(crate)`; canonical secret-name list shared with `cmd::security` and cross-checked against `rskim_contract::log` by `tests/contract_secret_list_sync.rs`)

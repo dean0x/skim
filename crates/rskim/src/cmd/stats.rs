@@ -1,11 +1,12 @@
-//! Stats subcommand — token analytics dashboard (#56)
+//! Stats subcommand — net token ledger
 //!
-//! Queries the analytics SQLite database and displays a summary of token
-//! savings across all skim invocations. Supports time filtering (`--since`),
-//! JSON output (`--format json`), verbose parse-quality output (`--verbose`),
-//! and data clearing (`--clear`). Cost estimates are always shown.
+//! Reads the analytics database to report tokens saved and lost. Use
+//! `--verbose` for the dashboard sections or `--format json` for JSON v1.
+//! Only `--clear` writes to the database.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::UNIX_EPOCH;
 
@@ -15,10 +16,15 @@ use std::time::UNIX_EPOCH;
 use colored::{ColoredString, Colorize};
 
 use crate::analytics::{
-    AnalyticsDb, AnalyticsStore, OriginalCommandStats, PricingModel, SessionStats,
+    AnalyticsDb, AnalyticsStore, ClosedWalChanged, ClosedWalUnavailable, EmptyAnalyticsFile,
+    Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats, PricingModel, SessionStats,
+    file_command_key,
 };
+use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line};
 use crate::cmd::session::types::parse_duration_ago;
+use crate::output::escape_text;
 use crate::tokens;
+use serde::Serialize;
 
 // ============================================================================
 // Public entry point
@@ -30,75 +36,167 @@ pub(crate) fn run(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
-    if args.iter().any(|a| matches!(a.as_str(), "--help" | "-h")) {
+    let options = parse_args(args)?;
+    if super::wants_skim_help(args) {
         print_help();
         return Ok(ExitCode::SUCCESS);
     }
-
-    // Parse flags
-    if args.iter().any(|a| a == "--cost") {
-        eprintln!("skim: --cost is deprecated; cost estimates are now always shown");
+    if options.clear {
+        cost_notice(options.cost);
+        return run_clear(&AnalyticsDb::open_default()?);
     }
-    let clear = args.iter().any(|a| a == "--clear");
-    let verbose = args
-        .iter()
-        .any(|a| matches!(a.as_str(), "--verbose" | "-v"));
-    let format = parse_value_flag(args, "--format");
-    let since_str = parse_value_flag(args, "--since");
-
-    let db = AnalyticsDb::open_default()?;
-
-    if clear {
-        return run_clear(&db);
-    }
-
-    // Auto-clean: one-time self-healing for pre-fix corrupt records where
-    // compressed_tokens > raw_tokens.  Runs on concrete AnalyticsDb, reports
-    // to stderr so it never pollutes JSON stdout.
-    let cleaned = db.clean_invalid_records().unwrap_or(0);
-    if cleaned > 0 {
-        eprintln!("skim: cleaned {cleaned} invalid analytics record(s)");
-    }
-
-    let since_ts = if let Some(s) = &since_str {
-        let ts = parse_duration_ago(s)?.duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        Some(ts)
-    } else {
-        None
-    };
-
-    let mut stdout = io::stdout().lock();
-
-    if format.as_deref() == Some("json") {
-        return run_json(&mut stdout, &db, since_ts, analytics.input_cost_per_mtok);
-    }
-
-    run_dashboard(
-        &mut stdout,
-        &db,
-        since_ts,
-        verbose,
-        since_str.as_deref(),
-        analytics.input_cost_per_mtok,
-    )
+    let path = crate::analytics::analytics_db_path();
+    let output = read_report(&options, analytics.input_cost_per_mtok, || {
+        match path.as_deref() {
+            Some(path) => open_for_report(path),
+            None => Ok(None),
+        }
+    })
+    .map_err(|_| anyhow::anyhow!("Cannot read analytics database."))?;
+    cost_notice(options.cost);
+    io::stdout().lock().write_all(&output)?;
+    Ok(ExitCode::SUCCESS)
 }
+
+fn cost_notice(show: bool) {
+    if show {
+        let _ = super::execution::write_line_to_stderr(
+            "skim: --cost is deprecated; cost estimates are now always shown",
+        );
+    }
+}
+
+fn read_report(
+    options: &StatsArgs<'_>,
+    cost: Option<f64>,
+    mut open: impl FnMut() -> anyhow::Result<Option<AnalyticsDb>>,
+) -> anyhow::Result<Vec<u8>> {
+    const SNAPSHOT_ATTEMPTS: usize = 3;
+    let mut output = Vec::new();
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let result = match open() {
+            Ok(Some(db)) => {
+                let result = run_report(&mut output, &db, options, cost);
+                db.validate_read_snapshot().and(result)
+            }
+            Ok(None) => run_report(&mut output, &EmptyStore, options, cost),
+            Err(error) => Err(error),
+        };
+        match result {
+            Err(error) if error.is::<ClosedWalChanged>() => output.clear(),
+            result => return result.map(|()| output),
+        }
+    }
+    Err(ClosedWalChanged.into())
+}
+
+fn open_for_report(path: &Path) -> anyhow::Result<Option<AnalyticsDb>> {
+    match AnalyticsDb::open_read_only(path) {
+        Ok(db) => Ok(Some(db)),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
+                || error.is::<ClosedWalUnavailable>()
+                || error.is::<EmptyAnalyticsFile>() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+struct EmptyStore;
+impl AnalyticsStore for EmptyStore {}
 
 // ============================================================================
 // Flag parsing
 // ============================================================================
 
-/// Parse a `--flag value` or `--flag=value` pair from args.
-fn parse_value_flag(args: &[String], flag: &str) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == flag {
-            return iter.next().cloned();
+const USAGE: &str = "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--verbose] [--clear]";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Detail {
+    Command,
+    Project,
+    Session,
+}
+
+#[derive(Default)]
+struct StatsArgs<'a> {
+    since: Option<(i64, &'a str)>,
+    json: bool,
+    detail: Option<Detail>,
+    verbose: bool,
+    clear: bool,
+    cost: bool,
+}
+
+fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
+    let mut parsed = StatsArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--since" | "--format" | "--detail" => {
+                let value = match inline {
+                    Some(value) => Some(value),
+                    None => {
+                        i += 1;
+                        args.get(i).map(String::as_str)
+                    }
+                };
+                let Some(value) = value.filter(|v| !v.is_empty() && !v.starts_with('-')) else {
+                    anyhow::bail!("{flag} requires a value\n\n{USAGE}");
+                };
+                match flag {
+                    "--since" => {
+                        let ts = parse_duration_ago(value)
+                            .ok()
+                            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                            .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("--since expects a duration such as 7d\n\n{USAGE}")
+                            })?;
+                        parsed.since = Some((ts, value.trim()));
+                    }
+                    "--format" if value == "json" => parsed.json = true,
+                    "--format" => anyhow::bail!("--format only supports json\n\n{USAGE}"),
+                    _ => {
+                        parsed.detail = Some(match value {
+                            "command" => Detail::Command,
+                            "project" => Detail::Project,
+                            "session" => Detail::Session,
+                            _ => anyhow::bail!(
+                                "--detail expects command, project or session\n\n{USAGE}"
+                            ),
+                        });
+                    }
+                }
+            }
+            _ => match arg {
+                "--" if i + 1 == args.len() => break,
+                "--" => anyhow::bail!("stats takes no positional arguments\n\n{USAGE}"),
+                "--debug" | "--disable-analytics" | "--help" | "-h" => {}
+                "--verbose" | "-v" => parsed.verbose = true,
+                "--clear" => parsed.clear = true,
+                "--cost" => parsed.cost = true,
+                other => {
+                    let other = crate::output::escape_text(other);
+                    anyhow::bail!("unknown flag: {other}\n\n{USAGE}");
+                }
+            },
         }
-        if let Some(val) = arg.strip_prefix(&format!("{flag}=")) {
-            return Some(val.to_string());
-        }
+        i += 1;
     }
-    None
+    anyhow::ensure!(
+        !parsed.clear || (parsed.since.is_none() && parsed.detail.is_none() && !parsed.json),
+        "--clear cannot be used with --since, --detail or --format\n\n{USAGE}"
+    );
+    Ok(parsed)
 }
 
 // ============================================================================
@@ -108,16 +206,29 @@ fn parse_value_flag(args: &[String], flag: &str) -> Option<String> {
 fn print_help() {
     println!("skim stats");
     println!();
-    println!("  Show token analytics dashboard.");
+    println!("  The default net token ledger replaces the dashboard. It has at most 30 lines.");
+    println!("  Stats opens the database read-only and creates no database file.");
+    println!(
+        "  Stats shows the empty ledger if the database is absent or the WAL file has no SHM file."
+    );
+    println!("  Stats does not run a one-time cleanup. Only --clear writes.");
+    println!("  Unknown flags and invalid values exit 1 with a usage line.");
+    println!(
+        "  Without --tokens, full mode with a line limit uses the requested lines as its baseline."
+    );
+    println!("  {USAGE}");
     println!();
     println!("FLAGS:");
     println!("  --since <DURATION>    Filter to recent data (e.g., 7d, 24h, 4w)");
-    println!("  --format json         Output as JSON");
-    println!("  --verbose, -v         Show per-session and parse quality sections");
+    println!("  --format json         Print one line with version: 1, ledger and counts");
+    println!("                        The JSON has no by_original_cmd field.");
+    println!("  --detail <SECTION>    Show up to 25 command, project or session rows");
+    println!("  --verbose, -v         Add the category, command and parse quality sections");
     println!("  --clear               Delete all analytics data");
+    println!("                        Do not use with --since, --detail or --format.");
     println!();
     println!("EXAMPLES:");
-    println!("  skim stats                   Show all-time summary");
+    println!("  skim stats                   Show the all-time net ledger");
     println!("  skim stats --since 7d        Last 7 days");
     println!("  skim stats --format json     Machine-readable output");
     println!("  skim stats --verbose         Include parse quality details");
@@ -141,28 +252,249 @@ fn run_clear(db: &dyn AnalyticsStore) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-// ============================================================================
-// JSON output
-// ============================================================================
+const COMMAND_ROWS: usize = 8;
+const PROJECT_ROWS: usize = 5;
 
-fn run_json(
+#[derive(Serialize)]
+struct NetTotals {
+    #[serde(flatten)]
+    totals: LedgerTotals,
+    net_tokens: i128,
+}
+
+impl From<LedgerTotals> for NetTotals {
+    fn from(totals: LedgerTotals) -> Self {
+        Self {
+            totals,
+            net_tokens: totals.net_tokens(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NetRow<'a> {
+    label: std::borrow::Cow<'a, str>,
+    #[serde(flatten)]
+    value: NetTotals,
+}
+
+struct Section<'a> {
+    rows: Vec<NetRow<'a>>,
+    count: Count,
+}
+
+impl<'a> Section<'a> {
+    fn new(values: &'a BTreeMap<String, LedgerTotals>, cap: usize) -> Self {
+        let count = Count {
+            total: values.len(),
+            shown: values.len().min(cap),
+        };
+        let mut ranked = Vec::new();
+        if cap != 0 {
+            ranked.extend(values);
+            ranked.sort_unstable_by(|(left, a), (right, b)| {
+                b.net_tokens()
+                    .cmp(&a.net_tokens())
+                    .then_with(|| left.cmp(right))
+            });
+        }
+        let rows = ranked
+            .into_iter()
+            .take(cap)
+            .map(|(label, totals)| NetRow {
+                label: escape_text(label),
+                value: (*totals).into(),
+            })
+            .collect();
+        Self { rows, count }
+    }
+
+    fn write(&self, w: &mut dyn Write, title: &str, detail: &str) -> io::Result<()> {
+        if !self.rows.is_empty() {
+            writeln!(w, "{title}:")?;
+            for row in &self.rows {
+                writeln!(
+                    w,
+                    "  {}: {} net ({} saved, {} lost)",
+                    row.label,
+                    row.value.net_tokens,
+                    row.value.totals.tokens_saved,
+                    row.value.totals.tokens_lost
+                )?;
+            }
+        }
+        if let Some(more) = more_line(self.count.hidden(), format_args!("--detail {detail}")) {
+            writeln!(w, "  {more}")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct Guidance {
+    hook_tokens: usize,
+    no_hook_tokens: usize,
+    distinct_sessions: u64,
+    estimated_hook_tokens: u128,
+    estimated_no_hook_tokens: u128,
+}
+
+impl Guidance {
+    fn measure(distinct_sessions: u64) -> anyhow::Result<Self> {
+        let (hook_tokens, no_hook_tokens) = super::init::guidance_token_sizes()?;
+        Ok(Self {
+            hook_tokens,
+            no_hook_tokens,
+            distinct_sessions,
+            estimated_hook_tokens: hook_tokens as u128 * u128::from(distinct_sessions),
+            estimated_no_hook_tokens: no_hook_tokens as u128 * u128::from(distinct_sessions),
+        })
+    }
+}
+
+struct Report<'a> {
+    ledger: &'a Ledger,
+    command: Section<'a>,
+    project: Section<'a>,
+    session: Section<'a>,
+    session_stats: SessionStats,
+    guidance: Guidance,
+    pricing: PricingModel,
+}
+
+impl Report<'_> {
+    fn write(&self, w: &mut dyn Write, period: Option<&str>) -> io::Result<()> {
+        match period {
+            Some(period) => writeln!(w, "skim Token Ledger (last {period})")?,
+            None => writeln!(w, "skim Token Ledger (all time)")?,
+        }
+        let totals = &self.ledger.headline;
+        let unknown = self.ledger.unknown_basis_full_rows;
+        if totals.rows == 0 && unknown == 0 {
+            writeln!(w, "No analytics data found.")?;
+        }
+        writeln!(
+            w,
+            "Net: {} tokens ({} saved, {} lost)",
+            totals.net_tokens(),
+            totals.tokens_saved,
+            totals.tokens_lost
+        )?;
+        write!(
+            w,
+            "Rows: {} ({} expansions; {} of {} eligible passthrough",
+            totals.rows,
+            totals.expansions,
+            totals.passthrough_rows,
+            totals.passthrough_eligible_rows
+        )?;
+        if totals.passthrough_eligible_rows > 0 {
+            let rate =
+                100.0 * totals.passthrough_rows as f64 / totals.passthrough_eligible_rows as f64;
+            write!(w, ", {rate:.1}%")?;
+        }
+        writeln!(w, ")")?;
+        if unknown > 0 {
+            let noun = if unknown == 1 { "row" } else { "rows" };
+            writeln!(w, "Unknown basis: {unknown} full {noun} excluded")?;
+        }
+        self.command.write(w, "By command", "command")?;
+        self.project.write(w, "By project", "project")?;
+        writeln!(
+            w,
+            "Sessions: {} distinct, {} untagged rows",
+            self.session_stats.distinct_sessions, self.session_stats.untagged_invocations
+        )?;
+        self.session.write(w, "By session", "session")?;
+        let g = &self.guidance;
+        writeln!(
+            w,
+            "Guidance: {} hook / {} no-hook tokens; estimate x {} sessions: {} / {} tokens",
+            g.hook_tokens,
+            g.no_hook_tokens,
+            g.distinct_sessions,
+            g.estimated_hook_tokens,
+            g.estimated_no_hook_tokens
+        )?;
+        writeln!(
+            w,
+            "Price: ${:.2}/MTok ({}); cache reads not modelled",
+            self.pricing.input_cost_per_mtok,
+            price_source(self.pricing)
+        )
+    }
+}
+
+fn price_source(pricing: PricingModel) -> &'static str {
+    if pricing.tier_name == "Custom" {
+        "SKIM_INPUT_COST_PER_MTOK"
+    } else {
+        "default"
+    }
+}
+
+fn run_report(
+    w: &mut dyn Write,
+    db: &dyn AnalyticsStore,
+    options: &StatsArgs<'_>,
+    cost_override: Option<f64>,
+) -> anyhow::Result<()> {
+    let since = options.since.map(|(timestamp, _)| timestamp);
+    let ledger = db.query_ledger_rows(since)?;
+    let sessions = db.query_session_ledgers(since, None)?;
+    let session_stats = db.query_session_stats(since)?;
+    let cap = |section, default| {
+        if options.detail == Some(section) {
+            DETAIL_ROWS
+        } else {
+            default
+        }
+    };
+    let report = Report {
+        ledger: &ledger,
+        command: Section::new(&ledger.by_command, cap(Detail::Command, COMMAND_ROWS)),
+        project: Section::new(&ledger.by_project, cap(Detail::Project, PROJECT_ROWS)),
+        session: Section::new(&sessions, cap(Detail::Session, 0)),
+        guidance: Guidance::measure(session_stats.distinct_sessions)?,
+        session_stats,
+        pricing: PricingModel::from_cost_override(cost_override),
+    };
+    if options.json {
+        return render_json(w, db, since, &report);
+    }
+    report.write(w, options.since.map(|(_, period)| period))?;
+    if options.verbose && (ledger.headline.rows > 0 || ledger.unknown_basis_full_rows > 0) {
+        render_verbose(w, db, since, &report.session_stats, cost_override)?;
+    }
+    Ok(())
+}
+
+// The versioned ledger uses bounded lists. Keep the earlier aggregates as
+// separate series because they do not use the ledger's window baseline.
+fn render_json(
     w: &mut dyn Write,
     db: &dyn AnalyticsStore,
     since: Option<i64>,
-    cost_override: Option<f64>,
-) -> anyhow::Result<ExitCode> {
+    report: &Report<'_>,
+) -> anyhow::Result<()> {
     let summary = db.query_summary(since)?;
     let daily = db.query_daily(since)?;
-    let by_command = db.query_by_command(since)?;
-    let by_language = db.query_by_language(since)?;
-    let by_mode = db.query_by_mode(since)?;
+    let mut by_command = db.query_by_command(since)?;
+    for row in &mut by_command {
+        row.command_type = safe_label(&row.command_type).to_owned();
+    }
+    let mut by_language = db.query_by_language(since)?;
+    for row in &mut by_language {
+        row.language = safe_label(&row.language).to_owned();
+    }
+    let mut by_mode = db.query_by_mode(since)?;
+    for row in &mut by_mode {
+        row.mode = safe_label(&row.mode).to_owned();
+    }
     let tier_dist = db.query_tier_distribution(since)?;
-    let by_original_cmd = db.query_by_original_cmd(since)?;
-    let session_stats = db.query_session_stats(since)?;
-
+    let session_stats = &report.session_stats;
     let weighted_pct = weighted_savings_pct(&summary);
-
-    let pricing = PricingModel::from_cost_override(cost_override);
+    let pricing = report.pricing;
     let cost_savings = pricing.estimate_savings(summary.tokens_saved);
     // INTENTIONAL API CHANGE (stats dashboard v3 refactor): the `cost_estimate`
     // object uses `tier` (e.g. "Standard") rather than the previous `model` key
@@ -256,7 +588,6 @@ fn run_json(
         "by_language": by_language,
         "by_mode": by_mode,
         "tier_distribution": tier_dist,
-        "by_original_cmd": by_original_cmd,
         "session_stats": {
             "distinct_sessions": session_stats.distinct_sessions,
             "total_tokens_saved": session_stats.total_tokens_saved,
@@ -266,8 +597,50 @@ fn run_json(
         "cost_estimate": cost_estimate,
     });
 
-    writeln!(w, "{}", serde_json::to_string_pretty(&root)?)?;
-    Ok(ExitCode::SUCCESS)
+    #[derive(Serialize)]
+    struct JsonLedger<'a> {
+        headline: NetTotals,
+        unknown_basis_full_rows: u64,
+        by_command: &'a [NetRow<'a>],
+        by_project: &'a [NetRow<'a>],
+        by_session: &'a [NetRow<'a>],
+    }
+    #[derive(Serialize)]
+    struct JsonReport<'a> {
+        version: u8,
+        ledger: JsonLedger<'a>,
+        counts: BTreeMap<&'static str, Count>,
+        guidance: &'a Guidance,
+        #[serde(flatten)]
+        aggregates: serde_json::Value,
+    }
+    let envelope = JsonReport {
+        version: 1,
+        ledger: JsonLedger {
+            headline: report.ledger.headline.into(),
+            unknown_basis_full_rows: report.ledger.unknown_basis_full_rows,
+            by_command: &report.command.rows,
+            by_project: &report.project.rows,
+            by_session: &report.session.rows,
+        },
+        counts: BTreeMap::from([
+            ("command", report.command.count),
+            ("project", report.project.count),
+            ("session", report.session.count),
+        ]),
+        guidance: &report.guidance,
+        aggregates: root,
+    };
+    writeln!(w, "{}", serde_json::to_string(&envelope)?)?;
+    Ok(())
+}
+
+fn safe_label(label: &str) -> &str {
+    if super::session_sidecar::is_safe_marker_tool(label) {
+        label
+    } else {
+        "(other)"
+    }
 }
 
 // ============================================================================
@@ -389,15 +762,6 @@ fn weighted_savings_pct(summary: &crate::analytics::AnalyticsSummary) -> f64 {
 // ============================================================================
 // Terminal dashboard — section renderers
 // ============================================================================
-
-fn render_header(w: &mut dyn Write, period: &str) -> anyhow::Result<()> {
-    let border = "\u{2550}".repeat(78);
-    writeln!(w, "{}", border.bold())?;
-    writeln!(w, "{}", format!("  skim Token Analytics ({period})").bold())?;
-    writeln!(w, "{}", border.bold())?;
-    writeln!(w)?;
-    Ok(())
-}
 
 fn render_summary(
     w: &mut dyn Write,
@@ -778,7 +1142,7 @@ fn render_by_language(
         writeln!(
             w,
             "  {:<COL_NAME$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {}  {}",
-            lang.language,
+            escape_text(safe_label(&lang.language)),
             tokens::format_number(lang.files as usize),
             format_tokens(lang.tokens_saved),
             color_pct(lang.avg_savings_pct),
@@ -807,7 +1171,7 @@ fn render_by_mode(
         writeln!(
             w,
             "  {:<COL_NAME$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {}  {}",
-            mode.mode,
+            escape_text(safe_label(&mode.mode)),
             tokens::format_number(mode.files as usize),
             format_tokens(mode.tokens_saved),
             color_pct(mode.avg_savings_pct),
@@ -850,7 +1214,21 @@ fn render_by_original_cmd(
         "COMMAND", "CALLS", "SAVED", "REDUCTION", "AVG TIME"
     )?;
     for cmd in by_original_cmd {
-        let display = truncate_cmd_display(&cmd.original_cmd, DISPLAY_CMD_LEN);
+        let prefix = match &cmd.label {
+            OriginalCommandLabel::FileMode(mode) => file_command_key(mode),
+            OriginalCommandLabel::Command(command) => {
+                let escaped = escape_text(command);
+                let mut words = escaped.split_ascii_whitespace();
+                let program = safe_label(words.next().unwrap_or_default());
+                match (program, words.next()) {
+                    ("skim", Some(family)) if super::is_known_subcommand(family) => {
+                        format!("skim {family}")
+                    }
+                    _ => program.to_owned(),
+                }
+            }
+        };
+        let display = truncate_cmd_display(&prefix, DISPLAY_CMD_LEN);
         writeln!(
             w,
             "  {:<DISPLAY_CMD_LEN$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {}  {:>COL_DUR$}  {}",
@@ -955,43 +1333,23 @@ fn render_cost_section(
 // Terminal dashboard — orchestrator
 // ============================================================================
 
-fn run_dashboard(
+fn render_verbose(
     w: &mut dyn Write,
     db: &dyn AnalyticsStore,
     since: Option<i64>,
-    verbose: bool,
-    since_str: Option<&str>,
+    session_stats: &SessionStats,
     cost_override: Option<f64>,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<()> {
     let summary = db.query_summary(since)?;
-
-    if summary.invocations == 0 {
-        writeln!(w, "{}", "No analytics data found.".dimmed())?;
-        writeln!(w)?;
-        writeln!(
-            w,
-            "Run skim commands to start collecting token savings data."
-        )?;
-        writeln!(w, "Example: skim src/main.rs")?;
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let session_stats = db.query_session_stats(since)?;
-
-    let period = since_str.map_or("all time".to_string(), |s| format!("last {s}"));
-    render_header(w, &period)?;
-    render_summary(w, &summary, &session_stats)?;
+    writeln!(w)?;
+    render_summary(w, &summary, session_stats)?;
     render_by_category(w, &db.query_by_command(since)?)?;
     render_by_language(w, &db.query_by_language(since)?)?;
     render_by_mode(w, &db.query_by_mode(since)?)?;
     render_by_original_cmd(w, &db.query_by_original_cmd(since)?)?;
-    if verbose {
-        render_session_stats(w, &session_stats)?;
-        render_parse_quality(w, &db.query_tier_distribution(since)?)?;
-    }
-    render_cost_section(w, summary.tokens_saved, cost_override)?;
-
-    Ok(ExitCode::SUCCESS)
+    render_session_stats(w, session_stats)?;
+    render_parse_quality(w, &db.query_tier_distribution(since)?)?;
+    render_cost_section(w, summary.tokens_saved, cost_override)
 }
 
 // ============================================================================
@@ -1002,6 +1360,45 @@ fn run_dashboard(
 mod tests {
     use super::*;
     use crate::analytics::*;
+
+    #[test]
+    fn read_report_reopens_a_changed_snapshot_or_returns_an_error() {
+        for invalidated_attempts in [1, 3] {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            drop(AnalyticsDb::open(file.path()).unwrap());
+            let mut attempts = 0;
+            let output = read_report(&StatsArgs::default(), None, || {
+                attempts += 1;
+                let reader = open_for_report(file.path())?;
+                if attempts <= invalidated_attempts {
+                    let writer = rusqlite::Connection::open(file.path())?;
+                    writer.execute(
+                        "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens,
+                            compressed_tokens, savings_pct, duration_ms, project_path)
+                         VALUES (1, 'git', 'skim git log', 30, 10, 0, 0, '/test')",
+                        [],
+                    )?;
+                }
+                Ok(reader)
+            });
+
+            if invalidated_attempts == 1 {
+                let text = String::from_utf8(output.unwrap()).unwrap();
+                assert!(
+                    text.contains("\nNet: 20 tokens (20 saved, 0 lost)\n"),
+                    "{text}"
+                );
+                assert_eq!(
+                    text.lines().filter(|line| line.starts_with("Net:")).count(),
+                    1
+                );
+                assert_eq!(attempts, 2);
+            } else {
+                assert!(output.is_err());
+                assert_eq!(attempts, 3);
+            }
+        }
+    }
 
     // ========================================================================
     // format_tokens tests
@@ -1056,6 +1453,8 @@ mod tests {
 
     /// In-memory mock store for testing dashboard rendering without a real DB.
     struct MockStore {
+        ledger: Ledger,
+        sessions: BTreeMap<String, LedgerTotals>,
         summary: AnalyticsSummary,
         daily: Vec<DailyStats>,
         by_command: Vec<CommandStats>,
@@ -1069,6 +1468,8 @@ mod tests {
     impl MockStore {
         fn empty() -> Self {
             Self {
+                ledger: Ledger::default(),
+                sessions: BTreeMap::new(),
                 summary: AnalyticsSummary::default(),
                 daily: vec![],
                 by_command: vec![],
@@ -1090,7 +1491,20 @@ mod tests {
         }
 
         fn with_data() -> Self {
+            let headline = LedgerTotals {
+                rows: 42,
+                tokens_saved: 70_000,
+                tokens_lost: 5_000,
+                expansions: 3,
+                ..Default::default()
+            };
             Self {
+                ledger: Ledger {
+                    headline,
+                    by_command: BTreeMap::from([("file/structure".to_owned(), headline)]),
+                    ..Default::default()
+                },
+                sessions: BTreeMap::new(),
                 summary: AnalyticsSummary {
                     invocations: 42,
                     raw_tokens: 100_000,
@@ -1189,7 +1603,7 @@ mod tests {
                     passthrough_pct: 2.0,
                 },
                 by_original_cmd: vec![OriginalCommandStats {
-                    original_cmd: "cargo build 2>&1".to_string(),
+                    label: OriginalCommandLabel::Command("cargo build 2>&1".to_string()),
                     invocations: 42,
                     tokens_saved: 55_000,
                     avg_savings_pct: 72.0,
@@ -1218,6 +1632,16 @@ mod tests {
     }
 
     impl AnalyticsStore for MockStore {
+        fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
+            Ok(self.ledger.clone())
+        }
+        fn query_session_ledgers(
+            &self,
+            _since: Option<i64>,
+            _ids: Option<&[&str]>,
+        ) -> anyhow::Result<BTreeMap<String, LedgerTotals>> {
+            Ok(self.sessions.clone())
+        }
         fn query_summary(&self, _since: Option<i64>) -> anyhow::Result<AnalyticsSummary> {
             Ok(self.summary.clone())
         }
@@ -1250,15 +1674,127 @@ mod tests {
         }
     }
 
-    /// Helper: run a rendering function and return the captured output as a String.
-    fn capture<F>(f: F) -> String
-    where
-        F: FnOnce(&mut Vec<u8>) -> anyhow::Result<ExitCode>,
-    {
+    fn run_json(
+        w: &mut dyn Write,
+        db: &dyn AnalyticsStore,
+        since: Option<i64>,
+        cost: Option<f64>,
+    ) -> anyhow::Result<()> {
+        run_report(
+            w,
+            db,
+            &StatsArgs {
+                json: true,
+                since: since.map(|ts| (ts, "")),
+                ..Default::default()
+            },
+            cost,
+        )
+    }
+
+    fn run_dashboard(
+        w: &mut dyn Write,
+        db: &dyn AnalyticsStore,
+        since: Option<i64>,
+        verbose: bool,
+        period: Option<&str>,
+        cost: Option<f64>,
+    ) -> anyhow::Result<()> {
+        run_report(
+            w,
+            db,
+            &StatsArgs {
+                verbose,
+                since: period.map(|period| (since.unwrap_or(0), period)),
+                ..Default::default()
+            },
+            cost,
+        )
+    }
+
+    fn capture<T>(f: impl FnOnce(&mut Vec<u8>) -> anyhow::Result<T>) -> String {
         let mut buf = Vec::new();
-        let code = f(&mut buf).expect("render function should succeed");
-        assert_eq!(code, ExitCode::SUCCESS);
+        f(&mut buf).expect("render function should succeed");
         String::from_utf8(buf).expect("output should be valid UTF-8")
+    }
+
+    #[test]
+    fn default_view_limits_rows_and_detail_reports_exact_counts() {
+        let mut store = MockStore::with_data();
+        let rows = |name, count| {
+            (0..count)
+                .map(|n| (format!("{name}-{n:02}"), LedgerTotals::default()))
+                .collect()
+        };
+        // Every optional default line is present in this fixture.
+        store.ledger.unknown_basis_full_rows = 1;
+        store.ledger.by_command = rows("cmd", 50);
+        store.ledger.by_project = rows("proj", 20);
+        store.sessions = rows("sess", 40);
+        store.session_stats.distinct_sessions = 40;
+        let text = capture(|w| run_report(w, &store, &StatsArgs::default(), None));
+        assert!(text.lines().count() <= 30, "{text}");
+        for expected in [
+            "42 more (--detail command)",
+            "15 more (--detail project)",
+            "40 more (--detail session)",
+        ] {
+            assert!(text.lines().any(|line| line.trim() == expected), "{text}");
+        }
+        for (detail, prefix, shown, more) in [
+            (
+                Detail::Command,
+                "cmd-",
+                25,
+                Some("25 more (--detail command)"),
+            ),
+            (Detail::Project, "proj-", 20, None),
+            (
+                Detail::Session,
+                "sess-",
+                25,
+                Some("15 more (--detail session)"),
+            ),
+        ] {
+            let text = capture(|w| {
+                run_report(
+                    w,
+                    &store,
+                    &StatsArgs {
+                        detail: Some(detail),
+                        ..Default::default()
+                    },
+                    None,
+                )
+            });
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.trim_start().starts_with(prefix))
+                    .count(),
+                shown,
+                "{text}"
+            );
+            if let Some(more) = more {
+                assert!(text.lines().any(|line| line.trim() == more), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_escapes_project_labels_and_omits_unsafe_original_words() {
+        let mut store = MockStore::with_data();
+        store
+            .ledger
+            .by_project
+            .insert("dir/proj\u{1b}\u{202e}".to_owned(), LedgerTotals::default());
+        store.by_original_cmd[0].label =
+            OriginalCommandLabel::Command("bad\u{1b}\u{202e}extra --sample-argument".to_owned());
+        let text = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        assert!(text.contains(r"dir/proj\x1B\u{202e}"), "{text}");
+        assert!(text.contains("(other)"), "{text}");
+        assert!(!text.contains(['\u{1b}', '\u{202e}']));
+        assert!(!text.contains("extra"));
+        assert!(!text.contains("--sample-argument"));
     }
 
     #[test]
@@ -1292,8 +1828,7 @@ mod tests {
         assert_eq!(parsed["by_command"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["by_language"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["by_mode"].as_array().unwrap().len(), 1);
-        // by_original_cmd breakdown is present
-        assert_eq!(parsed["by_original_cmd"].as_array().unwrap().len(), 1);
+        assert!(parsed.get("by_original_cmd").is_none());
         // cost_estimate is always present now
         assert!(
             parsed["cost_estimate"].is_object(),
@@ -1333,7 +1868,7 @@ mod tests {
     #[test]
     fn test_run_dashboard_with_data() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(
             output.contains("42"),
             "dashboard should show invocation count"
@@ -1366,8 +1901,8 @@ mod tests {
         let store = MockStore::with_data();
         let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
         assert!(
-            output.contains("Cost Estimates"),
-            "dashboard should always show cost section"
+            output.contains("Price: $3.00/MTok (default); cache reads not modelled"),
+            "dashboard should always show the rate and source"
         );
         assert!(output.contains("/MTok"), "cost section should show rate");
     }
@@ -1387,30 +1922,6 @@ mod tests {
         let store = MockStore::empty();
         let result = run_clear(&store);
         assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_parse_value_flag_bare() {
-        let args: Vec<String> = vec!["--format".into(), "json".into()];
-        assert_eq!(
-            parse_value_flag(&args, "--format"),
-            Some("json".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_value_flag_equals() {
-        let args: Vec<String> = vec!["--format=json".into()];
-        assert_eq!(
-            parse_value_flag(&args, "--format"),
-            Some("json".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_value_flag_missing() {
-        let args: Vec<String> = vec!["--clear".into()];
-        assert_eq!(parse_value_flag(&args, "--format"), None);
     }
 
     // ========================================================================
@@ -1551,7 +2062,7 @@ mod tests {
     fn test_dashboard_shows_command_labels() {
         let store = MockStore::with_data();
         // MockStore::with_data() has command_type: "file" → "Source files" label in By Category
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(
             output.contains("By Category"),
             "dashboard should show 'By Category' section header"
@@ -1565,7 +2076,7 @@ mod tests {
     #[test]
     fn test_dashboard_column_headers() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         // By Category section headers
         assert!(
             output.contains("CATEGORY"),
@@ -1595,8 +2106,7 @@ mod tests {
     #[test]
     fn test_dashboard_multi_tier_cost() {
         let store = MockStore::with_data();
-        // Cost section is always shown now; verbose flag is for parse quality
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(
             output.contains("Economy"),
             "cost section should show Economy tier"
@@ -2139,7 +2649,7 @@ mod tests {
     fn test_weighted_savings_pct_calculation() {
         // raw=100_000, saved=70_000 → weighted = 70.0%
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         // Summary should show the weighted % (70.0%) on the bar line below "Tokens saved"
         assert!(
             output.contains("70.0%"),
@@ -2199,7 +2709,7 @@ mod tests {
         // A command longer than DISPLAY_CMD_LEN should be truncated with "..."
         let long_cmd = "a".repeat(50);
         let cmds = vec![OriginalCommandStats {
-            original_cmd: long_cmd,
+            label: OriginalCommandLabel::Command(long_cmd),
             invocations: 1,
             tokens_saved: 100,
             avg_savings_pct: 80.0,
@@ -2315,17 +2825,18 @@ mod tests {
     #[test]
     fn test_dashboard_shows_by_command_section() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         // "By Command" section header (the new original-cmd section)
         assert!(
             output.contains("By Command"),
             "dashboard should show 'By Command' section"
         );
-        // The mock has "cargo build 2>&1"
         assert!(
-            output.contains("cargo build"),
-            "By Command section should show the original command"
+            output
+                .lines()
+                .any(|line| line.trim_start().starts_with("cargo  "))
         );
+        assert!(!output.contains("cargo build"));
     }
 
     #[test]
@@ -2345,7 +2856,7 @@ mod tests {
     #[test]
     fn test_by_category_includes_duration() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         // The By Category section should include duration for the file command
         assert!(
             output.contains("125ms") || output.contains("AVG TIME"),
@@ -2486,7 +2997,7 @@ mod tests {
     #[test]
     fn test_summary_shows_avg_per_session() {
         let store = MockStore::with_sessions();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(
             output.contains("Avg/session"),
             "Summary should show Avg/session when session data is present"
@@ -2501,7 +3012,7 @@ mod tests {
     #[test]
     fn test_summary_hides_avg_per_session_when_no_sessions() {
         let store = MockStore::with_data(); // session_stats all zeros
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(
             !output.contains("Avg/session"),
             "Summary should NOT show Avg/session when no sessions tracked"

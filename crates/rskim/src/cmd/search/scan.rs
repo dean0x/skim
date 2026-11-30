@@ -48,12 +48,12 @@ use super::matcher::{Matcher, name_holds_word};
 use super::rank::{
     FilePrior, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior, rank_words,
 };
-use super::render::escape_text;
 use super::roles::{
     CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, SingleDef,
     Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
+use crate::output::escape_text;
 
 /// Most threads of the scan pool.
 pub(super) const MAX_SCAN_THREADS: usize = 8;

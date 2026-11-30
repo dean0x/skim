@@ -46,6 +46,41 @@ pub(crate) struct ProcessOptions {
     pub(crate) batch: bool,
 }
 
+/// A raw line slice with no marker or line numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RawWindow {
+    Head(usize),
+    Tail(usize),
+}
+
+impl RawWindow {
+    /// Select the requested LF-delimited lines, with the original terminators.
+    pub(crate) fn slice(self, text: &str) -> &str {
+        let lines = text.split_inclusive('\n');
+        match self {
+            Self::Head(n) => {
+                let bytes: usize = lines.take(n).map(str::len).sum();
+                &text[..bytes]
+            }
+            Self::Tail(n) => {
+                let bytes: usize = lines.rev().take(n).map(str::len).sum();
+                &text[text.len() - bytes..]
+            }
+        }
+    }
+}
+
+/// Select a raw window only for full-mode reads with a line limit.
+pub(crate) fn raw_window(mode: Mode, trunc: TruncationOptions) -> Option<RawWindow> {
+    if mode != Mode::Full || trunc.token_budget.is_some() {
+        return None;
+    }
+    trunc
+        .max_lines
+        .map(RawWindow::Head)
+        .or_else(|| trunc.last_lines.map(RawWindow::Tail))
+}
+
 /// Whether a multi-file run owns the token budget and the cascade lines.
 ///
 /// Only `file_process_options(.., true)` for `multi_options` in the file dispatcher
@@ -94,9 +129,8 @@ pub(crate) struct ProcessResult {
     pub(crate) language: Option<Language>,
     /// Raw stdin buffer retained for background tokenization.
     ///
-    /// `Some(buffer)` only from `process_stdin` when `!show_stats` (stdin
-    /// cannot be re-read; the buffer must be kept).  All other constructors
-    /// set this to `None` (files can be re-read from disk).
+    /// Stdin cannot be read again. Keep the buffer if counts are not requested
+    /// or a raw line window needs a separate count. File reads use `None`.
     pub(crate) stdin_raw: Option<String>,
     /// Whether the served view differs from raw file bytes.
     ///
@@ -1269,8 +1303,7 @@ fn default_view(
 }
 
 /// Build an unknown-language stdin result after the caller rules out a bad
-/// filename hint. Apply the selected bounds to raw text. Retain `stdin_raw`
-/// exactly when stats are absent, since stdin cannot be read again.
+/// filename hint. Apply the selected bounds to raw text.
 fn stdin_passthrough_result(
     buffer: String,
     options: &ProcessOptions,
@@ -1312,11 +1345,8 @@ fn stdin_passthrough_result(
             false,
         )
     };
-    let stdin_raw = if !options.show_stats {
-        Some(buffer)
-    } else {
-        None
-    };
+    let stdin_raw = (!options.show_stats || raw_window(options.mode, options.trunc).is_some())
+        .then_some(buffer);
     Ok(ProcessResult {
         output,
         original_tokens: None,
@@ -1568,29 +1598,16 @@ pub(crate) fn process_stdin(
         (None, None)
     };
 
-    // Retain the raw buffer for analytics background tokenization only when
-    // counts are not already known (i.e. !show_stats). Stdin cannot be re-read,
-    // so the buffer must travel with the result.
-    //
-    // Invariant: stdin_raw is Some iff !show_stats; orig_tokens/trans_tokens are
-    // Some iff show_stats (when the tokenizer is available). These two conditions
-    // are mutually exclusive by construction: show_stats drives count_token_pair
-    // above, and its negation drives stdin_raw here.
-    //
-    // The assert pins the always-guaranteed half: if we are NOT running show_stats,
-    // counts must be None (we never computed them). The reverse (show_stats → Some)
-    // is best-effort and depends on the tokenizer succeeding, so is not asserted.
+    // Display counts use the whole input. Keep the raw buffer for a separate
+    // window count off the main thread, even when display counts exist.
     debug_assert!(
         options.show_stats || orig_tokens.is_none(),
         "BUG(process_stdin): show_stats=false but orig_tokens is Some — \
          token counts must not be present when show_stats is false \
          (stdin_raw invariant violated)"
     );
-    let stdin_raw = if !options.show_stats {
-        Some(buffer)
-    } else {
-        None
-    };
+    let stdin_raw = (!options.show_stats || raw_window(options.mode, options.trunc).is_some())
+        .then_some(buffer);
 
     Ok(ProcessResult {
         output: final_output,

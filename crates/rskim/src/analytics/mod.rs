@@ -34,6 +34,7 @@
 
 mod schema;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -151,6 +152,25 @@ pub(crate) struct TokenSavingsRecord {
     pub(crate) session_id: Option<String>,
     /// `Delivery::default()` on every path that takes no such measurement.
     pub(crate) delivery: Delivery,
+    pub(crate) basis: RawBasis,
+}
+
+/// Raw token baseline for a file row. Subcommands have no file baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RawBasis {
+    NotRecorded,
+    Whole,
+    Window { tokens: usize },
+}
+
+impl RawBasis {
+    fn columns(self) -> (Option<&'static str>, Option<usize>) {
+        match self {
+            Self::NotRecorded => (None, None),
+            Self::Whole => (Some("whole"), None),
+            Self::Window { tokens } => (Some("window"), Some(tokens)),
+        }
+    }
 }
 
 // ============================================================================
@@ -413,11 +433,17 @@ pub(crate) struct TierDistribution {
     pub(crate) passthrough_pct: f64,
 }
 
-/// Per-original-command breakdown, grouping by the raw command string stored
-/// at recording time (e.g., `"cargo build 2>&1"`).
+/// File reads carry only a mode into the verbose command table.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) enum OriginalCommandLabel {
+    FileMode(String),
+    Command(String),
+}
+
+/// Breakdown by original command or file mode.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct OriginalCommandStats {
-    pub(crate) original_cmd: String,
+    pub(crate) label: OriginalCommandLabel,
     pub(crate) invocations: u64,
     pub(crate) tokens_saved: u64,
     pub(crate) avg_savings_pct: f64,
@@ -610,6 +636,16 @@ pub(crate) trait AnalyticsStore {
             untagged_invocations: 0,
         })
     }
+    fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
+        Ok(Ledger::default())
+    }
+    fn query_session_ledgers(
+        &self,
+        _since: Option<i64>,
+        _ids: Option<&[&str]>,
+    ) -> anyhow::Result<BTreeMap<String, LedgerTotals>> {
+        Ok(BTreeMap::new())
+    }
     fn clear(&self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -619,8 +655,276 @@ pub(crate) trait AnalyticsStore {
 // AnalyticsDb
 // ============================================================================
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct LedgerTotals {
+    pub(crate) rows: u64,
+    pub(crate) tokens_saved: u128,
+    pub(crate) tokens_lost: u128,
+    pub(crate) expansions: u64,
+    pub(crate) passthrough_rows: u64,
+    pub(crate) passthrough_eligible_rows: u64,
+}
+
+impl LedgerTotals {
+    #[must_use]
+    pub(crate) fn net_tokens(&self) -> i128 {
+        self.tokens_saved as i128 - self.tokens_lost as i128
+    }
+
+    fn add(&mut self, row: &LedgerRow<'_>) {
+        self.rows += 1;
+        let (Some(raw), Some(compressed)) = (row.raw, row.compressed) else {
+            return;
+        };
+        self.tokens_saved += u128::from(raw.saturating_sub(compressed));
+        self.tokens_lost += u128::from(compressed.saturating_sub(raw));
+        self.expansions += u64::from(compressed > raw);
+    }
+
+    fn add_passthrough(&mut self, row: &LedgerRow<'_>, program: Option<&str>) {
+        if row.mode != "full"
+            && !program.is_some_and(|name| crate::cmd::RAW_BY_DESIGN_TOOLS.contains(&name))
+        {
+            self.passthrough_eligible_rows += 1;
+            self.passthrough_rows += u64::from(row.parse_tier == Some("passthrough"));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ledger {
+    pub(crate) headline: LedgerTotals,
+    pub(crate) by_command: BTreeMap<String, LedgerTotals>,
+    pub(crate) by_project: BTreeMap<String, LedgerTotals>,
+    pub(crate) unknown_basis_full_rows: u64,
+}
+
+struct LedgerRow<'a> {
+    raw: Option<u64>,
+    compressed: Option<u64>,
+    included: bool,
+    command_type: &'a str,
+    original_cmd: &'a str,
+    mode: &'a str,
+    parse_tier: Option<&'a str>,
+    project_path: &'a str,
+    session_id: Option<&'a str>,
+}
+
+impl<'a> LedgerRow<'a> {
+    fn read(row: &'a rusqlite::Row<'_>) -> anyhow::Result<Self> {
+        Ok(Self {
+            raw: row.get(0)?,
+            compressed: row.get(1)?,
+            included: row.get(2)?,
+            command_type: row.get_ref(3)?.as_str()?,
+            original_cmd: row.get_ref(4)?.as_str()?,
+            mode: row.get_ref(5)?.as_str()?,
+            parse_tier: row.get_ref(6)?.as_str_or_null()?,
+            project_path: row.get_ref(7)?.as_str()?,
+            session_id: row.get_ref(8)?.as_str_or_null()?,
+        })
+    }
+
+    fn program(&self) -> Option<&'a str> {
+        let family = match self.command_type {
+            "file" => return None,
+            "fileops" => "file",
+            family => family,
+        };
+        let mut words = self.original_cmd.split_ascii_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("skim"), Some(actual), Some(program)) if actual == family => {
+                Some(program).filter(|word| crate::cmd::session_sidecar::is_safe_marker_tool(word))
+            }
+            _ => None,
+        }
+    }
+
+    fn command_key(&self, program: Option<&str>) -> String {
+        if self.command_type == "file" {
+            return file_command_key(self.mode);
+        }
+        let safe = crate::cmd::session_sidecar::is_safe_marker_tool;
+        let family = if safe(self.command_type) {
+            self.command_type
+        } else {
+            "(other)"
+        };
+        format!("{family}/{}", program.unwrap_or("(other)"))
+    }
+}
+
+/// Use a canonical mode name, never a stored path or a custom mode label.
+pub(crate) fn file_command_key(mode: &str) -> String {
+    let mode = rskim_core::Mode::parse(mode)
+        .map(rskim_core::Mode::name)
+        .unwrap_or("(other)");
+    format!("file/{mode}")
+}
+
 pub(crate) struct AnalyticsDb {
     conn: Connection,
+    closed_wal: Option<ClosedWal>,
+}
+
+/// The WAL file exists but no SHM file is available at open time.
+#[derive(Debug, thiserror::Error)]
+#[error("Analytics WAL snapshot unavailable")]
+pub(crate) struct ClosedWalUnavailable;
+
+/// A closed WAL read can no longer verify its immutable snapshot.
+#[derive(Debug, thiserror::Error)]
+#[error("Analytics WAL snapshot changed")]
+pub(crate) struct ClosedWalChanged;
+
+/// The database file has no bytes and no sidecars.
+#[derive(Debug, thiserror::Error)]
+#[error("Empty analytics database file")]
+pub(crate) struct EmptyAnalyticsFile;
+
+/// SQLite may create WAL sidecars on a plain read-only connection. A closed WAL
+/// database can instead serve its checkpointed base file, if that file stays
+/// unchanged and no sidecars appear for the duration of the read.
+struct ClosedWal {
+    path: PathBuf,
+    snapshot: std::fs::Metadata,
+}
+
+impl ClosedWal {
+    fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::Context;
+        anyhow::ensure!(
+            self.matches_snapshot().context(ClosedWalChanged)?,
+            ClosedWalChanged
+        );
+        Ok(())
+    }
+
+    fn matches_snapshot(&self) -> std::io::Result<bool> {
+        let current = self.path.metadata()?;
+        let unchanged = self.snapshot.len() == current.len()
+            && self.snapshot.modified()? == current.modified()?;
+        #[cfg(unix)]
+        let unchanged = {
+            use std::os::unix::fs::MetadataExt;
+            unchanged
+                && self.snapshot.ino() == current.ino()
+                && self.snapshot.dev() == current.dev()
+                && self.snapshot.ctime() == current.ctime()
+                && self.snapshot.ctime_nsec() == current.ctime_nsec()
+        };
+        Ok(unchanged
+            && !sidecar_exists(&self.path, "-wal")?
+            && !sidecar_exists(&self.path, "-shm")?)
+    }
+}
+
+fn sidecar_exists(path: &Path, suffix: &str) -> std::io::Result<bool> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    Path::new(&name).try_exists()
+}
+
+fn sqlite_read_only_uri(path: &Path, options: &str) -> anyhow::Result<String> {
+    use std::fmt::Write;
+    #[cfg(windows)]
+    let path = {
+        let path = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Invalid analytics database path"))?;
+        if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+            format!("////{}", rest.replace('\\', "/"))
+        } else {
+            path.strip_prefix(r"\\?\")
+                .unwrap_or(path)
+                .replace('\\', "/")
+        }
+    };
+    #[cfg(windows)]
+    let bytes = path.as_bytes();
+    #[cfg(not(windows))]
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let mut uri = String::from("file:");
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'.' | b'-' | b'_') {
+            uri.push(char::from(byte));
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri.push('?');
+    uri.push_str(options);
+    Ok(uri)
+}
+
+/// Hold SQLite's own shared database lock before SQLite can touch WAL sidecars.
+/// This stops a normal writer from switching journal modes or removing sidecars
+/// between the checks and the read transaction. Use the same handle for the probe
+/// and the transaction: a separately closed file handle can release POSIX locks.
+fn lock_and_read_header(conn: &Connection) -> anyhow::Result<Option<[u8; 20]>> {
+    use rusqlite::ffi;
+    const SHARED_LOCK_ATTEMPTS: usize = 20;
+    const SHARED_LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
+    let mut file: *mut ffi::sqlite3_file = std::ptr::null_mut();
+    let mut header = [0; 20];
+    // SAFETY: The live connection owns the file and its VFS methods. The file
+    // control writes one file pointer. xRead writes at most the buffer size.
+    // xFileSize writes one sqlite3_int64. The connection has no concurrent use.
+    unsafe {
+        let rc = ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&mut file as *mut *mut ffi::sqlite3_file).cast(),
+        );
+        check_sqlite(rc)?;
+        let methods = file
+            .as_ref()
+            .and_then(|file| file.pMethods.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("No analytics database file"))?;
+        let lock = methods
+            .xLock
+            .ok_or_else(|| anyhow::anyhow!("No database lock method"))?;
+        let read = methods
+            .xRead
+            .ok_or_else(|| anyhow::anyhow!("No database read method"))?;
+        // The direct VFS lock call does not run SQLite's busy handler.
+        let mut rc = lock(file, ffi::SQLITE_LOCK_SHARED);
+        for _ in 1..SHARED_LOCK_ATTEMPTS {
+            if rc & 0xff != ffi::SQLITE_BUSY {
+                break;
+            }
+            std::thread::sleep(SHARED_LOCK_RETRY_DELAY);
+            rc = lock(file, ffi::SQLITE_LOCK_SHARED);
+        }
+        check_sqlite(rc)?;
+
+        let rc = read(file, header.as_mut_ptr().cast(), 20, 0);
+        if rc == ffi::SQLITE_IOERR_SHORT_READ {
+            let file_size = methods
+                .xFileSize
+                .ok_or_else(|| anyhow::anyhow!("No database file size method"))?;
+            let mut size = 0;
+            check_sqlite(file_size(file, &mut size))?;
+            if size == 0 {
+                return Ok(None);
+            }
+        }
+        check_sqlite(rc)?;
+    }
+    Ok(Some(header))
+}
+
+fn check_sqlite(code: i32) -> rusqlite::Result<()> {
+    if code == rusqlite::ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
 }
 
 impl AnalyticsDb {
@@ -646,20 +950,103 @@ impl AnalyticsDb {
         conn.busy_timeout(Duration::from_millis(5000))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         schema::run_migrations(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            closed_wal: None,
+        })
     }
 
-    /// Open database at default location, or override with SKIM_ANALYTICS_DB env var.
-    ///
-    /// Empty or whitespace-only `SKIM_ANALYTICS_DB` is treated as unset and falls
-    /// back to the default path (mirrors the `SKIM_CACHE_DIR` hardening in
-    /// [`crate::cache::cache_root_from`]).  `SKIM_ANALYTICS_DB` takes precedence
-    /// over `SKIM_CACHE_DIR` when both are set.
-    pub(crate) fn open_default() -> anyhow::Result<Self> {
-        let path = match std::env::var("SKIM_ANALYTICS_DB") {
-            Ok(s) if !s.trim().is_empty() => PathBuf::from(s),
-            _ => crate::cache::get_cache_dir()?.join("analytics.db"),
+    /// Open the analytics database without a migration or write connection.
+    pub(crate) fn open_read_only(path: &Path) -> anyhow::Result<Self> {
+        use rusqlite::OpenFlags;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
+        let path = path.canonicalize()?;
+        let snapshot = path.metadata()?;
+        anyhow::ensure!(snapshot.is_file(), "Expected an analytics database file");
+        let conn =
+            Connection::open_with_flags(sqlite_read_only_uri(&path, "readonly_shm=1")?, flags)?;
+        conn.busy_timeout(Duration::from_secs(1))?;
+        let header = lock_and_read_header(&conn)?;
+        let wal = sidecar_exists(&path, "-wal")?;
+        let shm = sidecar_exists(&path, "-shm")?;
+        let Some(header) = header else {
+            anyhow::ensure!(!wal && !shm, "Empty analytics database with WAL sidecars");
+            return Err(EmptyAnalyticsFile.into());
         };
+        anyhow::ensure!(!wal || shm, ClosedWalUnavailable);
+        let db = if wal || shm {
+            anyhow::ensure!(wal, "Incomplete analytics WAL sidecars");
+            Self {
+                conn,
+                closed_wal: None,
+            }
+        } else if header[19] == 2 {
+            let closed_wal = ClosedWal { path, snapshot };
+            closed_wal.validate()?;
+            let immutable = Connection::open_with_flags(
+                sqlite_read_only_uri(&closed_wal.path, "immutable=1")?,
+                flags,
+            )?;
+            immutable.busy_timeout(Duration::from_secs(1))?;
+            drop(conn);
+            Self {
+                conn: immutable,
+                closed_wal: Some(closed_wal),
+            }
+        } else {
+            Self {
+                conn,
+                closed_wal: None,
+            }
+        };
+        let result = db.begin_read();
+        db.validate_read_snapshot()?;
+        result?;
+        Ok(db)
+    }
+
+    fn begin_read(&self) -> anyhow::Result<()> {
+        // Keep one snapshot across the report's SELECTs.
+        self.conn.execute_batch("BEGIN")?;
+        let valid: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'token_savings')",
+            [],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(valid, "Analytics table not found");
+        self.conn.prepare(
+            "SELECT session_id, raw_tokens, compressed_tokens FROM token_savings LIMIT 0",
+        )?;
+        schema::validate_raw_basis_columns(&self.conn)
+    }
+
+    /// A closed WAL read is valid only while the base file matches the probe.
+    pub(crate) fn validate_read_snapshot(&self) -> anyhow::Result<()> {
+        if let Some(wal) = &self.closed_wal {
+            wal.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Open the configured database for writes. Create its parent if necessary.
+    pub(crate) fn open_default() -> anyhow::Result<Self> {
+        let path = analytics_db_path()
+            .ok_or_else(|| anyhow::anyhow!("Failed to determine analytics database path"))?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent)?;
+        }
         Self::open(&path)
     }
 
@@ -701,7 +1088,7 @@ impl AnalyticsDb {
     /// The `original_cmd` field is truncated to [`Self::MAX_CMD_LEN`] characters
     /// before storage to bound database row size.
     ///
-    /// # This INSERT names a FIXED 15 columns, and that is a dependency
+    /// # This INSERT names a FIXED 17 columns, and that is a dependency
     ///
     /// It omits every column it does not know about, which is safe only while
     /// each of those is nullable or carries a `DEFAULT`. Nothing in this build
@@ -727,9 +1114,10 @@ impl AnalyticsDb {
         } else {
             &r.original_cmd
         };
+        let (raw_basis, window_raw_tokens) = r.basis.columns();
         self.conn.execute(
-            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path, mode, language, parse_tier, session_id, notice_tokens, notice_bytes, served, raw_basis, window_raw_tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             rusqlite::params![
                 r.timestamp,
                 r.command_type.as_str(),
@@ -748,6 +1136,8 @@ impl AnalyticsDb {
                 r.delivery.notice_tokens.map(|n| n as i64),
                 r.delivery.notice_bytes.map(|n| n as i64),
                 r.delivery.served.map(Served::as_str),
+                raw_basis,
+                window_raw_tokens.map(|n| n as i64),
             ],
         )?;
         Ok(())
@@ -830,6 +1220,18 @@ impl AnalyticsDb {
         let (where_clause, params) = since_clause(since);
         let compressed_row = Self::COMPRESSED_ROW;
         let delivered_row = Self::DELIVERED_ROW;
+        let delivered_columns: i64 = self.conn.query_row(
+            "SELECT count(*) FROM pragma_table_info('token_savings')
+             WHERE lower(name) IN ('notice_tokens', 'notice_bytes', 'served')",
+            [],
+            |row| row.get(0),
+        )?;
+        let source = if delivered_columns == 3 {
+            "token_savings"
+        } else {
+            "(SELECT timestamp, raw_tokens, compressed_tokens, savings_pct,
+                     NULL AS notice_tokens, NULL AS notice_bytes, NULL AS served FROM token_savings)"
+        };
         let sql = format!(
             "SELECT COUNT(*) AS invocations, \
              COALESCE(SUM(raw_tokens), 0) AS raw_tokens, \
@@ -849,7 +1251,7 @@ impl AnalyticsDb {
              COALESCE(SUM(CASE WHEN {delivered_row} AND served IS NOT 'raw' AND served IS NOT 'transformed' THEN 1 ELSE 0 END), 0) AS delivered_served_other, \
              date(MIN(CASE WHEN {delivered_row} THEN timestamp END), 'unixepoch') AS delivered_first_day, \
              date(MAX(CASE WHEN {delivered_row} THEN timestamp END), 'unixepoch') AS delivered_last_day \
-             FROM token_savings {where_clause}"
+             FROM {source} {where_clause}"
         );
         let reset_at = self.delivered_series_reset_at();
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1043,29 +1445,35 @@ impl AnalyticsDb {
         Ok(row)
     }
 
-    /// Query breakdown by original command string (top 15 by tokens saved).
+    /// Query the top 15 groups by tokens saved. Group file reads by mode, not path.
     pub(crate) fn query_by_original_cmd(
         &self,
         since: Option<i64>,
     ) -> anyhow::Result<Vec<OriginalCommandStats>> {
         let (where_clause, params) = since_clause(since);
         let sql = format!(
-            "SELECT original_cmd, COUNT(*) as cnt, \
+            "SELECT CASE WHEN command_type = 'file' THEN NULL ELSE original_cmd END, \
+             CASE WHEN command_type = 'file' THEN COALESCE(mode, '') END, \
+             COUNT(*) as cnt, \
              SUM(CASE WHEN raw_tokens > compressed_tokens THEN raw_tokens - compressed_tokens ELSE 0 END) as saved, \
              AVG(savings_pct) as avg_pct, AVG(duration_ms) as avg_dur \
              FROM token_savings {where_clause} \
-             GROUP BY original_cmd \
+             GROUP BY 1, 2 \
              ORDER BY saved DESC \
              LIMIT 15"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+            let label = match row.get(1)? {
+                Some(mode) => OriginalCommandLabel::FileMode(mode),
+                None => OriginalCommandLabel::Command(row.get(0)?),
+            };
             Ok(OriginalCommandStats {
-                original_cmd: row.get(0)?,
-                invocations: row.get::<_, i64>(1)? as u64,
-                tokens_saved: row.get::<_, i64>(2)?.max(0) as u64,
-                avg_savings_pct: row.get(3)?,
-                avg_duration_ms: row.get(4)?,
+                label,
+                invocations: row.get::<_, i64>(2)? as u64,
+                tokens_saved: row.get::<_, i64>(3)?.max(0) as u64,
+                avg_savings_pct: row.get(4)?,
+                avg_duration_ms: row.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -1107,42 +1515,6 @@ impl AnalyticsDb {
                 [now as i64],
             );
         }
-    }
-
-    /// Delete records where compressed_tokens > raw_tokens (invalid data from
-    /// pre-fix versions that did not clamp at recording time).
-    ///
-    /// Gated behind an `analytics_meta` sentinel key `invalid_records_cleaned`
-    /// so the DELETE only runs once, not on every `skim stats` invocation.
-    /// After cleaning, the sentinel is written so subsequent calls are no-ops.
-    pub(crate) fn clean_invalid_records(&self) -> anyhow::Result<usize> {
-        // Check sentinel — if already cleaned, skip the full table scan.
-        let already_cleaned: bool = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM analytics_meta WHERE key = 'invalid_records_cleaned'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            > 0;
-
-        if already_cleaned {
-            return Ok(0);
-        }
-
-        let count = self.conn.execute(
-            "DELETE FROM token_savings WHERE compressed_tokens > raw_tokens",
-            [],
-        )?;
-
-        // Write sentinel so this never runs again.
-        let _ = self.conn.execute(
-            "INSERT OR REPLACE INTO analytics_meta (key, value) VALUES ('invalid_records_cleaned', 1)",
-            [],
-        );
-
-        Ok(count)
     }
 
     /// Query per-session statistics grouped by session_id.
@@ -1219,9 +1591,208 @@ impl AnalyticsStore for AnalyticsDb {
     fn query_session_stats(&self, since: Option<i64>) -> anyhow::Result<SessionStats> {
         self.query_session_stats(since)
     }
+    fn query_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<Ledger> {
+        let (clause, params) = since_clause(since);
+        let mut stmt = self.conn.prepare(&ledger_select(&self.conn, &clause)?)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut ledger = Ledger::default();
+        let mut projects = BTreeMap::<String, LedgerTotals>::new();
+        // The result set bounds the fold. Keep one total per key, not one row per invocation.
+        while let Some(row) = rows.next()? {
+            let row = LedgerRow::read(row)?;
+            if !row.included {
+                ledger.unknown_basis_full_rows += 1;
+                continue;
+            }
+            let program = row.program();
+            let command = ledger
+                .by_command
+                .entry(row.command_key(program))
+                .or_default();
+            let project = match projects.get_mut(row.project_path) {
+                Some(totals) => totals,
+                None => projects.entry(row.project_path.to_owned()).or_default(),
+            };
+            for totals in [&mut ledger.headline, command, project] {
+                totals.add(&row);
+                totals.add_passthrough(&row, program);
+            }
+        }
+        ledger.by_project = label_projects(projects, dirs::home_dir().as_deref());
+        self.validate_read_snapshot()?;
+        Ok(ledger)
+    }
+
+    fn query_session_ledgers(
+        &self,
+        since: Option<i64>,
+        ids: Option<&[&str]>,
+    ) -> anyhow::Result<BTreeMap<String, LedgerTotals>> {
+        let mut totals = BTreeMap::new();
+        let (clause, params) = since_clause_with_extra(since, "session_id IS NOT NULL");
+        let sql = ledger_select(&self.conn, &clause)?;
+        match ids {
+            None => fold_sessions(&self.conn, &sql, &params, &[], &mut totals)?,
+            Some(ids) => {
+                const IDS_PER_QUERY: usize = 500;
+                let ids: BTreeSet<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| is_safe_session_id(id))
+                    .collect();
+                let ids: Vec<_> = ids.into_iter().collect();
+                for chunk in ids.chunks(IDS_PER_QUERY) {
+                    // Only placeholders enter SQL text; every ID is a bound value.
+                    let slots = vec!["?"; chunk.len()].join(",");
+                    let sql = format!("{sql} AND session_id IN ({slots})");
+                    fold_sessions(&self.conn, &sql, &params, chunk, &mut totals)?;
+                }
+            }
+        }
+        self.validate_read_snapshot()?;
+        Ok(totals)
+    }
+
     fn clear(&self) -> anyhow::Result<()> {
         self.conn.execute("DELETE FROM token_savings", [])?;
         Ok(())
+    }
+}
+
+/// Only old full-mode reads have an unknown baseline. Subcommand mode is NULL.
+const LEDGER_MEASURED_ROW: &str = "NOT (mode = 'full' AND raw_basis IS NULL)";
+
+/// Project absent raw-basis columns as NULL. Never alter the schema to read a ledger.
+fn ledger_select(conn: &Connection, clause: &str) -> anyhow::Result<String> {
+    let columns: i64 = conn.query_row(
+        "SELECT count(*) FROM pragma_table_info('token_savings')
+         WHERE lower(name) IN ('raw_basis', 'window_raw_tokens')",
+        [],
+        |row| row.get(0),
+    )?;
+    let basis = if columns == 2 {
+        "raw_basis, window_raw_tokens"
+    } else {
+        "NULL AS raw_basis, NULL AS window_raw_tokens"
+    };
+    Ok(format!(
+        "WITH ledger_rows AS (
+            SELECT raw_tokens, compressed_tokens, command_type, original_cmd,
+                   COALESCE(mode, '') AS mode, parse_tier, project_path, session_id, {basis}
+            FROM token_savings {clause}
+        )
+        SELECT CASE raw_basis WHEN 'window' THEN window_raw_tokens ELSE raw_tokens END,
+               compressed_tokens, {LEDGER_MEASURED_ROW}, command_type, original_cmd,
+               mode, parse_tier, project_path, session_id
+        FROM ledger_rows WHERE 1 = 1"
+    ))
+}
+
+fn fold_sessions(
+    conn: &Connection,
+    sql: &str,
+    since_params: &[i64],
+    ids: &[&str],
+    totals: &mut BTreeMap<String, LedgerTotals>,
+) -> anyhow::Result<()> {
+    use rusqlite::ToSql;
+    let params = since_params
+        .iter()
+        .map(|value| value as &dyn ToSql)
+        .chain(ids.iter().map(|id| id as &dyn ToSql));
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    while let Some(row) = rows.next()? {
+        let row = LedgerRow::read(row)?;
+        // The unfiltered query also excludes unsafe values stored in old databases.
+        let Some(id) = row
+            .session_id
+            .filter(|id| !ids.is_empty() || is_safe_session_id(id))
+        else {
+            continue;
+        };
+        if row.included {
+            let session = match totals.get_mut(id) {
+                Some(totals) => totals,
+                None => totals.entry(id.to_owned()).or_default(),
+            };
+            session.add(&row);
+            session.add_passthrough(&row, row.program());
+        }
+    }
+    Ok(())
+}
+
+/// Keep a suffix of at most two path parts, without the user's home name.
+fn project_label(path: &Path, home: Option<&Path>) -> String {
+    use std::ffi::OsStr;
+    use std::path::Component;
+    let user = home.and_then(Path::file_name);
+    let (path, in_home) = match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(relative) => (relative, true),
+        None => (path, false),
+    };
+    let mut parts = path.components().rev().filter_map(|part| match part {
+        Component::Normal(name) if Some(name) == user => Some(OsStr::new("~")),
+        Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    match (parts.next(), parts.next(), in_home) {
+        (Some(leaf), Some(parent), _) => {
+            format!("{}/{}", parent.to_string_lossy(), leaf.to_string_lossy())
+        }
+        (Some(leaf), None, true) => format!("~/{}", leaf.to_string_lossy()),
+        (Some(leaf), None, false) => leaf.to_string_lossy().into_owned(),
+        (None, _, true) => "~".to_owned(),
+        (None, _, false) => "(other)".to_owned(),
+    }
+}
+
+fn label_projects(
+    projects: BTreeMap<String, LedgerTotals>,
+    home: Option<&Path>,
+) -> BTreeMap<String, LedgerTotals> {
+    use sha2::{Digest, Sha256};
+    let labels: Vec<_> = projects
+        .into_iter()
+        .map(|(path, totals)| {
+            let label = project_label(Path::new(&path), home);
+            (label, path, totals)
+        })
+        .collect();
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for (label, _, _) in &labels {
+        *counts.entry(label).or_default() += 1;
+    }
+    let mut result = BTreeMap::new();
+    let mut collisions = BTreeMap::<String, usize>::new();
+    for (label, path, totals) in &labels {
+        if counts[label.as_str()] == 1 {
+            result.insert(label.clone(), *totals);
+            continue;
+        }
+        let hash = Sha256::digest(path.as_bytes());
+        let base = format!("{label}-{:02x}{:02x}{:02x}", hash[0], hash[1], hash[2]);
+        // A six-digit hash can collide. Keep each total, including one whose
+        // literal path already ends in this suffix.
+        let sequence = collisions.entry(base.clone()).or_default();
+        *sequence += 1;
+        let key = if *sequence == 1 && !counts.contains_key(base.as_str()) {
+            base
+        } else {
+            // This separator cannot appear in a label with at most two parts.
+            format!("{base}//{sequence}")
+        };
+        result.insert(key, *totals);
+    }
+    result
+}
+
+/// Resolve the database path without creating its parent.
+pub(crate) fn analytics_db_path() -> Option<PathBuf> {
+    match std::env::var("SKIM_ANALYTICS_DB") {
+        Ok(path) if !path.trim().is_empty() => Some(PathBuf::from(path)),
+        _ => crate::cache::cache_root().map(|root| root.join("analytics.db")),
     }
 }
 
@@ -1505,6 +2076,7 @@ fn record_fire_and_forget(
             // exist here, and commit 14's build-family marker is deliberately
             // NOT charged. Nothing was measured, so nothing is claimed.
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
         };
         persist_record(&record);
     }));
@@ -1570,8 +2142,56 @@ pub(crate) enum RawSource {
 pub(crate) enum FileCounts {
     /// `--show-stats` or count-carrying cache hit: counts already computed, no re-work.
     Known { raw: usize, compressed: usize },
-    /// Plain run / cold cache: tokenize raw + compressed off the main thread.
-    Tokenize { raw: RawSource, compressed: String },
+    /// Count delivered text, whole raw text and any raw window off the main thread.
+    Tokenize {
+        raw: RawSource,
+        compressed: String,
+        window: Option<crate::process::RawWindow>,
+    },
+}
+
+impl FileCounts {
+    /// Use known counts only if they cover all the measurements for this row.
+    pub(crate) fn for_read(
+        known: (Option<usize>, Option<usize>),
+        window: Option<crate::process::RawWindow>,
+        compressed: String,
+        raw_source: impl FnOnce() -> Option<RawSource>,
+    ) -> Option<Self> {
+        match (known, window) {
+            ((Some(raw), Some(compressed)), None) => Some(Self::Known { raw, compressed }),
+            _ => Some(Self::Tokenize {
+                raw: raw_source()?,
+                compressed,
+                window,
+            }),
+        }
+    }
+
+    /// Resolve counts on the worker. Skip a file if its source cannot be read.
+    fn measure(self) -> Option<(usize, usize, RawBasis)> {
+        match self {
+            Self::Known { raw, compressed } => Some((raw, compressed, RawBasis::Whole)),
+            Self::Tokenize {
+                raw,
+                compressed,
+                window,
+            } => {
+                let text = match raw {
+                    RawSource::Reread(path) => crate::process::read_source(&path).ok()?,
+                    RawSource::Inline(text) => text,
+                };
+                let basis = window.map_or(RawBasis::Whole, |window| RawBasis::Window {
+                    tokens: count_tokens_bounded(window.slice(&text)),
+                });
+                Some((
+                    count_tokens_bounded(&text),
+                    count_tokens_bounded(&compressed),
+                    basis,
+                ))
+            }
+        }
+    }
 }
 
 /// Per-file data for a single analytics row.
@@ -1711,21 +2331,7 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
         let records: Vec<TokenSavingsRecord> = rows
             .into_par_iter()
             .filter_map(|r| {
-                let (raw, comp) = match r.counts {
-                    FileCounts::Known { raw, compressed } => (raw, compressed),
-                    FileCounts::Tokenize { raw, compressed } => {
-                        let text = match raw {
-                            // Best-effort: skip row on read or UTF-8 error.
-                            // This also naturally rejects TOCTOU-grown files (size guard
-                            // in read_source rejects anything over the 50 MB limit).
-                            RawSource::Reread(p) => crate::process::read_source(&p).ok()?,
-                            RawSource::Inline(s) => s,
-                        };
-                        let raw_tok = count_tokens_bounded(&text);
-                        let comp_tok = count_tokens_bounded(&compressed);
-                        (raw_tok, comp_tok)
-                    }
-                };
+                let (raw, comp, basis) = r.counts.measure()?;
                 // Where a cost is measured at all, it is measured off the very
                 // String the emitter wrote to stderr, so it is the emitted cost
                 // rather than a second estimate of it — and it is tokenised
@@ -1756,6 +2362,7 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
                     parse_tier: r.parse_tier,
                     session_id: common.session_id.clone(),
                     delivery,
+                    basis,
                 })
             })
             .collect();
@@ -1876,6 +2483,7 @@ pub(crate) fn try_record_command_with_counts(
             parse_tier: rec.parse_tier.map(str::to_string),
             session_id: rec.session_id.map(str::to_string),
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
         },
     );
 }
@@ -1916,6 +2524,251 @@ mod tests {
             parse_tier: None,
             session_id: None,
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
+        }
+    }
+
+    #[test]
+    fn read_only_open_does_not_create_a_missing_file_or_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["missing.db", "missing/db"] {
+            let path = dir.path().join(name);
+            assert!(AnalyticsDb::open_read_only(&path).is_err());
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn closed_wal_read_fails_closed_when_a_writer_appears() {
+        let (db, file) = test_db();
+        drop(db);
+        let path = file.path();
+        assert!(!sidecar_exists(path, "-wal").unwrap());
+        assert!(!sidecar_exists(path, "-shm").unwrap());
+        let reader = AnalyticsDb::open_read_only(path).unwrap();
+        assert!(reader.closed_wal.is_some());
+
+        let writer = AnalyticsDb::open(path).unwrap();
+        writer.record(&sample_record()).unwrap();
+        assert!(reader.validate_read_snapshot().is_err());
+        assert!(AnalyticsStore::query_ledger_rows(&reader, None).is_err());
+        drop(writer);
+        assert!(!sidecar_exists(path, "-wal").unwrap());
+        assert!(!sidecar_exists(path, "-shm").unwrap());
+        assert!(reader.validate_read_snapshot().is_err());
+    }
+
+    #[test]
+    fn read_only_open_waits_for_a_short_exclusive_lock() {
+        let (writer, file) = test_db();
+        writer.record(&sample_record()).unwrap();
+        writer
+            .conn
+            .execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            writer.conn.execute_batch("ROLLBACK").unwrap();
+        });
+        let reader = AnalyticsDb::open_read_only(file.path());
+        release.join().unwrap();
+
+        let ledger = AnalyticsStore::query_ledger_rows(&reader.unwrap(), None).unwrap();
+        assert_eq!(ledger.headline.net_tokens(), 800);
+    }
+
+    #[test]
+    fn read_only_open_refuses_foreign_schema_and_exclusive_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("analytics.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("CREATE TABLE token_savings (unrelated TEXT)")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(AnalyticsDb::open_read_only(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        writer.execute_batch("DROP TABLE token_savings;
+            CREATE TABLE token_savings (session_id TEXT, raw_tokens INTEGER, compressed_tokens INTEGER);
+            BEGIN EXCLUSIVE").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(AnalyticsDb::open_read_only(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        writer.execute_batch("ROLLBACK").unwrap();
+        let read = AnalyticsDb::open_read_only(&path).unwrap();
+        assert!(AnalyticsStore::clear(&read).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn ledger_counts_losses_and_only_excludes_unmeasured_full_rows() {
+        let (db, _tmp) = test_db();
+        db.conn.execute_batch(
+            "INSERT INTO token_savings
+               (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
+                savings_pct, duration_ms, project_path, mode, raw_basis, window_raw_tokens, session_id)
+             VALUES (1704067200, 'build', 'skim build cargo --private-argument', 10, 15, 0, 0, '/a/work/app', NULL, NULL, NULL, 'one'),
+                    (2, 'file', 'skim app.rs', 30, 10, 0, 0, '/b/work/app', 'structure', NULL, NULL, 'one'),
+                    (2, 'file', 'skim app.rs', 100, 12, 0, 0, '/b/work/app', 'full', 'window', 9, 'two'),
+                    (2, 'file', 'skim app.rs', 100, 1, 0, 0, '/b/work/app', 'full', NULL, NULL, 'one');",
+        ).unwrap();
+
+        let ledger = AnalyticsStore::query_ledger_rows(&db, None).unwrap();
+        assert_eq!(ledger.headline.tokens_saved, 20);
+        assert_eq!(ledger.headline.tokens_lost, 8);
+        assert_eq!(ledger.headline.net_tokens(), 12);
+        assert_eq!(ledger.headline.expansions, 2);
+        assert_eq!(ledger.unknown_basis_full_rows, 1);
+        assert_eq!(ledger.by_command["build/cargo"].expansions, 1);
+        assert_eq!(ledger.by_command["file/full"].tokens_lost, 3);
+        let labels: Vec<_> = ledger.by_project.keys().collect();
+        assert_eq!(labels.len(), 2);
+        for label in labels {
+            let suffix = label.strip_prefix("work/app-").unwrap();
+            assert_eq!(suffix.len(), 6);
+            assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        let recent = AnalyticsStore::query_ledger_rows(&db, Some(1704067200)).unwrap();
+        assert_eq!(recent.headline.net_tokens(), -5);
+        assert_eq!(recent.unknown_basis_full_rows, 0);
+        let sessions = AnalyticsStore::query_session_ledgers(&db, None, None).unwrap();
+        assert_eq!(sessions["one"].net_tokens(), 15);
+        assert_eq!(sessions["two"].net_tokens(), -3);
+    }
+
+    #[test]
+    fn ledger_excludes_raw_by_design_and_full_rows_from_passthrough_rate() {
+        let (db, _tmp) = test_db();
+        db.conn.execute_batch(
+            "INSERT INTO token_savings
+               (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
+                savings_pct, duration_ms, project_path, mode, raw_basis, parse_tier)
+             VALUES (1, 'fileops', 'skim file grep needle', 10, 10, 0, 0, '/p', NULL, NULL, 'passthrough'),
+                    (1, 'file', 'skim app.rs', 10, 10, 0, 0, '/p', 'full', 'whole', 'passthrough'),
+                    (1, 'git', 'skim git log', 10, 10, 0, 0, '/p', NULL, NULL, 'passthrough'),
+                    (1, 'git', 'skim git /unsafe', 10, 1, 0, 0, '/p', NULL, NULL, 'full');",
+        ).unwrap();
+
+        let ledger = AnalyticsStore::query_ledger_rows(&db, None).unwrap();
+        assert_eq!(ledger.headline.passthrough_rows, 1);
+        assert_eq!(ledger.headline.passthrough_eligible_rows, 2);
+        assert_eq!(ledger.by_command["git/(other)"].tokens_saved, 9);
+    }
+
+    #[test]
+    fn session_ledger_drops_unsafe_stored_ids_without_an_id_list() {
+        let (db, _tmp) = test_db();
+        for id in ["a'b", "bad\u{1b}id", "safe-id"] {
+            db.record(&TokenSavingsRecord {
+                session_id: Some(id.to_string()),
+                ..sample_record()
+            })
+            .unwrap();
+        }
+
+        let totals = AnalyticsStore::query_session_ledgers(&db, None, None).unwrap();
+
+        assert!(!totals.contains_key("a'b"));
+        assert!(!totals.contains_key("bad\u{1b}id"));
+        assert_eq!(totals["safe-id"].rows, 1);
+        assert_eq!(totals["safe-id"].net_tokens(), 800);
+    }
+
+    #[test]
+    fn session_ledger_binds_safe_chunks_on_an_old_schema() {
+        let db = AnalyticsDb {
+            conn: Connection::open_in_memory().unwrap(),
+            closed_wal: None,
+        };
+        db.conn.execute_batch(
+            "CREATE TABLE token_savings (
+               timestamp INTEGER, command_type TEXT, original_cmd TEXT, raw_tokens INTEGER,
+               compressed_tokens INTEGER, project_path TEXT, mode TEXT, parse_tier TEXT, session_id TEXT);
+             INSERT INTO token_savings VALUES
+               (1, 'git', 'skim git log', 30, 10, '/p', NULL, 'full', 'a'),
+               (2, 'file', 'skim app.rs', 10, 13, '/p', 'structure', NULL, 'a'),
+               (2, 'git', 'skim git log', 20, 10, '/p', NULL, 'full', 'z'),
+               (2, 'git', 'skim git log', 15, 10, '/p', NULL, 'full', 'a''b'),
+               (2, 'file', 'skim app.rs', 100, 1, '/p', 'full', NULL, 'z');",
+        ).unwrap();
+        let missing: Vec<_> = (0..500).map(|i| format!("missing-{i}")).collect();
+        let mut ids: Vec<_> = missing.iter().map(String::as_str).collect();
+        ids.extend(["a", "a'b", "z", "a"]);
+
+        let result = AnalyticsStore::query_session_ledgers(&db, Some(2), Some(&ids)).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result["a"].net_tokens(), -3);
+        assert_eq!(result["z"].net_tokens(), 10);
+        assert!(
+            AnalyticsStore::query_session_ledgers(&db, None, Some(&["a'b"]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn project_labels_hide_home_and_keep_at_most_two_parts() {
+        let home = Some(Path::new("/Users/example-user"));
+        for (path, label) in [
+            ("/Users/example-user", "~"),
+            ("/Users/example-user/app", "~/app"),
+            ("/Users/example-user/dev/work/app", "work/app"),
+            ("/work/foo/app", "foo/app"),
+            ("/other/example-user/app", "~/app"),
+            ("/", "(other)"),
+        ] {
+            assert_eq!(project_label(Path::new(path), home), label);
+        }
+    }
+
+    #[test]
+    fn window_counts_use_raw_text_even_when_display_counts_are_known() {
+        let raw = "first line\nsecond line\n";
+        let counts = FileCounts::for_read(
+            (Some(123), Some(456)),
+            crate::process::raw_window(
+                rskim_core::Mode::Full,
+                crate::cascade::TruncationOptions {
+                    max_lines: Some(1),
+                    ..Default::default()
+                },
+            ),
+            "served".into(),
+            || Some(RawSource::Inline(raw.into())),
+        )
+        .unwrap();
+
+        assert_eq!(
+            counts.measure(),
+            Some((
+                tokens::count_tokens(raw).unwrap(),
+                tokens::count_tokens("served").unwrap(),
+                RawBasis::Window {
+                    tokens: tokens::count_tokens("first line\n").unwrap()
+                },
+            ))
+        );
+    }
+
+    #[test]
+    fn token_budget_with_line_limits_still_counts_the_whole_raw_text() {
+        for (max_lines, last_lines) in [(Some(5), None), (None, Some(5))] {
+            let window = crate::process::raw_window(
+                rskim_core::Mode::Full,
+                crate::cascade::TruncationOptions {
+                    max_lines,
+                    last_lines,
+                    token_budget: Some(100),
+                    ..Default::default()
+                },
+            );
+            let counts =
+                FileCounts::for_read((Some(123), Some(45)), window, String::new(), || None)
+                    .expect("whole reads can use known counts without the raw text");
+            assert_eq!(counts.measure(), Some((123, 45, RawBasis::Whole)));
         }
     }
 
@@ -1939,6 +2792,26 @@ mod tests {
         assert_eq!(summary.raw_tokens, 1000);
         assert_eq!(summary.compressed_tokens, 200);
         assert_eq!(summary.tokens_saved, 800);
+    }
+
+    #[test]
+    fn query_summary_keeps_counts_and_savings_without_notice_columns() {
+        let (db, _tmp) = test_db();
+        db.record(&sample_record()).unwrap();
+        let full = db.query_summary(None).unwrap();
+        assert_eq!((full.invocations, full.tokens_saved), (1, 800));
+
+        db.conn
+            .execute_batch(
+                "ALTER TABLE token_savings DROP COLUMN notice_tokens;
+                 ALTER TABLE token_savings DROP COLUMN notice_bytes;
+                 ALTER TABLE token_savings DROP COLUMN served;",
+            )
+            .unwrap();
+        let legacy = db.query_summary(None).unwrap();
+
+        assert_eq!(legacy.invocations, full.invocations);
+        assert_eq!(legacy.tokens_saved, full.tokens_saved);
     }
 
     #[test]
@@ -2310,28 +3183,6 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_clean_invalid_records() {
-        let (db, _tmp) = test_db();
-        // Insert a valid record
-        db.record(&sample_record()).unwrap();
-        // Insert an invalid record directly (compressed > raw)
-        db.conn
-            .execute(
-                "INSERT INTO token_savings (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens, savings_pct, duration_ms, project_path)
-                 VALUES (1711300000, 'file', 'test', 10, 20, -100.0, 5, '/tmp')",
-                [],
-            )
-            .unwrap();
-        let cleaned = db.clean_invalid_records().unwrap();
-        assert_eq!(cleaned, 1, "should remove exactly the 1 invalid record");
-        let summary = db.query_summary(None).unwrap();
-        assert_eq!(
-            summary.invocations, 1,
-            "only the valid record should remain"
-        );
-    }
-
-    #[test]
     fn test_query_negative_savings_returns_zero() {
         let (db, _tmp) = test_db();
         // Insert a record where compressed > raw directly (simulates pre-fix corrupt data)
@@ -2599,12 +3450,14 @@ mod tests {
         // Record 3 invocations of "cargo build", 1 of "go test"
         for _ in 0..3 {
             let mut r = sample_record();
+            r.command_type = CommandType::Build;
             r.original_cmd = "cargo build".to_string();
             r.raw_tokens = 1000;
             r.compressed_tokens = 100;
             db.record(&r).unwrap();
         }
         let mut r2 = sample_record();
+        r2.command_type = CommandType::Test;
         r2.original_cmd = "go test".to_string();
         r2.raw_tokens = 500;
         r2.compressed_tokens = 50;
@@ -2613,10 +3466,16 @@ mod tests {
         let results = db.query_by_original_cmd(None).unwrap();
         assert_eq!(results.len(), 2, "should have 2 distinct commands");
         // "cargo build" has more tokens saved, should be first
-        assert_eq!(results[0].original_cmd, "cargo build");
+        assert_eq!(
+            results[0].label,
+            OriginalCommandLabel::Command("cargo build".to_owned())
+        );
         assert_eq!(results[0].invocations, 3);
         assert_eq!(results[0].tokens_saved, 2700); // 3 * (1000 - 100)
-        assert_eq!(results[1].original_cmd, "go test");
+        assert_eq!(
+            results[1].label,
+            OriginalCommandLabel::Command("go test".to_owned())
+        );
         assert_eq!(results[1].invocations, 1);
         assert_eq!(results[1].tokens_saved, 450); // 500 - 50
     }
@@ -2628,6 +3487,7 @@ mod tests {
         // Insert 20 distinct commands
         for i in 0..20_u64 {
             let mut r = sample_record();
+            r.command_type = CommandType::Build;
             r.original_cmd = format!("cmd_{i:02}");
             r.raw_tokens = 1000;
             r.compressed_tokens = 100;
@@ -2930,6 +3790,7 @@ mod tests {
             parse_tier: None,
             session_id: None,
             delivery: Delivery::default(),
+            basis: RawBasis::NotRecorded,
         };
         db.record(&record).unwrap();
 
@@ -3032,6 +3893,7 @@ mod tests {
                 parse_tier: None,
                 session_id: None,
                 delivery: Delivery::default(),
+                basis: RawBasis::NotRecorded,
             };
             db.record(&r).unwrap();
         }

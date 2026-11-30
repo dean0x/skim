@@ -1851,16 +1851,16 @@ fn process_single_arg(
     // cost `record_file_analytics` charges, the analytics `mode` column, and
     // the guard charge inside `process::view_notice_absolute` all read it, so
     // none of them can spell a mode differently from the others.
-    let mode_str = Mode::from(args.mode).name().to_string();
+    let mode_str = process_options.mode.name();
 
     if file == "-" {
         let result = process::process_stdin(process_options, args.filename.as_deref())?;
-        process::write_result_and_stats(&result, args.show_stats, &mode_str)?;
+        process::write_result_and_stats(&result, args.show_stats, mode_str)?;
         record_file_analytics(
             analytics.enabled,
             result,
             "skim -",
-            mode_str,
+            process_options,
             analytics.session_id.as_deref(),
             cwd,
             None, // stdin: no path to re-read
@@ -1879,13 +1879,13 @@ fn process_single_arg(
     }
 
     let result = process::process_file(&path, process_options)?;
-    process::write_result_and_stats(&result, args.show_stats, &mode_str)?;
+    process::write_result_and_stats(&result, args.show_stats, mode_str)?;
     let cmd = format!("skim {file}");
     record_file_analytics(
         analytics.enabled,
         result,
         &cmd,
-        mode_str,
+        process_options,
         analytics.session_id.as_deref(),
         cwd,
         Some(path), // file: re-read from disk in background
@@ -1959,42 +1959,24 @@ fn record_file_analytics(
     enabled: bool,
     result: process::ProcessResult,
     cmd: &str,
-    mode_str: String,
+    options: process::ProcessOptions,
     session_id: Option<&str>,
     cwd: String,
     file_path: Option<PathBuf>,
 ) {
-    // Read before `result` is partially moved below.
-    let notice = file_analytics_notice(&result, &mode_str);
+    let mode_str = options.mode.name();
+    let notice = file_analytics_notice(&result, mode_str);
     let served = result.served;
-
-    // Determine counts variant: Known when both token counts are already computed
-    // (i.e. --show-stats ran, or a count-carrying cache hit); Tokenize otherwise.
-    let counts = match (result.original_tokens, result.transformed_tokens) {
-        (Some(raw), Some(comp)) => {
-            // AC F5: counts in hand — no re-read, no double work.
-            analytics::FileCounts::Known {
-                raw,
-                compressed: comp,
-            }
-        }
-        _ => match file_path {
-            Some(p) => analytics::FileCounts::Tokenize {
-                raw: analytics::RawSource::Reread(p),
-                compressed: result.output,
-            },
-            None => {
-                // Stdin: inline buffer retained by process_stdin when !show_stats.
-                // If stdin_raw is None here it means show_stats was on and counts
-                // should have been Some — this branch is unreachable in practice,
-                // but we degrade gracefully: no row recorded.
-                let Some(buf) = result.stdin_raw else { return };
-                analytics::FileCounts::Tokenize {
-                    raw: analytics::RawSource::Inline(buf),
-                    compressed: result.output,
-                }
-            }
+    let Some(counts) = analytics::FileCounts::for_read(
+        (result.original_tokens, result.transformed_tokens),
+        process::raw_window(options.mode, options.trunc),
+        result.output,
+        || match file_path {
+            Some(path) => Some(analytics::RawSource::Reread(path)),
+            None => result.stdin_raw.map(analytics::RawSource::Inline),
         },
+    ) else {
+        return;
     };
 
     let language = result.language.map(|l| l.as_str().to_string());
@@ -2014,7 +1996,7 @@ fn record_file_analytics(
             served,
         }],
         analytics::FileOpCommon {
-            mode: Some(mode_str),
+            mode: Some(mode_str.to_owned()),
             project_path: cwd,
             session_id: session_id.map(str::to_string),
         },

@@ -67,6 +67,7 @@ mod db;
 mod discover;
 mod doctor;
 mod file;
+pub(crate) use file::RAW_BY_DESIGN_TOOLS;
 mod git;
 mod heatmap;
 pub(crate) mod hook_log;
@@ -81,6 +82,7 @@ mod permissions;
 mod pkg;
 #[cfg(feature = "proxy")]
 mod proxy;
+mod report_view;
 mod rewrite;
 mod safe_fs;
 pub(crate) use safe_fs::{FileCopyError, copy_file_raw};

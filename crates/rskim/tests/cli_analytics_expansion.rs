@@ -49,6 +49,7 @@ fn read_stats_json(db: &NamedTempFile) -> serde_json::Value {
         .arg("stats")
         .arg("--format")
         .arg("json")
+        .env("SKIM_CACHE_DIR", db.path().parent().unwrap())
         .env("SKIM_ANALYTICS_DB", db.path().as_os_str())
         .output()
         .expect("skim stats must run");
@@ -61,6 +62,155 @@ fn read_stats_json(db: &NamedTempFile) -> serde_json::Value {
     let stdout = String::from_utf8(output.stdout).expect("stats output must be UTF-8");
     serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("Expected valid JSON from skim stats: {e}\nstdout: {stdout}"))
+}
+
+type BasisRow = (String, usize, Option<String>, Option<usize>);
+
+fn basis_rows(db: &std::path::Path) -> Vec<BasisRow> {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .prepare(
+            "SELECT command_type, raw_tokens, raw_basis, window_raw_tokens
+             FROM token_savings ORDER BY original_cmd",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn window_fixture(prefix: &str) -> (String, String, String) {
+    let head = format!("// {prefix}\r\n").repeat(5);
+    let middle = "// middle\r\n".repeat(30);
+    let tail = "// a different tail\r\n".repeat(4) + "// no final newline";
+    (format!("{head}{middle}{tail}"), head, tail)
+}
+
+fn expected_window_row(raw: &str, window: &str) -> BasisRow {
+    let counter = rskim_tokens::Counter::new(rskim_tokens::Encoding::Cl100k).unwrap();
+    (
+        "file".into(),
+        counter.count(raw),
+        Some("window".into()),
+        Some(counter.count(window)),
+    )
+}
+
+fn basis_cmd(db: &std::path::Path) -> assert_cmd::Command {
+    let mut cmd = common::skim_with_analytics(db);
+    cmd.env("SKIM_CACHE_DIR", db.parent().unwrap())
+        .env_remove("SKIM_PASSTHROUGH");
+    cmd
+}
+
+#[test]
+fn full_file_head_and_tail_record_requested_raw_lines() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sample.ts");
+    let (raw, head, tail) = window_fixture("head");
+    std::fs::write(&path, &raw).unwrap();
+    for (flag, window) in [("--max-lines", head), ("--last-lines", tail)] {
+        let db = dir.path().join(format!("{flag}.db"));
+        basis_cmd(&db)
+            .arg(&path)
+            .args(["--no-cache", "--mode=full", flag, "5"])
+            .assert()
+            .success();
+        assert_eq!(basis_rows(&db), vec![expected_window_row(&raw, &window)]);
+    }
+}
+
+#[test]
+fn full_batch_head_records_each_raw_window_even_with_show_stats() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    let mut cmd = basis_cmd(&db);
+    let mut expected = Vec::new();
+    for (name, prefix) in [("a.ts", "head"), ("b.ts", "longer second header")] {
+        let path = dir.path().join(name);
+        let (raw, head, _) = window_fixture(prefix);
+        std::fs::write(&path, &raw).unwrap();
+        cmd.arg(path);
+        expected.push(expected_window_row(&raw, &head));
+    }
+    cmd.args(["--no-cache", "--show-stats", "--mode=full", "--max-lines=5"])
+        .assert()
+        .success();
+
+    assert_eq!(basis_rows(&db), expected);
+}
+
+#[test]
+fn full_stdin_tail_records_the_raw_window_even_with_show_stats() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    let (raw, _, tail) = window_fixture("head");
+    basis_cmd(&db)
+        .args([
+            "-",
+            "--language=typescript",
+            "--show-stats",
+            "--mode=full",
+            "--last-lines=5",
+        ])
+        .write_stdin(raw.as_str())
+        .assert()
+        .success();
+
+    assert_eq!(basis_rows(&db), vec![expected_window_row(&raw, &tail)]);
+}
+
+#[test]
+fn other_file_reads_record_whole_basis_without_a_window() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sample.ts");
+    let raw = "const sample = 'a value';\n".repeat(1500);
+    let whole = rskim_tokens::Counter::new(rskim_tokens::Encoding::Cl100k)
+        .unwrap()
+        .count(&raw);
+    std::fs::write(&path, &raw).unwrap();
+    for (index, args) in [
+        &["--tokens=100"][..],
+        &[],
+        &["--mode=structure", "--max-lines=5"],
+        &["--mode=full"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let db = dir.path().join(format!("{index}.db"));
+        let result = basis_cmd(&db)
+            .arg(&path)
+            .arg("--no-cache")
+            .args(args)
+            .assert()
+            .success();
+        if args.is_empty() {
+            let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+            assert!(stderr.contains("-character output limit"), "{stderr}");
+        }
+        assert_eq!(
+            basis_rows(&db),
+            vec![("file".into(), whole, Some("whole".into()), None)]
+        );
+    }
+}
+
+#[test]
+fn streamed_subcommand_keeps_both_basis_columns_null() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("analytics.db");
+    basis_cmd(&db)
+        .args(["wc", "-l"])
+        .write_stdin("one\ntwo\n")
+        .assert()
+        .success();
+
+    let rows = basis_rows(&db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "fileops");
+    assert_eq!((rows[0].2.as_deref(), rows[0].3), (None, None));
 }
 
 /// A small but real file that skim can process (used for --show-stats tests).
@@ -172,8 +322,7 @@ fn test_plain_file_op_should_record_analytics_no_cache() {
 // ============================================================================
 
 /// AC-N1 e2e: seed a row with compressed_tokens > raw_tokens into the analytics
-/// DB by first running `skim stats` (which opens the DB and applies schema
-/// migrations), then inserting an expansion row via rusqlite into the
+/// DB by first running `skim stats --clear`, then inserting a row via rusqlite into the
 /// properly-migrated schema, and finally asserting `skim stats --format json` shows:
 ///   1. compressed_tokens is the TRUE value (greater than raw_tokens)
 ///   2. tokens_saved for the session is 0 (floored per-row CASE WHEN)
@@ -188,10 +337,10 @@ fn test_plain_file_op_should_record_analytics_no_cache() {
 fn test_expansion_row_stored_true_count_stats_shows_zero_saved() {
     let db = NamedTempFile::new().unwrap();
 
-    // Step 1: run `skim stats` once to let skim open the DB and apply all schema
-    // migrations (so the table has all expected columns including session_id).
+    // Create the empty test database and apply its schema.
     common::skim()
-        .arg("stats")
+        .args(["stats", "--clear"])
+        .env("SKIM_CACHE_DIR", db.path().parent().unwrap())
         .env("SKIM_ANALYTICS_DB", db.path().as_os_str())
         .env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")
@@ -241,6 +390,12 @@ fn test_expansion_row_stored_true_count_stats_shows_zero_saved() {
         tokens_saved, 0,
         "tokens_saved must be 0 for an expansion row (compressed > raw)"
     );
+
+    let headline = &stats["ledger"]["headline"];
+    assert_eq!(headline["tokens_saved"], 0);
+    assert_eq!(headline["tokens_lost"], 50);
+    assert_eq!(headline["expansions"], 1);
+    assert_eq!(headline["net_tokens"], -50);
 
     // Daily breakdown must also show 0 tokens_saved for this day.
     // daily lives at top level, not nested under summary.
@@ -642,9 +797,10 @@ fn test_c1_schema_columns_unchanged() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("analytics.db");
 
-    // Open the DB via a skim stats run to trigger schema migrations.
+    // Create the empty test database and apply its schema.
     common::skim()
-        .arg("stats")
+        .args(["stats", "--clear"])
+        .env("SKIM_CACHE_DIR", dir.path())
         .env("SKIM_ANALYTICS_DB", &db_path)
         .env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")

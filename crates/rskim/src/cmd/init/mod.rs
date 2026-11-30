@@ -59,6 +59,19 @@ pub(crate) use state::ForeignPostHook;
 #[cfg(test)]
 pub(crate) use guidance_report::NotChecked;
 
+/// Count tokens in the built-in guidance, in (hook, no-hook) order.
+/// Use the current binary's version. Do not read agent files or settings.
+pub(crate) fn guidance_token_sizes() -> anyhow::Result<(usize, usize)> {
+    use guidance_block::GuidanceHooks;
+    use helpers::guidance_content;
+
+    let version = env!("CARGO_PKG_VERSION");
+    Ok((
+        crate::tokens::count_tokens(&guidance_content(version, GuidanceHooks::Hook))?,
+        crate::tokens::count_tokens(&guidance_content(version, GuidanceHooks::NoHook))?,
+    ))
+}
+
 // ============================================================================
 // B4: HookFacts DTO seam — cross-module hook state projection for `skim doctor`
 // ============================================================================
@@ -310,4 +323,19 @@ pub(super) fn command() -> clap::Command {
                      Effective only when --permissions is set.",
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{guidance_block::GuidanceHooks, guidance_token_sizes, helpers::guidance_content};
+    use crate::tokens::count_tokens;
+
+    #[test]
+    fn guidance_token_sizes_count_both_built_in_variants() {
+        let version = env!("CARGO_PKG_VERSION");
+        let hook = count_tokens(&guidance_content(version, GuidanceHooks::Hook)).unwrap();
+        let no_hook = count_tokens(&guidance_content(version, GuidanceHooks::NoHook)).unwrap();
+        assert!(hook > no_hook && no_hook > 0);
+        assert_eq!(guidance_token_sizes().unwrap(), (hook, no_hook));
+    }
 }
