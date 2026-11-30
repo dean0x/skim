@@ -405,14 +405,13 @@ fn declared_columns(conn: &Connection) -> anyhow::Result<Vec<(String, String)>> 
 pub(super) fn validate_raw_basis_columns(conn: &Connection) -> anyhow::Result<()> {
     let existing = declared_columns(conn)?;
     for &column in RAW_BASIS_SET.columns {
-        has_declared_column(conn, &existing, RAW_BASIS_SET.label, column)?;
+        has_declared_column(&existing, RAW_BASIS_SET.label, column)?;
     }
     Ok(())
 }
 
 /// Check both name and type before a reader or writer uses an additive column.
 fn has_declared_column(
-    conn: &Connection,
     existing: &[(String, String)],
     label: &str,
     (name, ty): (&str, &str),
@@ -425,13 +424,13 @@ fn has_declared_column(
     };
     anyhow::ensure!(
         found_ty.eq_ignore_ascii_case(ty),
-        "analytics: token_savings.{found_name} in database {} is declared \
-         {found_ty}, but the {label} column {name} requires {ty}. A \
+        "analytics: token_savings.{found_name} is declared \
+         {}, but the {label} column {name} requires {ty}. A \
          same-named column of another type belongs to another lineage; \
          adopting it would publish its quantity as skim's measurement. \
          Remedy: rename or drop token_savings.{found_name}, or point \
          `SKIM_ANALYTICS_DB` at a different database.",
-        database_label(conn),
+        crate::output::escape_text(found_ty),
     );
     Ok(true)
 }
@@ -457,7 +456,7 @@ fn apply_columns(
 ) -> anyhow::Result<Vec<&'static str>> {
     let mut added = Vec::new();
     for &(name, ty) in set.columns {
-        if has_declared_column(conn, existing, set.label, (name, ty))? {
+        if has_declared_column(existing, set.label, (name, ty))? {
             continue;
         }
         match conn.execute_batch(&format!(
@@ -1021,7 +1020,10 @@ mod tests {
 
         let err = run_migrations(&conn).unwrap_err().to_string();
 
-        assert!(err.contains("raw_basis in database"), "{err}");
+        assert!(
+            err.contains("token_savings.raw_basis is declared INTEGER"),
+            "{err}"
+        );
         assert!(
             err.contains("raw-basis column raw_basis requires TEXT"),
             "{err}"
@@ -1031,6 +1033,21 @@ mod tests {
             "{err}"
         );
         assert_eq!(meta(&conn, "raw_basis_opened_at"), None);
+    }
+
+    #[test]
+    fn schema_error_shows_the_declared_type_as_visible_text() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let conn = Connection::open(file.path()).unwrap();
+        run_versioned_migrations(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE token_savings ADD COLUMN raw_basis \"TYPE\x1bNAME\";")
+            .unwrap();
+
+        let err = run_migrations(&conn).unwrap_err().to_string();
+
+        assert!(!err.chars().any(char::is_control), "{err:?}");
+        assert!(err.contains(r"is declared TYPE\x1BNAME, but"), "{err}");
+        assert!(!err.contains(file.path().to_str().unwrap()), "{err}");
     }
 
     /// NULL and 0 must stay distinguishable — "not measured in this regime"
