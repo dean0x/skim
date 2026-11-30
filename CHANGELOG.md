@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `skim doctor` reports a verified copy of the current binary first on `PATH` as an advisory, not drift.
+- `skim doctor` reports a verified copy of the current binary first on `PATH` as an advisory (`same bytes as the running binary`), not drift.
 - Skim passes `--help` and `-h` after `--` to the wrapped tool.
 - On Unix, selected read-only queries run without stdin after 300 ms on a silent pipe or socket; Windows still waits.
 - Skim reads an existing path with glob characters literally and suggests `--no-ignore` only if it finds a match without ignore rules. If that check stops at its 10,000-entry limit, skim reports the limit and suggests `--no-ignore`.

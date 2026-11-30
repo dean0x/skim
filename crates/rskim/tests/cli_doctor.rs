@@ -523,7 +523,7 @@ fn test_doctor_path_copy_wins_with_advisory() {
     let winner_prefix = format!("  → {}  v", winner.display());
     assert!(
         stdout.lines().any(|line| line.starts_with(&winner_prefix)
-            && line.ends_with("[⚠ same file as the running binary]")),
+            && line.ends_with("[⚠ same bytes as the running binary]")),
         "expected a byte-identity advisory on the winning line:\n{stdout}"
     );
     assert_eq!(output.status.code(), Some(0));

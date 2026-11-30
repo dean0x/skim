@@ -368,7 +368,7 @@ fn print_path_section(
                 && entry.version.as_deref() == Some(compiled_version)
                 && entry.commit.as_deref() == Some(compiled_commit)
             {
-                tags.push("[⚠ same file as the running binary]");
+                tags.push("[⚠ same bytes as the running binary]");
             } else {
                 tags.push("[WINS — not the running binary]");
                 drift = true;

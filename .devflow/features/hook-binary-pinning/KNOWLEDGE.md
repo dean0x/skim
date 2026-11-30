@@ -175,7 +175,7 @@ On macOS, `/tmp → /private/tmp`. On Homebrew installs, the binary sits behind 
 
 **`pin_is_current()`** compares `hook_binary_pin` with `resolve_skim_binary()`. The hook path mismatch is advisory. It does not gate install or set exit 1. Doctor's PATH winner has a separate check.
 
-**KB-INV-10 — PATH winner proof.** The PATH scan compares the file sizes and then SHA-256 digests with a fixed-size buffer. The report also requires exact version and commit matches. If the running path is unknown, the compiled commit is `unknown`, or the candidate cannot supply proof, doctor reports drift. A verified copy prints `[⚠ same file as the running binary]`. It does not change exit 0 by itself.
+**KB-INV-10 — PATH winner proof.** The PATH scan compares the file sizes and then SHA-256 digests with a fixed-size buffer. The report also requires exact version and commit matches. If the running path is unknown, the compiled commit is `unknown`, or the candidate cannot supply proof, doctor reports drift. A verified copy prints `[⚠ same bytes as the running binary]`. It does not change exit 0 by itself.
 
 **Fast-path** (every condition must hold; `run_install_single`):
 ```
