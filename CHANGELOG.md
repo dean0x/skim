@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A net token ledger of 30 lines or fewer replaces the default `skim stats` dashboard. Use `--detail command`, `--detail project` or `--detail session` for more rows. Use `--verbose` to add the earlier dashboard sections.
 - `skim stats --format json` prints one line with `version: 1`, `ledger` and `counts`. It omits `by_original_cmd`.
-- An unknown `skim stats` flag or invalid value exits 1 with a usage line.
+- An unknown `skim stats` flag or invalid value exits 1 with a usage line. `--clear` together with `--since`, `--detail` or `--format` gives the same result and deletes no row.
 - `skim stats` no longer runs a one-time cleanup. It opens the database read-only and creates no database file. Only `--clear` writes. Stats shows the empty ledger if the database is absent, has zero bytes and no sidecars, or has a WAL file but no SHM file at open time. Stats retries a changed closed WAL snapshot and exits 1 if the retries do not succeed.
 - With no `--tokens` budget, full-mode reads with `--max-lines` or `--last-lines` use the requested lines as the ledger baseline. `--show-stats` still uses the whole input.
 
