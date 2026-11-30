@@ -739,6 +739,8 @@ skim stats --verbose             # Add the earlier dashboard sections
 skim stats --clear               # Delete all analytics data
 ```
 
+Do not use `--clear` with `--since`, `--detail` or `--format`.
+
 Use `--detail command`, `--detail project` or `--detail session` to show up to 25 rows in that section. The JSON output adds `ledger` and `counts` and omits `by_original_cmd`. The ledger also shows the token size of the built-in guidance and an estimate across recorded sessions.
 
 The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. `--show-stats` still uses the whole input.

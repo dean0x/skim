@@ -153,6 +153,87 @@ fn stats_ledger_and_json_show_net_and_keep_labels_short() {
 }
 
 #[test]
+fn stats_json_shows_only_safe_session_ids() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+    for (command, id) in [
+        ("old.rs", "safe-id"),
+        ("skim build cargo --sample-argument", "a'b"),
+        ("skim git /discard-this-program", "bad\u{1b}id"),
+    ] {
+        conn.execute(
+            "UPDATE token_savings SET session_id = ?1 WHERE original_cmd = ?2",
+            rusqlite::params![id, command],
+        )
+        .unwrap();
+    }
+
+    let output = sandbox_stats(&home)
+        .args(["--detail=session", "--format=json"])
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    let json: serde_json::Value = serde_json::from_str(stdout).unwrap();
+    let sessions = json["ledger"]["by_session"].as_array().unwrap();
+    let safe = sessions
+        .iter()
+        .find(|row| row["label"] == "safe-id")
+        .unwrap();
+    assert_eq!(safe["net_tokens"], 20);
+    for id in ["a'b", "bad\u{1b}id"] {
+        assert!(!stdout.contains(&serde_json::to_string(id).unwrap()));
+    }
+}
+
+#[test]
+fn stats_maps_unknown_file_modes_and_unsafe_languages() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+    let mode = "custom mode";
+    let language = "test language";
+    conn.execute(
+        "UPDATE token_savings SET mode = ?1 WHERE original_cmd = 'old.rs'",
+        [mode],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE token_savings SET language = ?1 WHERE original_cmd = 'cut.rs'",
+        [language],
+    )
+    .unwrap();
+
+    let output = sandbox_stats(&home)
+        .args(["--format", "json"])
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    let json: serde_json::Value = serde_json::from_str(stdout).unwrap();
+    let commands = json["ledger"]["by_command"].as_array().unwrap();
+    let other = commands
+        .iter()
+        .find(|row| row["label"] == "file/(other)")
+        .unwrap();
+    assert_eq!(other["net_tokens"], 20);
+    assert_eq!(json["by_language"][0]["language"], "(other)");
+    assert_eq!(json["by_language"][0]["files"], 1);
+    assert!(!stdout.contains(mode));
+    assert!(!stdout.contains(language));
+
+    let output = sandbox_stats(&home).arg("--verbose").assert().success();
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    let (_, tables) = stdout.split_once("By Language").unwrap();
+    let (languages, _) = tables.split_once("By Mode").unwrap();
+    assert!(
+        languages
+            .lines()
+            .any(|line| line.trim_start().starts_with("(other)"))
+    );
+    assert!(stdout.contains("file/(other)"));
+    assert!(!stdout.contains(mode));
+    assert!(!stdout.contains(language));
+}
+
+#[test]
 fn stats_accepts_both_value_forms_and_filters_the_ledger() {
     let home = tempfile::tempdir().unwrap();
     let _conn = seed_ledger(&home);
@@ -263,6 +344,51 @@ fn stats_reads_an_old_database_without_basis_columns() {
 }
 
 #[test]
+fn stats_json_and_verbose_read_a_database_without_notice_columns() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+    conn.execute_batch(
+        "ALTER TABLE token_savings DROP COLUMN notice_tokens;
+         ALTER TABLE token_savings DROP COLUMN notice_bytes;
+         ALTER TABLE token_savings DROP COLUMN served;
+         ALTER TABLE token_savings DROP COLUMN raw_basis;
+         ALTER TABLE token_savings DROP COLUMN window_raw_tokens;",
+    )
+    .unwrap();
+    drop(conn);
+    let path = home.path().join("analytics.db");
+    let before = std::fs::read(&path).unwrap();
+    let entries = || {
+        home.path()
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(entries(), std::slice::from_ref(&path));
+
+    let output = sandbox_stats(&home)
+        .arg("--format=json")
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(json["ledger"]["headline"]["net_tokens"], 15);
+    assert_eq!(json["summary"]["invocations"], 5);
+    assert_eq!(json["summary"]["compressed_invocations"], 3);
+    assert_eq!(json["summary"]["expansion_invocations"], 1);
+    assert_eq!(json["summary"]["tokens_saved"], 206);
+
+    sandbox_stats(&home)
+        .arg("--verbose")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("AVG TIME"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(entries(), [path]);
+}
+
+#[test]
 fn stats_rejects_a_locked_database_without_writes() {
     let home = tempfile::tempdir().unwrap();
     let conn = seed_ledger(&home);
@@ -321,7 +447,10 @@ fn test_stats_help() {
         .stdout(predicate::str::contains("--since"))
         .stdout(predicate::str::contains("--format"))
         .stdout(predicate::str::contains("--verbose"))
-        .stdout(predicate::str::contains("--clear"));
+        .stdout(predicate::str::contains("--clear"))
+        .stdout(predicate::str::contains(
+            "Do not use with --since, --detail or --format.",
+        ));
 }
 
 #[test]
@@ -556,6 +685,65 @@ fn test_stats_clear() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Analytics data cleared"));
+}
+
+#[test]
+fn stats_rejects_clear_with_filter_flags_without_writes() {
+    let home = tempfile::tempdir().unwrap();
+    drop(seed_ledger(&home));
+    let path = home.path().join("analytics.db");
+    let before = std::fs::read(&path).unwrap();
+
+    for filter in [
+        &["--since", "7d"][..],
+        &["--since=7d"],
+        &["--detail", "session"],
+        &["--detail=session"],
+        &["--format", "json"],
+        &["--format=json"],
+    ] {
+        for args in [
+            [&["--clear"][..], filter].concat(),
+            [filter, &["--clear"]].concat(),
+        ] {
+            sandbox_stats(&home)
+                .args(&args)
+                .assert()
+                .code(1)
+                .stdout(predicate::str::is_empty())
+                .stderr(predicate::str::contains(
+                    "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--verbose] [--clear]",
+                ));
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{args:?}");
+        }
+    }
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM token_savings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 5);
+}
+
+#[test]
+fn stats_clear_accepts_global_flags() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+
+    sandbox_stats(&home)
+        .args([
+            "--clear",
+            "--debug",
+            "--disable-analytics",
+            "--session-id=test-run",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Analytics data cleared"));
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM token_savings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
 }
 
 #[test]

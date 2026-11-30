@@ -192,6 +192,10 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
         }
         i += 1;
     }
+    anyhow::ensure!(
+        !parsed.clear || (parsed.since.is_none() && parsed.detail.is_none() && !parsed.json),
+        "--clear cannot be used with --since, --detail or --format\n\n{USAGE}"
+    );
     Ok(parsed)
 }
 
@@ -221,6 +225,7 @@ fn print_help() {
     println!("  --detail <SECTION>    Show up to 25 command, project or session rows");
     println!("  --verbose, -v         Add the category, command and parse quality sections");
     println!("  --clear               Delete all analytics data");
+    println!("                        Do not use with --since, --detail or --format.");
     println!();
     println!("EXAMPLES:");
     println!("  skim stats                   Show the all-time net ledger");

@@ -2659,6 +2659,25 @@ mod tests {
     }
 
     #[test]
+    fn session_ledger_drops_unsafe_stored_ids_without_an_id_list() {
+        let (db, _tmp) = test_db();
+        for id in ["a'b", "bad\u{1b}id", "safe-id"] {
+            db.record(&TokenSavingsRecord {
+                session_id: Some(id.to_string()),
+                ..sample_record()
+            })
+            .unwrap();
+        }
+
+        let totals = AnalyticsStore::query_session_ledgers(&db, None, None).unwrap();
+
+        assert!(!totals.contains_key("a'b"));
+        assert!(!totals.contains_key("bad\u{1b}id"));
+        assert_eq!(totals["safe-id"].rows, 1);
+        assert_eq!(totals["safe-id"].net_tokens(), 800);
+    }
+
+    #[test]
     fn session_ledger_binds_safe_chunks_on_an_old_schema() {
         let db = AnalyticsDb {
             conn: Connection::open_in_memory().unwrap(),
@@ -2773,6 +2792,26 @@ mod tests {
         assert_eq!(summary.raw_tokens, 1000);
         assert_eq!(summary.compressed_tokens, 200);
         assert_eq!(summary.tokens_saved, 800);
+    }
+
+    #[test]
+    fn query_summary_keeps_counts_and_savings_without_notice_columns() {
+        let (db, _tmp) = test_db();
+        db.record(&sample_record()).unwrap();
+        let full = db.query_summary(None).unwrap();
+        assert_eq!((full.invocations, full.tokens_saved), (1, 800));
+
+        db.conn
+            .execute_batch(
+                "ALTER TABLE token_savings DROP COLUMN notice_tokens;
+                 ALTER TABLE token_savings DROP COLUMN notice_bytes;
+                 ALTER TABLE token_savings DROP COLUMN served;",
+            )
+            .unwrap();
+        let legacy = db.query_summary(None).unwrap();
+
+        assert_eq!(legacy.invocations, full.invocations);
+        assert_eq!(legacy.tokens_saved, full.tokens_saved);
     }
 
     #[test]
