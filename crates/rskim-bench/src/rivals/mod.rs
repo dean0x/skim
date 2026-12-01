@@ -6,6 +6,8 @@ pub mod arms;
 pub mod fetch;
 #[cfg(unix)]
 pub mod parse;
+#[cfg(unix)]
+pub mod report;
 pub mod sandbox;
 #[cfg(unix)]
 pub mod score;
