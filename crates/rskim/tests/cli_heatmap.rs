@@ -3943,20 +3943,25 @@ fn test_heatmap_card_partners_need_three_shared_commits() {
     assert_eq!(card_lines(&text, "src/rare.rs"), expected, "{text}");
 }
 
-#[test]
-fn test_heatmap_six_file_arguments_give_five_cards_and_one_more_line() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    // Two tracked files whose only commit is older than the window, then
-    // the card repo on top of it (its `git init` finds the repo).
-    git_init(dir.path());
+/// The card repo, plus `src/none1.rs` and `src/none2.rs`: tracked files
+/// whose only commit is older than the window. They come first, and the
+/// `git init` of [`create_card_repo`] then finds the repo.
+fn create_card_repo_with_quiet_files(dir: &Path) {
+    git_init(dir);
     git_commit_paths_as(
-        dir.path(),
+        dir,
         &["src/none1.rs", "src/none2.rs"],
         "chore: old files",
         recent_ts() - 200 * 86400,
         "Test User",
     );
-    create_card_repo(dir.path());
+    create_card_repo(dir);
+}
+
+#[test]
+fn test_heatmap_six_file_arguments_give_five_cards_and_one_more_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo_with_quiet_files(dir.path());
     let args = [
         CARD_FILE,
         "src/util.rs",
@@ -4570,7 +4575,7 @@ fn test_heatmap_card_ties_rank_by_path_and_two_runs_agree() {
 #[test]
 fn test_heatmap_card_json_is_version_two_compact_and_capped() {
     let dir = tempfile::tempdir().expect("tempdir");
-    create_card_repo(dir.path());
+    create_card_repo_with_quiet_files(dir.path());
     let args = [
         "--json",
         CARD_FILE,
