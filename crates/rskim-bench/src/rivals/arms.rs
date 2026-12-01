@@ -22,9 +22,8 @@ pub enum Arm {
 
 const NATIVE_ORDER: &str = "native order";
 const RG_ORDER: &str = "rg --sort=path order";
-const SKIM_NOTES: &[&str] = &[
-    "Read [top] as module scope. If the frozen holder is top or the role oracle finds a declaration named top in the file, count the holder row as n/a (ambiguous top label).",
-];
+pub(super) const SKIM_HOLDER_LIMIT: &str = "Read [top] as module scope. If the frozen holder is top or the role oracle finds a declaration named top in the file, count the holder row as n/a (ambiguous top label).";
+const SKIM_NOTES: &[&str] = &[SKIM_HOLDER_LIMIT];
 const PROBE_NOTES: &[&str] = &[
     "Keep native order for probe search. Sort probe grep in rg path order.",
     "Strip only the canonical clone root plus / from absolute paths. Reject other absolute paths, parent components, and paths outside the universe.",

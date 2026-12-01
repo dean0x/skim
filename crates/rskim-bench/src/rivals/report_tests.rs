@@ -189,6 +189,15 @@ fn states_and_arm_notes_appear_in_both_formats() {
         json["seen"]["multi-location"]["probe"]["metrics"]["holder right"]["note"],
         "NA"
     );
+    let holder_limit = json["known_limits"]["skim holder"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(holder_limit.contains("ambiguous top label"));
+    assert!(
+        report
+            .to_markdown()
+            .contains(&format!("## Known limits\n\n- {}", escape(holder_limit)))
+    );
     assert_eq!(json["counter"]["encoding"], ENCODING);
     assert_eq!(json["counter"]["tiktoken_rs_version"], CRATE_VERSION);
     assert_eq!(json["arms"]["probe"]["version_line"], "probe-code 0.6.0");

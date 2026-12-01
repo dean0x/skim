@@ -506,6 +506,13 @@ impl Report {
         }
         let seen = tables(SEEN, &provenance, &pools);
         let held_out = tables(HELD_OUT, &provenance, &pools);
+        let mut known_limits = BTreeMap::new();
+        if provenance.corpora.contains_key("ripgrep") {
+            known_limits.insert("ripgrep", RIPGREP_LIMIT);
+        }
+        if provenance.arms.contains_key(&Arm::Skim) {
+            known_limits.insert("skim holder", super::arms::SKIM_HOLDER_LIMIT);
+        }
         let arms = Arm::ALL
             .into_iter()
             .map(|arm| {
@@ -529,10 +536,6 @@ impl Report {
                     },
                 )
             })
-            .collect();
-        let known_limits = [("ripgrep", RIPGREP_LIMIT)]
-            .into_iter()
-            .filter(|(corpus, _)| provenance.corpora.contains_key(*corpus))
             .collect();
         Ok(Self {
             schema: 1,
