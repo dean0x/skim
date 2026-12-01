@@ -1065,7 +1065,10 @@ fn annotated_chars(text: &str, options: &ProcessOptions, map: Option<&[usize]>) 
 /// End a transformed view that is not empty with one newline, so the next
 /// file, the next run or the stderr notice starts on its own line (#646,
 /// #661). An empty view stays empty. A raw fallback keeps the source bytes
-/// and does not use this rule. Returns whether a newline was added.
+/// and does not use this rule. A `--mode=full` read skips the guard and so
+/// this rule, also when `--tokens` steps it down to another view. The
+/// `--tokens` fit checks count the added newline (`cascade::count_served_tokens`).
+/// Returns whether a newline was added.
 fn terminate_view(text: &mut String) -> bool {
     let adds_newline = !text.is_empty() && !text.ends_with('\n');
     if adds_newline {

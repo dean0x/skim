@@ -121,6 +121,19 @@ fn count_tokens_or_max(text: &str) -> usize {
     })
 }
 
+/// Count `text` as the reader gets it. A guarded view that is not empty gains
+/// one final newline (`process::terminate_view`, #661). The fit checks count
+/// that newline too, so a `--tokens N` bound holds for the bytes served
+/// (ADR-016). For a view that the guard does not see, the count is one token
+/// too high at most, which only makes the bound stricter.
+fn count_served_tokens(text: &str) -> usize {
+    if text.is_empty() || text.ends_with('\n') {
+        count_tokens_or_max(text)
+    } else {
+        count_tokens_or_max(&format!("{text}\n"))
+    }
+}
+
 /// Control per-file cascade lines without a change to the output or selected mode.
 ///
 /// The character-budget walk is print-free. A batch token run still uses
@@ -156,9 +169,9 @@ fn fallback_line_truncate(
     }
     let truncated = if has_lone_cr(output) {
         let cut = raw_line_cut(output, Some(language), 0, |text| {
-            count_tokens_or_max(text) <= token_budget
+            count_served_tokens(text) <= token_budget
         });
-        if count_tokens_or_max(&cut) > token_budget {
+        if count_served_tokens(&cut) > token_budget {
             elision_marker_line(
                 Some(language),
                 line_segments(output).count(),
@@ -173,7 +186,7 @@ fn fallback_line_truncate(
             output,
             language,
             token_budget,
-            count_tokens_or_max,
+            count_served_tokens,
             known_token_count,
             Some(ELISION_HINT),
             source_line_count,
@@ -239,7 +252,7 @@ where
         &transform_fn,
         |output: &String| output.trim().is_empty(),
         |_, output| {
-            let count = count_tokens_or_max(output);
+            let count = count_served_tokens(output);
             last_token_count = Some(count);
             count <= token_budget
         },
@@ -395,7 +408,7 @@ where
     let config = build_config(starting_mode, trunc);
     let first_output = transform_fn(&config)?.ok_or_else(|| anyhow::anyhow!(NO_OUTPUT_MSG))?;
 
-    let first_tokens = count_tokens_or_max(&first_output);
+    let first_tokens = count_served_tokens(&first_output);
     if first_tokens <= token_budget {
         return Ok((first_output, starting_mode));
     }
@@ -404,7 +417,7 @@ where
     if serde_rungs(starting_mode).len() > 1 {
         let structure_config = build_config(Mode::Structure, trunc);
         if let Some(extracted) = transform_fn(&structure_config)? {
-            let extracted_tokens = count_tokens_or_max(&extracted);
+            let extracted_tokens = count_served_tokens(&extracted);
             if extracted_tokens <= token_budget {
                 if lines == CascadeLines::Print {
                     eprintln!(

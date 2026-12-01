@@ -179,3 +179,52 @@ fn a_raw_fallback_keeps_the_source_bytes() {
         assert_eq!(view.err, "", "{mode}");
     }
 }
+
+/// The served token count that `--show-stats` prints after the arrow.
+fn served_tokens(stderr: &str) -> usize {
+    let after = stderr
+        .split_once('\u{2192}')
+        .unwrap_or_else(|| panic!("no stats line: {stderr:?}"))
+        .1
+        .trim_start();
+    let digits: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .filter(char::is_ascii_digit)
+        .collect();
+    digits.parse().unwrap()
+}
+
+/// The added newline is in the `--tokens N` count (ADR-016). Below the
+/// smallest view, the marker line alone is the documented floor and can
+/// exceed N; every other result fits.
+#[test]
+fn a_token_budget_counts_the_added_newline() {
+    let home = fixture();
+    for mode in MODES {
+        for budget in 3..=80usize {
+            for input in ["src/alpha.rs", "-"] {
+                let n = budget.to_string();
+                let args = [
+                    input,
+                    mode,
+                    "--tokens",
+                    &n,
+                    "--show-stats",
+                    "--no-cache",
+                    "--language=rust",
+                ];
+                let stdin = (input == "-").then(|| source("gamma"));
+                let view = run(home.path(), &args, stdin.as_deref());
+                let served = served_tokens(&view.err);
+                let marker_only = view.out.lines().count() == 1 && view.out.starts_with("// ...");
+                assert!(
+                    served <= budget || marker_only,
+                    "{args:?}: {served} tokens over the budget: {:?}",
+                    view.out
+                );
+                assert!(view.out.ends_with('\n'), "{args:?}: {:?}", view.out);
+            }
+        }
+    }
+}
