@@ -436,28 +436,7 @@ impl<'a> Report<'a> {
             ),
         )?;
         write_bar(w, "A5 git diff", &self.bars.a5, format_args!(""))?;
-        writeln!(
-            w,
-            "files read: {}; files skipped: {}; files left out: {}",
-            counts.files_read, counts.files_skipped, counts.files_left_out
-        )?;
-        writeln!(
-            w,
-            "bad lines: {}; unmatched results: {}; unknown Read prefixes: {}; results not measured: {}",
-            counts.bad_lines,
-            counts.unmatched_results,
-            counts.unknown_read_prefixes,
-            counts.results_not_measured
-        )?;
-        writeln!(
-            w,
-            "nested files not read: {}; walks capped: {}; pairs left out: {}; labels over cap: {}; commands over cap: {}",
-            counts.nested_not_read,
-            counts.walks_capped,
-            counts.pairs_left_out,
-            counts.labels_over_cap,
-            counts.commands_over_cap
-        )
+        write_scan_footer(w, counts, false).map(|_| ())
     }
 
     fn write_families(&self, w: &mut impl Write, detail: bool) -> std::io::Result<()> {
@@ -494,6 +473,50 @@ impl<'a> Report<'a> {
         }
         write_more(w, self.counts.families, "families")
     }
+}
+
+/// An empty, incomplete scan has one count line. Full reports keep all three.
+fn write_scan_footer(w: &mut impl Write, counts: &Counts, brief: bool) -> std::io::Result<bool> {
+    let diagnostics = [
+        ("bad lines", counts.bad_lines),
+        ("unmatched results", counts.unmatched_results),
+        ("unknown Read prefixes", counts.unknown_read_prefixes),
+        ("results not measured", counts.results_not_measured),
+    ];
+    let bounds = [
+        ("nested files not read", counts.nested_not_read),
+        ("walks capped", counts.walks_capped),
+        ("pairs left out", counts.pairs_left_out),
+        ("labels over cap", counts.labels_over_cap),
+        ("commands over cap", counts.commands_over_cap),
+    ];
+    let sections = [diagnostics.as_slice(), bounds.as_slice()];
+    if brief
+        && counts.files_skipped == 0
+        && counts.files_left_out == 0
+        && sections
+            .iter()
+            .flat_map(|section| section.iter())
+            .all(|&(_, n)| n == 0)
+    {
+        return Ok(false);
+    }
+    write!(
+        w,
+        "files read: {}; files skipped: {}; files left out: {}",
+        counts.files_read, counts.files_skipped, counts.files_left_out
+    )?;
+    for section in sections {
+        let mut separator = if brief { "; " } else { "\n" };
+        for &(label, count) in section {
+            if !brief || count != 0 {
+                write!(w, "{separator}{label}: {count}")?;
+                separator = "; ";
+            }
+        }
+    }
+    writeln!(w)?;
+    Ok(true)
 }
 
 fn write_measured(
@@ -555,13 +578,15 @@ pub(super) fn render(
         writeln!(output, "{}", serde_json::to_string(&report)?)?;
     } else if analysis.sources_found == 0 {
         writeln!(output, "No AI agent sessions found.")?;
-    } else if analysis.counts.files_read == 0 && analysis.counts.files_skipped == 0 {
-        writeln!(output, "No sessions in the specified time window.")?;
-    } else if analysis.families.is_empty() {
-        writeln!(
-            output,
-            "No tool invocations found in the specified time window."
-        )?;
+    } else if analysis.counts.files_read == 0 || analysis.families.is_empty() {
+        if !write_scan_footer(&mut output, &analysis.counts, true)? {
+            let message = if analysis.counts.files_read == 0 {
+                "No sessions in the specified time window."
+            } else {
+                "No tool invocations found in the specified time window."
+            };
+            writeln!(output, "{message}")?;
+        }
     } else {
         Report::new(analysis, args, home).write_text(&mut output, args.detail)?;
     }
@@ -610,6 +635,50 @@ mod tests {
     }
 
     #[test]
+    fn empty_scan_with_all_files_skipped_prints_counts_only() {
+        let mut analysis = Analysis {
+            sources_found: 1,
+            ..Analysis::default()
+        };
+        analysis.counts.files_skipped = 2;
+        assert_eq!(
+            rendered(&analysis, &DiscoverArgs::default()),
+            "files read: 0; files skipped: 2; files left out: 0\n"
+        );
+    }
+
+    #[test]
+    fn empty_scan_with_bounds_prints_counts_only() {
+        let mut analysis = Analysis {
+            sources_found: 1,
+            ..Analysis::default()
+        };
+        analysis.counts.files_left_out = 3;
+        analysis.counts.walks_capped = 1;
+        assert_eq!(
+            rendered(&analysis, &DiscoverArgs::default()),
+            "files read: 0; files skipped: 0; files left out: 3; walks capped: 1\n"
+        );
+    }
+
+    #[test]
+    fn empty_scan_without_omissions_keeps_the_fixed_lines() {
+        let mut analysis = Analysis::default();
+        let args = DiscoverArgs::default();
+        assert_eq!(rendered(&analysis, &args), "No AI agent sessions found.\n");
+        analysis.sources_found = 1;
+        assert_eq!(
+            rendered(&analysis, &args),
+            "No sessions in the specified time window.\n"
+        );
+        analysis.counts.files_read = 1;
+        assert_eq!(
+            rendered(&analysis, &args),
+            "No tool invocations found in the specified time window.\n"
+        );
+    }
+
+    #[test]
     fn default_text_is_at_most_30_lines_with_exact_more_lines() {
         let text = rendered(&sample(), &DiscoverArgs::default());
         assert!(text.lines().count() <= 30);
@@ -635,6 +704,59 @@ mod tests {
         assert_eq!(data["counts"]["families"], json!({"total":9,"shown":6}));
         assert_eq!(data["counts"]["commands"], json!({"total":40,"shown":8}));
         assert_eq!(data["non_rewritable_commands"][0]["label"], "tool-39");
+    }
+
+    #[test]
+    fn decline_counts_have_the_correct_json_keys_and_text_totals() {
+        use MeasureDecline::*;
+
+        let mut analysis = sample();
+        analysis.read_declines = BTreeMap::from([
+            (PartialRead, 1),
+            (ErrorResult, 2),
+            (EmptyRead, 3),
+            (NoLanguage, 4),
+            (OverCap, 5),
+            (TransformError, 6),
+            (Panic, 7),
+            (Degraded, 8),
+            (TokenizerNotReady, 9),
+            (UnknownReadPrefix, 10),
+        ]);
+        analysis.bash_declines = BTreeMap::from([
+            (ErrorResult, 2),
+            (OverCap, 5),
+            (Panic, 7),
+            (TokenizerNotReady, 9),
+            (InterruptedOrPersisted, 11),
+            (Shape, 12),
+            (NoParser, 13),
+            (ParserDeclined, 14),
+        ]);
+        analysis.counts.unknown_read_prefixes = 10;
+        analysis.counts.results_not_measured = 128;
+        let data: Value = serde_json::from_str(&rendered(
+            &analysis,
+            &DiscoverArgs {
+                json_output: true,
+                ..DiscoverArgs::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            data["footer"]["read_declines"],
+            json!({"partial_read":1, "error_result":2, "empty_read":3, "no_language":4,
+                   "over_cap":5, "transform_error":6, "panic":7, "degraded":8,
+                   "tokenizer_not_ready":9, "unknown_read_prefix":10})
+        );
+        assert_eq!(
+            data["footer"]["bash_declines"],
+            json!({"error_result":2, "over_cap":5, "panic":7, "tokenizer_not_ready":9,
+                   "interrupted_or_persisted":11, "shape":12, "no_parser":13,
+                   "parser_declined":14})
+        );
+        let text = rendered(&analysis, &DiscoverArgs::default());
+        assert!(text.lines().any(|line| line == "bad lines: 0; unmatched results: 0; unknown Read prefixes: 10; results not measured: 128"));
     }
 
     #[test]

@@ -7,13 +7,14 @@ use std::path::Path;
 use rskim_core::{Language, Mode, TransformConfig, transform_with_line_map_for_path};
 use sha2::{Digest, Sha256};
 
-use crate::cmd::RAW_BY_DESIGN_TOOLS;
 use crate::cmd::report_view::safe_label;
 use crate::cmd::rewrite::{
     CommandClassification, ServedView, ViewDecline, classify_command, command_head_shape,
-    command_heads, rule_starts_with, served_view,
+    command_heads, is_rule_program, rule_starts_with, served_view,
 };
 use crate::cmd::session::ScanResult;
+use crate::cmd::{RAW_BY_DESIGN_TOOLS, is_known_subcommand};
+use crate::output::is_rewrite_origin;
 use crate::tokens;
 
 pub(super) const MAX_TRANSFORM_INPUT_BYTES: usize = 1024 * 1024;
@@ -56,12 +57,11 @@ pub(super) fn label_command(command: &str) -> CommandLabel {
     let (base, origin, _) = super::analysis::strip_assignments(command);
     let (first, tail) = first_word(base);
     let served = first == "skim";
-    let label_source = if served {
-        origin.map(safe_label).unwrap_or(tail)
+    let (label, head) = if served {
+        served_label(tail, origin)
     } else {
-        command
+        label_parts(command)
     };
-    let (label, head) = label_parts(label_source);
     let status = if served {
         CommandStatus::ServedBySkim
     } else if head
@@ -82,6 +82,22 @@ pub(super) fn label_command(command: &str) -> CommandLabel {
         head,
         status,
         over_cap: false,
+    }
+}
+
+/// A logged skim invocation can be a file read. Do not treat its file as a program.
+fn served_label(tail: &str, origin: Option<&str>) -> (String, Option<String>) {
+    match origin {
+        Some(origin) if is_rewrite_origin(origin) => label_parts(origin),
+        None => {
+            let (program, _) = first_word(tail);
+            if is_known_subcommand(program) || is_rule_program(program) {
+                label_parts(tail)
+            } else {
+                (OTHER.into(), None)
+            }
+        }
+        Some(_) => (OTHER.into(), None),
     }
 }
 
@@ -518,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn served_by_skim_label_comes_from_the_origin_or_the_skim_tokens() {
+    fn served_by_skim_label_uses_only_known_names() {
         for (command, label) in [
             (
                 "SKIM_REWRITTEN_FROM=cat skim example.rs --mode=pseudo",
@@ -526,6 +542,8 @@ mod tests {
             ),
             ("skim git diff example.rs", "git diff"),
             ("skim grep query", "grep"),
+            ("skim notes.md", "(other)"),
+            ("SKIM_REWRITTEN_FROM=fixture skim git diff", "(other)"),
             ("SKIM_REWRITTEN_FROM=.bad skim git diff", "(other)"),
         ] {
             let item = label_command(command);
@@ -738,6 +756,27 @@ mod tests {
                 Err(reason)
             );
         }
+    }
+
+    #[test]
+    fn bash_measure_maps_each_view_decline() {
+        for (decline, expected) in [
+            (ViewDecline::Shape, MeasureDecline::Shape),
+            (ViewDecline::NoParser, MeasureDecline::NoParser),
+            (ViewDecline::Text, MeasureDecline::ParserDeclined),
+            (ViewDecline::View, MeasureDecline::ParserDeclined),
+            (ViewDecline::NoSaving, MeasureDecline::ParserDeclined),
+        ] {
+            let count = measure_bash_with(Some("cargo test"), &result("output"), |_, _, _| {
+                Err(decline)
+            });
+            assert_eq!(count.outcome, Err(expected));
+        }
+
+        let count = measure_bash_with(Some("cargo test"), &result("output"), |cmd, out, err| {
+            crate::cmd::rewrite::served_view_with_tokenizer(cmd, out, err, || false)
+        });
+        assert_eq!(count.outcome, Err(MeasureDecline::TokenizerNotReady));
     }
 
     #[test]

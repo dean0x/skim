@@ -227,7 +227,7 @@ pub(crate) fn served_view(
     served_view_with_tokenizer(command, stdout, stderr, crate::tokens::cl100k_is_ready)
 }
 
-fn served_view_with_tokenizer(
+pub(in crate::cmd) fn served_view_with_tokenizer(
     command: &str,
     stdout: &str,
     stderr: &str,

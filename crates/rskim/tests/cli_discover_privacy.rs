@@ -17,6 +17,8 @@ const ANALYTICS_DB: &str = "ledger/analytics.db";
 const CURSOR_DB: &str = "cursor/session.vscdb";
 const SESSION_ID: &str = "fixture-session";
 const MIB: u64 = 1024 * 1024;
+const SERVED_FILE_MARKER: &str = "fixture-served-file.md";
+const SERVED_ORIGIN_MARKER: &str = "fixture-served-origin";
 
 fn sandbox(home: &Path, sessions: &Path) -> Command {
     let mut cmd = common::skim_sandboxed(home);
@@ -283,6 +285,18 @@ impl Markers {
                 json!({"command":format!("VAR={marker} git diff")}),
                 marker.as_str(),
             ),
+            (
+                "served-file",
+                "Bash",
+                json!({"command":format!("skim {SERVED_FILE_MARKER}")}),
+                marker.as_str(),
+            ),
+            (
+                "served-origin",
+                "Bash",
+                json!({"command":format!("SKIM_REWRITTEN_FROM={SERVED_ORIGIN_MARKER} skim git diff")}),
+                marker.as_str(),
+            ),
             ("read", "Read", read_input, &read_result),
             ("grep", "Grep", json!({"pattern":marker}), marker.as_str()),
             ("glob", "Glob", json!({"pattern":marker}), marker.as_str()),
@@ -356,6 +370,7 @@ fn assert_absent(stdout: &str, stderr: &str, marker: &str, case: &str) {
 #[test]
 fn markers_are_absent_for_six_providers_in_every_mode() {
     let markers = Markers::new();
+    let mut served_marker_hits = Vec::new();
     for provider in Provider::ALL {
         markers.fixture(provider);
         for args in MODES {
@@ -363,13 +378,26 @@ fn markers_are_absent_for_six_providers_in_every_mode() {
             let (stdout, stderr) = text(&output);
             let case = format!("{} {args:?}", provider.name());
             assert_absent(stdout, stderr, &markers.content, &case);
+            for marker in [SERVED_FILE_MARKER, SERVED_ORIGIN_MARKER] {
+                if stdout.contains(marker) || stderr.contains(marker) {
+                    served_marker_hits.push(format!("{case}: {marker}"));
+                }
+            }
             if *args == ["--json"] {
                 let data = report(&output);
                 let totals = &data["agents"][provider.name()];
                 assert_eq!(totals["files_read"], 1, "{case}");
-                assert_eq!(totals["calls"], 7, "{case}");
-                let expected = if provider == Provider::Crush { 0 } else { 7 };
+                assert_eq!(totals["calls"], 9, "{case}");
+                let expected = if provider == Provider::Crush { 0 } else { 9 };
                 assert_eq!(totals["results"], expected, "{case}");
+                let served_calls: u64 = data["non_rewritable_commands"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["status"] == "served by skim")
+                    .map(|row| row["calls"].as_u64().unwrap())
+                    .sum();
+                assert_eq!(served_calls, 2, "{case}");
                 if provider == Provider::Claude {
                     assert_eq!(data["footer"]["bad_lines"], 2);
                 }
@@ -383,6 +411,10 @@ fn markers_are_absent_for_six_providers_in_every_mode() {
         let (stdout, stderr) = text(&output);
         assert_absent(stdout, stderr, &markers.content, provider.name());
     }
+    assert!(
+        served_marker_hits.is_empty(),
+        "served markers in report output: {served_marker_hits:#?}"
+    );
     assert!(!markers.home.path().join(".cache/skim/hook.log").exists());
 }
 
@@ -676,12 +708,19 @@ enum LedgerCase {
     Older,
 }
 
+fn seed_rollback_ledger(home: &Path) -> Connection {
+    let db = seed_analytics(home);
+    db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
+    db
+}
+
 fn prepare_ledger(home: &Path, case: LedgerCase) -> Option<Connection> {
     match case {
         LedgerCase::Absent => None,
         LedgerCase::Locked | LedgerCase::Older => {
-            let db = seed_analytics(home);
-            db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
+            let db = seed_rollback_ledger(home);
+            let output = discover(home).arg("--json").output().unwrap();
+            assert_eq!(report(&output)["join"]["rows"], 1, "{case:?}");
             if case == LedgerCase::Locked {
                 return Some(db);
             }
@@ -750,7 +789,7 @@ fn database_cases_print_no_skim_data_and_change_nothing() {
 #[test]
 fn locked_fixture_fails_the_read_only_open() {
     let home = TempDir::new().unwrap();
-    let writer = prepare_ledger(home.path(), LedgerCase::Locked).unwrap();
+    let writer = seed_rollback_ledger(home.path());
     let reader = Connection::open_with_flags(
         home.path().join(ANALYTICS_DB),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -829,10 +868,15 @@ fn discover_starts_no_process() {
     bash_fixture(home.path(), "cargo test");
     let bin = home.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    common::write_stub_script(&bin, "cargo", "#!/bin/sh\nprintf 'ran\n' > cargo.stamp\n");
     let stamp = home.path().join("cargo.stamp");
+    let quoted = stamp.to_str().unwrap().replace('\'', "'\\''");
+    common::write_stub_script(
+        &bin,
+        "cargo",
+        &format!("#!/bin/sh\nprintf 'ran\\n' > '{quoted}'\n"),
+    );
     let status = std::process::Command::new(bin.join("cargo"))
-        .current_dir(home.path())
+        .current_dir(&bin)
         .status()
         .unwrap();
     assert!(status.success());

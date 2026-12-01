@@ -47,6 +47,8 @@ use suggest::{print_help, print_suggest};
 use types::{CommandSegment, CompoundOp, CompoundSplitResult, RewriteCategory, RewriteResult};
 
 pub(crate) use compound::{command_head_shape, command_heads};
+#[cfg(test)]
+pub(super) use post_hook::served_view_with_tokenizer;
 pub(crate) use post_hook::{ServedView, ViewDecline, served_view};
 pub(crate) use rules::npx_flag_tails;
 pub(super) use suggest::command;
@@ -54,6 +56,12 @@ pub(super) use suggest::command;
 // ============================================================================
 // Public API for other modules
 // ============================================================================
+
+/// Check a program name against the rule table without a PATH check or rewrite.
+#[must_use]
+pub(crate) fn is_rule_program(program: &str) -> bool {
+    rules::all_rules().any(|rule| rule.prefix.starts_with(&[program]))
+}
 
 /// Check a label pair against the rule table without a PATH check or rewrite.
 #[must_use]

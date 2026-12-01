@@ -249,17 +249,17 @@ fn test_discover_bash_buckets_and_stdout_split() {
     assert_eq!(bash["measured"], 1);
     assert_eq!(data["footer"]["interrupted_or_persisted"], 1);
     assert_eq!(data["footer"]["stdout_not_separable"], 3);
-    assert_eq!(command_row(&data, "cargo test")["status"], "rewritable");
     assert_eq!(
-        data["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["label"] == "rg")
-            .count(),
-        1
+        data["footer"]["bash_declines"],
+        json!({"error_result":0, "over_cap":0, "interrupted_or_persisted":1,
+               "panic":0, "tokenizer_not_ready":0, "shape":1, "no_parser":1,
+               "parser_declined":0})
     );
-    assert_eq!(command_row(&data, "rg")["calls"], 2);
+    assert_eq!(command_row(&data, "cargo test")["status"], "rewritable");
+    assert_eq!(command_row(&data, "rg")["calls"], 1);
+    let served = command_row(&data, "(other)");
+    assert_eq!(served["status"], "served by skim");
+    assert_eq!(served["calls"], 1);
 }
 
 #[test]
