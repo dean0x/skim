@@ -39,6 +39,7 @@ pub(in crate::cmd) struct SessionList {
     pub(crate) canonical_root: Option<PathBuf>,
     pub(crate) files: Vec<ScanFile>,
     pub(crate) skipped: usize,
+    pub(crate) files_left_out: usize,
     pub(crate) nested_not_read: usize,
     pub(crate) entries_capped: bool,
 }

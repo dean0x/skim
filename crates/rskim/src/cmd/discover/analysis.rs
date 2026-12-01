@@ -241,7 +241,7 @@ pub(super) fn analyze(
             MAX_SESSION_FILES_PER_RUN,
             DISCOVER_MAX_RUN_BYTES,
         );
-        run.report.counts.files_left_out = left_out;
+        run.report.counts.files_left_out += left_out;
         let available = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let pool = thread_pool(available).ok();
         run_units(
@@ -302,16 +302,12 @@ fn list_sources(
     filter: &TimeFilter,
     counts: &mut Counts,
 ) -> (Vec<Unit>, Vec<Reader>) {
-    let filter = TimeFilter {
-        since: filter.since,
-        latest_only: false,
-    };
     let mut readers = Vec::with_capacity(sources.len());
     let mut units = Vec::new();
     for source in sources {
         let (agent, list, reader) = match source {
             SessionSource::ClaudeFiles(layout) => {
-                let mut list = scan::list_files(&layout, &filter);
+                let mut list = scan::list_files(&layout, filter);
                 let reader = list.canonical_root.take().map(Reader::Claude);
                 (AgentKind::ClaudeCode, list, reader)
             }
@@ -321,7 +317,7 @@ fn list_sources(
                 cap,
                 parse,
             } => {
-                let mut list = scan::list_files(&layout, &filter);
+                let mut list = scan::list_files(&layout, filter);
                 let reader =
                     list.canonical_root
                         .take()
@@ -329,7 +325,7 @@ fn list_sources(
                 (agent, list, reader)
             }
             SessionSource::CursorDb { path } => {
-                let (db, files, list) = session::discover_cursor_list(&path, &filter);
+                let (db, files, list) = session::discover_cursor_list(&path, filter);
                 (
                     AgentKind::Cursor,
                     SessionList { files, ..list },
@@ -338,6 +334,7 @@ fn list_sources(
             }
         };
         counts.files_skipped += list.skipped;
+        counts.files_left_out += list.files_left_out;
         counts.nested_not_read += list.nested_not_read;
         counts.walks_capped += usize::from(list.entries_capped);
         if let Some(reader) = reader {

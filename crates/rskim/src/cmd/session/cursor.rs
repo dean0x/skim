@@ -151,6 +151,7 @@ pub(in crate::cmd) fn discover_list(
     Vec<super::scan::ScanFile>,
     SessionList,
 ) {
+    const MAX_COMPOSER_KEYS: usize = 1_000;
     let list = || {
         let meta = db_path.metadata()?;
         anyhow::ensure!(meta.is_file() && meta.len() <= MAX_DB_SIZE);
@@ -161,16 +162,21 @@ pub(in crate::cmd) fn discover_list(
         }
 
         let db = open_sqlite_read_only(db_path)?;
-        let mut files = db.read(|conn| {
+        let (files, files_left_out) = db.read(|conn| {
             // Keep the same snapshot for the key list and all subsequent reads.
             conn.execute_batch("BEGIN")?;
             let mut stmt = conn.prepare(
                 "SELECT key, coalesce(octet_length(value), 0) FROM cursorDiskKV
-                 WHERE key LIKE 'composer.%' ORDER BY key LIMIT 1000",
+                 WHERE key LIKE 'composer.%' ORDER BY key LIMIT ?1",
             )?;
             // SQLite gets the byte count from metadata for TEXT and BLOB columns.
             // The list does not fetch composer values.
-            let rows = stmt.query_map([], |row| {
+            let limit = if filter.latest_only {
+                1
+            } else {
+                MAX_COMPOSER_KEYS
+            };
+            let rows = stmt.query_map([limit], |row| {
                 Ok(super::scan::ScanFile {
                     path: db_path.to_owned(),
                     modified,
@@ -178,16 +184,30 @@ pub(in crate::cmd) fn discover_list(
                     session_id: Some(row.get(0)?),
                 })
             })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let files = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            let files_left_out = if files.len() == MAX_COMPOSER_KEYS {
+                conn.query_row(
+                    "SELECT count(*) - ?1 FROM cursorDiskKV WHERE key LIKE 'composer.%'",
+                    [MAX_COMPOSER_KEYS],
+                    |row| row.get(0),
+                )?
+            } else {
+                0
+            };
+            Ok((files, files_left_out))
         })?;
-        if filter.latest_only {
-            files.truncate(1);
-        }
-        Ok::<_, anyhow::Error>(Some((db, files)))
+        Ok::<_, anyhow::Error>(Some((db, files, files_left_out)))
     };
 
     match list() {
-        Ok(Some((db, files))) => (Some(db), files, SessionList::default()),
+        Ok(Some((db, files, files_left_out))) => (
+            Some(db),
+            files,
+            SessionList {
+                files_left_out,
+                ..SessionList::default()
+            },
+        ),
         Ok(None) => (None, Vec::new(), SessionList::default()),
         Err(_) => (
             None,

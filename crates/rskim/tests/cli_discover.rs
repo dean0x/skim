@@ -143,6 +143,26 @@ fn test_discover_forty_programs_fit_in_30_lines() {
 }
 
 #[test]
+fn test_discover_counts_cursor_sessions_beyond_the_key_limit() {
+    let home = TempDir::new().unwrap();
+    let db = rusqlite::Connection::open(home.path().join("cursor.vscdb")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);
+         WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 1003)
+         INSERT INTO cursorDiskKV SELECT 'composer.' || i, '{}' FROM ids;
+         INSERT INTO cursorDiskKV VALUES ('not-a-session', '{}');",
+    )
+    .unwrap();
+    drop(db);
+    let data = report(discover_cmd(home.path()).arg("--agent=cursor"));
+    assert_eq!(data["footer"]["files_read"], 1000);
+    assert_eq!(data["footer"]["files_left_out"], 3);
+    let latest = report(discover_cmd(home.path()).args(["--agent=cursor", "--session=latest"]));
+    assert_eq!(latest["footer"]["files_read"], 1);
+    assert_eq!(latest["footer"]["files_left_out"], 0);
+}
+
+#[test]
 fn test_discover_json_is_one_line_version_2() {
     let home = TempDir::new().unwrap();
     claude_session(home.path(), "mixed.jsonl", MIXED);
