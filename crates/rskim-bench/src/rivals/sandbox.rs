@@ -34,7 +34,7 @@ pub struct RivalSandbox {
     root: PathBuf,
 }
 
-fn private_temp_builder() -> tempfile::Builder<'static, 'static> {
+pub(super) fn private_temp_builder() -> tempfile::Builder<'static, 'static> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
