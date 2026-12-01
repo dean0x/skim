@@ -1102,41 +1102,156 @@ fn test_heatmap_diff_dash_value_equals_form_refused() {
 }
 
 #[test]
-fn test_heatmap_file_not_in_history() {
+fn test_heatmap_card_of_a_missing_path_exits_1_and_names_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_test_repo(dir.path());
 
-    // The card of a file with no commit in the window says so; the
-    // warnings do not repeat it.
-    let json = heatmap_json_with(dir.path(), &["nonexistent.rs"]);
-    assert_eq!(
-        json["cards"],
-        serde_json::json!([{
-            "path": "nonexistent.rs",
-            "in_window": false,
-            "commits": 0,
-            "counts": {
-                "owners": {"total": 0, "shown": 0},
-                "partners": {"total": 0, "shown": 0},
-                "fix_commits": {"total": 0, "shown": 0}
-            },
-            "owners": [],
-            "partners": [],
-            "fix_commits": []
-        }])
-    );
-    assert_eq!(json["warnings"], serde_json::json!([]));
+    // #664: a path that exists nowhere is an error, not a card that says
+    // "not in history window". The text and JSON forms both refuse it.
+    for args in [&["nonexistent.rs"][..], &["--json", "nonexistent.rs"]] {
+        let output = heatmap_in(dir.path(), args);
+        assert_refused(
+            &output,
+            "skim heatmap: 'nonexistent.rs' is not at HEAD or in the history of HEAD\n",
+        );
+    }
+}
 
-    let since = json["window"]["since"].as_str().unwrap();
-    let text = heatmap_stdout(dir.path(), &["nonexistent.rs"]);
-    assert_eq!(
-        card_lines(&text, "nonexistent.rs"),
-        [format!(
-            "nonexistent.rs: not in history window (5 commits since {since})"
-        )]
+/// `skim heatmap ARGS` in `dir`, with no check of the exit code.
+fn heatmap_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    common::skim()
+        .arg("heatmap")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("spawn skim heatmap")
+}
+
+#[test]
+fn test_heatmap_card_of_a_typo_names_the_one_near_tracked_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    assert_refused(
+        &heatmap_in(dir.path(), &["src/cor.rs"]),
+        "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?",
+    );
+    // From a subfolder, the message names the repo-relative path.
+    assert_refused(
+        &heatmap_in(&dir.path().join("src"), &["cor.rs"]),
+        "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?",
+    );
+    // One bad target ends the run, as a path outside the root does.
+    assert_refused(
+        &heatmap_in(dir.path(), &[CARD_FILE, "src/cor.rs"]),
+        "did you mean 'src/core.rs'?",
     );
 }
 
+#[test]
+fn test_heatmap_card_of_a_folder_or_an_untracked_file_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    std::fs::create_dir(dir.path().join("empty")).expect("mkdir");
+    std::fs::write(dir.path().join("notes.txt"), "draft\n").expect("write");
+    for (arg, message) in [
+        ("src", "'src' is a folder; a card takes one file"),
+        ("src/", "'src' is a folder; a card takes one file"),
+        ("empty", "'empty' is a folder; a card takes one file"),
+        (
+            "notes.txt",
+            "'notes.txt' is on disk but in no commit of HEAD or its history",
+        ),
+    ] {
+        assert_refused(&heatmap_in(dir.path(), &[arg]), message);
+    }
+}
+
+/// Run `git ARGS` in `dir` with a fixed commit date, and require success.
+fn git_ok(dir: &Path, args: &[&str], timestamp: u64) {
+    let ts = timestamp.to_string();
+    let out = StdCommand::new("git")
+        .args(args)
+        .env("GIT_AUTHOR_DATE", &ts)
+        .env("GIT_COMMITTER_DATE", &ts)
+        .current_dir(dir)
+        .output()
+        .expect("spawn git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+#[test]
+fn test_heatmap_card_of_a_file_that_lived_only_on_a_merged_branch_is_kept() {
+    // #664 review: git's default history simplification skips a merged side
+    // branch when the merge result equals the first parent for the path. The
+    // check must still find the file there, so its card is kept.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ts = recent_ts();
+    git_init(dir.path());
+    git_commit(dir.path(), "src/main.rs", "fn main() {}\n", "init", ts);
+    git_ok(dir.path(), &["checkout", "-q", "-b", "feature"], ts);
+    git_commit(dir.path(), "temp.rs", "fn t() {}\n", "add temp", ts + 60);
+    git_ok(dir.path(), &["rm", "-q", "temp.rs"], ts + 120);
+    git_commit_staged(dir.path(), "drop temp", ts + 120);
+    git_ok(dir.path(), &["checkout", "-q", "main"], ts + 180);
+    git_commit(
+        dir.path(),
+        "src/main.rs",
+        "fn main() { }\n",
+        "edit",
+        ts + 180,
+    );
+    git_ok(
+        dir.path(),
+        &["merge", "-q", "--no-ff", "-m", "merge feature", "feature"],
+        ts + 240,
+    );
+
+    let output = heatmap_in(dir.path(), &["temp.rs"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("temp.rs"), "{stdout}");
+}
+
+#[test]
+fn test_heatmap_card_in_a_shallow_clone_never_calls_a_path_absent_from_history() {
+    // #664 review: a shallow clone cuts the history, so a file deleted before
+    // the cut is not "absent from the history of HEAD". The card keeps its
+    // history view with the shallow warning. A folder is still refused.
+    let src = tempfile::tempdir().expect("tempdir");
+    let ts = recent_ts();
+    git_init(src.path());
+    git_commit(src.path(), "old.rs", "fn o() {}\n", "add old", ts);
+    git_ok(src.path(), &["rm", "-q", "old.rs"], ts + 60);
+    git_commit_staged(src.path(), "drop old", ts + 60);
+    git_commit(
+        src.path(),
+        "src/main.rs",
+        "fn main() {}\n",
+        "main",
+        ts + 120,
+    );
+
+    let parent = tempfile::tempdir().expect("tempdir");
+    let url = format!("file://{}", src.path().display());
+    git_ok(
+        parent.path(),
+        &["clone", "-q", "--depth", "1", &url, "shallow"],
+        ts + 180,
+    );
+    let clone = parent.path().join("shallow");
+
+    let output = heatmap_in(&clone, &["old.rs"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("is not at HEAD"), "{stderr}");
+    let all = format!("{}{stderr}", String::from_utf8_lossy(&output.stdout));
+    assert!(all.contains("Shallow clone detected"), "{all}");
+
+    assert_refused(
+        &heatmap_in(&clone, &["src"]),
+        "'src' is a folder; a card takes one file",
+    );
+}
 #[test]
 fn test_heatmap_files_no_top_truncation() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -3917,10 +4032,25 @@ fn test_heatmap_card_partners_need_three_shared_commits() {
     assert_eq!(card_lines(&text, "src/rare.rs"), expected, "{text}");
 }
 
+/// The card repo, plus `src/none1.rs` and `src/none2.rs`: tracked files
+/// whose only commit is older than the window. They come first, and the
+/// `git init` of [`create_card_repo`] then finds the repo.
+fn create_card_repo_with_quiet_files(dir: &Path) {
+    git_init(dir);
+    git_commit_paths_as(
+        dir,
+        &["src/none1.rs", "src/none2.rs"],
+        "chore: old files",
+        recent_ts() - 200 * 86400,
+        "Test User",
+    );
+    create_card_repo(dir);
+}
+
 #[test]
 fn test_heatmap_six_file_arguments_give_five_cards_and_one_more_line() {
     let dir = tempfile::tempdir().expect("tempdir");
-    create_card_repo(dir.path());
+    create_card_repo_with_quiet_files(dir.path());
     let args = [
         CARD_FILE,
         "src/util.rs",
@@ -4382,12 +4512,11 @@ fn test_heatmap_card_through_a_symlinked_folder_in_the_cwd_repo_keeps_the_cwd_re
     let repos = RepoPair::new();
     // The link is in repo `a`, and it points into repo `b`.
     std::os::unix::fs::symlink(repos.path("b"), repos.path("a/linkdir")).expect("symlink");
-    let text = stdout_of(&repos.heatmap("a", &["linkdir/main.rs"]));
-    let card = card_lines(&text, "linkdir/main.rs");
-    assert_eq!(card.len(), 1, "{text}");
-    assert!(
-        card[0].starts_with("linkdir/main.rs: not in history window ("),
-        "{text}"
+    // Repo `a` does not track the path, so the run refuses it. It does not
+    // give the card of `main.rs` from repo `b`.
+    assert_refused(
+        &repos.heatmap("a", &["linkdir/main.rs"]),
+        "'linkdir/main.rs' is on disk but in no commit of HEAD or its history",
     );
 }
 
@@ -4441,7 +4570,11 @@ fn test_heatmap_cards_in_one_folder_of_another_repo_ask_git_once_for_the_root() 
         .current_dir(repos.path("b"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    // `gone.rs` exists nowhere, so the run ends after the root lookups.
+    assert_refused(
+        &output,
+        "'src/gone.rs' is not at HEAD or in the history of HEAD",
+    );
     let log = std::fs::read_to_string(&trace).expect("git trace");
     // One call for the cwd root, one for the folder `a/src`, and one in the
     // run itself. Without the cache of each folder, each file adds a call.
@@ -4498,13 +4631,10 @@ fn test_heatmap_card_of_a_fifo_path_returns_without_blocking() {
         .current_dir(dir.path());
     let output = common::run_bounded(cmd);
 
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
-    let card = card_lines(&stdout, "pipe");
-    assert_eq!(card.len(), 1, "{stdout}");
-    assert!(
-        card[0].starts_with("pipe: not in history window ("),
-        "{stdout}"
+    // The check reads the entry type only; it never opens the FIFO.
+    assert_refused(
+        &output,
+        "'pipe' is on disk but in no commit of HEAD or its history",
     );
 }
 
@@ -4537,7 +4667,7 @@ fn test_heatmap_card_ties_rank_by_path_and_two_runs_agree() {
 #[test]
 fn test_heatmap_card_json_is_version_two_compact_and_capped() {
     let dir = tempfile::tempdir().expect("tempdir");
-    create_card_repo(dir.path());
+    create_card_repo_with_quiet_files(dir.path());
     let args = [
         "--json",
         CARD_FILE,

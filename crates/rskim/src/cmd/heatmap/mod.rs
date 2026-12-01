@@ -397,7 +397,8 @@ fn prepare_commits(
 
     let mut warnings: Vec<String> = Vec::new();
 
-    if source.detect_shallow_clone() {
+    let shallow = source.detect_shallow_clone();
+    if shallow {
         warnings.push(
             "Shallow clone detected — history may be incomplete, metrics may be skewed."
                 .to_string(),
@@ -510,6 +511,23 @@ fn prepare_commits(
 
     let (module_roots, head) =
         load_head_data(source, &repo_root, config.path.as_deref(), &mut warnings);
+
+    // Step 5 (#664): each card target names a file. Without HEAD data the
+    // check cannot tell a typo from a file, so the cards keep their history
+    // view, as before. A shallow clone has an incomplete history, so only a
+    // folder is refused there; the shallow warning prints with the card.
+    if let (FileTargets::Cards(targets), Some(head)) = (&config.targets, &head)
+        && let Err(e) = card::check_targets(targets, &head.tree, |path| {
+            match source.off_tree_target(&repo_root, path, head.no_lazy_fetch) {
+                git_source::OffTreeTarget::Folder => git_source::OffTreeTarget::Folder,
+                _ if shallow => git_source::OffTreeTarget::InHistory,
+                other => other,
+            }
+        })
+    {
+        note(format_args!("skim heatmap: {e}"));
+        return Ok(None);
+    }
 
     Ok(Some(PreparedCommits {
         commits,
@@ -1682,6 +1700,14 @@ mod tests {
         }
         fn show_prefix(&self) -> anyhow::Result<String> {
             Ok(String::new())
+        }
+        fn off_tree_target(
+            &self,
+            _repo_root: &str,
+            _path: &str,
+            _no_lazy_fetch: bool,
+        ) -> git_source::OffTreeTarget {
+            git_source::OffTreeTarget::InHistory
         }
     }
 

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A typed `--mode=signatures` or `--mode=types` read ends its output with a newline, for one file, a file list, a directory or stdin. Two reads in a row no longer join two declarations on one line. A `--tokens N` read counts that newline.
+- `skim heatmap <path>` exits 1 for a folder or a path that is not at HEAD or in its history (a typo, or an untracked file), with a "did you mean" hint when one tracked path is near. Before, these printed `not in history window` with exit 0, as for a real file with no commits in the window.
 
 ## [3.4.0] - 2026-12-01
 

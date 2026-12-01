@@ -439,7 +439,7 @@ fn classify_by_shared_prefix(
 /// Includes length guards to prevent DoS from very long inputs:
 /// - Caps input length at 500 chars (returns length difference for longer strings)
 /// - Early-exits if length difference > 10 (obviously dissimilar)
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
     const MAX_INPUT_LEN: usize = 500;
     const MAX_LEN_DIFF: usize = 10;
 

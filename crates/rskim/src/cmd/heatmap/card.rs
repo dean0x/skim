@@ -14,6 +14,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 
 use super::excludes::{ExcludeReason, Excludes};
+use super::git_source::{HeadTree, OffTreeTarget};
 use super::metrics::{is_large_commit, without_quotes};
 use super::noise;
 use super::types::{CommitInfo, Count, CouplingEntry, FileMetrics, HeatmapResult};
@@ -113,14 +114,25 @@ impl Card {
 // Path arguments
 // ============================================================================
 
-/// Why a file argument maps to no repo-relative path. Each kind holds the
-/// argument as typed, in the form that the message shows.
+/// Why a file argument gives no card. `Outside` and `Root` hold the argument
+/// as typed; the other kinds hold the repo-relative path. Every path is
+/// sanitized for the terminal before it is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TargetError {
     /// The path is not below the repository root, by text.
     Outside(String),
     /// The path is the repository root itself.
     Root(String),
+    /// The path is a folder: at HEAD, or on disk.
+    Folder(String),
+    /// The path is in no commit of HEAD or its history. `on_disk` is true
+    /// when the disk has an entry at the path. `hint` is the one tracked
+    /// path that is nearest by spelling, if any.
+    NotCommitted {
+        path: String,
+        on_disk: bool,
+        hint: Option<String>,
+    },
 }
 
 impl std::fmt::Display for TargetError {
@@ -128,11 +140,97 @@ impl std::fmt::Display for TargetError {
         match self {
             Self::Outside(shown) => write!(f, "'{shown}' is outside the repository root"),
             Self::Root(shown) => write!(f, "'{shown}' names the repository root, not a file"),
+            Self::Folder(path) => write!(f, "'{path}' is a folder; a card takes one file"),
+            Self::NotCommitted {
+                path,
+                on_disk,
+                hint,
+            } => {
+                if *on_disk {
+                    write!(
+                        f,
+                        "'{path}' is on disk but in no commit of HEAD or its history"
+                    )?;
+                } else {
+                    write!(f, "'{path}' is not at HEAD or in the history of HEAD")?;
+                }
+                match hint {
+                    Some(hint) => write!(f, "; did you mean '{hint}'?"),
+                    None => Ok(()),
+                }
+            }
         }
     }
 }
 
 impl std::error::Error for TargetError {}
+
+/// The largest spelling distance for a "did you mean" hint.
+const HINT_MAX_EDITS: usize = 2;
+
+/// Check that each card target names a file (#664). A target at HEAD passes.
+/// For any other target, `off_tree` gives what it is: a file deleted or
+/// renamed before HEAD passes, so its card keeps the history view. A folder,
+/// and a path in no commit of HEAD or its history, end the run, so a typo
+/// never reads as "not in history window". The caller maps every answer to
+/// [`OffTreeTarget::InHistory`] when the history is incomplete (a shallow
+/// clone), so the run never claims a path is not in a history it cannot see.
+pub(crate) fn check_targets(
+    targets: &[String],
+    tree: &HeadTree,
+    off_tree: impl Fn(&str) -> OffTreeTarget,
+) -> Result<(), TargetError> {
+    for target in targets {
+        let forms = [git_quoted(target, true), git_quoted(target, false)];
+        if forms.iter().any(|form| tree.contains_key(form)) {
+            continue;
+        }
+        let shown = || sanitize(target, CARD_TEXT_MAX_CHARS);
+        let folder = format!("{target}/");
+        if tree.keys().any(|key| key.starts_with(&folder)) {
+            return Err(TargetError::Folder(shown()));
+        }
+        let on_disk = match off_tree(target) {
+            OffTreeTarget::InHistory => continue,
+            OffTreeTarget::Folder => return Err(TargetError::Folder(shown())),
+            OffTreeTarget::OnDisk => true,
+            OffTreeTarget::Missing => false,
+        };
+        return Err(TargetError::NotCommitted {
+            path: shown(),
+            on_disk,
+            hint: nearest_path(target, tree).map(|hint| sanitize(&hint, CARD_TEXT_MAX_CHARS)),
+        });
+    }
+    Ok(())
+}
+
+/// The one tracked path within [`HINT_MAX_EDITS`] of `target`, or `None`
+/// when no path or several paths are that near. A quoted key (a name with
+/// bytes that git quotes) is never a hint.
+fn nearest_path(target: &str, tree: &HeadTree) -> Option<String> {
+    let target_len = target.chars().count();
+    let mut best: Option<(usize, &str)> = None;
+    let mut tied = false;
+    for key in tree.keys().filter(|key| !key.starts_with('"')) {
+        if key.chars().count().abs_diff(target_len) > HINT_MAX_EDITS {
+            continue;
+        }
+        let edits = crate::cmd::learn::levenshtein(target, key);
+        if edits > HINT_MAX_EDITS {
+            continue;
+        }
+        match best {
+            Some((least, _)) if edits > least => {}
+            Some((least, _)) if edits == least => tied = true,
+            _ => {
+                best = Some((edits, key));
+                tied = false;
+            }
+        }
+    }
+    best.filter(|_| !tied).map(|(_, key)| key.to_string())
+}
 
 /// Map the file argument `arg` to a repo-relative path, by text only.
 ///
@@ -656,6 +754,131 @@ mod tests {
             target_below("/work/repo", ROOT, "../repo"),
             Err(TargetError::Root("../repo".to_string()))
         );
+    }
+
+    fn head_tree(paths: &[&str]) -> HeadTree {
+        paths
+            .iter()
+            .map(|p| {
+                (
+                    p.to_string(),
+                    crate::cmd::heatmap::git_source::HeadEntry::Other,
+                )
+            })
+            .collect()
+    }
+
+    fn check(target: &str, off_tree: OffTreeTarget) -> Result<(), TargetError> {
+        let tree = head_tree(&[
+            "scripts/live_usage.py",
+            "scripts/report.py",
+            "src/a.rs",
+            "src/b.rs",
+            "\"caf\\303\\251.rs\"",
+        ]);
+        check_targets(&[target.to_string()], &tree, |_| off_tree)
+    }
+
+    fn not_committed(path: &str, on_disk: bool, hint: Option<&str>) -> Result<(), TargetError> {
+        Err(TargetError::NotCommitted {
+            path: path.to_string(),
+            on_disk,
+            hint: hint.map(str::to_string),
+        })
+    }
+
+    #[test]
+    fn test_check_targets_passes_a_file_at_head_and_a_file_in_history() {
+        for off_tree in [
+            OffTreeTarget::Missing,
+            OffTreeTarget::OnDisk,
+            OffTreeTarget::Folder,
+        ] {
+            assert_eq!(check("src/a.rs", off_tree), Ok(()), "{off_tree:?}");
+        }
+        // A quoted key matches the target in its quoted form.
+        assert_eq!(check("café.rs", OffTreeTarget::Missing), Ok(()));
+        // Deleted or renamed before HEAD: the card keeps its history view.
+        assert_eq!(check("old/gone.rs", OffTreeTarget::InHistory), Ok(()));
+    }
+
+    #[test]
+    fn test_check_targets_refuses_a_folder_a_file_on_disk_only_and_a_typo() {
+        // A folder at HEAD is found from the tree, before any disk check.
+        assert_eq!(
+            check("scripts", OffTreeTarget::InHistory),
+            Err(TargetError::Folder("scripts".to_string()))
+        );
+        assert_eq!(
+            check("build", OffTreeTarget::Folder),
+            Err(TargetError::Folder("build".to_string()))
+        );
+        assert_eq!(
+            check("notes.txt", OffTreeTarget::OnDisk)
+                .unwrap_err()
+                .to_string(),
+            "'notes.txt' is on disk but in no commit of HEAD or its history"
+        );
+        // A name that differs in case only also gets the hint.
+        assert_eq!(
+            check("SRC/A.rs", OffTreeTarget::OnDisk),
+            not_committed("SRC/A.rs", true, None)
+        );
+        assert_eq!(
+            check("scripts/Report.py", OffTreeTarget::OnDisk),
+            not_committed("scripts/Report.py", true, Some("scripts/report.py"))
+        );
+        let err = check("scripts/live-usage.py", OffTreeTarget::Missing).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "'scripts/live-usage.py' is not at HEAD or in the history of HEAD; did you mean 'scripts/live_usage.py'?"
+        );
+    }
+
+    #[test]
+    fn test_check_targets_gives_a_hint_only_for_one_near_path() {
+        // Two paths at one edit: no hint, because skim would guess.
+        assert_eq!(
+            check("src/c.rs", OffTreeTarget::Missing),
+            not_committed("src/c.rs", false, None)
+        );
+        // No path within the edit limit.
+        assert_eq!(
+            check("docs/guide.md", OffTreeTarget::Missing)
+                .unwrap_err()
+                .to_string(),
+            "'docs/guide.md' is not at HEAD or in the history of HEAD"
+        );
+        // A quoted key is never a hint.
+        assert_eq!(
+            check("cafe.rs", OffTreeTarget::Missing),
+            not_committed("cafe.rs", false, None)
+        );
+    }
+
+    #[test]
+    fn test_check_targets_sanitizes_the_path_in_the_message() {
+        let err = check("a\u{1b}[2Jb.rs", OffTreeTarget::Missing).unwrap_err();
+        let text = err.to_string();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(
+            text.starts_with("'a\u{fffd}[2Jb.rs' is not at HEAD"),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn test_check_targets_stops_at_the_first_bad_target_in_argument_order() {
+        let tree = head_tree(&["src/a.rs"]);
+        let targets = ["src/a.rs".to_string(), "x.rs".into(), "y".into()];
+        let result = check_targets(&targets, &tree, |path| {
+            if path == "y" {
+                OffTreeTarget::Folder
+            } else {
+                OffTreeTarget::OnDisk
+            }
+        });
+        assert_eq!(result, not_committed("x.rs", true, None));
     }
 
     #[test]
