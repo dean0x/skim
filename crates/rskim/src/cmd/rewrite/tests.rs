@@ -165,26 +165,28 @@ fn test_classify_empty_returns_unhandled() {
 }
 
 // ========================================================================
-// would_rewrite() API tests
+// Classifier coverage for rewrite rules
 // ========================================================================
 
 #[test]
 fn test_would_rewrite_git_status_with_s() {
     assert_eq!(
-        would_rewrite("git status -s"),
-        Some("skim git status -s".to_string()),
+        classify_command("git status -s"),
+        CommandClassification::Rewritten("skim git status -s".to_string()),
         "git status -s should rewrite (handler strips -s)"
     );
 }
 
 #[test]
 fn test_would_rewrite_git_log_oneline() {
-    let result = would_rewrite("git log --oneline -5");
+    let result = classify_command("git log --oneline -5");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "git log --oneline -5 should rewrite (handler strips --oneline)"
     );
-    let rewritten = result.unwrap();
+    let CommandClassification::Rewritten(rewritten) = result else {
+        panic!("expected a rewritten command");
+    };
     assert!(
         rewritten.starts_with("skim git log"),
         "Expected 'skim git log ...' prefix, got: {rewritten}"
@@ -194,27 +196,31 @@ fn test_would_rewrite_git_log_oneline() {
 #[test]
 fn test_would_rewrite_already_skim_returns_none() {
     assert_eq!(
-        would_rewrite("skim git status"),
-        None,
+        classify_command("skim git status"),
+        CommandClassification::Unhandled,
         "Already-skim commands must not be rewritten"
     );
 }
 
 #[test]
 fn test_would_rewrite_empty_returns_none() {
-    assert_eq!(would_rewrite(""), None, "Empty input must return None");
     assert_eq!(
-        would_rewrite("   "),
-        None,
-        "Whitespace-only input must return None"
+        classify_command(""),
+        CommandClassification::Unhandled,
+        "Empty input must be unhandled"
+    );
+    assert_eq!(
+        classify_command("   "),
+        CommandClassification::Unhandled,
+        "Whitespace-only input must be unhandled"
     );
 }
 
 #[test]
 fn test_would_rewrite_non_rewritable_returns_none() {
     assert_eq!(
-        would_rewrite("python3 -c 'print(1)'"),
-        None,
+        classify_command("python3 -c 'print(1)'"),
+        CommandClassification::Unhandled,
         "python3 -c is not a rewritable pattern"
     );
 }
@@ -224,10 +230,10 @@ fn test_would_rewrite_non_rewritable_returns_none() {
 /// so the user sees byte-identical git output.
 #[test]
 fn test_would_rewrite_git_diff_stat_rewrites() {
-    let result = would_rewrite("git diff --stat");
+    let result = classify_command("git diff --stat");
     assert_eq!(
         result,
-        Some("skim git diff --stat".to_string()),
+        CommandClassification::Rewritten("skim git diff --stat".to_string()),
         "git diff --stat must rewrite after AD-RW-4 skip-list trim"
     );
 }
@@ -236,8 +242,8 @@ fn test_would_rewrite_git_diff_stat_rewrites() {
 fn test_would_rewrite_gh_pr_list_json_skips() {
     // --json is now in the skip-list for all gh list/view commands: passthrough.
     assert_eq!(
-        would_rewrite("gh pr list --json number"),
-        None,
+        classify_command("gh pr list --json number"),
+        CommandClassification::Unhandled,
         "gh pr list --json must skip rewrite (output-steering flag)"
     );
 }
@@ -245,8 +251,8 @@ fn test_would_rewrite_gh_pr_list_json_skips() {
 #[test]
 fn test_would_rewrite_jest_rewrites() {
     assert_eq!(
-        would_rewrite("jest src/"),
-        Some("skim jest src/".to_string()),
+        classify_command("jest src/"),
+        CommandClassification::Rewritten("skim jest src/".to_string()),
         "jest should rewrite to skim jest"
     );
 }
@@ -254,35 +260,30 @@ fn test_would_rewrite_jest_rewrites() {
 #[test]
 fn test_would_rewrite_npx_jest_rewrites() {
     assert_eq!(
-        would_rewrite("npx jest src/"),
-        Some("skim jest src/".to_string()),
+        classify_command("npx jest src/"),
+        CommandClassification::Rewritten("skim jest src/".to_string()),
         "npx jest should rewrite to skim jest"
     );
 }
 
 /// Regression test for mixed-compound semantics (regression-2 / AD-RW-2).
 ///
-/// `would_rewrite` wraps `classify_command`, which returns `Unhandled` when
-/// ANY segment of a compound command has no match.  A compound like
-/// `"cargo test && echo done"` has one rewritable segment (`cargo test`) and
-/// one unhandled segment (`echo done`), so `classify_command` returns
-/// `Unhandled` and `would_rewrite` returns `None`.
-///
-/// This is intentional: `would_rewrite` is a conservative API — `None` means
-/// "the full compound cannot be cleanly rewritten".  Callers that need
-/// per-segment resolution should use `classify_command` directly.
+/// One unhandled segment makes the full compound unhandled.
 #[test]
 fn test_would_rewrite_mixed_compound_returns_none() {
-    // One rewritable segment + one unhandled segment → None.
+    // One rewritable segment does not make the compound rewritable.
     assert_eq!(
-        would_rewrite("cargo test && echo done"),
-        None,
-        "Mixed compound with an unhandled segment must return None"
+        classify_command("cargo test && echo done"),
+        CommandClassification::Unhandled,
+        "Mixed compound with an unhandled segment must be unhandled"
     );
-    // Sanity: pure-rewritable compound still returns Some.
+    // A compound of rewritable segments still rewrites.
     assert!(
-        would_rewrite("cargo test && cargo clippy").is_some(),
-        "All-rewritable compound must return Some"
+        matches!(
+            classify_command("cargo test && cargo clippy"),
+            CommandClassification::Rewritten(_)
+        ),
+        "All-rewritable compound must be rewritten"
     );
 }
 
@@ -508,8 +509,8 @@ fn test_collect_input_tokens_all_whitespace_multi() {
 #[test]
 fn test_gh_pr_list_jq_skips() {
     assert_eq!(
-        would_rewrite("gh pr list --jq '.[0]'"),
-        None,
+        classify_command("gh pr list --jq '.[0]'"),
+        CommandClassification::Unhandled,
         "gh pr list --jq must skip rewrite (user-defined transform)"
     );
 }
@@ -517,8 +518,8 @@ fn test_gh_pr_list_jq_skips() {
 #[test]
 fn test_gh_pr_list_template_skips() {
     assert_eq!(
-        would_rewrite("gh pr list --template '{{.title}}'"),
-        None,
+        classify_command("gh pr list --template '{{.title}}'"),
+        CommandClassification::Unhandled,
         "gh pr list --template must skip rewrite (user-defined transform)"
     );
 }
@@ -526,8 +527,8 @@ fn test_gh_pr_list_template_skips() {
 #[test]
 fn test_gh_pr_list_web_skips() {
     assert_eq!(
-        would_rewrite("gh pr list --web"),
-        None,
+        classify_command("gh pr list --web"),
+        CommandClassification::Unhandled,
         "gh pr list --web must skip rewrite (opens browser)"
     );
 }
@@ -535,8 +536,8 @@ fn test_gh_pr_list_web_skips() {
 #[test]
 fn test_gh_issue_list_jq_skips() {
     assert_eq!(
-        would_rewrite("gh issue list --jq '.[]'"),
-        None,
+        classify_command("gh issue list --jq '.[]'"),
+        CommandClassification::Unhandled,
         "gh issue list --jq must skip rewrite (user-defined transform)"
     );
 }
@@ -544,8 +545,8 @@ fn test_gh_issue_list_jq_skips() {
 #[test]
 fn test_gh_issue_list_template_skips() {
     assert_eq!(
-        would_rewrite("gh issue list --template '{{.title}}'"),
-        None,
+        classify_command("gh issue list --template '{{.title}}'"),
+        CommandClassification::Unhandled,
         "gh issue list --template must skip rewrite (user-defined transform)"
     );
 }
@@ -553,8 +554,8 @@ fn test_gh_issue_list_template_skips() {
 #[test]
 fn test_gh_issue_list_web_skips() {
     assert_eq!(
-        would_rewrite("gh issue list --web"),
-        None,
+        classify_command("gh issue list --web"),
+        CommandClassification::Unhandled,
         "gh issue list --web must skip rewrite (opens browser, no stdout)"
     );
 }
@@ -562,8 +563,8 @@ fn test_gh_issue_list_web_skips() {
 #[test]
 fn test_gh_run_list_jq_skips() {
     assert_eq!(
-        would_rewrite("gh run list --jq '.[]'"),
-        None,
+        classify_command("gh run list --jq '.[]'"),
+        CommandClassification::Unhandled,
         "gh run list --jq must skip rewrite (user-defined transform)"
     );
 }
@@ -571,8 +572,8 @@ fn test_gh_run_list_jq_skips() {
 #[test]
 fn test_gh_run_list_template_skips() {
     assert_eq!(
-        would_rewrite("gh run list --template '{{.name}}'"),
-        None,
+        classify_command("gh run list --template '{{.name}}'"),
+        CommandClassification::Unhandled,
         "gh run list --template must skip rewrite (user-defined transform)"
     );
 }
@@ -583,9 +584,9 @@ fn test_gh_run_list_template_skips() {
 /// argument and the rule still fires.
 #[test]
 fn test_gh_run_list_web_still_rewrites() {
-    let result = would_rewrite("gh run list --web");
+    let result = classify_command("gh run list --web");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "gh run list --web must rewrite: --web is not a valid flag for gh run list"
     );
 }
@@ -593,8 +594,8 @@ fn test_gh_run_list_web_still_rewrites() {
 #[test]
 fn test_gh_release_list_jq_skips() {
     assert_eq!(
-        would_rewrite("gh release list --jq '.[]'"),
-        None,
+        classify_command("gh release list --jq '.[]'"),
+        CommandClassification::Unhandled,
         "gh release list --jq must skip rewrite (user-defined transform)"
     );
 }
@@ -602,8 +603,8 @@ fn test_gh_release_list_jq_skips() {
 #[test]
 fn test_gh_release_list_template_skips() {
     assert_eq!(
-        would_rewrite("gh release list --template '{{.name}}'"),
-        None,
+        classify_command("gh release list --template '{{.name}}'"),
+        CommandClassification::Unhandled,
         "gh release list --template must skip rewrite (user-defined transform)"
     );
 }
@@ -613,9 +614,9 @@ fn test_gh_release_list_template_skips() {
 /// and the rule still fires.
 #[test]
 fn test_gh_release_list_web_still_rewrites() {
-    let result = would_rewrite("gh release list --web");
+    let result = classify_command("gh release list --web");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "gh release list --web must rewrite: --web is not a valid flag for gh release list"
     );
 }
@@ -627,8 +628,8 @@ fn test_gh_release_list_web_still_rewrites() {
 #[test]
 fn test_passthrough_env_prefix_skips_rewrite() {
     assert_eq!(
-        would_rewrite("SKIM_PASSTHROUGH=1 gh pr list"),
-        None,
+        classify_command("SKIM_PASSTHROUGH=1 gh pr list"),
+        CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=1 as env prefix must suppress rewrite"
     );
 }
@@ -636,8 +637,8 @@ fn test_passthrough_env_prefix_skips_rewrite() {
 #[test]
 fn test_passthrough_env_prefix_true_skips() {
     assert_eq!(
-        would_rewrite("SKIM_PASSTHROUGH=true gh pr list"),
-        None,
+        classify_command("SKIM_PASSTHROUGH=true gh pr list"),
+        CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=true as env prefix must suppress rewrite"
     );
 }
@@ -645,17 +646,17 @@ fn test_passthrough_env_prefix_true_skips() {
 #[test]
 fn test_passthrough_env_prefix_yes_skips() {
     assert_eq!(
-        would_rewrite("SKIM_PASSTHROUGH=yes cargo test"),
-        None,
+        classify_command("SKIM_PASSTHROUGH=yes cargo test"),
+        CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=yes as env prefix must suppress rewrite"
     );
 }
 
 #[test]
 fn test_passthrough_env_prefix_zero_still_rewrites() {
-    let result = would_rewrite("SKIM_PASSTHROUGH=0 gh pr list");
+    let result = classify_command("SKIM_PASSTHROUGH=0 gh pr list");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "SKIM_PASSTHROUGH=0 must not suppress rewrite (falsy value)"
     );
 }
@@ -663,17 +664,17 @@ fn test_passthrough_env_prefix_zero_still_rewrites() {
 #[test]
 fn test_passthrough_env_mixed_with_others_skips() {
     assert_eq!(
-        would_rewrite("RUST_LOG=debug SKIM_PASSTHROUGH=1 gh pr list"),
-        None,
+        classify_command("RUST_LOG=debug SKIM_PASSTHROUGH=1 gh pr list"),
+        CommandClassification::Unhandled,
         "SKIM_PASSTHROUGH=1 among other env vars must still suppress rewrite"
     );
 }
 
 #[test]
 fn test_non_passthrough_env_still_rewrites() {
-    let result = would_rewrite("RUST_LOG=debug gh pr list");
+    let result = classify_command("RUST_LOG=debug gh pr list");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "Unrelated env var must not suppress rewrite"
     );
 }
@@ -689,8 +690,8 @@ fn test_non_passthrough_env_still_rewrites() {
 #[test]
 fn test_env_var_assignment_arg_skips_rewrite() {
     assert_eq!(
-        would_rewrite("env LANG=C sort file.txt"),
-        None,
+        classify_command("env LANG=C sort file.txt"),
+        CommandClassification::Unhandled,
         "env LANG=C sort file.txt must not be rewritten — VAR=val arg signals command invocation"
     );
 }
@@ -699,8 +700,8 @@ fn test_env_var_assignment_arg_skips_rewrite() {
 #[test]
 fn test_env_multiple_var_assignment_args_skip_rewrite() {
     assert_eq!(
-        would_rewrite("env LANG=C LC_ALL=C sort file.txt"),
-        None,
+        classify_command("env LANG=C LC_ALL=C sort file.txt"),
+        CommandClassification::Unhandled,
         "env with multiple VAR=val args must not be rewritten"
     );
 }
@@ -709,20 +710,20 @@ fn test_env_multiple_var_assignment_args_skip_rewrite() {
 #[test]
 fn test_bare_env_still_rewrites() {
     assert_eq!(
-        would_rewrite("env"),
-        Some("skim env".to_string()),
+        classify_command("env"),
+        CommandClassification::Rewritten("skim env".to_string()),
         "bare env must still rewrite — no VAR=val arg present"
     );
 }
 
 /// `env -i CMD` (with only flag args, no VAR=val) still rewrites.
-/// Note: `-i` is in skip_if_flag_prefix, so this should return None via the
+/// Note: `-i` is in skip_if_flag_prefix, so this is unhandled via the
 /// existing flag-skip path — not the new eq-guard path.
 #[test]
 fn test_env_minus_i_skips_via_flag_guard() {
     assert_eq!(
-        would_rewrite("env -i bash"),
-        None,
+        classify_command("env -i bash"),
+        CommandClassification::Unhandled,
         "env -i must not be rewritten — -i is in skip_if_flag_prefix"
     );
 }
@@ -738,8 +739,8 @@ fn test_env_minus_i_skips_via_flag_guard() {
 fn test_gh_issue_view_q_skips() {
     // Reported repro: gh issue view 93 -q .body must not be rewritten.
     assert_eq!(
-        would_rewrite("gh issue view 93 -q .body"),
-        None,
+        classify_command("gh issue view 93 -q .body"),
+        CommandClassification::Unhandled,
         "gh issue view -q must skip rewrite (short alias for --jq)"
     );
 }
@@ -747,8 +748,8 @@ fn test_gh_issue_view_q_skips() {
 #[test]
 fn test_gh_issue_view_t_skips() {
     assert_eq!(
-        would_rewrite("gh issue view 93 -t {{.body}}"),
-        None,
+        classify_command("gh issue view 93 -t {{.body}}"),
+        CommandClassification::Unhandled,
         "gh issue view -t must skip rewrite (short alias for --template)"
     );
 }
@@ -756,8 +757,8 @@ fn test_gh_issue_view_t_skips() {
 #[test]
 fn test_gh_issue_view_w_skips() {
     assert_eq!(
-        would_rewrite("gh issue view 93 -w"),
-        None,
+        classify_command("gh issue view 93 -w"),
+        CommandClassification::Unhandled,
         "gh issue view -w must skip rewrite (short alias for --web)"
     );
 }
@@ -765,8 +766,8 @@ fn test_gh_issue_view_w_skips() {
 #[test]
 fn test_gh_issue_view_json_skips() {
     assert_eq!(
-        would_rewrite("gh issue view 93 --json number,title,body"),
-        None,
+        classify_command("gh issue view 93 --json number,title,body"),
+        CommandClassification::Unhandled,
         "gh issue view --json must skip rewrite (output-steering flag)"
     );
 }
@@ -776,8 +777,8 @@ fn test_gh_issue_view_json_skips() {
 #[test]
 fn test_gh_pr_view_q_skips() {
     assert_eq!(
-        would_rewrite("gh pr view 15 -q .body"),
-        None,
+        classify_command("gh pr view 15 -q .body"),
+        CommandClassification::Unhandled,
         "gh pr view -q must skip rewrite (short alias for --jq)"
     );
 }
@@ -787,8 +788,8 @@ fn test_gh_pr_view_q_skips() {
 #[test]
 fn test_gh_run_list_json_skips() {
     assert_eq!(
-        would_rewrite("gh run list --json status"),
-        None,
+        classify_command("gh run list --json status"),
+        CommandClassification::Unhandled,
         "gh run list --json must skip rewrite (output-steering flag)"
     );
 }
@@ -798,8 +799,8 @@ fn test_gh_run_list_json_skips() {
 #[test]
 fn test_gh_release_list_json_skips() {
     assert_eq!(
-        would_rewrite("gh release list --json tagName"),
-        None,
+        classify_command("gh release list --json tagName"),
+        CommandClassification::Unhandled,
         "gh release list --json must skip rewrite (output-steering flag)"
     );
 }
@@ -809,8 +810,8 @@ fn test_gh_release_list_json_skips() {
 #[test]
 fn test_gh_pr_checks_json_skips() {
     assert_eq!(
-        would_rewrite("gh pr checks 15 --json state"),
-        None,
+        classify_command("gh pr checks 15 --json state"),
+        CommandClassification::Unhandled,
         "gh pr checks --json must skip rewrite (output-steering flag)"
     );
 }
@@ -820,8 +821,8 @@ fn test_gh_pr_checks_json_skips() {
 #[test]
 fn test_gh_api_q_skips() {
     assert_eq!(
-        would_rewrite("gh api repos/o/r -q .name"),
-        None,
+        classify_command("gh api repos/o/r -q .name"),
+        CommandClassification::Unhandled,
         "gh api -q must skip rewrite (short alias for --jq)"
     );
 }
@@ -829,8 +830,8 @@ fn test_gh_api_q_skips() {
 #[test]
 fn test_gh_api_t_skips() {
     assert_eq!(
-        would_rewrite("gh api repos/o/r -t {{.name}}"),
-        None,
+        classify_command("gh api repos/o/r -t {{.name}}"),
+        CommandClassification::Unhandled,
         "gh api -t must skip rewrite (short alias for --template)"
     );
 }
@@ -843,9 +844,9 @@ fn test_gh_api_json_still_rewrites() {
     // in the api skip-list. An invocation like `gh api ... --json x` would be
     // an unrecognized flag that gh itself would reject, but the rewrite engine
     // must still fire (it doesn't validate flag semantics).
-    let result = would_rewrite("gh api repos/o/r --json x");
+    let result = classify_command("gh api repos/o/r --json x");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "gh api --json must still rewrite: --json is not in the api skip-list"
     );
 }
@@ -854,9 +855,9 @@ fn test_gh_api_json_still_rewrites() {
 fn test_gh_run_list_w_workflow_still_rewrites() {
     // On gh run list, -w means --workflow (a filter), NOT --web.
     // gh run list has no --web, so -w is NOT in its skip-list.
-    let result = would_rewrite("gh run list -w ci.yml");
+    let result = classify_command("gh run list -w ci.yml");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "gh run list -w must still rewrite: -w means --workflow on run list, not --web"
     );
 }
@@ -864,9 +865,9 @@ fn test_gh_run_list_w_workflow_still_rewrites() {
 #[test]
 fn test_gh_release_list_w_still_rewrites() {
     // gh release list has no --web support, so -w is not in its skip-list.
-    let result = would_rewrite("gh release list -w");
+    let result = classify_command("gh release list -w");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "gh release list -w must still rewrite: --web is not supported by release list"
     );
 }
@@ -876,25 +877,25 @@ fn test_gh_release_list_w_still_rewrites() {
 #[test]
 fn test_gh_issue_view_q_in_pipe_left_unrewritten() {
     // In a compound `gh issue view 93 -q .body | jq .`, the full compound
-    // returns None because:
+    // is unhandled because:
     //   (a) the gh segment skips (the -q skip fires — see test_gh_issue_view_q_skips
     //       which isolates that behavior), AND
     //   (b) the `jq` segment is unhandled.
-    // Either reason alone would produce None; both apply here.
-    let result = would_rewrite("gh issue view 93 -q .body | jq .");
+    // Either reason alone would make the compound unhandled.
+    let result = classify_command("gh issue view 93 -q .body | jq .");
     assert!(
-        result.is_none(),
-        "compound with skipped gh segment and unhandled jq must return None"
+        matches!(result, CommandClassification::Unhandled),
+        "compound with skipped gh segment and unhandled jq must be unhandled"
     );
 }
 
 #[test]
 fn test_gh_issue_view_json_in_and_chain_unrewritten() {
     // `x && gh issue view 93 --json y`: gh segment skips, x is unhandled.
-    let result = would_rewrite("x && gh issue view 93 --json y");
+    let result = classify_command("x && gh issue view 93 --json y");
     assert!(
-        result.is_none(),
-        "compound with skipped gh segment and unhandled x must return None"
+        matches!(result, CommandClassification::Unhandled),
+        "compound with skipped gh segment and unhandled x must be unhandled"
     );
 }
 
@@ -910,12 +911,14 @@ fn test_gh_api_steering_after_separator_still_rewrites() {
     // This mirrors `test_user_steers_output_steering_after_separator_ignored`
     // in shared.rs, pinning that both layers agree on `--` semantics (PF-007:
     // assert the discriminating outcome — rewrite fires — not merely is_some).
-    let result = would_rewrite("gh api repos/o/r -- --json");
+    let result = classify_command("gh api repos/o/r -- --json");
     assert!(
-        result.is_some(),
+        matches!(result, CommandClassification::Rewritten(_)),
         "gh api repos/o/r -- --json must rewrite: --json after -- is not a steering flag"
     );
-    let rewritten = result.unwrap();
+    let CommandClassification::Rewritten(rewritten) = result else {
+        panic!("expected a rewritten command");
+    };
     assert!(
         rewritten.starts_with("skim gh api"),
         "rewritten command must start with 'skim gh api', got: {rewritten}"

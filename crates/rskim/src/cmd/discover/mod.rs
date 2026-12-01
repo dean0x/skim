@@ -613,7 +613,6 @@ pub(super) fn command() -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::rewrite::would_rewrite;
 
     #[test]
     fn test_parse_duration_ago_days() {
@@ -651,94 +650,6 @@ mod tests {
         assert!(!is_skimmable_file("/tmp/test.txt"));
         assert!(!is_skimmable_file("/tmp/test"));
         assert!(!is_skimmable_file("/tmp/.env"));
-    }
-
-    /// Verify that `would_rewrite` (from the rewrite engine) correctly identifies
-    /// rewritable commands — replaces the deleted `check_has_rewrite` heuristic.
-    #[test]
-    fn test_would_rewrite_basic() {
-        // Rewritable commands
-        assert!(would_rewrite("cargo test").is_some());
-        assert!(would_rewrite("cargo clippy").is_some());
-        assert!(would_rewrite("cargo build").is_some());
-        assert!(would_rewrite("pytest").is_some());
-        assert!(would_rewrite("go test ./...").is_some());
-        assert!(would_rewrite("git status").is_some());
-        assert!(would_rewrite("git diff").is_some());
-        assert!(would_rewrite("tsc").is_some());
-        assert!(would_rewrite("cat file.rs").is_some());
-        // Non-rewritable commands
-        assert!(would_rewrite("cat file.txt").is_none());
-        // NOTE: bare `ls` now matches the catch-all rule (B.1) added in v2.5.1
-        assert_eq!(would_rewrite("ls"), Some("skim ls".to_string()));
-        assert!(would_rewrite("echo hello").is_none());
-        assert!(would_rewrite("cargo run").is_none());
-        // Already a skim command
-        assert!(would_rewrite("skim cargo test").is_none());
-    }
-
-    #[test]
-    fn test_would_rewrite_lint_and_infra_tools() {
-        // AD-RW-11: prettier --check and rustfmt --check are now acknowledged as
-        // already-compact. would_rewrite returns None (not Rewritten) for them.
-        assert!(
-            would_rewrite("prettier --check .").is_none(),
-            "prettier --check is now acknowledged, not rewritten"
-        );
-        assert!(
-            would_rewrite("rustfmt --check src/main.rs").is_none(),
-            "rustfmt --check is now acknowledged, not rewritten"
-        );
-        assert!(
-            would_rewrite("npx prettier --check .").is_none(),
-            "npx prettier --check is now acknowledged, not rewritten"
-        );
-        // infra tools (still rewritten)
-        assert!(would_rewrite("gh pr list").is_some());
-        assert!(would_rewrite("gh issue list").is_some());
-        assert!(would_rewrite("gh run list").is_some());
-        assert!(would_rewrite("gh release list").is_some());
-        assert!(would_rewrite("aws s3 ls").is_some());
-        assert!(would_rewrite("curl https://api.example.com").is_some());
-        assert!(would_rewrite("wget https://example.com/file").is_some());
-        // gh without a recognized subcommand should not match
-        assert!(would_rewrite("gh auth login").is_none());
-    }
-
-    #[test]
-    fn test_would_rewrite_targets() {
-        assert_eq!(
-            would_rewrite("cargo test"),
-            Some("skim cargo test".to_string())
-        );
-        assert_eq!(
-            would_rewrite("git status"),
-            Some("skim git status".to_string())
-        );
-        assert_eq!(
-            would_rewrite("cat file.rs"),
-            Some("SKIM_REWRITTEN_FROM=cat skim file.rs --mode=pseudo".to_string())
-        );
-        // bare `ls` now matches the catch-all rule (B.1) added in v2.5.1
-        assert_eq!(would_rewrite("ls"), Some("skim ls".to_string()));
-    }
-
-    #[test]
-    fn test_would_rewrite_file_ops() {
-        // find always matches
-        assert!(would_rewrite("find . -name '*.rs'").is_some());
-        // tree always matches
-        assert!(would_rewrite("tree src/").is_some());
-        // rg always matches
-        assert!(would_rewrite("rg fn main src/").is_some());
-        // grep -r/-rn matches specific rule; bare grep matches catch-all (B.2, v2.5.1)
-        assert!(would_rewrite("grep -r TODO src/").is_some());
-        assert!(would_rewrite("grep -rn TODO src/").is_some());
-        assert!(would_rewrite("grep TODO file.rs").is_some());
-        // ls -la/-R matches specific rule; bare ls matches catch-all (B.1, v2.5.1)
-        assert!(would_rewrite("ls -la").is_some());
-        assert!(would_rewrite("ls -R src/").is_some());
-        assert_eq!(would_rewrite("ls"), Some("skim ls".to_string()));
     }
 
     #[test]
