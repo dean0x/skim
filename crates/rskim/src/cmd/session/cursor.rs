@@ -163,9 +163,9 @@ pub(in crate::cmd) fn discover_list(
 
         let db = open_sqlite_read_only(db_path)?;
         let (files, files_left_out) = db.read(|conn| {
-            // Keep the same snapshot for the key list and all subsequent reads.
-            conn.execute_batch("BEGIN")?;
-            let mut stmt = conn.prepare(
+            // Use one snapshot for the list and its count, not for later reads.
+            let list = conn.unchecked_transaction()?;
+            let mut stmt = list.prepare(
                 "SELECT key, coalesce(octet_length(value), 0) FROM cursorDiskKV
                  WHERE key LIKE 'composer.%' ORDER BY key LIMIT ?1",
             )?;
@@ -185,8 +185,9 @@ pub(in crate::cmd) fn discover_list(
                 })
             })?;
             let files = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
             let files_left_out = if files.len() == MAX_COMPOSER_KEYS {
-                conn.query_row(
+                list.query_row(
                     "SELECT count(*) - ?1 FROM cursorDiskKV WHERE key LIKE 'composer.%'",
                     [MAX_COMPOSER_KEYS],
                     |row| row.get(0),
@@ -194,6 +195,7 @@ pub(in crate::cmd) fn discover_list(
             } else {
                 0
             };
+            list.commit()?;
             Ok((files, files_left_out))
         })?;
         Ok::<_, anyhow::Error>(Some((db, files, files_left_out)))
@@ -220,7 +222,7 @@ pub(in crate::cmd) fn discover_list(
     }
 }
 
-/// Read at most `cap` bytes of one composer value on the same connection.
+/// Read one composer value within its listed size. A missing row is a provider skip.
 pub(in crate::cmd) fn discover_read(
     db: &ReadOnlySqlite,
     key: &str,

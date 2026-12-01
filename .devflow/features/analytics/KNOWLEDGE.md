@@ -164,7 +164,7 @@ The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 
 
 ### Read-only session join
 
-`discover` and `stats` share `open_report_db` and `read_snapshot`. The read helper retries a changed closed WAL snapshot and returns `Rows`, `NoData`, or `Error`. `open_sqlite_read_only` opens the analytics and Cursor databases without writes or new sidecar files. Cursor uses its own read transaction for the key list and value reads.
+`discover` and `stats` share `open_report_db` and `read_snapshot`. The read helper retries a changed closed WAL snapshot and returns `Rows`, `NoData`, or `Error`. `open_sqlite_read_only` opens the analytics and Cursor databases without writes or new sidecar files. Cursor ends the list transaction before it reads values. Each value read checks the listed size limit again. A missing row counts as a skip.
 
 `discover` uses the analytics database for the current run. It queries only valid session IDs from units it read. It queries each ID once, but coverage counts units: `rows in X of Y sessions`. `Y` counts units with a valid ID. `X` counts those units whose ID has rows. Rows can include subagent activity under a parent ID. If the join has no rows or fails, `discover` reports `no skim data`. The error behavior of `stats` does not change.
 

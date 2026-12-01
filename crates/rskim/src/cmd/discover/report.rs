@@ -667,6 +667,18 @@ mod tests {
     }
 
     #[test]
+    fn rerun_bar_prints_five_percent() {
+        let mut analysis = sample();
+        analysis.views = 20;
+        analysis.reruns = 1;
+        let text = rendered(&analysis, &DiscoverArgs::default());
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("A4 re-runs:") && line.contains("bar 5%"))
+        );
+    }
+
+    #[test]
     fn families_split_read_into_code_markdown_and_data() {
         let mut analysis = sample();
         for (kind, calls) in [

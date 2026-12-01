@@ -1,12 +1,19 @@
-//! Quiet report pass. The pool workspace estimate is about 984 MiB before
-//! parse trees and metadata. It includes up to eight workers, each with
-//! 3 x MAX_LINE_BYTES, 3 x MAX_TRANSFORM_INPUT_BYTES, and up to 48 MiB of
-//! pending Claude call data (MAX_PENDING_BYTES). It also includes up to 96 MiB
-//! for the current wave's file bytes, 64 MiB for pair records, and about 32 MiB
-//! for the run id set.
-//! One serial text unit needs up to 100 MiB plus its parse. File tallies
-//! also keep bounded label and view metadata. Optional path detail can retain
-//! path bytes from the selected files, up to the run byte budget.
+//! Quiet report pass. The Claude pool estimate for these items is about
+//! 1,301 MiB on 64-bit targets. This is not a measured peak:
+//! - 792 MiB for eight workers: each allows 3 x 16 MiB (MAX_LINE_BYTES),
+//!   3 x 1 MiB (MAX_TRANSFORM_INPUT_BYTES), and 48 MiB (MAX_PENDING_BYTES).
+//! - 96 MiB for file bytes in one wave (MAX_CLAUDE_WAVE_BYTES).
+//! - About 123 MiB for pair records and 214 MiB for view events. At
+//!   MAX_PAIRS_PER_RUN, 2,000,000 entries at 32 and 56 bytes, respectively,
+//!   allow for up to twice the entry count in vector capacity.
+//! - About 36 MiB for the run ID set and 40 MiB for the local ID sets in
+//!   aggregate. Each estimate allows for 2,000,000 IDs at 8 bytes per key
+//!   plus one control byte per bucket. The run set needs 2^22 buckets. The
+//!   local sets allow for 7/8 load and independent power-of-two growth.
+//!
+//! This estimate excludes parse trees, label and path metadata, and other
+//! overhead. One serial text unit can hold 100 MiB of input plus its parse.
+//!
 //! The read-only join allows about 1 s for the lock and 1 s for SQLite per try,
 //! at most three times (about 6 s), then reports no skim data.
 
@@ -38,10 +45,16 @@ use crate::cmd::session::{
 use crate::output::{POST_VIEW_MARKER_PREFIXES, REWRITE_ORIGIN_ENV};
 
 pub(super) const MAX_SESSION_FILES_PER_RUN: usize = 10_000;
-/// Bounded default, not a measured threshold.
-/// Three release runs used 1,089,018,668 bytes in 65 synthetic Claude files.
+/// Selection budget for listed bytes, not a measured threshold.
+/// A text unit reads a whole document. Its growth after the walk can add up
+/// to its provider cap minus its listed size. The run reads at most this
+/// budget plus that headroom for each selected text unit, and one extra byte
+/// per text read to detect growth past its cap. At most 10,000 units qualify,
+/// and each text provider caps the document at 100 MiB.
+///
+/// Three release runs used a corpus of 65 synthetic Claude files with a
+/// total size of 1,089,018,668 bytes. Each run read 63 files and left out 2.
 /// The machine had 10 logical CPUs and 64 GiB of RAM.
-/// Each run read 63 files and left out 2.
 /// Run 1: 48.75 s wall time, 237,240,320 bytes peak RSS.
 /// Run 2: 47.77 s wall time, 247,529,472 bytes peak RSS.
 /// Run 3: 47.82 s wall time, 235,175,936 bytes peak RSS.
@@ -273,7 +286,7 @@ pub(super) fn analyze(
             debug_paths,
             &mut run,
         );
-        // End the Cursor read transaction before the independent analytics read.
+        // Close the Cursor connection before the independent analytics read.
         drop(readers);
         run.report.join = finalize_join(&run.ids, |ids| {
             let Some(path) = analytics_db_path() else {
@@ -480,7 +493,7 @@ fn run_units(
                 Some(&run.seen),
             ),
             Reader::Text { root, cap, parse } => {
-                scan::read_session_text(&unit.file.path, root, (*cap).min(unit.file.size))
+                scan::read_session_text(&unit.file.path, root, *cap)
                     .ok()
                     .and_then(|text| {
                         parse(&text, unit.file.session_id.as_deref().unwrap_or_default()).ok()
@@ -831,9 +844,10 @@ fn read_claude(
 }
 
 fn open_claude(file: &ScanFile, root: &Path) -> Option<(impl BufRead, u64)> {
-    let (handle, size) =
-        scan::open_session_file(&file.path, root, DISCOVER_MAX_SESSION_BYTES.min(file.size))
-            .ok()?;
+    let (handle, size_at_open) =
+        scan::open_session_file(&file.path, root, DISCOVER_MAX_SESSION_BYTES).ok()?;
+    // The run and the wave reserve only the bytes from the walk.
+    let size = size_at_open.min(file.size);
     Some((scan::session_reader(handle, size), size))
 }
 
@@ -1253,7 +1267,135 @@ fn literal_path(path: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::fs::{self, File, FileTimes, OpenOptions};
+    use std::io::Write;
     use std::time::{Duration, UNIX_EPOCH};
+
+    fn layout(root: &Path) -> scan::SessionLayout {
+        scan::SessionLayout {
+            root: root.to_owned(),
+            file_depth: 1,
+            name_prefix: None,
+            count_nested: false,
+        }
+    }
+
+    fn text_source(root: &Path, cap: u64) -> SessionSource {
+        SessionSource::TextFiles {
+            agent: AgentKind::GeminiCli,
+            layout: layout(root),
+            cap,
+            parse: |text, _| {
+                serde_json::from_str::<Vec<serde_json::Value>>(text)?;
+                Ok(Vec::new())
+            },
+        }
+    }
+
+    fn append(path: &Path, line: &str) {
+        OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn claude_growth_after_list_reads_only_the_listed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, "{}\n").unwrap();
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        let (units, readers) = list_sources(
+            vec![SessionSource::ClaudeFiles(layout(dir.path()))],
+            &TimeFilter::default(),
+            &mut run.report.counts,
+        );
+        append(&path, "not JSON\n");
+
+        run_units(units, &readers, None, false, false, false, &mut run);
+        let counts = &run.report.counts;
+        assert_eq!(
+            (counts.files_read, counts.files_skipped, counts.bad_lines),
+            (1, 0, 0)
+        );
+    }
+
+    #[test]
+    fn claude_growth_after_a_partial_line_counts_a_bad_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, "{}\n{").unwrap();
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        let (units, readers) = list_sources(
+            vec![SessionSource::ClaudeFiles(layout(dir.path()))],
+            &TimeFilter::default(),
+            &mut run.report.counts,
+        );
+        append(&path, "}\n");
+
+        run_units(units, &readers, None, false, false, false, &mut run);
+        let counts = &run.report.counts;
+        assert_eq!(
+            (counts.files_read, counts.files_skipped, counts.bad_lines),
+            (1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn text_growth_after_list_reads_the_whole_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        fs::write(&path, "[\n").unwrap();
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        let (units, readers) = list_sources(
+            vec![text_source(dir.path(), 16)],
+            &TimeFilter::default(),
+            &mut run.report.counts,
+        );
+        append(&path, "]\n");
+
+        run_units(units, &readers, None, false, false, false, &mut run);
+        let counts = &run.report.counts;
+        assert_eq!((counts.files_read, counts.files_skipped), (1, 0));
+    }
+
+    #[test]
+    fn text_above_provider_cap_does_not_charge_the_run_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text, seconds) in [("large.jsonl", "[0]\n\n", 2), ("small.jsonl", "[]\n\n", 1)] {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            File::open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds)))
+                .unwrap();
+        }
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        let (units, readers) = list_sources(
+            vec![text_source(dir.path(), 4)],
+            &TimeFilter {
+                since: None,
+                latest_only: false,
+            },
+            &mut run.report.counts,
+        );
+        let (selected, skipped, left_out) = select(units, false, 2, 5);
+        run.report.counts.files_skipped += skipped;
+        run.report.counts.files_left_out += left_out;
+
+        run_units(selected, &readers, None, false, false, false, &mut run);
+        let counts = &run.report.counts;
+        assert_eq!(
+            (
+                counts.files_read,
+                counts.files_skipped,
+                counts.files_left_out
+            ),
+            (1, 1, 0)
+        );
+    }
 
     fn unit(name: &str, time: u64, size: u64) -> Unit {
         Unit {
@@ -1609,6 +1751,8 @@ mod tests {
             report.bars().map(|b| b.met()),
             [Some(true), Some(true), Some(false)]
         );
+        report.views = 25;
+        assert_eq!(report.bars()[1].met(), Some(false));
         report.reruns = 0;
         assert_eq!(report.bars()[1].met(), Some(false));
     }
@@ -1662,6 +1806,39 @@ mod tests {
             ),
             (1, 1, 2, 2)
         );
+    }
+
+    #[test]
+    fn cursor_writer_commits_after_list_and_deleted_row_counts_as_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        let mut writer = rusqlite::Connection::open(&path).unwrap();
+        writer.busy_timeout(Duration::ZERO).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = DELETE;
+             CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value);
+             INSERT INTO cursorDiskKV VALUES ('composer.gone', '{}'), ('composer.kept', '{}');",
+            )
+            .unwrap();
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        let (units, readers) = list_sources(
+            vec![SessionSource::CursorDb { path }],
+            &TimeFilter::default(),
+            &mut run.report.counts,
+        );
+        assert_eq!(units.len(), 2);
+        let write = writer.transaction().unwrap();
+        write
+            .execute("DELETE FROM cursorDiskKV WHERE key = ?1", ["composer.gone"])
+            .unwrap();
+        write
+            .commit()
+            .expect("writer must commit while the discover reader is still open");
+
+        run_units(units, &readers, None, false, false, false, &mut run);
+        let counts = &run.report.counts;
+        assert_eq!((counts.files_read, counts.files_skipped), (1, 1));
     }
 
     #[test]

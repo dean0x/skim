@@ -92,9 +92,9 @@ pub(in crate::cmd) fn open_session_file(
     Ok((file, meta.len()))
 }
 
-/// Limit the stream to the bytes present at open, even if the file grows.
-pub(in crate::cmd) fn session_reader(file: File, size_at_open: u64) -> BufReader<Take<File>> {
-    BufReader::new(file.take(size_at_open))
+/// Limit the stream to the admitted bytes, even if the file grows.
+pub(in crate::cmd) fn session_reader(file: File, admitted_bytes: u64) -> BufReader<Take<File>> {
+    BufReader::new(file.take(admitted_bytes))
 }
 
 pub(in crate::cmd) fn read_session_text(

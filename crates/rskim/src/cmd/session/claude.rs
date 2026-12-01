@@ -387,9 +387,8 @@ impl<'a> TextJoin<'a> {
 }
 
 const MAX_BASH_COMMAND_BYTES: usize = 64 * 1024;
-// A count cap alone permits close to a gigabyte of pending text per worker.
-// Bound the retained payload too. With the line buffer, parser workspace and
-// pending map, allow about 0.6 to 0.8 GiB for the eight-worker file scan.
+// Each worker retains at most 48 MiB of pending call data. See the Claude
+// pool estimate in cmd/discover/analysis.rs.
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
