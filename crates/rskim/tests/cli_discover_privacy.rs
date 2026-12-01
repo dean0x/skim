@@ -152,6 +152,62 @@ fn jsonl(path: &Path, events: impl IntoIterator<Item = Value>) -> File {
     file
 }
 
+fn assert_read_report(provider: Provider) {
+    let home = TempDir::new().unwrap();
+    let input = json!({"file_path":"sample.rs"});
+    jsonl(
+        &provider.path(home.path(), SESSION_ID),
+        provider.events("read", "Read", &input, "1\tfn sample() {}"),
+    );
+
+    let output = discover(home.path()).output().unwrap();
+    assert!(
+        text(&output)
+            .0
+            .lines()
+            .any(|line| line == "Other families: none")
+    );
+
+    let output = discover(home.path())
+        .args(["--detail", "families"])
+        .output()
+        .unwrap();
+    let (stdout, _) = text(&output);
+    assert!(!stdout.contains(&format!("  {}:", provider.tool("Read"))));
+    assert!(stdout.contains("  Read (code): 1 calls; 1 results;"));
+
+    let json = report(&discover(home.path()).arg("--json").output().unwrap());
+    assert_eq!(json["read"]["calls"], 1);
+    assert_eq!(json["families"], json!([]));
+}
+
+#[test]
+fn codex_read_only_appears_in_the_read_family() {
+    assert_read_report(Provider::Codex);
+}
+
+#[test]
+fn gemini_read_only_appears_in_the_read_family() {
+    assert_read_report(Provider::Gemini);
+}
+
+#[test]
+fn codex_grep_family_shows_stored_tokens() {
+    let home = TempDir::new().unwrap();
+    jsonl(
+        &Provider::Codex.path(home.path(), SESSION_ID),
+        Provider::Codex.events("grep", "Grep", &json!({"pattern":"match"}), "match"),
+    );
+
+    let output = discover(home.path()).output().unwrap();
+    assert!(
+        text(&output)
+            .0
+            .lines()
+            .any(|line| line == "Other families: Grep (5 bytes, 1 tokens)")
+    );
+}
+
 fn bash_fixture(home: &Path, command: &str) -> PathBuf {
     let path = Provider::Claude.path(home, SESSION_ID);
     jsonl(

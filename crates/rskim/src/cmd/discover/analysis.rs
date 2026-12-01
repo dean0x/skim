@@ -901,7 +901,14 @@ impl FileTally {
                 Err(decline) => record.decline = Some(decline),
             }
         }
-        let label = label.unwrap_or_else(|| measure::family_label(&pair.tool_name));
+        let label = label.unwrap_or_else(|| {
+            measure::family_label(match pair.family {
+                ScanFamily::Read => "Read",
+                ScanFamily::Bash => "Bash",
+                ScanFamily::Grep => "Grep",
+                _ => &pair.tool_name,
+            })
+        });
         record.label = if label == OTHER_LABEL {
             OTHER_LABEL_INDEX
         } else if let Some(&index) = self.labels.get(&label) {
