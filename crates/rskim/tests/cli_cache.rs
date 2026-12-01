@@ -1078,3 +1078,36 @@ fn tsx_warm_read_serves_the_cold_tsx_view() {
     assert!(item_list.ends_with("{...}"), "body is kept: {item_list}");
     assert!(!warm.stdout.contains("<li key"), "{}", warm.stdout);
 }
+
+/// #668: two reads of one file with different languages must not share one
+/// cache entry. A Rust read first must not decide the Python read after it.
+#[test]
+fn test_reads_of_one_file_with_two_languages_do_not_share_an_entry() {
+    let cache_dir = TempDir::new().unwrap();
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("noext");
+    let source: String = (1..=6)
+        .map(|i| format!("def fn{i}(x: int) -> int:\n    y = x * 2\n    return y - 1\n\n"))
+        .collect();
+    fs::write(&file, source).unwrap();
+    let read = |language: &str, cache: bool| {
+        let mut cmd = common::skim();
+        cmd.arg(&file)
+            .arg(format!("--language={language}"))
+            .arg("--mode=signatures")
+            .env("SKIM_CACHE_DIR", cache_dir.path());
+        if !cache {
+            cmd.arg("--no-cache");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let python = read("python", false);
+    assert!(python.contains("def fn1(x: int) -> int:"), "{python}");
+
+    let rust = read("rust", true);
+    assert_ne!(rust, python, "the Rust view differs from the Python view");
+    assert_eq!(read("python", true), python);
+    assert_eq!(read("rust", true), rust);
+}

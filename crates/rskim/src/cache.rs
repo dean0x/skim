@@ -196,6 +196,10 @@ pub(crate) struct CacheKeyParams<'a> {
     pub(crate) path: &'a Path,
     /// Validated source text from the file read.
     pub(crate) source: &'a str,
+    /// The language the read parses with, or `None` when no language is known.
+    /// Two reads of one file can use two languages (`--language`, or two links
+    /// with different extensions), and their views differ (#668).
+    pub(crate) language: Option<Language>,
     /// Transformation mode.
     pub(crate) mode: Mode,
     /// Line, token and default-character limits. Only requested inputs form the key.
@@ -241,8 +245,8 @@ pub(crate) struct CacheWriteParams<'a> {
     /// Whether the served view differs from the raw file bytes.
     ///
     /// Computed from the authoritative byte comparison in `process_file` and stored
-    /// here so the cache-hit path in `try_cached_result` can reproduce the correct
-    /// answer without re-reading the file (consistency-2).
+    /// here so the cache-hit path in `try_cached_result` gives the same answer as
+    /// the cold read without a second comparison (consistency-2).
     pub(crate) view_differs: bool,
     /// The stderr notice this read prints beside the cached stdout, if any.
     ///
@@ -301,7 +305,8 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v8: measured cuts account for lone CR line ends.
 /// v9: transformed default views end in LF.
 /// v10: every guarded transformed view that is not empty ends in LF (#661).
-/// v11: entries are keyed by the SHA-256 of the source bytes, not the mtime (#662).
+/// v11: entries are keyed by the SHA-256 of the source bytes, not the mtime (#662),
+/// and by the language of the read (#668).
 const CACHE_SCHEMA_VERSION: u32 = 11;
 
 struct CacheKey {
@@ -330,6 +335,9 @@ struct CacheKey {
 /// `char_budget` has a tagged suffix when present. Default and typed-mode
 /// reads cannot share an entry. Unbudgeted inputs keep their existing hashes.
 /// The served mode and bound state belong in the body, never in this identity.
+///
+/// `language` is included because one file can be read with two languages,
+/// and the views differ (#668). Its name holds no `|`.
 ///
 /// `symbol` is included because a `--symbol` read prints other lines than the
 /// whole file and than every other name. It is length-prefixed and placed
@@ -370,7 +378,7 @@ fn cache_key(p: &CacheKeyParams<'_>) -> Result<CacheKey> {
         .char_budget
         .map_or_else(String::new, |n| format!("|char_budget:{n}"));
     let hash_input = format!(
-        "cache_schema_v{}|{}{}|{}|{:?}|{}|{}|{}|{}|{}{char_budget}",
+        "cache_schema_v{}|{}{}|{}|{:?}|{}|{}|{}|{}|{}|language:{}{char_budget}",
         CACHE_SCHEMA_VERSION,
         symbol_part,
         canonical_path.display(),
@@ -381,6 +389,7 @@ fn cache_key(p: &CacheKeyParams<'_>) -> Result<CacheKey> {
         opt_str(p.trunc.token_budget),
         p.line_numbers as u8,
         p.notice_bytes,
+        p.language.map_or("none", Language::as_str),
     );
 
     Ok(CacheKey {
@@ -551,6 +560,7 @@ mod tests {
         CacheKeyParams {
             path,
             source: "",
+            language: None,
             mode,
             trunc,
             line_numbers: false,
@@ -770,6 +780,24 @@ mod tests {
         assert_ne!(key1, key11);
     }
 
+    #[test]
+    fn test_cache_key_separates_languages_of_one_file() {
+        let source = NamedTempFile::new().unwrap();
+        let path = source.path();
+        let key = |language| {
+            cache_key(&CacheKeyParams {
+                source: "def f(x): return x\n",
+                language,
+                ..key_params(path, Mode::Signatures, TruncationOptions::default())
+            })
+            .unwrap()
+            .hash
+        };
+        let rust = key(Some(Language::Rust));
+        assert_ne!(rust, key(Some(Language::Python)));
+        assert_ne!(rust, key(None));
+        assert_eq!(rust, key(Some(Language::Rust)));
+    }
     #[test]
     fn character_budget_separates_default_explicit_and_different_limits() {
         let source = NamedTempFile::new().unwrap();
@@ -1289,7 +1317,7 @@ mod tests {
         let source_sha256 = format!("{:x}", Sha256::digest(b""));
         for (language, segment) in [(None, ""), (Some(Language::Markdown), "language:markdown|")] {
             let input = format!(
-                "cache_schema_v{CACHE_SCHEMA_VERSION}|symbol:2:é|{segment}{}|{source_sha256}|Full|none|none|none|0|0",
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|symbol:2:é|{segment}{}|{source_sha256}|Full|none|none|none|0|0|language:none",
                 canonical.display(),
             );
             assert_eq!(
@@ -1322,7 +1350,7 @@ mod tests {
         assert_eq!(
             plain,
             sha(&format!(
-                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{source_sha256}|Structure|none|none|none|0|0",
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{source_sha256}|Structure|none|none|none|0|0|language:none",
                 canonical.display()
             ))
         );
@@ -1346,7 +1374,7 @@ mod tests {
         assert_eq!(
             busy,
             sha(&format!(
-                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{source_sha256}|Pseudo|50|none|500|1|162",
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{source_sha256}|Pseudo|50|none|500|1|162|language:none",
                 canonical.display()
             ))
         );

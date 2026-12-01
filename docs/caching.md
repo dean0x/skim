@@ -10,7 +10,7 @@ Skim uses an intelligent caching system that dramatically speeds up repeated fil
 
 ### Cache Key
 
-The cache key is a SHA-256 hash of the canonical path, the source digest, the mode, the options, and the schema version.
+The cache key is a SHA-256 hash of the canonical path, the source digest, the language of the read, the mode, the options, and the schema version.
 The source digest is the SHA-256 of the exact bytes Skim reads from the file.
 On a miss, Skim transforms those same bytes.
 
@@ -37,7 +37,7 @@ Each cached entry is stored as a JSON file with:
 
 ### Cache Invalidation
 
-A change to the source bytes, mode, options, or schema version selects a different key.
+A change to the source bytes, language, mode, options, or schema version selects a different key.
 A timestamp change alone does not affect the key.
 Use `--clear-cache` to remove parser cache entries.
 

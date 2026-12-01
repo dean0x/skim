@@ -414,6 +414,17 @@ fn view_notice_cache_bytes(absolute: Option<&str>) -> usize {
     absolute.map_or(0, str::len)
 }
 
+/// The language a read of `path` uses: the `--language` override, then the
+/// extension, then a shebang in `contents`. The transform, the cache read key
+/// and the cache write key all take it from here, so a read with one language
+/// never serves an entry that another language wrote (#668).
+fn effective_language(path: &Path, contents: &str, options: &ProcessOptions) -> Option<Language> {
+    options
+        .explicit_lang
+        .or_else(|| detect_language_from_path(path))
+        .or_else(|| detect_language_from_shebang(contents))
+}
+
 /// Try to return a result from cache, handling token recount when needed.
 ///
 /// Returns `Some(ProcessResult)` on cache hit, `None` on cache miss.
@@ -433,9 +444,11 @@ fn try_cached_result(
         return None;
     }
 
+    let language = effective_language(path, contents, options);
     let hit = cache::read_cache(&cache::CacheKeyParams {
         path,
         source: contents,
+        language,
         mode: options.mode,
         trunc: options.trunc,
         line_numbers: options.line_numbers,
@@ -469,11 +482,6 @@ fn try_cached_result(
         }
     }
 
-    // Effective language for a cache hit: explicit override wins, else detect from path.
-    let cache_lang = options
-        .explicit_lang
-        .or_else(|| detect_language_from_path(path));
-
     Some(ProcessResult {
         output: hit.content,
         original_tokens: orig_tokens,
@@ -481,10 +489,10 @@ fn try_cached_result(
         guardrail_triggered: false,
         // No guard ran on THIS invocation; the `false` above is a default, not
         // a verdict, and the cached bytes may well be the raw file the guard
-        // elected at write time (see the `cache_hit_view_differs` note above).
+        // elected at write time (the stored `view_differs` says which).
         served: None,
         parse_tier: None, // tier was not recorded at cache-write time
-        language: cache_lang,
+        language,
         stdin_raw: None,
         view_differs,
         bound: hit.bound,
@@ -1624,10 +1632,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
     // override, then extension, then a shebang sniff.  `None` means detection
     // failed, which drives both the degrade notice below and the comment prefix
     // of the post-guardrail elision marker.
-    let language = options
-        .explicit_lang
-        .or_else(|| detect_language_from_path(path))
-        .or_else(|| detect_language_from_shebang(&contents));
+    let language = effective_language(path, &contents, &options);
 
     // In debug mode, report why the transform returns raw text.
     // The language is unknown, or the input reaches a size or nesting cap.
@@ -1791,6 +1796,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
             key: cache::CacheKeyParams {
                 path,
                 source: &contents,
+                language,
                 mode: options.mode,
                 trunc: options.trunc,
                 line_numbers: options.line_numbers,
@@ -1868,6 +1874,7 @@ pub(crate) fn process_symbol_file(
     let key = cache::CacheKeyParams {
         path,
         source: &contents,
+        language: known_language.or_else(|| detect_language_from_shebang(&contents)),
         mode: Mode::Full,
         trunc: options.trunc,
         line_numbers: options.line_numbers,
@@ -2583,6 +2590,7 @@ mod tests {
                     key: cache::CacheKeyParams {
                         path: source.path(),
                         source: contents,
+                        language: effective_language(source.path(), contents, &options),
                         mode: options.mode,
                         trunc: options.trunc,
                         line_numbers: false,
@@ -2651,6 +2659,7 @@ mod tests {
             cache::write_cache(&cache::CacheWriteParams {
                 key: cache::CacheKeyParams {
                     path: source.path(),
+                    language: effective_language(source.path(), contents, &options),
                     source: contents,
                     mode: options.mode,
                     trunc: options.trunc,
