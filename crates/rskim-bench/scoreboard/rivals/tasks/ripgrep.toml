@@ -1,0 +1,44 @@
+corpus = "ripgrep"
+commit = "4519153e5e461527f4bca45b042fff45c4ec6fb9"
+
+[[multi]]
+from = "ripgrep-R01"
+
+[[multi]]
+from = "ripgrep-R02"
+
+[[multi]]
+from = "ripgrep-R03"
+
+[[clash]]
+from = "ripgrep-D01"
+
+[[lookup]]
+from = "ripgrep-U01"
+
+[[lookup]]
+from = "ripgrep-U02"
+
+[[lookup]]
+from = "ripgrep-U03"
+
+[[lookup]]
+from = "ripgrep-U04"
+
+[[lookup]]
+from = "ripgrep-U05"
+
+[[lookup]]
+from = "ripgrep-U06"
+
+[[lookup]]
+from = "ripgrep-U07"
+
+[[lookup]]
+from = "ripgrep-U08"
+
+[[lookup]]
+from = "ripgrep-U09"
+
+[[lookup]]
+from = "ripgrep-U10"

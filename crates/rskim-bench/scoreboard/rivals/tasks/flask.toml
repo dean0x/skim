@@ -1,0 +1,44 @@
+corpus = "flask"
+commit = "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392"
+
+[[multi]]
+from = "flask-R01"
+
+[[multi]]
+from = "flask-R02"
+
+[[multi]]
+from = "flask-R03"
+
+[[clash]]
+from = "flask-D01"
+
+[[lookup]]
+from = "flask-U01"
+
+[[lookup]]
+from = "flask-U02"
+
+[[lookup]]
+from = "flask-U03"
+
+[[lookup]]
+from = "flask-U04"
+
+[[lookup]]
+from = "flask-U05"
+
+[[lookup]]
+from = "flask-U06"
+
+[[lookup]]
+from = "flask-U07"
+
+[[lookup]]
+from = "flask-U08"
+
+[[lookup]]
+from = "flask-U09"
+
+[[lookup]]
+from = "flask-U10"
