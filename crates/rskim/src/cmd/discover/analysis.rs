@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use rayon::prelude::*;
+use rskim_core::Language;
+use serde::Serialize;
 
 use super::measure::{
     self, CommandLabel, CommandStatus, MeasureDecline, QuietPanicGuard, ReadMemo,
@@ -42,7 +44,7 @@ pub(super) const A3_BAR_PERCENT: u64 = 10;
 pub(super) const A4_BAR_PERCENT: u64 = 5;
 pub(super) const A5_BAR_PERCENT: u64 = 10;
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 pub(super) struct Counts {
     pub(super) files_read: usize,
     pub(super) files_skipped: usize,
@@ -63,7 +65,7 @@ pub(super) struct Counts {
     pub(super) commands_over_cap: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy, Serialize)]
 pub(super) struct Totals {
     pub(super) calls: usize,
     pub(super) results: usize,
@@ -74,10 +76,38 @@ pub(super) struct Totals {
     pub(super) saved_tokens: u64,
 }
 
+#[derive(Default, Serialize)]
+pub(super) struct AgentTotals {
+    pub(super) files_read: usize,
+    pub(super) calls: usize,
+    pub(super) results: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ReadKind {
+    Code,
+    Markdown,
+    Data,
+    Other,
+}
+
+impl ReadKind {
+    fn for_path(path: &Path) -> Self {
+        match Language::from_path(path) {
+            Some(Language::Markdown) => Self::Markdown,
+            Some(Language::Json | Language::Yaml | Language::Toml) => Self::Data,
+            Some(_) => Self::Code,
+            None => Self::Other,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Analysis {
     pub(super) counts: Counts,
     pub(super) sources_found: usize,
+    pub(super) agents: BTreeMap<&'static str, AgentTotals>,
+    pub(super) read_kinds: BTreeMap<ReadKind, Totals>,
     pub(super) commands: BTreeMap<(String, CommandStatus), Totals>,
     pub(super) families: BTreeMap<String, Totals>,
     pub(super) read_files: BTreeMap<PathBuf, Totals>,
@@ -196,11 +226,13 @@ pub(super) fn analyze(
     read_paths: bool,
     debug_paths: bool,
 ) -> Result<Analysis, PassPanicked> {
-    let guard = QuietPanicGuard::install();
-    let report = panic::catch_unwind(AssertUnwindSafe(|| {
+    guard_pass(|| {
+        let sources = session::discover_sources(agent_filter);
+        if sources.is_empty() {
+            return Analysis::default();
+        }
         let tokenizer_ready = crate::tokens::cl100k_is_ready();
         let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
-        let sources = session::discover_sources(agent_filter);
         run.report.sources_found = sources.len();
         let (units, readers) = list_sources(sources, filter, &mut run.report.counts);
         let (units, left_out) = select(
@@ -230,7 +262,13 @@ pub(super) fn analyze(
             read_snapshot(|| open_report_db(&path), |db| query_ledgers(db, ids))
         });
         run.report
-    }));
+    })
+}
+
+/// Keep the panic payload off stderr and restore the hook after the pass ends.
+pub(super) fn guard_pass<T>(pass: impl FnOnce() -> T) -> Result<T, PassPanicked> {
+    let guard = QuietPanicGuard::install();
+    let report = panic::catch_unwind(AssertUnwindSafe(pass));
     drop(guard);
     report.map_err(|_| PassPanicked)
 }
@@ -381,7 +419,7 @@ fn run_units(
                 run.report.session_paths.push((unit.agent, unit.file.path));
             }
             match tally {
-                Some(tally) => run.file(unit.file.session_id, tally),
+                Some(tally) => run.file(unit.agent, unit.file.session_id, tally),
                 None => run.report.counts.files_skipped += 1,
             }
         };
@@ -458,6 +496,13 @@ const NOT_SEPARABLE: u8 = 32;
 const COMMAND_OVER_CAP: u8 = 64;
 const MEASURED: u8 = 128;
 
+/// Keep Read kind in the same record space as the Bash status.
+enum PairKind {
+    Bash(CommandStatus),
+    Read(ReadKind),
+    Other,
+}
+
 struct PairRecord {
     id: u64,
     label: u32,
@@ -465,8 +510,7 @@ struct PairRecord {
     saved: u32,
     bytes: u32,
     measured_raw: u32,
-    family: ScanFamily,
-    status: CommandStatus,
+    kind: PairKind,
     flags: u8,
     decline: Option<MeasureDecline>,
 }
@@ -482,8 +526,7 @@ impl Default for PairRecord {
             saved: 0,
             bytes: 0,
             measured_raw: 0,
-            family: ScanFamily::Other,
-            status: CommandStatus::Unhandled,
+            kind: PairKind::Other,
             flags: 0,
             decline: None,
         }
@@ -547,7 +590,7 @@ impl Merge {
         self.pair_cap - self.pairs
     }
 
-    fn file(&mut self, id: Option<String>, tally: FileTally) {
+    fn file(&mut self, agent: AgentKind, id: Option<String>, tally: FileTally) {
         let counts = &mut self.report.counts;
         counts.files_read += 1;
         counts.bad_lines += tally.bad_lines;
@@ -565,12 +608,22 @@ impl Merge {
         }
         let mut paths = tally.paths;
         let mut rejected = Vec::new();
+        let mut calls = 0;
+        let mut results = 0;
         for (i, pair) in tally.pairs.into_iter().enumerate() {
             let label = &labels[pair.label as usize];
-            if !self.add(pair, label, paths.remove(&i)) {
+            let has_result = pair.has(RESULT);
+            if self.add(pair, label, paths.remove(&i)) {
+                calls += 1;
+                results += usize::from(has_result);
+            } else {
                 rejected.push(i);
             }
         }
+        let agent_totals = self.report.agents.entry(agent.cli_name()).or_default();
+        agent_totals.files_read += 1;
+        agent_totals.calls += calls;
+        agent_totals.results += results;
         tally.views.without(&rejected).merge(&mut self.report);
     }
 
@@ -599,9 +652,9 @@ impl Merge {
         counts.commands_over_cap += usize::from(pair.has(COMMAND_OVER_CAP));
         if let Some(decline) = pair.decline {
             counts.results_not_measured += 1;
-            match pair.family {
-                ScanFamily::Read => *self.report.read_declines.entry(decline).or_default() += 1,
-                ScanFamily::Bash => *self.report.bash_declines.entry(decline).or_default() += 1,
+            match pair.kind {
+                PairKind::Read(_) => *self.report.read_declines.entry(decline).or_default() += 1,
+                PairKind::Bash(_) => *self.report.bash_declines.entry(decline).or_default() += 1,
                 _ => {}
             }
             counts.unknown_read_prefixes +=
@@ -609,10 +662,10 @@ impl Merge {
             counts.interrupted_or_persisted +=
                 usize::from(decline == MeasureDecline::InterruptedOrPersisted);
         }
-        if pair.family == ScanFamily::Bash {
+        if let PairKind::Bash(status) = pair.kind {
             self.report
                 .commands
-                .entry((label.to_owned(), pair.status))
+                .entry((label.to_owned(), status))
                 .or_default()
                 .add(&pair);
             self.report.bash.add(&pair);
@@ -640,8 +693,9 @@ impl Merge {
                 .or_default()
                 .add(&pair);
         }
-        if pair.family == ScanFamily::Read {
+        if let PairKind::Read(kind) = pair.kind {
             self.report.read.add(&pair);
+            self.report.read_kinds.entry(kind).or_default().add(&pair);
             if let Some(path) = path {
                 self.report.read_files.entry(path).or_default().add(&pair);
             }
@@ -750,7 +804,6 @@ impl FileTally {
     ) {
         let mut record = PairRecord {
             id: id.unwrap_or_default(),
-            family: pair.family,
             ..PairRecord::default()
         };
         if id.is_some() {
@@ -772,7 +825,7 @@ impl FileTally {
                 if label_data.over_cap || command.is_none() {
                     record.flags |= COMMAND_OVER_CAP;
                 }
-                record.status = label_data.status;
+                record.kind = PairKind::Bash(label_data.status);
                 label = Some(label_data.label);
                 let marker = result.is_some_and(|result| {
                     has_marker(&result.text)
@@ -801,6 +854,7 @@ impl FileTally {
                 partial,
             } => {
                 self.views.read(pair.call_index, path_hash);
+                record.kind = PairKind::Read(ReadKind::for_path(Path::new(&file)));
                 if let Some(result) = result {
                     measured = Some(measure::measure_read(
                         Path::new(&file),
@@ -831,7 +885,7 @@ impl FileTally {
                     record.flags |= MEASURED;
                     record.measured_raw = tokens.raw as u32;
                     record.saved = tokens.saving() as u32;
-                    if record.family == ScanFamily::Read {
+                    if matches!(record.kind, PairKind::Read(_)) {
                         record.raw = record.measured_raw;
                     }
                 }
@@ -1122,7 +1176,11 @@ mod tests {
 
     fn record(family: ScanFamily, id: Option<u64>, raw: u32, flags: u8) -> PairRecord {
         PairRecord {
-            family,
+            kind: match family {
+                ScanFamily::Bash => PairKind::Bash(CommandStatus::Unhandled),
+                ScanFamily::Read => PairKind::Read(ReadKind::Other),
+                _ => PairKind::Other,
+            },
             id: id.unwrap_or_default(),
             raw,
             flags: flags | if id.is_some() { HASHED } else { 0 },
@@ -1344,7 +1402,7 @@ mod tests {
         std::fs::write(&file.path, text).unwrap();
         let tally = read_claude(&file, &root, true, false, 9, None).unwrap();
         let mut run = Merge::new(9, 9);
-        run.file(file.session_id, tally);
+        run.file(AgentKind::ClaudeCode, file.session_id, tally);
         let counts = run.report.counts;
         assert_eq!(
             (
@@ -1395,7 +1453,11 @@ mod tests {
         let store = RecordingStore::default();
         let mut run = Merge::new(9, 9);
         for id in [Some("safe"), None, Some("unsafe'"), Some("safe")] {
-            run.file(id.map(str::to_owned), FileTally::default());
+            run.file(
+                AgentKind::ClaudeCode,
+                id.map(str::to_owned),
+                FileTally::default(),
+            );
         }
         let result = finalize_join(&run.ids, |ids| match query_ledgers(&store, ids) {
             Ok(rows) => SnapshotRead::Rows(rows),

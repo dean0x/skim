@@ -13,6 +13,7 @@ pub(super) enum Detail {
 #[derive(Debug, Default)]
 pub(super) struct DiscoverArgs {
     pub(super) filter: TimeFilter,
+    pub(super) since_label: Option<String>,
     pub(super) agent_filter: Option<AgentKind>,
     pub(super) detail: Option<Detail>,
     pub(super) json_output: bool,
@@ -48,7 +49,8 @@ pub(super) fn parse_args(args: &[String]) -> anyhow::Result<DiscoverArgs> {
                         parsed.filter.since = Some(
                             parse_duration_ago(value)
                                 .map_err(|_| invalid("a duration such as 7d"))?,
-                        )
+                        );
+                        parsed.since_label = Some(value.trim().to_owned());
                     }
                     "--agent" => {
                         parsed.agent_filter = Some(
@@ -84,7 +86,7 @@ pub(super) fn parse_args(args: &[String]) -> anyhow::Result<DiscoverArgs> {
     Ok(parsed)
 }
 
-fn help_text() -> String {
+pub(super) fn help_text() -> String {
     let agents = AgentKind::all_supported()
         .iter()
         .map(AgentKind::cli_name)
@@ -97,7 +99,7 @@ fn help_text() -> String {
         --agent <name>         Select an agent: {agents}.\n\
         --session latest      Select the newest session.\n\
         --detail <section>    Show commands, families or files. Only files shows Read paths.\n\
-        --json                Print one JSON report.\n\
+        --json                Print one JSON line (version 2).\n\
         --debug               Show session paths on stderr. SKIM_DEBUG alone shows no paths.\n\
         --no-truncate         Do not cut Read paths. This has no effect outside --detail files.\n\
         --help, -h            Show this help.\n\n\
@@ -107,8 +109,51 @@ fn help_text() -> String {
     )
 }
 
-pub(super) fn print_help() {
-    println!("{}", help_text());
+/// Describe the closed flag set for shell completions.
+pub(in crate::cmd) fn command() -> clap::Command {
+    use clap::{Arg, ArgAction, Command, builder::PossibleValue};
+
+    let agents = AgentKind::all_supported().iter().map(|agent| {
+        let value = PossibleValue::new(agent.cli_name());
+        match agent {
+            AgentKind::ClaudeCode => value.alias("claude"),
+            AgentKind::CodexCli => value.alias("codex-cli"),
+            AgentKind::GeminiCli => value.alias("gemini-cli"),
+            AgentKind::CopilotCli => value.alias("copilot-cli"),
+            AgentKind::Cursor | AgentKind::Crush => value,
+        }
+    });
+    Command::new("discover")
+        .about("Measure possible token savings from session results")
+        .args_override_self(true)
+        .arg(
+            Arg::new("since")
+                .long("since")
+                .value_name("DURATION")
+                .value_parser(|value: &str| -> Result<String, &'static str> {
+                    parse_duration_ago(value)
+                        .map(|_| value.to_owned())
+                        .map_err(|_| "Expected a duration such as 7d.")
+                }),
+        )
+        .arg(
+            Arg::new("agent")
+                .long("agent")
+                .value_parser(clap::builder::PossibleValuesParser::new(agents)),
+        )
+        .arg(Arg::new("session").long("session").value_parser(["latest"]))
+        .arg(
+            Arg::new("detail")
+                .long("detail")
+                .value_parser(["commands", "families", "files"]),
+        )
+        .arg(Arg::new("json").long("json").action(ArgAction::SetTrue))
+        .arg(Arg::new("debug").long("debug").action(ArgAction::SetTrue))
+        .arg(
+            Arg::new("no-truncate")
+                .long("no-truncate")
+                .action(ArgAction::SetTrue),
+        )
 }
 
 #[cfg(test)]
@@ -117,6 +162,60 @@ mod tests {
 
     fn parse(args: &[&str]) -> anyhow::Result<DiscoverArgs> {
         parse_args(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn parse_args_and_command_are_in_sync() {
+        let mut cmd = command();
+        cmd.build();
+        let values = [
+            ("agent", "codex"),
+            ("session", "latest"),
+            ("since", "7d"),
+            ("detail", "files"),
+        ];
+        let switches = ["help", "json", "debug", "no-truncate"];
+        let advertised: std::collections::BTreeSet<_> = cmd
+            .get_arguments()
+            .filter_map(clap::Arg::get_long)
+            .collect();
+        let expected: std::collections::BTreeSet<_> = values
+            .iter()
+            .map(|(flag, _)| *flag)
+            .chain(switches)
+            .collect();
+        assert_eq!(advertised, expected);
+        for (flag, value) in values {
+            for args in [
+                vec![format!("--{flag}"), value.into()],
+                vec![format!("--{flag}={value}")],
+            ] {
+                let matches = cmd
+                    .clone()
+                    .try_get_matches_from(
+                        std::iter::once("discover").chain(args.iter().map(String::as_str)),
+                    )
+                    .unwrap();
+                assert_eq!(matches.get_one::<String>(flag).unwrap(), value);
+                assert!(parse_args(&args).is_ok());
+            }
+        }
+        for (flag, invalid) in [
+            ("agent", "unknown"),
+            ("session", "all"),
+            ("detail", "all"),
+            ("since", "abc"),
+        ] {
+            let arg = format!("--{flag}={invalid}");
+            assert!(
+                cmd.clone()
+                    .try_get_matches_from(["discover", &arg])
+                    .is_err()
+            );
+            assert!(parse(&[&arg]).is_err());
+        }
+        let args = parse(&["--json", "--debug", "--detail=files", "--no-truncate"]).unwrap();
+        assert!(args.json_output && args.debug_paths && args.no_truncate);
     }
 
     #[test]
