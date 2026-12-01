@@ -177,7 +177,7 @@ fn plain(rows: &mut Rows<'_>, sites: &mut Sites<'_>, prefix: &str) -> Result<()>
     }
     let delivered_at = Some(rows.index);
     rows.expect("```")?;
-    let mut item = sites.site(file, first, header)?;
+    let mut item = sites.site(file, first, line)?;
     item.span = Some(Span {
         first,
         last,

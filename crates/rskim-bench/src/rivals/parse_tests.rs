@@ -343,6 +343,16 @@ fn probe_plain_uses_range_to_read_body_even_with_fence_and_header() {
 }
 
 #[test]
+fn probe_lookup_needs_the_range_line_to_locate_a_declaration() {
+    let text = format!(
+        "{PROBE_HEAD}File: /clone/z.rs\nLines: 4-4\n```rs\nfn foo() {{}}\n```\nFound 1 search results\n{PROBE_FOOT}"
+    );
+    let items = parse(Arm::Probe, Class::Lookup, Some(0), &text, &[]).unwrap();
+    let line = items[0].stdout_line;
+    assert_eq!(text.lines().nth(line - 1), Some("Lines: 4-4"));
+}
+
+#[test]
 fn native_order_and_token_cut_follow_the_physical_probe_output() {
     let long = "word ".repeat(2400);
     let text = format!(
