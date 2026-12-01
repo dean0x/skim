@@ -19,6 +19,39 @@ mod fixture;
 use fixture::{Fixture, capture, json};
 
 #[test]
+fn run_recovers_its_journal_for_a_fresh_existing_clone() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new()?;
+    let sandbox = RivalSandbox::new()?;
+    let specs = load_corpora(&f.path("data/corpora.toml"))?;
+    let config = f.path("corpus/skim/.git/config");
+    let journal = f.path("corpus/skim.rivals-modes");
+    let original = fs::metadata(&config)?.permissions().mode();
+    let guard = CloneGuard::enter(&f.path("corpus"), &specs[0], &sandbox)?;
+    let protected = fs::metadata(&config)?.permissions();
+    assert_ne!(protected.mode(), original);
+    // Drop retains the real journal. Reapply one protected mode to model a crash.
+    drop(guard);
+    assert!(journal.is_file());
+    fs::set_permissions(&config, protected)?;
+    f.skim("", "exit 99")?;
+    let output = capture(f.cli("skim"))?;
+    let mode_after = fs::metadata(&config)?.permissions().mode();
+    fs::set_permissions(&config, fs::Permissions::from_mode(original))?;
+    assert_eq!(output.status.code(), Some(2));
+    f.no_reports();
+    let diagnostic = String::from_utf8(output.stderr)?;
+    assert!(
+        diagnostic.contains("previous run did not finish; modes restored, digests not proven"),
+        "{diagnostic}; mode before: {original:o}; mode after: {mode_after:o}"
+    );
+    assert!(!journal.exists());
+    assert_eq!(mode_after, original);
+    Ok(())
+}
+
+#[test]
 fn run_scores_the_verified_skim_copy_after_original_changes() -> Result<()> {
     let f = Fixture::new()?;
     let source = f.path("skim");
