@@ -448,6 +448,55 @@ fn test_discover_read_path_is_escaped_in_detail_files() {
 }
 
 #[test]
+fn test_discover_merges_equal_display_paths_before_counting_rows() {
+    let home = TempDir::new().unwrap();
+    let stem = "a".repeat(120);
+    let first = home.path().join(format!("{stem}x{stem}/note.rs"));
+    let second = home.path().join(format!("{stem}y{stem}/note.rs"));
+    let log = call("first", "Read", json!({"file_path": first}))
+        + &result("first", "1\tfn first() {}\n")
+        + &call("second", "Read", json!({"file_path": second}))
+        + &result("second", "1\tfn second() { let x = 42; }\n");
+    claude_session(home.path(), "paths.jsonl", &log);
+
+    let full = report(discover_cmd(home.path()).args(["--detail=files", "--no-truncate"]));
+    assert_eq!(full["counts"]["files"], json!({"total":2,"shown":2}));
+    let full_rows = full["files"].as_array().unwrap();
+    assert_eq!(full_rows.len(), 2);
+    assert_ne!(full_rows[0]["path"], full_rows[1]["path"]);
+
+    let detail = report(discover_cmd(home.path()).arg("--detail=files"));
+    assert_eq!(detail["counts"]["files"], json!({"total":1,"shown":1}));
+    let rows = detail["files"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    for key in [
+        "calls",
+        "results",
+        "bytes",
+        "raw_tokens",
+        "measured",
+        "measured_raw_tokens",
+        "saved_tokens",
+    ] {
+        let total = full_rows[0][key].as_u64().unwrap() + full_rows[1][key].as_u64().unwrap();
+        assert_eq!(rows[0][key], total, "{key}");
+    }
+    assert!(rows[0]["raw_tokens"].as_u64().unwrap() > 0);
+    let path = rows[0]["path"].as_str().unwrap();
+    let text = successful_text(
+        discover_cmd(home.path())
+            .arg("--detail=files")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(text.matches(path).count(), 1);
+    assert!(text.contains(&format!(
+        "{path}: 2 results; {} tokens; {} saved",
+        rows[0]["raw_tokens"], rows[0]["saved_tokens"]
+    )));
+}
+
+#[test]
 fn test_discover_unknown_agent_error() {
     let home = TempDir::new().unwrap();
     discover_cmd(home.path())

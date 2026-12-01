@@ -131,7 +131,7 @@ fn capped<T>(mut rows: Vec<T>, limit: usize) -> (Vec<T>, Count) {
     (rows, Count { total, shown })
 }
 
-fn token_order<'a, T>(rows: &mut [T], key: impl Fn(&T) -> (u64, &'a str)) {
+fn token_order<T>(rows: &mut [T], key: impl Fn(&T) -> (u64, &str)) {
     rows.sort_unstable_by(|a, b| {
         let (a_tokens, a_name) = key(a);
         let (b_tokens, b_name) = key(b);
@@ -147,6 +147,16 @@ fn status_name(status: CommandStatus) -> &'static str {
         CommandStatus::AlreadyCompact => "already compact",
         CommandStatus::ServedBySkim => "served by skim",
     }
+}
+
+fn add_totals(sum: &mut Totals, totals: &Totals) {
+    sum.calls += totals.calls;
+    sum.results += totals.results;
+    sum.bytes += totals.bytes;
+    sum.raw_tokens += totals.raw_tokens;
+    sum.measured += totals.measured;
+    sum.measured_raw_tokens += totals.measured_raw_tokens;
+    sum.saved_tokens += totals.saved_tokens;
 }
 
 /// Each label gets one row. Use the status with most tokens, then most calls.
@@ -165,13 +175,7 @@ fn command_rows(analysis: &Analysis, non_rewritable: bool) -> Vec<CommandRow<'_>
             *max = key;
             *chosen = *status;
         }
-        sum.calls += totals.calls;
-        sum.results += totals.results;
-        sum.bytes += totals.bytes;
-        sum.raw_tokens += totals.raw_tokens;
-        sum.measured += totals.measured;
-        sum.measured_raw_tokens += totals.measured_raw_tokens;
-        sum.saved_tokens += totals.saved_tokens;
+        add_totals(sum, totals);
     }
     let mut rows: Vec<_> = by_label
         .into_iter()
@@ -251,23 +255,17 @@ fn file_rows(
     args: &DiscoverArgs,
     home: Option<&Path>,
 ) -> (Vec<FileRow>, Count) {
-    let mut rows: Vec<_> = analysis.read_files.iter().collect();
-    rows.sort_unstable_by(|(a, a_totals), (b, b_totals)| {
-        b_totals
-            .raw_tokens
-            .cmp(&a_totals.raw_tokens)
-            .then_with(|| a.cmp(b))
-    });
-    let (rows, count) = capped(rows, DETAIL_ROWS);
-    (
-        rows.into_iter()
-            .map(|(path, totals)| FileRow {
-                path: display_report_path(path, home, args.no_truncate),
-                totals: *totals,
-            })
-            .collect(),
-        count,
-    )
+    let mut by_path: BTreeMap<_, Totals> = BTreeMap::new();
+    for (path, totals) in &analysis.read_files {
+        let path = display_report_path(path, home, args.no_truncate);
+        add_totals(by_path.entry(path).or_default(), totals);
+    }
+    let mut rows: Vec<_> = by_path
+        .into_iter()
+        .map(|(path, totals)| FileRow { path, totals })
+        .collect();
+    token_order(&mut rows, |row| (row.totals.raw_tokens, &row.path));
+    capped(rows, DETAIL_ROWS)
 }
 
 const READ_REASONS: &[(MeasureDecline, &str)] = &[
