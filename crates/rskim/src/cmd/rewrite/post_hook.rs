@@ -224,6 +224,15 @@ pub(crate) fn served_view(
     stdout: &str,
     stderr: &str,
 ) -> Result<ServedView, ViewDecline> {
+    served_view_with_tokenizer(command, stdout, stderr, crate::tokens::cl100k_is_ready)
+}
+
+fn served_view_with_tokenizer(
+    command: &str,
+    stdout: &str,
+    stderr: &str,
+    tokenizer_ready: impl FnOnce() -> bool,
+) -> Result<ServedView, ViewDecline> {
     let (tokens, has_operator_chars) = command_gates(command).map_err(|_| ViewDecline::Shape)?;
     if has_operator_chars || !command_is_plain(command, &tokens) {
         return Err(ViewDecline::Shape);
@@ -233,7 +242,7 @@ pub(crate) fn served_view(
     if !stdout_is_clean(stdout, stderr) {
         return Err(ViewDecline::Text);
     }
-    if !crate::tokens::cl100k_is_ready() {
+    if !tokenizer_ready() {
         return Err(ViewDecline::Tokenizer);
     }
     let (served, marker) = match tool {
@@ -797,19 +806,27 @@ mod tests {
     #[test]
     fn served_view_reports_each_gate_decline_in_order() {
         let cases = [
-            ("docker ps > out.txt", "\0", ViewDecline::Shape),
-            ("docker ps", "\0", ViewDecline::NoParser),
-            ("cargo test", "\0", ViewDecline::Text),
-            ("cargo test", "no tests here\n", ViewDecline::View),
+            ("docker ps > out.txt", "\0", false, ViewDecline::Shape),
+            ("docker ps", "\0", false, ViewDecline::NoParser),
+            ("cargo test", "\0", false, ViewDecline::Text),
+            (
+                "cargo test",
+                "no tests here\n",
+                false,
+                ViewDecline::Tokenizer,
+            ),
+            ("cargo test", "no tests here\n", true, ViewDecline::View),
             (
                 "cat main.rs",
                 "fn main() {}\n// a short comment below the code\nfn other() {}\n",
+                true,
                 ViewDecline::NoSaving,
             ),
         ];
-        for (command, stdout, expected) in cases {
+        for (command, stdout, ready, expected) in cases {
             assert_eq!(
-                served_view(command, stdout, "").expect_err("must decline"),
+                served_view_with_tokenizer(command, stdout, "", || ready)
+                    .expect_err("must decline"),
                 expected,
                 "{command}"
             );
