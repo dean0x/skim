@@ -3,5 +3,6 @@
 #[cfg(unix)]
 pub mod fetch;
 pub mod sandbox;
+pub mod tasks;
 #[cfg(unix)]
 pub mod tools;

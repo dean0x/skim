@@ -307,6 +307,7 @@ in this PR, file a ticket and ledger it (see [The ledger](#the-ledger-known_fail
    means a fresh clone.
 4. Update the ledger ids for that corpus from the new `report.json` (file tickets for new failures first), then
    bless.
+5. Update `rivals/tasks/<corpus>.toml` for the new pin. The offline rivals test fails until the task file matches the pin.
 
 The skim corpus is bumped only by hand, together with a bless. It never tracks the live tree. The golden entries
 of the skim corpus name files at its pin, so a path such as `crates/rskim/src/cmd/search/staleness.rs` can be a file
