@@ -11,7 +11,8 @@ use comfy_table::{ContentArrangement, Table};
 
 use super::session::{self, AgentKind, ToolInput, ToolInvocation, parse_duration_ago};
 
-#[allow(dead_code)] // consumed in phase 6
+#[allow(dead_code)] // consumed in phase 7
+mod analysis;
 mod measure;
 
 /// Run the discover subcommand.

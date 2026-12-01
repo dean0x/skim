@@ -41,7 +41,6 @@ impl CursorProvider {
         }
     }
 
-    #[allow(dead_code)] // consumed in phase 4
     pub(super) fn source(&self) -> SessionSource {
         SessionSource::CursorDb {
             path: self.db_path.clone(),
@@ -144,11 +143,14 @@ impl SessionProvider for CursorProvider {
 }
 
 /// List composer keys in one read snapshot. Report a database error as one skip.
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn discover_list(
     db_path: &Path,
     filter: &TimeFilter,
-) -> (Option<ReadOnlySqlite>, Vec<SessionFile>, SessionList) {
+) -> (
+    Option<ReadOnlySqlite>,
+    Vec<super::scan::ScanFile>,
+    SessionList,
+) {
     let list = || {
         let meta = db_path.metadata()?;
         anyhow::ensure!(meta.is_file() && meta.len() <= MAX_DB_SIZE);
@@ -163,14 +165,17 @@ pub(in crate::cmd) fn discover_list(
             // Keep the same snapshot for the key list and all subsequent reads.
             conn.execute_batch("BEGIN")?;
             let mut stmt = conn.prepare(
-                "SELECT key FROM cursorDiskKV WHERE key LIKE 'composer.%' ORDER BY key LIMIT 1000",
+                "SELECT key, coalesce(octet_length(value), 0) FROM cursorDiskKV
+                 WHERE key LIKE 'composer.%' ORDER BY key LIMIT 1000",
             )?;
+            // SQLite gets the byte count from metadata for TEXT and BLOB columns.
+            // The list does not fetch composer values.
             let rows = stmt.query_map([], |row| {
-                Ok(SessionFile {
+                Ok(super::scan::ScanFile {
                     path: db_path.to_owned(),
                     modified,
-                    agent: AgentKind::Cursor,
-                    session_id: row.get(0)?,
+                    size: row.get(1)?,
+                    session_id: Some(row.get(0)?),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -196,7 +201,6 @@ pub(in crate::cmd) fn discover_list(
 }
 
 /// Read at most `cap` bytes of one composer value on the same connection.
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn discover_read(
     db: &ReadOnlySqlite,
     key: &str,
@@ -488,11 +492,12 @@ mod tests {
         assert_eq!(
             files
                 .iter()
-                .map(|file| file.session_id.as_str())
+                .map(|file| file.session_id.as_deref().unwrap())
                 .collect::<Vec<_>>(),
             ["composer.a", "composer.b"]
         );
-        let calls = discover_read(&db.unwrap(), &files[1].session_id, 4096).unwrap();
+        let calls =
+            discover_read(&db.unwrap(), files[1].session_id.as_deref().unwrap(), 4096).unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].result.as_ref().unwrap().content, "test result: ok");
     }
@@ -530,7 +535,7 @@ mod tests {
         let cap = value.chars().count() as u64;
         for file in &files {
             assert_eq!(
-                discover_read(&db, &file.session_id, cap).unwrap_err(),
+                discover_read(&db, file.session_id.as_deref().unwrap(), cap).unwrap_err(),
                 SkipReason::OverCap
             );
         }
@@ -571,7 +576,7 @@ mod tests {
         assert_eq!(list.skipped, 0);
         assert_eq!(files.len(), 1);
         let db = db.unwrap();
-        let calls = discover_read(&db, &files[0].session_id, 4096).unwrap();
+        let calls = discover_read(&db, files[0].session_id.as_deref().unwrap(), 4096).unwrap();
         assert_eq!(calls[0].result.as_ref().unwrap().content, "test result: ok");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         drop(db);

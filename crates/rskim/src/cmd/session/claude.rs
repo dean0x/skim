@@ -46,7 +46,6 @@ impl ClaudeCodeProvider {
         }
     }
 
-    #[allow(dead_code)] // consumed in phase 4
     pub(super) fn source(&self) -> SessionSource {
         SessionSource::ClaudeFiles(SessionLayout {
             root: self.projects_dir.clone(),
@@ -394,7 +393,6 @@ const MAX_BASH_COMMAND_BYTES: usize = 64 * 1024;
 const MAX_PENDING_BYTES: usize = 48 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) struct ScanCaps {
     pub(crate) line_bytes: usize,
     pub(crate) pending_calls: usize,
@@ -410,7 +408,6 @@ impl Default for ScanCaps {
 }
 
 #[derive(Default)]
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) struct ScanCounts {
     pub(crate) bad_lines: usize,
     pub(crate) unmatched_results: usize,
@@ -419,7 +416,6 @@ pub(in crate::cmd) struct ScanCounts {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // consumed in phase 5
 pub(in crate::cmd) enum ScanFamily {
     Read,
     Bash,
@@ -432,7 +428,6 @@ pub(in crate::cmd) enum ScanFamily {
     Other,
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) enum ScanInput {
     Bash {
         command: Option<String>,
@@ -445,7 +440,6 @@ pub(in crate::cmd) enum ScanInput {
     Other,
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) struct ScanPair<'a> {
     pub(crate) id: String,
     pub(crate) call_index: usize,
@@ -455,7 +449,6 @@ pub(in crate::cmd) struct ScanPair<'a> {
     pub(crate) result: Option<ScanResult<'a>>,
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) struct ScanResult<'a> {
     pub(crate) text: Cow<'a, str>,
     pub(crate) is_error: bool,
@@ -514,7 +507,6 @@ fn read_scan_line(
 /// Emit results in transcript order. A call with no result is emitted when it
 /// cannot be paired, or at EOF in call order. The caller must not assume the
 /// combined sequence is in call order. The input stream must be size-bounded.
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn scan_claude_session(
     reader: impl BufRead,
     caps: ScanCaps,
@@ -878,7 +870,6 @@ impl ScanState {
     }
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn scan_hash(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);

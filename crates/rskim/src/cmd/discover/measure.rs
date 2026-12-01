@@ -22,7 +22,7 @@ const MAX_HEAD_BYTES: usize = 32;
 const MAX_READ_MEMO_ENTRIES: usize = 4096;
 const OTHER: &str = "(other)";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CommandStatus {
     Rewritable,
     RawByDesign,
@@ -173,7 +173,7 @@ pub(super) fn strip_read_prefixes(text: &str) -> Option<String> {
     Some(source)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ViewTokens {
     pub(super) raw: usize,
     pub(super) served: usize,
@@ -190,7 +190,7 @@ impl ViewTokens {
 }
 
 /// One fixed reason per declined result. Never retain the caught error or view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum MeasureDecline {
     ErrorResult,
     PartialRead,
@@ -219,6 +219,13 @@ struct ReadKey {
 /// One memo per session. Keep only measured counts and never cache a failure.
 #[derive(Default)]
 pub(super) struct ReadMemo(HashMap<ReadKey, (usize, usize)>);
+
+#[cfg(test)]
+impl ReadMemo {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
 
 type StructureResult = rskim_core::Result<(String, bool, Option<Vec<usize>>, bool)>;
 

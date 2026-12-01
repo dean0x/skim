@@ -14,7 +14,6 @@ pub(in crate::cmd) const MAX_PENDING_PER_FILE: usize = 100_000;
 const MAX_WALK_ENTRIES: usize = 100_000;
 const MAX_NESTED_DEPTH: usize = 3;
 
-#[allow(dead_code)] // consumed in phase 4
 pub(in crate::cmd) enum SessionSource {
     ClaudeFiles(SessionLayout),
     TextFiles {
@@ -28,7 +27,6 @@ pub(in crate::cmd) enum SessionSource {
     },
 }
 
-#[allow(dead_code)] // consumed in phase 4
 pub(in crate::cmd) struct SessionLayout {
     pub(crate) root: PathBuf,
     pub(crate) file_depth: usize,
@@ -37,7 +35,6 @@ pub(in crate::cmd) struct SessionLayout {
 }
 
 #[derive(Default)]
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) struct SessionList {
     pub(crate) canonical_root: Option<PathBuf>,
     pub(crate) files: Vec<ScanFile>,
@@ -46,7 +43,6 @@ pub(in crate::cmd) struct SessionList {
     pub(crate) entries_capped: bool,
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) struct ScanFile {
     pub(crate) path: PathBuf,
     pub(crate) modified: SystemTime,
@@ -55,7 +51,6 @@ pub(in crate::cmd) struct ScanFile {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // consumed in phase 3
 pub(in crate::cmd) enum SkipReason {
     Metadata,
     Open,
@@ -76,7 +71,6 @@ fn contained_path(path: &Path, canonical_root: &Path) -> Result<PathBuf, SkipRea
 }
 
 /// Check the parent before the open, then check the open handle before any read.
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn open_session_file(
     path: &Path,
     canonical_root: &Path,
@@ -98,12 +92,10 @@ pub(in crate::cmd) fn open_session_file(
 }
 
 /// Limit the stream to the bytes present at open, even if the file grows.
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn session_reader(file: File, size_at_open: u64) -> BufReader<Take<File>> {
     BufReader::new(file.take(size_at_open))
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn read_session_text(
     path: &Path,
     canonical_root: &Path,
@@ -124,7 +116,6 @@ pub(in crate::cmd) fn read_session_text(
         })
 }
 
-#[allow(dead_code)] // consumed in phase 6
 pub(in crate::cmd) fn list_files(layout: &SessionLayout, filter: &TimeFilter) -> SessionList {
     list_files_with_cap(layout, filter, MAX_WALK_ENTRIES)
 }

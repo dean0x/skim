@@ -15,11 +15,11 @@ mod gemini;
 pub(in crate::cmd) mod scan;
 pub(crate) mod types;
 
-#[allow(unused_imports)] // consumed in phase 5
-pub(in crate::cmd) use claude::ScanFamily;
-#[allow(unused_imports)] // consumed in phase 6
 pub(in crate::cmd) use claude::{
-    ScanCaps, ScanCounts, ScanInput, ScanPair, ScanResult, scan_claude_session, scan_hash,
+    ScanCaps, ScanFamily, ScanInput, ScanPair, ScanResult, scan_claude_session, scan_hash,
+};
+pub(in crate::cmd) use cursor::{
+    discover_list as discover_cursor_list, discover_read as discover_cursor_read,
 };
 
 #[allow(unused_imports)] // ToolResult used by learn.rs tests
@@ -102,7 +102,6 @@ pub(crate) fn get_providers(agent_filter: Option<AgentKind>) -> Vec<Box<dyn Sess
 /// Detect sources without opening session files.
 /// Read text sources through the bounded reader, not through `SessionProvider`.
 #[must_use]
-#[allow(dead_code)] // consumed in phase 6
 pub(crate) fn discover_sources(agent_filter: Option<AgentKind>) -> Vec<scan::SessionSource> {
     let kinds = match &agent_filter {
         Some(kind) => std::slice::from_ref(kind),
