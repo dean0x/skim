@@ -39,6 +39,11 @@ pub(super) const DISCOVER_MAX_RUN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const DISCOVER_MAX_THREADS: usize = 8;
 pub(super) const MAX_PAIRS_PER_RUN: usize = 2_000_000;
 pub(super) const MAX_LABELS_PER_RUN: usize = 4_096;
+const OTHER_LABEL: &str = "(other)";
+// Keep both fallback cases out of the file's intern table and within a 32-byte pair.
+const OTHER_LABEL_INDEX: u32 = u32::MAX;
+const OVER_CAP_LABEL_INDEX: u32 = u32::MAX - 1;
+const _: () = assert!(MAX_LABELS_PER_RUN <= OVER_CAP_LABEL_INDEX as usize);
 pub(super) const RERUN_WINDOW_CALLS: usize = 5;
 pub(super) const A3_BAR_PERCENT: u64 = 10;
 pub(super) const A4_BAR_PERCENT: u64 = 5;
@@ -451,6 +456,7 @@ fn run_units(
                     })
                     .collect()
             });
+            // Indexed collection keeps selection order, not worker completion order.
             for (unit, tally) in wave.into_iter().zip(tallies) {
                 complete(run, unit, tally);
             }
@@ -608,7 +614,10 @@ impl Merge {
         let mut calls = 0;
         let mut results = 0;
         for (i, pair) in tally.pairs.into_iter().enumerate() {
-            let label = &labels[pair.label as usize];
+            let label = match pair.label {
+                OTHER_LABEL_INDEX | OVER_CAP_LABEL_INDEX => OTHER_LABEL,
+                index => &labels[index as usize],
+            };
             let has_result = pair.has(RESULT);
             if self.add(pair, label, paths.remove(&i)) {
                 calls += 1;
@@ -635,14 +644,17 @@ impl Merge {
             return false;
         }
         self.pairs += 1;
-        let label = if label == "(other)" || self.labels.contains(label) {
+        let label = if pair.label == OVER_CAP_LABEL_INDEX {
+            counts.labels_over_cap += 1;
+            OTHER_LABEL
+        } else if label == OTHER_LABEL || self.labels.contains(label) {
             label
         } else if self.labels.len() < self.label_cap {
             self.labels.insert(label.to_owned());
             label
         } else {
             counts.labels_over_cap += 1;
-            "(other)"
+            OTHER_LABEL
         };
         counts.calls_without_result += usize::from(!pair.has(RESULT));
         counts.stdout_not_separable += usize::from(pair.has(NOT_SEPARABLE));
@@ -890,8 +902,17 @@ impl FileTally {
             }
         }
         let label = label.unwrap_or_else(|| measure::family_label(&pair.tool_name));
-        let next = self.labels.len() as u32;
-        record.label = *self.labels.entry(label).or_insert(next);
+        record.label = if label == OTHER_LABEL {
+            OTHER_LABEL_INDEX
+        } else if let Some(&index) = self.labels.get(&label) {
+            index
+        } else if self.labels.len() < MAX_LABELS_PER_RUN {
+            let index = self.labels.len() as u32;
+            self.labels.insert(label, index);
+            index
+        } else {
+            OVER_CAP_LABEL_INDEX
+        };
         if let Some(path) = path {
             self.paths.insert(self.pairs.len(), path);
         }
@@ -1218,6 +1239,74 @@ mod tests {
         }
         assert_eq!(run.report.bash_bar_tokens, 20);
         assert_eq!(run.report.counts.duplicates_dropped, 0);
+    }
+
+    #[test]
+    fn file_tally_bounds_labels_and_counts_overflow_as_other() {
+        let mut tally = FileTally::default();
+        let mut memo = ReadMemo::default();
+        let overflow = format!("Tool{MAX_LABELS_PER_RUN}");
+        let labels = (0..=MAX_LABELS_PER_RUN).map(|i| format!("Tool{i}")).chain([
+            overflow,
+            "Tool0".into(),
+            "invalid label".into(),
+        ]);
+        for (call_index, tool_name) in labels.enumerate() {
+            tally.record(
+                ScanPair {
+                    id: String::new(),
+                    call_index,
+                    family: ScanFamily::Other,
+                    input: ScanInput::Other,
+                    tool_name,
+                    result: None,
+                },
+                None,
+                false,
+                false,
+                &mut memo,
+            );
+        }
+        assert_eq!(tally.labels.len(), MAX_LABELS_PER_RUN);
+
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        run.file(AgentKind::ClaudeCode, None, tally);
+        assert_eq!(run.report.families["(other)"].calls, 3);
+        assert_eq!(run.report.families["Tool0"].calls, 2);
+        assert_eq!(run.report.counts.labels_over_cap, 2);
+    }
+
+    #[test]
+    fn pool_and_serial_merge_use_the_same_file_order_at_the_label_cap() {
+        let home = tempfile::tempdir().unwrap();
+        let units = || {
+            let make_unit = |name, time, label, count| {
+                let text = format!(
+                    "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"{label}\",\"input\":{{}}}}]}}}}\n"
+                )
+                .repeat(count);
+                let mut unit = unit(name, time, text.len() as u64);
+                unit.file.path = home.path().join(name);
+                std::fs::write(&unit.file.path, text).unwrap();
+                unit
+            };
+            // Give the first selected file more work so the later file can finish first.
+            let units = vec![
+                make_unit("older.jsonl", 1, "Older", 1),
+                make_unit("newer.jsonl", 2, "Newer", 1024),
+            ];
+            select(units, false, 2, DISCOVER_MAX_RUN_BYTES).0
+        };
+        let readers = [Reader::Claude(home.path().canonicalize().unwrap())];
+        let pool = thread_pool(2).unwrap();
+        for pool in [None, Some(&pool)] {
+            let mut run = Merge::new(MAX_PAIRS_PER_RUN, 1);
+            run_units(units(), &readers, pool, false, false, false, &mut run);
+            assert_eq!(run.report.families.len(), 2);
+            assert_eq!(run.report.families["Newer"].calls, 1024);
+            assert_eq!(run.report.families["(other)"].calls, 1);
+            assert_eq!(run.report.counts.labels_over_cap, 1);
+        }
     }
 
     #[test]
