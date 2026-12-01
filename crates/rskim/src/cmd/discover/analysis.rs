@@ -1,6 +1,8 @@
-//! Quiet report pass. The pool workspace estimate is 0.6 to 0.8 GiB:
-//! eight times (3 x MAX_LINE_BYTES + 3 x MAX_TRANSFORM_INPUT_BYTES + parse tree),
-//! up to 64 MiB for pair records and about 32 MiB for the run id set.
+//! Quiet report pass. The pool workspace estimate is about 888 MiB before
+//! parse trees and metadata. It includes up to eight workers, each with
+//! 3 x MAX_LINE_BYTES, 3 x MAX_TRANSFORM_INPUT_BYTES, and up to 48 MiB of
+//! pending Claude call data (MAX_PENDING_BYTES). It also includes up to 64 MiB
+//! for pair records and about 32 MiB for the run id set.
 //! One serial text unit needs up to 100 MiB plus its parse. File tallies
 //! also keep bounded label and view metadata. Optional path detail can retain
 //! path bytes from the selected files, up to the run byte budget.
