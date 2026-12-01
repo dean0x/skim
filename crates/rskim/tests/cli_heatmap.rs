@@ -4149,26 +4149,61 @@ fn create_lockfile_repo(dir: &Path) {
 }
 
 #[test]
-fn test_heatmap_card_names_the_default_filter_when_it_drops_all_commits() {
+fn test_heatmap_card_of_a_named_file_of_the_default_excludes_needs_no_flag() {
+    // #671: a file named on the command line gets its card although the
+    // default excludes match it. The ranked view still leaves it out, and a
+    // user `--exclude` still wins.
     let dir = tempfile::tempdir().expect("tempdir");
     create_lockfile_repo(dir.path());
-    let args = ["package-lock.json"];
+    let ts = recent_ts();
+    git_commit_files(
+        dir.path(),
+        &[
+            ("CHANGELOG.md", "# Changes\n"),
+            ("src/main.rs", "fn main() {}\n"),
+        ],
+        "docs: changes",
+        ts + 60,
+    );
+    git_commit(
+        dir.path(),
+        "CHANGELOG.md",
+        "# Changes\n- one\n",
+        "docs: one",
+        ts + 120,
+    );
 
-    let text = heatmap_stdout(dir.path(), &args);
+    let text = heatmap_stdout(dir.path(), &["CHANGELOG.md"]);
     assert_eq!(
-        card_lines(&text, "package-lock.json"),
-        ["package-lock.json: left out by the default excludes; --no-exclude keeps it"],
+        card_lines(&text, "CHANGELOG.md").first(),
+        Some(&"CHANGELOG.md: 2 commits"),
         "{text}"
     );
-    let json = heatmap_json_with(dir.path(), &args);
+    assert!(!text.contains("left out by"), "{text}");
+
+    let json = heatmap_json_with(dir.path(), &["package-lock.json"]);
     let card = &json["cards"][0];
     assert_eq!(card["path"], "package-lock.json");
-    assert_eq!(card["in_window"], false);
-    assert_eq!(card["excluded"], "default");
-    assert_eq!(json["window"]["commits_analyzed"], 0);
-    assert!(
-        !json.to_string().contains("not in history window"),
-        "{json}"
+    assert_eq!(card["in_window"], true);
+    assert_eq!(card["commits"], 1);
+    assert!(card.get("excluded").is_none(), "{card}");
+
+    let ranked = heatmap_json_with(dir.path(), &[]);
+    let paths: Vec<&str> = ranked["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert!(paths.contains(&"src/main.rs"), "{paths:?}");
+    assert!(!paths.contains(&"CHANGELOG.md"), "{paths:?}");
+    assert!(!paths.contains(&"package-lock.json"), "{paths:?}");
+
+    let text = heatmap_stdout(dir.path(), &["CHANGELOG.md", "--exclude", "CHANGELOG.md"]);
+    assert_eq!(
+        card_lines(&text, "CHANGELOG.md"),
+        ["CHANGELOG.md: left out by --exclude; remove the matching patterns to keep it"],
+        "{text}"
     );
 }
 

@@ -498,8 +498,15 @@ pub(crate) fn build_cards(
                     card_of(metrics, touched, caps),
                     large_commits_touching(touched),
                 ),
+                // A named target passes the default excludes (#671), so only
+                // `--exclude` can have left it out.
                 None => (
-                    Card::not_counted(shown_path(target), excludes.excluded_by(target)),
+                    Card::not_counted(
+                        shown_path(target),
+                        excludes
+                            .excluded_by(target)
+                            .filter(|reason| *reason == ExcludeReason::User),
+                    ),
                     0,
                 ),
             }

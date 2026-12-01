@@ -30,7 +30,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::analytics::{CommandType, RecordingContext};
 
 use args::{parse_args, print_help};
-use excludes::Excludes;
+use excludes::{ExcludeReason, Excludes};
 use git_source::{
     CliGitSource, GitDataSource, HeadEntry, HeadTree, NoToplevel, ParsedLog, disk_path,
 };
@@ -479,14 +479,27 @@ fn prepare_commits(
         return Ok(None);
     }
 
-    // Step 4: Apply exclusions
+    // Step 4: Apply exclusions. A card target that only the default set
+    // matches stays in, because the reader named it (#671); the ranked views
+    // and the other files keep the default excludes. `--exclude` still wins.
     let excludes = Excludes::new(config.no_exclude, &config.extra_excludes)?;
     let raw_commit_count = raw_commits.len();
     let mut commits = raw_commits;
-    for commit in &mut commits {
-        commit
-            .changed_files
-            .retain(|f| excludes.excluded_by(&f.path.to_string_lossy()).is_none());
+    {
+        let named: HashSet<&str> = match &config.targets {
+            FileTargets::Cards(targets) => targets.iter().map(String::as_str).collect(),
+            _ => HashSet::new(),
+        };
+        for commit in &mut commits {
+            commit.changed_files.retain(|f| {
+                let path = f.path_str();
+                match excludes.excluded_by(&path) {
+                    None => true,
+                    Some(ExcludeReason::Default) => named.contains(path.as_ref()),
+                    Some(ExcludeReason::User) => false,
+                }
+            });
+        }
     }
     // Remove commits that are now file-less after exclusion
     commits.retain(|c| !c.changed_files.is_empty());
@@ -2165,23 +2178,49 @@ mod tests {
     }
 
     #[test]
-    fn test_excluded_card_names_the_filter_and_preserves_the_window_count() {
+    fn test_a_named_file_of_the_default_excludes_gets_its_card() {
+        // #671: the reader named the file, so the default excludes do not
+        // apply to it. Its card counts its commits with no flag.
         let (result, cards, caps) = card_view(
-            vec![stub_commit(0, &["package-lock.json"])],
+            vec![
+                stub_commit(0, &["package-lock.json", "src/core.rs"]),
+                stub_commit(1, &["package-lock.json"]),
+            ],
             HeatmapArgs {
                 files: vec!["package-lock.json".into()],
                 ..HeatmapArgs::default()
             },
         );
         let rendered = render_cards_text(&result, &cards, caps);
-        assert_eq!(result.window.commits_analyzed, 0);
-        assert_eq!(
-            rendered.lines().last(),
-            Some("package-lock.json: left out by the default excludes; --no-exclude keeps it")
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line == "package-lock.json: 2 commits"),
+            "{rendered}"
         );
+        assert!(!rendered.contains("left out by"), "{rendered}");
         let json = serde_json::to_value(&cards.rows[0]).unwrap();
-        assert_eq!(json["in_window"], false);
-        assert_eq!(json["excluded"], "default");
+        assert_eq!(json["in_window"], true);
+        assert!(json.get("excluded").is_none());
+    }
+
+    #[test]
+    fn test_an_unnamed_file_of_the_default_excludes_stays_out_of_a_card() {
+        // Only the named file passes the default excludes: a lock file that
+        // shares a commit with the named file is not one of its partners.
+        let commits: Vec<_> = (0..4)
+            .map(|i| stub_commit(i, &["package-lock.json", "src/core.rs", "src/util.rs"]))
+            .collect();
+        let (result, cards, caps) = card_view(
+            commits,
+            HeatmapArgs {
+                files: vec!["src/core.rs".into()],
+                ..HeatmapArgs::default()
+            },
+        );
+        let rendered = render_cards_text(&result, &cards, caps);
+        assert!(rendered.contains("src/util.rs"), "{rendered}");
+        assert!(!rendered.contains("package-lock.json"), "{rendered}");
     }
 
     #[test]
