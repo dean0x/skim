@@ -4,10 +4,12 @@
 //! Cursor stores composer conversations in a `cursorDiskKV` table
 //! with JSON-encoded values keyed by `composer.*`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::SessionProvider;
+use super::scan::{SessionList, SessionSource, SkipReason};
 use super::types::*;
+use crate::analytics::{ReadOnlySqlite, open_sqlite_read_only};
 
 /// Maximum database file size: 100 MB.
 const MAX_DB_SIZE: u64 = 100 * 1024 * 1024;
@@ -36,6 +38,13 @@ impl CursorProvider {
             Some(Self { db_path })
         } else {
             None
+        }
+    }
+
+    #[allow(dead_code)] // consumed in phase 4
+    pub(super) fn source(&self) -> SessionSource {
+        SessionSource::CursorDb {
+            path: self.db_path.clone(),
         }
     }
 }
@@ -134,6 +143,84 @@ impl SessionProvider for CursorProvider {
     }
 }
 
+/// List composer keys in one read snapshot. Report a database error as one skip.
+#[allow(dead_code)] // consumed in phase 6
+pub(in crate::cmd) fn discover_list(
+    db_path: &Path,
+    filter: &TimeFilter,
+) -> (Option<ReadOnlySqlite>, Vec<SessionFile>, SessionList) {
+    let list = || {
+        let meta = db_path.metadata()?;
+        anyhow::ensure!(meta.is_file() && meta.len() <= MAX_DB_SIZE);
+        // Cursor has no reliable timestamp per composer row. Use the database mtime.
+        let modified = meta.modified()?;
+        if filter.since.is_some_and(|since| modified < since) {
+            return Ok(None);
+        }
+
+        let db = open_sqlite_read_only(db_path)?;
+        let mut files = db.read(|conn| {
+            // Keep the same snapshot for the key list and all subsequent reads.
+            conn.execute_batch("BEGIN")?;
+            let mut stmt = conn.prepare(
+                "SELECT key FROM cursorDiskKV WHERE key LIKE 'composer.%' ORDER BY key LIMIT 1000",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(SessionFile {
+                    path: db_path.to_owned(),
+                    modified,
+                    agent: AgentKind::Cursor,
+                    session_id: row.get(0)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        if filter.latest_only {
+            files.truncate(1);
+        }
+        Ok::<_, anyhow::Error>(Some((db, files)))
+    };
+
+    match list() {
+        Ok(Some((db, files))) => (Some(db), files, SessionList::default()),
+        Ok(None) => (None, Vec::new(), SessionList::default()),
+        Err(_) => (
+            None,
+            Vec::new(),
+            SessionList {
+                skipped: 1,
+                ..SessionList::default()
+            },
+        ),
+    }
+}
+
+/// Read at most `cap` bytes of one composer value on the same connection.
+#[allow(dead_code)] // consumed in phase 6
+pub(in crate::cmd) fn discover_read(
+    db: &ReadOnlySqlite,
+    key: &str,
+    cap: u64,
+) -> Result<Vec<ToolInvocation>, SkipReason> {
+    let cap = cap.min(MAX_DB_SIZE);
+    let (size, value): (u64, Option<String>) = db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT length(CAST(value AS BLOB)),
+                        CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN value END
+                 FROM cursorDiskKV WHERE key = ?1",
+                rusqlite::params![key, cap],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .map_err(|_| SkipReason::Provider)?;
+    if size > cap {
+        return Err(SkipReason::OverCap);
+    }
+    let value = value.ok_or(SkipReason::Provider)?;
+    parse_cursor_json_value(&value, key).map_err(|_| SkipReason::Provider)
+}
+
 // ============================================================================
 // SQLite queries (thin layer)
 // ============================================================================
@@ -181,6 +268,10 @@ fn query_single_key(db_path: &std::path::Path, key: &str) -> anyhow::Result<Opti
 // JSON parsing (business logic, fully testable without SQLite)
 // ============================================================================
 
+#[derive(Debug, thiserror::Error)]
+#[error("invalid JSON in Cursor session: {0}")]
+struct InvalidCursorJson(serde_json::Error);
+
 /// Parse a Cursor composer JSON value into tool invocations.
 ///
 /// The JSON structure has `composerData.conversations[].messages[]`
@@ -190,8 +281,7 @@ pub(super) fn parse_cursor_json_value(
     json_str: &str,
     session_id: &str,
 ) -> anyhow::Result<Vec<ToolInvocation>> {
-    let root: serde_json::Value = serde_json::from_str(json_str)
-        .map_err(|e| anyhow::anyhow!("invalid JSON in Cursor session: {e}"))?;
+    let root: serde_json::Value = serde_json::from_str(json_str).map_err(InvalidCursorJson)?;
 
     let conversations = match root
         .get("composerData")
@@ -365,6 +455,130 @@ fn map_cursor_tool(tool_name: &str, arguments: &serde_json::Value) -> ToolInput 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cursor_db(journal_mode: &str) -> (tempfile::TempDir, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("cursor.db")).unwrap();
+        conn.pragma_update(None, "journal_mode", journal_mode)
+            .unwrap();
+        conn.execute_batch("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value)")
+            .unwrap();
+        (dir, conn)
+    }
+
+    fn insert_session(conn: &rusqlite::Connection, key: &str, value: impl rusqlite::ToSql) {
+        conn.execute(
+            "INSERT INTO cursorDiskKV VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn discover_list_reads_keys_only() {
+        let (dir, writer) = cursor_db("delete");
+        insert_session(&writer, "composer.b", sample_json());
+        insert_session(&writer, "composer.a", &[0xffu8][..]);
+        insert_session(&writer, "other.key", sample_json());
+        drop(writer);
+
+        let (db, files, list) =
+            discover_list(&dir.path().join("cursor.db"), &TimeFilter::default());
+        assert_eq!(list.skipped, 0);
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["composer.a", "composer.b"]
+        );
+        let calls = discover_read(&db.unwrap(), &files[1].session_id, 4096).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].result.as_ref().unwrap().content, "test result: ok");
+    }
+
+    #[test]
+    fn discover_list_checks_the_size_before_a_query() {
+        let (dir, writer) = cursor_db("delete");
+        insert_session(&writer, "composer.session", sample_json());
+        let path = dir.path().join("cursor.db");
+        drop(writer);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_DB_SIZE + 4096)
+            .unwrap();
+        let (db, files, list) = discover_list(&path, &TimeFilter::default());
+        assert_eq!(list.skipped, 1);
+        assert!(db.is_none());
+        assert!(files.is_empty());
+        assert_eq!(query_composer_keys(&path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn discover_read_skips_a_value_over_the_cap() {
+        let (dir, writer) = cursor_db("delete");
+        let value = sample_json().replace("test result: ok", "ééé");
+        insert_session(&writer, "composer.session", &value);
+        insert_session(&writer, "composer.blob", value.as_bytes());
+        drop(writer);
+        let (db, files, list) =
+            discover_list(&dir.path().join("cursor.db"), &TimeFilter::default());
+        assert_eq!(list.skipped, 0);
+        let db = db.unwrap();
+        let cap = value.chars().count() as u64;
+        for file in &files {
+            assert_eq!(
+                discover_read(&db, &file.session_id, cap).unwrap_err(),
+                SkipReason::OverCap
+            );
+        }
+        let calls = discover_read(&db, "composer.session", value.len() as u64).unwrap();
+        assert_eq!(calls[0].result.as_ref().unwrap().content, "ééé");
+    }
+
+    #[test]
+    fn discover_open_skips_a_wal_without_shm() {
+        let (dir, writer) = cursor_db("wal");
+        insert_session(&writer, "composer.session", sample_json());
+        drop(writer);
+        let path = dir.path().join("cursor.db");
+        let wal = dir.path().join("cursor.db-wal");
+        std::fs::write(&wal, b"unavailable").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let (db, files, list) = discover_list(&path, &TimeFilter::default());
+        assert_eq!(list.skipped, 1);
+        assert!(db.is_none());
+        assert!(files.is_empty());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+        assert_eq!(std::fs::read(wal).unwrap(), b"unavailable");
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn discover_open_leaves_a_wal_database_without_sidecars_unchanged() {
+        let (dir, writer) = cursor_db("wal");
+        insert_session(&writer, "composer.session", sample_json());
+        drop(writer);
+        let path = dir.path().join("cursor.db");
+        let before = std::fs::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        assert_eq!(&before[18..20], &[2, 2]);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+
+        let (db, files, list) = discover_list(&path, &TimeFilter::default());
+        assert_eq!(list.skipped, 0);
+        assert_eq!(files.len(), 1);
+        let db = db.unwrap();
+        let calls = discover_read(&db, &files[0].session_id, 4096).unwrap();
+        assert_eq!(calls[0].result.as_ref().unwrap().content, "test result: ok");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        drop(db);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
 
     // ---- JSON parsing tests (no SQLite needed) ----
 
