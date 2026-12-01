@@ -18,7 +18,7 @@ use crate::analytics::{
     AnalyticsDb, AnalyticsStore, Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats,
     PricingModel, SessionStats, SnapshotRead, file_command_key, open_report_db, read_snapshot,
 };
-use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line};
+use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line, safe_label};
 use crate::cmd::session::types::parse_duration_ago;
 use crate::output::escape_text;
 use crate::tokens;
@@ -608,14 +608,6 @@ fn render_json(
     };
     writeln!(w, "{}", serde_json::to_string(&envelope)?)?;
     Ok(())
-}
-
-fn safe_label(label: &str) -> &str {
-    if super::session_sidecar::is_safe_marker_tool(label) {
-        label
-    } else {
-        "(other)"
-    }
 }
 
 // ============================================================================
