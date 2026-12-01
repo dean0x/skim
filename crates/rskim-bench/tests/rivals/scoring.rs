@@ -85,6 +85,60 @@ exit 1
     Ok(())
 }
 
+#[test]
+fn rg_scope_check_excludes_only_ignored_truth_and_refuses_extra_lines() -> Result<()> {
+    let f = Fixture::with_ignored_site(true)?;
+    let hash = f.script("tools/rg/rg", "ripgrep fixture", "", r#"
+for arg; do
+    if [ "$arg" = -- ]; then shift; break; fi
+    shift
+done
+case "$1" in
+    multi_1) line=11 ;;
+    multi_3) line=1 ;;
+    *) printf '%s\n' '{"type":"summary","data":{"stats":{"matched_lines":0,"matches":0}}}'; exit 1 ;;
+esac
+printf '%s\n' '{"type":"begin","data":{"path":{"text":"a.rs"}}}'
+printf '{"type":"match","data":{"path":{"text":"a.rs"},"lines":{"text":"fixture"},"line_number":%s}}\n' "$line"
+printf '%s\n' '{"type":"end","data":{"path":{"text":"a.rs"}}}'
+printf '%s\n' '{"type":"summary","data":{"stats":{"matched_lines":1,"matches":1}}}'
+"#)?;
+    let pins = f.pin_rg(&hash, "ripgrep fixture")?;
+    f.run_pinned(&pins, &[Arm::Rg])?;
+    let report = json(&f.path("out/rivals.json"))?;
+    let rows = report["rows"].as_array().context("missing trial rows")?;
+    let checks: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.get("rg_scope_check"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        serde_json::Value::Array(checks),
+        serde_json::json!([
+            {"missing":0,"extra":0}, {"missing":1,"extra":0}, {"missing":1,"extra":1}
+        ])
+    );
+    let passing = rows
+        .iter()
+        .find(|row| row["query"] == "multi_1")
+        .context("missing multi_1 row")?;
+    assert_eq!(
+        passing["scores"]["metrics"]["all sites line recall"]["mean"],
+        0.5
+    );
+    let note = "Scope check excludes 1 truth site.";
+    let site = "Excluded truth site: skim / multi_1 / ignored.rs:1";
+    let notes = report["arms"]["rg"]["notes"]
+        .as_array()
+        .context("missing rg notes")?;
+    assert!(notes.iter().any(|n| n == note));
+    assert!(notes.iter().any(|n| n == site));
+    let md = fs::read_to_string(f.path("out/rivals.md"))?;
+    assert!(md.contains(note));
+    assert!(md.contains("ignored.rs:1"));
+    Ok(())
+}
+
 fn stable_reports(f: &Fixture) -> Result<(String, String)> {
     let data = fs::read_to_string(f.path("out/rivals.json"))?;
     let md = fs::read_to_string(f.path("out/rivals.md"))?;

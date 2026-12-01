@@ -1,6 +1,6 @@
 //! Verify inputs, run one trial per selected arm and task, and publish only after clone checks.
 
-use std::{io, path::Path, process::Stdio, time::Instant};
+use std::{collections::BTreeSet, io, path::Path, process::Stdio, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use rskim_research::clone::output_with_timeout_capped;
@@ -9,9 +9,10 @@ use super::{
     arms::{Arm, Class, Invocation, Language, VerifiedArm},
     parse::{ArmError, SkimHolderExclusions, parse_output},
     report::{Case, Provenance, Report, Trial, clear_outputs, write_outputs},
+    rg_scope,
     sandbox::{CloneGuard, RivalSandbox},
     score::score,
-    tasks::TaskFile,
+    tasks::{TaskFile, Truth},
     tokens::measure,
     tools::{Platform, ToolArm, ToolPins, VerifiedSkim, VerifiedTool},
 };
@@ -79,17 +80,23 @@ fn run_with_pins(options: &Run<'_>, pins: impl FnOnce() -> Result<ToolPins>) -> 
             &golden,
         )?;
         provenance.record_corpus(&spec, &tasks)?;
-        let (clone, universe) =
+        let (clone, (universe, ignored)) =
             CloneGuard::enter_after(options.corpus_dir, &spec, &sandbox, |root| {
                 let universe = text_universe(root, &git).context("load verified text universe")?;
                 tasks.verify(&universe)?;
-                Ok(universe)
+                let ignored = if selected.contains(&Arm::Rg) {
+                    rg_scope::ignored_paths(&tasks, root, &sandbox)?
+                } else {
+                    BTreeSet::new()
+                };
+                Ok((universe, ignored))
             })?;
         let work = CorpusTrials {
             spec: &spec,
             lang,
             root: clone.root(),
             universe: &universe,
+            ignored: &ignored,
         };
         let result = work.run(&tasks, &tools, &mut trials);
         // Always take the checked restore path, even after an error. A clone
@@ -172,6 +179,7 @@ struct CorpusTrials<'a> {
     lang: Language,
     root: &'a Path,
     universe: &'a TextUniverse,
+    ignored: &'a BTreeSet<&'a str>,
 }
 
 impl CorpusTrials<'_> {
@@ -189,10 +197,14 @@ impl CorpusTrials<'_> {
                 let capture =
                     output_with_timeout_capped(command, arm.name(), TIMEOUT_SECS, OUTPUT_BYTES);
                 let duration = start.elapsed();
+                let mut scope = None;
                 let outcome = match capture {
                     Ok(output) => {
                         match parse_output(&invocation, self.root, self.universe, &output) {
                             Ok(answer) => {
+                                if let (Arm::Rg, Truth::Multi { sites }) = (arm, task.truth()) {
+                                    scope = Some(rg_scope::check(sites, &answer, self.ignored));
+                                }
                                 let counts = measure(&output.stdout, &output.stderr)?;
                                 Ok((
                                     score(arm, task, &answer, counts.stdout, &excluded),
@@ -211,7 +223,7 @@ impl CorpusTrials<'_> {
                     }
                     Err(error) => return Err(error).context("arm execution failed"),
                 };
-                trials.push(Trial::new(case.clone(), arm, outcome, duration));
+                trials.push(Trial::new(case.clone(), arm, outcome, duration).with_rg_scope(scope));
             }
         }
         Ok(())

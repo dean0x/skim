@@ -149,6 +149,15 @@ pub struct Trial {
     arm: Arm,
     outcome: Result<(Score, usize), ArmError>,
     duration: Duration,
+    rg_scope_check: Option<RgScopeCheck>,
+}
+
+#[derive(Serialize)]
+pub(super) struct RgScopeCheck {
+    pub(super) missing: usize,
+    pub(super) extra: usize,
+    #[serde(skip)]
+    pub(super) excluded: Vec<(String, u32)>,
 }
 
 impl Trial {
@@ -165,7 +174,13 @@ impl Trial {
             arm,
             outcome,
             duration,
+            rg_scope_check: None,
         }
+    }
+
+    pub(super) fn with_rg_scope(mut self, check: Option<RgScopeCheck>) -> Self {
+        self.rg_scope_check = check;
+        self
     }
 }
 
@@ -175,7 +190,7 @@ struct ArmHeader {
     #[serde(flatten)]
     version: Option<Version>,
     order: &'static str,
-    notes: &'static [&'static str],
+    notes: Vec<String>,
     arm_errors: usize,
 }
 
@@ -409,6 +424,8 @@ struct TaskRow {
     arm_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scores: Option<Panel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rg_scope_check: Option<RgScopeCheck>,
 }
 
 #[derive(Serialize)]
@@ -449,7 +466,16 @@ impl Report {
         let mut rows = Vec::with_capacity(ordered.len());
         let mut latency_info = Vec::with_capacity(ordered.len());
         let mut errors = BTreeMap::<Arm, usize>::new();
-        for ((case, arm), (outcome, duration)) in ordered {
+        let mut rg_exclusions = Vec::new();
+        for ((case, arm), (outcome, duration, rg_scope_check)) in ordered {
+            if let Some(check) = &rg_scope_check {
+                for (path, line) in &check.excluded {
+                    rg_exclusions.push(format!(
+                        "Excluded truth site: {} / {} / {path}:{line}",
+                        case.corpus, case.query
+                    ));
+                }
+            }
             latency_info.push(Latency {
                 case: case.clone(),
                 arm: arm.name(),
@@ -475,6 +501,7 @@ impl Report {
                 arm: arm.name(),
                 arm_error,
                 scores,
+                rg_scope_check,
             });
         }
         let seen = tables(SEEN, &provenance, &pools);
@@ -483,13 +510,21 @@ impl Report {
             .into_iter()
             .map(|arm| {
                 let version = provenance.arms.remove(&arm);
+                let mut notes: Vec<_> = arm.notes().iter().map(|s| (*s).to_owned()).collect();
+                if arm == Arm::Rg && version.is_some() {
+                    notes.push("The scope check uses git check-ignore --no-index. Native scores retain all truth sites.".into());
+                    let n = rg_exclusions.len();
+                    let noun = if n == 1 { "site" } else { "sites" };
+                    notes.push(format!("Scope check excludes {n} truth {noun}."));
+                    notes.append(&mut rg_exclusions);
+                }
                 (
                     arm.name(),
                     ArmHeader {
                         status: if version.is_some() { "run" } else { "not run" },
                         version,
                         order: arm.order(),
-                        notes: arm.notes(),
+                        notes,
                         arm_errors: errors.get(&arm).copied().unwrap_or(0),
                     },
                 )
@@ -529,7 +564,12 @@ impl Report {
     }
 }
 
-type Trials = BTreeMap<(Case, Arm), (Result<(Score, usize), ArmError>, Duration)>;
+type TrialOutcome = (
+    Result<(Score, usize), ArmError>,
+    Duration,
+    Option<RgScopeCheck>,
+);
+type Trials = BTreeMap<(Case, Arm), TrialOutcome>;
 
 fn order_trials(provenance: &Provenance, trials: Vec<Trial>) -> Result<Trials> {
     let mut ordered = BTreeMap::new();
@@ -538,6 +578,7 @@ fn order_trials(provenance: &Provenance, trials: Vec<Trial>) -> Result<Trials> {
         arm,
         outcome,
         duration,
+        rg_scope_check,
     } in trials
     {
         ensure!(
@@ -546,7 +587,7 @@ fn order_trials(provenance: &Provenance, trials: Vec<Trial>) -> Result<Trials> {
         );
         match ordered.entry((case, arm)) {
             Entry::Vacant(entry) => {
-                entry.insert((outcome, duration));
+                entry.insert((outcome, duration, rg_scope_check));
             }
             Entry::Occupied(_) => anyhow::bail!("duplicate rival trial"),
         }
@@ -654,7 +695,7 @@ fn render(report: &Report) -> String {
     }
     md.push_str("\n## Arm notes\n");
     for (arm, header) in &report.arms {
-        for note in header.notes {
+        for note in &header.notes {
             md.push_str(&format!("\n- {arm}: {}\n", escape(note)));
         }
     }

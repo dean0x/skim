@@ -29,13 +29,22 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Result<Self> {
+        Self::with_ignored_site(false)
+    }
+
+    pub fn with_ignored_site(ignored: bool) -> Result<Self> {
         let fixture = Self {
             dir: tempfile::tempdir()?,
         };
         let repo = FixtureRepo::new();
-        let (source, golden) = documents()?;
+        let (source, golden) = documents(ignored)?;
         repo.write("a.rs", source);
         repo.write("b.rs", "fn clash() {}\n");
+        if ignored {
+            repo.write(".gitignore", "ignored.rs\n");
+            repo.write("ignored.rs", "// multi_1\n");
+            repo.git(&["add", "-f", "--", "ignored.rs"]);
+        }
         let sha = repo.commit_all("comparison fixture");
         let root = fixture.path("corpus/skim");
         let mut clone = fixture.git();
@@ -170,7 +179,7 @@ pub fn json(path: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-fn documents() -> Result<(String, String)> {
+fn documents(ignored: bool) -> Result<(String, String)> {
     let mut source = String::new();
     let mut golden = String::new();
     for i in 1..=10 {
@@ -183,9 +192,14 @@ fn documents() -> Result<(String, String)> {
     for i in 1..=3 {
         let line = 10 + i;
         writeln!(source, "fn multi_{i}() {{}}")?;
+        let extra_site = if i == 1 && ignored {
+            ", { path = 'ignored.rs', line = 1, role = 'comment' }"
+        } else {
+            ""
+        };
         writeln!(
             golden,
-            "[[refs]]\nid = 'skim-R{i:02}'\nquery = 'multi_{i}'\norigin = 'seed'\ndef = {{ path = 'a.rs', line = {line} }}\nsites = [{{ path = 'a.rs', line = {line}, role = 'def' }}]"
+            "[[refs]]\nid = 'skim-R{i:02}'\nquery = 'multi_{i}'\norigin = 'seed'\ndef = {{ path = 'a.rs', line = {line} }}\nsites = [{{ path = 'a.rs', line = {line}, role = 'def' }}{extra_site}]"
         )?;
     }
     writeln!(source, "fn clash() {{}}\nfn caller() {{ clash(); }}")?;

@@ -104,7 +104,7 @@ impl RivalSandbox {
     }
 
     #[cfg(unix)]
-    fn git_command(&self) -> Command {
+    pub(super) fn git_command(&self) -> Command {
         use crate::scoreboard::universe::GitIsolation;
 
         let mut cmd = Command::new("/usr/bin/git");

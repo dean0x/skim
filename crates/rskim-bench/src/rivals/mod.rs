@@ -10,6 +10,8 @@ pub mod parse;
 pub mod pipeline;
 #[cfg(unix)]
 pub mod report;
+#[cfg(unix)]
+mod rg_scope;
 pub mod sandbox;
 #[cfg(unix)]
 pub mod score;
