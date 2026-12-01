@@ -763,19 +763,24 @@ fn directory_glob_and_explicit_file_list_are_bounded() {
 }
 
 #[test]
-fn warm_default_read_replays_the_cold_bound_even_after_content_changes() {
+fn warm_default_read_replays_the_bound_only_for_unchanged_content() {
     let (home, file) = fixture("cached.rs", &functions(100, true));
     let mtime = fs::metadata(&file).unwrap().modified().unwrap();
     let cold = run(home.path(), &file, &[]);
     bounded(&cold);
-    fs::write(&file, "pub fn replaced() {}\n").unwrap();
+    assert_eq!(run(home.path(), &file, &[]), cold);
+
+    let replacement = "pub fn replaced() {}\n";
+    fs::write(&file, replacement).unwrap();
     fs::File::options()
         .write(true)
         .open(&file)
         .unwrap()
         .set_modified(mtime)
         .unwrap();
-    assert_eq!(run(home.path(), &file, &[]), cold);
+    let updated = run(home.path(), &file, &[]);
+    assert_eq!(updated.out, replacement);
+    assert!(updated.err.is_empty());
 }
 
 #[test]

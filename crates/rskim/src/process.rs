@@ -397,8 +397,8 @@ fn prospective_view_notice<'a>(
 /// that 34-byte difference straddles the guard's threshold.
 ///
 /// The **absolute** length is used, not the differential: the bound-vs-raw
-/// branch in [`prospective_view_notice`] is a pure function of `trunc` (already
-/// keyed) and the file content (pinned by path + mtime, already keyed), so it
+/// branch in [`prospective_view_notice`] is a pure function of `trunc` and the
+/// source content, which are both in the key, so it
 /// can never produce a collision. Using the absolute length can at worst split
 /// one output across two keys — extra work, never wrong bytes.
 ///
@@ -414,87 +414,63 @@ fn view_notice_cache_bytes(absolute: Option<&str>) -> usize {
     absolute.map_or(0, str::len)
 }
 
+/// The language a read of `path` uses: the `--language` override, then the
+/// extension, then a shebang in `contents`. The transform, the cache read key
+/// and the cache write key all take it from here, so a read with one language
+/// never serves an entry that another language wrote (#668).
+fn effective_language(path: &Path, contents: &str, options: &ProcessOptions) -> Option<Language> {
+    options
+        .explicit_lang
+        .or_else(|| detect_language_from_path(path))
+        .or_else(|| detect_language_from_shebang(contents))
+}
+
 /// Try to return a result from cache, handling token recount when needed.
 ///
 /// Returns `Some(ProcessResult)` on cache hit, `None` on cache miss.
-/// When stats are requested but the cached entry lacks token counts,
-/// the original file is read to compute them on the fly.
+/// If stats are requested but the entry lacks token counts, count them from
+/// the source text and the cached output.
 ///
 /// `notice_bytes` is [`view_notice_cache_bytes`] of the marker the caller
 /// built once for this read — the SAME number the cache write will use, which
 /// is the whole point of passing it in rather than re-deriving it here.
 fn try_cached_result(
     path: &Path,
+    contents: &str,
     options: &ProcessOptions,
     notice_bytes: usize,
-) -> anyhow::Result<Option<ProcessResult>> {
+) -> Option<ProcessResult> {
     if !options.use_cache {
-        return Ok(None);
+        return None;
     }
 
-    let Some(hit) = cache::read_cache(&cache::CacheKeyParams {
+    let language = effective_language(path, contents, options);
+    let hit = cache::read_cache(&cache::CacheKeyParams {
         path,
+        source: contents,
+        language,
         mode: options.mode,
         trunc: options.trunc,
         line_numbers: options.line_numbers,
         notice_bytes,
         symbol: None,
-    }) else {
-        return Ok(None);
-    };
+    })?;
 
-    // If the cache entry was written without token counts, read the original
-    // file and count tokens for both source and output -- but only when
-    // --show-stats is active. Analytics background threads handle their own
-    // token counting, so we don't erode cache speedup for analytics alone.
-    //
-    // Also read the raw file when a hook-rewrite origin tag is present so the
-    // transparency marker can compare cached content against raw bytes.
     let needs_recount = hit.original_tokens.is_none() && options.show_stats;
-    let origin_active = crate::output::rewrite_origin().is_some();
-    let needs_raw_read = needs_recount || origin_active;
-
-    // consistency-2: use the `view_differs` value stored in the cache record when
-    // available (written from the authoritative byte comparison in process_file).
-    // Fall back to mode-inference only for old cache entries that pre-date the field.
-    // Mode-inference (`mode != Mode::Full`) is wrong when the ADR-001 guardrail chose
-    // to serve raw bytes: the cached content IS the raw file, so view_differs is false,
-    // but mode-inference would say true (causing the transparency marker to fire on a
-    // byte-identical warm hit but not on the cold hit — inconsistent behaviour).
-    let cache_hit_view_differs = hit.view_differs.unwrap_or(options.mode != Mode::Full);
-
-    let (orig_tokens, trans_tokens, view_differs) = if needs_raw_read {
-        match read_and_validate(path) {
-            Ok(contents) => {
-                let (orig, trans) = if needs_recount {
-                    tokens::count_token_pair(&contents, &hit.content)
-                } else {
-                    (hit.original_tokens, hit.transformed_tokens)
-                };
-                // Use the stored view_differs when available.  When missing (old cache
-                // entry), compare bytes — the file is in hand and this is the
-                // authoritative check regardless of origin_active (consistency-2).
-                let differs = hit.view_differs.unwrap_or_else(|| hit.content != contents);
-                (orig, trans, differs)
-            }
-            Err(e) => {
-                if needs_recount {
-                    // Token recount failure is a hard error.
-                    return Err(e);
-                }
-                // Read needed only for the transparency marker; default to
-                // view_differs=true (conservative — a false positive is safe,
-                // a false negative would be the incident class).
-                (hit.original_tokens, hit.transformed_tokens, true)
-            }
-        }
+    let (orig_tokens, trans_tokens) = if needs_recount {
+        tokens::count_token_pair(contents, &hit.content)
     } else {
-        (
-            hit.original_tokens,
-            hit.transformed_tokens,
-            cache_hit_view_differs,
-        )
+        (hit.original_tokens, hit.transformed_tokens)
     };
+    // Use the stored comparison, made before Skim added line numbers.
+    // Keep the fallback for entries that do not contain `view_differs`.
+    let view_differs = hit.view_differs.unwrap_or_else(|| {
+        if needs_recount || crate::output::rewrite_origin().is_some() {
+            hit.content != contents
+        } else {
+            options.mode != Mode::Full
+        }
+    });
 
     // A stored outcome is not an authority for the output limit. Validate the
     // final cached bytes and rebuilt notice before a default read can serve them.
@@ -502,30 +478,25 @@ fn try_cached_result(
         let count =
             hit.content.chars().count() + notice_chars(options.mode, view_differs, hit.bound);
         if count >= limit || !crate::output::within_output_limit(count) {
-            return Ok(None);
+            return None;
         }
     }
 
-    // Effective language for a cache hit: explicit override wins, else detect from path.
-    let cache_lang = options
-        .explicit_lang
-        .or_else(|| detect_language_from_path(path));
-
-    Ok(Some(ProcessResult {
+    Some(ProcessResult {
         output: hit.content,
         original_tokens: orig_tokens,
         transformed_tokens: trans_tokens,
         guardrail_triggered: false,
         // No guard ran on THIS invocation; the `false` above is a default, not
         // a verdict, and the cached bytes may well be the raw file the guard
-        // elected at write time (see the `cache_hit_view_differs` note above).
+        // elected at write time (the stored `view_differs` says which).
         served: None,
         parse_tier: None, // tier was not recorded at cache-write time
-        language: cache_lang,
+        language,
         stdin_raw: None,
         view_differs,
         bound: hit.bound,
-    }))
+    })
 }
 
 /// Read a file and validate it doesn't exceed the maximum input size.
@@ -1649,11 +1620,11 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
     let view_notice = view_notice_absolute(&options);
     let notice_bytes = view_notice_cache_bytes(view_notice.as_deref());
 
-    if let Some(result) = try_cached_result(path, &options, notice_bytes)? {
+    let contents = read_and_validate(path)?;
+    if let Some(result) = try_cached_result(path, &contents, &options, notice_bytes) {
         return Ok(result);
     }
 
-    let contents = read_and_validate(path)?;
     let (result, mode_used, has_errors, line_map, degraded) =
         run_transform(&contents, path, &options)?;
 
@@ -1661,10 +1632,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
     // override, then extension, then a shebang sniff.  `None` means detection
     // failed, which drives both the degrade notice below and the comment prefix
     // of the post-guardrail elision marker.
-    let language = options
-        .explicit_lang
-        .or_else(|| detect_language_from_path(path))
-        .or_else(|| detect_language_from_shebang(&contents));
+    let language = effective_language(path, &contents, &options);
 
     // In debug mode, report why the transform returns raw text.
     // The language is unknown, or the input reaches a size or nesting cap.
@@ -1827,6 +1795,8 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
         let _ = cache::write_cache(&cache::CacheWriteParams {
             key: cache::CacheKeyParams {
                 path,
+                source: &contents,
+                language,
                 mode: options.mode,
                 trunc: options.trunc,
                 line_numbers: options.line_numbers,
@@ -1900,8 +1870,11 @@ pub(crate) fn process_symbol_file(
         symbol::require_supported(language, path)?;
     }
 
+    let contents = read_and_validate(path)?;
     let key = cache::CacheKeyParams {
         path,
+        source: &contents,
+        language: known_language.or_else(|| detect_language_from_shebang(&contents)),
         mode: Mode::Full,
         trunc: options.trunc,
         line_numbers: options.line_numbers,
@@ -1913,12 +1886,11 @@ pub(crate) fn process_symbol_file(
     };
 
     if options.use_cache
-        && let Some(read) = cached_symbol_read(&key, path, options.show_stats)?
+        && let Some(read) = cached_symbol_read(&key, options.show_stats)
     {
         return Ok(read);
     }
 
-    let contents = read_and_validate(path)?;
     let language = known_language
         .or_else(|| detect_language_from_shebang(&contents))
         .ok_or_else(|| symbol::unknown_language(path))?;
@@ -1986,29 +1958,21 @@ pub(crate) fn process_symbol_file(
 /// The stored result of an earlier `--symbol` read with the same key, if any.
 ///
 /// An entry without its notice is not served: the notice is unconditional.
-fn cached_symbol_read(
-    key: &cache::CacheKeyParams<'_>,
-    path: &Path,
-    show_stats: bool,
-) -> anyhow::Result<Option<SymbolRead>> {
-    let Some(hit) = cache::read_cache(key) else {
-        return Ok(None);
-    };
-    let Some(notice) = hit.notice else {
-        return Ok(None);
-    };
+fn cached_symbol_read(key: &cache::CacheKeyParams<'_>, show_stats: bool) -> Option<SymbolRead> {
+    let hit = cache::read_cache(key)?;
+    let notice = hit.notice?;
     let (original_tokens, transformed_tokens) = match (hit.original_tokens, hit.transformed_tokens)
     {
         (Some(original), Some(transformed)) => (Some(original), Some(transformed)),
-        _ if show_stats => tokens::count_token_pair(&read_and_validate(path)?, &hit.content),
+        _ if show_stats => tokens::count_token_pair(key.source, &hit.content),
         _ => (None, None),
     };
-    Ok(Some(SymbolRead {
+    Some(SymbolRead {
         output: hit.content,
         notice,
         original_tokens,
         transformed_tokens,
-    }))
+    })
 }
 
 /// Apply `--max-lines` / `--last-lines`, then `--line-numbers`, to the
@@ -2597,7 +2561,8 @@ mod tests {
         // SAFETY: test-only, serial-gated. Restore the prior value below.
         unsafe { std::env::set_var("SKIM_CACHE_DIR", cache_dir.path()) };
         let source = tempfile::NamedTempFile::with_suffix(".rs").unwrap();
-        fs::write(source.path(), "fn original() {}\n").unwrap();
+        let contents = "fn original() {}\n";
+        fs::write(source.path(), contents).unwrap();
         let options = ProcessOptions {
             use_cache: true,
             trunc: TruncationOptions {
@@ -2624,6 +2589,8 @@ mod tests {
                 cache::write_cache(&cache::CacheWriteParams {
                     key: cache::CacheKeyParams {
                         path: source.path(),
+                        source: contents,
+                        language: effective_language(source.path(), contents, &options),
                         mode: options.mode,
                         trunc: options.trunc,
                         line_numbers: false,
@@ -2640,7 +2607,7 @@ mod tests {
                     bound,
                 })
                 .unwrap();
-                let hit = try_cached_result(source.path(), &options, 0).unwrap();
+                let hit = try_cached_result(source.path(), contents, &options, 0);
                 if shortfall == 1 {
                     let hit = hit.expect("a total one character below the limit is a hit");
                     assert_eq!(hit.output, content);
@@ -2672,7 +2639,8 @@ mod tests {
         // SAFETY: test-only, serial-gated. Restore the prior value below.
         unsafe { std::env::set_var("SKIM_CACHE_DIR", cache_dir.path()) };
         let source = tempfile::NamedTempFile::with_suffix(".rs").unwrap();
-        fs::write(source.path(), "fn original() {}\n").unwrap();
+        let contents = "fn original() {}\n";
+        fs::write(source.path(), contents).unwrap();
         let options = ProcessOptions {
             use_cache: true,
             trunc: TruncationOptions {
@@ -2691,6 +2659,8 @@ mod tests {
             cache::write_cache(&cache::CacheWriteParams {
                 key: cache::CacheKeyParams {
                     path: source.path(),
+                    language: effective_language(source.path(), contents, &options),
+                    source: contents,
                     mode: options.mode,
                     trunc: options.trunc,
                     line_numbers: false,
@@ -2707,9 +2677,7 @@ mod tests {
                 bound: Some(bound),
             })
             .unwrap();
-            let warm = try_cached_result(source.path(), &options, 0)
-                .unwrap()
-                .unwrap();
+            let warm = try_cached_result(source.path(), contents, &options, 0).unwrap();
             assert_eq!(warm.output, "served output\n");
             assert_eq!(warm.bound, Some(bound));
         }

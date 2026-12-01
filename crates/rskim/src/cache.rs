@@ -1,9 +1,9 @@
 //! File-based caching layer for transformed output
 //!
-//! ARCHITECTURE: Cache transformed results with mtime-based invalidation.
-//! - Cache key: SHA256(canonical_path + mtime_secs + mode)
+//! ARCHITECTURE: Cache transformed results by source content.
+//! - Cache key: SHA-256 of the schema version, canonical path, source SHA-256, mode, and options
 //! - Cache location: $SKIM_CACHE_DIR or ~/.cache/skim/ (platform-specific)
-//! - Invalidation: File mtime change or mode change
+//! - A change to the source bytes, mode, or keyed options produces a different key.
 //! - Storage format: JSON with metadata
 //!
 //! # Cache-directory resolution (PF-002 fix)
@@ -17,10 +17,9 @@
 //! There is no size cap, no TTL and no sweep. Every distinct key writes a new
 //! `<sha256>.json` and nothing ever reclaims it. The only reclaim is an
 //! explicit `--clear-cache` ([`clear_cache`]); the `fs::remove_file` on the
-//! stale-entry branch of [`read_cache`] is effectively unreachable, because
-//! `mtime_secs` and `mode` are *inside* the key — a mismatch on either lands
-//! on a different filename, so the branch that deletes the superseded entry is
-//! never the one a real invocation reaches.
+//! mismatch branch of [`read_cache`] does not reclaim superseded entries.
+//! The source digest and mode are part of the key, so a change to either
+//! selects a different filename.
 //!
 //! The key's fan-out has grown, so orphans accrue faster than they used to:
 //! `line_numbers` and then `notice_bytes` joined the key, and `notice_bytes`
@@ -41,7 +40,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use crate::cascade::TruncationOptions;
 
@@ -113,8 +111,8 @@ enum BoundState {
 struct CacheEntry {
     /// Original file path (for debugging).
     path: String,
-    /// File modification time (seconds since UNIX epoch).
-    mtime_secs: u64,
+    /// SHA-256 of the source bytes, in lowercase hex.
+    source_sha256: String,
     /// Transformation mode.
     mode: String,
     /// Cached transformed output.
@@ -190,14 +188,18 @@ pub(crate) struct CacheHit {
 /// invocation's stdout** (see `notice_bytes`).  That is why the identity is a
 /// named record rather than a run of positional arguments.
 ///
-/// The file's modification time is deliberately **not** a field: it is not
-/// caller-supplied.  [`read_cache`] and [`write_cache`] each stat the file and
-/// hand the result to [`cache_key`], so no caller can pair a key with an mtime
-/// that disagrees with the entry it is about to read or write.
+/// The caller passes the bytes it transforms. The key and entry use the same
+/// digest of those bytes, even if the file changes before the cache write.
 pub(crate) struct CacheKeyParams<'a> {
     /// Source file.  Canonicalised into the hash, so two paths naming the same
     /// file share one entry.
     pub(crate) path: &'a Path,
+    /// Validated source text from the file read.
+    pub(crate) source: &'a str,
+    /// The language the read parses with, or `None` when no language is known.
+    /// Two reads of one file can use two languages (`--language`, or two links
+    /// with different extensions), and their views differ (#668).
+    pub(crate) language: Option<Language>,
     /// Transformation mode.
     pub(crate) mode: Mode,
     /// Line, token and default-character limits. Only requested inputs form the key.
@@ -243,8 +245,8 @@ pub(crate) struct CacheWriteParams<'a> {
     /// Whether the served view differs from the raw file bytes.
     ///
     /// Computed from the authoritative byte comparison in `process_file` and stored
-    /// here so the cache-hit path in `try_cached_result` can reproduce the correct
-    /// answer without re-reading the file (consistency-2).
+    /// here so the cache-hit path in `try_cached_result` gives the same answer as
+    /// the cold read without a second comparison (consistency-2).
     pub(crate) view_differs: bool,
     /// The stderr notice this read prints beside the cached stdout, if any.
     ///
@@ -284,16 +286,13 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
     Ok(cache_dir)
 }
 
-/// Cache schema version — MUST be bumped whenever output bytes change.
+/// Cache schema version. Bump it when output bytes or the cache format change.
 ///
 /// This constant is folded into the SHA-256 hash that names every cache file.
 /// When this value changes, every existing cache entry silently misses (the
 /// old file is at a different hash path) and is re-generated on first access.
 /// This guarantees that a warm cache never serves stale bytes after an
 /// output-format change in a later phase of the fidelity overhaul.
-///
-/// **Rule**: bump this constant in the same commit that changes output bytes.
-/// Do not update it for changes that do not affect what `transform()` emits.
 ///
 /// v3 (ADR-001 amendment 2026-09-24): the ADR-001 net-savings guard now charges
 /// the stderr lossy-view disclosure, so stdout bytes depend on `notice_bytes`
@@ -306,13 +305,16 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v8: measured cuts account for lone CR line ends.
 /// v9: transformed default views end in LF.
 /// v10: every guarded transformed view that is not empty ends in LF (#661).
-const CACHE_SCHEMA_VERSION: u32 = 10;
+/// v11: entries are keyed by the SHA-256 of the source bytes, not the mtime (#662),
+/// and by the language of the read (#668).
+const CACHE_SCHEMA_VERSION: u32 = 11;
 
-/// Generate the cache key for the entry `p` identifies, as of `mtime`.
-///
-/// `mtime` is separate from [`CacheKeyParams`] because it is read from the
-/// filesystem by [`read_cache`] / [`write_cache`] immediately before this call,
-/// never supplied by a caller — see that type's note.
+struct CacheKey {
+    hash: String,
+    source_sha256: String,
+}
+
+/// Hash the entry identity. Return the same source digest for entry validation.
 ///
 /// `line_numbers` is included in the key because line-numbered and unnumbered outputs
 /// differ in content and should be cached independently.
@@ -334,6 +336,9 @@ const CACHE_SCHEMA_VERSION: u32 = 10;
 /// reads cannot share an entry. Unbudgeted inputs keep their existing hashes.
 /// The served mode and bound state belong in the body, never in this identity.
 ///
+/// `language` is included because one file can be read with two languages,
+/// and the views differ (#668). Its name holds no `|`.
+///
 /// `symbol` is included because a `--symbol` read prints other lines than the
 /// whole file and than every other name. It is length-prefixed and placed
 /// before the path, so no name can be read as part of another input.
@@ -341,9 +346,9 @@ const CACHE_SCHEMA_VERSION: u32 = 10;
 /// `CACHE_SCHEMA_VERSION` is included so that any change to the output format
 /// (a later phase of the fidelity overhaul) automatically invalidates all warm
 /// entries without needing to clear the cache manually.
-fn cache_key(p: &CacheKeyParams<'_>, mtime: SystemTime) -> Result<String> {
+fn cache_key(p: &CacheKeyParams<'_>) -> Result<CacheKey> {
     let canonical_path = p.path.canonicalize()?;
-    let mtime_secs = mtime.duration_since(SystemTime::UNIX_EPOCH)?.as_secs();
+    let source_sha256 = format!("{:x}", Sha256::digest(p.source.as_bytes()));
 
     let opt_str = |opt: Option<usize>| opt.map_or("none".to_string(), |n| n.to_string());
 
@@ -373,34 +378,35 @@ fn cache_key(p: &CacheKeyParams<'_>, mtime: SystemTime) -> Result<String> {
         .char_budget
         .map_or_else(String::new, |n| format!("|char_budget:{n}"));
     let hash_input = format!(
-        "cache_schema_v{}|{}{}|{}|{:?}|{}|{}|{}|{}|{}{char_budget}",
+        "cache_schema_v{}|{}{}|{}|{:?}|{}|{}|{}|{}|{}|language:{}{char_budget}",
         CACHE_SCHEMA_VERSION,
         symbol_part,
         canonical_path.display(),
-        mtime_secs,
+        source_sha256,
         mode,
         opt_str(p.trunc.max_lines),
         opt_str(p.trunc.last_lines),
         opt_str(p.trunc.token_budget),
         p.line_numbers as u8,
         p.notice_bytes,
+        p.language.map_or("none", Language::as_str),
     );
 
-    let mut hasher = Sha256::new();
-    hasher.update(hash_input.as_bytes());
-
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(CacheKey {
+        hash: format!("{:x}", Sha256::digest(hash_input.as_bytes())),
+        source_sha256,
+    })
 }
 
-/// Read cached output if valid (mtime matches).
+/// Read cached output if the source digest and mode match.
 ///
 /// Returns a [`CacheHit`] on cache hit, `None` on miss.
 pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
-    let metadata = fs::metadata(p.path).ok()?;
-    let mtime = metadata.modified().ok()?;
-
-    let key = cache_key(p, mtime).ok()?;
-    let cache_file = get_cache_dir().ok()?.join(format!("{key}.json"));
+    let CacheKey {
+        hash,
+        source_sha256,
+    } = cache_key(p).ok()?;
+    let cache_file = get_cache_dir().ok()?.join(format!("{hash}.json"));
 
     let cache_content = fs::read_to_string(&cache_file).ok()?;
     let entry: CacheEntry = serde_json::from_str(&cache_content).ok()?;
@@ -434,13 +440,9 @@ pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
         None
     };
 
-    // Belt-and-suspenders validation: verify mtime/mode match even though
-    // they are already encoded in the cache key hash (guards against collisions).
-    let mtime_secs = mtime.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    // Verify the entry metadata even though the key includes both values.
     let mode = p.mode;
-    let mode_str = format!("{mode:?}");
-
-    if entry.mtime_secs == mtime_secs && entry.mode == mode_str {
+    if entry.source_sha256 == source_sha256 && entry.mode == format!("{mode:?}") {
         Some(CacheHit {
             content: entry.content,
             original_tokens: entry.original_tokens,
@@ -460,17 +462,16 @@ pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
 ///
 /// See the module-level **Lifecycle** note: nothing reclaims what this writes.
 pub(crate) fn write_cache(params: &CacheWriteParams<'_>) -> Result<()> {
-    let metadata = fs::metadata(params.key.path)?;
-    let mtime = metadata.modified()?;
+    let CacheKey {
+        hash,
+        source_sha256,
+    } = cache_key(&params.key)?;
+    let cache_file = get_cache_dir()?.join(format!("{hash}.json"));
 
-    let key = cache_key(&params.key, mtime)?;
-    let cache_file = get_cache_dir()?.join(format!("{key}.json"));
-
-    let mtime_secs = mtime.duration_since(SystemTime::UNIX_EPOCH)?.as_secs();
     let mode = params.key.mode;
     let entry = CacheEntry {
         path: params.key.path.display().to_string(),
-        mtime_secs,
+        source_sha256,
         mode: format!("{mode:?}"),
         content: params.content.to_string(),
         original_tokens: params.original_tokens,
@@ -550,7 +551,6 @@ pub(crate) fn clear_cache() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use tempfile::NamedTempFile;
 
     /// The common cache identity in these tests: no line numbers, no
@@ -559,6 +559,8 @@ mod tests {
     fn key_params(path: &Path, mode: Mode, trunc: TruncationOptions) -> CacheKeyParams<'_> {
         CacheKeyParams {
             path,
+            source: "",
+            language: None,
             mode,
             trunc,
             line_numbers: false,
@@ -688,22 +690,24 @@ mod tests {
 
     #[test]
     fn test_cache_key_generation() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "test content").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
-
-        let metadata = fs::metadata(path).unwrap();
-        let mtime = metadata.modified().unwrap();
 
         let default_trunc = TruncationOptions::default();
 
         // Same inputs should produce same key
-        let key1 = cache_key(&key_params(path, Mode::Structure, default_trunc), mtime).unwrap();
-        let key2 = cache_key(&key_params(path, Mode::Structure, default_trunc), mtime).unwrap();
+        let key1 = cache_key(&key_params(path, Mode::Structure, default_trunc))
+            .unwrap()
+            .hash;
+        let key2 = cache_key(&key_params(path, Mode::Structure, default_trunc))
+            .unwrap()
+            .hash;
         assert_eq!(key1, key2);
 
         // Different mode should produce different key
-        let key3 = cache_key(&key_params(path, Mode::Signatures, default_trunc), mtime).unwrap();
+        let key3 = cache_key(&key_params(path, Mode::Signatures, default_trunc))
+            .unwrap()
+            .hash;
         assert_ne!(key1, key3);
 
         // Different max_lines should produce different key
@@ -711,11 +715,15 @@ mod tests {
             max_lines: Some(50),
             ..Default::default()
         };
-        let key4 = cache_key(&key_params(path, Mode::Structure, trunc_max), mtime).unwrap();
+        let key4 = cache_key(&key_params(path, Mode::Structure, trunc_max))
+            .unwrap()
+            .hash;
         assert_ne!(key1, key4);
 
         // Same max_lines should produce same key
-        let key5 = cache_key(&key_params(path, Mode::Structure, trunc_max), mtime).unwrap();
+        let key5 = cache_key(&key_params(path, Mode::Structure, trunc_max))
+            .unwrap()
+            .hash;
         assert_eq!(key4, key5);
 
         // Different token_budget should produce different key
@@ -723,11 +731,15 @@ mod tests {
             token_budget: Some(500),
             ..Default::default()
         };
-        let key6 = cache_key(&key_params(path, Mode::Structure, trunc_budget), mtime).unwrap();
+        let key6 = cache_key(&key_params(path, Mode::Structure, trunc_budget))
+            .unwrap()
+            .hash;
         assert_ne!(key1, key6);
 
         // Same token_budget should produce same key
-        let key7 = cache_key(&key_params(path, Mode::Structure, trunc_budget), mtime).unwrap();
+        let key7 = cache_key(&key_params(path, Mode::Structure, trunc_budget))
+            .unwrap()
+            .hash;
         assert_eq!(key6, key7);
 
         // Different max_lines + token_budget combination
@@ -736,7 +748,9 @@ mod tests {
             token_budget: Some(500),
             ..Default::default()
         };
-        let key8 = cache_key(&key_params(path, Mode::Structure, trunc_both), mtime).unwrap();
+        let key8 = cache_key(&key_params(path, Mode::Structure, trunc_both))
+            .unwrap()
+            .hash;
         assert_ne!(key4, key8);
         assert_ne!(key6, key8);
 
@@ -745,43 +759,60 @@ mod tests {
             last_lines: Some(10),
             ..Default::default()
         };
-        let key9 = cache_key(&key_params(path, Mode::Structure, trunc_last), mtime).unwrap();
+        let key9 = cache_key(&key_params(path, Mode::Structure, trunc_last))
+            .unwrap()
+            .hash;
         assert_ne!(key1, key9);
 
         // Same last_lines should produce same key
-        let key10 = cache_key(&key_params(path, Mode::Structure, trunc_last), mtime).unwrap();
+        let key10 = cache_key(&key_params(path, Mode::Structure, trunc_last))
+            .unwrap()
+            .hash;
         assert_eq!(key9, key10);
 
         // Different line_numbers should produce different key
-        let key11 = cache_key(
-            &CacheKeyParams {
-                line_numbers: true,
-                ..key_params(path, Mode::Structure, default_trunc)
-            },
-            mtime,
-        )
-        .unwrap();
+        let key11 = cache_key(&CacheKeyParams {
+            line_numbers: true,
+            ..key_params(path, Mode::Structure, default_trunc)
+        })
+        .unwrap()
+        .hash;
         assert_ne!(key1, key11);
     }
 
     #[test]
+    fn test_cache_key_separates_languages_of_one_file() {
+        let source = NamedTempFile::new().unwrap();
+        let path = source.path();
+        let key = |language| {
+            cache_key(&CacheKeyParams {
+                source: "def f(x): return x\n",
+                language,
+                ..key_params(path, Mode::Signatures, TruncationOptions::default())
+            })
+            .unwrap()
+            .hash
+        };
+        let rust = key(Some(Language::Rust));
+        assert_ne!(rust, key(Some(Language::Python)));
+        assert_ne!(rust, key(None));
+        assert_eq!(rust, key(Some(Language::Rust)));
+    }
+    #[test]
     fn character_budget_separates_default_explicit_and_different_limits() {
         let source = NamedTempFile::new().unwrap();
         let path = source.path();
-        let mtime = fs::metadata(path).unwrap().modified().unwrap();
         let key = |char_budget| {
-            cache_key(
-                &key_params(
-                    path,
-                    Mode::Structure,
-                    TruncationOptions {
-                        char_budget,
-                        ..Default::default()
-                    },
-                ),
-                mtime,
-            )
+            cache_key(&key_params(
+                path,
+                Mode::Structure,
+                TruncationOptions {
+                    char_budget,
+                    ..Default::default()
+                },
+            ))
             .unwrap()
+            .hash
         };
         assert_ne!(key(Some(29000)), key(None));
         assert_ne!(key(Some(29000)), key(Some(28000)));
@@ -790,8 +821,7 @@ mod tests {
 
     #[test]
     fn test_cache_read_write() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "test content").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path().to_path_buf();
         let default_trunc = TruncationOptions::default();
 
@@ -846,8 +876,7 @@ mod tests {
 
     #[test]
     fn test_cache_read_write_with_token_budget() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "test content for token budget").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path().to_path_buf();
 
         let trunc = TruncationOptions {
@@ -924,7 +953,7 @@ mod tests {
             bound: None,
         })
         .unwrap();
-        let hash = cache_key(&key(), fs::metadata(path).unwrap().modified().unwrap()).unwrap();
+        let hash = cache_key(&key()).unwrap().hash;
         let entry_path = get_cache_dir().unwrap().join(format!("{hash}.json"));
         let mut entry: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&entry_path).unwrap()).unwrap();
@@ -961,8 +990,7 @@ mod tests {
 
     #[test]
     fn test_cache_stores_effective_mode() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "effective mode test content").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path().to_path_buf();
 
         let trunc = TruncationOptions {
@@ -991,9 +1019,9 @@ mod tests {
         assert_eq!(hit.transformed_tokens, Some(60));
 
         // Verify the effective_mode field was serialized in the raw JSON
-        let metadata = fs::metadata(&path).unwrap();
-        let mtime = metadata.modified().unwrap();
-        let key = cache_key(&key_params(&path, Mode::Structure, trunc), mtime).unwrap();
+        let key = cache_key(&key_params(&path, Mode::Structure, trunc))
+            .unwrap()
+            .hash;
         let cache_file = get_cache_dir().unwrap().join(format!("{key}.json"));
         let raw_json = fs::read_to_string(&cache_file).unwrap();
         let raw: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
@@ -1005,49 +1033,60 @@ mod tests {
     }
 
     #[test]
-    fn test_cache_invalidation_on_mtime_change() {
-        use std::fs::File;
-        use std::io::Write as IoWrite;
+    fn test_cache_invalidation_on_content_change() {
+        use filetime::{FileTime, set_file_mtime};
 
         let temp_file = NamedTempFile::new().unwrap();
-        let path = temp_file.path().to_path_buf();
-        let default_trunc = TruncationOptions::default();
+        let path = temp_file.path();
+        fn key<'a>(path: &'a Path, source: &'a str) -> CacheKeyParams<'a> {
+            CacheKeyParams {
+                source,
+                ..key_params(path, Mode::Structure, TruncationOptions::default())
+            }
+        }
+        let original = "fn value() -> u32 { 1 }";
+        fs::write(path, original).unwrap();
+        let mtime = FileTime::from_last_modification_time(&fs::metadata(path).unwrap());
+        let read = || fs::read_to_string(path).unwrap();
+        let snapshot = read();
+        let original_key = cache_key(&key(path, &snapshot)).unwrap().hash;
+        for updated in ["fn value() -> u32 { 20 }", "fn value() -> u32 { 2 }"] {
+            fs::write(path, updated).unwrap();
+            set_file_mtime(path, mtime).unwrap();
+            assert_eq!(
+                FileTime::from_last_modification_time(&fs::metadata(path).unwrap()),
+                mtime
+            );
 
-        // Write initial content
-        {
-            let mut file = File::create(&path).unwrap();
-            file.write_all(b"original content").unwrap();
-            file.flush().unwrap();
+            // Simulate an edit between the source read and the cache write.
+            write_cache(&CacheWriteParams {
+                key: key(path, &snapshot),
+                content: "cached view",
+                original_tokens: None,
+                transformed_tokens: None,
+                effective_mode: None,
+                parse_tier: None,
+                view_differs: true,
+                notice: None,
+                bound: None,
+            })
+            .unwrap();
+            let updated = read();
+            assert_ne!(cache_key(&key(path, &updated)).unwrap().hash, original_key);
+            assert!(read_cache(&key(path, &updated)).is_none());
         }
 
-        // Write to cache
-        write_cache(&CacheWriteParams {
-            key: key_params(&path, Mode::Structure, default_trunc),
-            content: "cached v1",
-            original_tokens: None,
-            transformed_tokens: None,
-            effective_mode: None,
-            parse_tier: None,
-            view_differs: false,
-            notice: None,
-            bound: None,
-        })
-        .unwrap();
-        let hit = read_cache(&key_params(&path, Mode::Structure, default_trunc)).unwrap();
-        assert_eq!(hit.content, "cached v1");
-
-        // Sleep to ensure mtime resolution (some filesystems have 1-second resolution)
-        std::thread::sleep(std::time::Duration::from_secs(1));
-
-        // Modify file (changes mtime)
-        {
-            let mut file = File::create(&path).unwrap();
-            file.write_all(b"modified content").unwrap();
-            file.flush().unwrap();
-        }
-
-        // Cache should be invalidated (mtime changed)
-        assert!(read_cache(&key_params(&path, Mode::Structure, default_trunc)).is_none());
+        fs::write(path, original).unwrap();
+        set_file_mtime(path, FileTime::from_unix_time(1_700_000_000, 0)).unwrap();
+        let unchanged = read();
+        assert_eq!(
+            cache_key(&key(path, &unchanged)).unwrap().hash,
+            original_key
+        );
+        assert_eq!(
+            read_cache(&key(path, &unchanged)).unwrap().content,
+            "cached view"
+        );
     }
 
     /// A1: CACHE_SCHEMA_VERSION is folded into the hash key.
@@ -1066,33 +1105,29 @@ mod tests {
     fn test_schema_version_in_cache_key() {
         use sha2::{Digest, Sha256};
 
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "schema version test content").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
-        let metadata = fs::metadata(path).unwrap();
-        let mtime = metadata.modified().unwrap();
         let trunc = TruncationOptions::default();
 
         // Production key — uses `cache_schema_v{CACHE_SCHEMA_VERSION}|...`
-        let key_production = cache_key(&key_params(path, Mode::Structure, trunc), mtime).unwrap();
+        let key_production = cache_key(&key_params(path, Mode::Structure, trunc))
+            .unwrap()
+            .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 10,
-            "Terminated transformed views require cache schema 10"
+            CACHE_SCHEMA_VERSION, 11,
+            "Source digests require cache schema 11"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.
         // If `key_production == key_legacy`, CACHE_SCHEMA_VERSION is absent
         // from hash_input and the invalidation guarantee is broken.
         let canonical = path.canonicalize().unwrap();
-        let mtime_secs = mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let source_sha256 = format!("{:x}", Sha256::digest(b""));
         let legacy_input = format!(
-            "{}|{}|{:?}|none|none|none|0",
+            "{}|{}|{:?}|none|none|none|0|0",
             canonical.display(),
-            mtime_secs,
+            source_sha256,
             Mode::Structure,
         );
         let mut hasher = Sha256::new();
@@ -1114,7 +1149,7 @@ mod tests {
     ///
     /// `cat foo.ts` is rewritten to a `cat`-origin `skim foo.ts --mode=pseudo`;
     /// `skim foo.ts --mode=pseudo` is that same command minus the origin tag.
-    /// Path, mtime, mode, truncation options and `line_numbers` are identical,
+    /// Path, source content, mode, truncation options and `line_numbers` are identical,
     /// so before `notice_bytes` joined the key the two hashed to the SAME file
     /// name.
     ///
@@ -1128,10 +1163,8 @@ mod tests {
     /// RED before the `notice_bytes` field: all three keys are equal.
     #[test]
     fn test_cache_key_separates_hook_origin_from_direct_and_batch() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "export function f(a) {{ return a; }}").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
-        let mtime = fs::metadata(path).unwrap().modified().unwrap();
         let trunc = TruncationOptions::default();
 
         // The two markers `process.rs` would emit for these two invocations.
@@ -1148,25 +1181,23 @@ mod tests {
 
         let orig_len = origin_notice.len();
         let dir_len = direct_notice.len();
-        let key_origin = cache_key(
-            &CacheKeyParams {
-                notice_bytes: orig_len,
-                ..key_params(path, Mode::Pseudo, trunc)
-            },
-            mtime,
-        )
-        .unwrap();
-        let key_direct = cache_key(
-            &CacheKeyParams {
-                notice_bytes: dir_len,
-                ..key_params(path, Mode::Pseudo, trunc)
-            },
-            mtime,
-        )
-        .unwrap();
+        let key_origin = cache_key(&CacheKeyParams {
+            notice_bytes: orig_len,
+            ..key_params(path, Mode::Pseudo, trunc)
+        })
+        .unwrap()
+        .hash;
+        let key_direct = cache_key(&CacheKeyParams {
+            notice_bytes: dir_len,
+            ..key_params(path, Mode::Pseudo, trunc)
+        })
+        .unwrap()
+        .hash;
         // A batch read of the same file is charged nothing (one aggregate
         // marker covers the whole run), so it is a third distinct verdict.
-        let key_batch = cache_key(&key_params(path, Mode::Pseudo, trunc), mtime).unwrap();
+        let key_batch = cache_key(&key_params(path, Mode::Pseudo, trunc))
+            .unwrap()
+            .hash;
 
         assert_ne!(
             key_origin, key_direct,
@@ -1191,8 +1222,7 @@ mod tests {
     #[serial_test::serial]
     fn test_symbol_notice_round_trips_and_stays_with_its_symbol() {
         let cache_dir = tempfile::tempdir().unwrap();
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "fn a() {{}}\nfn b() {{}}\n").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
         let trunc = TruncationOptions::default();
         let for_symbol = |symbol: Option<&'static str>| CacheKeyParams {
@@ -1251,19 +1281,15 @@ mod tests {
     /// `ab` are the shapes a naive `format!("{a}{b}")` join would run together.
     #[test]
     fn test_cache_key_separates_symbol_reads() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "fn a() {{}}\nfn b() {{}}\n").unwrap();
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
-        let mtime = fs::metadata(path).unwrap().modified().unwrap();
         let key_of = |symbol: Option<SymbolKey<'_>>| {
-            cache_key(
-                &CacheKeyParams {
-                    symbol,
-                    ..key_params(path, Mode::Full, TruncationOptions::default())
-                },
-                mtime,
-            )
+            cache_key(&CacheKeyParams {
+                symbol,
+                ..key_params(path, Mode::Full, TruncationOptions::default())
+            })
             .unwrap()
+            .hash
         };
         let symbol = |name, explicit_lang| {
             Some(SymbolKey {
@@ -1288,13 +1314,10 @@ mod tests {
             }
         }
         let canonical = path.canonicalize().unwrap();
-        let mtime_secs = mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let source_sha256 = format!("{:x}", Sha256::digest(b""));
         for (language, segment) in [(None, ""), (Some(Language::Markdown), "language:markdown|")] {
             let input = format!(
-                "cache_schema_v{CACHE_SCHEMA_VERSION}|symbol:2:é|{segment}{}|{mtime_secs}|Full|none|none|none|0|0",
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|symbol:2:é|{segment}{}|{source_sha256}|Full|none|none|none|0|0|language:none",
                 canonical.display(),
             );
             assert_eq!(
@@ -1304,17 +1327,12 @@ mod tests {
         }
     }
 
-    /// A read without `--symbol` keeps the same hash input apart from the schema version.
+    /// A whole-file key has no symbol prefix.
     #[test]
-    fn test_cache_key_without_symbol_is_unchanged() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        write!(temp_file, "export const x = 1;").unwrap();
+    fn test_cache_key_without_symbol_has_no_prefix() {
+        let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
-        let mtime = fs::metadata(path).unwrap().modified().unwrap();
-        let mtime_secs = mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let source_sha256 = format!("{:x}", Sha256::digest(b""));
         let canonical = path.canonicalize().unwrap();
         let sha = |input: &str| {
             let mut hasher = Sha256::new();
@@ -1322,41 +1340,41 @@ mod tests {
             format!("{:x}", hasher.finalize())
         };
 
-        let plain = cache_key(
-            &key_params(path, Mode::Structure, TruncationOptions::default()),
-            mtime,
-        )
-        .unwrap();
+        let plain = cache_key(&key_params(
+            path,
+            Mode::Structure,
+            TruncationOptions::default(),
+        ))
+        .unwrap()
+        .hash;
         assert_eq!(
             plain,
             sha(&format!(
-                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{mtime_secs}|Structure|none|none|none|0|0",
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{source_sha256}|Structure|none|none|none|0|0|language:none",
                 canonical.display()
             ))
         );
 
-        let busy = cache_key(
-            &CacheKeyParams {
-                line_numbers: true,
-                notice_bytes: 162,
-                ..key_params(
-                    path,
-                    Mode::Pseudo,
-                    TruncationOptions {
-                        max_lines: Some(50),
-                        last_lines: None,
-                        token_budget: Some(500),
-                        char_budget: None,
-                    },
-                )
-            },
-            mtime,
-        )
-        .unwrap();
+        let busy = cache_key(&CacheKeyParams {
+            line_numbers: true,
+            notice_bytes: 162,
+            ..key_params(
+                path,
+                Mode::Pseudo,
+                TruncationOptions {
+                    max_lines: Some(50),
+                    last_lines: None,
+                    token_budget: Some(500),
+                    char_budget: None,
+                },
+            )
+        })
+        .unwrap()
+        .hash;
         assert_eq!(
             busy,
             sha(&format!(
-                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{mtime_secs}|Pseudo|50|none|500|1|162",
+                "cache_schema_v{CACHE_SCHEMA_VERSION}|{}|{source_sha256}|Pseudo|50|none|500|1|162|language:none",
                 canonical.display()
             ))
         );
@@ -1370,34 +1388,38 @@ mod tests {
     /// Both inputs below are the same string when the symbol is appended.
     #[test]
     fn test_cache_key_symbol_cannot_collide_with_a_file_name_that_spells_it() {
-        use std::time::Duration;
-
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("f.rs");
-        fs::write(&plain, "fn foo() {}\n").unwrap();
+        let symbol_source = "fn foo() {}\n";
+        let path_source = "fn bar() {}\n";
+        fs::write(&plain, symbol_source).unwrap();
 
-        let (symbol_mtime, path_mtime) = (1_700_000_000_u64, 1_700_000_500_u64);
-        let symbol = format!("foo|{path_mtime}|Full|none|none|none|0|0");
+        let symbol_digest = format!("{:x}", Sha256::digest(symbol_source.as_bytes()));
+        let path_digest = format!("{:x}", Sha256::digest(path_source.as_bytes()));
+        let symbol = format!("foo|{path_digest}|Full|none|none|none|0|0");
         let spelled = dir.path().join(format!(
-            "f.rs|{symbol_mtime}|Full|none|none|none|0|0|symbol:{}:foo",
+            "f.rs|{symbol_digest}|Full|none|none|none|0|0|symbol:{}:foo",
             symbol.len()
         ));
-        fs::write(&spelled, "fn bar() {}\n").unwrap();
+        fs::write(&spelled, path_source).unwrap();
 
-        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
         let trunc = TruncationOptions::default();
-        let symbol_key = cache_key(
-            &CacheKeyParams {
-                symbol: Some(SymbolKey {
-                    name: &symbol,
-                    explicit_lang: None,
-                }),
-                ..key_params(&plain, Mode::Full, trunc)
-            },
-            at(symbol_mtime),
-        )
-        .unwrap();
-        let path_key = cache_key(&key_params(&spelled, Mode::Full, trunc), at(path_mtime)).unwrap();
+        let symbol_key = cache_key(&CacheKeyParams {
+            source: symbol_source,
+            symbol: Some(SymbolKey {
+                name: &symbol,
+                explicit_lang: None,
+            }),
+            ..key_params(&plain, Mode::Full, trunc)
+        })
+        .unwrap()
+        .hash;
+        let path_key = cache_key(&CacheKeyParams {
+            source: path_source,
+            ..key_params(&spelled, Mode::Full, trunc)
+        })
+        .unwrap()
+        .hash;
 
         assert_ne!(
             symbol_key, path_key,
