@@ -54,6 +54,13 @@ pub(super) use suggest::command;
 // Public API for other modules
 // ============================================================================
 
+/// Check a label pair against the rule table without a PATH check or rewrite.
+#[must_use]
+#[allow(dead_code)] // consumed in phase 5
+pub(crate) fn rule_starts_with(program: &str, word: &str) -> bool {
+    rules::all_rules().any(|rule| rule.prefix.starts_with(&[program, word]))
+}
+
 /// Tri-state classification of a shell command (AD-RW-2).
 ///
 /// Used by `discover` and the `rewrite` CLI to distinguish genuine compression

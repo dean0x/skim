@@ -408,6 +408,30 @@ const EXEC_PREFIXES: &[&str] = &[
     "time", "doas", "watch", "script",
 ];
 
+/// Segment count before head deduplication, and whether any head is a path.
+#[derive(Default)]
+#[allow(dead_code)] // consumed in phase 5
+pub(crate) struct HeadShape {
+    pub(crate) segments: usize,
+    pub(crate) path_head: bool,
+}
+
+/// Report the shape of a command without spelling or resolving its heads.
+/// A capture or unsupported split has no known shape.
+#[must_use]
+#[allow(dead_code)] // consumed in phase 5
+pub(crate) fn command_head_shape(cmd: &str) -> HeadShape {
+    let Some(segments) = head_segments(cmd) else {
+        return HeadShape::default();
+    };
+    let mut shape = HeadShape::default();
+    for tokens in segments.iter().filter(|tokens| !tokens.is_empty()) {
+        shape.segments += 1;
+        shape.path_head |= raw_head_token(tokens).is_some_and(|head| head.contains('/'));
+    }
+    shape
+}
+
 /// The basenames of every command head in `cmd`, deduplicated and capped at
 /// [`MAX_COMMAND_HEADS`].
 ///
@@ -427,21 +451,10 @@ const EXEC_PREFIXES: &[&str] = &[
 /// reports unknown. Returning the heads it *could* read would leave the
 /// unreadable stage's tool unmarked, and an unmarked byte-exact stage is
 /// exactly the byte loss this marker exists to prevent.
-pub(super) fn command_heads(cmd: &str) -> Vec<String> {
-    // A capture shape hides a command inside a single whitespace token
-    // (`out=$(git log)` tokenises to `out=$(git`, `log`, …), so `tokens_head`
-    // would confidently return the wrong name. Report "unknown" instead.
-    if is_capture_shape(cmd) {
+pub(crate) fn command_heads(cmd: &str) -> Vec<String> {
+    let Some(segments) = head_segments(cmd) else {
         return Vec::new();
-    }
-
-    let segments = match split_compound(cmd) {
-        CompoundSplitResult::Simple(tokens) => vec![tokens],
-        CompoundSplitResult::Compound(segments) => segments.into_iter().map(|s| s.tokens).collect(),
-        // Unsupported shell syntax — the token stream is not trustworthy.
-        CompoundSplitResult::Bail => return Vec::new(),
     };
-
     let mut heads: Vec<String> = Vec::new();
     for tokens in &segments {
         // An empty segment is not a command (`git log;` trails one).
@@ -463,6 +476,22 @@ pub(super) fn command_heads(cmd: &str) -> Vec<String> {
     }
 
     heads
+}
+
+/// Get the same segment tokens for the head list and the shape report.
+fn head_segments(cmd: &str) -> Option<Vec<Vec<String>>> {
+    // A capture hides a command inside a token (`out=$(git log)`). The
+    // apparent head does not identify the captured command.
+    if is_capture_shape(cmd) {
+        return None;
+    }
+    match split_compound(cmd) {
+        CompoundSplitResult::Simple(tokens) => Some(vec![tokens]),
+        CompoundSplitResult::Compound(segments) => {
+            Some(segments.into_iter().map(|segment| segment.tokens).collect())
+        }
+        CompoundSplitResult::Bail => None,
+    }
 }
 
 /// Return `true` when any pipe stage of `cmd` feeds a [`BYTE_EXACT_PIPE_CONSUMERS`]
@@ -502,11 +531,15 @@ fn segment_head(seg: &CommandSegment) -> Option<&str> {
 /// [`segment_head`] over a bare token slice, for the `Simple` (no compound
 /// operator) split result which carries tokens rather than segments.
 fn tokens_head(tokens: &[String]) -> Option<&str> {
+    raw_head_token(tokens).map(|t| t.rsplit('/').next().unwrap_or(t))
+}
+
+/// The same head before the basename cut, so a path stays visible to the shape report.
+fn raw_head_token(tokens: &[String]) -> Option<&str> {
     tokens
         .iter()
         .map(String::as_str)
         .find(|t| !t.contains('=') && *t != "sudo" && *t != "command")
-        .map(|t| t.rsplit('/').next().unwrap_or(t))
 }
 
 /// Return `true` when a recognized redirect token (`2>&1`, `>/dev/null`, …)
@@ -1520,6 +1553,46 @@ mod tests {
         assert_eq!(command_heads("git log -n 5 | tee out.txt"), ["git", "tee"]);
         assert_eq!(command_heads("cargo test && git log"), ["cargo", "git"]);
         assert_eq!(command_heads("git log -n 5"), ["git"]);
+    }
+
+    #[test]
+    fn command_head_shape_counts_segments_and_path_heads() {
+        for (command, segments, path_head, heads) in [
+            ("./x.sh a && ./x.sh b", 2, true, &["x.sh"][..]),
+            ("git diff a && git diff b", 2, false, &["git"]),
+            ("cargo test", 1, false, &["cargo"]),
+            ("MODE=x sudo command ./x.sh;", 1, true, &["x.sh"]),
+            ("git diff ./path", 1, false, &["git"]),
+            ("out=$(git log)", 0, false, &[]),
+            ("git diff ${N}", 0, false, &[]),
+            ("", 0, false, &[]),
+        ] {
+            let shape = command_head_shape(command);
+            assert_eq!(
+                (shape.segments, shape.path_head),
+                (segments, path_head),
+                "{command}"
+            );
+            assert_eq!(command_heads(command), heads, "{command}");
+        }
+    }
+
+    #[test]
+    fn rule_starts_with_matches_rule_prefix_pairs() {
+        for (program, word, expected) in [
+            ("cargo", "test", true),
+            ("git", "diff", true),
+            ("python3", "-m", true),
+            ("git", "other", false),
+            ("cat", "lib.rs", false),
+            ("pytest", "", false),
+        ] {
+            assert_eq!(
+                super::super::rule_starts_with(program, word),
+                expected,
+                "{program} {word}"
+            );
+        }
     }
 
     /// The same normalisation `segment_head` already applies for rule T:
