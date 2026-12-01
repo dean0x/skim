@@ -503,9 +503,10 @@ fn skipped_files_of_each_provider_print_counts_only() {
         } else {
             100 * MIB
         };
-        File::create(key("large"))
-            .unwrap()
-            .set_len(cap + 1)
+        let large = File::create(key("large")).unwrap();
+        large.set_len(cap + 1).unwrap();
+        large
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
             .unwrap();
         let events = provider.events("extra", "Bash", &json!({"command":"rg"}), "fixture");
         jsonl(&outside, events.clone());
@@ -530,9 +531,11 @@ fn skipped_files_of_each_provider_print_counts_only() {
         let (stdout, stderr) = text(&output);
         assert_absent(stdout, stderr, &markers.path, provider.name());
         let data = report(&output);
+        // The run budget leaves the oversized Claude file out before the open.
+        let left_out = usize::from(provider == Provider::Claude);
         assert_eq!(
             data["footer"]["files_skipped"],
-            2 + usize::from(denied),
+            2 + usize::from(denied) - left_out,
             "{}",
             provider.name()
         );
@@ -542,7 +545,7 @@ fn skipped_files_of_each_provider_print_counts_only() {
             "{}",
             provider.name()
         );
-        assert_eq!(data["footer"]["files_left_out"], 0);
+        assert_eq!(data["footer"]["files_left_out"], left_out);
     }
 }
 

@@ -39,7 +39,14 @@ use crate::output::{POST_VIEW_MARKER_PREFIXES, REWRITE_ORIGIN_ENV};
 
 pub(super) const MAX_SESSION_FILES_PER_RUN: usize = 10_000;
 /// Bounded default, not a measured threshold.
-pub(super) const DISCOVER_MAX_RUN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Three release runs used 1,089,018,668 bytes in 65 synthetic Claude files.
+/// The machine had 10 logical CPUs and 64 GiB of RAM.
+/// Each run read 63 files and left out 2.
+/// Run 1: 48.75 s wall time, 237,240,320 bytes peak RSS.
+/// Run 2: 47.77 s wall time, 247,529,472 bytes peak RSS.
+/// Run 3: 47.82 s wall time, 235,175,936 bytes peak RSS.
+/// Range: 47.77 to 48.75 s and 235,175,936 to 247,529,472 bytes.
+pub(super) const DISCOVER_MAX_RUN_BYTES: u64 = 1024 * 1024 * 1024;
 pub(super) const DISCOVER_MAX_THREADS: usize = 8;
 const MAX_CLAUDE_WAVE_BYTES: u64 = 96 * 1024 * 1024;
 pub(super) const MAX_PAIRS_PER_RUN: usize = 2_000_000;
@@ -1291,11 +1298,30 @@ mod tests {
 
     #[test]
     fn candidate_bound_includes_escaped_tool_use_types() {
-        let input = br#"{"type":"assistant","message":{"content":[{"type":"tool_use"},{"type":"tool_use"}]}}"#;
+        let input = concat!(
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use"},{"type":"t"#,
+            "\\",
+            r#"u006fol_use"}]}}"#,
+        )
+        .as_bytes();
         let bound = claude_candidate_bound(input);
-        let tally = tally_claude(input.as_slice(), false, false, bound, None).unwrap();
+        let tally = tally_claude(input, false, false, bound, None).unwrap();
         assert_eq!(tally.pairs.len(), 2);
         assert_eq!(tally.pairs_left_out, 0);
+    }
+
+    #[test]
+    fn default_byte_budget_accepts_one_gib_and_leaves_out_the_next_file() {
+        let units = vec![unit("newer", 2, 1 << 30), unit("older", 1, 1)];
+        let (selected, omitted) = select(
+            units,
+            false,
+            MAX_SESSION_FILES_PER_RUN,
+            DISCOVER_MAX_RUN_BYTES,
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].file.path, Path::new("newer"));
+        assert_eq!(omitted, 1);
     }
 
     #[test]
