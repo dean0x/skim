@@ -22,8 +22,9 @@ use crate::scoreboard::{
     universe::{GitIsolation, TextUniverse, text_universe},
 };
 
-const TIMEOUT_SECS: u64 = 120;
-const OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+// See the full seen-task measurements in scoreboard/rivals/pins-transcript.md.
+const TIMEOUT_SECS: u64 = 8;
+const OUTPUT_BYTES: usize = 4 * 353_288;
 
 pub struct Run<'a> {
     pub skim_bin: &'a Path,
