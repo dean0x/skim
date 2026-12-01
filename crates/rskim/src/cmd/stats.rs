@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::UNIX_EPOCH;
 
@@ -16,9 +15,8 @@ use std::time::UNIX_EPOCH;
 use colored::{ColoredString, Colorize};
 
 use crate::analytics::{
-    AnalyticsDb, AnalyticsStore, ClosedWalChanged, ClosedWalUnavailable, EmptyAnalyticsFile,
-    Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats, PricingModel, SessionStats,
-    file_command_key,
+    AnalyticsDb, AnalyticsStore, Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats,
+    PricingModel, SessionStats, SnapshotRead, file_command_key, open_report_db, read_snapshot,
 };
 use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line};
 use crate::cmd::session::types::parse_duration_ago;
@@ -48,7 +46,7 @@ pub(crate) fn run(
     let path = crate::analytics::analytics_db_path();
     let output = read_report(&options, analytics.input_cost_per_mtok, || {
         match path.as_deref() {
-            Some(path) => open_for_report(path),
+            Some(path) => open_report_db(path),
             None => Ok(None),
         }
     })
@@ -69,40 +67,17 @@ fn cost_notice(show: bool) {
 fn read_report(
     options: &StatsArgs<'_>,
     cost: Option<f64>,
-    mut open: impl FnMut() -> anyhow::Result<Option<AnalyticsDb>>,
+    open: impl FnMut() -> anyhow::Result<Option<AnalyticsDb>>,
 ) -> anyhow::Result<Vec<u8>> {
-    const SNAPSHOT_ATTEMPTS: usize = 3;
-    let mut output = Vec::new();
-    for _ in 0..SNAPSHOT_ATTEMPTS {
-        let result = match open() {
-            Ok(Some(db)) => {
-                let result = run_report(&mut output, &db, options, cost);
-                db.validate_read_snapshot().and(result)
-            }
-            Ok(None) => run_report(&mut output, &EmptyStore, options, cost),
-            Err(error) => Err(error),
-        };
-        match result {
-            Err(error) if error.is::<ClosedWalChanged>() => output.clear(),
-            result => return result.map(|()| output),
-        }
-    }
-    Err(ClosedWalChanged.into())
-}
-
-fn open_for_report(path: &Path) -> anyhow::Result<Option<AnalyticsDb>> {
-    match AnalyticsDb::open_read_only(path) {
-        Ok(db) => Ok(Some(db)),
-        Err(error)
-            if error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
-                || error.is::<ClosedWalUnavailable>()
-                || error.is::<EmptyAnalyticsFile>() =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
+    let render = |store: &dyn AnalyticsStore| {
+        let mut output = Vec::new();
+        run_report(&mut output, store, options, cost)?;
+        Ok(output)
+    };
+    match read_snapshot(open, |db| render(db)) {
+        SnapshotRead::Rows(output) => Ok(output),
+        SnapshotRead::NoData => render(&EmptyStore),
+        SnapshotRead::Error(error) => Err(error),
     }
 }
 
@@ -1369,7 +1344,7 @@ mod tests {
             let mut attempts = 0;
             let output = read_report(&StatsArgs::default(), None, || {
                 attempts += 1;
-                let reader = open_for_report(file.path())?;
+                let reader = open_report_db(file.path())?;
                 if attempts <= invalidated_attempts {
                     let writer = rusqlite::Connection::open(file.path())?;
                     writer.execute(

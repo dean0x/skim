@@ -768,6 +768,26 @@ pub(crate) struct AnalyticsDb {
     closed_wal: Option<ClosedWal>,
 }
 
+/// A read-only SQLite connection that does not create WAL sidecars.
+pub(crate) struct ReadOnlySqlite {
+    conn: Connection,
+    closed_wal: Option<ClosedWal>,
+}
+
+impl ReadOnlySqlite {
+    /// Reject data from an immutable snapshot if a writer changes the base file
+    /// or creates sidecars. Check even if the query itself fails.
+    pub(crate) fn read<T>(
+        &self,
+        query: impl FnOnce(&Connection) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        ClosedWal::validate_optional(self.closed_wal.as_ref())?;
+        let result = query(&self.conn);
+        ClosedWal::validate_optional(self.closed_wal.as_ref())?;
+        result
+    }
+}
+
 /// The WAL file exists but no SHM file is available at open time.
 #[derive(Debug, thiserror::Error)]
 #[error("Analytics WAL snapshot unavailable")]
@@ -792,6 +812,13 @@ struct ClosedWal {
 }
 
 impl ClosedWal {
+    fn validate_optional(wal: Option<&Self>) -> anyhow::Result<()> {
+        match wal {
+            Some(wal) => wal.validate(),
+            None => Ok(()),
+        }
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         use anyhow::Context;
         anyhow::ensure!(
@@ -927,6 +954,101 @@ fn check_sqlite(code: i32) -> rusqlite::Result<()> {
     }
 }
 
+/// Open an existing SQLite file without creating or writing sidecars.
+pub(crate) fn open_sqlite_read_only(path: &Path) -> anyhow::Result<ReadOnlySqlite> {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let path = path.canonicalize()?;
+    let snapshot = path.metadata()?;
+    anyhow::ensure!(snapshot.is_file(), "Expected an analytics database file");
+    let conn = Connection::open_with_flags(sqlite_read_only_uri(&path, "readonly_shm=1")?, flags)?;
+    conn.busy_timeout(Duration::from_secs(1))?;
+    let header = lock_and_read_header(&conn)?;
+    let wal = sidecar_exists(&path, "-wal")?;
+    let shm = sidecar_exists(&path, "-shm")?;
+    let Some(header) = header else {
+        anyhow::ensure!(!wal && !shm, "Empty analytics database with WAL sidecars");
+        return Err(EmptyAnalyticsFile.into());
+    };
+    anyhow::ensure!(!wal || shm, ClosedWalUnavailable);
+    if wal || shm {
+        anyhow::ensure!(wal, "Incomplete analytics WAL sidecars");
+        Ok(ReadOnlySqlite {
+            conn,
+            closed_wal: None,
+        })
+    } else if header[19] == 2 {
+        let closed_wal = ClosedWal { path, snapshot };
+        closed_wal.validate()?;
+        let immutable = Connection::open_with_flags(
+            sqlite_read_only_uri(&closed_wal.path, "immutable=1")?,
+            flags,
+        )?;
+        immutable.busy_timeout(Duration::from_secs(1))?;
+        drop(conn);
+        Ok(ReadOnlySqlite {
+            conn: immutable,
+            closed_wal: Some(closed_wal),
+        })
+    } else {
+        Ok(ReadOnlySqlite {
+            conn,
+            closed_wal: None,
+        })
+    }
+}
+
+/// The result of one report read, after any snapshot retries.
+#[must_use]
+pub(crate) enum SnapshotRead<T> {
+    Rows(T),
+    NoData,
+    Error(anyhow::Error),
+}
+
+/// Treat absent data or an unavailable WAL snapshot as an empty report.
+pub(crate) fn open_report_db(path: &Path) -> anyhow::Result<Option<AnalyticsDb>> {
+    match AnalyticsDb::open_read_only(path) {
+        Ok(db) => Ok(Some(db)),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                || error.is::<ClosedWalUnavailable>()
+                || error.is::<EmptyAnalyticsFile>() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Retry only if a closed WAL snapshot changes. Discard its rows before retry.
+pub(crate) fn read_snapshot<T>(
+    mut open: impl FnMut() -> anyhow::Result<Option<AnalyticsDb>>,
+    mut read: impl FnMut(&AnalyticsDb) -> anyhow::Result<T>,
+) -> SnapshotRead<T> {
+    const SNAPSHOT_ATTEMPTS: usize = 3;
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let result = match open() {
+            Ok(Some(db)) => {
+                let result = read(&db);
+                db.validate_read_snapshot().and(result)
+            }
+            Ok(None) => return SnapshotRead::NoData,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(rows) => return SnapshotRead::Rows(rows),
+            Err(error) if error.is::<ClosedWalChanged>() => continue,
+            Err(error) => return SnapshotRead::Error(error),
+        }
+    }
+    SnapshotRead::Error(ClosedWalChanged.into())
+}
+
 impl AnalyticsDb {
     /// Open database at the given path, run migrations, enable WAL mode.
     ///
@@ -958,76 +1080,30 @@ impl AnalyticsDb {
 
     /// Open the analytics database without a migration or write connection.
     pub(crate) fn open_read_only(path: &Path) -> anyhow::Result<Self> {
-        use rusqlite::OpenFlags;
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI;
-        let path = path.canonicalize()?;
-        let snapshot = path.metadata()?;
-        anyhow::ensure!(snapshot.is_file(), "Expected an analytics database file");
-        let conn =
-            Connection::open_with_flags(sqlite_read_only_uri(&path, "readonly_shm=1")?, flags)?;
-        conn.busy_timeout(Duration::from_secs(1))?;
-        let header = lock_and_read_header(&conn)?;
-        let wal = sidecar_exists(&path, "-wal")?;
-        let shm = sidecar_exists(&path, "-shm")?;
-        let Some(header) = header else {
-            anyhow::ensure!(!wal && !shm, "Empty analytics database with WAL sidecars");
-            return Err(EmptyAnalyticsFile.into());
-        };
-        anyhow::ensure!(!wal || shm, ClosedWalUnavailable);
-        let db = if wal || shm {
-            anyhow::ensure!(wal, "Incomplete analytics WAL sidecars");
-            Self {
-                conn,
-                closed_wal: None,
-            }
-        } else if header[19] == 2 {
-            let closed_wal = ClosedWal { path, snapshot };
-            closed_wal.validate()?;
-            let immutable = Connection::open_with_flags(
-                sqlite_read_only_uri(&closed_wal.path, "immutable=1")?,
-                flags,
-            )?;
-            immutable.busy_timeout(Duration::from_secs(1))?;
-            drop(conn);
-            Self {
-                conn: immutable,
-                closed_wal: Some(closed_wal),
-            }
-        } else {
-            Self {
-                conn,
-                closed_wal: None,
-            }
-        };
-        let result = db.begin_read();
-        db.validate_read_snapshot()?;
-        result?;
-        Ok(db)
+        let db = open_sqlite_read_only(path)?;
+        db.read(Self::begin_read)?;
+        let ReadOnlySqlite { conn, closed_wal } = db;
+        Ok(Self { conn, closed_wal })
     }
 
-    fn begin_read(&self) -> anyhow::Result<()> {
+    fn begin_read(conn: &Connection) -> anyhow::Result<()> {
         // Keep one snapshot across the report's SELECTs.
-        self.conn.execute_batch("BEGIN")?;
-        let valid: bool = self.conn.query_row(
+        conn.execute_batch("BEGIN")?;
+        let valid: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'token_savings')",
             [],
             |row| row.get(0),
         )?;
         anyhow::ensure!(valid, "Analytics table not found");
-        self.conn.prepare(
+        conn.prepare(
             "SELECT session_id, raw_tokens, compressed_tokens FROM token_savings LIMIT 0",
         )?;
-        schema::validate_raw_basis_columns(&self.conn)
+        schema::validate_raw_basis_columns(conn)
     }
 
     /// A closed WAL read is valid only while the base file matches the probe.
     pub(crate) fn validate_read_snapshot(&self) -> anyhow::Result<()> {
-        if let Some(wal) = &self.closed_wal {
-            wal.validate()?;
-        }
-        Ok(())
+        ClosedWal::validate_optional(self.closed_wal.as_ref())
     }
 
     /// Open the configured database for writes. Create its parent if necessary.
@@ -2526,6 +2602,85 @@ mod tests {
             delivery: Delivery::default(),
             basis: RawBasis::NotRecorded,
         }
+    }
+
+    #[test]
+    fn snapshot_read_maps_missing_empty_and_unavailable_wal_to_no_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent/analytics.db");
+        let empty = dir.path().join("empty.db");
+        std::fs::write(&empty, []).unwrap();
+        let wal_db = dir.path().join("wal.db");
+        drop(AnalyticsDb::open(&wal_db).unwrap());
+        std::fs::write(dir.path().join("wal.db-wal"), b"unavailable").unwrap();
+
+        for path in [&missing, &empty, &wal_db] {
+            let outcome = read_snapshot(|| open_report_db(path), |_| Ok(1));
+            assert!(matches!(outcome, SnapshotRead::NoData), "{path:?}");
+        }
+        assert!(!missing.parent().unwrap().exists());
+        assert!(!dir.path().join("wal.db-shm").exists());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 3);
+    }
+
+    #[test]
+    fn snapshot_read_retries_a_changed_closed_wal_three_times() {
+        let (db, file) = test_db();
+        drop(db);
+        let mut reads = 0;
+        let outcome = read_snapshot(
+            || open_report_db(file.path()),
+            |reader| {
+                assert!(reader.closed_wal.is_some());
+                reads += 1;
+                let writer = AnalyticsDb::open(file.path())?;
+                writer.record(&sample_record())?;
+                Ok(reads)
+            },
+        );
+        assert!(matches!(outcome, SnapshotRead::Error(error) if error.is::<ClosedWalChanged>()));
+        assert_eq!(reads, 3);
+
+        let mut opens = 0;
+        let outcome = read_snapshot(
+            || {
+                opens += 1;
+                open_report_db(file.path())
+            },
+            |_| Err::<(), _>(anyhow::anyhow!("query failed")),
+        );
+        assert!(
+            matches!(outcome, SnapshotRead::Error(error) if error.to_string() == "query failed")
+        );
+        assert_eq!(opens, 1);
+    }
+
+    #[test]
+    fn shared_read_only_open_keeps_a_wal_database_without_sidecars_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("generic ?#.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE data (value); INSERT INTO data VALUES (7)",
+            )
+            .unwrap();
+        drop(writer);
+        let before = std::fs::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        assert_eq!(&before[18..20], &[2, 2]);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+
+        let db = open_sqlite_read_only(&path).unwrap();
+        let value: i64 = db
+            .read(|conn| Ok(conn.query_row("SELECT value FROM data", [], |row| row.get(0))?))
+            .unwrap();
+        assert_eq!(value, 7);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        drop(db);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[test]
