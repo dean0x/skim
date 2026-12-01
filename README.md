@@ -244,7 +244,7 @@ skim loses in these cells: lookup right answers in the trial (9 against 10 for a
 - `SKIM_PASSTHROUGH=1` substitutes the identity pipeline, so no proxy-side compression is applied (the proxy builds its own pipeline and does not go through the subcommand passthrough gate, whose exceptions are listed under **Common options** below); `--port` / `--bind` configure the listener
 
 ### Intelligence
-- `skim discover` scans agent session history for optimization opportunities
+- `skim discover` measures possible token savings from stored Read and Bash results. The default report shows command labels, not command text or file paths.
 - `skim learn` detects CLI error-retry patterns and generates correction rules
 - Output guardrail ensures compressed output is never larger than the original
 
@@ -876,7 +876,7 @@ cargo bench
 ✅ **Analytics & Intelligence:**
 - `skim heatmap` — git history risk analysis: a short ranked view, `--detail` sections, per-file cards and a token-bounded `--map`
 - `skim stats` — net token ledger of 30 lines or fewer, with detail views, JSON and cost estimates
-- `skim discover` — missed optimization finder across agent sessions
+- `skim discover` — measured token savings from session results. Only `--detail files` shows Read paths, and only `--debug` shows session paths on stderr.
 - `skim learn` — CLI error pattern detection and correction rules
 
 ✅ **Distribution:**
