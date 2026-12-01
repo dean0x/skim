@@ -511,6 +511,18 @@ fn prepare_commits(
     let (module_roots, head) =
         load_head_data(source, &repo_root, config.path.as_deref(), &mut warnings);
 
+    // Step 5 (#664): each card target names a file. Without HEAD data the
+    // check cannot tell a typo from a file, so the cards keep their history
+    // view, as before.
+    if let (FileTargets::Cards(targets), Some(head)) = (&config.targets, &head)
+        && let Err(e) = card::check_targets(targets, &head.tree, |path| {
+            source.off_tree_target(&repo_root, path)
+        })
+    {
+        note(format_args!("skim heatmap: {e}"));
+        return Ok(None);
+    }
+
     Ok(Some(PreparedCommits {
         commits,
         config,
@@ -1682,6 +1694,9 @@ mod tests {
         }
         fn show_prefix(&self) -> anyhow::Result<String> {
             Ok(String::new())
+        }
+        fn off_tree_target(&self, _repo_root: &str, _path: &str) -> git_source::OffTreeTarget {
+            git_source::OffTreeTarget::InHistory
         }
     }
 

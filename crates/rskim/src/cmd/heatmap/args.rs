@@ -440,7 +440,9 @@ FILE CARDS:
     skim heatmap <FILE>... prints one card per file: commits, owners (only
     with 2 or more authors), co-change partners with 3 or more shared commits
     (tests first), and fix commits from history, newest first. A file outside
-    the window prints \"not in history window\". --insights <FILE> prints the
+    the window prints \"not in history window\". A folder, an untracked file
+    or a path that is not at HEAD or in its history exits 1, with the
+    nearest tracked path when one is near. --insights <FILE> prints the
     same card. ./x, an absolute path and a path relative to the current
     folder give the same card. The card comes from the git repository that
     holds the file, also when the current folder is in another repository

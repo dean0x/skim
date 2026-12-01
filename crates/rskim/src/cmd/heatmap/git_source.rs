@@ -96,6 +96,23 @@ pub(crate) trait GitDataSource {
     /// Return the path of the cwd below the repository root
     /// (`git rev-parse --show-prefix`): empty at the root, else it ends in `/`.
     fn show_prefix(&self) -> anyhow::Result<String>;
+
+    /// Describe a card target that the HEAD tree does not hold. `path` is
+    /// repo-relative. See [`OffTreeTarget`] for the order of the checks.
+    fn off_tree_target(&self, repo_root: &str, path: &str) -> OffTreeTarget;
+}
+
+/// What a card target is when the HEAD tree does not hold it (#664). The
+/// checks run in this order: a folder on disk, then a commit reachable from
+/// HEAD that changed the path (a file deleted or renamed before HEAD), then
+/// any other entry on disk. A failed `git log` gives [`Self::InHistory`], so
+/// the card keeps its history view and the run does not stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OffTreeTarget {
+    Folder,
+    InHistory,
+    Untracked,
+    Missing,
 }
 
 // ============================================================================
@@ -390,6 +407,25 @@ impl GitDataSource for CliGitSource {
             .map_err(git_not_found)?;
         rev_parse_path(&out, "--show-prefix")
     }
+
+    fn off_tree_target(&self, repo_root: &str, path: &str) -> OffTreeTarget {
+        // No link is followed: a link to a folder is not a folder here.
+        let on_disk = Path::new(repo_root).join(path).symlink_metadata().ok();
+        if on_disk.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            return OffTreeTarget::Folder;
+        }
+        let in_history = match self.run_head_query(path_history_args(repo_root, path)) {
+            Ok((out, _)) if out.exit_code == Some(0) => !out.stdout.trim().is_empty(),
+            _ => true,
+        };
+        if in_history {
+            OffTreeTarget::InHistory
+        } else if on_disk.is_some() {
+            OffTreeTarget::Untracked
+        } else {
+            OffTreeTarget::Missing
+        }
+    }
 }
 
 /// `git config --null --get-regexp` writes NUL-terminated records with a
@@ -431,6 +467,23 @@ fn disabled_promisor(record: &str) -> bool {
 /// makes git fail, and the caller then uses its fallback. `--full-tree` lists
 /// the whole tree for any cwd. If Git cannot read a blob size, `ls-tree -l`
 /// can report `BAD` even with exit 0.
+/// One commit reachable from HEAD that changed `path`, as a literal
+/// repo-relative pathspec. The path goes after `--`, so it is never read as
+/// an option or a revision.
+fn path_history_args<'a>(repo_root: &'a str, path: &'a str) -> Vec<&'a str> {
+    vec![
+        "-C",
+        repo_root,
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        "--format=%H",
+        "HEAD",
+        "--",
+        path,
+    ]
+}
+
 fn tracked_files_args(repo_root: &str, no_lazy_fetch: bool) -> Vec<&str> {
     let mut args = Vec::with_capacity(8);
     args.extend(no_lazy_fetch.then_some("--no-lazy-fetch"));

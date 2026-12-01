@@ -1102,39 +1102,65 @@ fn test_heatmap_diff_dash_value_equals_form_refused() {
 }
 
 #[test]
-fn test_heatmap_file_not_in_history() {
+fn test_heatmap_card_of_a_missing_path_exits_1_and_names_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_test_repo(dir.path());
 
-    // The card of a file with no commit in the window says so; the
-    // warnings do not repeat it.
-    let json = heatmap_json_with(dir.path(), &["nonexistent.rs"]);
-    assert_eq!(
-        json["cards"],
-        serde_json::json!([{
-            "path": "nonexistent.rs",
-            "in_window": false,
-            "commits": 0,
-            "counts": {
-                "owners": {"total": 0, "shown": 0},
-                "partners": {"total": 0, "shown": 0},
-                "fix_commits": {"total": 0, "shown": 0}
-            },
-            "owners": [],
-            "partners": [],
-            "fix_commits": []
-        }])
-    );
-    assert_eq!(json["warnings"], serde_json::json!([]));
+    // #664: a path that exists nowhere is an error, not a card that says
+    // "not in history window". The text and JSON forms both refuse it.
+    for args in [&["nonexistent.rs"][..], &["--json", "nonexistent.rs"]] {
+        let output = heatmap_in(dir.path(), args);
+        assert_refused(
+            &output,
+            "skim heatmap: 'nonexistent.rs' is not at HEAD or in the history of HEAD\n",
+        );
+    }
+}
 
-    let since = json["window"]["since"].as_str().unwrap();
-    let text = heatmap_stdout(dir.path(), &["nonexistent.rs"]);
-    assert_eq!(
-        card_lines(&text, "nonexistent.rs"),
-        [format!(
-            "nonexistent.rs: not in history window (5 commits since {since})"
-        )]
+/// `skim heatmap ARGS` in `dir`, with no check of the exit code.
+fn heatmap_in(dir: &Path, args: &[&str]) -> std::process::Output {
+    common::skim()
+        .arg("heatmap")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("spawn skim heatmap")
+}
+
+#[test]
+fn test_heatmap_card_of_a_typo_names_the_one_near_tracked_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    assert_refused(
+        &heatmap_in(dir.path(), &["src/cor.rs"]),
+        "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?",
     );
+    // From a subfolder, the message names the repo-relative path.
+    assert_refused(
+        &heatmap_in(&dir.path().join("src"), &["cor.rs"]),
+        "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?",
+    );
+    // One bad target ends the run, as a path outside the root does.
+    assert_refused(
+        &heatmap_in(dir.path(), &[CARD_FILE, "src/cor.rs"]),
+        "did you mean 'src/core.rs'?",
+    );
+}
+
+#[test]
+fn test_heatmap_card_of_a_folder_or_an_untracked_file_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    std::fs::create_dir(dir.path().join("empty")).expect("mkdir");
+    std::fs::write(dir.path().join("notes.txt"), "draft\n").expect("write");
+    for (arg, message) in [
+        ("src", "'src' is a folder; a card takes one file"),
+        ("src/", "'src' is a folder; a card takes one file"),
+        ("empty", "'empty' is a folder; a card takes one file"),
+        ("notes.txt", "'notes.txt' is not tracked by git"),
+    ] {
+        assert_refused(&heatmap_in(dir.path(), &[arg]), message);
+    }
 }
 
 #[test]
@@ -3920,6 +3946,16 @@ fn test_heatmap_card_partners_need_three_shared_commits() {
 #[test]
 fn test_heatmap_six_file_arguments_give_five_cards_and_one_more_line() {
     let dir = tempfile::tempdir().expect("tempdir");
+    // Two tracked files whose only commit is older than the window, then
+    // the card repo on top of it (its `git init` finds the repo).
+    git_init(dir.path());
+    git_commit_paths_as(
+        dir.path(),
+        &["src/none1.rs", "src/none2.rs"],
+        "chore: old files",
+        recent_ts() - 200 * 86400,
+        "Test User",
+    );
     create_card_repo(dir.path());
     let args = [
         CARD_FILE,
@@ -4382,12 +4418,11 @@ fn test_heatmap_card_through_a_symlinked_folder_in_the_cwd_repo_keeps_the_cwd_re
     let repos = RepoPair::new();
     // The link is in repo `a`, and it points into repo `b`.
     std::os::unix::fs::symlink(repos.path("b"), repos.path("a/linkdir")).expect("symlink");
-    let text = stdout_of(&repos.heatmap("a", &["linkdir/main.rs"]));
-    let card = card_lines(&text, "linkdir/main.rs");
-    assert_eq!(card.len(), 1, "{text}");
-    assert!(
-        card[0].starts_with("linkdir/main.rs: not in history window ("),
-        "{text}"
+    // Repo `a` does not track the path, so the run refuses it. It does not
+    // give the card of `main.rs` from repo `b`.
+    assert_refused(
+        &repos.heatmap("a", &["linkdir/main.rs"]),
+        "'linkdir/main.rs' is not tracked by git",
     );
 }
 
@@ -4441,7 +4476,11 @@ fn test_heatmap_cards_in_one_folder_of_another_repo_ask_git_once_for_the_root() 
         .current_dir(repos.path("b"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
+    // `gone.rs` exists nowhere, so the run ends after the root lookups.
+    assert_refused(
+        &output,
+        "'src/gone.rs' is not at HEAD or in the history of HEAD",
+    );
     let log = std::fs::read_to_string(&trace).expect("git trace");
     // One call for the cwd root, one for the folder `a/src`, and one in the
     // run itself. Without the cache of each folder, each file adds a call.
@@ -4498,14 +4537,8 @@ fn test_heatmap_card_of_a_fifo_path_returns_without_blocking() {
         .current_dir(dir.path());
     let output = common::run_bounded(cmd);
 
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
-    let card = card_lines(&stdout, "pipe");
-    assert_eq!(card.len(), 1, "{stdout}");
-    assert!(
-        card[0].starts_with("pipe: not in history window ("),
-        "{stdout}"
-    );
+    // The check reads the entry type only; it never opens the FIFO.
+    assert_refused(&output, "'pipe' is not tracked by git");
 }
 
 #[test]
