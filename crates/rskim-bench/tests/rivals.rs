@@ -20,6 +20,8 @@ use fixture::{Fixture, capture, json};
 
 #[path = "rivals/sandbox.rs"]
 mod sandbox;
+#[path = "rivals/scoring.rs"]
+mod scoring;
 
 #[test]
 fn run_recovers_its_journal_for_a_fresh_existing_clone() -> Result<()> {

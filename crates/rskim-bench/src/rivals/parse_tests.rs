@@ -326,6 +326,27 @@ fn probe_plain_uses_range_to_read_body_even_with_fence_and_header() {
 }
 
 #[test]
+fn native_order_and_token_cut_follow_the_physical_probe_output() {
+    let long = "word ".repeat(2400);
+    let text = format!(
+        "{PROBE_HEAD}File: /clone/z.rs\nLines: 1-1\n```rs\n{long}\n```\nFile: /clone/a.rs\nLines: 2-2\n```rs\nfn foo() {{}}\n```\nFound 2 search results\n{PROBE_FOOT}"
+    );
+    let items = parse(Arm::Probe, Class::Lookup, Some(0), &text, &[]).unwrap();
+    let cuts = crate::rivals::tokens::measure(text.as_bytes(), b"")
+        .unwrap()
+        .stdout;
+    let paths = |limit: usize| {
+        items
+            .iter()
+            .filter(|item| item.stdout_line <= limit)
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(cuts.at_2000), ["z.rs"]);
+    assert_eq!(paths(cuts.at_8000), ["z.rs", "a.rs"]);
+}
+
+#[test]
 fn probe_outline_uses_numbered_hits_and_never_fills_gaps() {
     let text = format!(
         "{PROBE_HEAD}---\nFile: /clone/z.rs\n\n2    FOO()\n...\n90   context\n\n---\nFile: /clone/a.rs\n\n1   foo()\n\nFound 2 search results\n{PROBE_FOOT}"
