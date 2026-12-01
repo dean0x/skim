@@ -1,8 +1,9 @@
-//! Quiet report pass. The pool workspace estimate is about 888 MiB before
+//! Quiet report pass. The pool workspace estimate is about 984 MiB before
 //! parse trees and metadata. It includes up to eight workers, each with
 //! 3 x MAX_LINE_BYTES, 3 x MAX_TRANSFORM_INPUT_BYTES, and up to 48 MiB of
-//! pending Claude call data (MAX_PENDING_BYTES). It also includes up to 64 MiB
-//! for pair records and about 32 MiB for the run id set.
+//! pending Claude call data (MAX_PENDING_BYTES). It also includes up to 96 MiB
+//! for the current wave's file bytes, 64 MiB for pair records, and about 32 MiB
+//! for the run id set.
 //! One serial text unit needs up to 100 MiB plus its parse. File tallies
 //! also keep bounded label and view metadata. Optional path detail can retain
 //! path bytes from the selected files, up to the run byte budget.
@@ -11,6 +12,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::{BufRead, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -39,6 +41,7 @@ pub(super) const MAX_SESSION_FILES_PER_RUN: usize = 10_000;
 /// Bounded default, not a measured threshold.
 pub(super) const DISCOVER_MAX_RUN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const DISCOVER_MAX_THREADS: usize = 8;
+const MAX_CLAUDE_WAVE_BYTES: u64 = 96 * 1024 * 1024;
 pub(super) const MAX_PAIRS_PER_RUN: usize = 2_000_000;
 pub(super) const MAX_LABELS_PER_RUN: usize = 4_096;
 const OTHER_LABEL: &str = "(other)";
@@ -401,10 +404,6 @@ fn run_units(
     run: &mut Merge,
 ) {
     let mut units = VecDeque::from(units);
-    // Each tool-use record needs at least the 17 bytes of `"type":"tool_use"`.
-    // A wave fits in the remaining record budget even before deduplication.
-    // A larger file gets its own wave and filters ids as it reads.
-    let max_candidates = |unit: &Unit| unit.file.size / 17;
     for _ in 0..MAX_SESSION_FILES_PER_RUN {
         let Some(unit) = units.pop_front() else {
             break;
@@ -428,67 +427,141 @@ fn run_units(
             }
         };
         if let (Reader::Claude(root), Some(pool)) = (reader, pool) {
-            let mut budget = (available as u64).checked_sub(max_candidates(&unit));
-            let mut wave = vec![unit];
-            for _ in 1..pool.current_num_threads() {
-                let Some(next) = units.front().filter(|next| next.source == wave[0].source) else {
-                    break;
-                };
-                budget = budget.and_then(|left| left.checked_sub(max_candidates(next)));
-                if budget.is_none() {
-                    break;
-                }
-                if let Some(next) = units.pop_front() {
-                    wave.push(next);
-                }
-            }
-            let single = wave.len() == 1;
-            let seen = single.then_some(&run.seen);
-            let tallies: Vec<_> = pool.install(|| {
-                wave.par_iter()
-                    .map(|unit| {
-                        read_claude(
-                            &unit.file,
-                            root,
-                            tokenizer_ready,
-                            read_paths,
-                            available,
-                            seen,
-                        )
-                    })
-                    .collect()
-            });
-            // Indexed collection keeps selection order, not worker completion order.
-            for (unit, tally) in wave.into_iter().zip(tallies) {
-                complete(run, unit, tally);
-            }
-        } else {
-            let tally = match reader {
-                Reader::Claude(root) => read_claude(
-                    &unit.file,
-                    root,
-                    tokenizer_ready,
-                    read_paths,
-                    available,
-                    Some(&run.seen),
-                ),
-                Reader::Text { root, cap, parse } => {
-                    scan::read_session_text(&unit.file.path, root, (*cap).min(unit.file.size))
-                        .ok()
-                        .and_then(|text| {
-                            parse(&text, unit.file.session_id.as_deref().unwrap_or_default()).ok()
-                        })
-                        .map(|calls| read_other(calls, tokenizer_ready, read_paths, available))
-                }
-                Reader::Cursor(db) => unit
-                    .file
-                    .session_id
-                    .as_deref()
-                    .and_then(|key| session::discover_cursor_read(db, key, unit.file.size).ok())
-                    .map(|calls| read_other(calls, tokenizer_ready, read_paths, available)),
+            let following = if available == 0 {
+                0
+            } else {
+                wave_following(&unit, &units, pool.current_num_threads())
             };
-            complete(run, unit, tally);
+            if following > 0 {
+                let wave = std::iter::once(unit)
+                    .chain(units.drain(..following))
+                    .collect();
+                run_claude_wave(wave, root, pool, tokenizer_ready, read_paths, run, complete);
+                continue;
+            }
         }
+        let tally = match reader {
+            Reader::Claude(root) => read_claude(
+                &unit.file,
+                root,
+                tokenizer_ready,
+                read_paths,
+                available,
+                Some(&run.seen),
+            ),
+            Reader::Text { root, cap, parse } => {
+                scan::read_session_text(&unit.file.path, root, (*cap).min(unit.file.size))
+                    .ok()
+                    .and_then(|text| {
+                        parse(&text, unit.file.session_id.as_deref().unwrap_or_default()).ok()
+                    })
+                    .map(|calls| read_other(calls, tokenizer_ready, read_paths, available))
+            }
+            Reader::Cursor(db) => unit
+                .file
+                .session_id
+                .as_deref()
+                .and_then(|key| session::discover_cursor_read(db, key, unit.file.size).ok())
+                .map(|calls| read_other(calls, tokenizer_ready, read_paths, available)),
+        };
+        complete(run, unit, tally);
+    }
+}
+
+/// Keep the buffers for one wave within the byte limit. A large file or a
+/// serial provider ends the wave without a read-ahead.
+fn wave_following(first: &Unit, units: &VecDeque<Unit>, threads: usize) -> usize {
+    let Some(mut remaining) = MAX_CLAUDE_WAVE_BYTES.checked_sub(first.file.size) else {
+        return 0;
+    };
+    units
+        .iter()
+        .take(threads.saturating_sub(1))
+        .take_while(|unit| {
+            if unit.source != first.source || unit.file.size > remaining {
+                return false;
+            }
+            remaining -= unit.file.size;
+            true
+        })
+        .count()
+}
+
+/// Each accepted call has a distinct serialized type value. That value holds
+/// either `tool_use` or a Unicode escape. Count both in the admitted bytes to
+/// bound the number of records without mistaking result size for call count.
+fn claude_candidate_bound(bytes: &[u8]) -> usize {
+    memchr::memmem::find_iter(bytes, b"tool_use").count()
+        + memchr::memmem::find_iter(bytes, br"\u").count()
+}
+
+fn run_claude_wave(
+    wave: Vec<Unit>,
+    root: &Path,
+    pool: &rayon::ThreadPool,
+    tokenizer_ready: bool,
+    read_paths: bool,
+    run: &mut Merge,
+    complete: impl Fn(&mut Merge, Unit, Option<FileTally>),
+) {
+    let available = run.remaining();
+    let inputs: Vec<_> = pool.install(|| {
+        wave.par_iter()
+            .map(|unit| {
+                let (mut reader, size) = open_claude(&unit.file, root)?;
+                let mut bytes = Vec::with_capacity(size as usize);
+                reader.read_to_end(&mut bytes).ok()?;
+                let bound = claude_candidate_bound(&bytes);
+                Some((bytes, bound))
+            })
+            .collect()
+    });
+    let fits = inputs
+        .iter()
+        .flatten()
+        .map(|(_, bound)| bound)
+        .sum::<usize>()
+        <= available;
+    let mut tallies = fits.then(|| {
+        let tallies: Vec<_> = pool.install(|| {
+            inputs
+                .par_iter()
+                .map(|input| {
+                    let (bytes, bound) = input.as_ref()?;
+                    tally_claude(
+                        bytes.as_slice(),
+                        tokenizer_ready,
+                        read_paths,
+                        *bound,
+                        Some(&run.seen),
+                    )
+                })
+                .collect()
+        });
+        tallies.into_iter()
+    });
+    // Keep selection order. If a preceding file accepted a duplicate id, use
+    // the same bytes with the current id set before that id can fill a label slot.
+    for (unit, input) in wave.into_iter().zip(inputs) {
+        let cached = tallies.as_mut().and_then(Iterator::next).flatten();
+        let tally = input.and_then(|(bytes, bound)| {
+            if let Some(tally) = cached
+                && !tally
+                    .pairs
+                    .iter()
+                    .any(|pair| pair.has(HASHED) && run.seen.contains(&pair.id))
+            {
+                return Some(tally);
+            }
+            tally_claude(
+                bytes.as_slice(),
+                tokenizer_ready,
+                read_paths,
+                bound.min(run.remaining()),
+                Some(&run.seen),
+            )
+        });
+        complete(run, unit, tally);
     }
 }
 
@@ -723,30 +796,41 @@ fn read_claude(
     limit: usize,
     seen: Option<&HashSet<u64>>,
 ) -> Option<FileTally> {
+    let (reader, _) = open_claude(file, root)?;
+    tally_claude(reader, ready, read_paths, limit, seen)
+}
+
+fn open_claude(file: &ScanFile, root: &Path) -> Option<(impl BufRead, u64)> {
     let (handle, size) =
         scan::open_session_file(&file.path, root, DISCOVER_MAX_SESSION_BYTES.min(file.size))
             .ok()?;
+    Some((scan::session_reader(handle, size), size))
+}
+
+fn tally_claude(
+    reader: impl BufRead,
+    ready: bool,
+    read_paths: bool,
+    limit: usize,
+    seen: Option<&HashSet<u64>>,
+) -> Option<FileTally> {
     let mut tally = FileTally::default();
     let mut memo = ReadMemo::default();
     let mut local = HashSet::new();
-    let counts = scan_claude_session(
-        scan::session_reader(handle, size),
-        ScanCaps::default(),
-        |pair| {
-            if tally.pairs.len() == limit {
-                tally.pairs_left_out += 1;
-                return;
-            }
-            let id = (!pair.id.is_empty()).then(|| scan_hash(&pair.id));
-            if let (Some(seen), Some(id)) = (seen, id)
-                && (seen.contains(&id) || !local.insert(id))
-            {
-                tally.duplicates_dropped += 1;
-                return;
-            }
-            tally.record(pair, id, ready, read_paths, &mut memo);
-        },
-    );
+    let counts = scan_claude_session(reader, ScanCaps::default(), |pair| {
+        if tally.pairs.len() == limit {
+            tally.pairs_left_out += 1;
+            return;
+        }
+        let id = (!pair.id.is_empty()).then(|| scan_hash(&pair.id));
+        if let (Some(seen), Some(id)) = (seen, id)
+            && (seen.contains(&id) || !local.insert(id))
+        {
+            tally.duplicates_dropped += 1;
+            return;
+        }
+        tally.record(pair, id, ready, read_paths, &mut memo);
+    });
     if counts.read_error {
         return None;
     }
@@ -850,9 +934,20 @@ impl FileTally {
                     marker,
                 );
                 if let Some(result) = result {
-                    record.raw = measure::count_stored_tokens(&result.text, ready)
-                        .unwrap_or_default() as u32;
                     let view = measure::measure_bash(command.as_deref(), result);
+                    // A successful view already counted its full, untrimmed input.
+                    // The bars still count stored text if the streams differ.
+                    record.raw = if ready
+                        && let Ok(tokens) = view.outcome
+                        && result
+                            .streams
+                            .as_ref()
+                            .is_none_or(|(stdout, _)| stdout == &result.text)
+                    {
+                        tokens.raw
+                    } else {
+                        measure::count_stored_tokens(&result.text, ready).unwrap_or_default()
+                    } as u32;
                     if view.stdout_not_separable {
                         record.flags |= NOT_SEPARABLE;
                     }
@@ -1141,6 +1236,66 @@ mod tests {
             agent: AgentKind::ClaudeCode,
             source: 0,
         }
+    }
+
+    #[test]
+    fn pool_matches_serial_when_duplicate_would_fill_local_label_table() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let call = |id: usize, name: &str| {
+            format!(
+                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{name}\"}}]}}}}\n"
+            )
+        };
+        let mut later = call(0, "Discard");
+        for i in 1..MAX_LABELS_PER_RUN {
+            later.push_str(&call(i, &format!("Tool{i}")));
+        }
+        later.push_str(&call(MAX_LABELS_PER_RUN, "Seen"));
+        let units = || {
+            [
+                ("first.jsonl", call(0, "Seen")),
+                ("second.jsonl", later.clone()),
+            ]
+            .into_iter()
+            .map(|(name, text)| {
+                let mut unit = unit(name, 0, text.len() as u64);
+                unit.file.path = root.join(name);
+                std::fs::write(&unit.file.path, text).unwrap();
+                unit
+            })
+            .collect()
+        };
+        let readers = [Reader::Claude(root.clone())];
+        let pool = thread_pool(2).unwrap();
+        for pool in [None, Some(&pool)] {
+            let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+            run_units(units(), &readers, pool, false, false, false, &mut run);
+            assert_eq!(run.report.counts.duplicates_dropped, 1);
+            assert_eq!(run.report.counts.labels_over_cap, 0);
+            assert_eq!(run.report.families["Seen"].calls, 2);
+        }
+    }
+
+    #[test]
+    fn wave_admits_multiple_large_sessions_but_not_the_next_provider() {
+        let first = unit("first", 3, 25 * 1024 * 1024);
+        let mut serial = unit("serial", 1, 1);
+        serial.source = 1;
+        let next = VecDeque::from([unit("next", 2, 25 * 1024 * 1024), serial]);
+        assert_eq!(wave_following(&first, &next, 8), 1);
+        assert_eq!(wave_following(&first, &next, 1), 0);
+        let large = unit("large", 4, MAX_CLAUDE_WAVE_BYTES);
+        assert_eq!(wave_following(&large, &next, 8), 0);
+    }
+
+    #[test]
+    fn candidate_bound_includes_escaped_tool_use_types() {
+        let input = br#"{"type":"assistant","message":{"content":[{"type":"tool_use"},{"type":"tool_use"}]}}"#;
+        let bound = claude_candidate_bound(input);
+        let tally = tally_claude(input.as_slice(), false, false, bound, None).unwrap();
+        assert_eq!(tally.pairs.len(), 2);
+        assert_eq!(tally.pairs_left_out, 0);
     }
 
     #[test]
