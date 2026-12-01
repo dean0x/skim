@@ -347,6 +347,31 @@ fn native_order_and_token_cut_follow_the_physical_probe_output() {
 }
 
 #[test]
+fn probe_outline_accepts_the_live_footer_after_grouped_results() {
+    // Flask's has_level_handler reports five results grouped in two file blocks.
+    let text = "Pattern: has_level_handler\nPath: /clone\n---\nFile: /clone/src/flask/logging.py\n\n31   def has_level_handler(logger: logging.Logger) -> bool:\n\n---\nFile: /clone/tests/test_logging.py\n\n83       assert not has_level_handler(logger)\n\nFound 5 search results\nTotal bytes returned: 1442\nTotal tokens returned: 404\n\n💡 Tip: Use `probe extract <file>:<line>` to see full function/class context for any result above\n";
+    let invocation = Invocation::new(
+        Arm::Probe,
+        Class::Multi,
+        Language::Python,
+        "has_level_handler",
+    )
+    .unwrap();
+    let answer = parse_inner(
+        &invocation,
+        Path::new("/clone"),
+        |path| ["src/flask/logging.py", "tests/test_logging.py"].contains(&path),
+        Some(0),
+        text.as_bytes(),
+        b"",
+    );
+    assert_eq!(
+        answer.map(|a| a.items.into_iter().map(|i| i.line).collect::<Vec<_>>()),
+        Ok(vec![31, 83])
+    );
+}
+
+#[test]
 fn probe_outline_uses_numbered_hits_and_never_fills_gaps() {
     let text = format!(
         "{PROBE_HEAD}---\nFile: /clone/z.rs\n\n2    FOO()\n...\n90   context\n\n---\nFile: /clone/a.rs\n\n1   foo()\n\nFound 2 search results\n{PROBE_FOOT}"

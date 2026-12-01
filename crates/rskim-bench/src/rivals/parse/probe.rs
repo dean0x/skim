@@ -10,7 +10,7 @@ const EMPTY_TIPS: &[&str] = &[
     "  - Remove file type filters to search all files",
     "  - Use exact:false (default) for stemming, or exact:true for precise symbol lookup",
 ];
-const EXTRACT_TIP: &str = "💡 Tip: Use `probe extract <file>:<line>` to see full function/class context for any result above";
+const TIP_PREFIX: &str = "💡 Tip: ";
 
 pub(super) fn parse(
     rows: &mut Rows<'_>,
@@ -39,7 +39,10 @@ pub(super) fn parse(
     }
     let mut blocks = 0;
     for _ in 0..=MAX_RECORDS {
-        if rows.peek().is_some_and(|s| s.starts_with("Found ")) {
+        if rows
+            .peek()
+            .is_some_and(|s| s.is_empty() || s.starts_with("Found "))
+        {
             break;
         }
         if blocks == MAX_RECORDS {
@@ -52,16 +55,17 @@ pub(super) fn parse(
         }
         blocks += 1;
     }
+    skip_blanks(rows);
     let count = rows.need()?;
-    if blocks == 0
-        || count
-            .text
-            .strip_prefix("Found ")
-            .and_then(|s| s.strip_suffix(" search results"))
-            .and_then(number)
-            .map(|n| n as usize)
-            != Some(blocks)
-    {
+    let results = count
+        .text
+        .strip_prefix("Found ")
+        .and_then(|s| s.strip_suffix(" search results"))
+        .and_then(number)
+        .ok_or_else(|| count.bad())?;
+    // Outline groups several results in one file block. Its result count
+    // cannot validate the number of blocks that the parser read.
+    if blocks == 0 || (invocation.class() == Class::Lookup && results as usize != blocks) {
         return Err(count.bad());
     }
     for prefix in ["Total bytes returned: ", "Total tokens returned: "] {
@@ -71,10 +75,23 @@ pub(super) fn parse(
             .and_then(uint)
             .ok_or_else(|| row.bad())?;
     }
-    rows.expect("")?;
-    rows.expect(EXTRACT_TIP)?;
+    skip_blanks(rows);
+    let tip = rows.need()?;
+    if !tip.text.starts_with(TIP_PREFIX) {
+        return Err(tip.bad());
+    }
+    skip_blanks(rows);
     rows.end()?;
     Ok(false)
+}
+
+fn skip_blanks(rows: &mut Rows<'_>) {
+    for _ in 0..MAX_OUTPUT_LINES {
+        if rows.peek() != Some("") {
+            break;
+        }
+        rows.next();
+    }
 }
 
 fn path<'a>(raw: &'a str, prefix: &str) -> &'a str {
