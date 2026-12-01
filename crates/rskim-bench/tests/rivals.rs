@@ -18,6 +18,9 @@ use rskim_bench::scoreboard::universe::{GitIsolation, text_universe};
 mod fixture;
 use fixture::{Fixture, capture, json};
 
+#[path = "rivals/sandbox.rs"]
+mod sandbox;
+
 #[test]
 fn run_recovers_its_journal_for_a_fresh_existing_clone() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
