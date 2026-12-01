@@ -11,6 +11,9 @@ use comfy_table::{ContentArrangement, Table};
 
 use super::session::{self, AgentKind, ToolInput, ToolInvocation, parse_duration_ago};
 
+#[allow(dead_code)] // consumed in phase 6
+mod measure;
+
 /// Run the discover subcommand.
 pub(crate) fn run(
     args: &[String],

@@ -46,7 +46,8 @@ use hook::{parse_agent_flag, run_hook_mode};
 use suggest::{print_help, print_suggest};
 use types::{CommandSegment, CompoundOp, CompoundSplitResult, RewriteCategory, RewriteResult};
 
-// Re-export the clap command for completions.rs
+pub(crate) use compound::{command_head_shape, command_heads};
+pub(crate) use post_hook::{ServedView, ViewDecline, served_view};
 pub(crate) use rules::npx_flag_tails;
 pub(super) use suggest::command;
 
@@ -56,7 +57,6 @@ pub(super) use suggest::command;
 
 /// Check a label pair against the rule table without a PATH check or rewrite.
 #[must_use]
-#[allow(dead_code)] // consumed in phase 5
 pub(crate) fn rule_starts_with(program: &str, word: &str) -> bool {
     rules::all_rules().any(|rule| rule.prefix.starts_with(&[program, word]))
 }

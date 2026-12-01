@@ -410,7 +410,6 @@ const EXEC_PREFIXES: &[&str] = &[
 
 /// Segment count before head deduplication, and whether any head is a path.
 #[derive(Default)]
-#[allow(dead_code)] // consumed in phase 5
 pub(crate) struct HeadShape {
     pub(crate) segments: usize,
     pub(crate) path_head: bool,
@@ -419,7 +418,6 @@ pub(crate) struct HeadShape {
 /// Report the shape of a command without spelling or resolving its heads.
 /// A capture or unsupported split has no known shape.
 #[must_use]
-#[allow(dead_code)] // consumed in phase 5
 pub(crate) fn command_head_shape(cmd: &str) -> HeadShape {
     let Some(segments) = head_segments(cmd) else {
         return HeadShape::default();
