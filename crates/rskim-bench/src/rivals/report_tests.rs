@@ -142,6 +142,23 @@ fn report_counts_errors_and_ambiguity_without_including_them_in_means() {
 }
 
 #[test]
+fn report_names_the_tracked_link_as_a_corpus_limit() {
+    let mut provenance = Provenance::default();
+    provenance
+        .corpora
+        .insert("ripgrep".into(), "fixture-pin".into());
+    let report = Report::new(provenance, vec![]).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+    let note = "The ripgrep corpus has a tracked link at HomebrewFormula. Paths through this link are outside the text universe.";
+    assert_eq!(json["known_limits"]["ripgrep"], note);
+    assert!(
+        report
+            .to_markdown()
+            .contains(&format!("## Known limits\n\n- {note}"))
+    );
+}
+
+#[test]
 fn states_and_arm_notes_appear_in_both_formats() {
     let task = case("task");
     let report = Report::new(
@@ -187,7 +204,16 @@ fn states_and_arm_notes_appear_in_both_formats() {
         assert!(md.contains(note), "missing note: {note}");
     }
     assert!(md.contains(&escape("PROBE_SKIP_PROJECT_CONFIG")));
-    assert_eq!(json["arms"]["probe"]["notes"].as_array().unwrap().len(), 3);
+    assert!(md.contains("Probe follows links."));
+    assert!(
+        json["arms"]["probe"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note
+                .as_str()
+                .is_some_and(|s| s.starts_with("Probe follows links.")))
+    );
     assert!(!json["templates"].as_object().unwrap().is_empty());
 }
 

@@ -296,6 +296,23 @@ fn probe_grep_shuffles_to_the_same_answer_in_rg_path_order() {
 }
 
 #[test]
+fn probe_refuses_a_link_path_outside_the_text_universe() {
+    let text = format!(
+        "{PROBE_HEAD}File: /clone/HomebrewFormula/ripgrep-bin.rb\nLines: 2-2\n```rb\nfoo\n```\nFound 1 search results\n{PROBE_FOOT}"
+    );
+    let error = with_paths(
+        Arm::Probe,
+        Class::Lookup,
+        Some(0),
+        &text,
+        &[],
+        &["pkg/brew/ripgrep-bin.rb"],
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "path outside the universe");
+}
+
+#[test]
 fn probe_plain_uses_range_to_read_body_even_with_fence_and_header() {
     let text = format!(
         "{PROBE_HEAD}File: /clone/z.rs\nLines: 4-6\n```rs\n```\nFile: /outside/not-a-header\nfoo()\n```\nFile: /clone/a.rs\nLines: 2-2\n```rs\nfn foo() {{}}\n```\nFound 2 search results\n{PROBE_FOOT}"

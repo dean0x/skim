@@ -27,6 +27,7 @@ const HELD_OUT: &str = "held-out";
 const NO_TRUTH: &str = "no holder truth";
 const AMBIGUOUS: &str = "ambiguous top label";
 const NA: &str = "NA";
+const RIPGREP_LIMIT: &str = "The ripgrep corpus has a tracked link at HomebrewFormula. Paths through this link are outside the text universe.";
 
 fn class_name(class: Class) -> &'static str {
     match class {
@@ -428,6 +429,7 @@ pub struct Report {
     budget_units: BTreeMap<&'static str, &'static str>,
     arms: BTreeMap<&'static str, ArmHeader>,
     corpora: BTreeMap<String, String>,
+    known_limits: BTreeMap<&'static str, &'static str>,
     templates: BTreeMap<String, String>,
     seen: Tables,
     held_out: Tables,
@@ -493,12 +495,17 @@ impl Report {
                 )
             })
             .collect();
+        let known_limits = [("ripgrep", RIPGREP_LIMIT)]
+            .into_iter()
+            .filter(|(corpus, _)| provenance.corpora.contains_key(*corpus))
+            .collect();
         Ok(Self {
             schema: 1,
             counter: COUNTER,
             budget_units: UNITS.into_iter().collect(),
             arms,
             corpora: provenance.corpora,
+            known_limits,
             templates: templates()?,
             seen,
             held_out,
@@ -645,10 +652,16 @@ fn render(report: &Report) -> String {
             header.arm_errors
         ));
     }
-    md.push_str("\n## Arm notes and known limits\n");
+    md.push_str("\n## Arm notes\n");
     for (arm, header) in &report.arms {
         for note in header.notes {
             md.push_str(&format!("\n- {arm}: {}\n", escape(note)));
+        }
+    }
+    if !report.known_limits.is_empty() {
+        md.push_str("\n## Known limits\n\n");
+        for note in report.known_limits.values() {
+            md.push_str(&format!("- {}\n", escape(note)));
         }
     }
     md.push_str("\n## Corpus pins\n\n");

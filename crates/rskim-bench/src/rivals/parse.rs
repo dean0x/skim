@@ -31,6 +31,7 @@ pub enum ArmError {
     Signal,
     Exit(i32),
     Parse { byte: usize },
+    PathOutsideUniverse,
     OutputCap,
 }
 
@@ -41,6 +42,7 @@ impl fmt::Display for ArmError {
             Self::Signal => f.write_str("signal"),
             Self::Exit(code) => write!(f, "exit {code}"),
             Self::Parse { byte } => write!(f, "parse error at byte {byte}"),
+            Self::PathOutsideUniverse => f.write_str("path outside the universe"),
             Self::OutputCap => f.write_str("output cap"),
         }
     }
@@ -212,12 +214,14 @@ struct Sites<'a> {
     items: Vec<Item>,
 }
 impl Sites<'_> {
-    fn accepts(&self, path: &str) -> bool {
+    fn valid_path(path: &str) -> bool {
         path.len() <= MAX_PATH_BYTES
             && !Path::new(path).is_absolute()
             && !path.contains('\0')
             && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
-            && (self.contains)(path)
+    }
+    fn accepts(&self, path: &str) -> bool {
+        Self::valid_path(path) && (self.contains)(path)
     }
     fn site(&self, path: &str, line: u32, row: Row<'_>) -> Result<Item> {
         if !self.accepts(path) || line == 0 {

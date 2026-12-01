@@ -144,8 +144,11 @@ fn file<'a>(rows: &mut Rows<'a>, sites: &Sites<'_>, prefix: &str) -> Result<(&'a
         .text
         .strip_prefix("File: ")
         .map(|raw| path(raw, prefix))
-        .filter(|file| sites.accepts(file))
+        .filter(|file| Sites::valid_path(file))
         .ok_or_else(|| row.bad())?;
+    if !(sites.contains)(file) {
+        return Err(ArmError::PathOutsideUniverse);
+    }
     Ok((file, row))
 }
 
