@@ -503,10 +503,9 @@ fn skipped_files_of_each_provider_print_counts_only() {
         } else {
             100 * MIB
         };
-        let large = File::create(key("large")).unwrap();
-        large.set_len(cap + 1).unwrap();
-        large
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        File::create(key("large"))
+            .unwrap()
+            .set_len(cap + 1)
             .unwrap();
         let events = provider.events("extra", "Bash", &json!({"command":"rg"}), "fixture");
         jsonl(&outside, events.clone());
@@ -531,11 +530,9 @@ fn skipped_files_of_each_provider_print_counts_only() {
         let (stdout, stderr) = text(&output);
         assert_absent(stdout, stderr, &markers.path, provider.name());
         let data = report(&output);
-        // The run budget leaves the oversized Claude file out before the open.
-        let left_out = usize::from(provider == Provider::Claude);
         assert_eq!(
             data["footer"]["files_skipped"],
-            2 + usize::from(denied) - left_out,
+            2 + usize::from(denied),
             "{}",
             provider.name()
         );
@@ -545,7 +542,31 @@ fn skipped_files_of_each_provider_print_counts_only() {
             "{}",
             provider.name()
         );
-        assert_eq!(data["footer"]["files_left_out"], left_out);
+        assert_eq!(data["footer"]["files_left_out"], 0);
+    }
+}
+
+#[test]
+fn over_cap_cursor_database_is_skipped_without_printing_its_path() {
+    let markers = Markers::new();
+    let path = markers.session_path(Provider::Cursor);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    File::create(path).unwrap().set_len(100 * MIB + 1).unwrap();
+    for args in [&[][..], &["--debug"], &["--json"]] {
+        let output = markers
+            .command(Provider::Cursor)
+            .args(args)
+            .env("SKIM_DEBUG", "1")
+            .output()
+            .unwrap();
+        let (stdout, stderr) = text(&output);
+        assert_absent(stdout, stderr, &markers.path, "cursor");
+        if args == ["--json"] {
+            let data = report(&output);
+            assert_eq!(data["footer"]["files_read"], 0);
+            assert_eq!(data["footer"]["files_skipped"], 1);
+            assert_eq!(data["footer"]["files_left_out"], 0);
+        }
     }
 }
 

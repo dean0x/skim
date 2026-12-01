@@ -254,12 +254,13 @@ pub(super) fn analyze(
         let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
         run.report.sources_found = sources.len();
         let (units, readers) = list_sources(sources, filter, &mut run.report.counts);
-        let (units, left_out) = select(
+        let (units, skipped, left_out) = select(
             units,
             filter.latest_only,
             MAX_SESSION_FILES_PER_RUN,
             DISCOVER_MAX_RUN_BYTES,
         );
+        run.report.counts.files_skipped += skipped;
         run.report.counts.files_left_out += left_out;
         let available = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let pool = thread_pool(available).ok();
@@ -310,10 +311,22 @@ enum Reader {
     Cursor(Box<ReadOnlySqlite>),
 }
 
+impl Reader {
+    fn file_cap(&self) -> Option<u64> {
+        match self {
+            Self::Claude(_) => Some(DISCOVER_MAX_SESSION_BYTES),
+            Self::Text { cap, .. } => Some(*cap),
+            // Cursor units are rows. The provider checks the DB before it lists them.
+            Self::Cursor(_) => None,
+        }
+    }
+}
+
 struct Unit {
     file: ScanFile,
     agent: AgentKind,
     source: usize,
+    over_cap: bool,
 }
 
 fn list_sources(
@@ -358,8 +371,10 @@ fn list_sources(
         counts.walks_capped += usize::from(list.entries_capped);
         if let Some(reader) = reader {
             let source = readers.len();
+            let cap = reader.file_cap();
             readers.push(reader);
             units.extend(list.files.into_iter().map(|file| Unit {
+                over_cap: cap.is_some_and(|cap| file.size > cap),
                 file,
                 agent,
                 source,
@@ -374,7 +389,7 @@ fn select(
     latest: bool,
     file_cap: usize,
     byte_cap: u64,
-) -> (Vec<Unit>, usize) {
+) -> (Vec<Unit>, usize, usize) {
     // Stable ties retain the Cursor list's key order, without naming the keys.
     units.sort_by(|a, b| {
         b.file
@@ -391,6 +406,10 @@ fn select(
         .iter()
         .take(file_cap)
         .take_while(|unit| {
+            // An over-cap file takes a slot but adds no bytes to the run.
+            if unit.over_cap {
+                return true;
+            }
             let Some(next) = remaining.checked_sub(unit.file.size) else {
                 return false;
             };
@@ -400,7 +419,9 @@ fn select(
         .count();
     let left_out = units.len() - count;
     units.truncate(count);
-    (units, left_out)
+    units.retain(|unit| !unit.over_cap);
+    let skipped = count - units.len();
+    (units, skipped, left_out)
 }
 
 fn run_units(
@@ -1244,6 +1265,7 @@ mod tests {
             },
             agent: AgentKind::ClaudeCode,
             source: 0,
+            over_cap: size > DISCOVER_MAX_SESSION_BYTES,
         }
     }
 
@@ -1315,7 +1337,7 @@ mod tests {
     #[test]
     fn default_byte_budget_accepts_one_gib_and_leaves_out_the_next_file() {
         let units = vec![unit("newer", 2, 1 << 30), unit("older", 1, 1)];
-        let (selected, omitted) = select(
+        let (selected, _, omitted) = select(
             units,
             false,
             MAX_SESSION_FILES_PER_RUN,
@@ -1324,6 +1346,42 @@ mod tests {
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].file.path, Path::new("newer"));
         assert_eq!(omitted, 1);
+    }
+
+    #[test]
+    fn over_cap_file_does_not_leave_later_files_out() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let units = [
+            unit("large.jsonl", 3, DISCOVER_MAX_SESSION_BYTES + 1),
+            unit("first.jsonl", 2, 1),
+            unit("second.jsonl", 1, 1),
+        ]
+        .into_iter()
+        .map(|mut unit| {
+            unit.file.path = root.join(&unit.file.path);
+            std::fs::File::create(&unit.file.path)
+                .unwrap()
+                .set_len(unit.file.size)
+                .unwrap();
+            unit
+        })
+        .collect();
+        let (selected, skipped, left_out) = select(units, false, 3, DISCOVER_MAX_RUN_BYTES);
+        let mut run = Merge::new(MAX_PAIRS_PER_RUN, MAX_LABELS_PER_RUN);
+        assert_eq!(skipped, 1);
+        assert_eq!(left_out, 0);
+        run_units(
+            selected,
+            &[Reader::Claude(root)],
+            None,
+            false,
+            false,
+            false,
+            &mut run,
+        );
+
+        assert_eq!(run.report.counts.files_read, 2);
     }
 
     #[test]
@@ -1337,7 +1395,7 @@ mod tests {
             ]
         };
         for (files, bytes) in [(2, 9), (8, 5)] {
-            let (selected, omitted) = select(units(), false, files, bytes);
+            let (selected, _, omitted) = select(units(), false, files, bytes);
             assert_eq!(omitted, 2);
             assert_eq!(
                 selected
@@ -1347,7 +1405,7 @@ mod tests {
                 ["a", "b"]
             );
         }
-        let (selected, _) = select(units(), true, 8, 9);
+        let (selected, _, _) = select(units(), true, 8, 9);
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].file.path, Path::new("a"));
     }
@@ -1620,8 +1678,11 @@ mod tests {
         let mut counts = Counts::default();
         let (units, _readers) =
             list_sources(vec![SessionSource::CursorDb { path }], &filter, &mut counts);
-        let (selected, left_out) = select(units, false, 9, 2);
-        assert_eq!((counts.files_skipped, selected.len(), left_out), (0, 1, 1));
+        let (selected, skipped, left_out) = select(units, false, 9, 2);
+        assert_eq!(
+            (counts.files_skipped + skipped, selected.len(), left_out),
+            (0, 1, 1)
+        );
         assert_eq!(selected[0].file.size, 2);
     }
 
