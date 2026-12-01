@@ -46,6 +46,8 @@ pub(super) const MAX_SESSION_FILES_PER_RUN: usize = 10_000;
 /// Run 2: 47.77 s wall time, 247,529,472 bytes peak RSS.
 /// Run 3: 47.82 s wall time, 235,175,936 bytes peak RSS.
 /// Range: 47.77 to 48.75 s and 235,175,936 to 247,529,472 bytes.
+/// One run on 2,169,627,997 bytes in 130 files took 99.23 s with 256,458,752
+/// bytes peak RSS. That is above the 60 s design limit, so the default is 1 GiB.
 pub(super) const DISCOVER_MAX_RUN_BYTES: u64 = 1024 * 1024 * 1024;
 pub(super) const DISCOVER_MAX_THREADS: usize = 8;
 const MAX_CLAUDE_WAVE_BYTES: u64 = 96 * 1024 * 1024;
