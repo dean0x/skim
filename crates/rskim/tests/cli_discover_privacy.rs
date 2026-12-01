@@ -200,8 +200,12 @@ impl Markers {
         format!("read/{}.rs", self.path)
     }
 
+    fn session_path(&self, provider: Provider) -> PathBuf {
+        provider.path(self.sessions.path(), &format!("{}-session", self.path))
+    }
+
     fn fixture(&self, provider: Provider) -> PathBuf {
-        let path = provider.path(self.sessions.path(), &self.path);
+        let path = self.session_path(provider);
         let marker = &self.content;
         let read = self.read_path();
         let read_result = format!("1\tfn sample() {{ /* {marker} */ }}");
@@ -257,7 +261,7 @@ impl Markers {
 
     fn command(&self, provider: Provider) -> Command {
         let mut cmd = sandbox(self.home.path(), self.sessions.path());
-        let db = provider.path(self.sessions.path(), &self.path);
+        let db = self.session_path(provider);
         if provider == Provider::Cursor {
             cmd.env("SKIM_CURSOR_DB_PATH", db);
         }
@@ -342,8 +346,11 @@ fn path_marker_shows_only_with_detail_files_or_debug() {
                 args.contains(&"--debug"),
                 "{case}"
             );
-            assert_absent(stdout, "", &basename(&session), &case);
-            assert_absent("", stderr, "composer.private-key-fixture", &case);
+            let stem = session.file_stem().unwrap().to_str().unwrap();
+            assert!(!stdout.contains(stem), "{case}: session stem on stdout");
+            let stem_lines = stderr.lines().filter(|line| line.contains(stem)).count();
+            assert_eq!(stem_lines, usize::from(args.contains(&"--debug")), "{case}");
+            assert_absent(stdout, stderr, "composer.private-key-fixture", &case);
             if read_path_visible {
                 if args.contains(&"--json") {
                     assert_eq!(

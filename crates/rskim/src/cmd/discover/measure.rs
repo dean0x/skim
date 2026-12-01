@@ -14,7 +14,7 @@ use crate::cmd::rewrite::{
     command_heads, rule_starts_with, served_view,
 };
 use crate::cmd::session::ScanResult;
-use crate::{output::REWRITE_ORIGIN_ENV, tokens};
+use crate::tokens;
 
 pub(super) const MAX_TRANSFORM_INPUT_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_COMMAND_BYTES: usize = 64 * 1024;
@@ -52,11 +52,12 @@ pub(super) fn label_command(command: &str) -> CommandLabel {
         };
     }
 
-    let (origin, command) = without_origin(command.trim());
-    let (first, tail) = first_word(command);
+    let command = command.trim();
+    let (base, origin, _) = super::analysis::strip_assignments(command);
+    let (first, tail) = first_word(base);
     let served = first == "skim";
     let label_source = if served {
-        origin.unwrap_or(tail)
+        origin.map(safe_label).unwrap_or(tail)
     } else {
         command
     };
@@ -89,18 +90,6 @@ fn first_word(text: &str) -> (&str, &str) {
     (first, rest.trim_start())
 }
 
-fn without_origin(command: &str) -> (Option<&str>, &str) {
-    let (first, rest) = first_word(command);
-    match first
-        .strip_prefix(REWRITE_ORIGIN_ENV)
-        .and_then(|tag| tag.strip_prefix('='))
-    {
-        // Validate the origin as a name, not as shell syntax.
-        Some(origin) => (Some(safe_label(origin)), rest),
-        None => (None, command),
-    }
-}
-
 fn label_parts(command: &str) -> (String, Option<String>) {
     let shape = command_head_shape(command);
     if shape.segments > 1 {
@@ -109,22 +98,33 @@ fn label_parts(command: &str) -> (String, Option<String>) {
     if shape.segments != 1 {
         return (OTHER.into(), None);
     }
-    let mut heads = command_heads(command);
+    // Confirm that the candidate occupies the program position before displaying it.
+    let mut program = command.trim_end_matches([' ', '\t', '\r', '\n', ';']);
+    for _ in 0..command.len() {
+        program = super::analysis::strip_assignments(program).0;
+        let (prefix, rest) = first_word(program);
+        if !matches!(prefix, "sudo" | "command") {
+            break;
+        }
+        program = rest;
+    }
+    let (first, rest) = first_word(program);
+    let mut heads = command_heads(program);
     let head = (heads.len() == 1)
         .then(|| heads.pop())
         .flatten()
-        .filter(|h| h.len() <= MAX_HEAD_BYTES && safe_label(h) != OTHER);
-    if shape.path_head {
+        .filter(|h| {
+            Some(h.as_str()) == first.rsplit('/').next()
+                && h.len() <= MAX_HEAD_BYTES
+                && safe_label(h) != OTHER
+        });
+    if first.contains('/') || shape.path_head {
         return ("(script)".into(), head);
     }
     let Some(head) = head else {
         return (OTHER.into(), None);
     };
-    let word = command
-        .trim_end_matches([' ', '\t', '\r', '\n', ';'])
-        .split_whitespace()
-        .skip_while(|word| *word != head)
-        .nth(1);
+    let word = rest.split_whitespace().next();
     let label = match word {
         Some(word) if rule_starts_with(&head, word) => format!("{head} {word}"),
         _ => head.clone(),
@@ -445,6 +445,8 @@ mod tests {
         for (command, label, head) in [
             ("git diff example.rs", "git diff", Some("git")),
             ("VAR=value git log", "git log", Some("git")),
+            ("MODE='one two three' git log", "git log", Some("git")),
+            ("./tool=debug example", "(script)", None),
             ("command cargo test", "cargo test", Some("cargo")),
             ("git arbitrary-argument", "git", Some("git")),
             ("VAR=value", "(other)", None),

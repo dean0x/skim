@@ -1024,7 +1024,7 @@ fn word(text: &str) -> (&str, &str) {
     (first, rest.trim_start())
 }
 
-fn strip_assignments(text: &str) -> (&str, Option<&str>, bool) {
+pub(super) fn strip_assignments(text: &str) -> (&str, Option<&str>, bool) {
     let mut rest = text.trim_start();
     let mut origin = None;
     let mut passthrough = false;
