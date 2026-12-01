@@ -1062,12 +1062,37 @@ fn annotated_chars(text: &str, options: &ProcessOptions, map: Option<&[usize]>) 
     text.chars().count()
 }
 
-/// Terminate transformed default views before their final cost check. A raw
-/// fallback keeps the source bytes and does not use this rule.
-fn terminate_default_view(text: &mut String) {
-    if !text.ends_with('\n') {
+/// End a transformed view that is not empty with one newline, so the next
+/// file, the next run or the stderr notice starts on its own line (#646,
+/// #661). An empty view stays empty. A raw fallback keeps the source bytes
+/// and does not use this rule. A `--mode=full` read skips the guard and so
+/// this rule, also when `--tokens` steps it down to another view. The
+/// `--tokens` fit checks count the added newline (`cascade::count_served_tokens`).
+/// Returns whether a newline was added.
+fn terminate_view(text: &mut String) -> bool {
+    let adds_newline = !text.is_empty() && !text.ends_with('\n');
+    if adds_newline {
         text.push('\n');
     }
+    adds_newline
+}
+
+/// The one guard call for every transformed view: terminate it, then let the
+/// ADR-001 guard choose between it and `raw`. The guard trims both bodies
+/// before it measures them, so the added newline goes into the charged
+/// differential cost, and a byte tie still selects raw.
+fn guard_terminated_view(
+    raw: String,
+    mut text: String,
+    charged: Option<&str>,
+) -> anyhow::Result<crate::output::guardrail::GuardrailOutcome> {
+    let charged_with_newline =
+        terminate_view(&mut text).then(|| format!("\n{}", charged.unwrap_or_default()));
+    crate::output::guardrail::apply_to_stderr_with_notice(
+        raw,
+        text,
+        charged_with_newline.as_deref().or(charged),
+    )
 }
 
 /// Release-shaped final check. A bad assembly fails closed without a panic.
@@ -1078,7 +1103,7 @@ fn enforce_default_assembly(
     bound: &mut crate::output::BoundNotice,
     limit: usize,
 ) -> String {
-    terminate_default_view(&mut output);
+    terminate_view(&mut output);
     let count = output.chars().count() + notice_chars(bound.mode, true, Some(*bound));
     let output = if count >= limit || !crate::output::within_output_limit(count) {
         bound.cut = true;
@@ -1115,24 +1140,15 @@ fn default_view(
         .char_budget
         .unwrap_or(crate::output::MAX_STDOUT_CHARS);
     let cascade::CharBudgetRung {
-        mut text,
+        text,
         line_map,
         has_errors,
         degraded,
     } = initial;
-    let adds_newline = !text.ends_with('\n');
-    terminate_default_view(&mut text);
     let view_notice = view_notice_absolute(options);
-    // The guard trims both bodies before it measures them. Pass the new LF
-    // with the differential cost so a byte tie still selects raw. The bound
-    // path below does not consult the guard again.
+    // The bound path below does not consult the guard again.
     let charged = prospective_view_notice(view_notice.as_deref(), &options.trunc, raw);
-    let charged_with_newline = adds_newline.then(|| format!("\n{}", charged.unwrap_or_default()));
-    let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
-        raw.to_owned(),
-        text,
-        charged_with_newline.as_deref().or(charged),
-    )?;
+    let outcome = guard_terminated_view(raw.to_owned(), text, charged)?;
     let triggered = outcome.was_triggered();
     let text = outcome.into_output();
     let raw_map = options
@@ -1519,11 +1535,7 @@ pub(crate) fn process_stdin(
             // same so the two paths cannot price the same disclosure differently.
             let view_notice = view_notice_absolute(&options);
             let charged = prospective_view_notice(view_notice.as_deref(), &options.trunc, &buffer);
-            let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
-                buffer.clone(),
-                transformed,
-                charged,
-            )?;
+            let outcome = guard_terminated_view(buffer.clone(), transformed, charged)?;
             let triggered = outcome.was_triggered();
             (outcome.into_output(), triggered)
         } else {
@@ -1714,11 +1726,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
         let (final_output, guardrail_triggered) = if options.mode != Mode::Full {
             let charged =
                 prospective_view_notice(view_notice.as_deref(), &options.trunc, &contents);
-            let outcome = crate::output::guardrail::apply_to_stderr_with_notice(
-                contents.clone(),
-                result,
-                charged,
-            )?;
+            let outcome = guard_terminated_view(contents.clone(), result, charged)?;
             let triggered = outcome.was_triggered();
             (outcome.into_output(), triggered)
         } else {
