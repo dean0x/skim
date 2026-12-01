@@ -7,6 +7,11 @@ pub mod fetch;
 #[cfg(unix)]
 pub mod parse;
 pub mod sandbox;
+#[cfg(unix)]
+pub mod score;
 pub mod tasks;
 #[cfg(unix)]
 pub mod tools;
+
+#[cfg(unix)]
+pub mod tokens;

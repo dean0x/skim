@@ -5,6 +5,8 @@ mod skim;
 
 use super::tasks;
 pub use skim::SkimHolderExclusions;
+#[cfg(test)]
+pub(super) use skim::holder_exclusions;
 
 use std::{fmt, path::Path};
 

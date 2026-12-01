@@ -28,7 +28,7 @@ impl<'a> SkimHolderExclusions<'a> {
     }
 }
 
-pub(super) fn holder_exclusions<'a, 'text>(
+pub(in crate::rivals) fn holder_exclusions<'a, 'text>(
     holders: &'a BTreeMap<(String, u32), tasks::Holder>,
     text: impl Fn(&str) -> Option<&'text str>,
 ) -> anyhow::Result<SkimHolderExclusions<'a>> {
