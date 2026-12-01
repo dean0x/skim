@@ -273,14 +273,14 @@ Stream to stdout
 ### Cache Hit Flow
 
 ```
-File Path
+Read and Validate Source Bytes
     ↓
-Calculate Cache Key (SHA256 of path + mtime + mode)
+Calculate Cache Key (canonical path + source digest + mode + options + schema version)
     ↓
-Check Cache (~/.cache/skim/)
+Check Cache
     ↓
-[HIT] Read JSON → Return Cached Result (5ms)
-[MISS] Full Parse → Transform → Write to Cache → Return
+[HIT] Read JSON → Return Cached Result
+[MISS] Parse the Same Bytes → Transform → Write to Cache → Return
 ```
 
 ## Caching Architecture
@@ -294,29 +294,17 @@ Platform-specific directories:
 
 ### Cache Key Generation
 
-```rust
-SHA256(file_path + modification_time + transformation_mode)
-```
-
-**Example:**
-```
-Input:
-  - path: "/workspace/skim/src/main.rs"
-  - mtime: 1698765432
-  - mode: "structure"
-
-Output:
-  - cache_key: "a3f2b8e1c5d9..."
-  - cache_file: "~/.cache/skim/a3f2b8e1c5d9.json"
-```
+Skim hashes the canonical path, source digest, mode, options, and schema version.
+The source digest is the SHA-256 of the exact bytes from the source read.
+Skim uses the final hash as the cache filename, with a `.json` extension.
 
 ### Cache Entry Format
 
 ```json
 {
   "path": "/workspace/skim/src/main.rs",
-  "mode": "structure",
-  "mtime": 1698765432,
+  "mode": "Structure",
+  "source_sha256": "<64 lowercase hex digits>",
   "content": "pub fn main() { /* ... */ }\n",
   "original_tokens": 1500,
   "transformed_tokens": 300
@@ -325,12 +313,9 @@ Output:
 
 ### Cache Invalidation
 
-**Automatic invalidation triggers:**
-1. File modification (mtime change)
-2. Different transformation mode
-3. Manual clear (`--clear-cache`)
-
-**No manual invalidation needed** - mtime-based approach ensures cache is always fresh.
+A change to the source bytes, mode, options, or schema version selects a different key.
+A timestamp change alone does not affect the key.
+Use `--clear-cache` to remove parser cache entries.
 
 ### Atomic Writes
 

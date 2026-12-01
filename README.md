@@ -701,8 +701,8 @@ skim file.ts --no-cache     # Disable for one run
 ```
 
 **How it works:**
-- Cache key: SHA256(file path + mtime + mode)
-- Automatic invalidation when files change
+- Cache key: SHA-256 of the canonical path, source digest, mode, options, and schema version
+- A change to the file bytes selects a different cache entry.
 - Platform-specific cache directory
 
 **When to disable caching:**

@@ -6,8 +6,6 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
-use std::thread;
-use std::time::Duration;
 use tempfile::TempDir;
 mod common;
 
@@ -260,13 +258,9 @@ fn test_cache_invalidation_on_file_modification() {
         .success()
         .stdout(predicate::str::contains("function original"));
 
-    // Wait to ensure mtime changes (some filesystems have 1-second granularity)
-    thread::sleep(Duration::from_secs(1));
-
-    // Modify file
     fs::write(&file_path, "function modified() { return 2; }").unwrap();
 
-    // Second run - should detect mtime change and invalidate cache
+    // The second read must show the updated file.
     common::skim()
         .arg(&file_path)
         .assert()

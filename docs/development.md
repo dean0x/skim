@@ -413,7 +413,7 @@ pub struct TransformConfig { ... }
 **Functions/Variables:** `snake_case`
 ```rust
 pub fn transform_auto(source: &str, path: &Path, mode: Mode) -> Result<String>
-let cache_key = calculate_cache_key(path, mtime, mode);
+let cache_key = calculate_cache_key(path, source, mode);
 ```
 
 **Constants:** `SCREAMING_SNAKE_CASE`
