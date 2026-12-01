@@ -12,6 +12,7 @@ mod copilot;
 mod crush;
 mod cursor;
 mod gemini;
+pub(in crate::cmd) mod scan;
 pub(crate) mod types;
 
 #[allow(unused_imports)] // ToolResult used by learn.rs tests
