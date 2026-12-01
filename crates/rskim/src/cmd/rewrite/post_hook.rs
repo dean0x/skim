@@ -659,6 +659,97 @@ mod tests {
     }
 
     #[test]
+    fn hook_output_is_unchanged_for_each_gate_table() {
+        use serde_json::json;
+
+        let raw = cargo_stdout();
+        let rust = format!(
+            "//! Module header.\n\n{}fn f() {{}}\n",
+            "// A comment for the function.\n".repeat(16)
+        );
+        let declaration = format!(
+            "export function f(a: number): number {{\n{}  return a + 1;\n}}\n",
+            "  // A comment for the declaration fixture.\n".repeat(16)
+        );
+        let with_field = |key: &str, value: Value| {
+            let mut input = baseline();
+            input["tool_response"][key] = value;
+            input
+        };
+        let at_limit = format!("{raw}{}", " ".repeat(MAX_STDOUT_CHARS - raw.len()));
+        let cases = [
+            (
+                "cargo",
+                baseline(),
+                Some(concat!(
+                    r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"#,
+                    r#""stdout":"pass: 40 fail: 0 skip: 0","stderr":"   Compiling skim v1.0.0\n"#,
+                    r#"[skim] compressed view of 'cargo test': parsed summary, 1503 B → 24 B — "#,
+                    r#"SKIM_PASSTHROUGH=1 for full output","interrupted":false,"isImage":false,"noOutputExpected":false}}}"#,
+                )),
+            ),
+            (
+                "cat",
+                call("cat lib.rs", &rust),
+                Some(concat!(
+                    r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"#,
+                    r#""stdout":"//! Module header.\n\nfn f() {}\n","stderr":"   Compiling skim v1.0.0\n"#,
+                    r#"[skim] transformed view (cat → skim --mode=pseudo): non-doc comments below the module header "#,
+                    r#"and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output","interrupted":false,"isImage":false,"noOutputExpected":false}}}"#,
+                )),
+            ),
+            (
+                "declaration",
+                call("cat f.d.ts", &declaration),
+                Some(concat!(
+                    r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"#,
+                    r#""stdout":"export function f(a: number): number  {...}\n","stderr":"   Compiling skim v1.0.0\n"#,
+                    r#"[skim] transformed view (cat → skim --mode=structure): bodies removed — "#,
+                    r#"SKIM_PASSTHROUGH=1 for full output","interrupted":false,"isImage":false,"noOutputExpected":false}}}"#,
+                )),
+            ),
+            ("env prefix", call("FOO=1 cargo test", &raw), None),
+            ("redirect", call("cargo test > out.txt", &raw), None),
+            ("compound", call("cargo test && cargo build", &raw), None),
+            ("no parser", call("docker ps", &raw), None),
+            ("NUL", call("cargo test", &format!("\0{raw}")), None),
+            ("char limit", call("cargo test", &at_limit), None),
+            (
+                "stdout marker",
+                call(
+                    "cargo test",
+                    &format!("[skim] compressed view of 'x'\n{raw}"),
+                ),
+                None,
+            ),
+            (
+                "stderr marker",
+                with_field("stderr", json!("[skim] compressed view of 'x'")),
+                None,
+            ),
+            ("interrupted", with_field("interrupted", json!(true)), None),
+            (
+                "persisted",
+                with_field("persistedOutputPath", json!("/tmp/out.txt")),
+                None,
+            ),
+            (
+                "no saving",
+                call(
+                    "cat main.rs",
+                    "fn main() {}\n// a short comment below the code\nfn other() {}\n",
+                ),
+                None,
+            ),
+            ("non-string stderr", with_field("stderr", json!(7)), None),
+        ];
+        for (name, input, expected) in cases {
+            let actual = respond(&input).map(|output| output.to_string());
+            assert_eq!(actual.as_deref(), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn each_gate_declines_when_one_field_of_the_baseline_changes() {
         use serde_json::json;
         assert!(respond(&baseline()).is_some(), "the baseline compresses");
