@@ -54,6 +54,7 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-AP-4** Do not assume `npx prettier --check` is only an acknowledged command. It is in the rule table (`NPX_LOCAL_BIN_RULES`) and in `ACK_PREFIX_PATTERNS`. The `skim rewrite` CLI checks the acknowledge list first and echoes the typed command. The PreToolUse hook does not read that list and returns `skim prettier --via-npx <rest>`.
 - **KB-AP-5** Do not expect `skim rewrite` or `discover` to probe `node_modules/.bin`. Only the PreToolUse hook does (`hook_cwd`, `local_bin_probe`, `hook_rewrite`). A failed probe, or an unknown folder, leaves only the first `npx` segment as typed. The other segments of a compound still rewrite, so a segment that masks output (`env`, `printenv`, `curl`) keeps its rewrite, also in auto mode. A command with nothing else to rewrite gets no response, and nothing goes to stderr. Do not add a match arm that drops a whole compound for a failed probe.
 - **KB-AP-6** Do not print the tool's install hint for an npx start. `Launch::install_hint` gives `None` there, and `Launch::spawn_error_line` names `npx`. A global install does not help `npx --no-install`.
+- **KB-INV-9** Use `served_view` for Bash savings in `discover`. The after-run hook uses the same function. Measure stored output and charge for the notice. Do not start the command.
 
 ## Overview
 
@@ -662,7 +663,7 @@ A fourth rewrite-engine-only bail, added independently of PR #340's Fix A–F (l
 
 ## Already-Compact Command Acknowledgement (`cmd/rewrite/acknowledge.rs`)
 
-`acknowledge.rs` maintains a list of commands whose output is already near-optimal — rewriting them would add overhead without compression gains. Most of these commands have no skim handler and no rewrite rule. The `prettier --check` and `rustfmt --check` forms are the exception: they ALSO have rewrite rules (see `WRAPPER_REINJECTS`), and `npx prettier --check` is in `NPX_LOCAL_BIN_RULES`. Which of the two lists wins depends on the caller: the `skim rewrite` CLI and `discover`/classify read the acknowledge list first, so they report the command as already compact (the CLI echoes the typed command). The PreToolUse hook calls `try_rewrite` and never reads the acknowledge list, so it rewrites `npx prettier --check src` to `skim prettier --via-npx src` when the project holds `prettier`.
+`acknowledge.rs` maintains a list of commands whose output is already near-optimal — rewriting them would add overhead without compression gains. Most of these commands have no skim handler and no rewrite rule. The `prettier --check` and `rustfmt --check` forms are the exception: they ALSO have rewrite rules (see `WRAPPER_REINJECTS`), and `npx prettier --check` is in `NPX_LOCAL_BIN_RULES`. Which of the two lists wins depends on the caller: the `skim rewrite` CLI and `discover`/classify read the acknowledge list first, so they report the command as already compact (the CLI echoes the typed command; in `discover`, `AlreadyCompact` maps to the status `already compact`). The PreToolUse hook calls `try_rewrite` and never reads the acknowledge list, so it rewrites `npx prettier --check src` to `skim prettier --via-npx src` when the project holds `prettier`.
 
 `ACK_PREFIX_PATTERNS: &[&[&str]]` — current entries:
 - `["git", "worktree", "list"]` — small table, no meaningful compression
@@ -677,6 +678,8 @@ A fourth rewrite-engine-only bail, added independently of PR #340's Fix A–F (l
 **Important**: ALL `prettier --check ...` commands are ACKed (including those with file args), because even with files, the output list is brief enough that compression overhead exceeds the gain for small to medium projects. This is a deliberate design decision (AD-RW-11).
 
 **Interaction with `WRAPPER_REINJECTS`**: the `["prettier", "--check"]`, `["npx", "prettier", "--check"]`, `["rustfmt", "--check"]`, `["cargo", "fmt", "--check"]`, and `["cargo", "fmt", "--", "--check"]` entries appear in BOTH `ACK_PREFIX_PATTERNS` and `WRAPPER_REINJECTS`. The ACK list covers the classification path (the `skim rewrite` CLI and discover/classify), not the hook; `WRAPPER_REINJECTS` covers their corresponding rewrite rules in the rule table. These two allowlists are independent.
+
+**Discover labels and statuses.** A label identifies a program or a two-word prefix from the rewrite table. Other labels include `(compound)`, `(script)`, and `(other)`. The report does not print command text. A logged `skim` command gets `served by skim` before the raw head check. A served row uses a known skim subcommand or a rewrite rule program, with a second word only for a rewrite rule prefix. If a file-read origin tag is present, only `cat`, `head`, and `tail` give a name. Unknown names give `(other)`. For other commands with one segment and one recognized head, `RAW_BY_DESIGN_TOOLS` gives `raw by design` for `df`, `du`, `find`, `grep`, `ls`, `ps`, `rg`, and `wc`. The remaining statuses come from `classify_command`: `rewritable`, `already compact`, or `unhandled`. Except for `raw by design`, status can depend on `PATH` and the working folder of the run.
 
 ## `BuildResult` — Output Type
 

@@ -162,6 +162,12 @@ The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 
 
 `token_savings.original_cmd` stores at most 500 bytes. The ledger uses a safe program word, or `(other)`, for the command key. File reads use `file/<mode>`. The text view escapes stored labels with `escape_text`. JSON has no `by_original_cmd` field. The `--verbose` table keeps the 15-group SQL limit. It groups file reads by mode and prints `file/<mode>`. For other rows, it prints only a safe command prefix.
 
+### Read-only session join
+
+`discover` and `stats` share `open_report_db` and `read_snapshot`. The read helper retries a changed closed WAL snapshot and returns `Rows`, `NoData`, or `Error`. `open_sqlite_read_only` opens the analytics and Cursor databases without writes or new sidecar files. Cursor ends the list transaction before it reads values. Each value read checks the listed size limit again. A missing row counts as a skip.
+
+`discover` uses the analytics database for the current run. It queries only valid session IDs from units it read. It queries each ID once, but coverage counts units: `rows in X of Y sessions`. `Y` counts units with a valid ID. `X` counts those units whose ID has rows. Rows can include subagent activity under a parent ID. If the join has no rows or fails, `discover` reports `no skim data`. The error behavior of `stats` does not change.
+
 ## Error Handling and Recovery
 
 - `persist_record` opens a fresh `AnalyticsDb` connection each time; failure is silently discarded. This is intentional — analytics must never crash the main path.

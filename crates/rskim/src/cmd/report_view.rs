@@ -29,9 +29,29 @@ pub(crate) fn more_line(hidden: usize, remedy: impl fmt::Display) -> Option<Stri
     (hidden > 0).then(|| format!("{hidden} more ({remedy})"))
 }
 
+/// Keep a report label only if it satisfies the shared safe-name rule.
+#[must_use]
+pub(crate) fn safe_label(label: &str) -> &str {
+    if super::session_sidecar::is_safe_marker_tool(label) {
+        label
+    } else {
+        "(other)"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_label_keeps_safe_names_and_hides_others() {
+        for label in ["cargo", "server_2", "clang++", "a.b-c"] {
+            assert_eq!(safe_label(label), label);
+        }
+        for label in ["", "../tool", "command arg", "line\nbreak", "café"] {
+            assert_eq!(safe_label(label), "(other)");
+        }
+    }
 
     #[test]
     fn more_line_names_the_exact_count_and_remedy() {

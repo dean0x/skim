@@ -1,0 +1,4 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read-tabs","name":"Read","input":{"file_path":"/demo/notes.rs"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read-tabs","content":"1\tfn notes() {\n2\t    let a = compute_expensive_value(15, 16);\n3\t    let b = compute_expensive_value(17, 18);\n4\t    let c = compute_expensive_value(19, 20);\n5\t    println!(\"a={a}; b={b}; c={c}\");\n6\t}\n"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read-arrow","name":"Read","input":{"file_path":"/demo/other.rs"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read-arrow","content":" 27→fn notes() {\n 28→    let a = compute_expensive_value(15, 16);\n 29→    let b = compute_expensive_value(17, 18);\n 30→    let c = compute_expensive_value(19, 20);\n 31→    println!(\"a={a}; b={b}; c={c}\");\n 32→}\n"}]}}
