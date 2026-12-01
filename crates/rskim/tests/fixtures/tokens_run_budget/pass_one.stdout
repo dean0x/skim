@@ -1,4 +1,5 @@
 // input/a.rs
 pub fn calculate(value: i32) -> i32
+
 // input/b.rs
 pub fn beta() -> i32  {...}
