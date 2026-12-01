@@ -15,6 +15,13 @@ mod gemini;
 pub(in crate::cmd) mod scan;
 pub(crate) mod types;
 
+#[allow(unused_imports)] // consumed in phase 5
+pub(in crate::cmd) use claude::ScanFamily;
+#[allow(unused_imports)] // consumed in phase 6
+pub(in crate::cmd) use claude::{
+    ScanCaps, ScanCounts, ScanInput, ScanPair, ScanResult, scan_claude_session, scan_hash,
+};
+
 #[allow(unused_imports)] // ToolResult used by learn.rs tests
 pub(crate) use types::{
     AgentKind, InstructionEnv, RelativeOverride, SessionFile, TimeFilter, ToolInput,

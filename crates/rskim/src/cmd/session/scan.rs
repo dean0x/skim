@@ -8,11 +8,8 @@ use std::time::SystemTime;
 use super::{AgentKind, TimeFilter, ToolInvocation};
 use crate::cmd::safe_fs::{self, OpenFailure, ReadFailure};
 
-#[allow(dead_code)] // consumed in phase 1
 pub(in crate::cmd) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
-#[allow(dead_code)] // consumed in phase 1
 pub(in crate::cmd) const DISCOVER_MAX_SESSION_BYTES: u64 = 1024 * 1024 * 1024;
-#[allow(dead_code)] // consumed in phase 1
 pub(in crate::cmd) const MAX_PENDING_PER_FILE: usize = 100_000;
 const MAX_WALK_ENTRIES: usize = 100_000;
 const MAX_NESTED_DEPTH: usize = 3;
