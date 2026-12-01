@@ -12,7 +12,7 @@ use super::{
 };
 use crate::scoreboard::{golden::hex_sha256, runner::text_args};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, clap::ValueEnum)]
 pub enum Arm {
     Skim,
     Rg,

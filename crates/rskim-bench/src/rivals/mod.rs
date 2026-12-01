@@ -7,6 +7,8 @@ pub mod fetch;
 #[cfg(unix)]
 pub mod parse;
 #[cfg(unix)]
+pub mod pipeline;
+#[cfg(unix)]
 pub mod report;
 pub mod sandbox;
 #[cfg(unix)]

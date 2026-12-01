@@ -1,0 +1,219 @@
+//! Verify inputs, run one trial per selected arm and task, and publish only after clone checks.
+
+use std::{io, path::Path, process::Stdio, time::Instant};
+
+use anyhow::{Context, Result, ensure};
+use rskim_research::clone::output_with_timeout_capped;
+
+use super::{
+    arms::{Arm, Class, Invocation, Language, VerifiedArm},
+    parse::{ArmError, SkimHolderExclusions, parse_output},
+    report::{Case, Provenance, Report, Trial, clear_outputs, write_outputs},
+    sandbox::{CloneGuard, RivalSandbox},
+    score::score,
+    tasks::TaskFile,
+    tokens::measure,
+    tools::{Platform, ToolArm, ToolPins, VerifiedSkim, VerifiedTool},
+};
+use crate::scoreboard::{
+    corpus::{CorpusSpec, load_corpora},
+    golden::load_golden,
+    universe::{GitIsolation, TextUniverse, text_universe},
+};
+
+const TIMEOUT_SECS: u64 = 120;
+const OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
+pub struct Run<'a> {
+    pub skim_bin: &'a Path,
+    pub tools_dir: &'a Path,
+    pub corpus_dir: &'a Path,
+    /// Scoreboard data root. It contains corpora.toml, golden/, and rivals/tasks/.
+    pub data_dir: &'a Path,
+    pub out: &'a Path,
+    /// An empty selection runs every arm.
+    pub arms: &'a [Arm],
+}
+
+/// Refuse to publish if any harness check fails. Individual arm errors are rows.
+pub fn run(options: &Run<'_>) -> Result<()> {
+    run_with_pins(options, ToolPins::load)
+}
+
+/// Keep fixture pins out of the production CLI.
+#[cfg(feature = "test-utils")]
+pub fn run_fixture(options: &Run<'_>, pin_file: &Path) -> Result<()> {
+    run_with_pins(options, || {
+        ToolPins::parse(&std::fs::read_to_string(pin_file)?)
+    })
+}
+
+fn run_with_pins(options: &Run<'_>, pins: impl FnOnce() -> Result<ToolPins>) -> Result<()> {
+    clear_outputs(options.out)?;
+    let platform = Platform::current()?;
+    let sandbox = RivalSandbox::new()?;
+    let selected = Arm::ALL.as_slice();
+    let selected = if options.arms.is_empty() {
+        selected
+    } else {
+        options.arms
+    };
+    let mut provenance = Provenance::default();
+    let tools = verify_tools(
+        options,
+        selected,
+        &pins()?,
+        platform,
+        &sandbox,
+        &mut provenance,
+    )?;
+    let git = GitIsolation::new(sandbox.root().join("home"));
+    let mut trials = Vec::new();
+    for spec in load_corpora(&options.data_dir.join("corpora.toml")).context("load corpus pins")? {
+        let file = format!("{}.toml", spec.name);
+        let lang = language(&spec)?;
+        let golden = load_golden(&options.data_dir.join("golden").join(&file))?;
+        let tasks = TaskFile::load(
+            &options.data_dir.join("rivals/tasks").join(file),
+            &spec,
+            &golden,
+        )?;
+        provenance.record_corpus(&spec, &tasks)?;
+        let (clone, universe) =
+            CloneGuard::enter_after(options.corpus_dir, &spec, &sandbox, |root| {
+                let universe = text_universe(root, &git).context("load verified text universe")?;
+                tasks.verify(&universe)?;
+                Ok(universe)
+            })?;
+        let work = CorpusTrials {
+            spec: &spec,
+            lang,
+            root: clone.root(),
+            universe: &universe,
+        };
+        let result = work.run(&tasks, &tools, &mut trials);
+        // Always take the checked restore path, even after an error. A clone
+        // failure takes precedence over an error in an arm or in the scorer.
+        clone.finish()?;
+        result?;
+    }
+    let report = Report::new(provenance, trials)?;
+    write_outputs(&report, options.out)
+}
+
+fn language(spec: &CorpusSpec) -> Result<Language> {
+    Language::ALL
+        .into_iter()
+        .find(|lang| lang.name() == spec.language)
+        .context("unsupported rivals corpus language")
+}
+
+enum Tool<'a> {
+    Skim(VerifiedSkim<'a>),
+    Rival(Arm, VerifiedTool<'a>),
+}
+
+impl Tool<'_> {
+    fn arm(&self) -> Arm {
+        match self {
+            Self::Skim(_) => Arm::Skim,
+            Self::Rival(arm, _) => *arm,
+        }
+    }
+
+    fn binary(&self) -> VerifiedArm<'_, '_> {
+        match self {
+            Self::Skim(tool) => VerifiedArm::Skim(tool),
+            Self::Rival(_, tool) => VerifiedArm::Rival(tool),
+        }
+    }
+}
+
+fn verify_tools<'a>(
+    options: &Run<'_>,
+    selected: &[Arm],
+    pins: &ToolPins,
+    platform: Platform,
+    sandbox: &'a RivalSandbox,
+    provenance: &mut Provenance,
+) -> Result<Vec<Tool<'a>>> {
+    let root = sandbox.root();
+    ensure!(selected.len() <= Arm::ALL.len(), "invalid arm selection");
+    let mut tools = Vec::with_capacity(selected.len());
+    for &arm in selected {
+        ensure!(
+            !tools.iter().any(|tool: &Tool<'_>| tool.arm() == arm),
+            "duplicate arm selection"
+        );
+        let pin_arm = match arm {
+            Arm::Skim => {
+                let tool =
+                    VerifiedSkim::verify(options.skim_bin, sandbox, root).context("verify skim")?;
+                provenance.record_skim(&tool);
+                tools.push(Tool::Skim(tool));
+                continue;
+            }
+            Arm::Rg => ToolArm::Rg,
+            Arm::AstGrep => ToolArm::AstGrep,
+            Arm::Probe => ToolArm::Probe,
+        };
+        let pin = pins.pin(pin_arm, platform);
+        let tool = pin
+            .verify(options.tools_dir, sandbox, root)
+            .with_context(|| format!("verify {}", arm.name()))?;
+        provenance.record_rival(pin);
+        tools.push(Tool::Rival(arm, tool));
+    }
+    Ok(tools)
+}
+
+struct CorpusTrials<'a> {
+    spec: &'a CorpusSpec,
+    lang: Language,
+    root: &'a Path,
+    universe: &'a TextUniverse,
+}
+
+impl CorpusTrials<'_> {
+    fn run(&self, tasks: &TaskFile<'_>, tools: &[Tool<'_>], trials: &mut Vec<Trial>) -> Result<()> {
+        for task in tasks.tasks() {
+            let case = Case::for_task(self.spec, task);
+            let excluded = SkimHolderExclusions::for_task(task, self.universe)?;
+            for tool in tools {
+                let arm = tool.arm();
+                let invocation =
+                    Invocation::new(arm, Class::from(task.truth()), self.lang, task.query())?;
+                let mut command = invocation.command(tool.binary(), self.root)?;
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let start = Instant::now();
+                let capture =
+                    output_with_timeout_capped(command, arm.name(), TIMEOUT_SECS, OUTPUT_BYTES);
+                let duration = start.elapsed();
+                let outcome = match capture {
+                    Ok(output) => {
+                        match parse_output(&invocation, self.root, self.universe, &output) {
+                            Ok(answer) => {
+                                let counts = measure(&output.stdout, &output.stderr)?;
+                                Ok((
+                                    score(arm, task, &answer, counts.stdout, &excluded),
+                                    counts.stderr_tokens,
+                                ))
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Err(error)
+                        if error
+                            .downcast_ref::<io::Error>()
+                            .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut) =>
+                    {
+                        Err(ArmError::Timeout)
+                    }
+                    Err(error) => return Err(error).context("arm execution failed"),
+                };
+                trials.push(Trial::new(case.clone(), arm, outcome, duration));
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,13 +1,118 @@
 #![cfg(all(unix, feature = "rivals"))]
 
-use std::path::Path;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use anyhow::Result;
+use rskim_bench::rivals::arms::Arm;
 use rskim_bench::rivals::sandbox::{CloneGuard, DEFAULT_CORPUS_DIR, RivalSandbox};
 use rskim_bench::rivals::tasks::TaskFile;
 use rskim_bench::scoreboard::corpus::load_corpora;
 use rskim_bench::scoreboard::golden::load_golden;
 use rskim_bench::scoreboard::universe::{GitIsolation, text_universe};
+
+#[path = "rivals/fixture.rs"]
+mod fixture;
+use fixture::{Fixture, capture, json};
+
+#[test]
+fn run_scores_the_verified_skim_copy_after_original_changes() -> Result<()> {
+    let f = Fixture::new()?;
+    let source = f.path("skim");
+    let sha = f.skim(
+        &format!("printf 'replacement\\n' > '{}'", source.display()),
+        "for query; do :; done\nprintf 'skim search: no match for \"%s\" (2 files searched, 0 left out)\\n' \"$query\" >&2\nexit 1",
+    )?;
+    let output = capture(f.cli("skim"))?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&source)?, "replacement\n");
+    let value = json(&f.path("out/rivals.json"))?;
+    let arms = &value["arms"];
+    assert_eq!(arms["skim"]["binary_sha256"], sha);
+    assert_eq!(arms["skim"]["version_line"], "skim 0.1.0 fixture");
+    assert_eq!(arms["skim"]["arm_errors"], 0);
+    assert!(arms["skim"].get("archive_sha256").is_none());
+    for name in ["rg", "ast-grep", "probe"] {
+        assert_eq!(arms[name]["status"], "not run");
+    }
+    let rows = value["rows"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing rows"))?;
+    assert_eq!(rows.len(), 14);
+    let lookups: Vec<_> = rows.iter().filter(|row| row["class"] == "lookup").collect();
+    assert_eq!(lookups.len(), 10);
+    assert!(
+        lookups
+            .iter()
+            .all(|row| row["scores"]["metrics"]["line recall"]["mean"] == 0.0)
+    );
+    Ok(())
+}
+
+#[test]
+fn pinned_tools_reject_changed_hashes_and_versions() -> Result<()> {
+    let f = Fixture::new()?;
+    let hash = f.script("tools/rg/rg", "ripgrep fixture", "", "exit 1")?;
+    for (hash, version, reason) in [
+        ("0".repeat(64), "ripgrep fixture", "binary SHA-256 mismatch"),
+        (hash, "ripgrep other", "version line mismatch"),
+    ] {
+        let pins = f.pin_rg(&hash, version)?;
+        f.write("out/rivals.json", "stale")?;
+        f.write("out/rivals.md", "stale")?;
+        let result = f.run_pinned(&pins, &[Arm::Rg]);
+        assert!(result.is_err(), "expected {reason}");
+        assert!(
+            format!(
+                "{:#}",
+                result.err().ok_or_else(|| anyhow::anyhow!("no error"))?
+            )
+            .contains(reason)
+        );
+        f.no_reports();
+    }
+    Ok(())
+}
+
+#[test]
+fn run_refuses_a_missing_arm_and_clears_previous_reports() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("out");
+    fs::create_dir(&out)?;
+    for name in ["rivals.json", "rivals.md"] {
+        fs::write(out.join(name), "previous report")?;
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivals"));
+    cmd.args(["run", "--arms", "rg", "--out"])
+        .arg(&out)
+        .arg("--skim-bin")
+        .arg(dir.path().join("unused-skim"))
+        .arg("--tools-dir")
+        .arg(dir.path())
+        .arg("--data-dir")
+        .arg(dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = rskim_research::clone::output_with_timeout_capped(cmd, "rivals run", 10, 65536)?;
+    assert_eq!(output.status.code(), Some(2));
+    let diagnostic = String::from_utf8(output.stderr)?;
+    assert!(
+        diagnostic.contains("arm binary missing or not a bounded regular file"),
+        "{diagnostic}"
+    );
+    assert!(!out.join("rivals.json").exists());
+    assert!(!out.join("rivals.md").exists());
+    Ok(())
+}
 
 #[test]
 #[ignore = "materializes the four pinned rivals clones; use the shared heavy-test lock"]

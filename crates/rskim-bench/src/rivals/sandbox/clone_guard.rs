@@ -40,6 +40,17 @@ impl<'a> CloneGuard<'a> {
         spec: &'a CorpusSpec,
         sandbox: &'a RivalSandbox,
     ) -> Result<Self> {
+        let (guard, ()) = Self::enter_after(corpus_dir, spec, sandbox, |_| Ok(()))?;
+        Ok(guard)
+    }
+
+    /// Check the verified clone under the corpus lock before changing any modes.
+    pub(in crate::rivals) fn enter_after<T>(
+        corpus_dir: &Path,
+        spec: &'a CorpusSpec,
+        sandbox: &'a RivalSandbox,
+        check: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<(Self, T)> {
         ensure!(
             !spec.name.is_empty()
                 && spec.name.len() <= 100
@@ -84,7 +95,9 @@ impl<'a> CloneGuard<'a> {
             sandbox,
         };
         let root = materialize_verified(&source, spec)?;
-        Self::protect(root, journal_path, spec, sandbox, lock)
+        let checked = check(&root)?;
+        let guard = Self::protect(root, journal_path, spec, sandbox, lock)?;
+        Ok((guard, checked))
     }
 
     fn protect(

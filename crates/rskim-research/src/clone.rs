@@ -133,10 +133,14 @@ where
             if rx.recv_timeout(KILL_GRACE).is_ok() {
                 let _ = handle.join();
             }
-            anyhow::bail!(
-                "{label} timed out after {timeout_secs}s: killed its process group and gave up after {:.1}s",
-                start.elapsed().as_secs_f64()
-            );
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "{label} timed out after {timeout_secs}s: killed its process group and gave up after {:.1}s",
+                    start.elapsed().as_secs_f64()
+                ),
+            )
+            .into())
         }
     }
 }
