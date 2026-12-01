@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::SessionProvider;
+use super::scan::{SessionLayout, SessionSource};
 use super::types::{AgentKind, SessionFile, TimeFilter, ToolInput, ToolInvocation, ToolResult};
 
 /// Maximum session file size: 100 MB.
@@ -18,6 +19,20 @@ pub(crate) struct CodexCliProvider {
 }
 
 impl CodexCliProvider {
+    pub(super) fn source(&self) -> SessionSource {
+        SessionSource::TextFiles {
+            agent: AgentKind::CodexCli,
+            layout: SessionLayout {
+                root: self.sessions_dir.clone(),
+                file_depth: CODEX_DIR_DEPTH,
+                name_prefix: Some("rollout-"),
+                count_nested: false,
+            },
+            cap: MAX_SESSION_SIZE,
+            parse: parse_codex_jsonl,
+        }
+    }
+
     /// Detect Codex CLI by checking if the sessions directory exists.
     ///
     /// Uses `SKIM_CODEX_SESSIONS_DIR` env var override for testability.
@@ -314,6 +329,30 @@ fn parse_codex_tool_input(tool_name: &str, args: &serde_json::Value) -> ToolInpu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_source_lists_the_same_files_as_find_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = CodexCliProvider {
+            sessions_dir: dir.path().into(),
+        };
+        std::fs::create_dir_all(dir.path().join("2026/03/01")).unwrap();
+        std::fs::write(dir.path().join("2026/03/01/notes.jsonl"), "{}").unwrap();
+        std::fs::write(dir.path().join("rollout-shallow.jsonl"), "{}").unwrap();
+        let fixture = concat!(
+            r#"{"type":"codex.tool_decision","tool":"bash","args":{"command":"cargo test"},"tool_decision_id":"call-1"}"#,
+            "\n",
+            r#"{"type":"codex.tool_result","tool_decision_id":"call-1","result":{"content":"ok"}}"#,
+        );
+        let calls = super::super::tests::assert_text_source(
+            &provider,
+            provider.source(),
+            dir.path(),
+            "2026/03/01/rollout-one.jsonl",
+            fixture,
+        );
+        assert_eq!(calls[0].result.as_ref().unwrap().content, "ok");
+    }
 
     #[test]
     fn test_parse_tool_decision_bash() {

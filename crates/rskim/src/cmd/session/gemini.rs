@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::SessionProvider;
+use super::scan::{SessionLayout, SessionSource};
 use super::types::*;
 
 /// Maximum session file size (100 MB) to prevent unbounded reads.
@@ -18,6 +19,20 @@ pub(crate) struct GeminiCliProvider {
 }
 
 impl GeminiCliProvider {
+    pub(super) fn source(&self) -> SessionSource {
+        SessionSource::TextFiles {
+            agent: AgentKind::GeminiCli,
+            layout: SessionLayout {
+                root: self.gemini_dir.clone(),
+                file_depth: 1,
+                name_prefix: None,
+                count_nested: false,
+            },
+            cap: MAX_SESSION_SIZE,
+            parse: parse_gemini_session,
+        }
+    }
+
     /// Detect Gemini CLI by checking if the session directory exists.
     ///
     /// Uses `SKIM_GEMINI_DIR` env var override for testability.
@@ -314,6 +329,26 @@ fn map_gemini_tool_input(tool_name: &str, args: &serde_json::Value) -> ToolInput
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_source_lists_the_same_files_as_find_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = GeminiCliProvider {
+            gemini_dir: dir.path().into(),
+        };
+        let fixture = r#"[
+            {"type":"tool_use","tool":"shell","args":{"command":"cargo test"},"id":"call-1"},
+            {"type":"tool_result","tool_use_id":"call-1","content":"ok","is_error":false}
+        ]"#;
+        let calls = super::super::tests::assert_text_source(
+            &provider,
+            provider.source(),
+            dir.path(),
+            "session.jsonl",
+            fixture,
+        );
+        assert_eq!(calls[0].result.as_ref().unwrap().content, "ok");
+    }
 
     #[test]
     fn test_parse_jsonl_format() {
