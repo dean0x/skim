@@ -52,7 +52,8 @@ fn finish(
     let home = (args.debug_paths || args.detail == Some(Detail::Files))
         .then(dirs::home_dir)
         .flatten();
-    let Ok(output) = report::render(&analysis, args, home.as_deref()) else {
+    let Ok(Ok(output)) = analysis::guard_pass(|| report::render(&analysis, args, home.as_deref()))
+    else {
         return Ok(internal_error());
     };
     if args.debug_paths {
@@ -88,6 +89,29 @@ mod tests {
                 let status = finish(analysis::guard_pass(fail), &DiscoverArgs::default()).unwrap();
                 process::exit(i32::from(status == ExitCode::FAILURE));
             }
+            #[cfg(debug_assertions)]
+            Ok("render") => {
+                use analysis::Totals;
+                use measure::CommandStatus;
+
+                // Force a checked overflow when the report sums rows of one command.
+                let mut analysis = Analysis::default();
+                for status in [CommandStatus::Unhandled, CommandStatus::Rewritable] {
+                    analysis.commands.insert(
+                        ("sample".into(), status),
+                        Totals {
+                            calls: usize::MAX,
+                            ..Totals::default()
+                        },
+                    );
+                }
+                let args = DiscoverArgs {
+                    json_output: true,
+                    ..DiscoverArgs::default()
+                };
+                let status = finish(Ok(analysis), &args).unwrap();
+                process::exit(i32::from(status == ExitCode::FAILURE));
+            }
             _ => {}
         }
         let bin = std::env::current_exe().unwrap();
@@ -101,11 +125,16 @@ mod tests {
         let control = run("control");
         assert!(!control.status.success());
         assert!(String::from_utf8_lossy(&control.stderr).contains(PAYLOAD));
-        let guarded = run("guard");
-        assert_eq!(guarded.status.code(), Some(1));
-        assert_eq!(
-            guarded.stderr,
-            b"skim discover: internal error in the analysis pass\n"
-        );
+        let assert_quiet_failure = |mode| {
+            let guarded = run(mode);
+            assert_eq!(guarded.status.code(), Some(1), "{mode}");
+            assert_eq!(
+                guarded.stderr, b"skim discover: internal error in the analysis pass\n",
+                "{mode}"
+            );
+        };
+        assert_quiet_failure("guard");
+        #[cfg(debug_assertions)]
+        assert_quiet_failure("render");
     }
 }
