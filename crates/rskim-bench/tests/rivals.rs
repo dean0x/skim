@@ -121,6 +121,44 @@ fn pinned_tools_reject_changed_hashes_and_versions() -> Result<()> {
 }
 
 #[test]
+fn report_cleanup_and_publication_stay_outside_the_corpus_store() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = dir.path().join("corpus");
+    let clone = store.join("skim");
+    fs::create_dir_all(&clone)?;
+    fs::write(clone.join("rivals.json"), "corpus content")?;
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&clone, &alias)?;
+    for out in [alias.clone(), alias.join("new/report")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivals"));
+        cmd.args(["run", "--arms", "rg", "--corpus-dir"])
+            .arg(&store)
+            .arg("--out")
+            .arg(&out)
+            .arg("--tools-dir")
+            .arg(dir.path())
+            .arg("--data-dir")
+            .arg(dir.path())
+            .arg("--skim-bin")
+            .arg(dir.path().join("unused"));
+        let result = capture(cmd)?;
+        assert_eq!(
+            fs::read_to_string(clone.join("rivals.json"))
+                .ok()
+                .as_deref(),
+            Some("corpus content")
+        );
+        assert_eq!(result.status.code(), Some(2));
+        assert_eq!(
+            String::from_utf8(result.stderr)?,
+            "rivals: report directory must be outside the corpus store\n"
+        );
+        assert!(!clone.join("new").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn run_refuses_a_missing_arm_and_clears_previous_reports() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("out");

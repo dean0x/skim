@@ -1,6 +1,12 @@
 //! Verify inputs, run one trial per selected arm and task, and publish only after clone checks.
 
-use std::{collections::BTreeSet, io, path::Path, process::Stdio, time::Instant};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 use rskim_research::clone::output_with_timeout_capped;
@@ -50,8 +56,38 @@ pub fn run_fixture(options: &Run<'_>, pin_file: &Path) -> Result<()> {
     })
 }
 
+/// Resolve the existing part before comparing destinations. A new directory
+/// can have a parent that is a link into an existing corpus.
+fn destination(path: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    for parent in path.ancestors() {
+        match parent.symlink_metadata() {
+            Ok(_) => {
+                let rest = path.strip_prefix(parent)?;
+                ensure!(
+                    rest.components().all(|c| matches!(c, Component::Normal(_))),
+                    "invalid directory suffix"
+                );
+                return Ok(parent.canonicalize()?.join(rest));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("directory has no existing parent")
+}
+
+fn report_destination(options: &Run<'_>) -> Result<PathBuf> {
+    let out = destination(options.out)?;
+    ensure!(
+        !out.starts_with(destination(options.corpus_dir)?),
+        "report directory must be outside the corpus store"
+    );
+    Ok(out)
+}
+
 fn run_with_pins(options: &Run<'_>, pins: impl FnOnce() -> Result<ToolPins>) -> Result<()> {
-    clear_outputs(options.out)?;
+    clear_outputs(&report_destination(options)?)?;
     let platform = Platform::current()?;
     let sandbox = RivalSandbox::new()?;
     let selected = Arm::ALL.as_slice();
@@ -106,7 +142,7 @@ fn run_with_pins(options: &Run<'_>, pins: impl FnOnce() -> Result<ToolPins>) -> 
         result?;
     }
     let report = Report::new(provenance, trials)?;
-    write_outputs(&report, options.out)
+    write_outputs(&report, &report_destination(options)?)
 }
 
 fn language(spec: &CorpusSpec) -> Result<Language> {
