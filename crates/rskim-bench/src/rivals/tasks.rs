@@ -518,7 +518,7 @@ fn golden_names(golden: &GoldenFile) -> impl Iterator<Item = &str> {
         .flat_map(|s| s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'))
 }
 
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     s.len() <= MAX_QUERY_BYTES
         && s.as_bytes()
             .first()
@@ -705,7 +705,7 @@ fn whole_word_set(universe: &TextUniverse, query: &LineQuery, frozen: &SiteSet) 
     Ok(())
 }
 
-fn roles(path: &str, source: &str, query: &str) -> Result<RoleSites> {
+pub(super) fn roles(path: &str, source: &str, query: &str) -> Result<RoleSites> {
     let lang = oracle_language(path).context("path has no role-oracle language")?;
     role_sites(lang, source, query)
 }

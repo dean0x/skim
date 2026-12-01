@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
@@ -233,20 +233,13 @@ impl ToolPin {
         clone_root: &Path,
     ) -> Result<VerifiedTool<'a>> {
         let name = self.arm.name();
-        let mut source = open_regular(&install_dir.join(name).join(name), MAX_BINARY_BYTES)
-            .context("arm binary missing or not a bounded regular file")?;
-        let directory = private_temp_builder().tempdir_in(sandbox.root())?;
-        let path = directory.path().join(name);
-        let mut copy = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        let size = io::copy(&mut (&mut source).take(MAX_BINARY_BYTES + 1), &mut copy)?;
-        ensure!(size <= MAX_BINARY_BYTES, "arm binary exceeds size cap");
-        copy.set_permissions(fs::Permissions::from_mode(0o500))?;
-        drop(copy);
-        check_hash(&path, MAX_BINARY_BYTES, &self.binary_hash, "binary SHA-256")?;
+        let directory = copy_binary(&install_dir.join(name).join(name), name, sandbox)?;
+        check_hash(
+            &directory.path().join(name),
+            MAX_BINARY_BYTES,
+            &self.binary_hash,
+            "binary SHA-256",
+        )?;
         let verified = VerifiedTool {
             arm: self.arm,
             directory,
@@ -272,6 +265,14 @@ pub struct VerifiedTool<'a> {
 }
 
 impl VerifiedTool<'_> {
+    pub(super) fn arm(&self) -> ToolArm {
+        self.arm
+    }
+
+    pub(super) fn config_path(&self) -> PathBuf {
+        self.sandbox.ast_grep_config()
+    }
+
     pub fn command(&self, clone_root: &Path) -> Result<Command> {
         self.sandbox.command(
             &self.directory.path().join(self.arm.name()),
@@ -279,6 +280,70 @@ impl VerifiedTool<'_> {
             self.arm.environment(),
         )
     }
+}
+
+/// The unpinned skim binary has the same copy-before-exec boundary as the pins.
+pub struct VerifiedSkim<'a> {
+    directory: tempfile::TempDir,
+    sandbox: &'a RivalSandbox,
+    sha256: String,
+    version: String,
+}
+
+impl<'a> VerifiedSkim<'a> {
+    pub fn verify(source: &Path, sandbox: &'a RivalSandbox, clone_root: &Path) -> Result<Self> {
+        let directory = copy_binary(source, "skim", sandbox)?;
+        let path = directory.path().join("skim");
+        let sha256 = binary_hash(&path, MAX_BINARY_BYTES)?;
+        let mut cmd = sandbox.command(&path, clone_root, ArmEnvironment::Skim)?;
+        cmd.arg("--version");
+        let stdout = capture(cmd, "skim --version", 10, 64 * 1024)?;
+        let text = std::str::from_utf8(&stdout).context("invalid skim version text")?;
+        let version = text.strip_suffix('\n').unwrap_or(text);
+        ensure!(
+            version.starts_with("skim ") && bounded_text(version) && !version.contains('/'),
+            "invalid skim version text"
+        );
+        Ok(Self {
+            directory,
+            sandbox,
+            sha256,
+            version: version.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    #[must_use]
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub(super) fn command(&self, clone_root: &Path) -> Result<Command> {
+        self.sandbox.command(
+            &self.directory.path().join("skim"),
+            clone_root,
+            ArmEnvironment::Skim,
+        )
+    }
+}
+
+fn copy_binary(source: &Path, name: &str, sandbox: &RivalSandbox) -> Result<tempfile::TempDir> {
+    let mut source = open_regular(source, MAX_BINARY_BYTES)
+        .context("arm binary missing or not a bounded regular file")?;
+    let directory = private_temp_builder().tempdir_in(sandbox.root())?;
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.path().join(name))?;
+    let size = io::copy(&mut (&mut source).take(MAX_BINARY_BYTES + 1), &mut copy)?;
+    ensure!(size <= MAX_BINARY_BYTES, "arm binary exceeds size cap");
+    copy.set_permissions(fs::Permissions::from_mode(0o500))?;
+    Ok(directory)
 }
 
 fn literal_component(text: &str) -> bool {
@@ -319,14 +384,15 @@ pub(super) fn open_regular(path: &Path, cap: u64) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn check_hash(path: &Path, cap: u64, expected: &str, label: &str) -> Result<()> {
+fn binary_hash(path: &Path, cap: u64) -> Result<String> {
     let mut digest = Sha256::new();
     let size = io::copy(&mut open_regular(path, cap)?.take(cap + 1), &mut digest)?;
     ensure!(size <= cap, "file exceeds size cap");
-    ensure!(
-        format!("{:x}", digest.finalize()) == expected,
-        "{label} mismatch"
-    );
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+pub(super) fn check_hash(path: &Path, cap: u64, expected: &str, label: &str) -> Result<()> {
+    ensure!(binary_hash(path, cap)? == expected, "{label} mismatch");
     Ok(())
 }
 

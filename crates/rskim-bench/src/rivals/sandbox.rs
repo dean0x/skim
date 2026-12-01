@@ -12,6 +12,8 @@ use std::process::{Command, Stdio};
 use crate::scoreboard::runner::SkimSandbox;
 
 const SYSTEM_PATH: &str = "/usr/bin:/bin";
+const AST_GREP_CONFIG_NAME: &str = "ast-grep.yml";
+pub(super) const AST_GREP_CONFIG: &[u8] = b"ruleDirs: []\n";
 const DIRECTORIES: [(&str, &str); 6] = [
     ("HOME", "home"),
     ("TMPDIR", "tmp"),
@@ -53,7 +55,12 @@ impl RivalSandbox {
         for (_, name) in DIRECTORIES {
             std::fs::create_dir(root.join(name))?;
         }
+        std::fs::write(root.join(AST_GREP_CONFIG_NAME), AST_GREP_CONFIG)?;
         Ok(Self { _temp: temp, root })
+    }
+
+    pub(super) fn ast_grep_config(&self) -> PathBuf {
+        self.root.join(AST_GREP_CONFIG_NAME)
     }
 
     pub fn root(&self) -> &Path {

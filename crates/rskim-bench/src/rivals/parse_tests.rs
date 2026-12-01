@@ -1,0 +1,468 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::rivals::arms::Language;
+
+fn parse(arm: Arm, class: Class, exit: Option<i32>, text: &str, err: &[u8]) -> Result<Vec<Item>> {
+    with_paths(
+        arm,
+        class,
+        exit,
+        text,
+        err,
+        &["a.rs", "z.rs", "foo/bar.rs", "foo.rs", "colon:1", "colon"],
+    )
+}
+
+fn with_paths(
+    arm: Arm,
+    class: Class,
+    exit: Option<i32>,
+    text: &str,
+    err: &[u8],
+    paths: &[&str],
+) -> Result<Vec<Item>> {
+    let invocation = Invocation::new(arm, class, Language::Rust, "foo").unwrap();
+    parse_inner(
+        &invocation,
+        Path::new("/clone"),
+        |p| paths.contains(&p),
+        exit,
+        text.as_bytes(),
+        err,
+    )
+    .map(|answer| answer.items)
+}
+
+#[test]
+fn skim_excludes_a_frozen_holder_named_top() {
+    let holder = tasks::Holder::Span(tasks::HolderSpan {
+        name: "top".into(),
+        line: 1,
+        first_line: 1,
+        end_line: 3,
+    });
+    let holders = [(('a'.to_string() + ".rs", 2), holder)].into();
+    let excluded = skim::holder_exclusions(&holders, |_| Some("fn other() {}\n")).unwrap();
+    assert_eq!(excluded.reason("a.rs", 2), Some("ambiguous top label"));
+    assert_eq!(excluded.reason("a.rs", 3), None);
+}
+
+#[test]
+fn skim_excludes_module_rows_in_a_file_with_an_oracle_top_declaration() {
+    let holders = [
+        (
+            ("a.rs".into(), 3),
+            tasks::Holder::Module(tasks::Module::Module),
+        ),
+        (
+            ("z.rs".into(), 3),
+            tasks::Holder::Module(tasks::Module::Module),
+        ),
+    ]
+    .into();
+    let excluded = skim::holder_exclusions(&holders, |path| {
+        Some(if path == "a.rs" {
+            "fn top() {}\n\nfoo();\n"
+        } else {
+            "// fn top() {}\n\nfoo();\n"
+        })
+    })
+    .unwrap();
+    assert_eq!(excluded.reason("a.rs", 3), Some("ambiguous top label"));
+    assert_eq!(excluded.reason("z.rs", 3), None);
+}
+
+const RG_EMPTY: &str =
+    "{\"type\":\"summary\",\"data\":{\"stats\":{\"matched_lines\":0,\"matches\":0}}}\n";
+const RG_ONE: &str =
+    "{\"type\":\"summary\",\"data\":{\"stats\":{\"matched_lines\":1,\"matches\":1}}}\n";
+const PROBE_HEAD: &str = "Pattern: foo\nPath: /clone\n";
+const PROBE_FOOT: &str = "Total bytes returned: 100\nTotal tokens returned: 30\n\n💡 Tip: Use `probe extract <file>:<line>` to see full function/class context for any result above\n";
+
+#[test]
+fn empty_requires_its_exact_exit_and_evidence() {
+    for (arm, class, exit, stdout, stderr) in [
+        (
+            Arm::Skim,
+            Class::Lookup,
+            1,
+            "",
+            &b"skim search: no match for \"foo\" (3 files searched, 0 left out)\n"[..],
+        ),
+        (Arm::Rg, Class::Multi, 1, RG_EMPTY, &[][..]),
+        (Arm::AstGrep, Class::Lookup, 0, "", &[][..]),
+        (Arm::AstGrep, Class::Multi, 1, "", &[][..]),
+        (Arm::Probe, Class::Clash, 0, "", &[][..]),
+        (
+            Arm::Probe,
+            Class::NoAnswer,
+            0,
+            "Pattern: foo\nPath: /clone\nNo results found.\n\n💡 Tips to improve your search:\n  - Try synonyms or related terms (e.g., \"fetch\" instead of \"get\")\n  - Use broader terms without AND operators\n  - Check spelling of function/class names\n  - Remove file type filters to search all files\n  - Use exact:false (default) for stemming, or exact:true for precise symbol lookup\n",
+            &b"note\n"[..],
+        ),
+    ] {
+        assert_eq!(
+            parse(arm, class, Some(exit), stdout, stderr),
+            Ok(Vec::new()),
+            "{arm:?} {class:?}"
+        );
+        assert_eq!(
+            parse(arm, class, Some(99), stdout, stderr),
+            Err(ArmError::Exit(99))
+        );
+        assert!(matches!(
+            parse(arm, class, Some(exit), "garbage\n", stderr),
+            Err(ArmError::Parse { .. })
+        ));
+    }
+    for (arm, class, exit, stderr) in [
+        (Arm::Rg, Class::Multi, 1, &[][..]),
+        (Arm::Skim, Class::Lookup, 1, &b"unrelated diagnostic"[..]),
+        (Arm::AstGrep, Class::Lookup, 0, &b"unrelated diagnostic"[..]),
+        (Arm::AstGrep, Class::Multi, 1, &b"unrelated diagnostic"[..]),
+        (Arm::Probe, Class::Clash, 0, &b"unrelated diagnostic"[..]),
+        (Arm::Probe, Class::NoAnswer, 0, &[][..]),
+    ] {
+        assert_eq!(
+            parse(arm, class, Some(exit), "", stderr),
+            Err(ArmError::Parse { byte: 0 })
+        );
+    }
+    assert_eq!(
+        parse(Arm::Probe, Class::Clash, Some(1), "", &[]),
+        Err(ArmError::Exit(1))
+    );
+    assert_eq!(
+        parse(Arm::AstGrep, Class::Lookup, Some(1), "", &[]),
+        Err(ArmError::Exit(1))
+    );
+    assert_eq!(
+        parse(Arm::Skim, Class::Multi, None, "", &[]),
+        Err(ArmError::Signal)
+    );
+}
+
+#[test]
+fn rg_reads_match_and_checks_summary() {
+    let prefix = "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"./a.rs\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"bytes\":\"Li9hLnJz\"},\"lines\":{\"bytes\":\"Zm9v/w==\"},\"line_number\":103}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"./a.rs\"}}}\n";
+    let items = parse(
+        Arm::Rg,
+        Class::Multi,
+        Some(0),
+        &format!("{prefix}{RG_ONE}"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        (&items[0].path[..], items[0].line, items[0].stdout_line),
+        ("a.rs", 103, 2)
+    );
+    assert_eq!(
+        parse(Arm::Rg, Class::Multi, Some(0), prefix, &[]),
+        Err(ArmError::Parse { byte: prefix.len() })
+    );
+    assert!(
+        parse(
+            Arm::Rg,
+            Class::Multi,
+            Some(0),
+            &format!("{prefix}{RG_EMPTY}"),
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn rg_bounds_base64_before_decode() {
+    let encoded = "YWFh".repeat(MAX_BASE64_BYTES / 4 + 1);
+    let begin = "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"a.rs\"}}}\n";
+    let end = "{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"a.rs\"}}}\n";
+    let output = format!(
+        "{begin}{{\"type\":\"match\",\"data\":{{\"path\":{{\"text\":\"a.rs\"}},\"lines\":{{\"bytes\":\"{encoded}\"}},\"line_number\":1}}}}\n{end}{RG_ONE}"
+    );
+    assert_eq!(
+        parse(Arm::Rg, Class::Multi, Some(0), &output, &[]),
+        Err(ArmError::Parse { byte: begin.len() })
+    );
+}
+
+#[test]
+fn parsed_sites_require_relative_universe_paths() {
+    for path in [
+        "/different/a.rs",
+        "../a.rs",
+        "missing.rs",
+        "/clone-other/a.rs",
+        "/clone/../a.rs",
+        "/clone//a.rs",
+    ] {
+        let error = parse(
+            Arm::Probe,
+            Class::Clash,
+            Some(0),
+            &format!("{path}:1:foo\n"),
+            &[],
+        );
+        assert_eq!(error, Err(ArmError::Parse { byte: 0 }), "{path}");
+    }
+    assert_eq!(
+        with_paths(
+            Arm::Probe,
+            Class::Clash,
+            Some(0),
+            "../a.rs:1:foo\n",
+            &[],
+            &["../a.rs"]
+        ),
+        Err(ArmError::Parse { byte: 0 })
+    );
+    for path in ["/clone/a.rs", "..", "missing.rs"] {
+        let output = format!(
+            "{{\"file\":\"{path}\",\"range\":{{\"start\":{{\"line\":0}},\"end\":{{\"line\":0}}}},\"text\":\"foo\"}}\n"
+        );
+        assert_eq!(
+            parse(Arm::AstGrep, Class::Lookup, Some(0), &output, &[]),
+            Err(ArmError::Parse { byte: 0 })
+        );
+    }
+}
+
+#[test]
+fn path_cap_applies_even_to_a_universe_key() {
+    let long = "a".repeat(MAX_PATH_BYTES + 1);
+    let output = format!("{long}:1:foo\n");
+    assert_eq!(
+        with_paths(Arm::Probe, Class::Clash, Some(0), &output, &[], &[&long]),
+        Err(ArmError::Parse { byte: 0 })
+    );
+}
+
+#[test]
+fn record_cap_rejects_the_first_excess_record() {
+    let row = "a.rs:1:foo\n";
+    let output = row.repeat(MAX_RECORDS + 1);
+    assert_eq!(
+        parse(Arm::Probe, Class::Clash, Some(0), &output, &[]),
+        Err(ArmError::Parse {
+            byte: row.len() * MAX_RECORDS
+        })
+    );
+}
+
+#[test]
+fn compact_groups_cannot_exceed_the_site_cap() {
+    let header = "def: none in labelled files\ncalls: 20001 lines in 1 file (line numbers only; --full adds the text)\n";
+    let lines = format!("{}1", "1,".repeat(MAX_RECORDS));
+    let text = format!(
+        "{header}a.rs:{lines}\ntotal: 20001 lines in 1 file, all listed or counted; 2 files searched, 0 left out\n"
+    );
+    assert_eq!(
+        parse(Arm::Skim, Class::Clash, Some(0), &text, &[]),
+        Err(ArmError::Parse { byte: header.len() })
+    );
+}
+
+#[test]
+fn grep_requires_one_valid_path_line_split() {
+    let output = "colon:1:2:foo\n";
+    assert_eq!(
+        parse(Arm::Probe, Class::Clash, Some(0), output, &[]),
+        Err(ArmError::Parse { byte: 0 })
+    );
+}
+
+#[test]
+fn probe_grep_shuffles_to_the_same_answer_in_rg_path_order() {
+    let a = "/clone/foo.rs:2:foo\n./foo/bar.rs:3:foo\n./foo/bar.rs:1:foo\n";
+    let b = "foo/bar.rs:1:foo\nfoo.rs:2:foo\nfoo/bar.rs:3:foo\n";
+    let sites = |stdout| {
+        parse(Arm::Probe, Class::Clash, Some(0), stdout, &[])
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.path, i.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sites(a), sites(b));
+    assert_eq!(
+        sites(a),
+        vec![
+            ("foo/bar.rs".into(), 1),
+            ("foo/bar.rs".into(), 3),
+            ("foo.rs".into(), 2)
+        ]
+    );
+}
+
+#[test]
+fn probe_plain_uses_range_to_read_body_even_with_fence_and_header() {
+    let text = format!(
+        "{PROBE_HEAD}File: /clone/z.rs\nLines: 4-6\n```rs\n```\nFile: /outside/not-a-header\nfoo()\n```\nFile: /clone/a.rs\nLines: 2-2\n```rs\nfn foo() {{}}\n```\nFound 2 search results\n{PROBE_FOOT}"
+    );
+    let items = parse(Arm::Probe, Class::Lookup, Some(0), &text, &[]).unwrap();
+    assert_eq!(
+        items.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+        ["z.rs", "a.rs"]
+    );
+    assert_eq!(
+        items[0].span,
+        Some(Span {
+            first: 4,
+            last: 6,
+            delivered_at: Some(8)
+        })
+    );
+    assert!(
+        parse(
+            Arm::Probe,
+            Class::Lookup,
+            Some(0),
+            &text.replace("4-6", "4-7"),
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn probe_outline_uses_numbered_hits_and_never_fills_gaps() {
+    let text = format!(
+        "{PROBE_HEAD}---\nFile: /clone/z.rs\n\n2    FOO()\n...\n90   context\n\n---\nFile: /clone/a.rs\n\n1   foo()\n\nFound 2 search results\n{PROBE_FOOT}"
+    );
+    let items = parse(Arm::Probe, Class::Multi, Some(0), &text, &[]).unwrap();
+    assert_eq!(
+        items
+            .into_iter()
+            .map(|i| (i.path, i.line))
+            .collect::<Vec<_>>(),
+        [("z.rs".into(), 2), ("z.rs".into(), 90), ("a.rs".into(), 1)]
+    );
+    assert!(
+        parse(
+            Arm::Probe,
+            Class::Multi,
+            Some(0),
+            &text.replace("...", "malformed"),
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn ast_grep_uses_zero_based_range_and_only_lookup_claims_span() {
+    let text = "{\"file\":\"z.rs\",\"range\":{\"start\":{\"line\":411},\"end\":{\"line\":414}},\"text\":\"fn foo() {\\n  x();\\n  y();\\n}\"}\n";
+    let item = |class| {
+        parse(Arm::AstGrep, class, Some(0), text, &[])
+            .unwrap()
+            .remove(0)
+    };
+    assert_eq!(item(Class::Lookup).line, 412);
+    assert_eq!(
+        item(Class::Lookup).span,
+        Some(Span {
+            first: 412,
+            last: 415,
+            delivered_at: Some(1)
+        })
+    );
+    assert_eq!(item(Class::Multi).span, None);
+}
+
+#[test]
+fn skim_reads_module_holder_assignment_and_definition_name_line() {
+    let text = "def z.rs:1-3 (name at 2): fn foo()\ndef a.rs:5-7: fn foo()\ncalls: 2 lines in 2 files\nz.rs:11: [test_one] (def 2) foo()\na.rs:8: [top] foo()\nother: 1 comment lines (--all lists them)\ntotal: 5 lines in 2 files, all listed or counted; 2 files searched, 0 left out\n";
+    let items = parse(Arm::Skim, Class::Clash, Some(0), text, &[]).unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0].line, 2);
+    assert_eq!(
+        (items[2].holder.as_ref(), items[2].assignment),
+        (Some(&Holder::Name("test_one".into())), Some(2))
+    );
+    assert_eq!(items[3].holder, Some(Holder::Module));
+}
+
+#[test]
+fn skim_noncompact_paths_do_not_remove_an_assignment_suffix() {
+    let lines = "calls: 1 line in 1 file\n";
+    let total = "total: 1 line in 1 file, all listed or counted; 2 files searched, 0 left out\n";
+    let call = format!("{lines}a.rs (def 1):2: [top] foo()\n{total}");
+    let definition = format!("def a.rs (def 1):2-3: fn foo()\n{total}");
+    assert_eq!(
+        parse(Arm::Skim, Class::Clash, Some(0), &call, &[]),
+        Err(ArmError::Parse { byte: lines.len() })
+    );
+    assert_eq!(
+        parse(Arm::Skim, Class::Clash, Some(0), &definition, &[]),
+        Err(ArmError::Parse { byte: 0 })
+    );
+}
+
+#[test]
+fn skim_reads_compact_path_groups_and_requires_a_total() {
+    let text = "def: none in labelled files\ncalls: 4 lines in 1 file (line numbers only; --full adds the text)\na.rs (def 1): 2,3,5\na.rs: 7\ntotal: 4 lines in 1 file, all listed or counted; 9 files searched, 0 left out\n";
+    let items = parse(Arm::Skim, Class::Clash, Some(0), text, &[]).unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|i| (i.line, i.assignment, i.stdout_line))
+            .collect::<Vec<_>>(),
+        [
+            (2, Some(1), 3),
+            (3, Some(1), 3),
+            (5, Some(1), 3),
+            (7, None, 4)
+        ]
+    );
+    assert!(
+        parse(
+            Arm::Skim,
+            Class::Clash,
+            Some(0),
+            text.lines().take(4).collect::<Vec<_>>().join("\n").as_str(),
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn skim_lookup_distinguishes_delivered_body_from_declared_span() {
+    let prefix = "def a.rs:4-6:\nfn foo() {\n    // context\n";
+    let total = "total: 1 line in 1 file, all listed or counted; 2 files searched, 0 left out\n";
+    let delivered = parse(
+        Arm::Skim,
+        Class::Lookup,
+        Some(0),
+        &format!("{prefix}}}\n{total}"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        delivered[0].span,
+        Some(Span {
+            first: 4,
+            last: 6,
+            delivered_at: Some(4)
+        })
+    );
+    let elided = parse(
+        Arm::Skim,
+        Class::Lookup,
+        Some(0),
+        &format!(
+            "{prefix}[skim] lines elided beyond 2 of 3 — use skim FILE --symbol NAME\n{total}"
+        ),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        elided[0].span,
+        Some(Span {
+            first: 4,
+            last: 6,
+            delivered_at: None
+        })
+    );
+}

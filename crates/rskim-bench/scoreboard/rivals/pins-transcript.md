@@ -223,6 +223,13 @@ Probe returns a result block, which can be the declaration that contains the hit
 The ast-grep declaration rule does not label enclosing holders on AR records. The rg line format has no holder semantics.
 These are limits of the stated answers. Use one holder truth for all arms. Do not open output-named paths to fill missing information.
 
+### Known limits
+
+Skim uses `[top]` for both module scope and a declaration named `top`.
+Read `[top]` as module scope. If the frozen holder is `top`, count the holder row as n/a with reason `ambiguous top label`.
+Use the same exclusion if the role oracle finds a declaration named `top` in that file.
+Do not include these rows in the skim holder mean.
+
 ## Coarse local measurements
 
 The matrix below gives exit code, stdout/stderr bytes in trial one, and median wall time over three trials in seconds.
