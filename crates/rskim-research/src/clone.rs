@@ -1,9 +1,11 @@
-//! Pinned corpus clones and bounded git subprocesses for the search scoreboard.
+//! Pinned corpus clones and bounded subprocesses for the search scoreboard.
 //!
 //! [`ensure_pinned_history_clone`] and [`verify_pinned_clone`] manage the
 //! corpus clones. [`git_output_with_timeout`] runs a command under a hard
-//! deadline. [`extract_repo_name`] names a clone folder from its URL.
+//! deadline. [`output_with_timeout_capped`] also limits captured bytes.
+//! [`extract_repo_name`] names a clone folder from its URL.
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -153,6 +155,135 @@ pub fn git_output_with_timeout(
 ) -> anyhow::Result<std::process::Output> {
     let child = spawn_in_own_group(&mut cmd, label)?;
     run_with_timeout(child, label, timeout_secs, |c| c.wait_with_output())
+}
+
+/// The child output stream that exceeded its cap.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// A stream produced more than `limit` bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CapHit {
+    pub stream: OutputStream,
+    pub limit: usize,
+}
+
+/// Captured output and the child's actual exit status.
+#[derive(Debug)]
+pub struct CappedOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub cap_hit: Option<CapHit>,
+}
+
+/// Run a command under a deadline and retain at most `max_bytes` per stream.
+///
+/// Either reader kills the process group when it reads the first excess byte.
+/// Check `cap_hit` before the exit status. If both streams exceed their cap,
+/// `cap_hit` names stdout. Output from a killed group can be incomplete.
+///
+/// This is the capped entry point in the spawn rule of the search-scoreboard
+/// knowledge file. It shares the spawn and deadline code with
+/// [`git_output_with_timeout`].
+///
+/// # Errors
+///
+/// Returns an error if either output stream is not piped, the read limit
+/// cannot be represented, spawn or capture fails, or the deadline expires.
+#[must_use = "check the command result and its output cap"]
+pub fn output_with_timeout_capped(
+    mut cmd: std::process::Command,
+    label: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> anyhow::Result<CappedOutput> {
+    let read_limit = max_bytes
+        .checked_add(1)
+        .and_then(|limit| u64::try_from(limit).ok())
+        .context("output cap is too large")?;
+    let child = spawn_in_own_group(&mut cmd, label)?;
+    run_with_timeout(child, label, timeout_secs, move |child| {
+        wait_capped(child, max_bytes, read_limit)
+    })
+}
+
+fn wait_capped(
+    mut child: std::process::Child,
+    max_bytes: usize,
+    read_limit: u64,
+) -> io::Result<CappedOutput> {
+    drop(child.stdin.take());
+    let child_id = child.id();
+    let captured = (|| -> io::Result<_> {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("stdout must be piped"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("stderr must be piped"))?;
+        let stderr_reader = std::thread::Builder::new().spawn(move || {
+            read_capped(
+                stderr,
+                child_id,
+                OutputStream::Stderr,
+                max_bytes,
+                read_limit,
+            )
+        })?;
+        let stdout = read_capped(
+            stdout,
+            child_id,
+            OutputStream::Stdout,
+            max_bytes,
+            read_limit,
+        );
+        let stderr = stderr_reader
+            .join()
+            .map_err(|_| io::Error::other("stderr reader failed"))?;
+        let (stdout, stdout_hit) = stdout?;
+        let (stderr, stderr_hit) = stderr?;
+        Ok((stdout, stderr, stdout_hit.or(stderr_hit)))
+    })();
+    if captured.is_err() {
+        kill_process_tree(child_id);
+    }
+    // Reap only after both readers finish so both can still use the group ID.
+    let status = child.wait();
+    let (stdout, stderr, cap_hit) = captured?;
+    Ok(CappedOutput {
+        status: status?,
+        stdout,
+        stderr,
+        cap_hit,
+    })
+}
+
+fn read_capped(
+    reader: impl Read,
+    child_id: u32,
+    stream: OutputStream,
+    limit: usize,
+    read_limit: u64,
+) -> io::Result<(Vec<u8>, Option<CapHit>)> {
+    let mut bytes = Vec::new();
+    reader
+        .take(read_limit)
+        .read_to_end(&mut bytes)
+        .inspect_err(|_| kill_process_tree(child_id))?;
+    let cap_hit = if bytes.len() > limit {
+        kill_process_tree(child_id);
+        bytes.truncate(limit);
+        Some(CapHit { stream, limit })
+    } else {
+        None
+    };
+    Ok((bytes, cap_hit))
 }
 
 // ============================================================================
@@ -1185,6 +1316,122 @@ mod tests {
 
         let msg = format!("{err:#}");
         assert!(msg.contains("hasDotgit"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    fn capped_fixture(script: &str) -> Command {
+        use std::process::Stdio;
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_stdout_flood_kills_the_group_and_returns_its_prefix() {
+        // The sleeper holds stderr open even after the shell exits.
+        let cmd = capped_fixture("/bin/sleep 20 & printf '%04096d' 0");
+        let result = output_with_timeout_capped(cmd, "stdout flood", 4, 64);
+        assert!(result.is_ok(), "{result:?}");
+        let out = result.unwrap();
+        assert_eq!(
+            out.cap_hit,
+            Some(CapHit {
+                stream: OutputStream::Stdout,
+                limit: 64,
+            })
+        );
+        assert_eq!(out.stdout, vec![b'0'; 64]);
+        assert!(out.stderr.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_stderr_flood_kills_the_group_and_returns_its_prefix() {
+        // The sleeper holds stdout open even after the shell exits.
+        let cmd = capped_fixture("/bin/sleep 20 & printf '%04096d' 0 >&2");
+        let result = output_with_timeout_capped(cmd, "stderr flood", 4, 64);
+        assert!(result.is_ok(), "{result:?}");
+        let out = result.unwrap();
+        assert_eq!(
+            out.cap_hit,
+            Some(CapHit {
+                stream: OutputStream::Stderr,
+                limit: 64,
+            })
+        );
+        assert_eq!(out.stderr, vec![b'0'; 64]);
+        assert!(out.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_keeps_exact_bytes_and_status_at_or_below_the_limit() {
+        let cmd = capped_fixture(r"printf '\000\377a'; printf 'b\r\n!' >&2; exit 7");
+        let out = output_with_timeout_capped(cmd, "binary output", 4, 4).unwrap();
+        assert_eq!(out.cap_hit, None);
+        assert_eq!(out.stdout, b"\0\xffa");
+        assert_eq!(out.stderr, b"b\r\n!");
+        assert_eq!(out.status.code(), Some(7));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_rejects_unpiped_stdout() {
+        let mut cmd = capped_fixture("exit 0");
+        cmd.stdout(std::process::Stdio::null());
+        let result = output_with_timeout_capped(cmd, "missing stdout", 4, 64);
+        assert!(matches!(result, Err(err) if err.to_string().contains("stdout must be piped")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_rejects_unpiped_stderr() {
+        let mut cmd = capped_fixture("exit 0");
+        cmd.stderr(std::process::Stdio::null());
+        let result = output_with_timeout_capped(cmd, "missing stderr", 4, 64);
+        assert!(matches!(result, Err(err) if err.to_string().contains("stderr must be piped")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_rejects_an_unrepresentable_read_limit() {
+        let cmd = capped_fixture("exit 0");
+        let result = output_with_timeout_capped(cmd, "overflow", 4, usize::MAX);
+        assert!(matches!(result, Err(err) if err.to_string().contains("output cap is too large")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_timeout_kills_the_grandchild_within_the_bound() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = capped_fixture("/bin/sleep 20 & printf '%s\\n' \"$!\" > \"$1\"");
+        cmd.arg("sh").arg(&pid_file);
+        let start = Instant::now();
+        let err = output_with_timeout_capped(cmd, "capped sleeper", 1, 64).unwrap_err();
+        let elapsed = start.elapsed();
+        let pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        assert!(err.to_string().contains("capped sleeper timed out"));
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "returned after {elapsed:?}"
+        );
+        assert!(
+            gone_within(pid, Duration::from_secs(3)),
+            "grandchild {pid} survived"
+        );
     }
 
     /// Whether `pid` stops existing within `within` (polled every 50 ms).
