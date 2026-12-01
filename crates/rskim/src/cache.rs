@@ -305,7 +305,8 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v7: tree-sitter-md 0.5.4 can change Markdown output. Skim skips all v6 entries.
 /// v8: measured cuts account for lone CR line ends.
 /// v9: transformed default views end in LF.
-const CACHE_SCHEMA_VERSION: u32 = 9;
+/// v10: every transformed view that is not empty ends in LF (#661).
+const CACHE_SCHEMA_VERSION: u32 = 10;
 
 /// Generate the cache key for the entry `p` identifies, as of `mtime`.
 ///
@@ -1076,8 +1077,8 @@ mod tests {
         let key_production = cache_key(&key_params(path, Mode::Structure, trunc), mtime).unwrap();
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 9,
-            "Terminated default views require cache schema 9"
+            CACHE_SCHEMA_VERSION, 10,
+            "Terminated transformed views require cache schema 10"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

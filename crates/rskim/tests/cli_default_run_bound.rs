@@ -799,8 +799,8 @@ fn deep_paths_do_not_charge_cut_clauses_to_the_signatures_rung() {
         "{notice}"
     );
     assert!(!notice.contains("omitted"));
-    assert!(!stdout(&signatures).ends_with('\n'));
-    assert_eq!(stdout(&output), format!("{}\n", stdout(&signatures)));
+    assert!(stdout(&signatures).ends_with('\n'));
+    assert_eq!(stdout(&output), stdout(&signatures));
 }
 
 #[test]
