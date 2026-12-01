@@ -1157,12 +1157,101 @@ fn test_heatmap_card_of_a_folder_or_an_untracked_file_is_refused() {
         ("src", "'src' is a folder; a card takes one file"),
         ("src/", "'src' is a folder; a card takes one file"),
         ("empty", "'empty' is a folder; a card takes one file"),
-        ("notes.txt", "'notes.txt' is not tracked by git"),
+        (
+            "notes.txt",
+            "'notes.txt' is on disk but in no commit of HEAD or its history",
+        ),
     ] {
         assert_refused(&heatmap_in(dir.path(), &[arg]), message);
     }
 }
 
+/// Run `git ARGS` in `dir` with a fixed commit date, and require success.
+fn git_ok(dir: &Path, args: &[&str], timestamp: u64) {
+    let ts = timestamp.to_string();
+    let out = StdCommand::new("git")
+        .args(args)
+        .env("GIT_AUTHOR_DATE", &ts)
+        .env("GIT_COMMITTER_DATE", &ts)
+        .current_dir(dir)
+        .output()
+        .expect("spawn git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+#[test]
+fn test_heatmap_card_of_a_file_that_lived_only_on_a_merged_branch_is_kept() {
+    // #664 review: git's default history simplification skips a merged side
+    // branch when the merge result equals the first parent for the path. The
+    // check must still find the file there, so its card is kept.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ts = recent_ts();
+    git_init(dir.path());
+    git_commit(dir.path(), "src/main.rs", "fn main() {}\n", "init", ts);
+    git_ok(dir.path(), &["checkout", "-q", "-b", "feature"], ts);
+    git_commit(dir.path(), "temp.rs", "fn t() {}\n", "add temp", ts + 60);
+    git_ok(dir.path(), &["rm", "-q", "temp.rs"], ts + 120);
+    git_commit_staged(dir.path(), "drop temp", ts + 120);
+    git_ok(dir.path(), &["checkout", "-q", "main"], ts + 180);
+    git_commit(
+        dir.path(),
+        "src/main.rs",
+        "fn main() { }\n",
+        "edit",
+        ts + 180,
+    );
+    git_ok(
+        dir.path(),
+        &["merge", "-q", "--no-ff", "-m", "merge feature", "feature"],
+        ts + 240,
+    );
+
+    let output = heatmap_in(dir.path(), &["temp.rs"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("temp.rs"), "{stdout}");
+}
+
+#[test]
+fn test_heatmap_card_in_a_shallow_clone_never_calls_a_path_absent_from_history() {
+    // #664 review: a shallow clone cuts the history, so a file deleted before
+    // the cut is not "absent from the history of HEAD". The card keeps its
+    // history view with the shallow warning. A folder is still refused.
+    let src = tempfile::tempdir().expect("tempdir");
+    let ts = recent_ts();
+    git_init(src.path());
+    git_commit(src.path(), "old.rs", "fn o() {}\n", "add old", ts);
+    git_ok(src.path(), &["rm", "-q", "old.rs"], ts + 60);
+    git_commit_staged(src.path(), "drop old", ts + 60);
+    git_commit(
+        src.path(),
+        "src/main.rs",
+        "fn main() {}\n",
+        "main",
+        ts + 120,
+    );
+
+    let parent = tempfile::tempdir().expect("tempdir");
+    let url = format!("file://{}", src.path().display());
+    git_ok(
+        parent.path(),
+        &["clone", "-q", "--depth", "1", &url, "shallow"],
+        ts + 180,
+    );
+    let clone = parent.path().join("shallow");
+
+    let output = heatmap_in(&clone, &["old.rs"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("is not at HEAD"), "{stderr}");
+    let all = format!("{}{stderr}", String::from_utf8_lossy(&output.stdout));
+    assert!(all.contains("Shallow clone detected"), "{all}");
+
+    assert_refused(
+        &heatmap_in(&clone, &["src"]),
+        "'src' is a folder; a card takes one file",
+    );
+}
 #[test]
 fn test_heatmap_files_no_top_truncation() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4427,7 +4516,7 @@ fn test_heatmap_card_through_a_symlinked_folder_in_the_cwd_repo_keeps_the_cwd_re
     // give the card of `main.rs` from repo `b`.
     assert_refused(
         &repos.heatmap("a", &["linkdir/main.rs"]),
-        "'linkdir/main.rs' is not tracked by git",
+        "'linkdir/main.rs' is on disk but in no commit of HEAD or its history",
     );
 }
 
@@ -4543,7 +4632,10 @@ fn test_heatmap_card_of_a_fifo_path_returns_without_blocking() {
     let output = common::run_bounded(cmd);
 
     // The check reads the entry type only; it never opens the FIFO.
-    assert_refused(&output, "'pipe' is not tracked by git");
+    assert_refused(
+        &output,
+        "'pipe' is on disk but in no commit of HEAD or its history",
+    );
 }
 
 #[test]

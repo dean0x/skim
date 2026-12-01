@@ -436,6 +436,7 @@ mod tests {
             &self,
             _repo_root: &str,
             _path: &str,
+            _no_lazy_fetch: bool,
         ) -> super::super::git_source::OffTreeTarget {
             super::super::git_source::OffTreeTarget::InHistory
         }

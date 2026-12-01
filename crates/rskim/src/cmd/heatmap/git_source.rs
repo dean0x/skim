@@ -99,7 +99,7 @@ pub(crate) trait GitDataSource {
 
     /// Describe a card target that the HEAD tree does not hold. `path` is
     /// repo-relative. See [`OffTreeTarget`] for the order of the checks.
-    fn off_tree_target(&self, repo_root: &str, path: &str) -> OffTreeTarget;
+    fn off_tree_target(&self, repo_root: &str, path: &str, no_lazy_fetch: bool) -> OffTreeTarget;
 }
 
 /// What a card target is when the HEAD tree does not hold it (#664). The
@@ -111,7 +111,10 @@ pub(crate) trait GitDataSource {
 pub(crate) enum OffTreeTarget {
     Folder,
     InHistory,
-    Untracked,
+    /// On disk, but in no commit of HEAD or its history: an untracked or
+    /// staged file, a name that differs only in case on a case-insensitive
+    /// disk, or a file of a submodule.
+    OnDisk,
     Missing,
 }
 
@@ -408,20 +411,21 @@ impl GitDataSource for CliGitSource {
         rev_parse_path(&out, "--show-prefix")
     }
 
-    fn off_tree_target(&self, repo_root: &str, path: &str) -> OffTreeTarget {
+    fn off_tree_target(&self, repo_root: &str, path: &str, no_lazy_fetch: bool) -> OffTreeTarget {
         // No link is followed: a link to a folder is not a folder here.
         let on_disk = Path::new(repo_root).join(path).symlink_metadata().ok();
         if on_disk.as_ref().is_some_and(std::fs::Metadata::is_dir) {
             return OffTreeTarget::Folder;
         }
-        let in_history = match self.run_head_query(path_history_args(repo_root, path)) {
+        let args = path_history_args(repo_root, path, no_lazy_fetch);
+        let in_history = match self.run_head_query(args) {
             Ok((out, _)) if out.exit_code == Some(0) => !out.stdout.trim().is_empty(),
             _ => true,
         };
         if in_history {
             OffTreeTarget::InHistory
         } else if on_disk.is_some() {
-            OffTreeTarget::Untracked
+            OffTreeTarget::OnDisk
         } else {
             OffTreeTarget::Missing
         }
@@ -460,6 +464,32 @@ fn disabled_promisor(record: &str) -> bool {
             .any(|disabled| value.eq_ignore_ascii_case(disabled))
 }
 
+/// One commit reachable from HEAD that changed `path`, as a literal
+/// repo-relative pathspec. The path goes after `--`, so it is never read as
+/// an option or a revision. `--full-history` keeps a file whose history is
+/// only on a merged side branch: the default simplification skips that
+/// branch when the merge result equals the first parent. With
+/// `no_lazy_fetch`, a partial clone fails instead of a fetch, and the caller
+/// then keeps the history view.
+fn path_history_args<'a>(repo_root: &'a str, path: &'a str, no_lazy_fetch: bool) -> Vec<&'a str> {
+    let mut args = Vec::with_capacity(12);
+    args.extend(no_lazy_fetch.then_some("--no-lazy-fetch"));
+    args.extend([
+        "-C",
+        repo_root,
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        "--full-history",
+        "--no-show-signature",
+        "--format=%H",
+        "HEAD",
+        "--",
+        path,
+    ]);
+    args
+}
+
 /// The arg list that lists the paths of the HEAD tree of `repo_root`.
 ///
 /// The paths come from the committed tree, so git does not read the index
@@ -467,23 +497,6 @@ fn disabled_promisor(record: &str) -> bool {
 /// makes git fail, and the caller then uses its fallback. `--full-tree` lists
 /// the whole tree for any cwd. If Git cannot read a blob size, `ls-tree -l`
 /// can report `BAD` even with exit 0.
-/// One commit reachable from HEAD that changed `path`, as a literal
-/// repo-relative pathspec. The path goes after `--`, so it is never read as
-/// an option or a revision.
-fn path_history_args<'a>(repo_root: &'a str, path: &'a str) -> Vec<&'a str> {
-    vec![
-        "-C",
-        repo_root,
-        "--literal-pathspecs",
-        "log",
-        "-1",
-        "--format=%H",
-        "HEAD",
-        "--",
-        path,
-    ]
-}
-
 fn tracked_files_args(repo_root: &str, no_lazy_fetch: bool) -> Vec<&str> {
     let mut args = Vec::with_capacity(8);
     args.extend(no_lazy_fetch.then_some("--no-lazy-fetch"));
