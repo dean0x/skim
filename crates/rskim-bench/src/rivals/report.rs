@@ -1,4 +1,5 @@
-//! Stable reports from scored trials. No command, capture, or source path enters the report.
+//! Stable reports from scored trials. Scope notes list corpus-relative paths.
+//! Reports omit machine paths and raw command output.
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
