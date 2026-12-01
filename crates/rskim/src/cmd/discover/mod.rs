@@ -13,6 +13,8 @@ use super::session::{self, AgentKind, ToolInput, ToolInvocation, parse_duration_
 
 #[allow(dead_code)] // consumed in phase 7
 mod analysis;
+#[allow(dead_code)] // consumed in phase 7
+mod args;
 mod measure;
 
 /// Run the discover subcommand.
