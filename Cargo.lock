@@ -2594,6 +2594,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tiktoken-rs",
  "toml 0.8.23",
 ]
 

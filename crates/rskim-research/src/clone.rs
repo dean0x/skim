@@ -464,6 +464,17 @@ pub fn ensure_pinned_history_clone(url: &str, commit: &str, dest: &Path) -> anyh
 /// question (not a repository, `HEAD` unresolvable) is a verdict, not an
 /// error.
 pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCloneState> {
+    verify_pinned_clone_with(dest, commit, &default_git)
+}
+
+/// Verify with a caller-supplied Git command builder, for example one with a
+/// private HOME and no inherited config. The builder must return a fresh
+/// Git command without a subcommand or repository path.
+pub fn verify_pinned_clone_with(
+    dest: &Path,
+    commit: &str,
+    git: &dyn Fn() -> std::process::Command,
+) -> anyhow::Result<PinnedCloneState> {
     validate_pinned_commit(commit)?;
 
     let meta = match std::fs::symlink_metadata(dest) {
@@ -484,7 +495,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
     let canonical = std::fs::canonicalize(dest)
         .with_context(|| format!("canonicalizing {}", dest.display()))?;
 
-    let toplevel_out = run_pinned_git(&canonical, &["rev-parse", "--show-toplevel"])?;
+    let toplevel_out = run_pinned_git(&canonical, &["rev-parse", "--show-toplevel"], git)?;
     if !toplevel_out.status.success() {
         return Ok(PinnedCloneState::NotRepositoryRoot {
             detail: first_line_lossy(&toplevel_out.stderr),
@@ -498,7 +509,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
         });
     }
 
-    let head_out = run_pinned_git(&canonical, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let head_out = run_pinned_git(&canonical, &["rev-parse", "--verify", "HEAD^{commit}"], git)?;
     let actual = head_out
         .status
         .success()
@@ -515,6 +526,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
         &canonical,
         &["rev-parse", "--is-shallow-repository"],
         "git rev-parse --is-shallow-repository",
+        git,
     )?;
     if stdout_trimmed(&shallow_out) != "false" {
         return Ok(PinnedCloneState::Shallow);
@@ -529,6 +541,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
             "--ignored",
         ],
         "git status",
+        git,
     )?;
     let status = String::from_utf8_lossy(&status_out.stdout);
     if !status.trim().is_empty() {
@@ -557,7 +570,11 @@ fn ensure_pinned_history_clone_from(url: &str, commit: &str, dest: &Path) -> any
         remove_owned_clone(dest, &before)?;
     }
 
-    clone_pinned_history_once(url, commit, dest)?;
+    clone_pinned_history_once(url, commit, dest, &default_git, &|dest| {
+        let marker = dest.join(".git").join(OWNERSHIP_MARKER);
+        std::fs::write(&marker, format!("{url}\n{commit}\n"))
+            .with_context(|| format!("writing ownership marker {}", marker.display()))
+    })?;
 
     match verify_pinned_clone(dest, commit)? {
         PinnedCloneState::Reusable => Ok(()),
@@ -607,17 +624,48 @@ fn remove_owned_clone(dest: &Path, state: &PinnedCloneState) -> anyhow::Result<(
     std::fs::remove_dir_all(dest).with_context(|| format!("removing {}", dest.display()))
 }
 
-/// Clone `url` with full history (`--no-checkout`) into `dest`, mark it as
-/// owned, and check out `commit` detached — fetching the commit once
+fn default_git() -> std::process::Command {
+    std::process::Command::new("git")
+}
+
+/// Create a clone at a new absolute path in a caller-owned directory. Never
+/// reuse or remove a destination. Run `before_checkout` after `git clone`
+/// but before the first Git command inside the clone.
+pub fn create_pinned_history_clone_with(
+    url: &str,
+    commit: &str,
+    dest: &Path,
+    git: &dyn Fn() -> std::process::Command,
+    before_checkout: &dyn Fn(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(url.starts_with("https://"), "clone URL must use HTTPS");
+    anyhow::ensure!(dest.is_absolute(), "clone destination must be absolute");
+    validate_pinned_commit(commit)?;
+    match std::fs::symlink_metadata(dest) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => anyhow::bail!("clone destination already exists"),
+    }
+    clone_pinned_history_once(url, commit, dest, git, before_checkout)
+}
+
+/// Clone `url` with full history (`--no-checkout`) into `dest`, run the
+/// pre-checkout callback, and check out `commit` detached — fetching it once
 /// explicitly if the clone did not bring it in. Exactly one attempt; the
 /// caller owns the "re-clone once" contract.
-fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Result<()> {
+fn clone_pinned_history_once(
+    url: &str,
+    commit: &str,
+    dest: &Path,
+    git: &dyn Fn() -> std::process::Command,
+    before_checkout: &dyn Fn(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating parent dir for {}", dest.display()))?;
     }
 
-    let mut clone_cmd = std::process::Command::new("git");
+    let mut clone_cmd = git();
     clone_cmd
         .args(PINNED_CLONE_SECURITY_ARGS)
         .args(["clone", "--no-checkout", "--", url])
@@ -638,17 +686,16 @@ fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Re
     // Absolute from here on, so every later command gets a discovery fence.
     let dest = std::fs::canonicalize(dest)
         .with_context(|| format!("canonicalizing fresh clone {}", dest.display()))?;
-    let marker = dest.join(".git").join(OWNERSHIP_MARKER);
-    std::fs::write(&marker, format!("{url}\n{commit}\n"))
-        .with_context(|| format!("writing ownership marker {}", marker.display()))?;
+    before_checkout(&dest)?;
 
-    if checkout_detached(&dest, commit)? {
+    if checkout_detached(&dest, commit, git)? {
         return Ok(());
     }
 
     let mut fetch_args: Vec<&str> = PINNED_CLONE_SECURITY_ARGS.to_vec();
     fetch_args.extend(["fetch", "origin", commit]);
-    let fetch_out = run_pinned_git_with_timeout(&dest, &fetch_args, PINNED_NETWORK_TIMEOUT_SECS)?;
+    let fetch_out =
+        run_pinned_git_with_timeout(&dest, &fetch_args, PINNED_NETWORK_TIMEOUT_SECS, git)?;
     if !fetch_out.status.success() {
         anyhow::bail!(
             "commit {commit} is not reachable in {url}: git fetch origin {commit} failed: {}",
@@ -656,7 +703,7 @@ fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Re
         );
     }
 
-    if !checkout_detached(&dest, commit)? {
+    if !checkout_detached(&dest, commit, git)? {
         anyhow::bail!(
             "git checkout --detach {commit} failed in {} after fetch",
             dest.display()
@@ -667,14 +714,22 @@ fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Re
 
 /// `git checkout --detach <commit>` in `dest`. `Ok(false)` on a non-zero
 /// exit (typically: commit not present yet).
-fn checkout_detached(dest: &Path, commit: &str) -> anyhow::Result<bool> {
-    let out = run_pinned_git(dest, &["checkout", "--quiet", "--detach", commit])?;
+fn checkout_detached(
+    dest: &Path,
+    commit: &str,
+    git: &dyn Fn() -> std::process::Command,
+) -> anyhow::Result<bool> {
+    let out = run_pinned_git(dest, &["checkout", "--quiet", "--detach", commit], git)?;
     Ok(out.status.success())
 }
 
 /// Run `git -C <dir> <args>` under [`PINNED_LOCAL_TIMEOUT_SECS`].
-fn run_pinned_git(dir: &Path, args: &[&str]) -> anyhow::Result<std::process::Output> {
-    run_pinned_git_with_timeout(dir, args, PINNED_LOCAL_TIMEOUT_SECS)
+fn run_pinned_git(
+    dir: &Path,
+    args: &[&str],
+    git: &dyn Fn() -> std::process::Command,
+) -> anyhow::Result<std::process::Output> {
+    run_pinned_git_with_timeout(dir, args, PINNED_LOCAL_TIMEOUT_SECS, git)
 }
 
 /// [`run_pinned_git`] for a step that must succeed: a non-zero exit is an
@@ -683,8 +738,9 @@ fn run_pinned_git_ok(
     dir: &Path,
     args: &[&str],
     what: &str,
+    git: &dyn Fn() -> std::process::Command,
 ) -> anyhow::Result<std::process::Output> {
-    let out = run_pinned_git(dir, args)?;
+    let out = run_pinned_git(dir, args, git)?;
     if !out.status.success() {
         anyhow::bail!(
             "{what} failed in {}: {}",
@@ -703,8 +759,9 @@ fn run_pinned_git_with_timeout(
     dir: &Path,
     args: &[&str],
     timeout_secs: u64,
+    git: &dyn Fn() -> std::process::Command,
 ) -> anyhow::Result<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = git();
     cmd.arg("-C").arg(dir).args(args);
     scrub_git_redirect_env(&mut cmd);
     match dir.parent().filter(|p| p.is_absolute()) {
