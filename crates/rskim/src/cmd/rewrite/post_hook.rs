@@ -183,10 +183,7 @@ fn guarded(compute: impl FnOnce() -> Option<Value>) -> Option<Value> {
         .flatten()
 }
 
-/// The response for a `PostToolUse` input, or `None` for no output. Each gate
-/// declines, cheapest first: agent, auto mode, input shape, the command gates the
-/// Pre path shares, the captured result, the allow-list, tokenizer health, and
-/// last the net-savings guard.
+/// The response for a `PostToolUse` input, or `None` for no output.
 fn post_response(input: &Value, agent: AgentKind) -> Option<Value> {
     if agent != AgentKind::ClaudeCode {
         return None;
@@ -195,30 +192,73 @@ fn post_response(input: &Value, agent: AgentKind) -> Option<Value> {
     if call.permission_mode != Some(AUTO_PERMISSION_MODE) {
         return None;
     }
-    let (tokens, has_operator_chars) = command_gates(call.command).ok()?;
-    if has_operator_chars || !command_is_plain(call.command, &tokens) {
-        return None;
+    let (stdout, stderr) = captured_stdout(call.tool_response)?;
+    let view = served_view(call.command, stdout, stderr).ok()?;
+    format_post_response(call.tool_response, &view.served, &view.marker)
+}
+
+/// A replacement for stdout and the notice to append to stderr.
+#[derive(Debug)]
+pub(crate) struct ServedView {
+    pub(crate) served: String,
+    pub(crate) marker: String,
+}
+
+/// The first gate that declines a view.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ViewDecline {
+    Shape,
+    NoParser,
+    Text,
+    Tokenizer,
+    View,
+    NoSaving,
+}
+
+/// Compute the same view that the post-run hook would serve for a plain command.
+/// The caller checks result metadata and owns panic handling. This function never
+/// runs the command or opens its arguments. The rewrite probe checks known tools.
+#[must_use = "the view or its decline reason must be handled"]
+pub(crate) fn served_view(
+    command: &str,
+    stdout: &str,
+    stderr: &str,
+) -> Result<ServedView, ViewDecline> {
+    let (tokens, has_operator_chars) = command_gates(command).map_err(|_| ViewDecline::Shape)?;
+    if has_operator_chars || !command_is_plain(command, &tokens) {
+        return Err(ViewDecline::Shape);
     }
-    let raw = captured_stdout(call.tool_response)?;
-    let rewrite = try_rewrite(&tokens)?;
-    let tool = post_tool_for(&rewrite)?;
+    let rewrite = try_rewrite(&tokens).ok_or(ViewDecline::NoParser)?;
+    let tool = post_tool_for(&rewrite).ok_or(ViewDecline::NoParser)?;
+    if !stdout_is_clean(stdout, stderr) {
+        return Err(ViewDecline::Text);
+    }
     if !crate::tokens::cl100k_is_ready() {
-        return None;
+        return Err(ViewDecline::Tokenizer);
     }
     let (served, marker) = match tool {
         // The cat handler copied its one file argument to the third token.
-        PostTool::Cat { structure } => cat_view(raw, rewrite.tokens.get(2)?, structure)?,
+        PostTool::Cat { structure } => cat_view(
+            stdout,
+            rewrite.tokens.get(2).ok_or(ViewDecline::View)?,
+            structure,
+        ),
         // The label is the rule prefix, a fixed string from the rule table.
-        parser => parsed_view(parser, &rewrite.matched_prefix?.join(" "), raw)?,
-    };
+        parser => parsed_view(
+            parser,
+            &rewrite.matched_prefix.ok_or(ViewDecline::View)?.join(" "),
+            stdout,
+        ),
+    }
+    .ok_or(ViewDecline::View)?;
     // The guard charges the marker to the view: a view that saves less than its
     // own marker costs gives no output.
     if served.trim().is_empty()
-        || decide_with_notice(raw, &served, Some(&marker)) != FidelityDecision::Keep
+        || decide_with_notice(stdout, &served, Some(&marker)) != FidelityDecision::Keep
     {
-        return None;
+        return Err(ViewDecline::NoSaving);
     }
-    format_post_response(call.tool_response, &served, &marker)
+    Ok(ServedView { served, marker })
 }
 
 /// Command shapes declined on top of the shared gates. A background `&`, a
@@ -232,9 +272,8 @@ fn command_is_plain(command: &str, tokens: &[&str]) -> bool {
         && strip_env_vars(tokens) == 0
 }
 
-/// The captured stdout, when `response` is a finished foreground run whose
-/// stdout is the whole output, is clean text, and holds no skim marker.
-fn captured_stdout(response: &Map<String, Value>) -> Option<&str> {
+/// The two captured streams of a finished foreground run with complete output.
+fn captured_stdout(response: &Map<String, Value>) -> Option<(&str, &str)> {
     let is_false = |key: &str| response.get(key) == Some(&Value::Bool(false));
     let finished = is_false("interrupted")
         && is_false("isImage")
@@ -246,15 +285,21 @@ fn captured_stdout(response: &Map<String, Value>) -> Option<&str> {
         None => "",
         Some(value) => value.as_str()?,
     };
+    finished.then_some((stdout, stderr))
+}
+
+/// Reject incomplete text and output that already has a view marker.
+fn stdout_is_clean(stdout: &str, stderr: &str) -> bool {
     let has_marker = |text: &str| {
         POST_VIEW_MARKER_PREFIXES
             .iter()
             .any(|prefix| text.contains(prefix))
     };
-    let clean = !stdout.trim().is_empty()
+    !stdout.trim().is_empty()
         && !stdout.contains(['\0', '\u{FFFD}'])
-        && within_output_limit(stdout.chars().count());
-    (finished && clean && !has_marker(stdout) && !has_marker(stderr)).then_some(stdout)
+        && within_output_limit(stdout.chars().count())
+        && !has_marker(stdout)
+        && !has_marker(stderr)
 }
 
 /// The view of a one-file `cat` and its marker. The language comes from the
@@ -746,6 +791,85 @@ mod tests {
         for (name, input, expected) in cases {
             let actual = respond(&input).map(|output| output.to_string());
             assert_eq!(actual.as_deref(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn served_view_reports_each_gate_decline_in_order() {
+        let cases = [
+            ("docker ps > out.txt", "\0", ViewDecline::Shape),
+            ("docker ps", "\0", ViewDecline::NoParser),
+            ("cargo test", "\0", ViewDecline::Text),
+            ("cargo test", "no tests here\n", ViewDecline::View),
+            (
+                "cat main.rs",
+                "fn main() {}\n// a short comment below the code\nfn other() {}\n",
+                ViewDecline::NoSaving,
+            ),
+        ];
+        for (command, stdout, expected) in cases {
+            assert_eq!(
+                served_view(command, stdout, "").expect_err("must decline"),
+                expected,
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn served_view_matches_the_hook_for_allow_listed_commands() {
+        for (command, stdout) in [
+            ("cargo test", cargo_stdout()),
+            ("cat lib.rs", rust_source()),
+        ] {
+            let input = call(command, &stdout);
+            let stderr = input["tool_response"]["stderr"].as_str().expect("stderr");
+            let view = served_view(command, &stdout, stderr).expect("must compress");
+            let response = respond(&input).expect("hook must compress");
+            assert_eq!(updated(&response)["stdout"], view.served, "{command}");
+            assert_eq!(
+                updated(&response)["stderr"],
+                format!("{stderr}{}", view.marker),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn probed_names_are_rule_heads_only() {
+        use super::super::classify_command;
+        use super::super::engine::RESOLVER_OVERRIDE;
+        use std::cell::RefCell;
+
+        thread_local! {
+            static NAMES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn record(program: &str) -> bool {
+            NAMES.with_borrow_mut(|names| names.push(program.to_owned()));
+            true
+        }
+
+        let old = RESOLVER_OVERRIDE.replace(Some(record));
+        let stdout = cargo_stdout();
+        let cases = ["zzmarker --x", "./run-zzmarker.sh", "rg x", "cargo test"];
+        for command in cases {
+            let _ = classify_command(command);
+        }
+        let classified = NAMES.take();
+        for command in cases {
+            let _ = served_view(command, &stdout, "");
+        }
+        let measured = NAMES.take();
+        RESOLVER_OVERRIDE.set(old);
+
+        for names in [classified, measured] {
+            assert!(names.iter().any(|name| name == "cargo"), "{names:?}");
+            for name in names {
+                assert!(
+                    rules::all_rules().any(|rule| rule.prefix.first() == Some(&name.as_str())),
+                    "not a rule head: {name}"
+                );
+            }
         }
     }
 
