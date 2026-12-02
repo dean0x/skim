@@ -261,10 +261,29 @@ fn search_uses_a_shared_call_shape_decision() {
 
 #[test]
 fn both_search_assignment_paths_use_the_shared_predicate() {
+    let (production, _) = include_str!("scan.rs")
+        .split_once("\n#[cfg(test)]")
+        .expect("scan.rs ends with its test module");
     assert_shared_calls(
-        include_str!("scan.rs"),
+        production,
         "call_fits_definition",
         &["collect_lines", "assigned_call_line"],
+    );
+
+    let (before, predicate_and_after) = production
+        .split_once("\npub(in crate::cmd) fn call_fits_definition(")
+        .expect("scan.rs has the shared predicate");
+    let (_, after) = predicate_and_after
+        .split_once("\n}\n")
+        .expect("the shared predicate has a closing brace");
+    let forbidden = "(CallShape::Plain, false) | (CallShape::OwnMember, true)";
+    assert!(
+        !before
+            .lines()
+            .chain(after.lines())
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .any(|line| line.contains(forbidden)),
+        "scan.rs repeats the call shape match outside call_fits_definition"
     );
 }
 

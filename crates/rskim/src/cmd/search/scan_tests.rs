@@ -367,6 +367,8 @@ fn a_call_fits_only_with_the_right_shape_and_import_rule() {
         (Some(Other), false, false, false),
         (Some(Plain), false, true, false),
         (None, false, true, false),
+        (None, true, true, true),
+        (None, false, false, true),
     ] {
         assert_eq!(
             call_fits_definition(shape, is_method, has_import),
