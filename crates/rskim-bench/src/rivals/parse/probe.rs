@@ -132,10 +132,34 @@ fn grep(rows: &mut Rows<'_>, sites: &mut Sites<'_>, prefix: &str, stderr: &[u8])
         sites.push(sites.site(file, line, row)?, row)?;
     }
     rows.end()?;
-    sites
-        .items
-        .sort_by(|a, b| rg_path_cmp(&a.path, &b.path).then(a.line.cmp(&b.line)));
     Ok(false)
+}
+
+/// A grep record is exactly one physical line. Keep the original bytes with
+/// their site through the sort, even if the last line has no newline.
+pub(super) fn order_grep(items: Vec<Item>, stdout: &str) -> Result<(Vec<Item>, Vec<&str>)> {
+    let mut lines = stdout.split_inclusive('\n');
+    let mut records = Vec::with_capacity(items.len());
+    for item in items {
+        let line = lines.next().ok_or(ArmError::Parse { byte: stdout.len() })?;
+        records.push((item, line));
+    }
+    if lines.next().is_some() {
+        return Err(ArmError::Parse { byte: stdout.len() });
+    }
+    records.sort_unstable_by(|(a, left), (b, right)| {
+        rg_path_cmp(&a.path, &b.path)
+            .then(a.line.cmp(&b.line))
+            .then_with(|| left.cmp(right))
+    });
+    Ok(records
+        .into_iter()
+        .enumerate()
+        .map(|(index, (mut item, bytes))| {
+            item.stdout_line = index + 1;
+            (item, bytes)
+        })
+        .unzip())
 }
 
 fn file<'a>(rows: &mut Rows<'a>, sites: &Sites<'_>, prefix: &str) -> Result<(&'a str, Row<'a>)> {

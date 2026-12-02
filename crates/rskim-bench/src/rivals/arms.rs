@@ -29,6 +29,7 @@ const PROBE_NOTES: &[&str] = &[
     "Strip only the canonical clone root plus / from absolute paths. Reject other absolute paths, parent components, and paths outside the universe.",
     "Use the arm environment plus only PROBE_SKIP_PROJECT_CONFIG=1.",
     "Probe follows links. A result outside the text universe makes the trial an arm error.",
+    "Probe grep uses sorted records for budget prefixes. Each record retains its original bytes. Probe search uses physical stdout prefixes.",
 ];
 
 impl Arm {

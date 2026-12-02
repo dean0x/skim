@@ -15,6 +15,7 @@ use rskim_research::clone::CappedOutput;
 use serde::Deserialize;
 
 use super::arms::{Arm, Class, Invocation};
+use super::tokens::BudgetInput;
 use crate::scoreboard::universe::TextUniverse;
 
 const MAX_RECORDS: usize = 20_000;
@@ -67,7 +68,7 @@ pub struct Span {
 pub struct Item {
     pub path: String,
     pub line: u32,
-    /// One-based physical stdout line, before any adapter sort.
+    /// One-based line in the budget input. Probe grep uses sorted record positions.
     pub stdout_line: usize,
     pub span: Option<Span>,
     pub holder: Option<Holder>,
@@ -82,13 +83,19 @@ pub struct Answer {
     pub empty: bool,
 }
 
+/// Keep the sites and the bytes that define their budget positions together.
+pub struct Parsed<'a> {
+    pub answer: Answer,
+    pub budget: BudgetInput<'a>,
+}
+
 #[must_use = "keep malformed results out of the scores"]
-pub fn parse_output(
+pub fn parse_output<'a>(
     invocation: &Invocation<'_>,
     canonical_root: &Path,
     universe: &TextUniverse,
-    output: &CappedOutput,
-) -> Result<Answer> {
+    output: &'a CappedOutput,
+) -> Result<Parsed<'a>> {
     if output.cap_hit.is_some() {
         return Err(ArmError::OutputCap);
     }
@@ -102,14 +109,14 @@ pub fn parse_output(
     )
 }
 
-fn parse_inner(
+fn parse_inner<'a>(
     invocation: &Invocation<'_>,
     root: &Path,
     contains: impl Fn(&str) -> bool,
     exit: Option<i32>,
-    stdout: &[u8],
+    stdout: &'a [u8],
     stderr: &[u8],
-) -> Result<Answer> {
+) -> Result<Parsed<'a>> {
     let exit = exit.ok_or(ArmError::Signal)?;
     let arm = invocation.arm();
     let class = invocation.class();
@@ -135,9 +142,15 @@ fn parse_inner(
         Arm::Probe => probe::parse(&mut rows, &mut out, root, invocation, stderr)?,
         Arm::Skim => skim::parse(&mut rows, &mut out, invocation, exit == empty_exit, stderr)?,
     };
-    Ok(Answer {
-        items: out.items,
-        empty,
+    let (items, budget) = if (arm, class) == (Arm::Probe, Class::Clash) {
+        let (items, records) = probe::order_grep(out.items, text)?;
+        (items, BudgetInput::Ordered(records))
+    } else {
+        (out.items, BudgetInput::Physical(stdout))
+    };
+    Ok(Parsed {
+        answer: Answer { items, empty },
+        budget,
     })
 }
 

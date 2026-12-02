@@ -31,7 +31,7 @@ fn with_paths(
         text.as_bytes(),
         err,
     )
-    .map(|answer| answer.items)
+    .map(|parsed| parsed.answer.items)
 }
 
 #[test]
@@ -274,28 +274,6 @@ fn grep_requires_one_valid_path_line_split() {
 }
 
 #[test]
-fn probe_grep_shuffles_to_the_same_answer_in_rg_path_order() {
-    let a = "/clone/foo.rs:2:foo\n./foo/bar.rs:3:foo\n./foo/bar.rs:1:foo\n";
-    let b = "foo/bar.rs:1:foo\nfoo.rs:2:foo\nfoo/bar.rs:3:foo\n";
-    let sites = |stdout| {
-        parse(Arm::Probe, Class::Clash, Some(0), stdout, &[])
-            .unwrap()
-            .into_iter()
-            .map(|i| (i.path, i.line))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(sites(a), sites(b));
-    assert_eq!(
-        sites(a),
-        vec![
-            ("foo/bar.rs".into(), 1),
-            ("foo/bar.rs".into(), 3),
-            ("foo.rs".into(), 2)
-        ]
-    );
-}
-
-#[test]
 fn probe_refuses_a_link_path_outside_the_text_universe() {
     let text = format!(
         "{PROBE_HEAD}File: /clone/HomebrewFormula/ripgrep-bin.rb\nLines: 2-2\n```rb\nfoo\n```\nFound 1 search results\n{PROBE_FOOT}"
@@ -358,12 +336,23 @@ fn native_order_and_token_cut_follow_the_physical_probe_output() {
     let text = format!(
         "{PROBE_HEAD}File: /clone/z.rs\nLines: 1-1\n```rs\n{long}\n```\nFile: /clone/a.rs\nLines: 2-2\n```rs\nfn foo() {{}}\n```\nFound 2 search results\n{PROBE_FOOT}"
     );
-    let items = parse(Arm::Probe, Class::Lookup, Some(0), &text, &[]).unwrap();
-    let cuts = crate::rivals::tokens::measure(text.as_bytes(), b"")
+    let invocation = Invocation::new(Arm::Probe, Class::Lookup, Language::Rust, "foo").unwrap();
+    let parsed = parse_inner(
+        &invocation,
+        Path::new("/clone"),
+        |p| matches!(p, "z.rs" | "a.rs"),
+        Some(0),
+        text.as_bytes(),
+        &[],
+    )
+    .unwrap();
+    let cuts = crate::rivals::tokens::measure(parsed.budget, b"")
         .unwrap()
         .stdout;
     let paths = |limit: usize| {
-        items
+        parsed
+            .answer
+            .items
             .iter()
             .filter(|item| item.stdout_line <= limit)
             .map(|item| item.path.as_str())
@@ -393,7 +382,12 @@ fn probe_outline_accepts_the_live_footer_after_grouped_results() {
         b"",
     );
     assert_eq!(
-        answer.map(|a| a.items.into_iter().map(|i| i.line).collect::<Vec<_>>()),
+        answer.map(|p| p
+            .answer
+            .items
+            .into_iter()
+            .map(|i| i.line)
+            .collect::<Vec<_>>()),
         Ok(vec![31, 83])
     );
 }

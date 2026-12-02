@@ -238,11 +238,11 @@ impl CorpusTrials<'_> {
                 let outcome = match capture {
                     Ok(output) => {
                         match parse_output(&invocation, self.root, self.universe, &output) {
-                            Ok(answer) => {
+                            Ok(super::parse::Parsed { answer, budget }) => {
                                 if let (Arm::Rg, Truth::Multi { sites }) = (arm, task.truth()) {
                                     scope = Some(rg_scope::check(sites, &answer, self.ignored));
                                 }
-                                let counts = measure(&output.stdout, &output.stderr)?;
+                                let counts = measure(budget, &output.stderr)?;
                                 Ok((
                                     score(arm, task, &answer, counts.stdout, &excluded),
                                     counts.stderr_tokens,

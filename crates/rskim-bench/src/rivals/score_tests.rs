@@ -437,6 +437,80 @@ fn none_split_scores_only_a_capable_arm_and_checks_every_assignment() {
 }
 
 #[test]
+fn probe_grep_shuffles_to_the_same_answer_in_rg_path_order() {
+    use super::super::{
+        arms::{Class, Invocation, Language},
+        parse::parse_output,
+        tokens::{self, BudgetInput},
+    };
+    use crate::scoreboard::{
+        test_support::FixtureRepo,
+        universe::{GitIsolation, text_universe},
+    };
+    use rskim_research::clone::CappedOutput;
+    use std::os::unix::process::ExitStatusExt;
+
+    let repo = FixtureRepo::new();
+    for path in ["foo.rs", "foo/bar.rs"] {
+        repo.write(path, "foo\nfoo\nfoo\nfoo\n");
+    }
+    repo.commit_all("clash fixture");
+    let root = repo.root().canonicalize().unwrap();
+    let universe = text_universe(&root, &GitIsolation::new(repo.home())).unwrap();
+    let invocation = Invocation::new(Arm::Probe, Class::Clash, Language::Rust, "foo").unwrap();
+    let first = format!("{}/foo/bar.rs:1:foo\n", root.display());
+    let second = format!("./foo/bar.rs:3:foo{}\n", " word".repeat(2200));
+    let third = format!("foo.rs:2:foo{}\n", " word".repeat(6500));
+    let ordered = [first.as_str(), &second, &third, "./foo.rs:4:foo"];
+    let truth = [
+        ("foo/bar.rs", 1),
+        ("foo/bar.rs", 3),
+        ("foo.rs", 2),
+        ("foo.rs", 4),
+    ]
+    .into();
+    let trial = |records: [&str; 4]| {
+        let output = CappedOutput {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: records.concat().into_bytes(),
+            stderr: vec![],
+            cap_hit: None,
+        };
+        let parsed = parse_output(&invocation, &root, &universe, &output).unwrap();
+        let exact_bytes =
+            matches!(&parsed.budget, BudgetInput::Ordered(records) if records == &ordered);
+        let cuts = tokens::measure(parsed.budget, &output.stderr)
+            .unwrap()
+            .stdout;
+        let recall = AnswerLines::new(&parsed.answer.items, cuts)
+            .against(&truth)
+            .recall;
+        (parsed.answer, recall, exact_bytes)
+    };
+    let (answer, recall, exact) = trial(ordered);
+    let shuffled = trial([ordered[2], ordered[1], ordered[0], ordered[3]]);
+    assert_eq!(shuffled.1, recall);
+    assert_eq!(
+        recall,
+        CutRecall {
+            at_2000: 0.25,
+            at_8000: 0.5
+        }
+    );
+    assert!(exact && shuffled.2);
+    assert_eq!(answer, shuffled.0);
+    assert_eq!(
+        answer.items.iter().map(site).collect::<Vec<_>>(),
+        [
+            ("foo/bar.rs", 1),
+            ("foo/bar.rs", 3),
+            ("foo.rs", 2),
+            ("foo.rs", 4)
+        ]
+    );
+}
+
+#[test]
 fn clash_cuts_measure_frozen_definitions_and_calls() {
     let mut truth = clash(ClashSplit::Exact);
     let answer = answer(vec![item("a", 1, 1), item("a", 4, 2), item("b", 9, 1)]);
@@ -621,7 +695,8 @@ fn overlong_first_line_ends_the_prefix_and_tail_without_newline_counts() {
 
 #[test]
 fn token_measurement_uses_cl100k_and_keeps_stderr_out_of_stdout() {
-    let totals = super::super::tokens::measure(b"<|endoftext|>\n", b"<|endoftext|>").unwrap();
+    use super::super::tokens::{BudgetInput::Physical, measure};
+    let totals = measure(Physical(b"<|endoftext|>\n"), b"<|endoftext|>").unwrap();
     assert_eq!(
         totals.stdout,
         Cuts {
@@ -630,10 +705,10 @@ fn token_measurement_uses_cl100k_and_keeps_stderr_out_of_stdout() {
         }
     );
     assert_eq!(totals.stderr_tokens, 1);
-    assert!(super::super::tokens::measure(b"\xff", b"").is_err());
+    assert!(measure(Physical(b"\xff"), b"").is_err());
     let stdout = "<|endoftext|>\n".repeat(1001);
     assert_eq!(
-        super::super::tokens::measure(stdout.as_bytes(), b"\xff")
+        measure(Physical(stdout.as_bytes()), b"\xff")
             .unwrap()
             .stdout,
         Cuts {

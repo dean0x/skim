@@ -8,7 +8,7 @@ use tiktoken_rs::CoreBPE;
 pub const ENCODING: &str = "cl100k_base";
 pub const CRATE_VERSION: &str = "0.7.0";
 
-/// One-based physical stdout lines retained at each token budget.
+/// Complete stdout lines retained in the adapter's order at each budget.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cuts {
     pub at_2000: usize,
@@ -23,14 +23,16 @@ pub struct TokenCounts {
 
 static BPE: OnceLock<Result<CoreBPE>> = OnceLock::new();
 
-/// Count capped capture streams. A parser must accept stdout before this call.
-/// The stderr count is INFO only. Non-UTF-8 stderr uses replacement characters.
-///
-/// # Errors
-/// Returns an error for invalid stdout UTF-8 or a failed counter load.
+/// The ordered view borrows whole records, including their original line endings.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BudgetInput<'a> {
+    Physical(&'a [u8]),
+    Ordered(Vec<&'a str>),
+}
+
+/// Count stdout in the adapter's order. Count stderr separately for INFO only.
 #[must_use = "counter initialization can fail"]
-pub fn measure(stdout: &[u8], stderr: &[u8]) -> Result<TokenCounts> {
-    let stdout = std::str::from_utf8(stdout).context("token counter needs UTF-8 stdout")?;
+pub fn measure(input: BudgetInput<'_>, stderr: &[u8]) -> Result<TokenCounts> {
     let bpe = BPE
         .get_or_init(tiktoken_rs::cl100k_base)
         .as_ref()
@@ -38,15 +40,28 @@ pub fn measure(stdout: &[u8], stderr: &[u8]) -> Result<TokenCounts> {
     // Copy the rule in crates/rskim-tokens/src/counter.rs:101. Do not import skim.
     let count = |text: &str| bpe.encode_with_special_tokens(text).len();
     Ok(TokenCounts {
-        stdout: prefix_with(stdout, count),
+        stdout: match input {
+            BudgetInput::Physical(bytes) => prefix_with(
+                std::str::from_utf8(bytes).context("token counter needs UTF-8 stdout")?,
+                count,
+            ),
+            BudgetInput::Ordered(records) => prefix_lines(records, count),
+        },
         stderr_tokens: count(&String::from_utf8_lossy(stderr)),
     })
 }
 
-pub(super) fn prefix_with<'a>(stdout: &'a str, mut count: impl FnMut(&'a str) -> usize) -> Cuts {
+pub(super) fn prefix_with<'a>(stdout: &'a str, count: impl FnMut(&'a str) -> usize) -> Cuts {
+    prefix_lines(stdout.split_inclusive('\n'), count)
+}
+
+fn prefix_lines<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    mut count: impl FnMut(&'a str) -> usize,
+) -> Cuts {
     let mut cut = Cuts::default();
     let mut total = 0usize;
-    for (index, line) in stdout.split_inclusive('\n').enumerate() {
+    for (index, line) in lines.into_iter().enumerate() {
         total = total.saturating_add(count(line));
         if total > 8000 {
             break;
