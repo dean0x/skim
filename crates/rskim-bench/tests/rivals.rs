@@ -57,6 +57,44 @@ fn run_recovers_its_journal_for_a_fresh_existing_clone() -> Result<()> {
 }
 
 #[test]
+fn run_rejects_a_wrong_lookup_line_before_protecting_the_clone() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new()?;
+    let golden_path = "data/golden/skim.toml";
+    let golden = fs::read_to_string(f.path(golden_path))?;
+    let wrong = golden.replacen(
+        "path = 'a.rs', line = 1, first_line = 1, end_line = 1 }",
+        "path = 'a.rs', line = 2, first_line = 2, end_line = 2 }",
+        1,
+    );
+    assert_ne!(wrong, golden, "lookup fixture span did not change");
+    f.write(golden_path, wrong)?;
+    let calls = f.path("skim.calls");
+    let log = calls.display().to_string().replace('\'', "'\\''");
+    f.skim(
+        &format!("printf 'VERSION\\n' >> '{log}'"),
+        &format!("printf 'TRIAL\\n' >> '{log}'\nexit 99"),
+    )?;
+    let config = f.path("corpus/skim/.git/config");
+    let original = fs::metadata(&config)?.permissions().mode();
+
+    let output = capture(f.cli("skim"))?;
+
+    let diagnostic = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    assert!(
+        diagnostic.contains("name line does not hold query"),
+        "{diagnostic}"
+    );
+    f.no_reports();
+    assert!(!f.path("corpus/skim.rivals-modes").try_exists()?);
+    assert_eq!(fs::metadata(&config)?.permissions().mode(), original);
+    assert_eq!(fs::read_to_string(calls)?, "VERSION\n");
+    Ok(())
+}
+
+#[test]
 fn run_scores_the_verified_skim_copy_after_original_changes() -> Result<()> {
     let f = Fixture::new()?;
     let source = f.path("skim");
