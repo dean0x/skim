@@ -15,11 +15,12 @@ fn reject(before: &str, after: &str, reason: &str) {
 #[test]
 fn real_pins_cover_every_arm_and_platform() {
     let pins = ToolPins::load().unwrap();
+    assert_eq!(ToolArm::ALL.len(), 4);
     for platform in [Platform::LinuxX86_64, Platform::MacosAarch64] {
         for arm in ToolArm::ALL {
             let target = match (platform, arm) {
                 (Platform::LinuxX86_64, ToolArm::AstGrep) => "x86_64-unknown-linux-gnu",
-                (Platform::LinuxX86_64, ToolArm::Rg | ToolArm::Probe) => {
+                (Platform::LinuxX86_64, ToolArm::Rg | ToolArm::Probe | ToolArm::Fff) => {
                     "x86_64-unknown-linux-musl"
                 }
                 (Platform::MacosAarch64, _) => "aarch64-apple-darwin",
@@ -27,14 +28,17 @@ fn real_pins_cover_every_arm_and_platform() {
             let pin = pins.pin(arm, platform);
             assert_eq!(pin.arm(), arm);
             assert!(pin.url().contains(target), "{arm:?} {platform:?}");
-            assert_eq!(
-                pin.kind(),
-                if arm == ToolArm::AstGrep {
-                    ArchiveKind::Zip
-                } else {
-                    ArchiveKind::TarGz
+            let kind = match arm {
+                ToolArm::AstGrep => ArchiveKind::Zip,
+                ToolArm::Fff => {
+                    assert!(pin.url().ends_with(&format!("/fff-mcp-{target}")));
+                    assert_eq!(pin.archive_hash(), pin.binary_hash());
+                    assert_eq!(pin.licence(), "MIT");
+                    ArchiveKind::Bare
                 }
-            );
+                ToolArm::Rg | ToolArm::Probe => ArchiveKind::TarGz,
+            };
+            assert_eq!(pin.kind(), kind);
         }
     }
 }
@@ -128,6 +132,29 @@ fn rejects_nonliteral_release_asset() {
 #[test]
 fn rejects_unknown_archive_suffix() {
     reject(".tar.gz\"", ".tgz\"", "unsupported archive suffix");
+}
+
+#[test]
+fn rejects_bare_asset_for_archive_arm() {
+    reject(".tar.gz\"", "\"", "unsupported archive suffix");
+}
+
+#[test]
+fn rejects_bare_asset_with_unequal_hashes() {
+    reject(
+        "binary_sha256 = \"05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16\"",
+        "binary_sha256 = \"fa07641dca037a5bf45488aa241ad7351def3c0dfb55ff1ec5f3a8bc5df7358d\"",
+        "bare asset hashes must match",
+    );
+}
+
+#[test]
+fn rejects_bare_asset_with_a_different_member_name() {
+    reject(
+        "member = \"fff-mcp-x86_64-unknown-linux-musl\"",
+        "member = \"other-binary\"",
+        "bare member must match the asset name",
+    );
 }
 
 #[test]

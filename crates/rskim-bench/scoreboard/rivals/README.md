@@ -56,7 +56,7 @@ Use a new or empty fetch directory. Do not use tools from `PATH` in its place.
   --data-dir crates/rskim-bench/scoreboard --tools-dir target/rivals-tools --out target/rivals
 ```
 
-`fetch` installs the three pinned tools for the build target. It checks the archive and selected executable hashes.
+`fetch` installs the four pinned tools for the build target. It checks both the release asset and executable hashes.
 `run` checks the installed tools before use. It uses `.bench-corpus/rivals` for corpus clones.
 All four arms run by default. For a local subset, add `--arms skim,rg`. Omitted arms show as `not run`.
 

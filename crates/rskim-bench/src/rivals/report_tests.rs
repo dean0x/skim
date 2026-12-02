@@ -1,7 +1,7 @@
 use super::*;
 use crate::rivals::{
     score::{CutRecall, SiteScores},
-    tools::{Platform, ToolPins},
+    tools::{Platform, ToolArm, ToolPins},
 };
 
 fn case(query: &str) -> Case {
@@ -16,7 +16,9 @@ fn case(query: &str) -> Case {
 fn metadata(cases: &[Case]) -> Provenance {
     let pins = ToolPins::load().unwrap();
     let mut metadata = Provenance::default();
-    metadata.record_rival(pins.pin(ToolArm::Probe, Platform::LinuxX86_64));
+    metadata
+        .record_rival(pins.pin(ToolArm::Probe, Platform::LinuxX86_64))
+        .unwrap();
     metadata
         .arms
         .insert(Arm::Skim, Version::skim("skim 3.4.0", "skim-sha"));

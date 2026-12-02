@@ -24,16 +24,18 @@ pub enum ToolArm {
     Rg,
     AstGrep,
     Probe,
+    Fff,
 }
 
 impl ToolArm {
-    pub const ALL: [Self; 3] = [Self::Rg, Self::AstGrep, Self::Probe];
+    pub const ALL: [Self; 4] = [Self::Rg, Self::AstGrep, Self::Probe, Self::Fff];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Rg => "rg",
             Self::AstGrep => "ast-grep",
             Self::Probe => "probe",
+            Self::Fff => "fff",
         }
     }
 
@@ -42,13 +44,14 @@ impl ToolArm {
             Self::Rg => "https://github.com/BurntSushi/ripgrep/releases/download/",
             Self::AstGrep => "https://github.com/ast-grep/ast-grep/releases/download/",
             Self::Probe => "https://github.com/probelabs/probe/releases/download/",
+            Self::Fff => "https://github.com/dmtrKovalenko/fff/releases/download/",
         }
     }
 
     fn environment(self) -> ArmEnvironment {
         match self {
             Self::Probe => ArmEnvironment::Probe,
-            Self::Rg | Self::AstGrep => ArmEnvironment::Rival,
+            Self::Rg | Self::AstGrep | Self::Fff => ArmEnvironment::Rival,
         }
     }
 }
@@ -75,9 +78,10 @@ impl Platform {
 pub enum ArchiveKind {
     TarGz,
     Zip,
+    Bare,
 }
 
-/// The schema bounds entry count: exactly three arms with two platforms each.
+/// The closed schema requires both platforms for every pinned tool.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPins {
@@ -85,6 +89,7 @@ struct RawPins {
     #[serde(rename = "ast-grep")]
     ast_grep: Platforms<RawPin>,
     probe: Platforms<RawPin>,
+    fff: Platforms<RawPin>,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +116,7 @@ pub struct ToolPins {
     rg: Platforms<ToolPin>,
     ast_grep: Platforms<ToolPin>,
     probe: Platforms<ToolPin>,
+    fff: Platforms<ToolPin>,
 }
 
 impl ToolPins {
@@ -132,6 +138,7 @@ impl ToolPins {
             rg: platform_pins(ToolArm::Rg, raw.rg)?,
             ast_grep: platform_pins(ToolArm::AstGrep, raw.ast_grep)?,
             probe: platform_pins(ToolArm::Probe, raw.probe)?,
+            fff: platform_pins(ToolArm::Fff, raw.fff)?,
         })
     }
 
@@ -140,6 +147,7 @@ impl ToolPins {
             ToolArm::Rg => &self.rg,
             ToolArm::AstGrep => &self.ast_grep,
             ToolArm::Probe => &self.probe,
+            ToolArm::Fff => &self.fff,
         };
         match platform {
             Platform::LinuxX86_64 => &pins.linux,
@@ -166,17 +174,18 @@ impl ToolPin {
             .url
             .strip_prefix(arm.release_prefix())
             .context("URL outside arm release prefix")?;
-        ensure!(
-            asset.len() <= MAX_PIN_PATH
-                && asset
-                    .split_once('/')
-                    .is_some_and(|(tag, name)| literal_component(tag) && literal_component(name)),
-            "invalid release asset path"
-        );
-        let kind = if asset.ends_with(".tar.gz") {
+        let (_, name) = asset
+            .split_once('/')
+            .filter(|(tag, name)| {
+                asset.len() <= MAX_PIN_PATH && literal_component(tag) && literal_component(name)
+            })
+            .context("invalid release asset path")?;
+        let kind = if name.ends_with(".tar.gz") {
             ArchiveKind::TarGz
-        } else if asset.ends_with(".zip") {
+        } else if name.ends_with(".zip") {
             ArchiveKind::Zip
+        } else if arm == ToolArm::Fff {
+            ArchiveKind::Bare
         } else {
             anyhow::bail!("unsupported archive suffix")
         };
@@ -186,6 +195,13 @@ impl ToolPin {
             raw.member.len() <= MAX_PIN_PATH && raw.member.split('/').all(literal_component),
             "invalid member path"
         );
+        if kind == ArchiveKind::Bare {
+            ensure!(raw.member == name, "bare member must match the asset name");
+            ensure!(
+                raw.archive_sha256 == raw.binary_sha256,
+                "bare asset hashes must match"
+            );
+        }
         ensure!(bounded_text(&raw.version_line), "invalid version line");
         ensure!(bounded_text(&raw.licence), "invalid licence");
         Ok(Self {
@@ -272,7 +288,7 @@ impl VerifiedTool<'_> {
     pub(super) fn trial_config(&self) -> Result<PathBuf> {
         match self.arm {
             ToolArm::AstGrep => self.sandbox.checked_ast_grep_config(),
-            ToolArm::Rg | ToolArm::Probe => Ok(PathBuf::new()),
+            ToolArm::Rg | ToolArm::Probe | ToolArm::Fff => Ok(PathBuf::new()),
         }
     }
 

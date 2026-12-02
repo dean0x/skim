@@ -17,7 +17,7 @@ use super::{
     score::{Assignments, AtCuts, HolderScore, Retrieval, Score, SiteScores, Sites},
     tasks::{Split, TASK_COUNTS, Task, TaskFile},
     tokens::{CRATE_VERSION, ENCODING},
-    tools::{ToolArm, ToolPin, VerifiedSkim},
+    tools::{ToolPin, VerifiedSkim},
 };
 use crate::scoreboard::{corpus::CorpusSpec, fmt::round4};
 
@@ -95,12 +95,12 @@ impl Provenance {
     }
 
     /// Call after the matching private copy passes its pin checks.
-    pub fn record_rival(&mut self, pin: &ToolPin) {
-        let arm = match pin.arm() {
-            ToolArm::Rg => Arm::Rg,
-            ToolArm::AstGrep => Arm::AstGrep,
-            ToolArm::Probe => Arm::Probe,
-        };
+    /// Return an error if the pin has no report arm.
+    pub fn record_rival(&mut self, pin: &ToolPin) -> Result<()> {
+        let arm = Arm::ALL
+            .into_iter()
+            .find(|arm| arm.name() == pin.arm().name())
+            .context("rival pin has no report arm")?;
         self.arms.insert(
             arm,
             Version {
@@ -109,6 +109,7 @@ impl Provenance {
                 archive_sha256: Some(pin.archive_hash().to_owned()),
             },
         );
+        Ok(())
     }
 
     /// Register the loaded task set, even when a local run omits arms.

@@ -205,7 +205,7 @@ fn verify_tools<'a>(
         let tool = pin
             .verify(options.tools_dir, sandbox, root)
             .with_context(|| format!("verify {}", arm.name()))?;
-        provenance.record_rival(pin);
+        provenance.record_rival(pin)?;
         tools.push(Tool::Rival(arm, tool));
     }
     Ok(tools)

@@ -47,3 +47,19 @@ member = "probe-v0.6.0-rc347-aarch64-apple-darwin/probe"
 binary_sha256 = "599fbdd96eff677ee7ee87de51cb452593e1a3fc73dcbf66a0bae0107e9bc838"
 version_line = "probe-code 0.6.0"
 licence = "Apache-2.0"
+
+[fff.linux-x86_64]
+url = "https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-x86_64-unknown-linux-musl"
+archive_sha256 = "05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16"
+member = "fff-mcp-x86_64-unknown-linux-musl"
+binary_sha256 = "05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16"
+version_line = "fff-mcp 0.11.0 (d1c7dd47130ca670ab71e7466a1a3b4a57d5348d)"
+licence = "MIT"
+
+[fff.macos-aarch64]
+url = "https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-aarch64-apple-darwin"
+archive_sha256 = "03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1"
+member = "fff-mcp-aarch64-apple-darwin"
+binary_sha256 = "03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1"
+version_line = "fff-mcp 0.11.0 (d1c7dd47130ca670ab71e7466a1a3b4a57d5348d)"
+licence = "MIT"

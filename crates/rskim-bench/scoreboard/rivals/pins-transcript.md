@@ -51,6 +51,34 @@ The failed run used Ubuntu 26.04. This check did not execute either Linux binary
 
 The release has no upstream checksum file. The GitHub release asset `digest` fields match both measured archive hashes.
 
+## fff facts (2026-12-02)
+
+The pin uses tag `0.11.1-nightly.d1c7dd4` and licence MIT. This release supplies bare executables.
+Stable v0.11.0 lacks the `definitions_only` and `mode` query options.
+Each download hash matches the upstream `.sha256` file and the GitHub release digest from the pin review.
+The upstream checksum URL for each row is its asset URL plus `.sha256`.
+
+| Target | Asset URL | SHA-256 |
+|---|---|---|
+| Linux x86-64 musl (pin) | `https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-x86_64-unknown-linux-musl` | `05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16` |
+| Linux x86-64 GNU | `https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-x86_64-unknown-linux-gnu` | `fa07641dca037a5bf45488aa241ad7351def3c0dfb55ff1ec5f3a8bc5df7358d` |
+| macOS arm64 (pin) | `https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-aarch64-apple-darwin` | `03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1` |
+
+`file -b` results:
+
+- Linux musl: `ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, stripped`
+- Linux GNU: `ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 2.0.0, stripped`
+- macOS: `Mach-O 64-bit executable arm64`
+
+The Linux pin uses musl because the asset needs no loader. Neither Linux binary ran.
+Only macOS `--version` ran, outside any repository or corpus. Its first line was:
+
+```text
+fff-mcp 0.11.0 (d1c7dd47130ca670ab71e7466a1a3b4a57d5348d)
+```
+
+The Linux version line is an expectation for the same release tag.
+
 ## Exact argv templates
 
 Use separate argv elements, not a shell. `NAME` is a validated identifier, and `RULE` is a generated inline rule.
