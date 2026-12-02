@@ -3,10 +3,12 @@
 //! [`ensure_pinned_history_clone`] and [`verify_pinned_clone`] manage the
 //! corpus clones. [`git_output_with_timeout`] runs a command under a hard
 //! deadline. [`output_with_timeout_capped`] also limits captured bytes.
+//! [`exchange_with_timeout_capped`] keeps stdin open until a response arrives.
 //! [`extract_repo_name`] names a clone folder from its URL.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command};
 
 use anyhow::Context;
 
@@ -202,10 +204,9 @@ pub struct CappedOutput {
 /// Check `cap_hit` before the exit status. If both streams exceed their cap,
 /// `cap_hit` names stdout. Output from a killed group can be incomplete.
 ///
-/// This is the capped entry point in the spawn rule of the search-scoreboard
-/// knowledge file. It shares the spawn and deadline code with
-/// [`git_output_with_timeout`]. Only a spawn that reports a busy executable
-/// can be retried, at most four times before the child starts.
+/// This shares the spawn and deadline code with [`git_output_with_timeout`].
+/// Only a spawn that reports a busy executable can be retried, at most four
+/// times before the child starts. For piped input, use [`exchange_with_timeout_capped`].
 ///
 /// # Errors
 ///
@@ -213,10 +214,101 @@ pub struct CappedOutput {
 /// cannot be represented, spawn or capture fails, or the deadline expires.
 #[must_use = "check the command result and its output cap"]
 pub fn output_with_timeout_capped(
-    mut cmd: std::process::Command,
+    cmd: Command,
     label: &str,
     timeout_secs: u64,
     max_bytes: usize,
+) -> anyhow::Result<CappedOutput> {
+    run_capped(
+        cmd,
+        label,
+        timeout_secs,
+        max_bytes,
+        move |stdout, stdin, child_id, read_limit| {
+            drop(stdin);
+            read_capped(
+                stdout,
+                child_id,
+                OutputStream::Stdout,
+                max_bytes,
+                read_limit,
+                None,
+            )
+            .map(|captured| (captured, None))
+        },
+    )
+}
+
+/// Write `input` to piped stdin while both output streams drain.
+/// Close stdin after `done` first accepts the accumulated stdout, or when stdout ends.
+/// The predicate must return promptly and accept partial output. Capture continues
+/// after stdin closes so the caller receives the final bytes and exit status.
+///
+/// The same deadline and per-stream caps as [`output_with_timeout_capped`]
+/// apply to the whole exchange. A cap hit takes precedence over a write error.
+///
+/// # Errors
+///
+/// Returns an error when a standard stream is not piped, spawn or I/O fails,
+/// the cap cannot be represented, or the deadline expires.
+#[must_use = "check the command result and its output cap"]
+pub fn exchange_with_timeout_capped(
+    cmd: Command,
+    label: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+    input: Vec<u8>,
+    mut done: impl FnMut(&[u8]) -> bool + Send + 'static,
+) -> anyhow::Result<CappedOutput> {
+    run_capped(
+        cmd,
+        label,
+        timeout_secs,
+        max_bytes,
+        move |stdout, stdin, child_id, read_limit| {
+            let mut stdin = stdin.ok_or_else(|| io::Error::other("stdin must be piped"))?;
+            let (close, keep_open) = std::sync::mpsc::sync_channel::<()>(0);
+            let writer = std::thread::Builder::new().spawn(move || {
+                stdin
+                    .write_all(&input)
+                    .inspect_err(|_| kill_process_tree(child_id))?;
+                // The reader drops its sender on completion or error.
+                let _ = keep_open.recv();
+                Ok::<_, io::Error>(())
+            })?;
+            let mut close = Some(close);
+            let captured = read_capped(
+                stdout,
+                child_id,
+                OutputStream::Stdout,
+                max_bytes,
+                read_limit,
+                Some(&mut |bytes| {
+                    if close.is_some() && done(bytes) {
+                        drop(close.take());
+                    }
+                }),
+            );
+            drop(close);
+            let written = writer
+                .join()
+                .map_err(|_| io::Error::other("stdin writer failed"))?;
+            Ok((captured?, written.err()))
+        },
+    )
+}
+
+type CapturedStream = (Vec<u8>, Option<CapHit>);
+type CapturedStdout = (CapturedStream, Option<io::Error>);
+
+fn run_capped(
+    mut cmd: Command,
+    label: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+    capture_stdout: impl FnOnce(ChildStdout, Option<ChildStdin>, u32, u64) -> io::Result<CapturedStdout>
+    + Send
+    + 'static,
 ) -> anyhow::Result<CappedOutput> {
     let read_limit = max_bytes
         .checked_add(1)
@@ -225,16 +317,16 @@ pub fn output_with_timeout_capped(
     let child = retry_busy_spawn(|| spawn_in_own_group(&mut cmd))
         .with_context(|| format!("spawning {label}"))?;
     run_with_timeout(child, label, timeout_secs, move |child| {
-        wait_capped(child, max_bytes, read_limit)
+        wait_capped(child, max_bytes, read_limit, capture_stdout)
     })
 }
 
 fn wait_capped(
-    mut child: std::process::Child,
+    mut child: Child,
     max_bytes: usize,
     read_limit: u64,
+    capture_stdout: impl FnOnce(ChildStdout, Option<ChildStdin>, u32, u64) -> io::Result<CapturedStdout>,
 ) -> io::Result<CappedOutput> {
-    drop(child.stdin.take());
     let child_id = child.id();
     let captured = (|| -> io::Result<_> {
         let stdout = child
@@ -252,21 +344,21 @@ fn wait_capped(
                 OutputStream::Stderr,
                 max_bytes,
                 read_limit,
+                None,
             )
         })?;
-        let stdout = read_capped(
-            stdout,
-            child_id,
-            OutputStream::Stdout,
-            max_bytes,
-            read_limit,
-        );
+        let stdout = capture_stdout(stdout, child.stdin.take(), child_id, read_limit)
+            .inspect_err(|_| kill_process_tree(child_id));
         let stderr = stderr_reader
             .join()
             .map_err(|_| io::Error::other("stderr reader failed"))?;
-        let (stdout, stdout_hit) = stdout?;
+        let ((stdout, stdout_hit), write_error) = stdout?;
         let (stderr, stderr_hit) = stderr?;
-        Ok((stdout, stderr, stdout_hit.or(stderr_hit)))
+        let cap_hit = stdout_hit.or(stderr_hit);
+        if let (None, Some(error)) = (&cap_hit, write_error) {
+            return Err(error);
+        }
+        Ok((stdout, stderr, cap_hit))
     })();
     if captured.is_err() {
         kill_process_tree(child_id);
@@ -282,18 +374,39 @@ fn wait_capped(
     })
 }
 
+type ObserveBytes<'a> = &'a mut dyn FnMut(&[u8]);
+
 fn read_capped(
     reader: impl Read,
     child_id: u32,
     stream: OutputStream,
     limit: usize,
     read_limit: u64,
-) -> io::Result<(Vec<u8>, Option<CapHit>)> {
+    observe: Option<ObserveBytes<'_>>,
+) -> io::Result<CapturedStream> {
     let mut bytes = Vec::new();
-    reader
-        .take(read_limit)
-        .read_to_end(&mut bytes)
-        .inspect_err(|_| kill_process_tree(child_id))?;
+    let mut reader = reader.take(read_limit);
+    if let Some(observe) = observe {
+        let mut chunk = [0; 8192];
+        // Each non-EOF read consumes at least one byte of the capped stream.
+        for _ in 0..read_limit {
+            let count = reader
+                .read(&mut chunk)
+                .inspect_err(|_| kill_process_tree(child_id))?;
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+            if bytes.len() > limit {
+                break;
+            }
+            observe(&bytes);
+        }
+    } else {
+        reader
+            .read_to_end(&mut bytes)
+            .inspect_err(|_| kill_process_tree(child_id))?;
+    }
     let cap_hit = if bytes.len() > limit {
         kill_process_tree(child_id);
         bytes.truncate(limit);
@@ -1526,6 +1639,116 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd
+    }
+
+    #[cfg(unix)]
+    fn exchange_fixture(dir: &Path, script: &str) -> Command {
+        use std::process::Stdio;
+
+        let path = dir.join("child.sh");
+        std::fs::write(
+            &path,
+            format!("IFS= read -r request && [ \"$request\" = request ] || exit 2\n{script}"),
+        )
+        .unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_closes_stdin_after_done_and_drains_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("done");
+        let mut cmd = exchange_fixture(
+            dir.path(),
+            "printf 'ready\\n'; /bin/cat >/dev/null; [ -f \"$1\" ] || exit 3; printf 'eof\\n'",
+        );
+        cmd.arg(&marker);
+
+        let out = exchange_with_timeout_capped(
+            cmd,
+            "reply then EOF",
+            4,
+            64,
+            b"request\n".to_vec(),
+            move |stdout| {
+                if stdout == b"ready\n" {
+                    std::fs::write(&marker, []).unwrap();
+                    return true;
+                }
+                false
+            },
+        )
+        .unwrap();
+
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.stdout, b"ready\neof\n");
+        assert_eq!(out.cap_hit, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_times_out_if_the_child_keeps_running_after_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("eof");
+        let mut cmd = exchange_fixture(
+            dir.path(),
+            "printf 'ready\\n'; /bin/cat >/dev/null; : > \"$1\"; /bin/sleep 20 & wait",
+        );
+        cmd.arg(&marker);
+
+        let err = exchange_with_timeout_capped(
+            cmd,
+            "runs past EOF",
+            2,
+            64,
+            b"request\n".to_vec(),
+            |stdout| stdout == b"ready\n",
+        )
+        .expect_err("child must time out");
+
+        assert!(marker.is_file(), "child did not receive EOF");
+        assert_eq!(
+            err.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::TimedOut)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_kills_the_group_at_either_output_cap() {
+        for (script, stream) in [
+            ("/bin/sleep 20 & printf '%04096d' 0", OutputStream::Stdout),
+            (
+                "/bin/sleep 20 & printf '%04096d' 0 >&2",
+                OutputStream::Stderr,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cmd = exchange_fixture(dir.path(), script);
+
+            let out = exchange_with_timeout_capped(
+                cmd,
+                "output flood",
+                4,
+                64,
+                b"request\n".to_vec(),
+                |_| false,
+            )
+            .unwrap();
+
+            let prefix = match stream {
+                OutputStream::Stdout => out.stdout,
+                OutputStream::Stderr => out.stderr,
+            };
+            assert_eq!(out.cap_hit, Some(CapHit { stream, limit: 64 }));
+            assert_eq!(prefix, vec![b'0'; 64]);
+        }
     }
 
     #[cfg(unix)]

@@ -77,7 +77,7 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
   leaves a permanent, unhelpful `accepted_regressions[]` record.
 - **KB-AP-2** Do not ledger a failure without a filed ticket or with guessed ids. Copy the exact ids from `report.json`.
 - **KB-AP-3** Do not derive golden data from skim's output.
-- **KB-AP-4** Use `git_output_with_timeout` for scoreboard subprocesses and `output_with_timeout_capped` for rivals and fetch tools. Kill the process group on a timeout or output cap hit, not just the direct child.
+- **KB-AP-4** Use `git_output_with_timeout` for scoreboard subprocesses. Use `output_with_timeout_capped` for rivals and fetch tools without an input exchange. For a piped request that needs a reply before stdin EOF, use `exchange_with_timeout_capped`. Kill the process group on a timeout or output cap hit, not just the direct child.
 
 ## Business Context
 
