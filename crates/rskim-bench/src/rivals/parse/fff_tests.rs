@@ -166,6 +166,15 @@ fn fff_rejects_invalid_framing_and_exit() {
 fn fff_requires_json_objects_and_the_tools_capability() {
     let content = r#"[{"type":"text","text":"a.rs\n 2: foo"}]"#;
     let stdout = response("a.rs\n 2: foo");
+    let parsed = parse(Class::Multi, Some(0), &stdout).unwrap();
+    let sites: Vec<_> = parsed
+        .answer
+        .items
+        .iter()
+        .map(|item| (item.path.as_str(), item.line))
+        .collect();
+    assert_eq!(sites, [("a.rs", 2)]);
+
     for bad in [
         format!("{INIT}[\"2.0\",2,{{\"content\":{content}}}]\n"),
         format!("{INIT}{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[false,{content}]}}\n"),
@@ -219,6 +228,9 @@ fn fff_requires_exactly_one_text_item() {
 
 #[test]
 fn fff_rejects_unknown_lines_and_inconsistent_counts() {
+    let oversized = format!("201/300 matches shown\nz.rs\n{}", " 1: match\n".repeat(201));
+    let approximate = "0 exact matches. 1 approximate:\nz.rs\n 1: match";
+    let approximate_with_cursor = format!("{approximate}\n\ncursor: 1");
     for (text, at) in [
         ("", 0),
         ("0 matches.\nunknown", "0 matches.\n".len()),
@@ -230,7 +242,12 @@ fn fff_rejects_unknown_lines_and_inconsistent_counts() {
             "z.rs\n 1: match\n\n".len(),
         ),
         ("2/4 matches shown\nz.rs\n 1: match", 0),
+        ("1/1 matches shown\nz.rs\n 1: match", 0),
+        (&oversized, 0),
         ("0 exact matches. 4 approximate:\nz.rs\n 1: match", 0),
+        // The cursor part starts at the blank separator.
+        (&approximate_with_cursor, approximate.len() + 1),
+        ("z.rs\n 1: match\n\ncursor: 01", "z.rs\n 1: match\n\n".len()),
     ] {
         let stdout = response(text);
         assert_eq!(
