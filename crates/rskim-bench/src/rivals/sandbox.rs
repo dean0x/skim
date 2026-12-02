@@ -118,6 +118,8 @@ impl RivalSandbox {
             .stdin(Stdio::null())
             .current_dir(&self.root);
         GitIsolation::new(self.root.join("home")).apply(&mut cmd);
+        // Use only clone and command defaults, even when an arm sets Git preferences.
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
         cmd
     }
 }
@@ -224,6 +226,27 @@ mod tests {
             String::from_utf8(output.stdout).unwrap().trim_end(),
             root.to_str().unwrap()
         );
+    }
+
+    #[test]
+    fn git_command_ignores_global_config_in_arm_home() {
+        let sandbox = RivalSandbox::new().unwrap();
+        let home = sandbox.root().join("home");
+        let xdg_git = home.join(".config/git");
+        std::fs::create_dir_all(&xdg_git).unwrap();
+        std::fs::write(xdg_git.join("config"), "[rivals]\narm = xdg\n").unwrap();
+        std::fs::write(home.join(".gitconfig"), "[rivals]\narm = home\n").unwrap();
+
+        let mut cmd = sandbox.git_command();
+        cmd.args(["config", "--get-all", "rivals.arm"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = output_with_timeout_capped(cmd, "test Git config", 5, 16384).unwrap();
+
+        assert!(output.cap_hit.is_none());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
     }
 
     #[test]

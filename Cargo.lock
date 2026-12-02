@@ -2587,6 +2587,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "libc",
  "regex",
  "rskim-bench",
  "rskim-oracle",

@@ -3,7 +3,7 @@ mod tree;
 
 use super::RivalSandbox;
 use crate::scoreboard::corpus::{CorpusSource, CorpusSpec, materialize_verified};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rskim_research::clone::{
     PinnedCloneState, create_pinned_history_clone_with, output_with_timeout_capped,
     verify_pinned_clone_with,
@@ -68,24 +68,12 @@ impl<'a> CloneGuard<'a> {
             "sandbox must be outside the clone"
         );
         let sidecar = |suffix: &str| parent.join(format!("{}.{suffix}", spec.name));
-        let lock_path = sidecar("rivals-lock");
-        match fs::symlink_metadata(&lock_path) {
-            Ok(meta) => ensure!(meta.is_file() && meta.nlink() == 1, "invalid corpus lock"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(lock_path)?;
-        lock.try_lock()
-            .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
+        let lock = open_corpus_lock(&sidecar("rivals-lock"), || {})?;
         let ownership_path = sidecar("rivals-owner");
         let journal_path = sidecar("rivals-modes");
-        recover(&root, &journal_path)?;
+        recover(&root, &journal_path, |journal| {
+            check_post_arm(&root, journal, spec, sandbox)
+        })?;
         let owned = is_owned(&root, &ownership_path)?;
 
         let source = RivalSource {
@@ -127,16 +115,12 @@ impl<'a> CloneGuard<'a> {
     }
 
     pub fn finish(mut self) -> Result<()> {
-        self.journal.restore(&self.root)?;
+        self.journal
+            .restore(&self.root)
+            .with_context(|| recovery_help(&self.root, &self.journal_path))?;
         self.restored = true;
-        self.journal.digests.compare(&self.root)?;
-        check_fresh(&self.root, &self.spec.url, self.sandbox)?;
-        ensure!(
-            verify(&self.root, self.spec, self.sandbox)?.is_reusable(),
-            "pinned clone changed"
-        );
-        fs::remove_file(&self.journal_path)?;
-        Ok(())
+        check_post_arm(&self.root, &self.journal, self.spec, self.sandbox)?;
+        remove_journal(&self.journal_path)
     }
 }
 
@@ -149,18 +133,91 @@ impl Drop for CloneGuard<'_> {
     }
 }
 
-fn recover(root: &Path, path: &Path) -> Result<()> {
+fn open_corpus_lock(path: &Path, before_open: impl FnOnce()) -> Result<File> {
+    let checked = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(meta.is_file() && meta.nlink() == 1, "invalid corpus lock");
+            Some(meta)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    before_open();
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(checked.is_none())
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .context("cannot open corpus lock")?;
+    let opened = lock.metadata()?;
+    let named = path.symlink_metadata()?;
+    let same_file = |meta: &fs::Metadata| {
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.dev() == opened.dev()
+            && meta.ino() == opened.ino()
+    };
+    ensure!(
+        opened.is_file()
+            && opened.nlink() == 1
+            && same_file(&named)
+            && checked.as_ref().is_none_or(same_file),
+        "invalid corpus lock"
+    );
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
+    Ok(lock)
+}
+
+fn check_post_arm(
+    root: &Path,
+    journal: &Journal,
+    spec: &CorpusSpec,
+    sandbox: &RivalSandbox,
+) -> Result<()> {
+    journal.digests.compare(root)?;
+    check_fresh(root, &spec.url, sandbox)?;
+    ensure!(
+        verify(root, spec, sandbox)?.is_reusable(),
+        "pinned clone changed"
+    );
+    Ok(())
+}
+
+fn recovery_help(root: &Path, path: &Path) -> String {
+    format!(
+        "cannot use mode journal {}; restore write permission in {}, then remove the clone folder and this journal",
+        path.display(),
+        root.display()
+    )
+}
+
+fn recover(root: &Path, path: &Path, check: impl FnOnce(&Journal) -> Result<()>) -> Result<()> {
+    let help = || recovery_help(root, path);
     match fs::symlink_metadata(path) {
         Ok(_) => {
             // The journal authorizes mode recovery only. It does not authorize
             // replacement of a clone without the separate ownership record.
-            Journal::read(path)?.restore(root)?;
-            fs::remove_file(path)?;
-            bail!("previous run did not finish; modes restored, digests not proven");
+            match root.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return remove_journal(path),
+                Err(e) => return Err(e).with_context(help),
+                Ok(_) => {}
+            }
+            let journal = Journal::read(path).with_context(help)?;
+            journal.restore(root).with_context(help)?;
+            check(&journal).with_context(help)?;
+            remove_journal(path)?;
+            bail!("previous run did not finish; modes restored and clone verified");
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => bail!("mode journal unavailable"),
+        Err(e) => Err(e).with_context(help),
     }
+}
+
+fn remove_journal(path: &Path) -> Result<()> {
+    fs::remove_file(path).with_context(|| format!("cannot remove mode journal {}", path.display()))
 }
 
 fn identity(root: &Path) -> Result<Option<String>> {
@@ -218,7 +275,21 @@ impl RivalSource<'_> {
                 Err(e) if !self.owned => return Err(e),
                 Err(_) => true,
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::remove_file(self.owner) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(e).with_context(|| {
+                            format!(
+                                "cannot remove stale ownership record {}",
+                                self.owner.display()
+                            )
+                        });
+                    }
+                }
+                false
+            }
             Err(e) => return Err(e.into()),
         };
         let parent = self
@@ -247,10 +318,24 @@ impl RivalSource<'_> {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(self.owner)?;
-        record.write_all(id.as_bytes())?;
-        record.sync_all()?;
-        fs::rename(clone, self.root)?;
+            .open(self.owner)
+            .with_context(|| format!("cannot reserve {}", self.owner.display()))?;
+        let install = (|| -> Result<()> {
+            record
+                .write_all(id.as_bytes())
+                .and_then(|()| record.sync_all())
+                .with_context(|| {
+                    format!("cannot save ownership record {}", self.owner.display())
+                })?;
+            fs::rename(clone, self.root)
+                .with_context(|| format!("cannot install clone {}", self.root.display()))
+        })();
+        if let Err(error) = install {
+            fs::remove_file(self.owner).with_context(|| {
+                format!("after {error:#}, cannot remove {}", self.owner.display())
+            })?;
+            return Err(error);
+        }
         Ok(self.root.into())
     }
 }
@@ -410,6 +495,84 @@ mod tests {
     }
 
     #[test]
+    fn fresh_check_rejects_redirects_and_non_directory_controls() {
+        #[derive(Clone, Copy, Debug)]
+        enum Change {
+            Redirect,
+            File,
+            Link,
+        }
+        use Change::{File, Link, Redirect};
+        let sandbox = RivalSandbox::new().unwrap();
+        let cases = [
+            (".git/commondir", Redirect),
+            (".git/objects/info/alternates", Redirect),
+            (".git/objects/info/http-alternates", Redirect),
+            (".git", File),
+            (".git", Link),
+            (".git/objects", File),
+            (".git/objects", Link),
+            (".git/objects/info", File),
+            (".git/objects/info", Link),
+        ];
+        let mut unexpected = Vec::new();
+        for (path, change) in cases {
+            let clone = fixture();
+            let root = clone.path();
+            check_fresh(root, URL, &sandbox).unwrap();
+            let entry = root.join(path);
+            let saved = root.join("saved");
+            if matches!(change, File | Link) {
+                fs::rename(&entry, &saved).unwrap();
+            }
+            match change {
+                Redirect => fs::write(entry, "fixture\n").unwrap(),
+                File => fs::write(entry, "gitdir: saved\n").unwrap(),
+                Link => symlink(saved, entry).unwrap(),
+            }
+            let error = check_fresh(root, URL, &sandbox)
+                .err()
+                .map(|e| e.to_string());
+            if error.as_deref() != Some(BAD_CONFIG) {
+                unexpected.push((path, change, error));
+            }
+        }
+        assert!(unexpected.is_empty(), "unexpected results: {unexpected:?}");
+    }
+
+    #[test]
+    fn fresh_keys_rejects_each_changed_list() {
+        let base = format!(
+            "core.bare\nfalse\0remote.origin.url\n{URL}\0remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0branch.main.remote\norigin\0branch.main.merge\nrefs/heads/main\0"
+        );
+        assert!(fresh_keys(&base, URL, false));
+        let cases = [
+            (
+                "second branch",
+                format!(
+                    "{base}branch.other.remote\norigin\0branch.other.merge\nrefs/heads/other\0"
+                ),
+            ),
+            (
+                "different merge branch",
+                base.replace("refs/heads/main\0", "refs/heads/other\0"),
+            ),
+            ("duplicate key", format!("{base}core.bare\nfalse\0")),
+            ("missing final NUL", base.trim_end_matches('\0').into()),
+            ("bare", base.replace("core.bare\nfalse", "core.bare\ntrue")),
+            (
+                "different fetch refspec",
+                base.replace("+refs/heads/*:refs/remotes/origin/*", "+refs/*:refs/*"),
+            ),
+        ];
+        let accepted = cases
+            .into_iter()
+            .filter_map(|(case, config)| fresh_keys(&config, URL, false).then_some(case))
+            .collect::<Vec<_>>();
+        assert!(accepted.is_empty(), "accepted lists: {accepted:?}");
+    }
+
+    #[test]
     fn fresh_check_rejects_active_hooks_and_symlink_samples() {
         let clone = fixture();
         let sandbox = super::super::RivalSandbox::new().unwrap();
@@ -498,6 +661,136 @@ mod tests {
     }
 
     #[test]
+    fn second_entry_keeps_first_entries_modes_and_journal() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        let config = root.join(".git/config");
+        let original_modes = (mode(&root), mode(&config));
+        let journal = parent.path().join("corpus.rivals-modes");
+        let guard = CloneGuard::enter(parent.path(), &spec, &sandbox).unwrap();
+        let original_journal = fs::read(&journal).unwrap();
+
+        let second = CloneGuard::enter(parent.path(), &spec, &sandbox);
+
+        assert_eq!(
+            (mode(&root), mode(&config)),
+            (original_modes.0 & !0o222, original_modes.1 & !0o222)
+        );
+        assert_eq!(fs::read(&journal).unwrap(), original_journal);
+        assert_error(second, "corpus lock unavailable");
+        guard.finish().unwrap();
+    }
+
+    #[test]
+    fn entry_rejects_invalid_corpus_name_before_creating_sidecars() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let corpus_dir = parent.path().join("inputs");
+        fs::create_dir(&corpus_dir).unwrap();
+        let origin = FixtureRepo::new();
+        let mut spec = spec(origin.commit_all("fixture"));
+        clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        spec.name = "../corpus".into();
+
+        assert_error(
+            CloneGuard::enter(&corpus_dir, &spec, &sandbox).and_then(CloneGuard::finish),
+            "invalid corpus name",
+        );
+
+        assert!(!parent.path().join("corpus.rivals-lock").exists());
+        assert!(!parent.path().join("corpus.rivals-modes").exists());
+        assert!(!parent.path().join("corpus.rivals-owner").exists());
+    }
+
+    #[test]
+    fn entry_rejects_sandbox_inside_clone_before_creating_sidecars() {
+        let parent = tempfile::tempdir().unwrap();
+        let outside = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = clone_fixture(parent.path(), &outside, &origin).unwrap();
+        let temp = super::super::private_temp_builder()
+            .tempdir_in(root.join(".git"))
+            .unwrap();
+        let sandbox = RivalSandbox {
+            root: temp.path().canonicalize().unwrap(),
+            _temp: temp,
+        };
+        for (_, name) in super::super::DIRECTORIES {
+            fs::create_dir(sandbox.root().join(name)).unwrap();
+        }
+
+        assert_error(
+            CloneGuard::enter(parent.path(), &spec, &sandbox).and_then(CloneGuard::finish),
+            "sandbox must be outside the clone",
+        );
+
+        assert!(!parent.path().join("corpus.rivals-lock").exists());
+        assert!(!parent.path().join("corpus.rivals-modes").exists());
+    }
+
+    fn assert_entry_rejects_linked_lock(link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        let target = parent.path().join("target");
+        let lock = parent.path().join("corpus.rivals-lock");
+        fs::write(&target, "original contents").unwrap();
+        link(&target, &lock).unwrap();
+
+        assert_error(
+            CloneGuard::enter(parent.path(), &spec, &sandbox).and_then(CloneGuard::finish),
+            "invalid corpus lock",
+        );
+
+        assert_eq!(fs::read_to_string(target).unwrap(), "original contents");
+        assert!(!parent.path().join("corpus.rivals-modes").exists());
+    }
+
+    #[test]
+    fn entry_rejects_a_symbolic_link_lock() {
+        assert_entry_rejects_linked_lock(|target, lock| symlink(target, lock));
+    }
+
+    #[test]
+    fn entry_rejects_a_hard_link_lock() {
+        assert_entry_rejects_linked_lock(|target, lock| fs::hard_link(target, lock));
+    }
+
+    #[test]
+    fn corpus_lock_must_match_the_checked_entry() {
+        let fixture = tempfile::tempdir().unwrap();
+        let lock = fixture.path().join("corpus.rivals-lock");
+        let original = fixture.path().join("original");
+        fs::write(&lock, b"original").unwrap();
+
+        let result = open_corpus_lock(&lock, || {
+            fs::rename(&lock, &original).unwrap();
+            fs::write(&lock, b"replacement").unwrap();
+        });
+
+        assert_error(result, "invalid corpus lock");
+    }
+
+    #[test]
+    fn corpus_lock_must_have_one_link_at_open() {
+        let fixture = tempfile::tempdir().unwrap();
+        let lock = fixture.path().join("corpus.rivals-lock");
+        fs::write(&lock, b"original").unwrap();
+
+        let result = open_corpus_lock(&lock, || {
+            fs::hard_link(&lock, fixture.path().join("second-name")).unwrap();
+        });
+
+        assert_error(result, "invalid corpus lock");
+    }
+
+    #[test]
     fn drop_restores_modes_and_next_owned_run_exits_after_recovery() {
         let parent = tempfile::tempdir().unwrap();
         let sandbox = RivalSandbox::new().unwrap();
@@ -520,10 +813,24 @@ mod tests {
             .unwrap();
         assert_error(
             CloneGuard::enter(parent.path(), &spec, &sandbox),
-            "previous run did not finish; modes restored, digests not proven",
+            "previous run did not finish; modes restored and clone verified",
         );
         assert_eq!(mode(&config), before);
         assert!(!journal.exists());
+    }
+
+    #[test]
+    fn recovery_discards_journal_when_clone_is_gone() {
+        let clone = fixture();
+        let root = clone.path().canonicalize().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modes");
+        Journal::capture(&root).unwrap().write(&path).unwrap();
+        clone.close().unwrap();
+
+        recover(&root, &path, |_| bail!("absent clone must not be checked")).unwrap();
+
+        assert!(!path.exists());
     }
 
     #[test]
@@ -561,10 +868,15 @@ mod tests {
                 journal.as_object_mut().unwrap().remove("root_identity");
             }
             fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
-            let result = recover(&root, &path);
+            let result = recover(&root, &path, |_| {
+                bail!("invalid journal must not be checked")
+            });
             let actual = serde_json::to_value(Journal::capture(&root).unwrap()).unwrap();
             pending.restore(&root).unwrap();
-            assert_error(result, reason);
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains(reason), "{error}");
+            assert!(error.contains(path.to_str().unwrap()), "{error}");
+            assert!(error.contains("restore write permission"), "{error}");
             assert_eq!(actual, protected);
             assert!(path.is_file());
             pending.make_read_only(&root).unwrap();
@@ -613,7 +925,15 @@ mod tests {
             )
             .unwrap();
             assert_error(guard.finish(), reason);
-            assert!(dir.path().join("corpus.rivals-modes").exists());
+            let journal = dir.path().join("corpus.rivals-modes");
+            let baseline = fs::read(&journal).unwrap();
+            for _ in 0..2 {
+                let error = CloneGuard::enter(dir.path(), &spec, &sandbox)
+                    .err()
+                    .unwrap();
+                assert!(format!("{error:#}").contains(reason), "{error:#}");
+                assert_eq!(fs::read(&journal).unwrap(), baseline);
+            }
         }
     }
 
@@ -634,9 +954,18 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_file(root.join("source.rs")).unwrap();
         symlink(&outside, root.join("source.rs")).unwrap();
-        assert_error(guard.finish(), "clone modes not restored");
+        let journal = parent.path().join("corpus.rivals-modes");
+        for result in [
+            guard.finish(),
+            CloneGuard::enter(parent.path(), &spec, &sandbox).map(|_| ()),
+        ] {
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("clone modes not restored"), "{error}");
+            assert!(error.contains(journal.to_str().unwrap()), "{error}");
+            assert!(error.contains("restore write permission"), "{error}");
+        }
         assert_eq!(mode(&outside), original_mode);
-        assert!(parent.path().join("corpus.rivals-modes").exists());
+        assert!(journal.is_file());
     }
 
     #[test]
@@ -644,20 +973,149 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let sandbox = RivalSandbox::new().unwrap();
         let origin = FixtureRepo::new();
+        origin.write("source.rs", "fn example() {}\n");
         let spec = spec(origin.commit_all("fixture"));
         let root = clone_fixture(parent.path(), &sandbox, &origin).unwrap();
-        let config = root.join(".git/config");
+        let script = parent.path().canonicalize().unwrap().join("fsmonitor.sh");
+        let marker = script.with_file_name("fsmonitor-ran");
+        fs::write(&script, "#!/bin/sh\n: > \"${0%/*}/fsmonitor-ran\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         writeln!(
-            OpenOptions::new().append(true).open(config).unwrap(),
-            "[core]\n\tfsmonitor = true"
+            OpenOptions::new()
+                .append(true)
+                .open(root.join(".git/config"))
+                .unwrap(),
+            "[core]\n\tfsmonitor = {}",
+            script.display()
         )
         .unwrap();
-        assert_error(
-            CloneGuard::enter(parent.path(), &spec, &sandbox),
-            BAD_CONFIG,
-        );
+
+        let result = CloneGuard::enter(parent.path(), &spec, &sandbox);
+
+        assert!(!marker.exists(), "Git ran the fixture script");
+        assert_error(result, BAD_CONFIG);
         assert!(root.is_dir());
         assert!(!parent.path().join("corpus.rivals-modes").exists());
+    }
+
+    fn stage_fixture(path: &Path, sandbox: &RivalSandbox, origin: &FixtureRepo) -> Result<()> {
+        let root = clone_fixture(path.parent().unwrap(), sandbox, origin)?;
+        Ok(fs::rename(root, path)?)
+    }
+
+    #[test]
+    fn missing_clone_replaces_stale_owner_record() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = parent.path().join("corpus");
+        let owner = parent.path().join("corpus.rivals-owner");
+        fs::write(&owner, "stale").unwrap();
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: false,
+            sandbox: &sandbox,
+        };
+
+        source
+            .materialize_with(&spec, |path| stage_fixture(path, &sandbox, &origin))
+            .unwrap();
+
+        assert!(is_owned(&root, &owner).unwrap());
+    }
+
+    #[test]
+    fn failed_clone_install_removes_reservation_and_allows_retry() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = parent.path().join("corpus");
+        let owner = parent.path().join("corpus.rivals-owner");
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: false,
+            sandbox: &sandbox,
+        };
+        let blocker = root.join("blocker");
+        let error = source
+            .materialize_with(&spec, |path| {
+                stage_fixture(path, &sandbox, &origin)?;
+                fs::create_dir_all(&root)?;
+                Ok(fs::write(&blocker, "keep")?)
+            })
+            .unwrap_err();
+
+        assert!(!owner.exists());
+        assert!(format!("{error:#}").contains(&format!("cannot install clone {}", root.display())));
+        assert_eq!(fs::read_to_string(&blocker).unwrap(), "keep");
+        fs::remove_dir_all(&root).unwrap();
+        source
+            .materialize_with(&spec, |path| stage_fixture(path, &sandbox, &origin))
+            .unwrap();
+        assert!(is_owned(&root, &owner).unwrap());
+    }
+
+    #[test]
+    fn failed_reservation_keeps_existing_owner_record() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = parent.path().join("corpus");
+        let owner = parent.path().join("corpus.rivals-owner");
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: false,
+            sandbox: &sandbox,
+        };
+
+        let error = source
+            .materialize_with(&spec, |path| {
+                stage_fixture(path, &sandbox, &origin)?;
+                Ok(fs::write(&owner, "existing")?)
+            })
+            .unwrap_err();
+
+        assert!(format!("{error:#}").contains(&format!("cannot reserve {}", owner.display())));
+        assert_eq!(fs::read_to_string(&owner).unwrap(), "existing");
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn changed_owner_record_leaves_old_clone_intact() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        let hook = root.join(".git/hooks/active");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "original contents").unwrap();
+        let owner = parent.path().join("corpus.rivals-owner");
+        let old_id = identity(&root).unwrap().unwrap();
+        fs::write(&owner, &old_id).unwrap();
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: is_owned(&root, &owner).unwrap(),
+            sandbox: &sandbox,
+        };
+
+        let result = source.materialize_with(&spec, |path| {
+            stage_fixture(path, &sandbox, &origin)?;
+            fs::write(&owner, "changed\n")?;
+            Ok(())
+        });
+
+        assert_eq!(identity(&root).unwrap().as_deref(), Some(old_id.as_str()));
+        assert_eq!(fs::read_to_string(hook).unwrap(), "original contents");
+        assert_eq!(fs::read_to_string(owner).unwrap(), "changed\n");
+        assert_error(result, "clone ownership not proven");
     }
 
     #[test]

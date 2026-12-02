@@ -15,10 +15,14 @@ fn reject(before: &str, after: &str, reason: &str) {
 #[test]
 fn real_pins_cover_every_arm_and_platform() {
     let pins = ToolPins::load().unwrap();
-    for platform in [Platform::LinuxX86_64, Platform::MacosAarch64] {
+    for (platform, target) in [
+        (Platform::LinuxX86_64, "x86_64-unknown-linux-musl"),
+        (Platform::MacosAarch64, "aarch64-apple-darwin"),
+    ] {
         for arm in ToolArm::ALL {
             let pin = pins.pin(arm, platform);
             assert_eq!(pin.arm(), arm);
+            assert!(pin.url().contains(target), "{arm:?} {platform:?}");
             assert_eq!(
                 pin.kind(),
                 if arm == ToolArm::AstGrep {
@@ -29,6 +33,18 @@ fn real_pins_cover_every_arm_and_platform() {
             );
         }
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn current_platform_is_linux_x86_64() {
+    assert_eq!(Platform::current().unwrap(), Platform::LinuxX86_64);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn current_platform_is_macos_aarch64() {
+    assert_eq!(Platform::current().unwrap(), Platform::MacosAarch64);
 }
 
 #[test]
