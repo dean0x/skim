@@ -252,6 +252,15 @@ fn row_order_is_stable_and_latency_is_separate() {
 }
 
 #[test]
+fn class_order_matches_the_lexical_report_label_order() {
+    let mut by_class = Class::ALL;
+    by_class.sort_unstable();
+    let mut by_label = Class::ALL;
+    by_label.sort_unstable_by_key(|&class| class_name(class));
+    assert_eq!(by_class, by_label);
+}
+
+#[test]
 fn missing_duplicate_or_unselected_trials_fail_closed() {
     let task = case("task");
     let provenance = || metadata(std::slice::from_ref(&task));
