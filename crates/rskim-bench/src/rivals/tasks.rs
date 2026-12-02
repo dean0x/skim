@@ -94,31 +94,31 @@ pub struct TaskCounts {
 pub const TASK_COUNTS: &[TaskCounts] = &[
     TaskCounts {
         corpus: "skim",
-        lookup: (10, 0),
-        multi: (3, 0),
-        clash: (1, 0),
-        noanswer: (0, 0),
+        lookup: (10, 3),
+        multi: (3, 2),
+        clash: (1, 1),
+        noanswer: (4, 1),
     },
     TaskCounts {
         corpus: "ripgrep",
-        lookup: (10, 0),
-        multi: (3, 0),
-        clash: (1, 0),
-        noanswer: (0, 0),
+        lookup: (10, 3),
+        multi: (3, 2),
+        clash: (1, 1),
+        noanswer: (4, 1),
     },
     TaskCounts {
         corpus: "flask",
-        lookup: (10, 0),
-        multi: (3, 0),
-        clash: (1, 0),
-        noanswer: (0, 0),
+        lookup: (10, 3),
+        multi: (3, 2),
+        clash: (1, 1),
+        noanswer: (4, 1),
     },
     TaskCounts {
         corpus: "zod",
-        lookup: (10, 0),
-        multi: (3, 0),
-        clash: (1, 0),
-        noanswer: (0, 0),
+        lookup: (10, 3),
+        multi: (3, 2),
+        clash: (1, 1),
+        noanswer: (4, 1),
     },
 ];
 
@@ -526,6 +526,16 @@ pub(super) fn identifier(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+// TypeScript holder names can contain `$`, as in `$ZodCheckIncludes`.
+fn holder_name(s: &str) -> bool {
+    s.len() <= MAX_QUERY_BYTES
+        && s.as_bytes()
+            .first()
+            .is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+}
+
 fn site_key(path: &str, line: u32) -> Result<()> {
     ensure!(
         path.len() <= MAX_PATH_BYTES
@@ -567,7 +577,7 @@ fn attach_holders(tasks: &mut [Task<'_>], holders: Vec<RawHolder>) -> Result<()>
         site_key(&row.path, row.line)?;
         if let Holder::Span(span) = &row.value {
             span_key(&row.path, span.first_line, span.line, span.end_line)?;
-            ensure!(identifier(&span.name), "invalid holder name");
+            ensure!(holder_name(&span.name), "invalid holder name");
             ensure!(
                 (span.first_line..=span.end_line).contains(&row.line),
                 "holder span does not contain call"

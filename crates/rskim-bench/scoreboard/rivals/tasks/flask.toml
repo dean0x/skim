@@ -42,3 +42,451 @@ from = "flask-U09"
 
 [[lookup]]
 from = "flask-U10"
+
+[[lookup]]
+query = "ProxyMixin"
+def = { path = "src/flask/globals.py", line = 17, first_line = 17, end_line = 18 }
+sites = [
+    { path = "src/flask/globals.py", line = 17 },
+    { path = "src/flask/globals.py", line = 22 },
+    { path = "src/flask/globals.py", line = 24 },
+    { path = "src/flask/globals.py", line = 26 },
+    { path = "src/flask/globals.py", line = 28 },
+    { path = "src/flask/globals.py", line = 30 },
+]
+
+[[lookup]]
+query = "from_bad_wsgi"
+def = { path = "tests/test_basic.py", line = 1256, first_line = 1256, end_line = 1257 }
+sites = [{ path = "tests/test_basic.py", line = 1256 }]
+
+[[lookup]]
+query = "test_subdomain_matching_with_ports"
+def = { path = "tests/test_basic.py", line = 1813, first_line = 1813, end_line = 1823 }
+sites = [{ path = "tests/test_basic.py", line = 1813 }]
+
+[[multi]]
+query = "app_template_global"
+sites = [
+    { path = "src/flask/sansio/blueprints.py", line = 556, role = "def" },
+    { path = "src/flask/sansio/blueprints.py", line = 558, role = "def" },
+    { path = "src/flask/sansio/blueprints.py", line = 562, role = "def" },
+    { path = "src/flask/sansio/blueprints.py", line = 595, role = "string" },
+    { path = "tests/test_blueprints.py", line = 717, role = "call" },
+    { path = "tests/test_blueprints.py", line = 721, role = "ref" },
+    { path = "tests/test_blueprints.py", line = 725, role = "call" },
+    { path = "tests/test_blueprints.py", line = 729, role = "call" },
+]
+
+[[multi]]
+query = "__repr__"
+sites = [
+    { path = "docs/patterns/sqlalchemy.rst", line = 85, role = "text" },
+    { path = "docs/patterns/sqlalchemy.rst", line = 156, role = "text" },
+    { path = "src/flask/config.py", line = 366, role = "def" },
+    { path = "src/flask/config.py", line = 367, role = "call" },
+    { path = "src/flask/ctx.py", line = 111, role = "def" },
+    { path = "src/flask/ctx.py", line = 115, role = "call" },
+    { path = "src/flask/ctx.py", line = 518, role = "def" },
+    { path = "src/flask/sansio/scaffold.py", line = 217, role = "def" },
+    { path = "tests/test_appctx.py", line = 158, role = "comment" },
+]
+
+[[clash]]
+query = "redirect"
+defs = [
+    { path = "src/flask/helpers.py", line = 254 },
+    { path = "src/flask/sansio/app.py", line = 939 },
+    { path = "tests/test_helpers.py", line = 171 },
+]
+calls = [
+    { path = "examples/tutorial/flaskr/auth.py", line = 25, def = "unassigned" },
+    { path = "examples/tutorial/flaskr/auth.py", line = 77, def = "unassigned" },
+    { path = "examples/tutorial/flaskr/auth.py", line = 105, def = "unassigned" },
+    { path = "examples/tutorial/flaskr/auth.py", line = 116, def = "unassigned" },
+    { path = "examples/tutorial/flaskr/blog.py", line = 81, def = "unassigned" },
+    { path = "examples/tutorial/flaskr/blog.py", line = 108, def = "unassigned" },
+    { path = "examples/tutorial/flaskr/blog.py", line = 125, def = "unassigned" },
+    { path = "src/flask/helpers.py", line = 276, def = "unassigned" },
+    { path = "tests/test_helpers.py", line = 165, def = "unassigned" },
+    { path = "tests/test_helpers.py", line = 177, def = "unassigned" },
+    { path = "tests/test_regression.py", line = 14, def = "unassigned" },
+    { path = "tests/test_signals.py", line = 143, def = "unassigned" },
+    { path = "tests/test_testing.py", line = 144, def = "unassigned" },
+]
+split = "none"
+sites = [
+    { path = "CHANGES.rst", line = 22 },
+    { path = "CHANGES.rst", line = 321 },
+    { path = "CHANGES.rst", line = 463 },
+    { path = "CHANGES.rst", line = 478 },
+    { path = "CHANGES.rst", line = 1440 },
+    { path = "docs/api.rst", line = 201 },
+    { path = "docs/api.rst", line = 599 },
+    { path = "docs/design.rst", line = 92 },
+    { path = "docs/lifecycle.rst", line = 128 },
+    { path = "docs/logging.rst", line = 18 },
+    { path = "docs/patterns/appdispatch.rst", line = 124 },
+    { path = "docs/patterns/favicon.rst", line = 25 },
+    { path = "docs/patterns/favicon.rst", line = 33 },
+    { path = "docs/patterns/fileuploads.rst", line = 22 },
+    { path = "docs/patterns/fileuploads.rst", line = 56 },
+    { path = "docs/patterns/fileuploads.rst", line = 62 },
+    { path = "docs/patterns/fileuploads.rst", line = 66 },
+    { path = "docs/patterns/flashing.rst", line = 19 },
+    { path = "docs/patterns/flashing.rst", line = 38 },
+    { path = "docs/patterns/javascript.rst", line = 6 },
+    { path = "docs/patterns/javascript.rst", line = 163 },
+    { path = "docs/patterns/javascript.rst", line = 165 },
+    { path = "docs/patterns/javascript.rst", line = 167 },
+    { path = "docs/patterns/javascript.rst", line = 187 },
+    { path = "docs/patterns/viewdecorators.rst", line = 28 },
+    { path = "docs/patterns/viewdecorators.rst", line = 34 },
+    { path = "docs/patterns/viewdecorators.rst", line = 132 },
+    { path = "docs/patterns/wtforms.rst", line = 54 },
+    { path = "docs/quickstart.rst", line = 596 },
+    { path = "docs/quickstart.rst", line = 600 },
+    { path = "docs/quickstart.rst", line = 604 },
+    { path = "docs/quickstart.rst", line = 749 },
+    { path = "docs/quickstart.rst", line = 761 },
+    { path = "docs/testing.rst", line = 183 },
+    { path = "docs/testing.rst", line = 184 },
+    { path = "docs/testing.rst", line = 196 },
+    { path = "docs/tutorial/blog.rst", line = 24 },
+    { path = "docs/tutorial/blog.rst", line = 166 },
+    { path = "docs/tutorial/blog.rst", line = 220 },
+    { path = "docs/tutorial/blog.rst", line = 254 },
+    { path = "docs/tutorial/blog.rst", line = 317 },
+    { path = "docs/tutorial/blog.rst", line = 330 },
+    { path = "docs/tutorial/templates.rst", line = 185 },
+    { path = "docs/tutorial/tests.rst", line = 252 },
+    { path = "docs/tutorial/tests.rst", line = 473 },
+    { path = "docs/tutorial/views.rst", line = 33 },
+    { path = "docs/tutorial/views.rst", line = 105 },
+    { path = "docs/tutorial/views.rst", line = 152 },
+    { path = "docs/tutorial/views.rst", line = 192 },
+    { path = "docs/tutorial/views.rst", line = 257 },
+    { path = "docs/tutorial/views.rst", line = 274 },
+    { path = "examples/tutorial/flaskr/auth.py", line = 6 },
+    { path = "examples/tutorial/flaskr/auth.py", line = 25 },
+    { path = "examples/tutorial/flaskr/auth.py", line = 77 },
+    { path = "examples/tutorial/flaskr/auth.py", line = 105 },
+    { path = "examples/tutorial/flaskr/auth.py", line = 116 },
+    { path = "examples/tutorial/flaskr/blog.py", line = 4 },
+    { path = "examples/tutorial/flaskr/blog.py", line = 81 },
+    { path = "examples/tutorial/flaskr/blog.py", line = 108 },
+    { path = "examples/tutorial/flaskr/blog.py", line = 125 },
+    { path = "src/flask/__init__.py", line = 18 },
+    { path = "src/flask/app.py", line = 565 },
+    { path = "src/flask/debughelpers.py", line = 51 },
+    { path = "src/flask/debughelpers.py", line = 62 },
+    { path = "src/flask/debughelpers.py", line = 68 },
+    { path = "src/flask/helpers.py", line = 14 },
+    { path = "src/flask/helpers.py", line = 254 },
+    { path = "src/flask/helpers.py", line = 257 },
+    { path = "src/flask/helpers.py", line = 260 },
+    { path = "src/flask/helpers.py", line = 261 },
+    { path = "src/flask/helpers.py", line = 263 },
+    { path = "src/flask/helpers.py", line = 264 },
+    { path = "src/flask/helpers.py", line = 272 },
+    { path = "src/flask/helpers.py", line = 273 },
+    { path = "src/flask/helpers.py", line = 276 },
+    { path = "src/flask/sansio/app.py", line = 18 },
+    { path = "src/flask/sansio/app.py", line = 939 },
+    { path = "src/flask/sansio/app.py", line = 940 },
+    { path = "src/flask/sansio/app.py", line = 942 },
+    { path = "src/flask/sansio/app.py", line = 945 },
+    { path = "src/flask/sansio/app.py", line = 946 },
+    { path = "src/flask/sansio/app.py", line = 952 },
+    { path = "src/flask/views.py", line = 158 },
+    { path = "tests/test_basic.py", line = 1726 },
+    { path = "tests/test_helpers.py", line = 165 },
+    { path = "tests/test_helpers.py", line = 171 },
+    { path = "tests/test_helpers.py", line = 174 },
+    { path = "tests/test_helpers.py", line = 177 },
+    { path = "tests/test_regression.py", line = 14 },
+    { path = "tests/test_signals.py", line = 143 },
+    { path = "tests/test_testing.py", line = 141 },
+    { path = "tests/test_testing.py", line = 143 },
+    { path = "tests/test_testing.py", line = 144 },
+    { path = "tests/test_testing.py", line = 152 },
+    { path = "tests/test_testing.py", line = 153 },
+]
+
+[[noanswer]]
+query = "captures"
+kind = "comment-or-doc"
+
+[[noanswer]]
+query = "quickly"
+kind = "comment-or-doc"
+
+[[noanswer]]
+query = "test_subdomain_matthing_with_ports"
+kind = "one-letter-variant"
+
+[[noanswer]]
+query = "ProxyQixin"
+kind = "one-letter-variant"
+
+[[noanswer]]
+query = "keyValidator"
+kind = "other-corpus"
+
+[[holder]]
+task = "flask-R01"
+path = "src/flask/app.py"
+line = 714
+value = { name = "run", line = 632, first_line = 632, end_line = 753 }
+
+[[holder]]
+task = "flask-R01"
+path = "src/flask/cli.py"
+line = 369
+value = { name = "load_app", line = 333, first_line = 333, end_line = 372 }
+
+[[holder]]
+task = "flask-R01"
+path = "src/flask/cli.py"
+line = 973
+value = { name = "run_command", line = 935, first_line = 935, end_line = 993 }
+
+[[holder]]
+task = "flask-R01"
+path = "src/flask/sansio/app.py"
+line = 492
+value = { name = "make_config", line = 479, first_line = 479, end_line = 493 }
+
+[[holder]]
+task = "flask-R01"
+path = "tests/test_helpers.py"
+line = 340
+value = { name = "test_get_debug_flag", line = 338, first_line = 338, end_line = 340 }
+
+[[holder]]
+task = "flask-R02"
+path = "src/flask/cli.py"
+line = 262
+value = { name = "locate_app", line = 241, first_line = 241, end_line = 264 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 52
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 57
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 62
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 69
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 78
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 87
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 98
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R02"
+path = "tests/test_cli.py"
+line = 107
+value = { name = "test_find_best_app", line = 48, first_line = 48, end_line = 132 }
+
+[[holder]]
+task = "flask-R03"
+path = "src/flask/logging.py"
+line = 76
+value = { name = "create_logger", line = 58, first_line = 58, end_line = 79 }
+
+[[holder]]
+task = "flask-R03"
+path = "tests/test_logging.py"
+line = 72
+value = { name = "test_has_level_handler", line = 70, first_line = 70, end_line = 83 }
+
+[[holder]]
+task = "flask-R03"
+path = "tests/test_logging.py"
+line = 76
+value = { name = "test_has_level_handler", line = 70, first_line = 70, end_line = 83 }
+
+[[holder]]
+task = "flask-R03"
+path = "tests/test_logging.py"
+line = 79
+value = { name = "test_has_level_handler", line = 70, first_line = 70, end_line = 83 }
+
+[[holder]]
+task = "flask-R03"
+path = "tests/test_logging.py"
+line = 83
+value = { name = "test_has_level_handler", line = 70, first_line = 70, end_line = 83 }
+
+[[holder]]
+task = "flask-D01"
+path = "src/flask/app.py"
+line = 362
+value = { name = "__init__", line = 310, first_line = 310, end_line = 363 }
+
+[[holder]]
+task = "flask-D01"
+path = "tests/test_blueprints.py"
+line = 233
+value = { name = "test_default_static_max_age", line = 223, first_line = 223, end_line = 235 }
+
+[[holder]]
+task = "flask-D01"
+path = "tests/test_helpers.py"
+line = 48
+value = { name = "test_static_file", line = 44, first_line = 44, end_line = 82 }
+
+[[holder]]
+task = "flask-D01"
+path = "tests/test_helpers.py"
+line = 58
+value = { name = "test_static_file", line = 44, first_line = 44, end_line = 82 }
+
+[[holder]]
+task = "flask-D01"
+path = "tests/test_helpers.py"
+line = 66
+value = { name = "test_static_file", line = 44, first_line = 44, end_line = 82 }
+
+[[holder]]
+task = "flask-D01"
+path = "tests/test_helpers.py"
+line = 77
+value = { name = "test_static_file", line = 44, first_line = 44, end_line = 82 }
+
+[[holder]]
+task = "app_template_global"
+path = "tests/test_blueprints.py"
+line = 717
+value = { name = "test_template_global", line = 714, first_line = 714, end_line = 765 }
+
+[[holder]]
+task = "app_template_global"
+path = "tests/test_blueprints.py"
+line = 725
+value = { name = "test_template_global", line = 714, first_line = 714, end_line = 765 }
+
+[[holder]]
+task = "app_template_global"
+path = "tests/test_blueprints.py"
+line = 729
+value = { name = "test_template_global", line = 714, first_line = 714, end_line = 765 }
+
+[[holder]]
+task = "__repr__"
+path = "src/flask/config.py"
+line = 367
+value = { name = "__repr__", line = 366, first_line = 366, end_line = 367 }
+
+[[holder]]
+task = "__repr__"
+path = "src/flask/ctx.py"
+line = 115
+value = { name = "__repr__", line = 111, first_line = 111, end_line = 115 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/auth.py"
+line = 25
+value = { name = "wrapped_view", line = 23, first_line = 23, end_line = 27 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/auth.py"
+line = 77
+value = { name = "register", line = 47, first_line = 47, end_line = 81 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/auth.py"
+line = 105
+value = { name = "login", line = 85, first_line = 85, end_line = 109 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/auth.py"
+line = 116
+value = { name = "logout", line = 113, first_line = 113, end_line = 116 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/blog.py"
+line = 81
+value = { name = "create", line = 62, first_line = 62, end_line = 83 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/blog.py"
+line = 108
+value = { name = "update", line = 88, first_line = 88, end_line = 110 }
+
+[[holder]]
+task = "redirect"
+path = "examples/tutorial/flaskr/blog.py"
+line = 125
+value = { name = "delete", line = 115, first_line = 115, end_line = 125 }
+
+[[holder]]
+task = "redirect"
+path = "src/flask/helpers.py"
+line = 276
+value = { name = "redirect", line = 254, first_line = 254, end_line = 278 }
+
+[[holder]]
+task = "redirect"
+path = "tests/test_helpers.py"
+line = 165
+value = { name = "test_redirect_no_app", line = 164, first_line = 164, end_line = 167 }
+
+[[holder]]
+task = "redirect"
+path = "tests/test_helpers.py"
+line = 177
+value = { name = "test_redirect_with_app", line = 170, first_line = 170, end_line = 177 }
+
+[[holder]]
+task = "redirect"
+path = "tests/test_regression.py"
+line = 14
+value = { name = "index", line = 13, first_line = 13, end_line = 14 }
+
+[[holder]]
+task = "redirect"
+path = "tests/test_signals.py"
+line = 143
+value = { name = "index", line = 141, first_line = 141, end_line = 143 }
+
+[[holder]]
+task = "redirect"
+path = "tests/test_testing.py"
+line = 144
+value = { name = "index", line = 142, first_line = 142, end_line = 144 }

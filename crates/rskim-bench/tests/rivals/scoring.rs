@@ -63,13 +63,13 @@ exit 1
         f.write("calls", "")?;
         f.run_pinned(&pins, &[Arm::Skim, Arm::Rg])?;
         let calls = fs::read_to_string(&calls)?;
-        assert_eq!(calls.lines().count(), 14);
-        assert_eq!(calls.lines().collect::<BTreeSet<_>>().len(), 14);
+        assert_eq!(calls.lines().count(), 25);
+        assert_eq!(calls.lines().collect::<BTreeSet<_>>().len(), 25);
         let report = json(&f.path("out/rivals.json"))?;
         assert_eq!(report["arms"]["rg"]["order"], "rg --sort=path order");
         assert_eq!(report["arms"]["rg"]["arm_errors"], 0);
         let rows = report["rows"].as_array().context("missing trial rows")?;
-        assert_eq!(rows.len(), 28);
+        assert_eq!(rows.len(), 50);
         let errors: Vec<_> = rows.iter().filter_map(|row| row.get("arm_error")).collect();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0], "parse error at byte 0");
@@ -77,7 +77,7 @@ exit 1
             rows.iter()
                 .filter(|row| row.get("scores").is_some())
                 .count(),
-            27
+            49
         );
         snapshots.push(stable_reports(&f)?);
     }
@@ -115,6 +115,7 @@ printf '%s\n' '{"type":"summary","data":{"stats":{"matched_lines":1,"matches":1}
     assert_eq!(
         serde_json::Value::Array(checks),
         serde_json::json!([
+            {"missing":2,"extra":0}, {"missing":2,"extra":0},
             {"missing":0,"extra":0}, {"missing":1,"extra":0}, {"missing":1,"extra":1}
         ])
     );

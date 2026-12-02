@@ -340,14 +340,43 @@ fn rejects_orphan_duplicate_and_partial_holders() {
 }
 
 #[test]
-fn refuses_large_holder_truth_and_invalid_holder_names() {
+fn refuses_large_holder_truth() {
     reject(
         &format!("{MULTI}{}", MODULE.repeat(2049)),
         "holder count exceeds cap",
     );
+}
+
+#[test]
+fn accepts_a_typescript_holder_name_with_a_dollar_sign() {
+    let data = format!("{MULTI}{METHOD}{MODULE}").replace("src.py", "src.ts");
+    for name in ["$ZodCheckIncludes", "check$Includes"] {
+        fixture(&data.replace("method", name), |path, spec, golden| {
+            TaskFile::load(path, spec, golden).unwrap();
+        });
+    }
+}
+
+#[test]
+fn refuses_invalid_holder_names() {
+    for name in [
+        "",
+        "9name",
+        "two words",
+        "two-words",
+        "café",
+        &"a".repeat(129),
+    ] {
+        let holder = METHOD.replace("method", name);
+        reject(&format!("{MULTI}{holder}{MODULE}"), "invalid holder name");
+    }
+}
+
+#[test]
+fn refuses_a_task_query_with_a_dollar_sign() {
     reject(
-        &format!("{MULTI}{}{MODULE}", METHOD.replace("method", "-method")),
-        "invalid holder name",
+        &MULTI.replace("\"target\"", "\"$target\""),
+        "invalid task query",
     );
 }
 
@@ -409,6 +438,46 @@ fn scoreboard() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("scoreboard")
 }
 
+// The loader permits a file without holders. The four real freezes cover every call.
+fn check_frozen_corpus(corpus: &str, tasks: &TaskFile<'_>) {
+    let selection = include_str!("../../../scoreboard/rivals/freeze-transcript.md")
+        .split_once("\n## Freeze\n")
+        .unwrap()
+        .0;
+    let section = selection
+        .split_once(&format!("\n### {corpus}\n"))
+        .unwrap()
+        .1
+        .split("\n### ")
+        .next()
+        .unwrap();
+    for task in tasks.tasks() {
+        let id = task.id();
+        let holders: SiteSet = task.holders().keys().cloned().collect();
+        assert_eq!(holders, task.calls(), "{corpus}:{id} holder coverage");
+        if task.golden_id.is_some() {
+            continue;
+        }
+        let split = match task.split() {
+            Split::Seen => "seen",
+            Split::HeldOut => "held out",
+        };
+        let (class, kind) = match task.truth() {
+            Truth::Lookup { .. } => ("lookup", ""),
+            Truth::Multi { .. } => ("multi-location", ""),
+            Truth::Clash { .. } => ("clash", ""),
+            Truth::NoAnswer(NearMiss::CommentOrDoc) => ("No-answer", ", Comment or doc"),
+            Truth::NoAnswer(NearMiss::OneLetterVariant) => ("No-answer", ", One-letter variant"),
+            Truth::NoAnswer(NearMiss::OtherCorpus) => ("No-answer", ", Other corpus"),
+        };
+        let prefix = format!("- {class}, {split}{kind}: `{id}` ");
+        assert!(
+            section.lines().any(|line| line.starts_with(&prefix)),
+            "{corpus}: no draw entry for {prefix}"
+        );
+    }
+}
+
 #[test]
 fn offline_real_task_files_load() {
     let scoreboard = scoreboard();
@@ -420,6 +489,7 @@ fn offline_real_task_files_load() {
         let tasks =
             TaskFile::load(&scoreboard.join("rivals/tasks").join(&file), spec, &golden).unwrap();
         tasks.check_counts(&spec.name).unwrap();
+        check_frozen_corpus(&spec.name, &tasks);
         total += tasks.tasks().len();
     }
     assert_eq!(specs.len(), TASK_COUNTS.len());

@@ -105,7 +105,7 @@ if [ "${RIVALS_TEST_SENTINEL+x}" = x ] || ! test -c /dev/stdin; then exit 99; fi
         let rows = report["rows"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("missing rows"))?;
-        assert_eq!(rows.len(), 14);
+        assert_eq!(rows.len(), 25);
         assert!(rows.iter().all(|row| row["arm_error"].as_str() == reason));
         let after = control
             .iter()

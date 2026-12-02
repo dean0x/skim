@@ -42,3 +42,425 @@ from = "ripgrep-U09"
 
 [[lookup]]
 from = "ripgrep-U10"
+
+[[lookup]]
+query = "context_sherlock_invert1"
+def = { path = "crates/searcher/src/searcher/glue.rs", line = 877, first_line = 877, end_line = 929 }
+sites = [{ path = "crates/searcher/src/searcher/glue.rs", line = 877 }]
+
+[[lookup]]
+query = "human_readable_usize"
+def = { path = "crates/core/flags/defs.rs", line = 7606, first_line = 7606, end_line = 7612 }
+sites = [
+    { path = "crates/core/flags/defs.rs", line = 1539 },
+    { path = "crates/core/flags/defs.rs", line = 5800 },
+    { path = "crates/core/flags/defs.rs", line = 7606 },
+]
+
+[[lookup]]
+query = "WalkEvent"
+def = { path = "crates/ignore/src/walk.rs", line = 1180, first_line = 1180, end_line = 1184 }
+sites = [
+    { path = "crates/ignore/src/walk.rs", line = 1128 },
+    { path = "crates/ignore/src/walk.rs", line = 1131 },
+    { path = "crates/ignore/src/walk.rs", line = 1140 },
+    { path = "crates/ignore/src/walk.rs", line = 1151 },
+    { path = "crates/ignore/src/walk.rs", line = 1180 },
+    { path = "crates/ignore/src/walk.rs", line = 1193 },
+    { path = "crates/ignore/src/walk.rs", line = 1196 },
+    { path = "crates/ignore/src/walk.rs", line = 1206 },
+    { path = "crates/ignore/src/walk.rs", line = 1215 },
+    { path = "crates/ignore/src/walk.rs", line = 1217 },
+]
+
+[[multi]]
+query = "roundtrip_err"
+sites = [
+    { path = "crates/regex/src/strip.rs", line = 136, role = "def" },
+    { path = "crates/regex/src/strip.rs", line = 160, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 161, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 162, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 163, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 164, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 165, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 166, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 167, role = "ref" },
+    { path = "crates/regex/src/strip.rs", line = 168, role = "ref" },
+]
+
+[[multi]]
+query = "line_ranges"
+sites = [
+    { path = "crates/searcher/src/lines.rs", line = 225, role = "def" },
+    { path = "crates/searcher/src/lines.rs", line = 253, role = "call" },
+    { path = "crates/searcher/src/lines.rs", line = 348, role = "call" },
+    { path = "crates/searcher/src/lines.rs", line = 385, role = "call" },
+    { path = "crates/searcher/src/lines.rs", line = 430, role = "call" },
+    { path = "crates/searcher/src/lines.rs", line = 450, role = "call" },
+]
+
+[[clash]]
+query = "file_type"
+defs = [
+    { path = "crates/ignore/src/walk.rs", line = 67 },
+    { path = "crates/ignore/src/walk.rs", line = 188 },
+    { path = "crates/ignore/src/walk.rs", line = 305 },
+]
+calls = [
+    { path = "crates/cli/src/lib.rs", line = 204, def = "unassigned" },
+    { path = "crates/core/haystack.rs", line = 144, def = "unassigned" },
+    { path = "crates/core/haystack.rs", line = 158, def = "unassigned" },
+    { path = "crates/grep/examples/simplegrep.rs", line = 55, def = "unassigned" },
+    { path = "crates/ignore/src/dir.rs", line = 262, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 68, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 192, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 193, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 228, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 326, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 393, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 412, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 1474, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 1752, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 2007, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 2010, def = "unassigned" },
+    { path = "crates/ignore/src/walk.rs", line = 2013, def = "unassigned" },
+]
+split = "none"
+sites = [
+    { path = "crates/cli/src/lib.rs", line = 204 },
+    { path = "crates/core/haystack.rs", line = 74 },
+    { path = "crates/core/haystack.rs", line = 144 },
+    { path = "crates/core/haystack.rs", line = 158 },
+    { path = "crates/grep/examples/simplegrep.rs", line = 55 },
+    { path = "crates/ignore/src/dir.rs", line = 262 },
+    { path = "crates/ignore/src/walk.rs", line = 67 },
+    { path = "crates/ignore/src/walk.rs", line = 68 },
+    { path = "crates/ignore/src/walk.rs", line = 188 },
+    { path = "crates/ignore/src/walk.rs", line = 192 },
+    { path = "crates/ignore/src/walk.rs", line = 193 },
+    { path = "crates/ignore/src/walk.rs", line = 228 },
+    { path = "crates/ignore/src/walk.rs", line = 305 },
+    { path = "crates/ignore/src/walk.rs", line = 326 },
+    { path = "crates/ignore/src/walk.rs", line = 393 },
+    { path = "crates/ignore/src/walk.rs", line = 412 },
+    { path = "crates/ignore/src/walk.rs", line = 1474 },
+    { path = "crates/ignore/src/walk.rs", line = 1752 },
+    { path = "crates/ignore/src/walk.rs", line = 2000 },
+    { path = "crates/ignore/src/walk.rs", line = 2007 },
+    { path = "crates/ignore/src/walk.rs", line = 2010 },
+    { path = "crates/ignore/src/walk.rs", line = 2013 },
+]
+
+[[noanswer]]
+query = "address"
+kind = "comment-or-doc"
+
+[[noanswer]]
+query = "popular"
+kind = "comment-or-doc"
+
+[[noanswer]]
+query = "context_sherlock_inveat1"
+kind = "one-letter-variant"
+
+[[noanswer]]
+query = "human_rradable_usize"
+kind = "one-letter-variant"
+
+[[noanswer]]
+query = "test_install_regex_parse"
+kind = "other-corpus"
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 128
+value = { name = "find", line = 124, first_line = 124, end_line = 139 }
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 145
+value = { name = "shortest_match", line = 141, first_line = 141, end_line = 153 }
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 284
+value = { name = "after_context_by_line", line = 276, first_line = 276, end_line = 309 }
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 340
+value = { name = "match_by_line_slow", line = 330, first_line = 330, end_line = 383 }
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 422
+value = { name = "match_by_line_fast", line = 385, first_line = 385, end_line = 427 }
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 468
+value = { name = "match_by_line_fast_invert", line = 430, first_line = 430, end_line = 473 }
+
+[[holder]]
+task = "ripgrep-R01"
+path = "crates/searcher/src/searcher/core.rs"
+line = 485
+value = { name = "find_by_line_fast", line = 476, first_line = 476, end_line = 519 }
+
+[[holder]]
+task = "ripgrep-R02"
+path = "crates/printer/src/json.rs"
+line = 661
+value = { name = "record_matches", line = 647, first_line = 647, end_line = 680 }
+
+[[holder]]
+task = "ripgrep-R02"
+path = "crates/printer/src/standard.rs"
+line = 716
+value = { name = "record_matches", line = 698, first_line = 698, end_line = 735 }
+
+[[holder]]
+task = "ripgrep-R02"
+path = "crates/printer/src/summary.rs"
+line = 649
+value = { name = "matched", line = 633, first_line = 633, end_line = 677 }
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 848
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 863
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 881
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 896
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 911
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 926
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 941
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 956
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 971
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 986
+value = "module"
+
+[[holder]]
+task = "ripgrep-R03"
+path = "tests/misc.rs"
+line = 1001
+value = "module"
+
+[[holder]]
+task = "ripgrep-D01"
+path = "crates/printer/src/standard.rs"
+line = 1053
+value = { name = "sink_slow_multi_line", line = 1029, first_line = 1029, end_line = 1062 }
+
+[[holder]]
+task = "ripgrep-D01"
+path = "crates/printer/src/standard.rs"
+line = 1075
+value = { name = "sink_slow_multi_line_only_matching", line = 1064, first_line = 1064, end_line = 1113 }
+
+[[holder]]
+task = "ripgrep-D01"
+path = "crates/printer/src/standard.rs"
+line = 1137
+value = { name = "sink_slow_multi_per_match", line = 1115, first_line = 1115, end_line = 1170 }
+
+[[holder]]
+task = "ripgrep-D01"
+path = "crates/printer/src/standard.rs"
+line = 1198
+value = { name = "write_line", line = 1192, first_line = 1192, end_line = 1217 }
+
+[[holder]]
+task = "ripgrep-D01"
+path = "crates/printer/src/standard.rs"
+line = 1231
+value = { name = "write_colored_line", line = 1219, first_line = 1219, end_line = 1239 }
+
+[[holder]]
+task = "ripgrep-D01"
+path = "crates/printer/src/standard.rs"
+line = 1587
+value = { name = "trim_ascii_prefix", line = 1582, first_line = 1582, end_line = 1588 }
+
+[[holder]]
+task = "line_ranges"
+path = "crates/searcher/src/lines.rs"
+line = 253
+value = { name = "line_locate", line = 251, first_line = 251, end_line = 288 }
+
+[[holder]]
+task = "line_ranges"
+path = "crates/searcher/src/lines.rs"
+line = 348
+value = { name = "preceding_lines_sherlock", line = 346, first_line = 346, end_line = 380 }
+
+[[holder]]
+task = "line_ranges"
+path = "crates/searcher/src/lines.rs"
+line = 385
+value = { name = "preceding_lines_short", line = 383, first_line = 383, end_line = 425 }
+
+[[holder]]
+task = "line_ranges"
+path = "crates/searcher/src/lines.rs"
+line = 430
+value = { name = "preceding_lines_empty1", line = 428, first_line = 428, end_line = 445 }
+
+[[holder]]
+task = "line_ranges"
+path = "crates/searcher/src/lines.rs"
+line = 450
+value = { name = "preceding_lines_empty2", line = 448, first_line = 448, end_line = 465 }
+
+[[holder]]
+task = "file_type"
+path = "crates/cli/src/lib.rs"
+line = 204
+value = { name = "imp", line = 174, first_line = 174, end_line = 216 }
+
+[[holder]]
+task = "file_type"
+path = "crates/core/haystack.rs"
+line = 144
+value = { name = "is_dir", line = 143, first_line = 143, end_line = 154 }
+
+[[holder]]
+task = "file_type"
+path = "crates/core/haystack.rs"
+line = 158
+value = { name = "is_file", line = 157, first_line = 157, end_line = 159 }
+
+[[holder]]
+task = "file_type"
+path = "crates/grep/examples/simplegrep.rs"
+line = 55
+value = { name = "search", line = 32, first_line = 32, end_line = 69 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/dir.rs"
+line = 262
+value = { name = "add_child_path", line = 258, first_line = 258, end_line = 350 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 68
+value = { name = "file_type", line = 67, first_line = 67, end_line = 69 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 192
+value = { name = "file_type", line = 188, first_line = 188, end_line = 195 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 193
+value = { name = "file_type", line = 188, first_line = 188, end_line = 195 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 228
+value = { name = "is_dir", line = 227, first_line = 227, end_line = 229 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 326
+value = { name = "from_entry", line = 322, first_line = 322, end_line = 331 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 393
+value = { name = "from_path", line = 384, first_line = 384, end_line = 398 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 412
+value = { name = "from_path", line = 401, first_line = 401, end_line = 417 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 1474
+value = { name = "is_symlink", line = 1473, first_line = 1473, end_line = 1475 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 1752
+value = { name = "generate_work", line = 1731, first_line = 1731, end_line = 1801 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 2007
+value = { name = "walkdir_is_dir", line = 2006, first_line = 2006, end_line = 2014 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 2010
+value = { name = "walkdir_is_dir", line = 2006, first_line = 2006, end_line = 2014 }
+
+[[holder]]
+task = "file_type"
+path = "crates/ignore/src/walk.rs"
+line = 2013
+value = { name = "walkdir_is_dir", line = 2006, first_line = 2006, end_line = 2014 }
