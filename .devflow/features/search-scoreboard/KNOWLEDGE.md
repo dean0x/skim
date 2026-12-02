@@ -314,10 +314,12 @@ The wait thread has `KILL_GRACE` (2 s) to finish. If it does not finish, the cal
 
 `roles.rs` uses `queries/roles/<role>.<lang>.scm` for Rust, Python, TypeScript, TSX, JavaScript and Go.
 Line 2 of each query (`; Grammar: <crate> <version>`) must name the version in the workspace `Cargo.lock`.
-`definition_names(lang, source)` lists declared names and lines for `golden-gen`.
+`.tsx` is parsed with the TSX grammar.
+`definition_names(lang, source)` lists declared names and lines for `golden-gen` (`golden_gen.rs` `definition_sites`).
 
 - **Role precision.** `role_sites(lang, source, name)` gives the `def`, `call` and `import` lines for that name.
-  `page_role_tallies` in `metrics.rs` pools labels from `[[refs]]` and `[[clash]]` by language. No labels means no value.
+  `page_role_tallies` in `metrics.rs` pools labels from `[[refs]]` and `[[clash]]` by language. A label is confirmed
+  when `role_sites` lists the same line under the same role for that name. No labels means no value.
 - **Call holders.** `call_sites(lang, source)` gives each callee's line and byte column. Calls on the same line stay separate.
   Each site gives the innermost eligible named declaration and its inclusive line range, or no holder.
   The `holder.*.scm` queries and holder code copy the rule from `crates/rskim-core/src/decl.rs` with citations, not imports.
