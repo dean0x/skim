@@ -21,6 +21,40 @@ use sha2::{Digest, Sha256};
 
 const URL: &str = "https://example.invalid/skim";
 const REAL_PINS: &str = include_str!("../../scoreboard/rivals/tools.toml");
+const FFF_SCRIPT: &str = r#"
+[ "$#" -eq 2 ] && [ "$1" = --no-update-check ] && [ "$2" = --no-watch ] || exit 10
+[ -d .git ] && [ -f a.rs ] || exit 11
+case $HOME in /*/home) ;; *) exit 12 ;; esac
+root=${HOME%/home}
+[ "$XDG_CONFIG_HOME" = "$root/config" ] && [ "$XDG_CACHE_HOME" = "$root/cache" ] &&
+    [ "$XDG_DATA_HOME" = "$root/data" ] && [ "$XDG_STATE_HOME" = "$root/state" ] || exit 12
+
+IFS= read -r init || exit 13
+[ "$init" = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rivals","version":"1"}}}' ] || exit 13
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}'
+IFS= read -r ready || exit 14
+[ "$ready" = '{"jsonrpc":"2.0","method":"notifications/initialized"}' ] || exit 14
+IFS= read -r call || exit 15
+prefix='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grep","arguments":{"query":"'
+query=${call#"$prefix"}
+query=${query%%\"*}
+case $query in
+    lookup_[1-9]|lookup_10|held_lookup_[1-3]) argument='"definitions_only":true' ;;
+    multi_[1-3]|held_multi_[1-2]) argument='"maxResults":200' ;;
+    *) exit 15 ;;
+esac
+expected=$(printf '%s%s","mode":"literal","context":0,%s}}}' "$prefix" "$query" "$argument")
+[ "$call" = "$expected" ] || exit 15
+
+# The fixture source has no JSON metacharacters in its hit lines.
+body=$(awk -v query="$query" 'NR > 26 {exit 16} index($0, query "(") {printf " %d: %s\\n", NR, $0}' a.rs) || exit 16
+[ -n "$body" ] || exit 16
+printf '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"a.rs\\n%s"}]}}\n' "$body"
+
+# Exit 0 only after the harness closes stdin. Extra input is an error.
+if IFS= read -r extra || [ -n "$extra" ]; then exit 17; fi
+exit 0
+"#;
 
 pub struct Fixture {
     dir: tempfile::TempDir,
@@ -102,6 +136,12 @@ impl Fixture {
         Ok(format!("{:x}", Sha256::digest(script)))
     }
 
+    pub fn fff(&self) -> Result<PathBuf> {
+        let version = "fff-mcp 0.11.0 fixture";
+        let hash = self.script("tools/fff/fff", version, "", FFF_SCRIPT)?;
+        self.pin_tool("fff", &hash, version)
+    }
+
     pub fn pin_rg(&self, hash: &str, version: &str) -> Result<PathBuf> {
         self.pin_tool("rg", hash, version)
     }
@@ -110,6 +150,9 @@ impl Fixture {
         let mut pins: toml::Value = toml::from_str(REAL_PINS)?;
         for platform in ["linux-x86_64", "macos-aarch64"] {
             pins[arm][platform]["binary_sha256"] = hash.into();
+            if arm == "fff" {
+                pins[arm][platform]["archive_sha256"] = hash.into();
+            }
             pins[arm][platform]["version_line"] = version.into();
         }
         self.write("tools.toml", toml::to_string(&pins)?)?;
