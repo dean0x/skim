@@ -447,6 +447,34 @@ fn rust_impl_method_holds_calls_but_impl_does_not() {
 }
 
 #[test]
+fn rust_macro_argument_calls_use_the_enclosing_holder_or_none() {
+    let source = concat!(
+        "rgtest!(sample, || { if !check() {} });\n",
+        "fn trial() {\n",
+        "    assert_eq!(check(), 0);\n",
+        "    tokens!(fn declare() {}, item, (1), not_call[0]);\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("rgtest", 1, 0, None),
+            ("check", 1, 25, None),
+            ("assert_eq", 3, 4, Some(("trial", 2, 5))),
+            ("check", 3, 15, Some(("trial", 2, 5))),
+            ("tokens", 4, 4, Some(("trial", 2, 5))),
+        ],
+    );
+    assert!(
+        role_sites(OracleLang::Rust, source, "check")
+            .unwrap()
+            .calls
+            .is_empty()
+    );
+}
+
+#[test]
 fn rust_leaf_declarations_leave_calls_to_their_containers() {
     let source = concat!(
         "mod shapes {\n",

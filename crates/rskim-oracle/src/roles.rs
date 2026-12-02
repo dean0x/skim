@@ -49,7 +49,9 @@
 //!   JavaScript), seen through the wrappers that pass the name on
 //!   (`scoped_identifier.name`, `field_expression.field`,
 //!   `member_expression.property`, `generic_function.function`,
-//!   `attribute.attribute`, `selector_expression.field`).
+//!   `attribute.attribute`, `selector_expression.field`). `call_sites` also
+//!   reads Rust call-shaped tokens in macro arguments. `role_sites` keeps the
+//!   explicit grammar-node criteria of the role-precision ratchet.
 //! - `import.<lang>.scm` captures `@import`, the import node: Rust
 //!   `use_declaration`; Python `import_statement` and `import_from_statement`;
 //!   TypeScript, TSX and JavaScript `import_statement` and an
@@ -172,7 +174,7 @@ pub fn call_sites(lang: OracleLang, source: &str) -> anyhow::Result<Vec<CallSite
     let mut scratch = OracleScratch::new();
     let tree = scratch.parse(lang, source)?;
     let mut calls = Vec::new();
-    oracle.visit(Role::Call, lang, &mut scratch, &tree, source, |_, node| {
+    let mut collect_call = |node: Node<'_>| {
         calls.push((
             node.start_byte(),
             CallSite {
@@ -183,7 +185,21 @@ pub fn call_sites(lang: OracleLang, source: &str) -> anyhow::Result<Vec<CallSite
             },
         ));
         Ok(())
+    };
+    oracle.visit(Role::Call, lang, &mut scratch, &tree, source, |_, node| {
+        collect_call(node)
     })?;
+    if lang == OracleLang::Rust {
+        let query = RUST_MACRO_CALLS
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        query.visit(&mut scratch, &tree, source, |_, node| {
+            if rust_macro_argument_callee(node) {
+                collect_call(node)?;
+            }
+            Ok(())
+        })?;
+    }
     let mut holders = Vec::new();
     oracle.visit(
         Role::Holder,
@@ -352,6 +368,17 @@ struct RoleOracle {
 static ORACLE: LazyLock<Result<RoleOracle, String>> =
     LazyLock::new(|| RoleOracle::new().map_err(|e| format!("{e:#}")));
 
+/// The Rust grammar (tree-sitter-rust 0.24.0) leaves macro arguments as token
+/// trees, not call expressions. Only `call_sites` uses these candidates.
+static RUST_MACRO_CALLS: LazyLock<Result<CompiledRole, String>> = LazyLock::new(|| {
+    let spec = RoleQuery {
+        role: Role::Call,
+        lang: OracleLang::Rust,
+        source: "(token_tree (identifier) @callee)",
+    };
+    compile_named(&spec, "Rust macro arguments".into()).map_err(|e| format!("{e:#}"))
+});
+
 impl RoleOracle {
     /// Compile every registered query.
     ///
@@ -461,32 +488,43 @@ impl RoleOracle {
         scratch: &mut OracleScratch,
         tree: &Tree,
         source: &str,
-        mut on_capture: impl FnMut(Capture, Node<'_>) -> anyhow::Result<()>,
+        on_capture: impl FnMut(Capture, Node<'_>) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        let compiled = self
-            .queries
+        self.queries
             .iter()
             .find(|q| q.role == role && q.lang == lang)
-            .ok_or_else(|| anyhow::anyhow!("no {} role query for {lang}", role.file_stem()))?;
+            .ok_or_else(|| anyhow::anyhow!("no {} role query for {lang}", role.file_stem()))?
+            .visit(scratch, tree, source, on_capture)
+    }
+}
+
+impl CompiledRole {
+    fn visit(
+        &self,
+        scratch: &mut OracleScratch,
+        tree: &Tree,
+        source: &str,
+        mut on_capture: impl FnMut(Capture, Node<'_>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         {
             let mut matches =
                 scratch
                     .cursor
-                    .matches(&compiled.query, tree.root_node(), source.as_bytes());
+                    .matches(&self.query, tree.root_node(), source.as_bytes());
             while let Some(m) = matches.next() {
                 for capture in m.captures {
                     let kind = usize::try_from(capture.index)
                         .ok()
-                        .and_then(|index| compiled.captures.get(index))
+                        .and_then(|index| self.captures.get(index))
                         .ok_or_else(|| {
                             anyhow::anyhow!(
                                 "role query {} matched capture {} it did not declare",
-                                compiled.file_name,
+                                self.file_name,
                                 capture.index
                             )
                         })?;
                     on_capture(*kind, capture.node)
-                        .with_context(|| format!("role query {}", compiled.file_name))?;
+                        .with_context(|| format!("role query {}", self.file_name))?;
                 }
             }
         }
@@ -494,7 +532,7 @@ impl RoleOracle {
             !scratch.cursor.did_exceed_match_limit(),
             "role query {} needed more than the oracle's match limit of {} in-progress \
              matches, so tree-sitter dropped matches",
-            compiled.file_name,
+            self.file_name,
             scratch.cursor.match_limit()
         );
         Ok(())
@@ -502,7 +540,10 @@ impl RoleOracle {
 }
 
 fn compile(spec: &RoleQuery) -> anyhow::Result<CompiledRole> {
-    let file_name = spec.file_name();
+    compile_named(spec, spec.file_name())
+}
+
+fn compile_named(spec: &RoleQuery, file_name: String) -> anyhow::Result<CompiledRole> {
     let query = Query::new(&spec.lang.grammar(), spec.source)
         .with_context(|| format!("compiling role query {file_name}"))?;
     let captures = query
@@ -536,6 +577,21 @@ fn compile(spec: &RoleQuery) -> anyhow::Result<CompiledRole> {
 // ============================================================================
 // Reading captures
 // ============================================================================
+
+/// Copy the token rule of `rskim/src/cmd/search/roles.rs::is_macro_argument_callee`.
+/// The query gives the identifier and its direct token-tree parent. Check
+/// the immediate siblings because query adjacency ignores anonymous tokens.
+fn rust_macro_argument_callee(node: Node<'_>) -> bool {
+    const DEFINITION_KEYWORDS: [&str; 6] = ["fn", "struct", "enum", "union", "trait", "type"];
+    let Some(next) = node.next_sibling() else {
+        return false;
+    };
+    next.kind() == "token_tree"
+        && next.child(0).is_some_and(|open| open.kind() == "(")
+        && !node
+            .prev_sibling()
+            .is_some_and(|prev| DEFINITION_KEYWORDS.contains(&prev.kind()))
+}
 
 /// Push the line of every site that one captured `node` gives for `name`.
 fn collect(
