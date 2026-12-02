@@ -447,6 +447,26 @@ fn rust_impl_method_holds_calls_but_impl_does_not() {
 }
 
 #[test]
+fn rust_nested_function_holds_its_calls_and_the_outer_function_holds_the_rest() {
+    let source = concat!(
+        "fn outer() {\n",
+        "    fn inner() {\n",
+        "        step();\n",
+        "    }\n",
+        "    after();\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("step", 3, 8, Some(("inner", 2, 4))),
+            ("after", 5, 4, Some(("outer", 1, 6))),
+        ],
+    );
+}
+
+#[test]
 fn rust_macro_argument_calls_use_the_enclosing_holder_or_none() {
     let source = concat!(
         "rgtest!(sample, || { if !check() {} });\n",
@@ -472,6 +492,15 @@ fn rust_macro_argument_calls_use_the_enclosing_holder_or_none() {
             .calls
             .is_empty()
     );
+}
+
+#[test]
+fn rust_macro_argument_definitions_are_not_calls() {
+    let source = concat!(
+        "tokens!(struct Record(u8), enum Choice(u8), union Value(u8), ",
+        "trait Service(u8), type Alias(u8));\n",
+    );
+    assert_call_sites(OracleLang::Rust, source, &[("tokens", 1, 0, None)]);
 }
 
 #[test]
@@ -560,6 +589,34 @@ fn last_holder_line_excludes_a_trailing_newline() {
     );
 }
 
+#[test]
+fn holder_last_line_respects_the_exclusive_end_point() {
+    let start = Point::new(4, 2);
+    assert_eq!(holder_last_line(start, Point::new(7, 0)).unwrap(), 7);
+    assert_eq!(holder_last_line(start, Point::new(7, 3)).unwrap(), 8);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "open holder ranges must nest")]
+fn assign_holders_rejects_crossing_ranges() {
+    let call = CallSite {
+        callee: "step".into(),
+        line: 1,
+        column: 2,
+        holder: None,
+    };
+    let holder = |name: &str| Holder {
+        name: name.into(),
+        first_line: 1,
+        last_line: 1,
+    };
+    assign_holders(
+        vec![(2, call)],
+        vec![(0..3, holder("a")), (1..4, holder("b"))],
+    );
+}
+
 const JS_FAMILY: [OracleLang; 3] = [
     OracleLang::JavaScript,
     OracleLang::Tsx,
@@ -574,6 +631,17 @@ fn js_family_top_level_arrow_const_holds_calls_but_file_scope_does_not() {
             lang,
             source,
             &[("start", 2, 4, Some(("run", 1, 3))), ("finish", 4, 0, None)],
+        );
+    }
+}
+
+#[test]
+fn js_family_top_level_destructured_bindings_do_not_hold_calls() {
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            "const { a } = launch();\n",
+            &[("launch", 1, 14, None)],
         );
     }
 }
@@ -682,9 +750,11 @@ fn every_role_query_names_the_grammar_version_cargo_lock_resolves() {
     let locked: BTreeMap<String, String> = locked_dependency_versions();
     let problems: Vec<String> = ROLE_QUERIES
         .iter()
-        .filter_map(|q| {
+        .map(|q| (q.file_name(), q))
+        .chain([("Rust macro arguments".into(), &RUST_MACRO_CALL_QUERY)])
+        .filter_map(|(name, q)| {
             grammar_header_problem(q.source, q.lang, &locked)
-                .map(|problem| format!("{}: {problem}", q.file_name()))
+                .map(|problem| format!("{name}: {problem}"))
         })
         .collect();
     assert!(

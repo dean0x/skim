@@ -368,15 +368,20 @@ struct RoleOracle {
 static ORACLE: LazyLock<Result<RoleOracle, String>> =
     LazyLock::new(|| RoleOracle::new().map_err(|e| format!("{e:#}")));
 
-/// The Rust grammar (tree-sitter-rust 0.24.0) leaves macro arguments as token
-/// trees, not call expressions. Only `call_sites` uses these candidates.
+/// The Rust grammar leaves macro arguments as token trees, not call
+/// expressions. Only `call_sites` uses these candidates.
+const RUST_MACRO_CALL_QUERY: RoleQuery = RoleQuery {
+    role: Role::Call,
+    lang: OracleLang::Rust,
+    source: "\
+; Rust macro argument call candidates.
+; Grammar: tree-sitter-rust 0.24.0.
+(token_tree (identifier) @callee)",
+};
+
 static RUST_MACRO_CALLS: LazyLock<Result<CompiledRole, String>> = LazyLock::new(|| {
-    let spec = RoleQuery {
-        role: Role::Call,
-        lang: OracleLang::Rust,
-        source: "(token_tree (identifier) @callee)",
-    };
-    compile_named(&spec, "Rust macro arguments".into()).map_err(|e| format!("{e:#}"))
+    compile_named(&RUST_MACRO_CALL_QUERY, "Rust macro arguments".into())
+        .map_err(|e| format!("{e:#}"))
 });
 
 impl RoleOracle {
@@ -640,6 +645,12 @@ fn assign_holders(
                 break;
             };
             if holder.0.contains(byte) {
+                debug_assert!(
+                    open.last().is_none_or(|(bytes, _)| {
+                        bytes.start <= holder.0.start && holder.0.end <= bytes.end
+                    }),
+                    "open holder ranges must nest"
+                );
                 open.push(holder);
             }
         }
