@@ -736,3 +736,80 @@ Each line lists its innermost named declaration and inclusive range.
 | `emit_result` | `crates/rskim/src/cmd/test/pytest.rs` | 83 → `run` 45–124; 1003 → `test_emit_result_passthrough_returns_written` 993–1010; 1027 → `test_emit_result_full_returns_written` 1015–1034 |
 
 No call in the table has a `module` holder. All other tasks have no frozen call sites.
+
+### ripgrep
+
+Use `PIN=4519153e5e461527f4bca45b042fff45c4ec6fb9` and the ripgrep corpus as `<clone>`.
+Both the pin and `HEAD` resolve to that SHA.
+Use the environment in **Git commands**.
+
+```sh
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -cwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -nwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' show "${PIN}:$PATH_IN_CORPUS"
+```
+
+For each name, the sum from `-cwF` equals the line count from `-nwF`.
+Zero hits means grep exit 1. All other entries have grep exit 0.
+Use each path in the tables for `show`. Each span includes both end lines.
+Start each Rust span at the declaration, not at a preceding attribute or doc line.
+
+#### New tasks
+
+| `NAME` | Class and split | Hits | Hand read |
+|---|---|---:|---|
+| `context_sherlock_invert1` | Lookup, held out | 1 | `crates/searcher/src/searcher/glue.rs:877–929`: one test function. Line 876 is its attribute. |
+| `human_readable_usize` | Lookup, held out | 3 | `crates/core/flags/defs.rs:7606–7612`: one function. Lines 1539 and 5800 call it. |
+| `WalkEvent` | Lookup, held out | 10 | `crates/ignore/src/walk.rs:1180–1184`: one enum. The other sites are variant uses, type uses and a comment at 1140. |
+| `roundtrip_err` | Multi-location, held out | 10 | `crates/regex/src/strip.rs:136–138`: one function. All nine `NAME(` matches at 160–168 are in `assert!` token trees. Keep them as `ref` sites, with no call holders. |
+| `line_ranges` | Multi-location, held out | 6 | `crates/searcher/src/lines.rs`: definition at 225–232. Five tests call it on the lines in the holder table. |
+| `file_type` | Clash, held out | 22 | Three definitions, 17 calls, one macro argument and one doc line. See the file checks below. |
+| `address` | No-answer, held out | 1 | Comment or doc. `README.md:531` is prose. This name has the lowest no-answer key. |
+| `popular` | No-answer, seen | 4 | Comment or doc. `CHANGELOG.md:1073`, `GUIDE.md:639` and `README.md:9` are prose. `crates/ignore/src/default_types.rs:3` is a Rust doc comment. |
+| `context_sherlock_inveat1` | No-answer, seen | 0 | One-letter variant. Replace `r` in `invert` with `a`. The source declaration is `crates/searcher/src/searcher/glue.rs:877`. |
+| `human_rradable_usize` | No-answer, seen | 0 | One-letter variant. Replace the first `e` in `readable` with `r`. The source declaration is `crates/core/flags/defs.rs:7606`. |
+| `test_install_regex_parse` | No-answer, seen | 0 | Other corpus. Use the same commands with the skim clone and pin `b8a0a79463382347820f1c2572bde37b68e87c76`. That pin has three test declarations: `crates/rskim/src/cmd/pkg/npm/install.rs:180`, `crates/rskim/src/cmd/pkg/pip.rs:351` and `crates/rskim/src/cmd/pkg/pnpm.rs:344`. |
+
+| `file_type` path | Hits | Hand read |
+|---|---:|---|
+| `crates/cli/src/lib.rs` | 1 | Line 204 calls the standard-library metadata method. |
+| `crates/core/haystack.rs` | 3 | Lines 144 and 158 call the `ignore::DirEntry` method. Line 74 is inside `log::debug!` and is not a callee node. |
+| `crates/grep/examples/simplegrep.rs` | 1 | Line 55 calls the `walkdir::DirEntry` method. |
+| `crates/ignore/src/dir.rs` | 1 | Line 262 calls the standard-library metadata method inside a closure. |
+| `crates/ignore/src/walk.rs` | 16 | Definitions: `DirEntry` at 67, `DirEntryInner` at 188 and `DirEntryRaw` at 305. Line 2000 is a doc comment. The 12 call lines are in the holder table. |
+
+Some calls resolve to methods outside the three frozen definitions.
+Use `split = "none"` and mark all calls `unassigned`.
+
+#### Holders
+
+Set `NAME` to the query in the table below and use both grep commands above.
+For each holder row, use its path as `PATH_IN_CORPUS` for `show`.
+Use the seen call sites from the golden file, not every grep hit.
+
+| Task | `NAME` | Whole-word hits | Holder rows |
+|---|---|---:|---:|
+| `ripgrep-R01` | `has_exceeded_match_limit` | 8 | 7 |
+| `ripgrep-R02` | `find_iter_at_in_context` | 10 | 3 |
+| `ripgrep-R03` | `cmd_exists` | 13 | 11 |
+| `ripgrep-D01` | `trim_ascii_prefix` | 9 | 6 |
+| `roundtrip_err` | `roundtrip_err` | 10 | 0 |
+| `line_ranges` | `line_ranges` | 6 | 5 |
+| `file_type` | `file_type` | 22 | 17 |
+
+| Task | `PATH_IN_CORPUS` | Hand read: call line → holder name and range |
+|---|---|---|
+| `ripgrep-R01` | `crates/searcher/src/searcher/core.rs` | 128 → `find` 124–139; 145 → `shortest_match` 141–153; 284 → `after_context_by_line` 276–309; 340 → `match_by_line_slow` 330–383; 422 → `match_by_line_fast` 385–427; 468 → `match_by_line_fast_invert` 430–473; 485 → `find_by_line_fast` 476–519 |
+| `ripgrep-R02` | `crates/printer/src/json.rs` | 661 → `record_matches` 647–680 |
+| `ripgrep-R02` | `crates/printer/src/standard.rs` | 716 → `record_matches` 698–735 |
+| `ripgrep-R02` | `crates/printer/src/summary.rs` | 649 → `matched` 633–677 |
+| `ripgrep-R03` | `tests/misc.rs` | 848, 863, 881, 896, 911, 926, 941, 956, 971, 986 and 1001 → `module`. Each golden call is in a top-level `rgtest!` invocation. `tests/macros.rs:2–15` defines `rgtest!`; its expansion does not supply a source declaration at the call site. |
+| `ripgrep-D01` | `crates/printer/src/standard.rs` | 1053 → `sink_slow_multi_line` 1029–1062; 1075 → `sink_slow_multi_line_only_matching` 1064–1113; 1137 → `sink_slow_multi_per_match` 1115–1170; 1198 → `write_line` 1192–1217; 1231 → `write_colored_line` 1219–1239; 1587 → `trim_ascii_prefix` 1582–1588 |
+| `line_ranges` | `crates/searcher/src/lines.rs` | 253 → `line_locate` 251–288; 348 → `preceding_lines_sherlock` 346–380; 385 → `preceding_lines_short` 383–425; 430 → `preceding_lines_empty1` 428–445; 450 → `preceding_lines_empty2` 448–465 |
+| `file_type` | `crates/cli/src/lib.rs` | 204 → `imp` 174–216. This Unix helper is inside `is_readable_stdin`. |
+| `file_type` | `crates/core/haystack.rs` | 144 → `is_dir` 143–154; 158 → `is_file` 157–159 |
+| `file_type` | `crates/grep/examples/simplegrep.rs` | 55 → `search` 32–69 |
+| `file_type` | `crates/ignore/src/dir.rs` | 262 → `add_child_path` 258–350. The closure is not a declaration. |
+| `file_type` | `crates/ignore/src/walk.rs` | 68 → `file_type` 67–69; 192 and 193 → `file_type` 188–195; 228 → `is_dir` 227–229; 326 → `from_entry` 322–331; 393 → `from_path` 384–398; 412 → `from_path` 401–417; 1474 → `is_symlink` 1473–1475; 1752 → `generate_work` 1731–1801; 2007, 2010 and 2013 → `walkdir_is_dir` 2006–2014 |
+
+The 49 holder rows include 11 `module` holders. All other tasks have no frozen call sites.
