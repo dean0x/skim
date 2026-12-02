@@ -8,14 +8,17 @@ fn reject(before: &str, after: &str, reason: &str) {
     let result = ToolPins::parse(&PIN_TEXT.replacen(before, after, 1));
     assert!(
         matches!(result, Err(e) if e.to_string().contains(reason)),
-        "{reason}"
+        "{before}: {reason}"
     );
 }
 
 #[test]
 fn real_pins_cover_every_arm_and_platform() {
     let pins = ToolPins::load().unwrap();
-    assert_eq!(ToolArm::ALL.len(), 4);
+    assert_eq!(
+        ToolArm::ALL.map(ToolArm::name),
+        ["rg", "ast-grep", "probe", "fff"]
+    );
     for platform in [Platform::LinuxX86_64, Platform::MacosAarch64] {
         for arm in ToolArm::ALL {
             let target = match (platform, arm) {
@@ -135,8 +138,20 @@ fn rejects_unknown_archive_suffix() {
 }
 
 #[test]
-fn rejects_bare_asset_for_archive_arm() {
-    reject(".tar.gz\"", "\"", "unsupported archive suffix");
+fn rejects_bare_asset_for_each_archive_arm() {
+    let pins = ToolPins::load().unwrap();
+    for (arm, suffix) in [
+        (ToolArm::Rg, ".tar.gz"),
+        (ToolArm::AstGrep, ".zip"),
+        (ToolArm::Probe, ".tar.gz"),
+    ] {
+        let url = pins.pin(arm, Platform::LinuxX86_64).url();
+        reject(
+            url,
+            url.strip_suffix(suffix).unwrap(),
+            "unsupported archive suffix",
+        );
+    }
 }
 
 #[test]
