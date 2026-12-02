@@ -1,11 +1,11 @@
 //! Bounded filesystem snapshots. Never change modes through a symbolic link.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, Metadata, OpenOptions, Permissions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs::{self, File, Metadata, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_ENTRIES: usize = 65_536;
@@ -122,14 +122,8 @@ impl Journal {
             bytes.len() <= MAX_JOURNAL_BYTES,
             "mode journal exceeds limit"
         );
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        Ok(())
+        write_synced_journal(path, |file| file.write_all(&bytes))
+            .with_context(|| format!("cannot publish mode journal {}", path.display()))
     }
 
     pub(super) fn read(path: &Path) -> Result<Self> {
@@ -181,6 +175,19 @@ impl Journal {
         ensure!(ok, RESTORE_ERROR);
         Ok(())
     }
+}
+
+/// Publish only a complete journal. Keep any journal from a prior run.
+fn write_synced_journal(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<()> {
+    let parent = path.parent().context("missing mode journal parent")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    write(temp.as_file_mut())?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)?;
+    Ok(())
 }
 
 fn valid_path(path: &Path) -> bool {
@@ -320,4 +327,58 @@ fn directory_digest(path: &Path, samples_only: bool) -> Result<[u8; 32]> {
         }
     }
     Ok(hash.finalize().into())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_journal_write_leaves_no_final_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modes");
+
+        let result = write_synced_journal(&path, |file| {
+            file.write_all(b"partial journal")?;
+            Err(std::io::Error::other("write stopped"))
+        });
+
+        assert_eq!(result.unwrap_err().to_string(), "write stopped");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn journal_read_rejects_invalid_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("clone");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), b"config").unwrap();
+        let path = dir.path().join("modes");
+        let journal = Journal::capture(&root).unwrap();
+        journal.write(&path).unwrap();
+        assert!(Journal::read(&path).is_ok());
+        let baseline = fs::read(&path).unwrap();
+        let mut accepted = Vec::new();
+
+        for case in ["parent path", "absolute path", "order", "mode"] {
+            let mut journal: Journal = serde_json::from_slice(&baseline).unwrap();
+            match case {
+                "parent path" => journal.entries[1].path = "../outside".into(),
+                "absolute path" => journal.entries[1].path = "/absolute".into(),
+                "order" => journal.entries.swap(1, 2),
+                "mode" => journal.entries[1].mode = MODE_BITS + 1,
+                _ => unreachable!(),
+            }
+            fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+            if Journal::read(&path).is_ok() {
+                accepted.push(case);
+            }
+        }
+
+        assert!(
+            accepted.is_empty(),
+            "accepted invalid entries: {accepted:?}"
+        );
+    }
 }

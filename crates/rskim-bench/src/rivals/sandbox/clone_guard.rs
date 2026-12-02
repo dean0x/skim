@@ -3,7 +3,7 @@ mod tree;
 
 use super::RivalSandbox;
 use crate::scoreboard::corpus::{CorpusSource, CorpusSpec, materialize_verified};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rskim_research::clone::{
     PinnedCloneState, create_pinned_history_clone_with, output_with_timeout_capped,
     verify_pinned_clone_with,
@@ -74,7 +74,9 @@ impl<'a> CloneGuard<'a> {
             .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
         let ownership_path = sidecar("rivals-owner");
         let journal_path = sidecar("rivals-modes");
-        recover(&root, &journal_path)?;
+        recover(&root, &journal_path, |journal| {
+            check_post_arm(&root, journal, spec, sandbox)
+        })?;
         let owned = is_owned(&root, &ownership_path)?;
 
         let source = RivalSource {
@@ -114,16 +116,12 @@ impl<'a> CloneGuard<'a> {
     }
 
     pub fn finish(mut self) -> Result<()> {
-        self.journal.restore(&self.root)?;
+        self.journal
+            .restore(&self.root)
+            .with_context(|| recovery_help(&self.root, &self.journal_path))?;
         self.restored = true;
-        self.journal.digests.compare(&self.root)?;
-        check_fresh(&self.root, &self.spec.url, self.sandbox)?;
-        ensure!(
-            verify(&self.root, self.spec, self.sandbox)?.is_reusable(),
-            "pinned clone changed"
-        );
-        fs::remove_file(&self.journal_path)?;
-        Ok(())
+        check_post_arm(&self.root, &self.journal, self.spec, self.sandbox)?;
+        remove_journal(&self.journal_path)
     }
 }
 
@@ -136,18 +134,53 @@ impl Drop for CloneGuard<'_> {
     }
 }
 
-fn recover(root: &Path, path: &Path) -> Result<()> {
+fn check_post_arm(
+    root: &Path,
+    journal: &Journal,
+    spec: &CorpusSpec,
+    sandbox: &RivalSandbox,
+) -> Result<()> {
+    journal.digests.compare(root)?;
+    check_fresh(root, &spec.url, sandbox)?;
+    ensure!(
+        verify(root, spec, sandbox)?.is_reusable(),
+        "pinned clone changed"
+    );
+    Ok(())
+}
+
+fn recovery_help(root: &Path, path: &Path) -> String {
+    format!(
+        "cannot use mode journal {}; restore write permission in {}, then remove the clone folder and this journal",
+        path.display(),
+        root.display()
+    )
+}
+
+fn recover(root: &Path, path: &Path, check: impl FnOnce(&Journal) -> Result<()>) -> Result<()> {
+    let help = || recovery_help(root, path);
     match fs::symlink_metadata(path) {
         Ok(_) => {
             // The journal authorizes mode recovery only. It does not authorize
             // replacement of a clone without the separate ownership record.
-            Journal::read(path)?.restore(root)?;
-            fs::remove_file(path)?;
-            bail!("previous run did not finish; modes restored, digests not proven");
+            match root.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return remove_journal(path),
+                Err(e) => return Err(e).with_context(help),
+                Ok(_) => {}
+            }
+            let journal = Journal::read(path).with_context(help)?;
+            journal.restore(root).with_context(help)?;
+            check(&journal).with_context(help)?;
+            remove_journal(path)?;
+            bail!("previous run did not finish; modes restored and clone verified");
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => bail!("mode journal unavailable"),
+        Err(e) => Err(e).with_context(help),
     }
+}
+
+fn remove_journal(path: &Path) -> Result<()> {
+    fs::remove_file(path).with_context(|| format!("cannot remove mode journal {}", path.display()))
 }
 
 fn identity(root: &Path) -> Result<Option<String>> {
@@ -205,7 +238,21 @@ impl RivalSource<'_> {
                 Err(e) if !self.owned => return Err(e),
                 Err(_) => true,
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::remove_file(self.owner) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(e).with_context(|| {
+                            format!(
+                                "cannot remove stale ownership record {}",
+                                self.owner.display()
+                            )
+                        });
+                    }
+                }
+                false
+            }
             Err(e) => return Err(e.into()),
         };
         let parent = self
@@ -234,10 +281,24 @@ impl RivalSource<'_> {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(self.owner)?;
-        record.write_all(id.as_bytes())?;
-        record.sync_all()?;
-        fs::rename(clone, self.root)?;
+            .open(self.owner)
+            .with_context(|| format!("cannot reserve {}", self.owner.display()))?;
+        let install = (|| -> Result<()> {
+            record
+                .write_all(id.as_bytes())
+                .and_then(|()| record.sync_all())
+                .with_context(|| {
+                    format!("cannot save ownership record {}", self.owner.display())
+                })?;
+            fs::rename(clone, self.root)
+                .with_context(|| format!("cannot install clone {}", self.root.display()))
+        })();
+        if let Err(error) = install {
+            fs::remove_file(self.owner).with_context(|| {
+                format!("after {error:#}, cannot remove {}", self.owner.display())
+            })?;
+            return Err(error);
+        }
         Ok(self.root.into())
     }
 }
@@ -507,10 +568,24 @@ mod tests {
             .unwrap();
         assert_error(
             CloneGuard::enter(parent.path(), &spec, &sandbox),
-            "previous run did not finish; modes restored, digests not proven",
+            "previous run did not finish; modes restored and clone verified",
         );
         assert_eq!(mode(&config), before);
         assert!(!journal.exists());
+    }
+
+    #[test]
+    fn recovery_discards_journal_when_clone_is_gone() {
+        let clone = fixture();
+        let root = clone.path().canonicalize().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modes");
+        Journal::capture(&root).unwrap().write(&path).unwrap();
+        clone.close().unwrap();
+
+        recover(&root, &path, |_| bail!("absent clone must not be checked")).unwrap();
+
+        assert!(!path.exists());
     }
 
     #[test]
@@ -548,10 +623,15 @@ mod tests {
                 journal.as_object_mut().unwrap().remove("root_identity");
             }
             fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
-            let result = recover(&root, &path);
+            let result = recover(&root, &path, |_| {
+                bail!("invalid journal must not be checked")
+            });
             let actual = serde_json::to_value(Journal::capture(&root).unwrap()).unwrap();
             pending.restore(&root).unwrap();
-            assert_error(result, reason);
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains(reason), "{error}");
+            assert!(error.contains(path.to_str().unwrap()), "{error}");
+            assert!(error.contains("restore write permission"), "{error}");
             assert_eq!(actual, protected);
             assert!(path.is_file());
             pending.make_read_only(&root).unwrap();
@@ -600,7 +680,15 @@ mod tests {
             )
             .unwrap();
             assert_error(guard.finish(), reason);
-            assert!(dir.path().join("corpus.rivals-modes").exists());
+            let journal = dir.path().join("corpus.rivals-modes");
+            let baseline = fs::read(&journal).unwrap();
+            for _ in 0..2 {
+                let error = CloneGuard::enter(dir.path(), &spec, &sandbox)
+                    .err()
+                    .unwrap();
+                assert!(format!("{error:#}").contains(reason), "{error:#}");
+                assert_eq!(fs::read(&journal).unwrap(), baseline);
+            }
         }
     }
 
@@ -621,9 +709,18 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_file(root.join("source.rs")).unwrap();
         symlink(&outside, root.join("source.rs")).unwrap();
-        assert_error(guard.finish(), "clone modes not restored");
+        let journal = parent.path().join("corpus.rivals-modes");
+        for result in [
+            guard.finish(),
+            CloneGuard::enter(parent.path(), &spec, &sandbox).map(|_| ()),
+        ] {
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("clone modes not restored"), "{error}");
+            assert!(error.contains(journal.to_str().unwrap()), "{error}");
+            assert!(error.contains("restore write permission"), "{error}");
+        }
         assert_eq!(mode(&outside), original_mode);
-        assert!(parent.path().join("corpus.rivals-modes").exists());
+        assert!(journal.is_file());
     }
 
     #[test]
@@ -645,6 +742,94 @@ mod tests {
         );
         assert!(root.is_dir());
         assert!(!parent.path().join("corpus.rivals-modes").exists());
+    }
+
+    fn stage_fixture(path: &Path, sandbox: &RivalSandbox, origin: &FixtureRepo) -> Result<()> {
+        let root = clone_fixture(path.parent().unwrap(), sandbox, origin)?;
+        Ok(fs::rename(root, path)?)
+    }
+
+    #[test]
+    fn missing_clone_replaces_stale_owner_record() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = parent.path().join("corpus");
+        let owner = parent.path().join("corpus.rivals-owner");
+        fs::write(&owner, "stale").unwrap();
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: false,
+            sandbox: &sandbox,
+        };
+
+        source
+            .materialize_with(&spec, |path| stage_fixture(path, &sandbox, &origin))
+            .unwrap();
+
+        assert!(is_owned(&root, &owner).unwrap());
+    }
+
+    #[test]
+    fn failed_clone_install_removes_reservation_and_allows_retry() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = parent.path().join("corpus");
+        let owner = parent.path().join("corpus.rivals-owner");
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: false,
+            sandbox: &sandbox,
+        };
+        let blocker = root.join("blocker");
+        let error = source
+            .materialize_with(&spec, |path| {
+                stage_fixture(path, &sandbox, &origin)?;
+                fs::create_dir_all(&root)?;
+                Ok(fs::write(&blocker, "keep")?)
+            })
+            .unwrap_err();
+
+        assert!(!owner.exists());
+        assert!(format!("{error:#}").contains(&format!("cannot install clone {}", root.display())));
+        assert_eq!(fs::read_to_string(&blocker).unwrap(), "keep");
+        fs::remove_dir_all(&root).unwrap();
+        source
+            .materialize_with(&spec, |path| stage_fixture(path, &sandbox, &origin))
+            .unwrap();
+        assert!(is_owned(&root, &owner).unwrap());
+    }
+
+    #[test]
+    fn failed_reservation_keeps_existing_owner_record() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = parent.path().join("corpus");
+        let owner = parent.path().join("corpus.rivals-owner");
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: false,
+            sandbox: &sandbox,
+        };
+
+        let error = source
+            .materialize_with(&spec, |path| {
+                stage_fixture(path, &sandbox, &origin)?;
+                Ok(fs::write(&owner, "existing")?)
+            })
+            .unwrap_err();
+
+        assert!(format!("{error:#}").contains(&format!("cannot reserve {}", owner.display())));
+        assert_eq!(fs::read_to_string(&owner).unwrap(), "existing");
+        assert!(!root.exists());
     }
 
     #[test]
