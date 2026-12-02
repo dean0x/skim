@@ -175,6 +175,30 @@ fn rg_reads_match_and_checks_summary() {
 }
 
 #[test]
+fn rg_rejects_begin_on_no_match_exit() {
+    let begin = r#"{"type":"begin","data":{"path":{"text":"a.rs"}}}"#;
+    let end = r#"{"type":"end","data":{"path":{"text":"a.rs"}}}"#;
+    for (prefix, expected) in [
+        (String::new(), Ok(Vec::new())),
+        (
+            format!("{begin}\n{end}\n"),
+            Err(ArmError::Parse { byte: 0 }),
+        ),
+    ] {
+        assert_eq!(
+            parse(
+                Arm::Rg,
+                Class::Multi,
+                Some(1),
+                &format!("{prefix}{RG_EMPTY}"),
+                &[]
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
 fn rg_bounds_base64_before_decode() {
     let encoded = "YWFh".repeat(MAX_BASE64_BYTES / 4 + 1);
     let begin = "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"a.rs\"}}}\n";
@@ -262,6 +286,48 @@ fn compact_groups_cannot_exceed_the_site_cap() {
         parse(Arm::Skim, Class::Clash, Some(0), &text, &[]),
         Err(ArmError::Parse { byte: header.len() })
     );
+}
+
+#[test]
+fn parse_output_rejects_a_cap_hit_before_reading_valid_sites() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    use rskim_research::clone::{CapHit, OutputStream};
+
+    use crate::scoreboard::{
+        test_support::FixtureRepo,
+        universe::{GitIsolation, text_universe},
+    };
+
+    let repo = FixtureRepo::new();
+    repo.write("a.rs", "foo()\n");
+    let root = repo.root().canonicalize().unwrap();
+    let universe = text_universe(&root, &GitIsolation::new(repo.home())).unwrap();
+    let invocation = Invocation::new(Arm::Probe, Class::Clash, Language::Rust, "foo").unwrap();
+    let output = CappedOutput {
+        status: ExitStatus::from_raw(0),
+        stdout: b"a.rs:1:foo()\n".to_vec(),
+        stderr: Vec::new(),
+        cap_hit: None,
+    };
+
+    let parsed = parse_output(&invocation, &root, &universe, &output).unwrap();
+    assert_eq!(parsed.answer.items.len(), 1);
+    let site = &parsed.answer.items[0];
+    assert_eq!((site.path.as_str(), site.line), ("a.rs", 1));
+
+    let capped = CappedOutput {
+        cap_hit: Some(CapHit {
+            stream: OutputStream::Stdout,
+            limit: output.stdout.len(),
+        }),
+        ..output
+    };
+    assert!(matches!(
+        parse_output(&invocation, &root, &universe, &capped),
+        Err(ArmError::OutputCap)
+    ));
 }
 
 #[test]
@@ -451,6 +517,27 @@ fn skim_reads_module_holder_assignment_and_definition_name_line() {
 }
 
 #[test]
+fn skim_accepts_octal_path_escapes_and_rejects_invalid_escapes() {
+    let calls = "calls: 1 line in 1 file\n";
+    let total = "total: 1 line in 1 file, all listed or counted; 1 files searched, 0 left out\n";
+    let paths = ["a\u{1}b.rs", "a9.rs", r"a\9.rs"];
+    for (quoted, expected) in [
+        (r#""a\001b.rs""#, Ok(vec![("a\u{1}b.rs".into(), 3)])),
+        (r#""a\9.rs""#, Err(ArmError::Parse { byte: calls.len() })),
+    ] {
+        let text = format!("{calls}{quoted}:3: [top] foo()\n{total}");
+        let result =
+            with_paths(Arm::Skim, Class::Clash, Some(0), &text, &[], &paths).map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| (item.path, item.line))
+                    .collect::<Vec<_>>()
+            });
+        assert_eq!(result, expected, "{quoted}");
+    }
+}
+
+#[test]
 fn skim_noncompact_paths_do_not_remove_an_assignment_suffix() {
     let lines = "calls: 1 line in 1 file\n";
     let total = "total: 1 line in 1 file, all listed or counted; 2 files searched, 0 left out\n";
@@ -492,6 +579,54 @@ fn skim_reads_compact_path_groups_and_requires_a_total() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn skim_total_cannot_be_smaller_than_the_listed_site_count() {
+    let prefix = "def a.rs:1-1: fn foo()\ncalls: 1 line in 1 file\na.rs:3: [top] foo()\n";
+    for (total, expected) in [
+        ("2 lines", Ok(2)),
+        ("1 line", Err(ArmError::Parse { byte: prefix.len() })),
+    ] {
+        let text = format!(
+            "{prefix}total: {total} in 1 file, all listed or counted; 1 files searched, 0 left out\n"
+        );
+        assert_eq!(
+            parse(Arm::Skim, Class::Clash, Some(0), &text, &[]).map(|sites| sites.len()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn skim_lookup_requires_a_marker_within_the_body_line_cap() {
+    let header = "def a.rs:1-450:\n";
+    let line = "    step();\n";
+    let total = "total: 1 line in 1 file, all listed or counted; 1 files searched, 0 left out\n";
+    let cap_byte = header.len() + 200 * line.len();
+    // Match the exact text in skim's def_line_cap_reserves_space_for_the_exact_hidden_count.
+    for (lines, marker, expected) in [
+        (
+            199,
+            "[skim] lines elided beyond 199 of 450 — use skim FILE --symbol NAME\n",
+            Ok(vec![Some(Span {
+                first: 1,
+                last: 450,
+                delivered_at: None,
+            })]),
+        ),
+        (200, "", Err(ArmError::Parse { byte: cap_byte })),
+        (
+            200,
+            "[skim] lines elided beyond 200 of 450 — use skim FILE --symbol NAME\n",
+            Err(ArmError::Parse { byte: cap_byte }),
+        ),
+    ] {
+        let text = format!("{header}{}{marker}{total}", line.repeat(lines));
+        let result = parse(Arm::Skim, Class::Lookup, Some(0), &text, &[])
+            .map(|sites| sites.into_iter().map(|site| site.span).collect::<Vec<_>>());
+        assert_eq!(result, expected, "{lines} body lines before {marker:?}");
+    }
 }
 
 #[test]
