@@ -340,6 +340,7 @@ pub(in crate::cmd) fn parse_number(
     min: u64,
     max: u64,
 ) -> Result<u64, UsageError> {
+    debug_assert!(min <= max);
     match raw.parse::<u64>() {
         Ok(n) if (min..=max).contains(&n) => Ok(n),
         _ => Err(UsageError::new(format!(

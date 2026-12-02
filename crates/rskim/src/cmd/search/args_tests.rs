@@ -66,6 +66,13 @@ fn pattern_of(flags: &QueryFlags) -> (&str, bool) {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "min <= max")]
+fn number_bounds_must_be_in_order() {
+    let _ = parse_number("--limit", "1", 2, 1);
+}
+
 // ============================================================================
 // Help and the help text
 // ============================================================================
