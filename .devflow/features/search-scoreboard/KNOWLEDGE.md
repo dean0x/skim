@@ -1,9 +1,9 @@
 ---
 feature: search-scoreboard
 name: Search scoreboard (quality gate) and the role oracle
-description: "Use when you run the search gate, fix CI failures, freeze queries or lookups, change an oracle or corpus pin, or bless results. Keywords: scoreboard, lookup.def_text, HARD, RATCHET, baseline.json, SEARCH_PATHS."
+description: "Use when you run the search gate or the rivals report, fix CI failures, freeze tasks, change an oracle or pin, or bless results. Keywords: scoreboard, rivals, lookup.def_text, HARD, RATCHET, baseline.json, SEARCH_PATHS."
 category: domain-knowledge
-directories: [crates/rskim-bench/src/scoreboard/, crates/rskim-bench/src/bin/scoreboard.rs, crates/rskim-bench/scoreboard/, crates/rskim-bench/tests/scoreboard.rs, crates/rskim-oracle/, crates/rskim-research/src/clone.rs, .github/workflows/ci.yml]
+directories: [crates/rskim-bench/src/scoreboard/, crates/rskim-bench/src/bin/scoreboard.rs, crates/rskim-bench/src/rivals/, crates/rskim-bench/src/bin/rivals.rs, crates/rskim-bench/scoreboard/, crates/rskim-bench/tests/scoreboard.rs, crates/rskim-oracle/, crates/rskim-research/src/clone.rs, .github/workflows/ci.yml, .github/workflows/rivals.yml]
 referencedFiles:
   - crates/rskim-bench/src/scoreboard/pipeline.rs
   - crates/rskim-bench/src/scoreboard/runner.rs
@@ -21,9 +21,13 @@ referencedFiles:
   - crates/rskim-bench/tests/independence.rs
   - crates/rskim-bench/scoreboard/known_failures.toml
   - crates/rskim-research/src/clone.rs
+  - crates/rskim-bench/src/bin/rivals.rs
+  - crates/rskim-bench/src/rivals/pipeline.rs
+  - crates/rskim-bench/src/rivals/sandbox/clone_guard.rs
   - .github/workflows/ci.yml
+  - .github/workflows/rivals.yml
 created: 2026-09-25
-updated: 2026-11-29
+updated: 2026-12-02
 ---
 
 # Search scoreboard (quality gate) and the role oracle
@@ -47,6 +51,11 @@ dog-food campaign as the standing gate. Manual dog-food remains only where the s
 The runbook is `crates/rskim-bench/scoreboard/README.md`. This file covers what it does not spell out: how the pieces
 couple across the crates, which invariant is enforced where, and the traps.
 
+The `rivals` module and `rivals` bin use the optional `rivals` feature. They produce an INFO report, not a merge gate.
+The runbook is `crates/rskim-bench/scoreboard/rivals/README.md`.
+The fresh-clone check verifies the Git config, origin, hooks and object paths before in-clone Git commands run.
+It applies to new and reused clones. The clone guard verifies the tree and control digests again before report publication.
+
 ## Rules
 
 - **KB-INV-1** Nothing on the scoring path imports skim code. `rskim-bench` depends on `rskim-research` and
@@ -63,6 +72,7 @@ couple across the crates, which invariant is enforced where, and the traps.
 - **KB-INV-5** A check whose data the page does not state fails. It never passes by default.
 - **KB-INV-6** `SEARCH_PATHS` is one list in three places: `ci.yml`, the scoreboard README "CI" section and CLAUDE.md.
   Edit all three together.
+- **KB-INV-7** Rivals never writes golden files, the known-failures ledger or the baseline. It uses a separate clone folder, `.bench-corpus/rivals`.
 - **KB-AP-1** Do not bless without reading the failure. "Bless required" means look. A vague `--accept-regression`
   leaves a permanent, unhelpful `accepted_regressions[]` record.
 - **KB-AP-2** Do not ledger a failure without a filed ticket or with guessed ids. Copy the exact ids from `report.json`.

@@ -7,6 +7,8 @@ share no code with skim's search code. It also compares ranking with naive basel
 It is the **required merge gate for search PRs** (owner decision 2026-09-25, SEARCH-ADR-007 amendment). In CI it is the
 `Search Scoreboard` job in `.github/workflows/ci.yml`.
 
+For the separate INFO report, see the [rivals runbook](rivals/README.md).
+
 - Code: `crates/rskim-bench/src/scoreboard/`. The binary is `src/bin/scoreboard.rs`. The offline tests are
   `tests/scoreboard.rs` (a stub skim, a fixture corpus, no network).
 - The role oracle is its own crate, `crates/rskim-oracle/` (`src/roles.rs`). It finds where a name is defined, called
