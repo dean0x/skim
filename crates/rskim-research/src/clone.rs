@@ -1622,6 +1622,10 @@ mod tests {
             .unwrap();
 
         assert!(err.to_string().contains("capped sleeper timed out"));
+        assert_eq!(
+            err.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::TimedOut)
+        );
         assert!(
             elapsed < Duration::from_secs(4),
             "returned after {elapsed:?}"

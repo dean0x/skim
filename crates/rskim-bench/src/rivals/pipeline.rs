@@ -251,18 +251,39 @@ impl CorpusTrials<'_> {
                             Err(error) => Err(error),
                         }
                     }
-                    Err(error)
-                        if error
-                            .downcast_ref::<io::Error>()
-                            .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut) =>
-                    {
-                        Err(ArmError::Timeout)
-                    }
-                    Err(error) => return Err(error).context("arm execution failed"),
+                    Err(error) => match capture_arm_error(&error) {
+                        Some(error) => Err(error),
+                        None => return Err(error).context("arm execution failed"),
+                    },
                 };
                 trials.push(Trial::new(case.clone(), arm, outcome, duration).with_rg_scope(scope));
             }
         }
         Ok(())
+    }
+}
+
+/// Keep a trial timeout in the report. Other capture errors stop the run.
+fn capture_arm_error(error: &anyhow::Error) -> Option<ArmError> {
+    (error.downcast_ref::<io::Error>()?.kind() == io::ErrorKind::TimedOut)
+        .then_some(ArmError::Timeout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_timed_out_io_error_produces_a_timeout_row() {
+        let timeout = io::Error::from(io::ErrorKind::TimedOut).into();
+        let arm_error = capture_arm_error(&timeout);
+        assert_eq!(arm_error, Some(ArmError::Timeout));
+        assert_eq!(
+            arm_error.map(|error| error.to_string()).as_deref(),
+            Some("timeout")
+        );
+
+        let other = io::Error::new(io::ErrorKind::PermissionDenied, "tool timed out").into();
+        assert_eq!(capture_arm_error(&other), None);
     }
 }
