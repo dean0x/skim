@@ -862,6 +862,62 @@ fn graph_macro_calls_and_calls_inside_macro_arguments_are_distinct() {
 }
 
 #[test]
+fn graph_and_search_require_one_callable_declaration_in_an_assignment_language() {
+    let cases = [
+        (Language::Rust, "rs", "fn other() {}", None),
+        (Language::Rust, "rs", "fn ping() {}", Some(false)),
+        (Language::Rust, "rs", "impl S { fn ping() {} }", Some(true)),
+        (Language::Rust, "rs", "struct ping {}", None),
+        (Language::Rust, "rs", "fn ping() {} struct ping {}", None),
+        (Language::C, "c", "void ping(void) {}", None),
+    ];
+    for (lang, ext, source, expected) in cases {
+        let graph = Labels::for_graph(source, lang, ext).unwrap();
+        let CallSites::Complete { declarations, .. } = graph.call_sites(source, 0) else {
+            panic!("fixture was cut: {source}");
+        };
+        let matching = declarations
+            .iter()
+            .filter(|decl| decl.declaration.name == "ping");
+        let from_graph = super::unique_callable_declaration(lang, matching, |decl| decl.callable);
+        assert_eq!(from_graph.map(|decl| decl.is_method), expected, "{source}");
+
+        let search = Labels::new(source, lang, ext).unwrap();
+        let from_search = search.single_callable_def(|name| name == "ping");
+        assert_eq!(from_search.map(|decl| decl.is_method), expected, "{source}");
+    }
+}
+
+#[test]
+fn the_contract_flags_a_shape_lookup_not_the_shared_decision() {
+    assert!(has_forbidden_call_form("labels.call_shape(", "call_shape("));
+    assert!(!has_forbidden_call_form(
+        "decide_call_shape(",
+        "call_shape("
+    ));
+}
+
+#[test]
+fn the_contract_accepts_whitespace_around_call_tokens() {
+    assert!(has_forbidden_call_form("return is_callee (", "is_callee("));
+    assert!(has_forbidden_call_form("node .\n parent (", ".parent("));
+}
+
+fn has_forbidden_call_form(text: &str, forbidden: &str) -> bool {
+    let name = forbidden.trim_start_matches('.').trim_end_matches('(');
+    text.match_indices(name).any(|(start, _)| {
+        let before = &text[..start];
+        let after = &text[start + name.len()..];
+        let matches_prefix = if forbidden.starts_with('.') {
+            before.trim_end().ends_with('.')
+        } else {
+            !before.ends_with(|c: char| c == '_' || c.is_alphanumeric())
+        };
+        matches_prefix && (!forbidden.ends_with('(') || after.trim_start().starts_with('('))
+    })
+}
+
+#[test]
 fn graph_walk_and_shared_shape_use_no_per_identifier_lookups() {
     fn region<'a>(source: &'a str, name: &str) -> &'a str {
         source
@@ -888,14 +944,9 @@ fn graph_walk_and_shared_shape_use_no_per_identifier_lookups() {
         "is_macro_argument_callee(",
         ".holder(",
     ] {
-        // Match the helper name, not the suffix of `decide_call_shape`.
         for text in [walk, shape] {
-            let text = text.split_whitespace().collect::<String>();
             assert!(
-                !text.match_indices(forbidden).any(|(start, _)| {
-                    forbidden.starts_with('.')
-                        || !text[..start].ends_with(|c: char| c == '_' || c.is_alphanumeric())
-                }),
+                !has_forbidden_call_form(text, forbidden),
                 "forbidden form {forbidden}"
             );
         }

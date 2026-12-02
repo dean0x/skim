@@ -601,14 +601,9 @@ impl Labels {
         else {
             return None;
         };
-        if !assignment_language(*lang) {
-            return None;
-        }
-        let mut matching = decls.iter().filter(|decl| is_name(&decl.name));
-        let decl = matching.next()?;
-        if matching.next().is_some() || !callable_kind(decl, *lang, tree) {
-            return None;
-        }
+        let matching = decls.iter().filter(|decl| is_name(&decl.name));
+        let decl =
+            unique_callable_declaration(*lang, matching, |decl| callable_kind(decl, *lang, tree))?;
         Some(SingleDef {
             name: &decl.name,
             line: row_to_line(node_at(tree, decl.name_bytes.start)?.start_position().row),
@@ -674,6 +669,23 @@ impl Labels {
         let decl = decls.get(*names.get(&(range.start, range.end))?)?;
         Some((row_to_line(decl.first_row), row_to_line(decl.last_row)))
     }
+}
+
+/// Select one callable declaration in an assignment language. Pass every
+/// declaration of the name, including those that are not callable.
+pub(in crate::cmd) fn unique_callable_declaration<T>(
+    lang: Language,
+    mut matching: impl Iterator<Item = T>,
+    is_callable: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    if !assignment_language(lang) {
+        return None;
+    }
+    let declaration = matching.next()?;
+    if matching.next().is_some() || !is_callable(&declaration) {
+        return None;
+    }
+    Some(declaration)
 }
 
 // BEGIN GRAPH CURSOR WALK
@@ -1147,6 +1159,9 @@ fn decide_call_shape(
     source: &str,
     lang: Language,
 ) -> CallShape {
+    // The pinned Rust, Go, Python, JS, TS and TSX schemas require exactly
+    // one callee field. The malformed-call probes found no first-child
+    // fallback. Keep this check so a recovered fallback cannot get an assignment.
     if matches!(call.kind(), "macro_invocation" | "new_expression")
         || call.child_by_field_name("type_arguments").is_some()
         || call
