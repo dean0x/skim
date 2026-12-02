@@ -73,7 +73,11 @@ Automated by `release-prep.sh`:
 6. Push branch, open PR to main
 
    **6a. Rivals report.** Run `gh workflow run rivals.yml --ref release/v{version}`.
-   Record the run URL in the release PR before you create the tag.
+   Wait for the run on the release ref to complete.
+   If a later dispatch supersedes the run, wait for its successor on the same ref.
+   Before you create the tag, record the URL and conclusion of the completed run in the release PR.
+   Record a failure as a failure.
+   The report is INFO only. Do not require a successful report for release or tag creation.
    Do not copy report text to the public release notes.
 
 7. After merge: `git tag v{version}` on main, `git push origin main --tags`
