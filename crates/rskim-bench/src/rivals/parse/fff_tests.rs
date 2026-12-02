@@ -163,6 +163,32 @@ fn fff_rejects_invalid_framing_and_exit() {
 }
 
 #[test]
+fn fff_requires_json_objects_and_the_tools_capability() {
+    let content = r#"[{"type":"text","text":"a.rs\n 2: foo"}]"#;
+    let stdout = response("a.rs\n 2: foo");
+    for bad in [
+        format!("{INIT}[\"2.0\",2,{{\"content\":{content}}}]\n"),
+        format!("{INIT}{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[false,{content}]}}\n"),
+        stdout.replace(
+            r#"{"name":"fff","version":"0.11.0"}"#,
+            r#"["fff","0.11.0"]"#,
+        ),
+        stdout.replace(r#""tools":{}"#, ""),
+        stdout.replace(r#""tools":{}"#, r#""tools":false"#),
+        stdout.replace(r#""tools":{}"#, r#""tools":{"listChanged":7}"#),
+        stdout.replace(r#""capabilities":"#, r#""instructions":7,"capabilities":"#),
+    ] {
+        assert!(
+            matches!(
+                parse(Class::Multi, Some(0), &bad),
+                Err(ArmError::Parse { .. })
+            ),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn fff_rejects_tool_and_rpc_errors() {
     let error = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed"}}"#;
     let error_marked =

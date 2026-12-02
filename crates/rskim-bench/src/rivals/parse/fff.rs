@@ -1,7 +1,7 @@
 //! Parse one context-free grep page from the pinned stdio MCP server.
 
 use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use super::{ArmError, Class, MAX_OUTPUT_LINES, Result, Row, Rows, Sites, json, number, uint};
 use crate::rivals::arms::{FFF_CALL_ID, FFF_PAGE_LIMIT, FFF_PROTOCOL_VERSION};
@@ -50,9 +50,24 @@ struct RpcError {
 #[serde(rename_all = "camelCase")]
 struct InitializeResult<'a> {
     protocol_version: &'a str,
-    #[serde(rename = "capabilities")]
-    _capabilities: Map<String, Value>,
-    server_info: ServerInfo,
+    #[serde(borrow)]
+    capabilities: &'a RawValue,
+    #[serde(borrow)]
+    server_info: &'a RawValue,
+    #[serde(default, rename = "instructions")]
+    _instructions: String,
+}
+
+#[derive(Deserialize)]
+struct ServerCapabilities<'a> {
+    #[serde(borrow)]
+    tools: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+struct ToolCapability {
+    #[serde(default, rename = "listChanged")]
+    _list_changed: bool,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +99,7 @@ pub fn has_call_response(stdout: &[u8]) -> bool {
         .split_inclusive(|&b| b == b'\n')
         .take(MAX_OUTPUT_LINES)
         .filter_map(|line| line.strip_suffix(b"\n"))
+        .filter(|line| is_object(line))
         .filter_map(|line| serde_json::from_slice::<Response<'_>>(line).ok())
         .any(|response| response.matches(FFF_CALL_ID))
 }
@@ -92,16 +108,45 @@ fn decode<'a, T: Deserialize<'a>>(raw: &'a RawValue, row: Row<'_>) -> Result<T> 
     serde_json::from_str(raw.get()).map_err(|_| row.bad())
 }
 
+// Serde also accepts positional arrays for derived structs. MCP requires objects.
+fn is_object(bytes: &[u8]) -> bool {
+    bytes.trim_ascii_start().starts_with(b"{")
+}
+
+fn decode_object<'a, T: Deserialize<'a>>(raw: &'a RawValue, row: Row<'_>) -> Result<T> {
+    if !is_object(raw.get().as_bytes()) {
+        return Err(row.bad());
+    }
+    decode(raw, row)
+}
+
 fn response_result(row: Row<'_>, id: u32) -> Result<&RawValue> {
+    if !is_object(row.text.as_bytes()) {
+        return Err(row.bad());
+    }
     let frame: Response<'_> = json(row)?;
     if !frame.matches(id) {
         return Err(row.bad());
     }
     if let Some(error) = frame.error {
-        decode::<RpcError>(error, row)?;
+        decode_object::<RpcError>(error, row)?;
         return Err(ArmError::ToolError);
     }
     frame.result.ok_or_else(|| row.bad())
+}
+
+fn check_initialize(row: Row<'_>) -> Result<()> {
+    let init: InitializeResult<'_> = decode_object(response_result(row, 1)?, row)?;
+    let server: ServerInfo = decode_object(init.server_info, row)?;
+    let capabilities: ServerCapabilities<'_> = decode_object(init.capabilities, row)?;
+    decode_object::<ToolCapability>(capabilities.tools, row)?;
+    if init.protocol_version != FFF_PROTOCOL_VERSION
+        || server.name.is_empty()
+        || server.version.is_empty()
+    {
+        return Err(row.bad());
+    }
+    Ok(())
 }
 
 pub(super) fn parse(
@@ -116,18 +161,13 @@ pub(super) fn parse(
     if reply.byte + reply.text.len() == rows.len {
         return Err(rows.bad());
     }
-    let info: InitializeResult<'_> = decode(response_result(init, 1)?, init)?;
-    if info.protocol_version != FFF_PROTOCOL_VERSION
-        || info.server_info.name.is_empty()
-        || info.server_info.version.is_empty()
-    {
-        return Err(init.bad());
-    }
-    let result: CallResult<'_> = decode(response_result(reply, FFF_CALL_ID)?, reply)?;
+    check_initialize(init)?;
+    let result: CallResult<'_> = decode_object(response_result(reply, FFF_CALL_ID)?, reply)?;
     if result.is_error {
         return Err(ArmError::ToolError);
     }
-    let [Content::Text { text }] = decode(result.content, reply)?;
+    let [item]: [&RawValue; 1] = decode(result.content, reply)?;
+    let Content::Text { text } = decode_object(item, reply)?;
     let empty = parse_text(&text, sites, class)?;
     Ok((empty, text))
 }

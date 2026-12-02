@@ -31,7 +31,7 @@ root=${HOME%/home}
 
 IFS= read -r init || exit 13
 [ "$init" = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rivals","version":"1"}}}' ] || exit 13
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}}'
 IFS= read -r ready || exit 14
 [ "$ready" = '{"jsonrpc":"2.0","method":"notifications/initialized"}' ] || exit 14
 IFS= read -r call || exit 15
