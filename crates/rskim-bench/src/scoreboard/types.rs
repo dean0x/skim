@@ -103,9 +103,19 @@ pub struct Occurrence {
     /// 1-based line number.
     pub line: u32,
     pub role: Option<Role>,
+    /// The enclosing declaration reported by search, if any.
+    pub holder: Option<HolderRef>,
     /// 1-based name line of the assigned definition in this occurrence's
     /// file. Absent when the engine leaves the call unassigned.
     pub def_line: Option<u32>,
+}
+
+/// The name and inclusive 1-based source range of an occurrence's holder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolderRef {
+    pub name: String,
+    pub first_line: u32,
+    pub last_line: u32,
 }
 
 /// One definition site of the queried name.
@@ -343,6 +353,7 @@ fn parse_file(value: &Value) -> anyhow::Result<FileEntry> {
                 path: path.clone(),
                 line: o.line,
                 role: Some(o.role),
+                holder: o.holder,
                 def_line: o.def_line,
             })
             .collect(),
@@ -354,6 +365,7 @@ struct ListedLine {
     line: u32,
     role: Role,
     text: String,
+    holder: Option<HolderRef>,
     def_line: Option<u32>,
 }
 
@@ -366,6 +378,7 @@ fn parse_occurrence(path: &str, value: &Value) -> anyhow::Result<ListedLine> {
         line: req(obj, "line", as_line, "a line number")?,
         role,
         text: opt_str(obj, "text")?.unwrap_or_default().to_string(),
+        holder: parse_holder(obj)?,
         def_line: opt(
             obj,
             "def_line",
@@ -373,6 +386,43 @@ fn parse_occurrence(path: &str, value: &Value) -> anyhow::Result<ListedLine> {
             "a positive line number",
         )?,
     })
+}
+
+fn parse_holder(obj: &Map<String, Value>) -> anyhow::Result<Option<HolderRef>> {
+    let name = opt_str(obj, "holder")?;
+    let range = opt(
+        obj,
+        "holder_range",
+        as_holder_range,
+        "a pair of positive line numbers",
+    )?;
+    match (name, range) {
+        (None, None) if obj.contains_key("holder") && obj.contains_key("holder_range") => Ok(None),
+        (Some(name), Some([first_line, last_line])) => {
+            anyhow::ensure!(!name.is_empty(), "`holder` is an empty name");
+            anyhow::ensure!(
+                first_line <= last_line,
+                "holder first line exceeds last line"
+            );
+            Ok(Some(HolderRef {
+                name: name.into(),
+                first_line,
+                last_line,
+            }))
+        }
+        _ => {
+            anyhow::bail!("`holder` and `holder_range` must be stated together as values or nulls")
+        }
+    }
+}
+
+fn as_holder_range(value: &Value) -> Option<[u32; 2]> {
+    let [first, last] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let first = as_line(first).filter(|n| *n > 0)?;
+    let last = as_line(last).filter(|n| *n > 0)?;
+    Some([first, last])
 }
 
 fn parse_definitions(value: &Value) -> anyhow::Result<Definitions> {
@@ -537,6 +587,8 @@ pub enum CheckId {
     /// `[[refs]]`: every frozen call site is an occurrence with the role
     /// `call`.
     RefsCallsRecall,
+    /// `[[refs]]`: reported call holders agree with the role oracle.
+    RefsCallHolder,
     /// `[[clash]]`: every frozen definition is among the definition sites.
     ClashDefsComplete,
     /// `[[clash]]`: the stated definition count equals the frozen number of
@@ -590,6 +642,7 @@ impl CheckId {
         CheckId::ResultsUniquePaths,
         CheckId::RefsRecall,
         CheckId::RefsCallsRecall,
+        CheckId::RefsCallHolder,
         CheckId::ClashDefsComplete,
         CheckId::ClashDefCount,
         CheckId::ClashCallsRecall,
@@ -620,6 +673,7 @@ impl CheckId {
             CheckId::ResultsUniquePaths => "results.unique_paths",
             CheckId::RefsRecall => "refs.recall",
             CheckId::RefsCallsRecall => "refs.calls_recall",
+            CheckId::RefsCallHolder => "refs.call_holder",
             CheckId::ClashDefsComplete => "clash.defs_complete",
             CheckId::ClashDefCount => "clash.def_count",
             CheckId::ClashCallsRecall => "clash.calls_recall",
@@ -663,9 +717,10 @@ impl CheckId {
             // Lookup grades the definition site, not the result list.
             CheckId::ResultsUniquePaths => kind != EntryKind::Lookup,
             CheckId::LookupDefText => kind == EntryKind::Lookup,
-            CheckId::RefsRecall | CheckId::RefsCallsRecall | CheckId::UniverseAccounted => {
-                kind == EntryKind::Refs
-            }
+            CheckId::RefsRecall
+            | CheckId::RefsCallsRecall
+            | CheckId::RefsCallHolder
+            | CheckId::UniverseAccounted => kind == EntryKind::Refs,
             CheckId::ClashDefsComplete
             | CheckId::ClashDefCount
             | CheckId::ClashCallsRecall
@@ -789,6 +844,98 @@ mod tests {
     }
 
     // --- the envelope ---------------------------------------------------------
+
+    fn page_with_holder(name: Value, range: Value) -> anyhow::Result<ResultPage> {
+        let mut file = file("src/a.rs", 1, 1, &[(4, "call")]);
+        file["occurrences"][0]["holder"] = name;
+        file["occurrences"][0]["holder_range"] = range;
+        page(&envelope(vec![file]))
+    }
+
+    fn assert_holder_keys_required(missing: &[&str]) {
+        for role in ["call", "text"] {
+            let mut file = file("src/a.rs", 1, 1, &[(4, role)]);
+            let fields = file["occurrences"][0].as_object_mut().unwrap();
+            for &key in missing {
+                assert_eq!(fields.remove(key), Some(Value::Null));
+            }
+            let error = page(&envelope(vec![file])).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains("occurrences[0]"), "{message}");
+            assert!(message.contains("must be stated together"), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_occurrence_cannot_omit_both_holder_keys() {
+        assert_holder_keys_required(&["holder", "holder_range"]);
+    }
+
+    #[test]
+    fn a_null_holder_range_requires_the_holder_key() {
+        assert_holder_keys_required(&["holder"]);
+    }
+
+    #[test]
+    fn a_null_holder_requires_the_holder_range_key() {
+        assert_holder_keys_required(&["holder_range"]);
+    }
+
+    #[test]
+    fn holder_name_and_range_must_be_paired() {
+        for (name, range) in [(json!("start"), Value::Null), (Value::Null, json!([2, 5]))] {
+            let error = page_with_holder(name, range).unwrap_err();
+            assert!(format!("{error:#}").contains("must be stated together"));
+        }
+    }
+
+    #[test]
+    fn holder_range_requires_two_positive_integer_lines() {
+        for range in [
+            json!(2),
+            json!([2]),
+            json!([2, 4, 5]),
+            json!([2, "5"]),
+            json!([0, 5]),
+        ] {
+            let error = page_with_holder(json!("start"), range).unwrap_err();
+            assert!(format!("{error:#}").contains("`holder_range` is not a pair"));
+        }
+    }
+
+    #[test]
+    fn holder_range_cannot_end_before_it_starts() {
+        let error = page_with_holder(json!("start"), json!([5, 2])).unwrap_err();
+        assert!(format!("{error:#}").contains("first line exceeds last line"));
+    }
+
+    #[test]
+    fn holder_name_requires_a_string() {
+        let error = page_with_holder(json!(4), json!([2, 5])).unwrap_err();
+        assert!(format!("{error:#}").contains("`holder` is not a string"));
+    }
+
+    #[test]
+    fn holder_name_cannot_be_empty() {
+        let error = page_with_holder(json!(""), json!([2, 5])).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("`holder` is an empty name"), "{message}");
+    }
+
+    #[test]
+    fn holder_reads_the_name_and_inclusive_range_or_none() {
+        let found = page_with_holder(json!("start"), json!([2, 5])).unwrap();
+        assert_eq!(
+            found.occurrences[0].holder,
+            Some(HolderRef {
+                name: "start".into(),
+                first_line: 2,
+                last_line: 5,
+            })
+        );
+        let absent = page_with_holder(Value::Null, Value::Null).unwrap();
+        assert_eq!(absent.occurrences[0].holder, None);
+    }
 
     #[test]
     fn a_page_reads_rows_occurrences_definitions_and_accounting_from_the_envelope() {
@@ -1025,7 +1172,7 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", check.as_str()));
             assert_eq!(serde_json::from_str::<CheckId>(&json).unwrap(), *check);
         }
-        assert_eq!(CheckId::ALL.len(), 25);
+        assert_eq!(CheckId::ALL.len(), 26);
         assert!("lexical.recal".parse::<CheckId>().is_err());
     }
 
@@ -1099,13 +1246,14 @@ mod tests {
 
     #[test]
     fn the_new_checks_have_the_dotted_names_of_the_plan_and_run_on_their_own_kind_only() {
-        let table: [(CheckId, &str, EntryKind); 15] = [
+        let table = [
             (CheckId::RefsRecall, "refs.recall", EntryKind::Refs),
             (
                 CheckId::RefsCallsRecall,
                 "refs.calls_recall",
                 EntryKind::Refs,
             ),
+            (CheckId::RefsCallHolder, "refs.call_holder", EntryKind::Refs),
             (
                 CheckId::ClashDefsComplete,
                 "clash.defs_complete",
