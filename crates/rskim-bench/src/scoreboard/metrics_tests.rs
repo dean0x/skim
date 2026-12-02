@@ -1109,11 +1109,18 @@ fn refs_call_holder_accepts_either_holder_on_the_line_but_only_for_the_query() {
 fn refs_call_holder_distinguishes_an_unheld_call_from_no_oracle_call() {
     let mut entry = refs_entry();
     entry.sites[3].path = "main.py".into();
-    let page = with_occurrences(vec![occ("main.py", 1, Some(Role::Call))]);
-    let check = |source| check_refs_call_holder(&page, &entry, |_| Some(source)).unwrap();
-    assert!(is_fail(&check("other()\nlaunch()\n")));
-    assert!(is_fail(&check("def start(): launch()\n")));
-    assert!(check("launch()\n").is_pass());
+    let check = |occurrence, source| {
+        let page = with_occurrences(vec![occurrence]);
+        check_refs_call_holder(&page, &entry, |_| Some(source)).unwrap()
+    };
+    let unheld = || occ("main.py", 1, Some(Role::Call));
+    assert!(is_fail(&check(unheld(), "other()\nlaunch()\n")));
+    assert!(is_fail(&check(unheld(), "def start(): launch()\n")));
+
+    let source = "launch()\n";
+    assert!(check(unheld(), source).is_pass());
+    let invented = check(held_call("main.py", 1, "launch", 1, 1), source);
+    assert!(is_fail(&invented), "{invented:?}");
 }
 
 #[test]
