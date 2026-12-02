@@ -31,7 +31,7 @@ pub struct CloneGuard<'a> {
     spec: &'a CorpusSpec,
     sandbox: &'a RivalSandbox,
     restored: bool,
-    _lock: File,
+    _lock: CorpusLock,
 }
 
 impl<'a> CloneGuard<'a> {
@@ -93,7 +93,7 @@ impl<'a> CloneGuard<'a> {
         journal_path: PathBuf,
         spec: &'a CorpusSpec,
         sandbox: &'a RivalSandbox,
-        lock: File,
+        lock: CorpusLock,
     ) -> Result<Self> {
         let journal = Journal::capture(&root)?;
         journal.write(&journal_path)?;
@@ -133,7 +133,23 @@ impl Drop for CloneGuard<'_> {
     }
 }
 
-fn open_corpus_lock(path: &Path, before_open: impl FnOnce()) -> Result<File> {
+/// Release the lock at scope exit even if a forked child still holds the
+/// open file description before exec. Closing our descriptor alone cannot
+/// release it in that window.
+struct CorpusLock(File);
+
+impl Drop for CorpusLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            let _report = writeln!(
+                std::io::stderr(),
+                "rivals: cannot release corpus lock: {error}"
+            );
+        }
+    }
+}
+
+fn open_corpus_lock(path: &Path, before_open: impl FnOnce()) -> Result<CorpusLock> {
     let checked = match fs::symlink_metadata(path) {
         Ok(meta) => {
             ensure!(meta.is_file() && meta.nlink() == 1, "invalid corpus lock");
@@ -168,7 +184,7 @@ fn open_corpus_lock(path: &Path, before_open: impl FnOnce()) -> Result<File> {
     );
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
-    Ok(lock)
+    Ok(CorpusLock(lock))
 }
 
 fn check_post_arm(
@@ -658,6 +674,23 @@ mod tests {
         assert_eq!(mode(&object), 0o444);
         assert_eq!(mode(&config), before);
         assert!(!journal.exists());
+    }
+
+    #[test]
+    fn finish_releases_corpus_lock_while_a_duplicate_stays_open() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let sandbox = RivalSandbox::new()?;
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        clone_fixture(parent.path(), &sandbox, &origin)?;
+        let guard = CloneGuard::enter(parent.path(), &spec, &sandbox)?;
+        let duplicate = guard._lock.0.try_clone()?;
+
+        guard.finish()?;
+
+        let next = CloneGuard::enter(parent.path(), &spec, &sandbox)?;
+        drop(duplicate);
+        next.finish()
     }
 
     #[test]
