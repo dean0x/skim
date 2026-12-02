@@ -700,6 +700,7 @@ fn run_transform(
                     cascade::CascadeLines::Print
                 },
                 transform_file,
+                || rskim_core::kept_declarations(contents, language, path),
             )?;
 
             // Re-run for source coordinates, but keep the cascade's token cut.
@@ -1248,6 +1249,10 @@ fn default_view(
                     + usize::from(!rung.text.ends_with('\n'))
                     + notice_chars(mode, true, Some(make_bound(mode, false)))
             },
+            || {
+                let path = path.unwrap_or_else(|| Path::new(""));
+                rskim_core::kept_declarations(raw, language, path)
+            },
         )?
     } else {
         cascade::RungWalk::NoOutput
@@ -1475,6 +1480,10 @@ pub(crate) fn process_stdin(
                     |config| {
                         let (text, ..) = transform_lines(&buffer, language, hint_path, config)?;
                         Ok(Some(text))
+                    },
+                    || {
+                        let path = hint_path.unwrap_or_else(|| Path::new(""));
+                        rskim_core::kept_declarations(&buffer, language, path)
                     },
                 )?;
                 // Re-run for source coordinates, but keep the cascade's token cut.

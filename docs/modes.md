@@ -29,7 +29,7 @@ With no `--mode`, `--max-lines`, `--last-lines`, `--tokens` or `--symbol`, `skim
 Stdout plus its view notice stays strictly below **29,000 characters** (Unicode scalar values, not bytes).
 The count includes source line numbers and the elision marker.
 The bound applies to every output destination: terminals, pipes and file redirects.
-Skim tries **structure → signatures → types** and serves the first non-empty view that fits.
+Skim tries **structure → signatures → types** and serves the first non-empty view that fits, with one choice. When signatures fits, skim also tries types, and serves types when types fits and keeps more declarations (type definitions against signatures). A tie keeps signatures.
 JSON, YAML and TOML keep their structure view instead of this step-down.
 
 If no view fits, skim cuts the last non-empty view on whole lines.

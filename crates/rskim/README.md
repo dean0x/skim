@@ -121,6 +121,7 @@ skim first.ts second.ts --tokens 1000
 
 The mode order is **full → minimal → pseudo → structure → signatures → types**.
 Skim starts at `--mode` if set, else structure.
+When skim steps down to signatures and types also fits, it serves the view that keeps more declarations. A typed `--mode=signatures` is not changed.
 If the run is too large, skim tries smaller views, then cuts whole lines with exact counts.
 It can omit trailing files and count them on the last stdout line.
 A changed run gets one stderr notice.

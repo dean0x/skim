@@ -13,12 +13,12 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use rskim_core::{
-    ElidedSide, Language, Mode, TruncationCountSource, detect_language_from_path,
+    ElidedSide, KeptDeclarations, Language, Mode, TruncationCountSource, detect_language_from_path,
     elision_marker_line, truncate_with_count_source,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::cascade::{RungWalk, serde_rungs, walk_rungs};
+use crate::cascade::{RungWalk, prefers_types, serde_rungs, walk_rungs};
 use crate::cmd::{FileCopyError, copy_file_raw, display_path};
 use crate::output::{
     ELISION_HINT, EmittedNotice, MAX_STDOUT_CHARS, RunBudget, RunNoticeFacts, emitted_notice_cost,
@@ -597,6 +597,33 @@ fn run_rung<'a>(
     set
 }
 
+/// The declarations that the signatures and types views of a whole run keep:
+/// the sum over its files (#683). A file with no count (no language, a data
+/// format, a read or parse failure) adds nothing.
+fn run_kept_declarations(files: &[RunFile<'_>], opts: ProcessOptions) -> KeptDeclarations {
+    let none = KeptDeclarations {
+        signatures: 0,
+        types: 0,
+    };
+    files
+        .par_iter()
+        .map(|file| {
+            let language = opts
+                .explicit_lang
+                .or_else(|| detect_language_from_path(file.path))?;
+            let source = crate::process::read_source(file.path).ok()?;
+            rskim_core::kept_declarations(&source, language, file.path)
+        })
+        .map(|kept| kept.unwrap_or(none))
+        .reduce(
+            || none,
+            |a, b| KeptDeclarations {
+                signatures: a.signatures + b.signatures,
+                types: a.types + b.types,
+            },
+        )
+}
+
 fn select_run(
     files: &[RunFile<'_>],
     stage: RunStage,
@@ -630,6 +657,7 @@ fn select_run(
             accepted = set.fitting(stage.budget, rung, count);
             accepted.is_some()
         },
+        prefers_types(opts.mode, || Some(run_kept_declarations(files, opts))),
     )?;
     let (mode, base) = match walked {
         RungWalk::Fits { mode, rung } => {

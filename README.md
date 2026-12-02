@@ -412,7 +412,7 @@ Stdout plus its view notice stays strictly below **29,000 characters** (Unicode 
 The count includes source line numbers, the elision marker and the final LF of the view.
 If raw text fits and skim serves it unchanged, skim keeps its final byte.
 The bound applies to every output destination: terminals, pipes and file redirects.
-Skim tries **structure → signatures → types** and serves the first non-empty view that fits.
+Skim tries **structure → signatures → types** and serves the first non-empty view that fits, with one choice. When signatures fits, skim also tries types, and serves types when types fits and keeps more declarations (type definitions against signatures). A tie keeps signatures.
 JSON, YAML and TOML keep their structure view instead of this step-down.
 
 If no view fits, skim cuts the last non-empty view on whole lines.
@@ -438,7 +438,7 @@ A directory or glob with one match, or a list that resolves to one path, still u
 The limit counts all stdout and the view notice. This includes headers, line numbers, markers and the final LF.
 File errors, warnings, the `Processed` summary, `--show-stats` and `SKIM_DEBUG` do not count.
 
-Skim first tries structure, then signatures, then types for the run.
+Skim first tries structure, then signatures, then types for the run. When signatures fits, the run also tries types and serves the view that keeps more declarations over all its files.
 If no view fits, skim cuts whole lines and can omit trailing files in command-line order.
 Skim uses spare space to give each cut file one more line if it fits, then adds more lines in run order.
 Each cut marker counts hidden view lines. The last stdout line counts omitted files, even with `--no-header`.
@@ -466,6 +466,7 @@ skim first.ts second.ts --tokens 1000
 
 The mode order is **full → minimal → pseudo → structure → signatures → types**.
 Skim starts at `--mode` if set, else structure.
+When skim steps down to signatures and types also fits, it serves the view that keeps more declarations. A typed `--mode=signatures` is not changed.
 If the run is too large, skim tries smaller views, then cuts whole lines with exact counts.
 It can omit trailing files and count them on the last stdout line.
 A changed run gets one stderr notice.
