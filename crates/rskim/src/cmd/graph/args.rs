@@ -1,0 +1,174 @@
+//! The closed grammar for `skim graph`.
+
+use std::path::Path;
+
+use super::super::search::args::{MAX_LIMIT, UsageError, is_bare_identifier, parse_number};
+use super::super::search::scan::MAX_NAME_BYTES;
+
+const DEFAULT_DEPTH: usize = 1;
+pub(super) const MAX_DEPTH: usize = 3;
+const DEFAULT_LIMIT: usize = 100;
+
+pub(super) const COMPLETE_RULE: &str = concat!(
+    "complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. ",
+    "A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. ",
+    "A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. ",
+    "An admitted code file is a file in the universe whose language has a call grammar. ",
+    "Other files and universe left-out files are outside complete."
+);
+
+#[derive(Debug)]
+pub(super) enum Action<'a> {
+    Help,
+    Callers(CallerFlags<'a>),
+}
+
+#[derive(Debug)]
+pub(super) struct CallerFlags<'a> {
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B3"))]
+    pub(super) name: &'a str,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
+    pub(super) depth: usize,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
+    pub(super) limit: usize,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
+    pub(super) offset: u32,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B3"))]
+    pub(super) root: Option<&'a Path>,
+    pub(super) json: bool,
+}
+
+pub(super) fn parse_flags(args: &[String]) -> Result<Action<'_>, UsageError> {
+    let Some((op, rest)) = args.split_first() else {
+        return Ok(Action::Help);
+    };
+    match op.as_str() {
+        "-h" | "--help" => Ok(Action::Help),
+        "callers" => parse_callers(rest),
+        _ => Err(UsageError::new("unknown operation; run skim graph --help")),
+    }
+}
+
+fn parse_callers(args: &[String]) -> Result<Action<'_>, UsageError> {
+    let mut args = args.iter().map(String::as_str);
+    let mut flags_open = true;
+    let mut name = None;
+    let mut depth = DEFAULT_DEPTH;
+    let mut limit = DEFAULT_LIMIT;
+    let mut offset = 0;
+    let mut root = None;
+    let mut json = false;
+
+    while let Some(arg) = args.next() {
+        if !flags_open || !arg.starts_with('-') {
+            if name.is_some() {
+                return Err(UsageError::new("callers takes one NAME"));
+            }
+            name = Some(parse_name(arg)?);
+            continue;
+        }
+        match arg {
+            "--" => flags_open = false,
+            "-h" | "--help" => return Ok(Action::Help),
+            "--json" => json = true,
+            _ => {
+                let (flag, attached) = arg
+                    .split_once('=')
+                    .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+                let mut value = || {
+                    attached
+                        .or_else(|| args.next().filter(|v| !v.starts_with("--") && *v != "-h"))
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| UsageError::new(format!("{flag} needs a value")))
+                };
+                // Each bound fits the destination integer type.
+                match flag {
+                    "--depth" => {
+                        depth = parse_number(flag, value()?, 1, MAX_DEPTH as u64)? as usize
+                    }
+                    "--limit" => {
+                        limit = parse_number(flag, value()?, 1, MAX_LIMIT as u64)? as usize
+                    }
+                    "--offset" => offset = parse_number(flag, value()?, 0, u32::MAX.into())? as u32,
+                    "--root" => root = Some(Path::new(value()?)),
+                    "--json" | "--help" | "-h" => {
+                        return Err(UsageError::new(format!("{flag} takes no value")));
+                    }
+                    _ => {
+                        return Err(UsageError::new(format!(
+                            "unknown flag {flag:?}; run skim graph --help"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    let name = name.ok_or_else(|| UsageError::new("callers needs one NAME"))?;
+    Ok(Action::Callers(CallerFlags {
+        name,
+        depth,
+        limit,
+        offset,
+        root,
+        json,
+    }))
+}
+
+fn parse_name(name: &str) -> Result<&str, UsageError> {
+    if name.ends_with('!') {
+        return Err(UsageError::new(
+            "drop the ! from NAME; macro calls are listed with namespace macro",
+        ));
+    }
+    if name.len() > MAX_NAME_BYTES || !is_bare_identifier(name) {
+        return Err(UsageError::new(format!(
+            "NAME must be a bare identifier of at most {MAX_NAME_BYTES} bytes"
+        )));
+    }
+    Ok(name)
+}
+
+pub(super) fn help_text() -> String {
+    let max_offset = u32::MAX;
+    format!(
+        "\
+skim graph — Find calls by name
+
+USAGE:
+    skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+    skim graph -h | --help
+
+OPERATIONS:
+    callers NAME  List calls of NAME.
+    path A B      Planned: show one shortest call chain from A to B.
+
+FLAGS:
+    --depth N     Walk 1 to {MAX_DEPTH} hops (default {DEFAULT_DEPTH}).
+    --limit N     List 1 to {MAX_LIMIT} edges (default {DEFAULT_LIMIT}).
+    --offset N    Skip 0 to {max_offset} edges (default 0).
+    --json        Print one JSON object.
+    --root DIR    Set the root. A subfolder covers that subtree only.
+    -h, --help    Show this help.
+    --            End flags.
+
+NAME is a bare identifier of at most {MAX_NAME_BYTES} bytes. Omit ! for macro names.
+Constructor calls (new, object creation) count as calls.
+A call between files is name_only. Skim does not resolve imports or types.
+Skim includes tracked hidden and secret-bearing files. Their lines can print.
+Universe left-out files are counted separately.
+
+Read complete in the JSON; the text view prints it as the last stdout line.
+{COMPLETE_RULE}
+
+EXIT CODES:
+    0    Found a call or chain, or showed help.
+    1    No call or chain found. Check complete.
+    2    Usage error, invalid root, or unreadable repository.
+    141  The stdout pipe closed (Unix)."
+    )
+}
+
+#[cfg(test)]
+#[path = "args_tests.rs"]
+#[allow(clippy::unwrap_used)]
+mod tests;

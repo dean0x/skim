@@ -1299,6 +1299,7 @@ fn dispatch_inner(
         "discover" => discover::run(args, analytics),
         "doctor" => doctor::run(args, analytics),
         "git" => git::run(args, analytics),
+        "graph" => super::graph::run(args, analytics),
         "heatmap" => heatmap::run(args, analytics),
         "init" => init::run(args, analytics),
         "learn" => learn::run(args, analytics),

@@ -49,6 +49,7 @@ pub(crate) const KNOWN_SUBCOMMANDS: &[&str] = &[
     "golangci-lint", // linter (binary name is `golangci-lint`, not `golangci`)
     "gradle",        // build tool
     "gradlew",       // build tool
+    "graph",         // meta: skim call graph
     "grep",          // file operations
     "heatmap",       // meta: skim management
     "init",          // meta: skim management
@@ -121,6 +122,7 @@ pub(crate) const META_SUBCOMMANDS: &[&str] = &[
     "completions",
     "discover",
     "doctor",
+    "graph",
     "heatmap",
     "init",
     "learn",
