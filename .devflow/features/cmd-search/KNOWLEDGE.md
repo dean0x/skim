@@ -102,7 +102,7 @@ of stdout closed the pipe (`pipe_closed_exit`).
 
 | Module | Job |
 |---|---|
-| `mod.rs` | The only module that does I/O. `run`, `resolve_scan_root`, `build_query`, `search`, `emit`. |
+| `mod.rs` | Command entry and output. `run`, `build_query`, `search`, `emit`. |
 | `args.rs` | `parse_flags`, `SearchAction`, `QueryFlags`, `QueryShape`, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`, `is_bare_identifier`. |
 | `filter.rs` | `PathFilter`: the `-g` and `-t` filters, with the rules of `rg` from the `ignore` crate. |
 | `universe.rs` | `list_universe`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
@@ -112,7 +112,7 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: the role of each hit. |
 | `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`: the rank order of both views. |
 | `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. Pure: it reads no file and writes no stream. |
-| `gitdir.rs` | `RootRules`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
+| `gitdir.rs` | `RootRules`, `RootWords`, `resolve_scan_root`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
 | `hooks.rs` | Removal of the search git hooks that skim 2.x wrote. |
 | `legacy_cache.rs` | Removal of the index data that skim 2.x cached. |
 
@@ -336,9 +336,10 @@ never excluded and its `.git` entry is not checked for an owner. An ancestor `.g
 user, or to `SUDO_UID`); a `.git` entry that another user owns ends the walk with `NotOwned`. A test puts a stand-in
 in `owns`. With no match the start folder is the root.
 
-`resolve_scan_root` (`mod.rs`) prints one `skim search: …` note, on the implicit and the explicit (`--root`) path, when
-the walk did not go up for a reason the user did not set: the exact count of ceiling entries read and dropped, or the
-folder whose `.git` entry another user owns. No note is printed when the root holds a `.git` entry itself.
+`gitdir::resolve_scan_root` returns the root path and an optional notice. `RootWords` supplies the phrases for each command.
+Search prints the notice with a `skim search: ` prefix. The notice names an implicit repository root, gives the exact
+count of ceiling entries read and dropped, or names the folder whose `.git` entry another user owns. Search prints
+no notice when the current folder or explicit root holds its own `.git` entry.
 
 `find_repository(root, rules)` gives the lookup of `universe.rs`: `Within` (the `Repository` top and the root prefix),
 `Outside` (no repository, or the walk stopped) or `Unresolved` (a `.git` entry that cannot be examined, an enclosing
@@ -401,7 +402,8 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 
 ## Key Files
 
-- `crates/rskim/src/cmd/search/mod.rs`: dispatch, `resolve_scan_root`, `emit`.
+- `crates/rskim/src/cmd/search/mod.rs`: dispatch and `emit`.
+- `crates/rskim/src/cmd/search/gitdir.rs`: `resolve_scan_root`, root notices and repository lookup.
 - `crates/rskim/src/cmd/search/args.rs`: flags, `--def` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
 - `crates/rskim/src/cmd/search/universe.rs`: the file set, `Containment`, `LeftOut`, policy A.
 - `crates/rskim/src/cmd/safe_fs.rs`: the contained read and the atomic write, shared with init guidance.
@@ -410,7 +412,6 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 - `crates/rskim/src/cmd/search/scan.rs`: phase A and phase B, `Limits`, and both bounded views of `DefBody`.
 - `crates/rskim/src/cmd/search/roles.rs`, `classifier.rs`: roles and fields.
 - `crates/rskim/src/cmd/search/rank.rs`, `render.rs`: order and output, with the `definition_answer` gate in `render.rs`.
-- `crates/rskim/src/cmd/search/gitdir.rs`: root discovery.
 - `crates/rskim/src/cmd/search/hooks.rs`, `legacy_cache.rs`: old data removal.
 - `crates/rskim/tests/cli_search.rs`, `cli_search_security.rs`, `cli_search_legacy.rs`: the real-binary tests.
 

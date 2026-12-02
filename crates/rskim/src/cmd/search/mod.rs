@@ -40,7 +40,7 @@ mod run_tests;
 pub(in crate::cmd) mod scan;
 pub(in crate::cmd) mod universe;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -123,88 +123,6 @@ fn fail_without_stdout(message: &str) -> ExitCode {
 // ============================================================================
 // Query execution
 // ============================================================================
-
-/// The folder a query searches, and the notice that names it.
-#[derive(Debug, PartialEq, Eq)]
-struct ScanRoot {
-    path: PathBuf,
-    /// Set when the implicit root is not the current folder.
-    notice: Option<String>,
-}
-
-/// Decide the folder to search.
-///
-/// With `--root` the folder must exist. Without it the root is the repository
-/// that holds `cwd` (the nearest ancestor with a `.git` entry that the user
-/// owns), found under `rules`; outside a repository it is `cwd` alone. Nothing
-/// implicit reaches `/` or the home folder from below. `cwd` is canonical.
-///
-/// A walk that does not go up for a reason the user cannot see (too many
-/// ceiling entries, a `.git` entry that another user owns) gives a notice on
-/// both paths.
-///
-/// # Errors
-///
-/// [`UsageError`] for a missing or non-folder `--root`, and for an implicit
-/// search from `/`.
-fn resolve_scan_root(
-    explicit: Option<&Path>,
-    cwd: &Path,
-    rules: &gitdir::RootRules,
-) -> Result<ScanRoot, UsageError> {
-    if let Some(dir) = explicit {
-        let canonical = dir
-            .canonicalize()
-            .map_err(|e| UsageError::new(format!("--root {dir:?}: {e}")))?;
-        if !canonical.is_dir() {
-            return Err(UsageError::new(format!(
-                "--root {dir:?} is not a directory"
-            )));
-        }
-        let notice = walk_notice(&canonical, &gitdir::walk_up(&canonical, rules), rules);
-        return Ok(ScanRoot {
-            path: canonical,
-            notice,
-        });
-    }
-    if cwd.parent().is_none() {
-        return Err(UsageError::new(
-            "refusing to search / implicitly; pass --root /",
-        ));
-    }
-    let walk = gitdir::walk_up(cwd, rules);
-    let path = walk.root(cwd);
-    let notice = walk_notice(&path, &walk, rules).or_else(|| {
-        (path != cwd)
-            .then(|| format!("searching {path:?} (the repository that holds the current folder)"))
-    });
-    Ok(ScanRoot { path, notice })
-}
-
-/// The notice for a walk that did not go up from `path` for a reason that the
-/// user did not choose. `None` when the walk found a repository, or ended for
-/// a reason the user set on purpose (a ceiling, the home folder, `/`).
-///
-/// A dropped ceiling entry can hide tracked hidden and ignored files, so the
-/// notice states the exact count of the entries read and dropped.
-fn walk_notice(path: &Path, walk: &gitdir::Walk, rules: &gitdir::RootRules) -> Option<String> {
-    match walk {
-        gitdir::Walk::Found(_) => None,
-        gitdir::Walk::NotOwned(ancestor) => Some(format!(
-            "the .git entry in {ancestor:?} belongs to another user; \
-             the search does not go above {path:?} to find a repository"
-        )),
-        gitdir::Walk::NotFound if rules.ceilings_dropped > 0 => Some(format!(
-            "GIT_CEILING_DIRECTORIES has {} entries; the search reads the first {} and drops {}. \
-             It does not go above {path:?} to find a repository, \
-             so the tracked files that the walk skips (hidden and ignored files) are not searched",
-            gitdir::MAX_CEILING_ENTRIES.saturating_add(rules.ceilings_dropped),
-            gitdir::MAX_CEILING_ENTRIES,
-            rules.ceilings_dropped,
-        )),
-        gitdir::Walk::NotFound => None,
-    }
-}
 
 /// Compile the query of `flags`.
 ///
@@ -306,8 +224,12 @@ fn run_query(flags: &QueryFlags) -> ExitCode {
             return fail(&format!("cannot read the current folder: {e}"), flags.json);
         }
     };
-    let root = match resolve_scan_root(flags.root.as_deref(), &cwd, &gitdir::RootRules::from_env())
-    {
+    let root = match gitdir::resolve_scan_root(
+        flags.root.as_deref(),
+        &cwd,
+        &gitdir::RootRules::from_env(),
+        &gitdir::SEARCH_ROOT_WORDS,
+    ) {
         Ok(root) => root,
         Err(e) => return fail(e.message(), flags.json),
     };

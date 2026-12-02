@@ -6,10 +6,10 @@
 use std::path::{Path, PathBuf};
 
 use super::args::{ListMode, QueryFlags, SearchAction, parse_flags};
-use super::gitdir::RootRules;
+use super::gitdir::{RootRules, SEARCH_ROOT_WORDS, resolve_scan_root};
 use super::render::{Format, MatchMode};
 use super::scan::QueryPlan;
-use super::{build_query, format_of, resolve_scan_root};
+use super::{build_query, format_of};
 
 fn flags(args: &[&str]) -> QueryFlags {
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
@@ -38,7 +38,13 @@ fn sandbox() -> (tempfile::TempDir, PathBuf, RootRules) {
 fn an_explicit_root_is_canonical_and_gives_no_notice() {
     let (_dir, path, rules) = sandbox();
     std::fs::create_dir(path.join("proj")).unwrap();
-    let root = resolve_scan_root(Some(&path.join("proj/../proj")), &path, &rules).unwrap();
+    let root = resolve_scan_root(
+        Some(&path.join("proj/../proj")),
+        &path,
+        &rules,
+        &SEARCH_ROOT_WORDS,
+    )
+    .unwrap();
     assert_eq!(root.path, path.join("proj"));
     assert_eq!(root.notice, None);
 }
@@ -46,23 +52,46 @@ fn an_explicit_root_is_canonical_and_gives_no_notice() {
 #[test]
 fn an_explicit_root_must_exist_and_be_a_folder() {
     let (_dir, path, rules) = sandbox();
-    let missing = resolve_scan_root(Some(&path.join("missing")), &path, &rules).unwrap_err();
+    let missing = resolve_scan_root(
+        Some(&path.join("missing")),
+        &path,
+        &rules,
+        &SEARCH_ROOT_WORDS,
+    )
+    .unwrap_err();
     assert!(missing.message().starts_with("--root "), "{missing}");
 
     std::fs::write(path.join("file.txt"), "x").unwrap();
-    let file = resolve_scan_root(Some(&path.join("file.txt")), &path, &rules).unwrap_err();
+    let file = resolve_scan_root(
+        Some(&path.join("file.txt")),
+        &path,
+        &rules,
+        &SEARCH_ROOT_WORDS,
+    )
+    .unwrap_err();
     assert!(file.message().ends_with("is not a directory"), "{file}");
 }
 
 #[test]
 fn an_implicit_search_from_the_filesystem_root_is_refused() {
-    let err = resolve_scan_root(None, Path::new("/"), &RootRules::default()).unwrap_err();
+    let err = resolve_scan_root(
+        None,
+        Path::new("/"),
+        &RootRules::default(),
+        &SEARCH_ROOT_WORDS,
+    )
+    .unwrap_err();
     assert_eq!(
         err.message(),
         "refusing to search / implicitly; pass --root /"
     );
     // `--root /` is the way to ask for it.
-    let ok = resolve_scan_root(Some(Path::new("/")), Path::new("/"), &RootRules::default());
+    let ok = resolve_scan_root(
+        Some(Path::new("/")),
+        Path::new("/"),
+        &RootRules::default(),
+        &SEARCH_ROOT_WORDS,
+    );
     assert_eq!(ok.unwrap().path, Path::new("/"));
 }
 
@@ -74,13 +103,15 @@ fn an_implicit_root_is_the_repository_and_the_notice_names_it() {
     std::fs::create_dir_all(repo.join("src/deep")).unwrap();
     let rules = RootRules::default();
 
-    let below = resolve_scan_root(None, &repo.join("src/deep"), &rules).unwrap();
+    let below =
+        resolve_scan_root(None, &repo.join("src/deep"), &rules, &SEARCH_ROOT_WORDS).unwrap();
     assert_eq!(below.path, repo);
-    let notice = below.notice.unwrap();
-    assert!(notice.starts_with("searching "), "{notice}");
-    assert!(notice.contains(&format!("{repo:?}")), "{notice}");
+    assert_eq!(
+        below.notice.as_deref(),
+        Some(format!("searching {repo:?} (the repository that holds the current folder)").as_str())
+    );
 
-    let at_root = resolve_scan_root(None, &repo, &rules).unwrap();
+    let at_root = resolve_scan_root(None, &repo, &rules, &SEARCH_ROOT_WORDS).unwrap();
     assert_eq!(at_root.path, repo);
     assert_eq!(at_root.notice, None);
 }
@@ -96,19 +127,17 @@ fn a_ceiling_overflow_searches_the_working_folder_and_the_notice_says_so() {
         ..RootRules::default()
     };
 
-    let root = resolve_scan_root(None, &repo.join("src"), &rules).unwrap();
+    let root = resolve_scan_root(None, &repo.join("src"), &rules, &SEARCH_ROOT_WORDS).unwrap();
 
     assert_eq!(root.path, repo.join("src"));
-    let notice = root.notice.unwrap();
-    assert!(
-        notice.starts_with(
-            "GIT_CEILING_DIRECTORIES has 67 entries; the search reads the first 64 and drops 3."
-        ),
-        "{notice}"
-    );
-    assert!(
-        notice.contains(&format!("{:?}", repo.join("src"))),
-        "{notice}"
+    assert_eq!(
+        root.notice.unwrap(),
+        format!(
+            "GIT_CEILING_DIRECTORIES has 67 entries; the search reads the first 64 and drops 3. \
+             It does not go above {:?} to find a repository, \
+             so the tracked files that the walk skips (hidden and ignored files) are not searched",
+            repo.join("src")
+        )
     );
 }
 
@@ -123,7 +152,8 @@ fn a_ceiling_overflow_gives_the_same_notice_to_an_explicit_root() {
         ..RootRules::default()
     };
 
-    let root = resolve_scan_root(Some(&repo.join("src")), &repo, &rules).unwrap();
+    let root =
+        resolve_scan_root(Some(&repo.join("src")), &repo, &rules, &SEARCH_ROOT_WORDS).unwrap();
 
     assert_eq!(root.path, repo.join("src"));
     let notice = root.notice.unwrap();
@@ -147,12 +177,17 @@ fn a_ceiling_overflow_gives_no_notice_to_a_root_that_holds_a_repository() {
 
     // The walk had no reason to go up, so the dropped entries changed nothing.
     assert_eq!(
-        resolve_scan_root(Some(&repo), &repo, &rules)
+        resolve_scan_root(Some(&repo), &repo, &rules, &SEARCH_ROOT_WORDS)
             .unwrap()
             .notice,
         None
     );
-    assert_eq!(resolve_scan_root(None, &repo, &rules).unwrap().notice, None);
+    assert_eq!(
+        resolve_scan_root(None, &repo, &rules, &SEARCH_ROOT_WORDS)
+            .unwrap()
+            .notice,
+        None
+    );
 }
 
 #[test]
@@ -166,19 +201,16 @@ fn a_repository_that_another_user_owns_is_not_the_implicit_root_and_the_notice_s
         ..RootRules::default()
     };
 
-    let root = resolve_scan_root(None, &repo.join("src/deep"), &rules).unwrap();
+    let root = resolve_scan_root(None, &repo.join("src/deep"), &rules, &SEARCH_ROOT_WORDS).unwrap();
 
     assert_eq!(root.path, repo.join("src/deep"));
-    let notice = root.notice.unwrap();
-    assert!(
-        notice.starts_with(&format!(
-            "the .git entry in {repo:?} belongs to another user; "
-        )),
-        "{notice}"
-    );
-    assert!(
-        notice.contains(&format!("{:?}", repo.join("src/deep"))),
-        "{notice}"
+    assert_eq!(
+        root.notice.unwrap(),
+        format!(
+            "the .git entry in {repo:?} belongs to another user; \
+             the search does not go above {:?} to find a repository",
+            repo.join("src/deep")
+        )
     );
 }
 
@@ -193,7 +225,8 @@ fn a_repository_that_another_user_owns_gives_the_same_notice_to_an_explicit_root
         ..RootRules::default()
     };
 
-    let root = resolve_scan_root(Some(&repo.join("src")), &repo, &rules).unwrap();
+    let root =
+        resolve_scan_root(Some(&repo.join("src")), &repo, &rules, &SEARCH_ROOT_WORDS).unwrap();
 
     assert_eq!(root.path, repo.join("src"));
     assert!(root.notice.unwrap().contains("belongs to another user"),);
@@ -203,7 +236,7 @@ fn a_repository_that_another_user_owns_gives_the_same_notice_to_an_explicit_root
 fn an_implicit_root_outside_a_repository_is_the_working_folder() {
     let (_dir, path, rules) = sandbox();
     std::fs::create_dir_all(path.join("a/b")).unwrap();
-    let root = resolve_scan_root(None, &path.join("a/b"), &rules).unwrap();
+    let root = resolve_scan_root(None, &path.join("a/b"), &rules, &SEARCH_ROOT_WORDS).unwrap();
     assert_eq!(root.path, path.join("a/b"));
     assert_eq!(root.notice, None);
 }
