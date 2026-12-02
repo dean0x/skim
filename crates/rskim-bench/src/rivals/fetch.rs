@@ -487,6 +487,29 @@ exec /bin/cp "${0%/*}/${4##*/}" "$2"
     }
 
     #[test]
+    fn local_archive_keeps_the_callers_bare_asset() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("fff-mcp-test");
+        fs::write(&source, b"binary").unwrap();
+        let out = fixture.path().join("out");
+        let hash = hex_sha256(b"binary");
+        let asset = test_support::LocalArchive {
+            path: &source,
+            arm: ToolArm::Fff,
+            kind: ArchiveKind::Bare,
+            member: "fff-mcp-test",
+            archive_hash: hash.clone(),
+            binary_hash: hash,
+        };
+
+        let error = asset.install(&out).unwrap_err();
+
+        assert_eq!(error.to_string(), "expected a tar or zip fixture");
+        assert_eq!(fs::read(source).unwrap(), b"binary");
+        assert!(fs::read_dir(out).unwrap().next().is_none());
+    }
+
+    #[test]
     fn nonempty_output_is_refused_before_any_prepare() {
         let out = tempfile::tempdir().unwrap();
         fs::write(out.path().join("keep"), b"original").unwrap();
@@ -592,6 +615,12 @@ pub mod test_support {
         }
 
         fn prepare(&self, sandbox: &FetchSandbox, paths: ToolPaths<'_>) -> Result<PreparedBinary> {
+            // The archive seam borrows its input. Only the downloader owns a bare
+            // asset that it can move, with a member name from a checked tool pin.
+            ensure!(
+                self.kind != ArchiveKind::Bare,
+                "expected a tar or zip fixture"
+            );
             let pin = MemberPin {
                 kind: self.kind,
                 name: self.member,
