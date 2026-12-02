@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `skim heatmap <path>` gives the card of a named file that the default excludes match, such as `CHANGELOG.md` or a lock file, with no flag. Before, it printed `left out by the default excludes; --no-exclude keeps it`. The ranked views keep the default excludes, and `--exclude` still leaves out a named file.
+
 ## [3.5.0] - 2026-12-02
 
 ### Added

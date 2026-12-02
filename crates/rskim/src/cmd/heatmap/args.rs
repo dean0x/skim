@@ -461,7 +461,8 @@ DEFAULT EXCLUDES (--no-exclude keeps them):
     Lock files, build and dist folders, minified bundles, logs, vendor and
     node_modules, coverage output, and at any depth: CHANGELOG.md, *.snap,
     snapshots/, *.pb.go, *_pb2.py and generated/ folders. A file marked
-    \"generated\" only in a header line stays in.
+    \"generated\" only in a header line stays in. A file named on the command
+    line gets its card: the default excludes do not apply to it.
 
 JSON (version 2):
     One compact line. Each array of rows has the cap of its section, and

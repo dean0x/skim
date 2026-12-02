@@ -97,7 +97,9 @@ impl Excludes {
         })
     }
 
-    /// Match a path in git's numstat form. The default set wins overlaps.
+    /// Match a path in git's numstat form. The user set wins overlaps: a file
+    /// named on the command line passes the default set (#671), but never a
+    /// user `--exclude` that matches it.
     /// Decode Git's C and octal escapes so both filters see the same name.
     #[must_use]
     pub(crate) fn excluded_by(&self, path: &str) -> Option<ExcludeReason> {
@@ -109,10 +111,10 @@ impl Excludes {
         let candidate = named
             .as_deref()
             .unwrap_or_else(|| std::path::Path::new(inner));
-        if self.defaults.is_match(candidate) {
-            Some(ExcludeReason::Default)
-        } else if self.extra.is_match(candidate) {
+        if self.extra.is_match(candidate) {
             Some(ExcludeReason::User)
+        } else if self.defaults.is_match(candidate) {
+            Some(ExcludeReason::Default)
         } else {
             None
         }
@@ -155,13 +157,14 @@ mod tests {
     }
 
     #[test]
-    fn test_default_reason_wins_over_a_user_pattern() {
+    fn test_user_reason_wins_over_a_default_pattern() {
         let extra = [Glob::new("*.json").unwrap()];
         let set = Excludes::new(false, &extra).unwrap();
         assert_eq!(
             set.excluded_by("package-lock.json"),
-            Some(ExcludeReason::Default)
+            Some(ExcludeReason::User)
         );
+        assert_eq!(set.excluded_by("Cargo.lock"), Some(ExcludeReason::Default));
         assert_eq!(set.excluded_by("other.json"), Some(ExcludeReason::User));
         let disabled = Excludes::new(true, &extra).unwrap();
         assert_eq!(disabled.excluded_by("other.json"), None);
