@@ -198,6 +198,24 @@ struct Row {
 }
 
 impl Row {
+    /// The holder name and inclusive range come from the declarations in `FILES`.
+    fn occurrence(&self) -> Value {
+        let holder = match (self.path.as_str(), self.line) {
+            ("src/staleness.rs", 2..=4) => Some(("check_staleness", [2, 4])),
+            ("src/other.rs", 1..=3) => Some(("refresh", [1, 3])),
+            ("src/lock.rs", 2) => Some(("BuildLock", [2, 2])),
+            ("src/lock.rs", 4) => Some(("acquire", [4, 4])),
+            ("src/marker.rs", 2) => Some(("marker", [2, 2])),
+            ("src/loops.rs", 1..=7) => Some(("walk", [1, 7])),
+            _ => None,
+        };
+        json!({
+            "line": self.line, "role": self.role(), "text": self.content,
+            "holder": holder.map(|(name, _)| name),
+            "holder_range": holder.map(|(_, range)| range),
+        })
+    }
+
     /// The role the engine names for this line: a declaration is `def`, a
     /// comment is `comment`, a line with a call is `call`, any other line is
     /// `text`.
@@ -277,7 +295,7 @@ fn envelope(
                 "roles": {},
                 "occurrences": lines
                     .iter()
-                    .map(|r| json!({"line": r.line, "role": r.role(), "text": r.content}))
+                    .map(|r| r.occurrence())
                     .collect::<Vec<_>>(),
                 "occurrences_elided": 0,
             })
@@ -972,7 +990,10 @@ fn a_file_that_holds_only_some_of_the_words_is_not_a_row() {
         "words_total": 2,
         "line_count": 1,
         "roles": {},
-        "occurrences": [{"line": 1, "role": "comment", "text": "// staleness checks"}],
+        "occurrences": [{
+            "line": 1, "role": "comment", "text": "// staleness checks",
+            "holder": null, "holder_range": null,
+        }],
         "occurrences_elided": 0,
     }));
     h.write_full_json(q, f, &body);
@@ -1846,6 +1867,7 @@ fn the_frozen_answer_entries_pass_when_the_output_states_them() {
     let checks = [
         ("fixture-R01", "refs.recall"),
         ("fixture-R01", "refs.calls_recall"),
+        ("fixture-R01", "refs.call_holder"),
         ("fixture-R01", "universe.accounted"),
         ("fixture-D01", "clash.defs_complete"),
         ("fixture-D01", "clash.def_count"),

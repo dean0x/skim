@@ -595,15 +595,13 @@ pub fn check_refs_calls_recall(page: &ResultPage, entry: &RefsEntry) -> CheckOut
     calls_outcome(total, &problems, "")
 }
 
-/// `refs.call_holder`: grade frozen call lines that search labels `call`
-/// and the oracle can parse. Missing labels belong to `refs.calls_recall`.
-/// On a line with several calls to the query name, any of their holders
-/// is valid. `None` matches only an oracle call with no holder.
-fn check_refs_call_holder<'a>(
-    page: &ResultPage,
+type HoldersByLine<'a> = BTreeMap<u32, Vec<Option<&'a HolderRef>>>;
+
+/// Select frozen call lines with a `call` label in an oracle language.
+fn reported_call_holders<'a>(
+    page: &'a ResultPage,
     entry: &RefsEntry,
-    source_of: impl Fn(&str) -> Option<&'a str>,
-) -> anyhow::Result<CheckOutcome> {
+) -> BTreeMap<(&'a str, OracleLang), HoldersByLine<'a>> {
     let frozen: BTreeSet<_> = entry
         .sites
         .iter()
@@ -626,9 +624,20 @@ fn check_refs_call_holder<'a>(
         }
     }
 
+    labelled
+}
+
+/// `refs.call_holder`: compare the selected lines with the oracle. Missing
+/// labels belong to `refs.calls_recall`. A line with several calls to the
+/// query name accepts any of their holders. `None` requires an unheld call.
+fn check_refs_call_holder<'a>(
+    page: &ResultPage,
+    entry: &RefsEntry,
+    source_of: impl Fn(&str) -> Option<&'a str>,
+) -> anyhow::Result<CheckOutcome> {
     let mut graded = 0;
     let mut mismatches = Vec::new();
-    for ((path, lang), reported_by_line) in labelled {
+    for ((path, lang), reported_by_line) in reported_call_holders(page, entry) {
         let source = source_of(path).with_context(|| format!("no pinned source for {path}"))?;
         let calls = call_sites(lang, source)
             .with_context(|| format!("call holder oracle on {path} for {:?}", entry.query))?;

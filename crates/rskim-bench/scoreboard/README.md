@@ -286,7 +286,8 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 **Call holders.** `refs.call_holder` grades frozen call lines that search labels `call` in the oracle's six languages.
 For each reported holder, the name and inclusive line range must match at least one oracle call's holder.
 That call must be to the query name in the same file and on the same line.
-A report of no holder matches only an oracle call with no holder.
+Each JSON occurrence must state both `holder` and `holder_range`. If either key is absent, the page fails to parse.
+Two explicit `null` values match only an oracle call with no holder.
 If the oracle finds no call to the query there, the site fails.
 
 Zero graded sites fail the check. `refs.calls_recall` covers absent occurrences and absent `call` labels.

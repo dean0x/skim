@@ -397,7 +397,7 @@ fn parse_holder(obj: &Map<String, Value>) -> anyhow::Result<Option<HolderRef>> {
         "a pair of positive line numbers",
     )?;
     match (name, range) {
-        (None, None) => Ok(None),
+        (None, None) if obj.contains_key("holder") && obj.contains_key("holder_range") => Ok(None),
         (Some(name), Some([first_line, last_line])) => {
             anyhow::ensure!(
                 first_line <= last_line,
@@ -409,7 +409,9 @@ fn parse_holder(obj: &Map<String, Value>) -> anyhow::Result<Option<HolderRef>> {
                 last_line,
             }))
         }
-        _ => anyhow::bail!("`holder` and `holder_range` must be stated together"),
+        _ => {
+            anyhow::bail!("`holder` and `holder_range` must be stated together as values or nulls")
+        }
     }
 }
 
@@ -847,6 +849,35 @@ mod tests {
         file["occurrences"][0]["holder"] = name;
         file["occurrences"][0]["holder_range"] = range;
         page(&envelope(vec![file]))
+    }
+
+    fn assert_holder_keys_required(missing: &[&str]) {
+        for role in ["call", "text"] {
+            let mut file = file("src/a.rs", 1, 1, &[(4, role)]);
+            let fields = file["occurrences"][0].as_object_mut().unwrap();
+            for &key in missing {
+                assert_eq!(fields.remove(key), Some(Value::Null));
+            }
+            let error = page(&envelope(vec![file])).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains("occurrences[0]"), "{message}");
+            assert!(message.contains("must be stated together"), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_occurrence_cannot_omit_both_holder_keys() {
+        assert_holder_keys_required(&["holder", "holder_range"]);
+    }
+
+    #[test]
+    fn a_null_holder_range_requires_the_holder_key() {
+        assert_holder_keys_required(&["holder"]);
+    }
+
+    #[test]
+    fn a_null_holder_requires_the_holder_range_key() {
+        assert_holder_keys_required(&["holder_range"]);
     }
 
     #[test]
