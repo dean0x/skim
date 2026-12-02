@@ -200,6 +200,7 @@ fn verify_tools<'a>(
             Arm::Rg => ToolArm::Rg,
             Arm::AstGrep => ToolArm::AstGrep,
             Arm::Probe => ToolArm::Probe,
+            Arm::Fff => ToolArm::Fff,
         };
         let pin = pins.pin(pin_arm, platform);
         let tool = pin

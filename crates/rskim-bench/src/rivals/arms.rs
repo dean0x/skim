@@ -18,6 +18,7 @@ pub enum Arm {
     Rg,
     AstGrep,
     Probe,
+    Fff,
 }
 
 const NATIVE_ORDER: &str = "native order";
@@ -32,8 +33,23 @@ const PROBE_NOTES: &[&str] = &[
     "Probe grep uses sorted records for budget prefixes. Each record retains its original bytes. Probe search uses physical stdout prefixes.",
 ];
 
+const FFF_NOTES: &[&str] = &[
+    "Keep native order: frecency and git recency rank files, then declarations come first. Do not open a frecency DB.",
+    "fff is INFO only. Clash and no-answer are not supported.",
+    "Run with --no-update-check --no-watch at the clone root. Use scratch HOME and XDG paths.",
+    "Send initialize (2025-06-18), notifications/initialized and one tools/call for grep. Use mode:literal and context:0.",
+    "Use definitions_only:true for lookup and maxResults:200 for multi. Literal mode uses a case-sensitive substring match.",
+    "Score the zero-hit fallback as the answer, with any reference or fuzzy sites it returns.",
+    "Read one page of at most 200 matches. Count only the result text for the budget, not the JSON-RPC frames.",
+];
+
 impl Arm {
-    pub const ALL: [Self; 4] = [Self::Skim, Self::Rg, Self::AstGrep, Self::Probe];
+    pub const ALL: [Self; 5] = [Self::Skim, Self::Rg, Self::AstGrep, Self::Probe, Self::Fff];
+
+    #[must_use]
+    pub const fn supports(self, class: Class) -> bool {
+        !matches!((self, class), (Self::Fff, Class::Clash | Class::NoAnswer))
+    }
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -42,13 +58,14 @@ impl Arm {
             Self::Rg => ToolArm::Rg.name(),
             Self::AstGrep => ToolArm::AstGrep.name(),
             Self::Probe => ToolArm::Probe.name(),
+            Self::Fff => ToolArm::Fff.name(),
         }
     }
 
     #[must_use]
     pub const fn capabilities(self) -> Capabilities {
         Capabilities {
-            span: !matches!(self, Self::Rg),
+            span: matches!(self, Self::Skim | Self::AstGrep | Self::Probe),
             holder: matches!(self, Self::Skim),
             assignment: matches!(self, Self::Skim),
         }
@@ -60,6 +77,7 @@ impl Arm {
             Self::Skim | Self::AstGrep => NATIVE_ORDER,
             Self::Rg => RG_ORDER,
             Self::Probe => PROBE_NOTES[0],
+            Self::Fff => FFF_NOTES[0],
         }
     }
 
@@ -67,6 +85,7 @@ impl Arm {
     pub const fn notes(self) -> &'static [&'static str] {
         match self {
             Self::Probe => PROBE_NOTES,
+            Self::Fff => FFF_NOTES,
             Self::Skim => SKIM_NOTES,
             Self::Rg | Self::AstGrep => &[],
         }
@@ -138,6 +157,7 @@ pub enum VerifiedArm<'a, 's> {
 impl<'a> Invocation<'a> {
     #[must_use = "reject an invalid task query"]
     pub fn new(arm: Arm, class: Class, lang: Language, query: &'a str) -> Result<Self> {
+        ensure!(arm.supports(class), "unsupported arm class");
         ensure!(identifier(query), "invalid arm query");
         Ok(Self {
             arm,
@@ -181,8 +201,14 @@ impl<'a> Invocation<'a> {
         build_argv(self.arm, self.class, self.lang, self.query, root, config)
     }
 
-    /// Hash the same argv builder with fixed placeholders. Include the generated
-    /// rule and config content, but not the selected name or machine paths.
+    /// Send three newline-delimited MCP messages for an fff trial.
+    #[must_use]
+    pub fn stdin(&self) -> Option<Vec<u8>> {
+        build_stdin(self.arm, self.class, self.query)
+    }
+
+    /// Hash the same argv and stdin builders with fixed placeholders. Include
+    /// the generated rule and config, but not the name or machine paths.
     #[must_use]
     pub fn template_sha256(&self) -> String {
         let args = build_argv(
@@ -201,8 +227,34 @@ impl<'a> Invocation<'a> {
         if self.arm == Arm::AstGrep {
             bytes.extend_from_slice(AST_GREP_CONFIG);
         }
+        if let Some(stdin) = build_stdin(self.arm, self.class, "RIVALS_NAME") {
+            bytes.extend_from_slice(&stdin);
+        }
         hex_sha256(&bytes)
     }
+}
+
+fn build_stdin(arm: Arm, class: Class, query: &str) -> Option<Vec<u8>> {
+    let arguments = match (arm, class) {
+        (Arm::Fff, Class::Lookup) => json!({
+            "query": query, "mode": "literal", "context": 0, "definitions_only": true,
+        }),
+        (Arm::Fff, Class::Multi) => json!({
+            "query": query, "mode": "literal", "context": 0, "maxResults": 200,
+        }),
+        _ => return None,
+    };
+    let init = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "rivals", "version": "1"},
+        },
+    });
+    let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "grep", "arguments": arguments,
+    }});
+    Some(format!("{init}\n{ready}\n{call}\n").into_bytes())
 }
 
 fn build_argv(
@@ -276,6 +328,7 @@ fn build_argv(
             query,
             ".",
         ]),
+        (Arm::Fff, _) => tokens(&["--no-update-check", "--no-watch"]),
     }
 }
 

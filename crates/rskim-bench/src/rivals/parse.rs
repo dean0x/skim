@@ -141,6 +141,7 @@ fn parse_inner<'a>(
         Arm::AstGrep => ast_grep(&mut rows, &mut out, class, exit, stderr)?,
         Arm::Probe => probe::parse(&mut rows, &mut out, root, invocation, stderr)?,
         Arm::Skim => skim::parse(&mut rows, &mut out, invocation, exit == empty_exit, stderr)?,
+        Arm::Fff => return Err(rows.bad()),
     };
     let (items, budget) = if (arm, class) == (Arm::Probe, Class::Clash) {
         let (items, records) = probe::order_grep(out.items, text)?;
