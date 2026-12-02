@@ -884,7 +884,7 @@ fn render_default_scoped(
         // duplicate or a backward jump looks like.  Re-emitting git's own
         // boundary makes the structure explicit again.  On a single-hunk file
         // there is no next hunk, and `write_hunk_boundary` says so.
-        write_hunk_boundary(output, inputs.hunks, hunk_idx);
+        write_hunk_boundary(output, inputs.hunks, hunk_idx, Section::Drop);
 
         // --- Hunk patch lines (single pass, no clipping) ---
         //
@@ -1459,8 +1459,22 @@ fn emit_source_line(
     state.emissions.push((Axis::New, line_no, marker));
 }
 
+/// Whether a hunk header keeps git's section text (#680).
+///
+/// The section is the enclosing function or type that git prints after the
+/// second `@@`. The raw-hunk view and the `--json` patch keep it, because it
+/// is the only place they name that declaration. The AST view drops it: its
+/// `~` breadcrumb names the enclosing declaration from the parse, so the
+/// section would say the same thing twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Section {
+    Keep,
+    Drop,
+}
+
 /// The `@@ -old,count +new,count @@` header line for one hunk, without its
-/// trailing newline.
+/// trailing newline. With [`Section::Keep`] and a section from git, the line
+/// ends with ` <section>`, as git prints it.
 ///
 /// **Single spelling, by design.** This is the one place in the crate that
 /// renders a hunk header; `mod.rs`'s `--json` patch body and
@@ -1477,10 +1491,15 @@ fn emit_source_line(
 /// Counts are always spelled out, including the `,1` git omits for
 /// single-line ranges, so the rendering is a function of the parsed
 /// [`DiffHunk`] fields alone and never of the bytes git happened to print.
-pub(super) fn hunk_header(hunk: &DiffHunk<'_>) -> String {
+pub(super) fn hunk_header(hunk: &DiffHunk<'_>, section: Section) -> String {
     let (old_start, old_count) = (hunk.old_start, hunk.old_count);
     let (new_start, new_count) = (hunk.new_start, hunk.new_count);
-    format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@")
+    let header = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@");
+    if section == Section::Keep && !hunk.section.is_empty() {
+        format!("{header} {}", hunk.section)
+    } else {
+        header
+    }
 }
 
 /// Write the boundary header opening `hunks[idx]` into the TEXT view — if a
@@ -1495,9 +1514,15 @@ pub(super) fn hunk_header(hunk: &DiffHunk<'_>) -> String {
 /// every rendered line is stamped with its own source line number — so on a
 /// single-hunk file the header is pure ADR-001 cost for nothing.
 ///
+/// A section from git is not positional (#680): it names the enclosing
+/// function or type, and the line numbers do not. So with [`Section::Keep`] a
+/// single-hunk file keeps its header when git printed a section.
+///
 /// Both text hunk walks ([`render_default_scoped`] and [`render_raw_hunks`])
 /// route through here rather than testing the count themselves, so the rule is
-/// stated once and cannot drift between the AST view and its fallback.
+/// stated once and cannot drift between the AST view and its fallback. The
+/// AST walk passes [`Section::Drop`], because its breadcrumb names the
+/// declaration; the raw walk passes [`Section::Keep`].
 ///
 /// # Why `mod.rs`'s `--json` patch body does NOT use this
 ///
@@ -1505,14 +1530,16 @@ pub(super) fn hunk_header(hunk: &DiffHunk<'_>) -> String {
 /// structural there, a patch missing it is malformed, and the
 /// [`Completeness::Reencoded`](crate::output::fidelity::Completeness)
 /// declaration on that envelope rests on every hunk's content being carried.
-/// It calls [`hunk_header`] directly and unconditionally.
-fn write_hunk_boundary(output: &mut String, hunks: &[DiffHunk<'_>], idx: usize) {
-    if hunks.len() < 2 {
+/// It calls [`hunk_header`] directly and unconditionally, with the section.
+fn write_hunk_boundary(output: &mut String, hunks: &[DiffHunk<'_>], idx: usize, section: Section) {
+    let Some(hunk) = hunks.get(idx) else {
+        return;
+    };
+    let names_a_section = section == Section::Keep && !hunk.section.is_empty();
+    if hunks.len() < 2 && !names_a_section {
         return;
     }
-    if let Some(hunk) = hunks.get(idx) {
-        let _ = writeln!(output, "{}", hunk_header(hunk));
-    }
+    let _ = writeln!(output, "{}", hunk_header(hunk, section));
 }
 
 /// Record one patch-line emission on the axis its marker implies.
@@ -1727,7 +1754,7 @@ fn render_raw_hunks(file_diff: &FileDiff<'_>, header: &str, ln_width: usize) -> 
         // Same boundary obligation as the AST walk, through the same policy —
         // this path serves multi-hunk files too (added/deleted files,
         // unsupported languages, and every AST-render bail-out).
-        write_hunk_boundary(&mut output, &file_diff.hunks, idx);
+        write_hunk_boundary(&mut output, &file_diff.hunks, idx, Section::Keep);
         let mut current_new_line = hunk.new_start;
         let mut current_old_line = hunk.old_start;
         for line in &hunk.patch_lines {
@@ -1779,6 +1806,7 @@ mod tests {
             old_path: None,
             status: DiffFileStatus::Added,
             hunks: vec![DiffHunk {
+                section: "",
                 old_start: 0,
                 old_count: 0,
                 new_start: 1,
@@ -1806,6 +1834,7 @@ mod tests {
             old_path: None,
             status: DiffFileStatus::Deleted,
             hunks: vec![DiffHunk {
+                section: "",
                 old_start: 1,
                 old_count: 2,
                 new_start: 0,
@@ -1901,6 +1930,7 @@ mod tests {
             old_path: None,
             status: DiffFileStatus::Added,
             hunks: vec![DiffHunk {
+                section: "",
                 old_start: 0,
                 old_count: 0,
                 new_start: 1,
@@ -1913,6 +1943,7 @@ mod tests {
             old_path: None,
             status: DiffFileStatus::Added,
             hunks: vec![DiffHunk {
+                section: "",
                 old_start: 0,
                 old_count: 0,
                 new_start: 1,
@@ -1965,6 +1996,7 @@ mod tests {
             old_path: None,
             status: DiffFileStatus::Modified,
             hunks: vec![DiffHunk {
+                section: "",
                 old_start: 1,
                 old_count: 3,
                 new_start: 1,
@@ -2013,6 +2045,7 @@ mod tests {
             old_path: None,
             status: DiffFileStatus::Deleted,
             hunks: vec![DiffHunk {
+                section: "",
                 old_start: 10,
                 old_count: 3,
                 new_start: 0,
@@ -2047,6 +2080,7 @@ mod tests {
             status: DiffFileStatus::Added,
             hunks: vec![
                 DiffHunk {
+                    section: "",
                     old_start: 0,
                     old_count: 0,
                     new_start: 1,
@@ -2054,6 +2088,7 @@ mod tests {
                     patch_lines: vec!["+const A = 1;", "+const B = 2;"],
                 },
                 DiffHunk {
+                    section: "",
                     old_start: 0,
                     old_count: 0,
                     new_start: 10,
@@ -2086,6 +2121,7 @@ mod tests {
         // Single-digit max
         assert_eq!(
             line_number_width(&[DiffHunk {
+                section: "",
                 old_start: 1,
                 old_count: 3,
                 new_start: 1,
@@ -2097,6 +2133,7 @@ mod tests {
         // Three-digit max (old_end = 100 + 10 = 110)
         assert_eq!(
             line_number_width(&[DiffHunk {
+                section: "",
                 old_start: 100,
                 old_count: 10,
                 new_start: 1,
@@ -2140,6 +2177,7 @@ mod tests {
 
         // Single hunk that spans both containers (lines 4-8 in the new file).
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 4,
             old_count: 5,
             new_start: 4,
@@ -2276,6 +2314,7 @@ mod tests {
         // One hunk that spans both ranges (lines 3-6 in the new file).
         // The old file had two lines replaced (3→1 doc, 5→5 fn).
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 3,
             old_count: 4,
             new_start: 3,
@@ -2369,6 +2408,7 @@ mod tests {
 
         // Single hunk covering lines 2 and 3 (both children).
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 2,
             old_count: 2,
             new_start: 2,
@@ -2455,6 +2495,7 @@ mod tests {
         // We use new_start = 1 to ensure the skip-before-node-start logic
         // does not interfere with the dedup check.
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 2,
             new_start: 1,
@@ -2530,6 +2571,7 @@ mod tests {
 
         // Hunk: changes line 5 (one line), with one context line above and below.
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 4,
             old_count: 3,
             new_start: 4,
@@ -2599,6 +2641,7 @@ mod tests {
         // Orphan hunk: removes a trailing blank line at old line 3.
         // new_start = 3, new_count = 0 (pure deletion past end of file).
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 3,
             old_count: 1,
             new_start: 3,
@@ -2647,6 +2690,7 @@ mod tests {
         let source_lines: Vec<&str> = vec!["fn a() {", "    return 42;", "}", "fn b() {}"];
 
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 6,
             new_start: 1,
@@ -2719,6 +2763,7 @@ mod tests {
 
         let hunks = vec![
             DiffHunk {
+                section: "",
                 old_start: 2,
                 old_count: 1,
                 new_start: 2,
@@ -2726,6 +2771,7 @@ mod tests {
                 patch_lines: vec!["-  fn method_a() {}", "+  fn method_a() -> u32 {}"],
             },
             DiffHunk {
+                section: "",
                 old_start: 4,
                 old_count: 1,
                 new_start: 4,
@@ -2785,6 +2831,7 @@ mod tests {
         let source_lines: Vec<&str> = vec!["fn foo() {}", "    return 1;"];
 
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 2,
             old_count: 1,
             new_start: 2,
@@ -2842,6 +2889,7 @@ mod tests {
 
         let hunks = vec![
             DiffHunk {
+                section: "",
                 old_start: 1,
                 old_count: 1,
                 new_start: 1,
@@ -2849,6 +2897,7 @@ mod tests {
                 patch_lines: vec!["-fn alpha_old()", "+fn alpha()"],
             },
             DiffHunk {
+                section: "",
                 old_start: 3,
                 old_count: 1,
                 new_start: 3,
@@ -2919,6 +2968,7 @@ mod tests {
 
     fn make_hunk<'a>(new_start: usize, patch_lines: Vec<&'a str>) -> DiffHunk<'a> {
         DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 1,
             new_start,
@@ -3033,6 +3083,7 @@ mod tests {
 
         // Hunk: insert doc comment at line 1; fn compute context starts at 1.
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 3,
             new_start: 1,
@@ -3108,6 +3159,7 @@ mod tests {
         let hunks = vec![
             // H0: orphan edit of comment, lines 2-3 (no AST range covers this).
             DiffHunk {
+                section: "",
                 old_start: 2,
                 old_count: 2,
                 new_start: 2,
@@ -3116,6 +3168,7 @@ mod tests {
             },
             // H1: edit inside fn foo, lines 8-10.
             DiffHunk {
+                section: "",
                 old_start: 8,
                 old_count: 3,
                 new_start: 8,
@@ -3186,6 +3239,7 @@ mod tests {
 
         // All lines are `+` (newly added function).
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 0,
             new_start: 1,
@@ -3270,6 +3324,7 @@ mod tests {
     #[test]
     fn test_c1b_verifier_rejects_duplicate_old_axis_line() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 10,
             old_count: 1,
             new_start: 10,
@@ -3315,6 +3370,7 @@ mod tests {
     #[test]
     fn test_c1b_verifier_rejects_dropped_added_line() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 4,
             old_count: 1,
             new_start: 4,
@@ -3340,6 +3396,7 @@ mod tests {
     #[test]
     fn test_c1b_verifier_rejects_dropped_removed_line() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 4,
             old_count: 2,
             new_start: 4,
@@ -3362,6 +3419,7 @@ mod tests {
     #[test]
     fn test_c1b_verifier_accepts_correct_render() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 4,
             old_count: 2,
             new_start: 4,
@@ -3428,6 +3486,7 @@ mod tests {
 
         // Invariant 3: coverage — missing `+` triggers rejection.
         let hunk = DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 0,
             new_start: 1,
@@ -3471,6 +3530,7 @@ mod tests {
     #[test]
     fn test_c1d_rejects_added_line_rendered_as_context() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 6,
             old_count: 0,
             new_start: 7,
@@ -3507,6 +3567,7 @@ mod tests {
     #[test]
     fn test_c1d_rejects_context_line_rendered_as_added() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 2,
             new_start: 1,
@@ -3531,6 +3592,7 @@ mod tests {
     #[test]
     fn test_c1d_rejects_removed_marker_on_non_removed_line() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 2,
             new_start: 1,
@@ -3557,6 +3619,7 @@ mod tests {
     #[test]
     fn test_c1d_rejects_impossible_axis_marker_pairings() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 2,
             new_start: 1,
@@ -3607,6 +3670,7 @@ mod tests {
     #[test]
     fn test_c1d_default_mode_breadcrumb_on_added_line_is_rejected() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 0,
             new_start: 1,
@@ -3643,6 +3707,7 @@ mod tests {
         // Simple function change: one context + one removed + one added + one context.
         let source_lines: Vec<&str> = vec!["fn foo() {", "    new_val", "}"];
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 3,
             new_start: 1,
@@ -3699,6 +3764,7 @@ mod tests {
         ];
         let hunks = vec![
             DiffHunk {
+                section: "",
                 old_start: 2,
                 old_count: 3,
                 new_start: 2,
@@ -3711,6 +3777,7 @@ mod tests {
                 ],
             },
             DiffHunk {
+                section: "",
                 old_start: 7,
                 old_count: 3,
                 new_start: 7,
@@ -3740,13 +3807,14 @@ mod tests {
     #[test]
     fn hunk_header_spells_counts_explicitly() {
         let hunk = DiffHunk {
+            section: "",
             old_start: 42,
             old_count: 1,
             new_start: 42,
             new_count: 1,
             patch_lines: vec![],
         };
-        assert_eq!(hunk_header(&hunk), "@@ -42,1 +42,1 @@");
+        assert_eq!(hunk_header(&hunk, Section::Drop), "@@ -42,1 +42,1 @@");
     }
 
     /// The budget arithmetic in `cli_git_diff_budget.rs` rests on a bounded
@@ -3755,6 +3823,7 @@ mod tests {
     #[test]
     fn hunk_header_cost_is_bounded_per_hunk() {
         let hunk = DiffHunk {
+            section: "",
             old_start: 9999,
             old_count: 9999,
             new_start: 9999,
@@ -3762,11 +3831,11 @@ mod tests {
             patch_lines: vec![],
         };
         // +1 for the newline the emission sites add.
-        let cost = hunk_header(&hunk).len() + 1;
+        let cost = hunk_header(&hunk, Section::Drop).len() + 1;
         assert!(
             cost <= 29,
             "a hunk header must stay a cheap decoration; got {cost} B: {}",
-            hunk_header(&hunk)
+            hunk_header(&hunk, Section::Drop)
         );
     }
 
@@ -3869,6 +3938,7 @@ mod tests {
         let source_lines = vec!["fn outer() {", "    let a = 1;", "}"];
         // The container header itself is the added line.
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 0,
             new_start: 1,
@@ -3948,17 +4018,44 @@ mod tests {
         let lone = vec![hunks[0].clone()];
 
         // The spelling is unconditional: `--json` still gets its header.
-        assert_eq!(hunk_header(&lone[0]), "@@ -2,3 +2,3 @@");
+        assert_eq!(hunk_header(&lone[0], Section::Keep), "@@ -2,3 +2,3 @@");
 
         // The text view's boundary emitter, on the same lone hunk, writes nothing.
-        let mut out = String::new();
-        write_hunk_boundary(&mut out, &lone, 0);
-        assert!(out.is_empty(), "lone hunk must get no boundary: {out:?}");
+        for section in [Section::Keep, Section::Drop] {
+            let mut out = String::new();
+            write_hunk_boundary(&mut out, &lone, 0, section);
+            assert!(out.is_empty(), "lone hunk must get no boundary: {out:?}");
+        }
 
         // …and writes it once the file actually has a boundary.
         let mut out = String::new();
-        write_hunk_boundary(&mut out, &hunks, 0);
+        write_hunk_boundary(&mut out, &hunks, 0, Section::Drop);
         assert_eq!(out, "@@ -2,3 +2,3 @@\n");
+    }
+
+    /// #680: git's section names the enclosing function or type, which the
+    /// line numbers do not. The raw view keeps it, also on a lone hunk; the
+    /// AST view drops it, because its breadcrumb names the declaration.
+    #[test]
+    fn a_section_from_git_stays_in_the_raw_view_header() {
+        let (_, hunks) = two_hunk_fixture();
+        let lone = vec![DiffHunk {
+            section: "fn alpha() {",
+            ..hunks[0].clone()
+        }];
+        assert_eq!(
+            hunk_header(&lone[0], Section::Keep),
+            "@@ -2,3 +2,3 @@ fn alpha() {"
+        );
+        assert_eq!(hunk_header(&lone[0], Section::Drop), "@@ -2,3 +2,3 @@");
+
+        let mut out = String::new();
+        write_hunk_boundary(&mut out, &lone, 0, Section::Keep);
+        assert_eq!(out, "@@ -2,3 +2,3 @@ fn alpha() {\n");
+
+        let mut out = String::new();
+        write_hunk_boundary(&mut out, &lone, 0, Section::Drop);
+        assert!(out.is_empty(), "the AST view has no boundary here: {out:?}");
     }
 
     /// `~` claims the line is skim's own addition.  When a hunk window already
@@ -3996,6 +4093,7 @@ mod tests {
     fn hunk_covers_is_empty_for_a_zero_count_window() {
         let source_lines = vec!["fn keep() {}"];
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 3,
             old_count: 1,
             new_start: 3,
@@ -4025,6 +4123,7 @@ mod tests {
             "More prose.", // 5
         ];
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 3,
             old_count: 1,
             new_start: 3,
@@ -4096,6 +4195,7 @@ mod tests {
             status: DiffFileStatus::Added,
             hunks: vec![
                 DiffHunk {
+                    section: "",
                     old_start: 0,
                     old_count: 0,
                     new_start: 1,
@@ -4103,6 +4203,7 @@ mod tests {
                     patch_lines: vec!["+const A = 1;", "+const B = 2;"],
                 },
                 DiffHunk {
+                    section: "",
                     old_start: 0,
                     old_count: 0,
                     new_start: 10,
