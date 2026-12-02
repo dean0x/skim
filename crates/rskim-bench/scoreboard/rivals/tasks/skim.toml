@@ -1,0 +1,44 @@
+corpus = "skim"
+commit = "b8a0a79463382347820f1c2572bde37b68e87c76"
+
+[[multi]]
+from = "skim-R01"
+
+[[multi]]
+from = "skim-R02"
+
+[[multi]]
+from = "skim-R03"
+
+[[clash]]
+from = "skim-D01"
+
+[[lookup]]
+from = "skim-U01"
+
+[[lookup]]
+from = "skim-U02"
+
+[[lookup]]
+from = "skim-U03"
+
+[[lookup]]
+from = "skim-U04"
+
+[[lookup]]
+from = "skim-U05"
+
+[[lookup]]
+from = "skim-U06"
+
+[[lookup]]
+from = "skim-U07"
+
+[[lookup]]
+from = "skim-U08"
+
+[[lookup]]
+from = "skim-U09"
+
+[[lookup]]
+from = "skim-U10"

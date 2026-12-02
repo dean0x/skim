@@ -269,5 +269,10 @@ fn rejects_version_output_over_cap() {
     f.pin.binary_hash = hex_sha256(bytes);
     f.pin.version_line = "version".to_owned();
     fs::write(f.original(), bytes).unwrap();
-    assert!(matches!(f.verify(), Err(e) if e.to_string().contains("arm --version: output cap")));
+    let result = f.verify();
+    assert!(
+        matches!(result, Err(ref e) if e.to_string().contains("arm --version: output cap")),
+        "expected output cap error, got {:?}",
+        result.err()
+    );
 }

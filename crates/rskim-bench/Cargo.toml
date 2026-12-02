@@ -25,6 +25,7 @@ path = "src/lib.rs"
 rskim-research = { path = "../rskim-research" }
 rskim-oracle = { path = "../rskim-oracle" }
 anyhow = { workspace = true }
+base64 = { version = "0.22.1", optional = true }
 clap = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
@@ -38,7 +39,7 @@ toml = { workspace = true }
 libc = { workspace = true }
 
 [features]
-rivals = ["dep:tiktoken-rs"]
+rivals = ["dep:base64", "dep:tiktoken-rs"]
 ## Expose the scoreboard test helpers (`scoreboard::test_support` and the
 ## corpus fixtures) to integration tests. Not included in production builds by
 ## default.
@@ -48,6 +49,8 @@ test-utils = []
 # Enable test-utils so integration tests in tests/ can import the scoreboard
 # test helpers.
 rskim-bench = { path = ".", features = ["test-utils"] }
+tree-sitter = { workspace = true }
+tree-sitter-rust = { workspace = true }
 
 [lints.clippy]
 unwrap_used = "deny"

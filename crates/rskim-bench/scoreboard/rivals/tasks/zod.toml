@@ -1,0 +1,44 @@
+corpus = "zod"
+commit = "bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5"
+
+[[multi]]
+from = "zod-R01"
+
+[[multi]]
+from = "zod-R02"
+
+[[multi]]
+from = "zod-R03"
+
+[[clash]]
+from = "zod-D01"
+
+[[lookup]]
+from = "zod-U01"
+
+[[lookup]]
+from = "zod-U02"
+
+[[lookup]]
+from = "zod-U03"
+
+[[lookup]]
+from = "zod-U04"
+
+[[lookup]]
+from = "zod-U05"
+
+[[lookup]]
+from = "zod-U06"
+
+[[lookup]]
+from = "zod-U07"
+
+[[lookup]]
+from = "zod-U08"
+
+[[lookup]]
+from = "zod-U09"
+
+[[lookup]]
+from = "zod-U10"

@@ -230,6 +230,13 @@ Probe returns a result block, which can be the declaration that contains the hit
 The ast-grep declaration rule does not label enclosing holders on AR records. The rg line format has no holder semantics.
 These are limits of the stated answers. Use one holder truth for all arms. Do not open output-named paths to fill missing information.
 
+### Known limits
+
+Skim uses `[top]` for both module scope and a declaration named `top`.
+Read `[top]` as module scope. If the frozen holder is `top`, count the holder row as n/a with reason `ambiguous top label`.
+Use the same exclusion if the role oracle finds a declaration named `top` in that file.
+Do not include these rows in the skim holder mean.
+
 ## Coarse local measurements
 
 The matrix below gives exit code, stdout/stderr bytes in trial one, and median wall time over three trials in seconds.
@@ -245,3 +252,33 @@ The full seen run sets the actual cap and timeout. The measured sample does not 
 
 Bound the byte count before parse. An output-cap hit, signal, timeout, unexpected exit or invalid record is an arm error.
 Keep raw stderr out of the report. Treat a valid empty answer as a result, not as the absence of an error message.
+
+## Full seen-task measurements
+
+Three locked macOS runs used the pinned tools and a release skim build from `7685701c`.
+Each run had 224 trials on seen tasks. The clone guard passed on all runs.
+Total elapsed times were 55.36 s, 54.21 s, and 54.35 s.
+The JSON and Markdown bytes matched across all three runs after removal of the latency sections.
+
+The rg scope check passed on all 12 multi-location tasks in each run.
+It found no missing lines in scope and no extra lines.
+It excluded one truth site on `strip_ansi`, which kept its native line recall of 0.9756.
+Probe had one arm error per run: `Version` on ripgrep, with reason `path outside the universe`.
+The ripgrep corpus has a tracked link at `HomebrewFormula`. The harness does not admit paths through that link.
+No other arm errors occurred.
+
+Each cell gives the median and the minimum–maximum range in milliseconds over 42 trials.
+Time covers only the bounded tool execution, not parse, score, or clone checks.
+
+| Corpus | rg | ast-grep | Probe | skim |
+|---|---:|---:|---:|---:|
+| flask | 10.0375 (9.754–10.717) | 68.140 (47.691–72.697) | 52.964 (22.532–145.555) | 13.108 (10.900–25.241) |
+| ripgrep | 10.198 (9.768–10.894) | 190.232 (122.298–198.947) | 86.176 (18.580–256.945) | 19.665 (11.685–38.600) |
+| skim | 34.2375 (32.040–35.778) | 1859.380 (1238.158–1890.663) | 93.5355 (57.090–1033.866) | 39.5275 (30.534–71.977) |
+| zod | 18.3515 (17.532–20.461) | 322.160 (202.671–327.160) | 106.999 (33.976–501.979) | 36.2875 (17.436–69.244) |
+
+Probe on zod `Params` had the largest stdout: 353,288 bytes. The largest stderr was 42 bytes.
+Set the cap to four times the largest stream: 1,413,152 bytes per stream.
+Ast-grep on skim `transform_toml` took the longest: 1.890663 s.
+Set the timeout to four times this peak, rounded up to a whole second: 8 s.
+This leaves 6.109337 s above the peak. The held-out and Linux runs must check these limits.

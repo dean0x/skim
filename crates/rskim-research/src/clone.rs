@@ -44,16 +44,28 @@ const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Spawn `cmd` as the leader of a new process group (Unix), so a timeout can
 /// kill it together with every descendant it started.
-fn spawn_in_own_group(
-    cmd: &mut std::process::Command,
-    label: &str,
-) -> anyhow::Result<std::process::Child> {
+fn spawn_in_own_group(cmd: &mut std::process::Command) -> io::Result<std::process::Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn().with_context(|| format!("spawning {label}"))
+    cmd.spawn()
+}
+
+/// A concurrent fork can retain a private executable's write descriptor until
+/// exec. Retry only ETXTBSY from spawn, never a command that already started.
+fn retry_busy_spawn<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const MAX_ATTEMPTS: usize = 5;
+    for _ in 1..MAX_ATTEMPTS {
+        match spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    spawn()
 }
 
 /// SIGKILL the process group `child_id` leads (see [`spawn_in_own_group`]),
@@ -133,10 +145,14 @@ where
             if rx.recv_timeout(KILL_GRACE).is_ok() {
                 let _ = handle.join();
             }
-            anyhow::bail!(
-                "{label} timed out after {timeout_secs}s: killed its process group and gave up after {:.1}s",
-                start.elapsed().as_secs_f64()
-            );
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "{label} timed out after {timeout_secs}s: killed its process group and gave up after {:.1}s",
+                    start.elapsed().as_secs_f64()
+                ),
+            )
+            .into())
         }
     }
 }
@@ -153,7 +169,7 @@ pub fn git_output_with_timeout(
     label: &str,
     timeout_secs: u64,
 ) -> anyhow::Result<std::process::Output> {
-    let child = spawn_in_own_group(&mut cmd, label)?;
+    let child = spawn_in_own_group(&mut cmd).with_context(|| format!("spawning {label}"))?;
     run_with_timeout(child, label, timeout_secs, |c| c.wait_with_output())
 }
 
@@ -188,7 +204,8 @@ pub struct CappedOutput {
 ///
 /// This is the capped entry point in the spawn rule of the search-scoreboard
 /// knowledge file. It shares the spawn and deadline code with
-/// [`git_output_with_timeout`].
+/// [`git_output_with_timeout`]. Only a spawn that reports a busy executable
+/// can be retried, at most four times before the child starts.
 ///
 /// # Errors
 ///
@@ -205,7 +222,8 @@ pub fn output_with_timeout_capped(
         .checked_add(1)
         .and_then(|limit| u64::try_from(limit).ok())
         .context("output cap is too large")?;
-    let child = spawn_in_own_group(&mut cmd, label)?;
+    let child = retry_busy_spawn(|| spawn_in_own_group(&mut cmd))
+        .with_context(|| format!("spawning {label}"))?;
     run_with_timeout(child, label, timeout_secs, move |child| {
         wait_capped(child, max_bytes, read_limit)
     })
@@ -1459,6 +1477,46 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn busy_spawn_retries_etxtbsy_until_the_command_starts() {
+        let mut attempts = 0;
+        let result = retry_busy_spawn(|| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(io::Error::from_raw_os_error(libc::ETXTBSY));
+            }
+            Ok("started")
+        });
+        assert_eq!(result.unwrap(), "started");
+        assert_eq!(attempts, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_spawn_returns_etxtbsy_after_five_attempts() {
+        let mut attempts = 0;
+        let error = retry_busy_spawn(|| {
+            attempts += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(libc::ETXTBSY))
+        })
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, 5);
+    }
+
+    #[test]
+    fn busy_spawn_does_not_retry_other_errors() {
+        let mut attempts = 0;
+        let error = retry_busy_spawn(|| {
+            attempts += 1;
+            Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(attempts, 1);
+    }
+
+    #[cfg(unix)]
     fn capped_fixture(script: &str) -> Command {
         use std::process::Stdio;
 
@@ -1564,6 +1622,10 @@ mod tests {
             .unwrap();
 
         assert!(err.to_string().contains("capped sleeper timed out"));
+        assert_eq!(
+            err.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::TimedOut)
+        );
         assert!(
             elapsed < Duration::from_secs(4),
             "returned after {elapsed:?}"
