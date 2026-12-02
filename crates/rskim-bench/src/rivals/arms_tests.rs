@@ -55,7 +55,19 @@ fn all_templates_match_the_frozen_allow_list() {
     for arm in Arm::ALL {
         for class in Class::ALL {
             for lang in Language::ALL {
-                let invocation = Invocation::new(arm, class, lang, "find_me").unwrap();
+                let invocation = Invocation::new(arm, class, lang, "find_me");
+                let supported =
+                    !(arm == Arm::Fff && matches!(class, Class::Clash | Class::NoAnswer));
+                assert_eq!(arm.supports(class), supported);
+                if !supported {
+                    assert_eq!(
+                        invocation.err().unwrap().to_string(),
+                        "unsupported arm class"
+                    );
+                    continue;
+                }
+                let invocation = invocation.unwrap();
+                assert_eq!(invocation.stdin().is_some(), arm == Arm::Fff);
                 let argv = invocation.argv(Path::new("/clone"), Path::new("/sandbox/config"));
                 let args = argv.iter().map(|a| a.to_str().unwrap()).collect::<Vec<_>>();
                 let expected = match (arm, class) {
@@ -79,6 +91,7 @@ fn all_templates_match_the_frozen_allow_list() {
                     }
                     (Arm::Skim, Class::Lookup) => "skim search --root /clone --def -- find_me",
                     (Arm::Skim, _) => "skim search --root /clone -- find_me",
+                    (Arm::Fff, _) => "fff --no-update-check --no-watch",
                 };
                 let expected: Vec<_> = expected.split_ascii_whitespace().collect();
                 assert_eq!(args.len() + 1, expected.len());
@@ -98,7 +111,7 @@ fn all_templates_match_the_frozen_allow_list() {
             }
         }
     }
-    assert_eq!(built, 48);
+    assert_eq!(built, 54);
 }
 
 #[test]
@@ -193,6 +206,65 @@ fn probe_notes_keep_the_approved_rules() {
 }
 
 #[test]
+fn fff_is_last_in_the_arm_list() {
+    assert_eq!(Arm::ALL.last().map(|arm| arm.name()), Some("fff"));
+}
+
+#[test]
+fn fff_request_and_template_cover_the_exact_wire_bytes() {
+    let handshake = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rivals","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+    );
+    for (class, options) in [
+        (Class::Lookup, r#""definitions_only":true"#),
+        (Class::Multi, r#""maxResults":200"#),
+    ] {
+        let expected = |query| {
+            format!(
+                r#"{handshake}{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"grep","arguments":{{"query":"{query}","mode":"literal","context":0,{options}}}}}}}"#,
+            ) + "\n"
+        };
+        let invocation = Invocation::new(Arm::Fff, class, Language::Rust, "find_me").unwrap();
+        assert_eq!(
+            invocation.stdin().unwrap(),
+            expected("find_me").into_bytes()
+        );
+        let template = format!(
+            "fff\0--no-update-check\0--no-watch\0{}",
+            expected("RIVALS_NAME")
+        );
+        assert_eq!(
+            invocation.template_sha256(),
+            hex_sha256(template.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn fff_notes_state_the_report_limits() {
+    for phrase in [
+        "INFO only",
+        "frecency",
+        "zero-hit",
+        "substring",
+        "one page",
+        "at most 30 lines for lookup",
+        "result text",
+        "scratch HOME",
+        "not supported",
+    ] {
+        assert!(
+            Arm::Fff.notes().iter().any(|note| note.contains(phrase)),
+            "{phrase}"
+        );
+    }
+    assert!(Arm::Fff.order().contains("frecency"));
+}
+
+#[test]
 fn capabilities_are_static() {
     let actual = Arm::ALL.map(|arm| arm.capabilities());
     assert_eq!(
@@ -211,7 +283,8 @@ fn capabilities_are_static() {
             Capabilities {
                 span: true,
                 ..Capabilities::default()
-            }
+            },
+            Capabilities::default(),
         ]
     );
 }

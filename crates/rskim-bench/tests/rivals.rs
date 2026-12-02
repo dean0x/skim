@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rskim_bench::rivals::arms::Arm;
 use rskim_bench::rivals::sandbox::{CloneGuard, DEFAULT_CORPUS_DIR, RivalSandbox};
 use rskim_bench::rivals::tasks::TaskFile;
@@ -162,6 +162,80 @@ fn run_scores_the_verified_skim_copy_after_original_changes() -> Result<()> {
             row["query"]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn run_scores_fff_on_lookup_and_multi_only() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new()?;
+    let pins = f.fff()?;
+    let config = f.path("corpus/skim/.git/config");
+    let original_mode = fs::metadata(&config)?.permissions().mode();
+
+    f.run_pinned(&pins, &[Arm::Fff])?;
+
+    let report = json(&f.path("out/rivals.json"))?;
+    assert_eq!(report["arms"]["fff"]["status"], "run");
+    assert_eq!(report["arms"]["fff"]["arm_errors"], 0, "{}", report["rows"]);
+    let expected = [
+        ["held-out", "lookup", "held_lookup_1"],
+        ["held-out", "lookup", "held_lookup_2"],
+        ["held-out", "lookup", "held_lookup_3"],
+        ["held-out", "multi-location", "held_multi_1"],
+        ["held-out", "multi-location", "held_multi_2"],
+        ["seen", "lookup", "lookup_1"],
+        ["seen", "lookup", "lookup_10"],
+        ["seen", "lookup", "lookup_2"],
+        ["seen", "lookup", "lookup_3"],
+        ["seen", "lookup", "lookup_4"],
+        ["seen", "lookup", "lookup_5"],
+        ["seen", "lookup", "lookup_6"],
+        ["seen", "lookup", "lookup_7"],
+        ["seen", "lookup", "lookup_8"],
+        ["seen", "lookup", "lookup_9"],
+        ["seen", "multi-location", "multi_1"],
+        ["seen", "multi-location", "multi_2"],
+        ["seen", "multi-location", "multi_3"],
+    ];
+    for field in ["rows", "latency_info"] {
+        let rows = report[field]
+            .as_array()
+            .with_context(|| format!("missing {field} array"))?;
+        let cases: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                assert_eq!(row["arm"], "fff");
+                assert_eq!(row["corpus"], "skim");
+                ["split", "class", "query"].map(|key| row[key].as_str().unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(cases, expected, "{field}");
+    }
+    for row in report["rows"].as_array().context("missing rows array")? {
+        let metric = if row["class"] == "lookup" {
+            "line recall"
+        } else {
+            "all sites line recall"
+        };
+        assert_eq!(row["scores"]["metrics"][metric]["mean"], 1.0, "{row}");
+    }
+    for split in ["seen", "held_out"] {
+        for class in ["clash", "no-answer"] {
+            assert_eq!(report[split][class]["fff"]["note"], "not supported");
+        }
+    }
+    let markdown = fs::read_to_string(f.path("out/rivals.md"))?;
+    assert_eq!(
+        markdown
+            .lines()
+            .filter(|line| *line == "| fff | not supported (n 0) | 0 | (n 0) |")
+            .count(),
+        4
+    );
+    assert!(!f.path("corpus/skim.rivals-modes").try_exists()?);
+    assert_eq!(fs::metadata(config)?.permissions().mode(), original_mode);
     Ok(())
 }
 

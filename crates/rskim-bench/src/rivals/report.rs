@@ -17,7 +17,7 @@ use super::{
     score::{Assignments, AtCuts, HolderScore, Retrieval, Score, SiteScores, Sites},
     tasks::{Split, TASK_COUNTS, Task, TaskFile},
     tokens::{CRATE_VERSION, ENCODING},
-    tools::{ToolArm, ToolPin, VerifiedSkim},
+    tools::{ToolPin, VerifiedSkim},
 };
 use crate::scoreboard::{corpus::CorpusSpec, fmt::round4};
 
@@ -39,10 +39,15 @@ fn class_name(class: Class) -> &'static str {
     }
 }
 
+fn serialize_class<S: serde::Serializer>(class: &Class, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(class_name(*class))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Case {
     split: &'static str,
-    class: &'static str,
+    #[serde(serialize_with = "serialize_class")]
+    class: Class,
     corpus: String,
     query: String,
 }
@@ -55,7 +60,7 @@ impl Case {
                 Split::Seen => SEEN,
                 Split::HeldOut => HELD_OUT,
             },
-            class: class_name(Class::from(task.truth())),
+            class: Class::from(task.truth()),
             corpus: corpus.name.clone(),
             query: task.query().to_owned(),
         }
@@ -95,12 +100,12 @@ impl Provenance {
     }
 
     /// Call after the matching private copy passes its pin checks.
-    pub fn record_rival(&mut self, pin: &ToolPin) {
-        let arm = match pin.arm() {
-            ToolArm::Rg => Arm::Rg,
-            ToolArm::AstGrep => Arm::AstGrep,
-            ToolArm::Probe => Arm::Probe,
-        };
+    /// Return an error if the pin has no report arm.
+    pub fn record_rival(&mut self, pin: &ToolPin) -> Result<()> {
+        let arm = Arm::ALL
+            .into_iter()
+            .find(|arm| arm.name() == pin.arm().name())
+            .context("rival pin has no report arm")?;
         self.arms.insert(
             arm,
             Version {
@@ -109,6 +114,7 @@ impl Provenance {
                 archive_sha256: Some(pin.archive_hash().to_owned()),
             },
         );
+        Ok(())
     }
 
     /// Register the loaded task set, even when a local run omits arms.
@@ -438,7 +444,7 @@ struct Latency {
 }
 
 type Tables = BTreeMap<&'static str, BTreeMap<&'static str, Panel>>;
-type Pools = BTreeMap<(&'static str, &'static str, Arm), Pool>;
+type Pools = BTreeMap<(&'static str, Class, Arm), Pool>;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -460,7 +466,7 @@ impl Report {
     /// Holder means pool holder sites, not tasks. Error rows do not enter either mean.
     ///
     /// # Errors
-    /// Refuses missing, duplicate, or unregistered trials, or invalid command templates.
+    /// Refuses missing, duplicate, unregistered, or unsupported trials, or invalid templates.
     pub fn new(mut provenance: Provenance, trials: Vec<Trial>) -> Result<Self> {
         let ordered = order_trials(&provenance, trials)?;
         let mut pools = Pools::new();
@@ -589,6 +595,7 @@ fn order_trials(provenance: &Provenance, trials: Vec<Trial>) -> Result<Trials> {
             provenance.arms.contains_key(&arm) && provenance.cases.contains(&case),
             "trial for unregistered arm or task"
         );
+        ensure!(arm.supports(case.class), "trial for unsupported arm class");
         match ordered.entry((case, arm)) {
             Entry::Vacant(entry) => {
                 entry.insert((outcome, duration, rg_scope_check));
@@ -596,10 +603,18 @@ fn order_trials(provenance: &Provenance, trials: Vec<Trial>) -> Result<Trials> {
             Entry::Occupied(_) => anyhow::bail!("duplicate rival trial"),
         }
     }
-    ensure!(
-        ordered.len() == provenance.cases.len() * provenance.arms.len(),
-        "missing rival trial"
-    );
+    let expected: usize = provenance
+        .arms
+        .keys()
+        .map(|arm| {
+            provenance
+                .cases
+                .iter()
+                .filter(|case| arm.supports(case.class))
+                .count()
+        })
+        .sum();
+    ensure!(ordered.len() == expected, "missing rival trial");
     Ok(ordered)
 }
 
@@ -607,7 +622,6 @@ fn tables(split: &'static str, provenance: &Provenance, pools: &Pools) -> Tables
     Class::ALL
         .into_iter()
         .map(|class| {
-            let class = class_name(class);
             let frozen = provenance
                 .cases
                 .iter()
@@ -619,7 +633,9 @@ fn tables(split: &'static str, provenance: &Provenance, pools: &Pools) -> Tables
                     let panel = match pools.get(&key) {
                         Some(pool) => pool.panel(None),
                         None => {
-                            let note = if !provenance.arms.contains_key(&arm) {
+                            let note = if !arm.supports(class) {
+                                "not supported"
+                            } else if !provenance.arms.contains_key(&arm) {
                                 "not run"
                             } else if !frozen {
                                 "none frozen"
@@ -632,7 +648,7 @@ fn tables(split: &'static str, provenance: &Provenance, pools: &Pools) -> Tables
                     (arm.name(), panel)
                 })
                 .collect();
-            (class, rows)
+            (class_name(class), rows)
         })
         .collect()
 }
@@ -640,7 +656,7 @@ fn tables(split: &'static str, provenance: &Provenance, pools: &Pools) -> Tables
 fn templates() -> Result<BTreeMap<String, String>> {
     let mut hashes = BTreeMap::new();
     for arm in Arm::ALL {
-        for class in Class::ALL {
+        for class in Class::ALL.into_iter().filter(|&class| arm.supports(class)) {
             for language in Language::ALL {
                 let key = format!(
                     "{} / {} / {}",
@@ -752,7 +768,7 @@ fn case_label(case: &Case, arm: &str) -> String {
     format!(
         "{} / {} / {} / {} / {arm}",
         case.split,
-        case.class,
+        class_name(case.class),
         escape(&case.corpus),
         escape(&case.query)
     )

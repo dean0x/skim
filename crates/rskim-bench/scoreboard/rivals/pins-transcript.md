@@ -2,7 +2,7 @@
 
 ## Pins and scope
 
-The task draw in `freeze-transcript.md` was committed before these trials. No held-out query ran.
+The task draw in `freeze-transcript.md` was committed before the initial pin trials. Those trials used seen queries only.
 The four corpus commits are those in `../corpora.toml`. The template matrix uses the pinned skim corpus.
 `tools.toml` is the source of the release URLs, member names, hashes, version lines and licences.
 
@@ -51,10 +51,174 @@ The failed run used Ubuntu 26.04. This check did not execute either Linux binary
 
 The release has no upstream checksum file. The GitHub release asset `digest` fields match both measured archive hashes.
 
+## fff facts (2026-12-02)
+
+The pin uses tag `0.11.1-nightly.d1c7dd4` and licence MIT. This release supplies bare executables.
+Stable v0.11.0 lacks the `definitions_only` and `mode` query options.
+Each download hash matches the upstream `.sha256` file and the GitHub release digest from the pin review.
+The upstream checksum URL for each row is its asset URL plus `.sha256`.
+
+| Target | Asset URL | SHA-256 |
+|---|---|---|
+| Linux x86-64 musl (pin) | `https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-x86_64-unknown-linux-musl` | `05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16` |
+| Linux x86-64 GNU | `https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-x86_64-unknown-linux-gnu` | `fa07641dca037a5bf45488aa241ad7351def3c0dfb55ff1ec5f3a8bc5df7358d` |
+| macOS arm64 (pin) | `https://github.com/dmtrKovalenko/fff/releases/download/0.11.1-nightly.d1c7dd4/fff-mcp-aarch64-apple-darwin` | `03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1` |
+
+`file -b` results:
+
+- Linux musl: `ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, stripped`
+- Linux GNU: `ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 2.0.0, stripped`
+- macOS: `Mach-O 64-bit executable arm64`
+
+The Linux pin uses musl because the asset needs no loader. Neither Linux binary ran in the initial pin check.
+The first macOS `--version` check ran outside any repository or corpus. Its first line was:
+
+```text
+fff-mcp 0.11.0 (d1c7dd47130ca670ab71e7466a1a3b4a57d5348d)
+```
+
+The initial pin check used the macOS version line as the Linux expectation. The Linux CI check below confirmed it.
+
+### fff build provenance (2026-12-02)
+
+The two fresh copies match the pinned hashes. GitHub lists `github-actions[bot]` as the release author and both asset uploaders.
+The tag points to the commit of [Build & Publish run 40264506114](https://github.com/dmtrKovalenko/fff/actions/runs/40264506114).
+That run built and uploaded both MCP targets. Its release log names both uploads.
+The attestation endpoint returned HTTP 404 for each digest. Neither asset had verifiable signed build provenance in this check.
+
+Download, hash and attestation commands:
+
+```sh
+OUT=$(mktemp -d "${TMPDIR%/}/fff-provenance.XXXXXX")
+gh release download 0.11.1-nightly.d1c7dd4 --repo dmtrKovalenko/fff --pattern fff-mcp-aarch64-apple-darwin --pattern fff-mcp-x86_64-unknown-linux-musl --dir "$OUT"
+shasum -a 256 "$OUT/fff-mcp-aarch64-apple-darwin" "$OUT/fff-mcp-x86_64-unknown-linux-musl"
+for asset in fff-mcp-aarch64-apple-darwin fff-mcp-x86_64-unknown-linux-musl; do
+  printf '\nAsset: %s\n' "$asset"
+  gh attestation verify "$OUT/$asset" --repo dmtrKovalenko/fff
+  printf 'attestation exit=%s\n' "$?"
+done
+```
+
+The download exited `0` with no output. Hash and attestation output:
+
+```text
+03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1  /var/folders/fn/xhrkn4ys4d37t9fd8kfmd4rw0000gn/T/fff-provenance.XBfTRV/fff-mcp-aarch64-apple-darwin
+05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16  /var/folders/fn/xhrkn4ys4d37t9fd8kfmd4rw0000gn/T/fff-provenance.XBfTRV/fff-mcp-x86_64-unknown-linux-musl
+
+Asset: fff-mcp-aarch64-apple-darwin
+
+Error: HTTP 404: Not Found (https://api.github.com/repos/dmtrKovalenko/fff/attestations/sha256:03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1?per_page=30&predicate_type=https://slsa.dev/provenance/v1)
+attestation exit=1
+
+Asset: fff-mcp-x86_64-unknown-linux-musl
+
+Error: HTTP 404: Not Found (https://api.github.com/repos/dmtrKovalenko/fff/attestations/sha256:05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16?per_page=30&predicate_type=https://slsa.dev/provenance/v1)
+attestation exit=1
+```
+
+Release and tag commands. Both exited `0`.
+
+```sh
+gh api repos/dmtrKovalenko/fff/releases/tags/0.11.1-nightly.d1c7dd4 --jq '{tag_name,target_commitish,prerelease,published_at,author:.author.login,assets:[.assets[]|select(.name=="fff-mcp-aarch64-apple-darwin" or .name=="fff-mcp-x86_64-unknown-linux-musl")|{name,digest,uploader:.uploader.login}]}'
+gh api repos/dmtrKovalenko/fff/git/ref/tags/0.11.1-nightly.d1c7dd4 --jq '{ref,object:{type:.object.type,sha:.object.sha}}'
+```
+
+```text
+{"assets":[{"digest":"sha256:03bbef15b793d9749b0385a5523b358c60d8a98a3f880e193939564aa68ad4f1","name":"fff-mcp-aarch64-apple-darwin","uploader":"github-actions[bot]"},{"digest":"sha256:05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16","name":"fff-mcp-x86_64-unknown-linux-musl","uploader":"github-actions[bot]"}],"author":"github-actions[bot]","prerelease":true,"published_at":"2026-10-26T04:18:09Z","tag_name":"0.11.1-nightly.d1c7dd4","target_commitish":"main"}
+{"object":{"sha":"d1c7dd47130ca670ab71e7466a1a3b4a57d5348d","type":"commit"},"ref":"refs/tags/0.11.1-nightly.d1c7dd4"}
+```
+
+Workflow and job commands. Both exited `0`.
+
+```sh
+gh api 'repos/dmtrKovalenko/fff/actions/runs?head_sha=d1c7dd47130ca670ab71e7466a1a3b4a57d5348d&per_page=100' --jq '{total_count,runs:[.workflow_runs[]|select(.path==".github/workflows/release.yaml")|{name,path,id,event,conclusion,head_sha,run_started_at,updated_at,html_url}]}'
+gh api 'repos/dmtrKovalenko/fff/actions/runs/40264506114/jobs?per_page=100' --jq '{total_count,jobs:[.jobs[]|select(.name=="Build MCP aarch64-apple-darwin" or .name=="Build MCP x86_64-unknown-linux-musl" or .name=="Release")|{name,id,conclusion,completed_at,steps:[.steps[]|select(.name|test("build|upload|release|download";"i"))|{name,conclusion}]}]}'
+```
+
+```text
+{"runs":[{"conclusion":"success","event":"push","head_sha":"d1c7dd47130ca670ab71e7466a1a3b4a57d5348d","html_url":"https://github.com/dmtrKovalenko/fff/actions/runs/40264506114","id":40264506114,"name":"Build \u0026 Publish","path":".github/workflows/release.yaml","run_started_at":"2026-10-26T03:31:34Z","updated_at":"2026-10-26T04:20:16Z"}],"total_count":16}
+{"jobs":[{"completed_at":"2026-10-26T04:06:55Z","conclusion":"success","id":121391711651,"name":"Build MCP aarch64-apple-darwin","steps":[{"conclusion":"skipped","name":"Install cargo-zigbuild"},{"conclusion":"skipped","name":"Build for Linux"},{"conclusion":"success","name":"Build for macOS"},{"conclusion":"skipped","name":"Build for Windows"},{"conclusion":"success","name":"Upload artifact"}]},{"completed_at":"2026-10-26T04:10:13Z","conclusion":"success","id":121391711690,"name":"Build MCP x86_64-unknown-linux-musl","steps":[{"conclusion":"success","name":"Install cargo-zigbuild"},{"conclusion":"success","name":"Build for Linux"},{"conclusion":"skipped","name":"Build for macOS"},{"conclusion":"skipped","name":"Build for Windows"},{"conclusion":"success","name":"Upload artifact"}]},{"completed_at":"2026-10-26T04:18:22Z","conclusion":"success","id":121395522090,"name":"Release","steps":[{"conclusion":"success","name":"Download artifacts"},{"conclusion":"success","name":"Move Python wheels to release directory"},{"conclusion":"success","name":"Remove npm package artifacts from release binaries"},{"conclusion":"success","name":"Upload Release Assets"}]}],"total_count":36}
+```
+
+Release log command and output for the named assets:
+
+```sh
+set -o pipefail
+gh run view 40264506114 --repo dmtrKovalenko/fff --job 121395522090 --log | awk '/Uploaded fff-mcp-(aarch64-apple-darwin|x86_64-unknown-linux-musl)$/ {print $(NF-1), $NF}'
+printf 'log exit=%s\n' "$?"
+```
+
+```text
+Uploaded fff-mcp-aarch64-apple-darwin
+Uploaded fff-mcp-x86_64-unknown-linux-musl
+log exit=0
+```
+
+### fff request lines
+
+Run `fff-mcp --no-update-check --no-watch` at the clone root. Use scratch `HOME` and XDG paths. Do not open a frecency database.
+Send these LF-terminated lines in one write. For each trial, use the first two lines and the call for that class.
+Replace `NAME` with the validated query. Close stdin after the complete reply with ID `2`.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rivals","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grep","arguments":{"query":"NAME","mode":"literal","context":0,"definitions_only":true}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grep","arguments":{"query":"NAME","mode":"literal","context":0,"maxResults":200}}}
+```
+
+### fff macOS arm64 live proof (2026-12-02)
+
+At `2c66dfb0`, `rivals fetch` installed four pinned tools and exited `0`. The macOS fff executable matched its pin.
+A locked `rivals run --arms fff,rg` on all four corpora exited `0`. Neither arm returned an error row.
+The fff arm verified the version line above. Its longest trial took 78.9647 ms (`strip_ansi` on skim).
+
+Five more locked runs used `--arms fff`. A local diagnostic build of the same harness recorded reply bytes and monotonic timestamps.
+It took the EOF timestamp just before stdin close and the exit timestamp after the child wait.
+The trial time includes process start and exit but excludes parse, score and clone checks.
+Each run completed 72 fff trials, with zero arm errors. All child processes and all five harness runs exited `0`.
+The clone guard passed on all four corpora in all six report runs. The five diagnostic runs gave the same fff scores as the unmodified run.
+
+| Run | UTC start | UTC finish | Elapsed (s) | Max trial (ms) | Max EOF to exit (ms) | Exit |
+|---:|---|---|---:|---:|---:|---:|
+| 1 | 10:10:29 | 10:10:44 | 15.36 | 78.7299 | 9.718833 | 0 |
+| 2 | 10:10:44 | 10:10:59 | 14.71 | 79.1905 | 42.641375 | 0 |
+| 3 | 10:10:59 | 10:11:14 | 14.79 | 84.1886 | 13.334500 | 0 |
+| 4 | 10:11:14 | 10:11:28 | 14.80 | 78.0958 | 12.700167 | 0 |
+| 5 | 10:11:28 | 10:11:43 | 14.77 | 77.6537 | 12.168291 | 0 |
+
+The EOF-to-exit range was 2.566209–42.641375 ms over 360 trials. No trial exceeded the 4 s trial limit or the 2 s EOF limit.
+For 52 of 52 seen tasks, all five runs gave the same sequence of `(path, line)` sites. All 20 held-out tasks also agreed.
+The largest multi-location truth set had 41 sites (`strip_ansi` on skim), below the 200-line page limit. That query also gave the largest reply page: 107 match lines.
+
+All 360 exchanges returned exactly two LF-terminated JSON-RPC responses, ID `1` then ID `2`. There was no unsolicited stdout.
+The initialize result returned `protocolVersion: "2025-06-18"`, `capabilities: {"tools":{}}`, `serverInfo` and `instructions`.
+The call result had `isError: false` and one `content` item of type `text`.
+The text used relative path blocks and numbered hits, with no context rows.
+Lookup for zod `Params` returned 30 hits and a blank line before `cursor: 1` in all five runs. No `X/Y matches shown` header appeared.
+Two lookup queries per run returned the reference fallback notice. No fuzzy, no-hit, filename-only or scope notice appeared on these tasks.
+The parser accepted every reply without a change. The page, timeout and clone guard limits stay the same.
+
+### fff QA, Linux CI and resolve checks (2026-12-02)
+
+The macOS QA run at `af5e5d458c66e85902f596d8cc9f5f58afc84a3d` exited `0`. The clone guard passed.
+The report had zero fff arm errors and 72 fff trials: 40 seen lookup, 12 seen multi-location, 12 held-out lookup and eight held-out multi-location.
+
+The Linux `rivals.yml` job for PR 676 passed in 7 min 32 s at the same commit. See [run 46866692412](https://github.com/dean0x/skim/actions/runs/46866692412).
+The report gives fff status `run` and 72 fff rows with zero arm errors.
+The fff binary and archive SHA-256 are both `05dca02d340e2b26ee6f9e5224ed34a9ce5578f9b49f1f04d150758d7d223b16`.
+The version line is `fff-mcp 0.11.0 (d1c7dd47130ca670ab71e7466a1a3b4a57d5348d)`.
+Probe had one arm error: the known `Version` query on ripgrep with reason `path outside the universe`.
+
+The macOS arm64 resolve check used harness HEAD `30130486b69d6f3bbe7a369b9f5d1c4cafbbff10`.
+A locked `rivals run --arms fff,rg` covered all four pinned corpora and exited `0` in 19.11 s.
+The clone guard passed on all four corpora. The report had 172 rows: 72 fff and 100 rg.
+Both arms had zero arm errors. The longest fff trial took 85.6508 ms (`default_ast_weights_json_path` on skim).
+
 ## Exact argv templates
 
 Use separate argv elements, not a shell. `NAME` is a validated identifier, and `RULE` is a generated inline rule.
-`ROOT` is the canonical clone root. Set cwd to that root. Pass null stdin. Use the arm environment allow-list.
+`ROOT` is the canonical clone root. Set cwd to that root. For the arms below, pass null stdin. Use the arm environment allow-list.
 `CONFIG` is an absolute path to a harness file with `ruleDirs: []`. It is not a path in the clone.
 
 ```text

@@ -4,16 +4,18 @@ use std::{
     collections::BTreeSet,
     io,
     path::{Component, Path, PathBuf},
-    process::Stdio,
-    time::Instant,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use rskim_research::clone::output_with_timeout_capped;
+use rskim_research::clone::{
+    CappedOutput, exchange_with_timeout_capped, output_with_timeout_capped,
+};
 
 use super::{
     arms::{Arm, Class, Invocation, Language, VerifiedArm},
-    parse::{ArmError, SkimHolderExclusions, parse_output},
+    parse::{ArmError, SkimHolderExclusions, has_call_response, parse_output},
     report::{Case, Provenance, Report, Trial, clear_outputs, write_outputs},
     rg_scope,
     sandbox::{CloneGuard, RivalSandbox},
@@ -200,12 +202,13 @@ fn verify_tools<'a>(
             Arm::Rg => ToolArm::Rg,
             Arm::AstGrep => ToolArm::AstGrep,
             Arm::Probe => ToolArm::Probe,
+            Arm::Fff => ToolArm::Fff,
         };
         let pin = pins.pin(pin_arm, platform);
         let tool = pin
             .verify(options.tools_dir, sandbox, root)
             .with_context(|| format!("verify {}", arm.name()))?;
-        provenance.record_rival(pin);
+        provenance.record_rival(pin)?;
         tools.push(Tool::Rival(arm, tool));
     }
     Ok(tools)
@@ -224,16 +227,15 @@ impl CorpusTrials<'_> {
         for task in tasks.tasks() {
             let case = Case::for_task(self.spec, task);
             let excluded = SkimHolderExclusions::for_task(task, self.universe)?;
+            let class = Class::from(task.truth());
             for tool in tools {
                 let arm = tool.arm();
-                let invocation =
-                    Invocation::new(arm, Class::from(task.truth()), self.lang, task.query())?;
-                let mut command = invocation.command(tool.binary(), self.root)?;
-                command.stdout(Stdio::piped()).stderr(Stdio::piped());
-                let start = Instant::now();
-                let capture =
-                    output_with_timeout_capped(command, arm.name(), TIMEOUT_SECS, OUTPUT_BYTES);
-                let duration = start.elapsed();
+                if !arm.supports(class) {
+                    continue;
+                }
+                let invocation = Invocation::new(arm, class, self.lang, task.query())?;
+                let command = invocation.command(tool.binary(), self.root)?;
+                let (capture, duration) = capture_trial(command, &invocation);
                 let mut scope = None;
                 let outcome = match capture {
                     Ok(output) => {
@@ -263,7 +265,32 @@ impl CorpusTrials<'_> {
     }
 }
 
-/// Keep a trial timeout in the report. Other capture errors stop the run.
+fn capture_trial(
+    mut command: Command,
+    invocation: &Invocation<'_>,
+) -> (Result<CappedOutput>, Duration) {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let label = invocation.arm().name();
+    let input = invocation.stdin();
+    let start = Instant::now();
+    let capture = match input {
+        Some(input) => {
+            command.stdin(Stdio::piped());
+            exchange_with_timeout_capped(
+                command,
+                label,
+                TIMEOUT_SECS,
+                OUTPUT_BYTES,
+                input,
+                has_call_response,
+            )
+        }
+        None => output_with_timeout_capped(command, label, TIMEOUT_SECS, OUTPUT_BYTES),
+    };
+    (capture, start.elapsed())
+}
+
+/// Keep a deadline error in its trial row. Other capture errors stop the run.
 fn capture_arm_error(error: &anyhow::Error) -> Option<ArmError> {
     (error.downcast_ref::<io::Error>()?.kind() == io::ErrorKind::TimedOut)
         .then_some(ArmError::Timeout)
@@ -285,5 +312,40 @@ mod tests {
 
         let other = io::Error::new(io::ErrorKind::PermissionDenied, "tool timed out").into();
         assert_eq!(capture_arm_error(&other), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fff_classifies_an_early_exit_from_the_child_capture() -> Result<()> {
+        use crate::scoreboard::test_support::FixtureRepo;
+
+        let repo = FixtureRepo::new();
+        let root = repo.root();
+        let universe = text_universe(root, &GitIsolation::new(repo.home()))?;
+        let invocation = Invocation::new(Arm::Fff, Class::Lookup, Language::Rust, "lookup")?;
+
+        for (code, stderr, expected) in [
+            (23, "server diagnostic", ArmError::Exit(23)),
+            (0, "", ArmError::Parse { byte: 0 }),
+        ] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "exec 0<&-; printf '%s' \"$1\" >&2; exit \"$2\"",
+                "sh",
+                stderr,
+            ])
+            .arg(code.to_string());
+            let (capture, _) = capture_trial(cmd, &invocation);
+            let output = capture?;
+            assert_eq!(output.status.code(), Some(code));
+            assert_eq!(output.stderr, stderr.as_bytes());
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                parse_output(&invocation, root, &universe, &output).err(),
+                Some(expected)
+            );
+        }
+        Ok(())
     }
 }

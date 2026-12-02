@@ -1,4 +1,4 @@
-//! Fetch and install exactly the pinned member of each release archive.
+//! Fetch and install the pinned executables from release assets.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read};
@@ -196,41 +196,56 @@ fn prepare_binary(
     pin: &MemberPin<'_>,
 ) -> Result<PreparedBinary> {
     check_hash(archive, ARCHIVE_BYTES, pin.archive_hash, "archive SHA-256")?;
-    let (tool, name, list_flag) = match pin.kind {
-        ArchiveKind::TarGz => (tools.tar, "tar", "-tzf"),
-        ArchiveKind::Zip => (tools.unzip, "unzip", "-Z1"),
-    };
-    let mut listing = sandbox.command(tool);
-    listing.arg(list_flag).arg(archive);
-    let listing = run_archive_tool(listing, name, "cannot list archive")?;
-    check_listing(&listing, pin.name)?;
-
     let dir = private_temp_builder().tempdir_in(&sandbox.root)?;
-    let mut extract = sandbox.command(tool);
+    stage_member(sandbox, tools, archive, pin, dir.path())?;
+    let path = check_extracted(dir.path(), pin.name)?;
+    check_hash(&path, BINARY_BYTES, pin.binary_hash, "binary SHA-256")?;
+    Ok(PreparedBinary { _dir: dir, path })
+}
+
+/// Give a bare asset the same private staging and member checks as an archive.
+/// A bare asset does not need an archive tool.
+fn stage_member(
+    sandbox: &FetchSandbox,
+    tools: ToolPaths<'_>,
+    archive: &Path,
+    pin: &MemberPin<'_>,
+    dir: &Path,
+) -> Result<()> {
+    let list = |tool, name, flag| -> Result<Command> {
+        let mut listing = sandbox.command(tool);
+        listing.arg(flag).arg(archive);
+        let listing = run_archive_tool(listing, name, "cannot list archive")?;
+        check_listing(&listing, pin.name)?;
+        Ok(sandbox.command(tool))
+    };
     match pin.kind {
-        ArchiveKind::TarGz => extract
-            .arg("-xzf")
-            .arg(archive)
-            .arg("-C")
-            .arg(dir.path())
-            .args([
+        ArchiveKind::TarGz => {
+            let mut extract = list(tools.tar, "tar", "-tzf")?;
+            extract.arg("-xzf").arg(archive).arg("-C").arg(dir).args([
                 "--no-same-owner",
                 "--no-same-permissions",
                 "--no-recursion",
                 "--",
                 pin.name,
-            ]),
-        ArchiveKind::Zip => extract
-            .arg("-qq")
-            .arg(archive)
-            .arg(pin.name)
-            .arg("-d")
-            .arg(dir.path()),
-    };
-    run_archive_tool(extract, name, "cannot extract member")?;
-    let path = check_extracted(dir.path(), pin.name)?;
-    check_hash(&path, BINARY_BYTES, pin.binary_hash, "binary SHA-256")?;
-    Ok(PreparedBinary { _dir: dir, path })
+            ]);
+            run_archive_tool(extract, "tar", "cannot extract member")?;
+        }
+        ArchiveKind::Zip => {
+            let mut extract = list(tools.unzip, "unzip", "-Z1")?;
+            extract
+                .arg("-qq")
+                .arg(archive)
+                .arg(pin.name)
+                .arg("-d")
+                .arg(dir);
+            run_archive_tool(extract, "unzip", "cannot extract member")?;
+        }
+        ArchiveKind::Bare => {
+            fs::rename(archive, dir.join(pin.name)).context("cannot stage bare asset")?
+        }
+    }
+    Ok(())
 }
 
 fn run_archive_tool(cmd: Command, name: &str, label: &str) -> Result<Vec<u8>> {
@@ -368,41 +383,44 @@ mod tests {
 
     fn fixture_pins(root: &Path) -> ToolPins {
         let mut text = String::new();
-        for (arm, repo, suffix) in [
-            (ToolArm::Rg, "BurntSushi/ripgrep", "tar.gz"),
-            (ToolArm::AstGrep, "ast-grep/ast-grep", "zip"),
-            (ToolArm::Probe, "probelabs/probe", "tar.gz"),
+        for (name, repo, suffix) in [
+            ("rg", "BurntSushi/ripgrep", ".tar.gz"),
+            ("ast-grep", "ast-grep/ast-grep", ".zip"),
+            ("probe", "probelabs/probe", ".tar.gz"),
+            ("fff", "dmtrKovalenko/fff", ""),
         ] {
-            let name = arm.name();
-            let asset = format!("{name}-linux.{suffix}");
             fs::write(root.join(name), name).unwrap();
-            let mut cmd = if suffix == "zip" {
-                let mut cmd = Command::new("/usr/bin/zip");
-                cmd.arg("-q");
-                cmd
-            } else {
-                let mut cmd = Command::new(SYSTEM_TOOLS.tar);
-                cmd.arg("-czf");
-                cmd
-            };
-            cmd.env_clear().current_dir(root).args([&asset, name]);
-            capture(
-                cmd,
-                "build fixture archive",
-                ARCHIVE_TOOL_SECS,
-                OUTPUT_BYTES,
-            )
-            .unwrap();
-            let archive_hash = hex_sha256(&fs::read(root.join(&asset)).unwrap());
             let binary_hash = hex_sha256(name.as_bytes());
             for (platform, target) in [("linux-x86_64", "linux"), ("macos-aarch64", "macos")] {
+                let asset = format!("{name}-{target}{suffix}");
+                let member = if suffix.is_empty() {
+                    fs::write(root.join(&asset), name).unwrap();
+                    &asset
+                } else {
+                    let (tool, flag) = if suffix == ".zip" {
+                        ("/usr/bin/zip", "-q")
+                    } else {
+                        (SYSTEM_TOOLS.tar, "-czf")
+                    };
+                    let mut cmd = Command::new(tool);
+                    cmd.env_clear().current_dir(root).args([flag, &asset, name]);
+                    capture(
+                        cmd,
+                        "build fixture archive",
+                        ARCHIVE_TOOL_SECS,
+                        OUTPUT_BYTES,
+                    )
+                    .unwrap();
+                    name
+                };
+                let archive_hash = hex_sha256(&fs::read(root.join(&asset)).unwrap());
                 writeln!(
                     text,
                     r#"
 [{name}.{platform}]
-url = "https://github.com/{repo}/releases/download/0/{name}-{target}.{suffix}"
+url = "https://github.com/{repo}/releases/download/0/{asset}"
 archive_sha256 = "{archive_hash}"
-member = "{name}"
+member = "{member}"
 binary_sha256 = "{binary_hash}"
 version_line = "fixture 0"
 licence = "MIT""#
@@ -414,7 +432,7 @@ licence = "MIT""#
     }
 
     #[test]
-    fn fetch_installs_all_selected_pins_from_offline_archives() {
+    fn fetch_installs_four_tools_from_offline_assets() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().canonicalize().unwrap();
         let pins = fixture_pins(&root);
@@ -447,6 +465,48 @@ exec /bin/cp "${0%/*}/${4##*/}" "$2"
             assert_eq!(fs::read(&binary).unwrap(), name.as_bytes());
             assert_eq!(binary.metadata().unwrap().mode() & 0o777, 0o755);
         }
+    }
+
+    #[test]
+    fn refuses_bare_asset_with_multiple_links() {
+        let sandbox = FetchSandbox::new().unwrap();
+        let asset = sandbox.root.join("tmp/download");
+        fs::write(&asset, b"binary").unwrap();
+        fs::hard_link(&asset, sandbox.root.join("other-link")).unwrap();
+        let hash = hex_sha256(b"binary");
+        let pin = MemberPin {
+            kind: ArchiveKind::Bare,
+            name: "fff-mcp-test",
+            archive_hash: &hash,
+            binary_hash: &hash,
+        };
+
+        let result = prepare_binary(&sandbox, SYSTEM_TOOLS, &asset, &pin);
+
+        assert!(matches!(result, Err(err) if err.to_string() == "member has multiple links"));
+    }
+
+    #[test]
+    fn local_archive_keeps_the_callers_bare_asset() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("fff-mcp-test");
+        fs::write(&source, b"binary").unwrap();
+        let out = fixture.path().join("out");
+        let hash = hex_sha256(b"binary");
+        let asset = test_support::LocalArchive {
+            path: &source,
+            arm: ToolArm::Fff,
+            kind: ArchiveKind::Bare,
+            member: "fff-mcp-test",
+            archive_hash: hash.clone(),
+            binary_hash: hash,
+        };
+
+        let error = asset.install(&out).unwrap_err();
+
+        assert_eq!(error.to_string(), "expected a tar or zip fixture");
+        assert_eq!(fs::read(source).unwrap(), b"binary");
+        assert!(fs::read_dir(out).unwrap().next().is_none());
     }
 
     #[test]
@@ -555,6 +615,12 @@ pub mod test_support {
         }
 
         fn prepare(&self, sandbox: &FetchSandbox, paths: ToolPaths<'_>) -> Result<PreparedBinary> {
+            // The archive seam borrows its input. Only the downloader owns a bare
+            // asset that it can move, with a member name from a checked tool pin.
+            ensure!(
+                self.kind != ArchiveKind::Bare,
+                "expected a tar or zip fixture"
+            );
             let pin = MemberPin {
                 kind: self.kind,
                 name: self.member,
