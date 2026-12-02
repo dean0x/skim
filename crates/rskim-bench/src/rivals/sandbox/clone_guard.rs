@@ -458,6 +458,84 @@ mod tests {
     }
 
     #[test]
+    fn fresh_check_rejects_redirects_and_non_directory_controls() {
+        #[derive(Clone, Copy, Debug)]
+        enum Change {
+            Redirect,
+            File,
+            Link,
+        }
+        use Change::{File, Link, Redirect};
+        let sandbox = RivalSandbox::new().unwrap();
+        let cases = [
+            (".git/commondir", Redirect),
+            (".git/objects/info/alternates", Redirect),
+            (".git/objects/info/http-alternates", Redirect),
+            (".git", File),
+            (".git", Link),
+            (".git/objects", File),
+            (".git/objects", Link),
+            (".git/objects/info", File),
+            (".git/objects/info", Link),
+        ];
+        let mut unexpected = Vec::new();
+        for (path, change) in cases {
+            let clone = fixture();
+            let root = clone.path();
+            check_fresh(root, URL, &sandbox).unwrap();
+            let entry = root.join(path);
+            let saved = root.join("saved");
+            if matches!(change, File | Link) {
+                fs::rename(&entry, &saved).unwrap();
+            }
+            match change {
+                Redirect => fs::write(entry, "fixture\n").unwrap(),
+                File => fs::write(entry, "gitdir: saved\n").unwrap(),
+                Link => symlink(saved, entry).unwrap(),
+            }
+            let error = check_fresh(root, URL, &sandbox)
+                .err()
+                .map(|e| e.to_string());
+            if error.as_deref() != Some(BAD_CONFIG) {
+                unexpected.push((path, change, error));
+            }
+        }
+        assert!(unexpected.is_empty(), "unexpected results: {unexpected:?}");
+    }
+
+    #[test]
+    fn fresh_keys_rejects_each_changed_list() {
+        let base = format!(
+            "core.bare\nfalse\0remote.origin.url\n{URL}\0remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0branch.main.remote\norigin\0branch.main.merge\nrefs/heads/main\0"
+        );
+        assert!(fresh_keys(&base, URL, false));
+        let cases = [
+            (
+                "second branch",
+                format!(
+                    "{base}branch.other.remote\norigin\0branch.other.merge\nrefs/heads/other\0"
+                ),
+            ),
+            (
+                "different merge branch",
+                base.replace("refs/heads/main\0", "refs/heads/other\0"),
+            ),
+            ("duplicate key", format!("{base}core.bare\nfalse\0")),
+            ("missing final NUL", base.trim_end_matches('\0').into()),
+            ("bare", base.replace("core.bare\nfalse", "core.bare\ntrue")),
+            (
+                "different fetch refspec",
+                base.replace("+refs/heads/*:refs/remotes/origin/*", "+refs/*:refs/*"),
+            ),
+        ];
+        let accepted = cases
+            .into_iter()
+            .filter_map(|(case, config)| fresh_keys(&config, URL, false).then_some(case))
+            .collect::<Vec<_>>();
+        assert!(accepted.is_empty(), "accepted lists: {accepted:?}");
+    }
+
+    #[test]
     fn fresh_check_rejects_active_hooks_and_symlink_samples() {
         let clone = fixture();
         let sandbox = super::super::RivalSandbox::new().unwrap();
@@ -543,6 +621,108 @@ mod tests {
         assert_eq!(mode(&object), 0o444);
         assert_eq!(mode(&config), before);
         assert!(!journal.exists());
+    }
+
+    #[test]
+    fn second_entry_keeps_first_entries_modes_and_journal() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        let config = root.join(".git/config");
+        let original_modes = (mode(&root), mode(&config));
+        let journal = parent.path().join("corpus.rivals-modes");
+        let guard = CloneGuard::enter(parent.path(), &spec, &sandbox).unwrap();
+        let original_journal = fs::read(&journal).unwrap();
+
+        let second = CloneGuard::enter(parent.path(), &spec, &sandbox);
+
+        assert_eq!(
+            (mode(&root), mode(&config)),
+            (original_modes.0 & !0o222, original_modes.1 & !0o222)
+        );
+        assert_eq!(fs::read(&journal).unwrap(), original_journal);
+        assert_error(second, "corpus lock unavailable");
+        guard.finish().unwrap();
+    }
+
+    #[test]
+    fn entry_rejects_invalid_corpus_name_before_creating_sidecars() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let corpus_dir = parent.path().join("inputs");
+        fs::create_dir(&corpus_dir).unwrap();
+        let origin = FixtureRepo::new();
+        let mut spec = spec(origin.commit_all("fixture"));
+        clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        spec.name = "../corpus".into();
+
+        assert_error(
+            CloneGuard::enter(&corpus_dir, &spec, &sandbox).and_then(CloneGuard::finish),
+            "invalid corpus name",
+        );
+
+        assert!(!parent.path().join("corpus.rivals-lock").exists());
+        assert!(!parent.path().join("corpus.rivals-modes").exists());
+        assert!(!parent.path().join("corpus.rivals-owner").exists());
+    }
+
+    #[test]
+    fn entry_rejects_sandbox_inside_clone_before_creating_sidecars() {
+        let parent = tempfile::tempdir().unwrap();
+        let outside = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = clone_fixture(parent.path(), &outside, &origin).unwrap();
+        let temp = super::super::private_temp_builder()
+            .tempdir_in(root.join(".git"))
+            .unwrap();
+        let sandbox = RivalSandbox {
+            root: temp.path().canonicalize().unwrap(),
+            _temp: temp,
+        };
+        for (_, name) in super::super::DIRECTORIES {
+            fs::create_dir(sandbox.root().join(name)).unwrap();
+        }
+
+        assert_error(
+            CloneGuard::enter(parent.path(), &spec, &sandbox).and_then(CloneGuard::finish),
+            "sandbox must be outside the clone",
+        );
+
+        assert!(!parent.path().join("corpus.rivals-lock").exists());
+        assert!(!parent.path().join("corpus.rivals-modes").exists());
+    }
+
+    fn assert_entry_rejects_linked_lock(link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        let target = parent.path().join("target");
+        let lock = parent.path().join("corpus.rivals-lock");
+        fs::write(&target, "original contents").unwrap();
+        link(&target, &lock).unwrap();
+
+        assert_error(
+            CloneGuard::enter(parent.path(), &spec, &sandbox).and_then(CloneGuard::finish),
+            "invalid corpus lock",
+        );
+
+        assert_eq!(fs::read_to_string(target).unwrap(), "original contents");
+        assert!(!parent.path().join("corpus.rivals-modes").exists());
+    }
+
+    #[test]
+    fn entry_rejects_a_symbolic_link_lock() {
+        assert_entry_rejects_linked_lock(|target, lock| symlink(target, lock));
+    }
+
+    #[test]
+    fn entry_rejects_a_hard_link_lock() {
+        assert_entry_rejects_linked_lock(|target, lock| fs::hard_link(target, lock));
     }
 
     #[test]
@@ -728,18 +908,27 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let sandbox = RivalSandbox::new().unwrap();
         let origin = FixtureRepo::new();
+        origin.write("source.rs", "fn example() {}\n");
         let spec = spec(origin.commit_all("fixture"));
         let root = clone_fixture(parent.path(), &sandbox, &origin).unwrap();
-        let config = root.join(".git/config");
+        let script = parent.path().canonicalize().unwrap().join("fsmonitor.sh");
+        let marker = script.with_file_name("fsmonitor-ran");
+        fs::write(&script, "#!/bin/sh\n: > \"${0%/*}/fsmonitor-ran\"\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
         writeln!(
-            OpenOptions::new().append(true).open(config).unwrap(),
-            "[core]\n\tfsmonitor = true"
+            OpenOptions::new()
+                .append(true)
+                .open(root.join(".git/config"))
+                .unwrap(),
+            "[core]\n\tfsmonitor = {}",
+            script.display()
         )
         .unwrap();
-        assert_error(
-            CloneGuard::enter(parent.path(), &spec, &sandbox),
-            BAD_CONFIG,
-        );
+
+        let result = CloneGuard::enter(parent.path(), &spec, &sandbox);
+
+        assert!(!marker.exists(), "Git ran the fixture script");
+        assert_error(result, BAD_CONFIG);
         assert!(root.is_dir());
         assert!(!parent.path().join("corpus.rivals-modes").exists());
     }
@@ -830,6 +1019,38 @@ mod tests {
         assert!(format!("{error:#}").contains(&format!("cannot reserve {}", owner.display())));
         assert_eq!(fs::read_to_string(&owner).unwrap(), "existing");
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn changed_owner_record_leaves_old_clone_intact() {
+        let parent = tempfile::tempdir().unwrap();
+        let sandbox = RivalSandbox::new().unwrap();
+        let origin = FixtureRepo::new();
+        let spec = spec(origin.commit_all("fixture"));
+        let root = clone_fixture(parent.path(), &sandbox, &origin).unwrap();
+        let hook = root.join(".git/hooks/active");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "original contents").unwrap();
+        let owner = parent.path().join("corpus.rivals-owner");
+        let old_id = identity(&root).unwrap().unwrap();
+        fs::write(&owner, &old_id).unwrap();
+        let source = RivalSource {
+            root: &root,
+            owner: &owner,
+            owned: is_owned(&root, &owner).unwrap(),
+            sandbox: &sandbox,
+        };
+
+        let result = source.materialize_with(&spec, |path| {
+            stage_fixture(path, &sandbox, &origin)?;
+            fs::write(&owner, "changed\n")?;
+            Ok(())
+        });
+
+        assert_eq!(identity(&root).unwrap().as_deref(), Some(old_id.as_str()));
+        assert_eq!(fs::read_to_string(hook).unwrap(), "original contents");
+        assert_eq!(fs::read_to_string(owner).unwrap(), "changed\n");
+        assert_error(result, "clone ownership not proven");
     }
 
     #[test]

@@ -1027,6 +1027,89 @@ mod tests {
     }
 
     #[test]
+    fn callback_can_stop_clone_before_first_in_clone_git_command() {
+        let remote = FixtureRemote::new();
+        let (_parent, dest) = fresh_dest();
+        let commands = std::cell::Cell::new(0);
+        let git = || {
+            commands.set(commands.get() + 1);
+            let mut cmd = fixture_git(remote.repo.path(), remote.home.path(), &[]);
+            cmd.env("GIT_ALLOW_PROTOCOL", "file");
+            cmd
+        };
+
+        let result =
+            clone_pinned_history_once(&remote.url(), &remote.second, &dest, &git, &|root| {
+                assert_eq!(root, dest.canonicalize().unwrap());
+                assert!(root.join(".git").is_dir());
+                assert_eq!(commands.get(), 1, "only the clone command may have run");
+                anyhow::bail!("stop before checkout")
+            });
+
+        assert!(!dest.join("a.txt").exists());
+        assert!(!dest.join("b.txt").exists());
+        assert_eq!(commands.get(), 1);
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
+        assert_eq!(result.unwrap_err().to_string(), "stop before checkout");
+    }
+
+    fn assert_create_refuses_before_git(url: &str, dest: &Path, reason: &str) {
+        let started = std::cell::Cell::new(false);
+        let git = || {
+            started.set(true);
+            let mut cmd = default_git();
+            cmd.arg("--version");
+            cmd
+        };
+        let error = create_pinned_history_clone_with(url, &"a".repeat(40), dest, &git, &|_| {
+            anyhow::bail!("unexpected clone callback")
+        })
+        .unwrap_err();
+        assert!(!started.get(), "Git started: {error}");
+        assert_eq!(error.to_string(), reason);
+    }
+
+    #[test]
+    fn create_pinned_history_clone_requires_https() {
+        let (_parent, dest) = fresh_dest();
+        assert_create_refuses_before_git(
+            "http://example.invalid/repo",
+            &dest,
+            "clone URL must use HTTPS",
+        );
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn create_pinned_history_clone_requires_an_absolute_destination() {
+        assert_create_refuses_before_git(
+            "https://example.invalid/repo",
+            Path::new("relative-clone"),
+            "clone destination must be absolute",
+        );
+    }
+
+    #[test]
+    fn create_pinned_history_clone_leaves_existing_destination_unchanged() {
+        let (_parent, dest) = fresh_dest();
+        std::fs::create_dir(&dest).unwrap();
+        let keep = dest.join("keep.txt");
+        std::fs::write(&keep, "original contents\n").unwrap();
+
+        assert_create_refuses_before_git(
+            "https://example.invalid/repo",
+            &dest,
+            "clone destination already exists",
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(keep).unwrap(),
+            "original contents\n"
+        );
+        assert_eq!(std::fs::read_dir(dest).unwrap().count(), 1);
+    }
+
+    #[test]
     fn fresh_clone_is_full_history_detached_and_clean() {
         let remote = FixtureRemote::new();
         let (_parent, dest) = fresh_dest();
