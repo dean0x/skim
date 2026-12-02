@@ -129,7 +129,7 @@ from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of 
 
 | Table / field | Checks | Class |
 |---|---|---|
-| `[[refs]]` (`def`, `sites` with roles) | `refs.recall` (every site is an occurrence), `refs.calls_recall` (every frozen `call` is labelled `call`), `universe.accounted` (`searched_files` + `left_out` reasons equal the oracle's text universe) | HARD |
+| `[[refs]]` (`def`, `sites` with roles) | `refs.recall` (every site is an occurrence), `refs.calls_recall` (every frozen `call` is labelled `call`), `refs.call_holder` (each graded holder matches the holder of an oracle call to the query in the same file and on the same line; zero graded sites fail), `universe.accounted` (`searched_files` + `left_out` reasons equal the oracle's text universe) | HARD |
 | `[[refs]]` | `refs.call_precision` (share of the `call` group that is frozen calls; no value when nothing is labelled `call`) | RATCHET |
 | `[[clash]]` (`defs`, `calls`, `split = "none"` or `"exact"`) | `clash.defs_complete`, `clash.def_count` (`at_least` passes only as a valid lower bound), `clash.calls_recall`, `clash.split_right` (each assignment names the frozen definition in its own file; `none` forbids assignments) | HARD |
 | `[[clash]]` with `split = "exact"` | `clash.split_assigned` (sum of assigned frozen call sites; zero when all assignments disappear, absent for `none`) | RATCHET |
@@ -312,16 +312,16 @@ The wait thread has `KILL_GRACE` (2 s) to finish. If it does not finish, the cal
   a `#[path = "…"]` leaving its directory. It is a text scan: a comment spelling either fails too. `include_str!` of
   the `.scm` data is allowed.
 
-`roles.rs` is the role oracle. `role_sites(lang, source, name)` gives the lines where a name is declared (`def`), in a
-callee position (`call`) and below an import node (`import`), for Rust, Python, TypeScript, TSX, JavaScript and Go.
-`definition_names(lang, source)` lists every declared name with its line. The grammar knowledge is 18 query files,
-`queries/roles/<role>.<lang>.scm`, and line 2 of each (`; Grammar: <crate> <version>`) must equal the version the
-workspace `Cargo.lock` resolves. `.tsx` is parsed with the TSX grammar.
+`roles.rs` uses `queries/roles/<role>.<lang>.scm` for Rust, Python, TypeScript, TSX, JavaScript and Go.
+Line 2 of each query (`; Grammar: <crate> <version>`) must name the version in the workspace `Cargo.lock`.
+`definition_names(lang, source)` lists declared names and lines for `golden-gen`.
 
-- **Consumers.** `golden-gen` (`golden_gen.rs` `definition_sites`) and the `roles.precision.<lang>` rows
-  (`metrics.rs` `page_role_tallies`). For each `[[refs]]` and `[[clash]]` query, a `def`, `call` or `import` label of the
-  full list is confirmed when `role_sites` lists the same line under the same role for that name. Labels are pooled per
-  language over the corpora. A language with no label has no value (at this commit `tsx`, `javascript` and `go`).
+- **Role precision.** `role_sites(lang, source, name)` gives the `def`, `call` and `import` lines for that name.
+  `page_role_tallies` in `metrics.rs` pools labels from `[[refs]]` and `[[clash]]` by language. No labels means no value.
+- **Call holders.** `call_sites(lang, source)` gives each callee's line and byte column. Calls on the same line stay separate.
+  Each site gives the innermost eligible named declaration and its inclusive line range, or no holder.
+  The `holder.*.scm` queries and holder code copy the rule from `crates/rskim-core/src/decl.rs` with citations, not imports.
+  In Rust macro arguments, only `call_sites` reads call-shaped tokens.
 - **`structural.rs`** supplies the language table (`OracleLang`, `classify`, `EXT_CLASSES`) and `OracleScratch` (one
   parser and one `QueryCursor` per rayon worker, reused file to file; the cursor holds at most `ORACLE_MATCH_LIMIT` =
   4096 in-progress matches, set once when the scratch is made, because lowering it on a used cursor would not bind).
