@@ -20,8 +20,8 @@ jobs:
   report:
     name: Rivals Report (INFO)
     runs-on: ubuntu-latest
-    # Step 13 sets the timeout from the measured Linux run.
-    timeout-minutes: 60
+    # Measured Linux run with cold caches: 6 min 31 s (run 46833727534). The limit is twice that, rounded up.
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
