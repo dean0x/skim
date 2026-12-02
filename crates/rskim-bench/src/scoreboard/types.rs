@@ -399,6 +399,7 @@ fn parse_holder(obj: &Map<String, Value>) -> anyhow::Result<Option<HolderRef>> {
     match (name, range) {
         (None, None) if obj.contains_key("holder") && obj.contains_key("holder_range") => Ok(None),
         (Some(name), Some([first_line, last_line])) => {
+            anyhow::ensure!(!name.is_empty(), "`holder` is an empty name");
             anyhow::ensure!(
                 first_line <= last_line,
                 "holder first line exceeds last line"
@@ -912,6 +913,13 @@ mod tests {
     fn holder_name_requires_a_string() {
         let error = page_with_holder(json!(4), json!([2, 5])).unwrap_err();
         assert!(format!("{error:#}").contains("`holder` is not a string"));
+    }
+
+    #[test]
+    fn holder_name_cannot_be_empty() {
+        let error = page_with_holder(json!(""), json!([2, 5])).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("`holder` is an empty name"), "{message}");
     }
 
     #[test]
