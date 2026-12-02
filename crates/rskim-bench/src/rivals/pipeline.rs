@@ -253,7 +253,7 @@ impl CorpusTrials<'_> {
                             Err(error) => Err(error),
                         }
                     }
-                    Err(error) => match capture_arm_error(arm, &error) {
+                    Err(error) => match capture_arm_error(&error) {
                         Some(error) => Err(error),
                         None => return Err(error).context("arm execution failed"),
                     },
@@ -290,14 +290,10 @@ fn capture_trial(
     (capture, start.elapsed())
 }
 
-/// A trial can time out, or the MCP server can close stdin before it reads
-/// the request. Keep either failure in its row. Other I/O errors stop the run.
-fn capture_arm_error(arm: Arm, error: &anyhow::Error) -> Option<ArmError> {
-    match error.downcast_ref::<io::Error>()?.kind() {
-        io::ErrorKind::TimedOut => Some(ArmError::Timeout),
-        io::ErrorKind::BrokenPipe if arm == Arm::Fff => Some(ArmError::ToolError),
-        _ => None,
-    }
+/// Keep a deadline error in its trial row. Other capture errors stop the run.
+fn capture_arm_error(error: &anyhow::Error) -> Option<ArmError> {
+    (error.downcast_ref::<io::Error>()?.kind() == io::ErrorKind::TimedOut)
+        .then_some(ArmError::Timeout)
 }
 
 #[cfg(test)]
@@ -307,7 +303,7 @@ mod tests {
     #[test]
     fn only_a_timed_out_io_error_produces_a_timeout_row() {
         let timeout = io::Error::from(io::ErrorKind::TimedOut).into();
-        let arm_error = capture_arm_error(Arm::Rg, &timeout);
+        let arm_error = capture_arm_error(&timeout);
         assert_eq!(arm_error, Some(ArmError::Timeout));
         assert_eq!(
             arm_error.map(|error| error.to_string()).as_deref(),
@@ -315,16 +311,41 @@ mod tests {
         );
 
         let other = io::Error::new(io::ErrorKind::PermissionDenied, "tool timed out").into();
-        assert_eq!(capture_arm_error(Arm::Fff, &other), None);
+        assert_eq!(capture_arm_error(&other), None);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_closed_input_pipe_is_an_error_row_only_for_the_stdio_arm() {
-        let closed = io::Error::from(io::ErrorKind::BrokenPipe).into();
-        assert_eq!(
-            capture_arm_error(Arm::Fff, &closed),
-            Some(ArmError::ToolError)
-        );
-        assert_eq!(capture_arm_error(Arm::Rg, &closed), None);
+    fn fff_classifies_an_early_exit_from_the_child_capture() -> Result<()> {
+        use crate::scoreboard::test_support::FixtureRepo;
+
+        let repo = FixtureRepo::new();
+        let root = repo.root();
+        let universe = text_universe(root, &GitIsolation::new(repo.home()))?;
+        let invocation = Invocation::new(Arm::Fff, Class::Lookup, Language::Rust, "lookup")?;
+
+        for (code, stderr, expected) in [
+            (23, "server diagnostic", ArmError::Exit(23)),
+            (0, "", ArmError::Parse { byte: 0 }),
+        ] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "exec 0<&-; printf '%s' \"$1\" >&2; exit \"$2\"",
+                "sh",
+                stderr,
+            ])
+            .arg(code.to_string());
+            let (capture, _) = capture_trial(cmd, &invocation);
+            let output = capture?;
+            assert_eq!(output.status.code(), Some(code));
+            assert_eq!(output.stderr, stderr.as_bytes());
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                parse_output(&invocation, root, &universe, &output).err(),
+                Some(expected)
+            );
+        }
+        Ok(())
     }
 }

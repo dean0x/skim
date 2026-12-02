@@ -46,14 +46,26 @@ esac
 expected=$(printf '%s%s","mode":"literal","context":0,%s}}}' "$prefix" "$query" "$argument")
 [ "$call" = "$expected" ] || exit 15
 
+# Watch stdin during the call. Keep a copy because a background job's stdin defaults to /dev/null.
+eof="$HOME/fff-eof-$$"
+trap 'rm -f "$eof"' EXIT
+exec 3<&0
+(
+    if IFS= read -r extra <&3 || [ -n "$extra" ]; then exit 17; fi
+    : > "$eof"
+) &
+watcher=$!
+exec 3<&-
+/bin/sleep 0.1
+[ ! -f "$eof" ] || exit 18
+
 # The fixture source has no JSON metacharacters in its hit lines.
 body=$(awk -v query="$query" 'NR > 26 {exit 16} index($0, query "(") {printf " %d: %s\\n", NR, $0}' a.rs) || exit 16
 [ -n "$body" ] || exit 16
 printf '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"a.rs\\n%s"}]}}\n' "$body"
 
-# Exit 0 only after the harness closes stdin. Extra input is an error.
-if IFS= read -r extra || [ -n "$extra" ]; then exit 17; fi
-exit 0
+# Exit only after stdin closes. Extra input is an error.
+wait "$watcher"
 "#;
 
 pub struct Fixture {

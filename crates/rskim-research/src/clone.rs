@@ -139,7 +139,11 @@ where
     match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(e)) => Err(io::Error::new(e.kind(), format!("{label} wait error: {e}")).into()),
-        Err(_timeout) => {
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            kill_process_tree(child_id);
+            Err(io::Error::other(format!("{label} wait worker failed")).into())
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             kill_process_tree(child_id);
             // Join only a thread that has finished: one still blocked on a
             // pipe held by a process outside the killed group is detached
@@ -245,12 +249,15 @@ pub fn output_with_timeout_capped(
 /// after stdin closes so the caller receives the final bytes and exit status.
 ///
 /// The same deadline and per-stream caps as [`output_with_timeout_capped`]
-/// apply to the whole exchange. A cap hit takes precedence over a write error.
+/// apply to the whole exchange. If the child never reads stdin and exceeds a cap,
+/// return the cap and the output prefix. Ignore `BrokenPipe` from stdin so the
+/// caller can check the child's status and output. A cap takes precedence over
+/// any other stdin write error.
 ///
 /// # Errors
 ///
-/// Returns an error when a standard stream is not piped, spawn or I/O fails,
-/// the cap cannot be represented, or the deadline expires.
+/// Returns an error for an unpiped stream, spawn or capture failure, an invalid
+/// cap, a predicate panic, or an expired deadline.
 #[must_use = "check the command result and its output cap"]
 pub fn exchange_with_timeout_capped(
     cmd: Command,
@@ -269,26 +276,38 @@ pub fn exchange_with_timeout_capped(
             let mut stdin = stdin.ok_or_else(|| io::Error::other("stdin must be piped"))?;
             let (close, keep_open) = std::sync::mpsc::sync_channel::<()>(0);
             let writer = std::thread::Builder::new().spawn(move || {
-                stdin
-                    .write_all(&input)
-                    .inspect_err(|_| kill_process_tree(child_id))?;
+                if let Err(error) = stdin.write_all(&input) {
+                    if error.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(());
+                    }
+                    kill_process_tree(child_id);
+                    return Err(error);
+                }
                 // The reader drops its sender on completion or error.
                 let _ = keep_open.recv();
-                Ok::<_, io::Error>(())
+                Ok(())
             })?;
             let mut close = Some(close);
-            let captured = read_capped(
-                stdout,
-                child_id,
-                OutputStream::Stdout,
-                max_bytes,
-                read_limit,
-                Some(&mut |bytes| {
-                    if close.is_some() && done(bytes) {
-                        drop(close.take());
-                    }
-                }),
-            );
+            // Catch a predicate panic before the capture worker loses its child
+            // handle. Kill before the join to release a blocked stdin write.
+            let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                read_capped(
+                    stdout,
+                    child_id,
+                    OutputStream::Stdout,
+                    max_bytes,
+                    read_limit,
+                    Some(&mut |bytes| {
+                        if close.is_some() && done(bytes) {
+                            drop(close.take());
+                        }
+                    }),
+                )
+            }))
+            .unwrap_or_else(|_| {
+                kill_process_tree(child_id);
+                Err(io::Error::other("reply predicate panicked"))
+            });
             drop(close);
             let written = writer
                 .join()
@@ -376,6 +395,17 @@ fn wait_capped(
 
 type ObserveBytes<'a> = &'a mut dyn FnMut(&[u8]);
 
+fn read_retry_interrupted(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    const MAX_RETRIES: usize = 16;
+    for _ in 0..MAX_RETRIES {
+        match reader.read(buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+    reader.read(buffer)
+}
+
 fn read_capped(
     reader: impl Read,
     child_id: u32,
@@ -390,8 +420,7 @@ fn read_capped(
         let mut chunk = [0; 8192];
         // Each non-EOF read consumes at least one byte of the capped stream.
         for _ in 0..read_limit {
-            let count = reader
-                .read(&mut chunk)
+            let count = read_retry_interrupted(&mut reader, &mut chunk)
                 .inspect_err(|_| kill_process_tree(child_id))?;
             if count == 0 {
                 break;
@@ -1678,6 +1707,8 @@ mod tests {
             b"request\n".to_vec(),
             move |stdout| {
                 if stdout == b"ready\n" {
+                    // Give premature EOF time to reach the child before acceptance.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
                     std::fs::write(&marker, []).unwrap();
                     return true;
                 }
@@ -1712,7 +1743,7 @@ mod tests {
         let mut cmd = capped_fixture("exit 0");
         cmd.stdin(std::process::Stdio::piped());
         // Use more than a pipe can hold. The child never reads the request.
-        let error = exchange_with_timeout_capped(
+        let out = exchange_with_timeout_capped(
             cmd,
             "closed input",
             4,
@@ -1720,10 +1751,82 @@ mod tests {
             vec![0; 4 * 1024 * 1024],
             |_| false,
         )
-        .unwrap_err();
+        .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_reaps_the_child_if_the_predicate_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let mut cmd = exchange_fixture(
+            dir.path(),
+            "printf '%s\\n' \"$$\" > \"$1\"; printf 'ready\\n'; exec /bin/sleep 20",
+        );
+        cmd.arg(&pid_file);
+
+        let error = exchange_with_timeout_capped(
+            cmd,
+            "predicate panic",
+            4,
+            64,
+            b"request\n".to_vec(),
+            |_| std::panic::resume_unwind(Box::new("fixture predicate")),
+        )
+        .expect_err("the predicate panic must produce an internal error");
+
+        let pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let reaped = gone_within(pid, std::time::Duration::ZERO);
         assert_eq!(
-            error.downcast_ref::<io::Error>().map(io::Error::kind),
-            Some(io::ErrorKind::BrokenPipe)
+            (
+                error.downcast_ref::<io::Error>().map(io::Error::kind),
+                reaped
+            ),
+            (Some(io::ErrorKind::Other), true),
+            "{error:#}"
+        );
+        assert!(error.to_string().contains("predicate panicked"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_retries_an_interrupted_read_before_the_cap() {
+        struct InterruptedThenBytes(bool);
+        impl Read for InterruptedThenBytes {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, false) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                buffer[0] = b'x';
+                Ok(1)
+            }
+        }
+
+        let mut observed = Vec::new();
+        let (prefix, cap) = read_capped(
+            InterruptedThenBytes(true),
+            u32::MAX, // Not a valid pid on Unix. This fixture has no child.
+            OutputStream::Stdout,
+            1,
+            2,
+            Some(&mut |bytes| observed.extend_from_slice(bytes)),
+        )
+        .unwrap();
+
+        assert_eq!(observed, b"x");
+        assert_eq!(prefix, b"x");
+        assert_eq!(
+            cap,
+            Some(CapHit {
+                stream: OutputStream::Stdout,
+                limit: 1
+            })
         );
     }
 
@@ -1794,6 +1897,59 @@ mod tests {
             assert_eq!(out.cap_hit, Some(CapHit { stream, limit: 64 }));
             assert_eq!(prefix, vec![b'0'; 64]);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_returns_the_cap_when_the_child_never_reads() {
+        let mut cmd = capped_fixture("printf '%04096d' 0; exec /bin/sleep 20");
+        cmd.stdin(std::process::Stdio::piped());
+        let out = exchange_with_timeout_capped(
+            cmd,
+            "flood without input reads",
+            4,
+            64,
+            vec![0; 4 * 1024 * 1024],
+            |_| false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            out.cap_hit,
+            Some(CapHit {
+                stream: OutputStream::Stdout,
+                limit: 64
+            })
+        );
+        assert_eq!(out.stdout, vec![b'0'; 64]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_returns_the_cap_over_another_write_error() {
+        let cmd = capped_fixture("printf '%04096d' 0 >&2");
+        // Inject the write error at the capture boundary. A pipe closed by
+        // the child can only raise BrokenPipe in the real writer.
+        let out = run_capped(
+            cmd,
+            "cap and write failure",
+            4,
+            64,
+            |stdout, _, id, limit| {
+                let stream = read_capped(stdout, id, OutputStream::Stdout, 64, limit, None)?;
+                Ok((stream, Some(io::ErrorKind::PermissionDenied.into())))
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            out.cap_hit,
+            Some(CapHit {
+                stream: OutputStream::Stderr,
+                limit: 64
+            })
+        );
+        assert_eq!(out.stderr, vec![b'0'; 64]);
     }
 
     #[cfg(unix)]
