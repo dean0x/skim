@@ -282,3 +282,89 @@ Set the cap to four times the largest stream: 1,413,152 bytes per stream.
 Ast-grep on skim `transform_toml` took the longest: 1.890663 s.
 Set the timeout to four times this peak, rounded up to a whole second: 8 s.
 This leaves 6.109337 s above the peak. The held-out and Linux runs must check these limits.
+
+### Post-freeze live measurements (2026-12-02)
+
+Three locked macOS arm64 runs used all four arms and the pinned corpora.
+The checkout was at `195733e102ecb408f4c947ea43ad9cb5de378fea`.
+The release binary reported `skim 3.5.0 (195733e1)`.
+Fetch exited 0. Each run passed the tool and clone checks and reported 400 trials: 288 seen and 112 held-out.
+
+| Run | UTC start | Elapsed (s) | Exit |
+|---:|---|---:|---:|
+| 1 | 2026-12-02T06:18:56Z | 85.85 | 0 |
+| 2 | 2026-12-02T06:20:34Z | 85.67 | 0 |
+| 3 | 2026-12-02T06:22:11Z | 85.67 | 0 |
+
+TP-75: The first live run on held-out tasks started at `2026-12-02T06:18:56Z`, after `f6bcb074` and `195733e1`.
+The commit time of `195733e1` was `2026-12-02T08:13:39+02:00` (`06:13:39Z`).
+
+Remove `latency_info` from JSON and keep only the Markdown before `## Latency (INFO)`.
+Each pair had the same bytes after these steps.
+
+| Run pair | JSON `cmp` exit | Markdown `cmp` exit |
+|---|---:|---:|
+| 1 / 2 | 0 | 0 |
+| 1 / 3 | 0 | 0 |
+| 2 / 3 | 0 | 0 |
+
+Each cell gives the median and the minimum–maximum range in milliseconds over 75 trials.
+Time covers only the bounded tool execution, not parse, score, or clone checks.
+
+| Corpus | rg | ast-grep | Probe | skim |
+|---|---:|---:|---:|---:|
+| flask | 9.8516 (9.4633–12.1828) | 67.0172 (47.3096–69.0103) | 52.2383 (18.4500–149.1798) | 13.0447 (10.0575–25.1140) |
+| ripgrep | 10.0503 (9.8292–11.2694) | 186.8375 (120.5228–190.9910) | 63.4401 (17.6091–249.3963) | 18.3242 (10.1529–38.1843) |
+| skim | 34.0833 (32.4228–36.8773) | 1828.1506 (1213.8088–1855.5657) | 89.6686 (41.2116–1027.4056) | 33.7646 (27.9095–72.1390) |
+| zod | 18.0747 (16.5110–19.7568) | 316.3595 (197.9526–336.4313) | 80.2726 (25.2046–499.0099) | 34.3245 (16.4057–59.4628) |
+
+The reports do not store byte counts. One extra locked pass used a scratch copy of the harness that logged only the stream lengths before parse.
+It counted all 400 captures. Both reports matched run 1 apart from latency.
+
+| Arm | Peak stdout task | Peak stdout (B) | Peak stderr (B) | Cap / peak stdout | Peak time (ms) |
+|---|---|---:|---:|---:|---:|
+| rg | zod `returns` | 51,297 | 0 | 27.55 | 36.8773 |
+| ast-grep | skim `cross_surface` | 127,701 | 0 | 11.07 | 1855.5657 |
+| Probe | zod `Params` | 353,288 | 42 | 4.00 | 1027.4056 |
+| skim | skim `cross_surface` | 8,326 | 111 | 169.73 | 72.1390 |
+
+The 1,413,152 B cap remains four times the largest stream. No run hit the cap or timed out.
+Ast-grep on skim `PairEntry` took the longest in the three runs: 1.8555657 s.
+The 8 s timeout leaves 6.1444343 s above that peak. Both constants stay unchanged.
+
+The scope check found zero missing lines in scope and zero extra lines on all 20 rg multi-location tasks in each run.
+The native all-sites line recall was 1.0 on 19 tasks. An ignore rule still excludes one `strip_ansi` site that the seen run also missed.
+Its native score remains 0.9756. The literal TP-52 check for 1.0 on every native row does not pass.
+
+| Split | Corpus | Query | Run 1 | Run 2 | Run 3 |
+|---|---|---|---:|---:|---:|
+| Seen | flask | `find_best_app` | 1.0 | 1.0 | 1.0 |
+| Seen | flask | `get_debug_flag` | 1.0 | 1.0 | 1.0 |
+| Seen | flask | `has_level_handler` | 1.0 | 1.0 | 1.0 |
+| Seen | ripgrep | `cmd_exists` | 1.0 | 1.0 | 1.0 |
+| Seen | ripgrep | `find_iter_at_in_context` | 1.0 | 1.0 | 1.0 |
+| Seen | ripgrep | `has_exceeded_match_limit` | 1.0 | 1.0 | 1.0 |
+| Seen | skim | `cache_root_from` | 1.0 | 1.0 | 1.0 |
+| Seen | skim | `is_passthrough_mode` | 1.0 | 1.0 | 1.0 |
+| Seen | skim | `strip_ansi` | 0.9756 | 0.9756 | 0.9756 |
+| Seen | zod | `escapeRegex` | 1.0 | 1.0 | 1.0 |
+| Seen | zod | `mergeDefs` | 1.0 | 1.0 | 1.0 |
+| Seen | zod | `shallowClone` | 1.0 | 1.0 | 1.0 |
+| Held-out | flask | `__repr__` | 1.0 | 1.0 | 1.0 |
+| Held-out | flask | `app_template_global` | 1.0 | 1.0 | 1.0 |
+| Held-out | ripgrep | `line_ranges` | 1.0 | 1.0 | 1.0 |
+| Held-out | ripgrep | `roundtrip_err` | 1.0 | 1.0 | 1.0 |
+| Held-out | skim | `has_watch_flag` | 1.0 | 1.0 | 1.0 |
+| Held-out | skim | `is_skimmable_file` | 1.0 | 1.0 | 1.0 |
+| Held-out | zod | `handleCodecTxResult` | 1.0 | 1.0 | 1.0 |
+| Held-out | zod | `uint32` | 1.0 | 1.0 | 1.0 |
+
+| Arm | Error rows per run | Reason |
+|---|---:|---|
+| rg | 0 | None |
+| ast-grep | 0 | None |
+| Probe | 1 | `path outside the universe` on ripgrep `Version` |
+| skim | 0 | None |
+
+Each arm had 12 held-out lookup, eight multi-location, four clash, and four no-answer trials.
+The seen no-answer cells each had 16 trials. The reports contain no `none frozen` cell.
