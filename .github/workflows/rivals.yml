@@ -1,0 +1,97 @@
+name: Rivals Report
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/rivals.yml'
+      - 'crates/rskim-bench/scoreboard/rivals/tools.toml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rivals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    name: Rivals Report (INFO)
+    runs-on: ubuntu-latest
+    # Step 13 sets the timeout from the measured Linux run.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          V=$(sed -nE 's/^[ ]+toolchain:[ ]+(.*)$/\1/p' .github/actions/setup-rust/action.yml)
+          if [[ ! "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf '%s\n' 'Expected one numeric toolchain pin in setup-rust/action.yml.' >&2
+            exit 1
+          fi
+          rustup toolchain install "$V" --profile minimal
+          rustup default "$V"
+
+      - name: Cache cargo registry
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-rivals-cargo-registry
+
+      - name: Cache cargo index
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cargo/git
+          key: ${{ runner.os }}-rivals-index
+
+      - name: Cache cargo build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            target/debug
+            target/release
+          key: ${{ runner.os }}-rivals-build-${{ hashFiles('Cargo.lock') }}
+
+      - name: Cache rivals corpora
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .bench-corpus/rivals
+          key: rivals-corpora-${{ hashFiles('crates/rskim-bench/scoreboard/corpora.toml') }}
+
+      - name: Build skim
+        run: cargo build --release -p rskim
+
+      - name: Build rivals
+        run: cargo build -p rskim-bench --features rivals --bin rivals
+
+      - name: Fetch the pinned comparison tools
+        run: target/debug/rivals fetch --out "$RUNNER_TEMP/rivals-tools"
+
+      - name: Run all arms
+        run: |
+          target/debug/rivals run --skim-bin target/release/skim \
+            --data-dir crates/rskim-bench/scoreboard \
+            --tools-dir "$RUNNER_TEMP/rivals-tools" --out target/rivals
+
+      - name: Publish the step summary
+        if: always()
+        run: |
+          if [ -f target/rivals/rivals.md ]; then
+            cat target/rivals/rivals.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'No rivals report. See the workflow step logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the rivals report
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: rivals-report
+          path: target/rivals
+          if-no-files-found: warn
+          retention-days: 30
