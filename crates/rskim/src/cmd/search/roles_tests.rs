@@ -227,6 +227,19 @@ fn a_capped_declaration_walk_refuses_labels_before_name_links() {
 }
 
 #[test]
+fn search_uses_a_shared_call_shape_decision() {
+    let source = include_str!("roles.rs");
+    let search_shape = source
+        .split_once("fn call_shape<")
+        .unwrap()
+        .1
+        .split_once("/// Count declarations")
+        .unwrap()
+        .0;
+    assert!(search_shape.contains("decide_call_shape("));
+}
+
+#[test]
 fn the_call_shape_is_plain_own_member_or_other_per_language() {
     use super::CallShape::{Other, OwnMember, Plain};
     let cases = [
