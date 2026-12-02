@@ -140,7 +140,7 @@ impl RoleCounts {
 
 /// Why a matched file has no labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Unlabelled {
+pub(in crate::cmd) enum Unlabelled {
     /// The parse budget (files or bytes) was spent before this file.
     Budget,
     /// The file is above the per-file parse cap.
@@ -200,7 +200,7 @@ pub(super) enum Labelling {
 
 /// A call shape that can support a same-file assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CallShape {
+pub(in crate::cmd) enum CallShape {
     Plain,
     OwnMember,
     Other,
@@ -463,22 +463,10 @@ impl Labels {
                 .iter()
                 .find(|(kind, _)| *kind == parent.kind())
             {
-                if matches!(parent.kind(), "macro_invocation" | "new_expression")
-                    || parent.child_by_field_name("type_arguments").is_some()
-                    || parent
-                        .child_by_field_name(field)
-                        .is_none_or(|n| n.id() != current.id())
-                {
-                    break;
-                }
-                let shape = if current.id() == node.id() {
-                    CallShape::Plain
-                } else if own_receiver(current, source, *lang) {
-                    CallShape::OwnMember
-                } else {
-                    CallShape::Other
-                };
-                return (shape, name);
+                return (
+                    decide_call_shape(parent, field, current, node, source, *lang),
+                    name,
+                );
             }
             // Exactly one member wrapper is eligible. In particular, a generic
             // function wrapper or a nested receiver cannot widen this rule.
@@ -813,6 +801,34 @@ fn assignment_language(lang: Language) -> bool {
     )
 }
 
+// BEGIN SHARED CALL SHAPE
+/// Decide assignment from the call and its direct callee candidate. The
+/// candidate is either the name token itself or its one eligible wrapper.
+fn decide_call_shape(
+    call: Node<'_>,
+    field: &str,
+    candidate: Node<'_>,
+    token: Node<'_>,
+    source: &str,
+    lang: Language,
+) -> CallShape {
+    if matches!(call.kind(), "macro_invocation" | "new_expression")
+        || call.child_by_field_name("type_arguments").is_some()
+        || call
+            .child_by_field_name(field)
+            .is_none_or(|callee| callee.id() != candidate.id())
+    {
+        return CallShape::Other;
+    }
+    if candidate.id() == token.id() {
+        CallShape::Plain
+    } else if own_receiver(candidate, source, lang) {
+        CallShape::OwnMember
+    } else {
+        CallShape::Other
+    }
+}
+
 fn own_receiver(wrapper: Node<'_>, source: &str, lang: Language) -> bool {
     let (field, expected) = match (lang, wrapper.kind()) {
         (Language::Rust, "field_expression") => ("value", "self"),
@@ -826,6 +842,7 @@ fn own_receiver(wrapper: Node<'_>, source: &str, lang: Language) -> bool {
         .and_then(|n| source.get(n.byte_range()))
         == Some(expected)
 }
+// END SHARED CALL SHAPE
 
 fn declaration_node<'a>(decl: &Declaration, tree: &'a Tree) -> Option<Node<'a>> {
     tree.root_node()

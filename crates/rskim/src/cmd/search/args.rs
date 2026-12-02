@@ -23,7 +23,7 @@ pub(super) const MAX_LIMIT: usize = 1_000_000;
 pub(super) const MAX_FILTERS: usize = 64;
 
 /// Exit code of every usage error.
-pub(super) const USAGE_EXIT_CODE: u8 = 2;
+pub(in crate::cmd) const USAGE_EXIT_CODE: u8 = 2;
 
 /// Flags that `skim search` no longer accepts, each with the advice that
 /// replaces it.
@@ -81,7 +81,7 @@ pub(super) fn removed_flag_message(arg: &str) -> Option<String> {
 
 /// A usage error. Its text is the message without the program prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct UsageError(String);
+pub(in crate::cmd) struct UsageError(String);
 
 impl UsageError {
     pub(super) fn new(message: impl Into<String>) -> Self {
@@ -333,8 +333,14 @@ fn unknown_flag(arg: &str) -> UsageError {
     ))
 }
 
-/// Parse a whole number of a flag, within `0..=max`.
-fn parse_number(flag: &str, raw: &str, min: u64, max: u64) -> Result<u64, UsageError> {
+/// Parse a whole number for a flag within `min..=max`, inclusive.
+pub(in crate::cmd) fn parse_number(
+    flag: &str,
+    raw: &str,
+    min: u64,
+    max: u64,
+) -> Result<u64, UsageError> {
+    debug_assert!(min <= max);
     match raw.parse::<u64>() {
         Ok(n) if (min..=max).contains(&n) => Ok(n),
         _ => Err(UsageError::new(format!(
@@ -628,7 +634,7 @@ static BARE_IDENTIFIER: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$").ok());
 
 /// Whether `text` is a bare identifier.
-pub(super) fn is_bare_identifier(text: &str) -> bool {
+pub(in crate::cmd) fn is_bare_identifier(text: &str) -> bool {
     BARE_IDENTIFIER.as_ref().is_some_and(|re| re.is_match(text))
 }
 

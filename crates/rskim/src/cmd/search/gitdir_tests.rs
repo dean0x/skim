@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::{
     MAX_CEILING_ENTRIES, RepoLookup, Repository, RootRules, Walk, dropped_ceilings,
-    find_repository, owned_by_current_user, parse_ceilings, resolve_repo_toplevel, walk_up,
+    find_repository, lookup_repository, owned_by_current_user, parse_ceilings,
+    resolve_repo_toplevel, walk_up,
 };
 
 /// The folder a query takes as its root when the walk starts at `start`.
@@ -250,6 +251,29 @@ fn repo_with_head() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (dir, repo, sub) = repo_with_subfolder();
     std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
     (dir, repo, sub)
+}
+
+#[test]
+fn lookup_stops_below_home_for_a_noncanonical_root() {
+    let (_dir, home, _) = repo_with_head();
+    let root = home.join("a/../a/b");
+    let rules = RootRules {
+        home: Some(home),
+        ..RootRules::default()
+    };
+
+    assert_eq!(lookup_repository(&root, &rules), RepoLookup::Outside);
+}
+
+#[test]
+fn lookup_reports_a_missing_root_as_unresolved() {
+    let (_dir, repo, _) = repo_with_head();
+    let root = repo.join("missing");
+
+    assert!(matches!(
+        lookup_repository(&root, &RootRules::default()),
+        RepoLookup::Unresolved(_)
+    ));
 }
 
 #[test]

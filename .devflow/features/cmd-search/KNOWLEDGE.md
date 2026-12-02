@@ -20,8 +20,8 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-11-29
-version: 11
+updated: 2026-12-02
+version: 12
 ---
 
 # Search CLI (skim search subcommand, the scan engine)
@@ -40,7 +40,8 @@ version: 11
 - **KB-INV-5** Roles come from syntax. The `def` role reuses the `rskim-core` declaration rule (`Declaration.name_bytes`,
   `DeclScan.truncated`, `enclosing_declaration`). The parse is a plain `parse` with no time bound
   (`Parser::parse_bounded` has no search caller); the parse budget counts files and bytes. A call is a hit in callee position.
-  In the identifier view, a call can name the one definition in its own file when the call shape fits (see Roles).
+  In the identifier view, a call can name the one definition in its own file if the shape and import rule permit it.
+  Reuse `scan::call_fits_definition` for this rule (see Roles).
   The other calls are not split; a name with two or more definitions gets a note that counts both groups.
 - **KB-INV-6** A tracked path and the work tree are untrusted. `Containment` canonicalizes each parent folder once, before
   any file is read, and requires it to stay inside the canonical root. It then reads the file by that canonical parent
@@ -111,9 +112,25 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: the role of each hit. |
 | `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`: the rank order of both views. |
 | `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. Pure: it reads no file and writes no stream. |
-| `gitdir.rs` | `RootRules`, `walk_up`, `find_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
+| `gitdir.rs` | `RootRules`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
 | `hooks.rs` | Removal of the search git hooks that skim 2.x wrote. |
 | `legacy_cache.rs` | Removal of the index data that skim 2.x cached. |
+
+`mod.rs` gives `args`, `gitdir`, `matcher`, `roles`, `scan` and `universe` visibility within `crate::cmd`.
+Sibling commands under `crate::cmd` can reuse these `pub(in crate::cmd)` items without a copy:
+
+- `args`: `USAGE_EXIT_CODE`, `UsageError`, `parse_number`, `is_bare_identifier`.
+- `gitdir`: `RootRules`, `RootRules::from_env()`, `Repository` and `Repository::top`, `RepoLookup`, `lookup_repository`.
+  `RootRules::from_env()` is the only production constructor. `lookup_repository` canonicalizes the root before the
+  walk and returns `RepoLookup::Unresolved` if it cannot resolve the path.
+- `matcher`: `PatternKind`, `CaseMode`, `MatcherSpec` and its `pattern`, `kind`, `case` and `word` fields,
+  `MatcherError`, `Matcher`, `Matcher::new` and `Matcher::is_match`.
+- `roles`: `Unlabelled` and `CallShape`.
+- `scan`: `MAX_SCAN_THREADS`, `LINE_WIDTH_CAP`, `PER_FILE_PARSE_CAP`, `MAX_NAME_BYTES`, `digest`, `call_fits_definition`.
+- `universe`: `LeftOut` and `LeftOut::key`, `LeftOutCounts` and its `add` and `iter` methods, `Candidate` and
+  `Candidate::rel`, `Listing` and its `candidates` and `left_out` fields, `UniverseError`, `list_universe_with`,
+  `Read`, `Containment` and its `new` and `read` methods. Use only `Containment::read` to read a candidate.
+  Do not open `top.join(rel)` directly: this skips the parent check, the `O_NOFOLLOW` open and the size bound.
 
 Outside this folder, `crates/rskim/src/cmd/safe_fs.rs` holds `open_no_follow`, `read_regular_bounded` (with
 `ReadFailure`, `BoundedFile`) and `write_atomic`. Its tests sit in the same file. `universe.rs` and `hooks.rs` call it.
@@ -245,8 +262,12 @@ A Rust macro argument is a flat token tree with no call node. There `is_macro_ar
 **Identifier-view call assignment** is narrower than the `call` role. It applies to Rust, TypeScript, JavaScript, Python and Go only.
 The file must have exactly one definition-role line, its retained definition record, and exactly one declaration of the name.
 The callee text must equal that name byte for byte, and the declaration must be callable.
+`roles.rs` uses `decide_call_shape` for the shared shape decision. It returns `Plain`, `OwnMember` or `Other`.
+`scan.rs` uses `call_fits_definition` for both shape fit and the import rule.
 A plain call needs a non-method and no import-role line for the name in the file.
-A `self.`, `this.` or `Self::` call needs a method. Every call match on a line must fit the same definition.
+A `self.`, `this.` or `Self::` call needs a method. An import does not prevent a method assignment.
+Every call match on a line must fit the same definition. `assigned_call_line` checks each match before the final import count.
+`collect_lines` uses the same predicate to check the final count. It uses `None` because the shapes passed the first check.
 Macros, macro arguments, generic calls, `Type::name` and other receivers stay not split.
 Any cut that removes the definition record clears the file's assignments. Counts cover all call lines, past the stored-line cap.
 There is no scope or container check: another class or impl in the file, or an unseen local name, can make the assignment wrong.
@@ -320,7 +341,9 @@ folder whose `.git` entry another user owns. No note is printed when the root ho
 
 `find_repository(root, rules)` gives the lookup of `universe.rs`: `Within` (the `Repository` top and the root prefix),
 `Outside` (no repository, or the walk stopped) or `Unresolved` (a `.git` entry that cannot be examined, an enclosing
-git directory that cannot be read, no readable `HEAD` file). `Unresolved` is exit 2 and never a walk-only answer.
+git directory that cannot be read, no readable `HEAD` file). The search callers canonicalize `root` before this call.
+Sibling commands use `lookup_repository` to resolve the path before the walk. For `skim search`, `Unresolved` is
+exit 2 and never a walk-only answer.
 `resolve_git_dir`, `resolve_repo_toplevel` and `resolve_common_dir` serve `hooks.rs` (linked worktrees, submodules and
 plain repositories resolve the way git does). `resolve_repo_toplevel` is the soft form of `find_repository`: it gives
 `None` for every state except `Within`.

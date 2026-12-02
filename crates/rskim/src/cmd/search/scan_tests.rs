@@ -355,6 +355,29 @@ fn unlabelled_and_non_code_files_keep_no_name_links() {
     );
 }
 
+#[test]
+fn a_call_fits_only_with_the_right_shape_and_import_rule() {
+    use CallShape::{Other, OwnMember, Plain};
+
+    for (shape, is_method, has_import, fits) in [
+        (Some(Plain), false, false, true),
+        (Some(OwnMember), true, true, true),
+        (Some(Plain), true, false, false),
+        (Some(OwnMember), false, false, false),
+        (Some(Other), false, false, false),
+        (Some(Plain), false, true, false),
+        (None, false, true, false),
+        (None, true, true, true),
+        (None, false, false, true),
+    ] {
+        assert_eq!(
+            call_fits_definition(shape, is_method, has_import),
+            fits,
+            "{shape:?}, is_method={is_method}, has_import={has_import}"
+        );
+    }
+}
+
 fn assignments(file: &FileScan) -> Vec<(u32, Option<u32>)> {
     file.records
         .iter()

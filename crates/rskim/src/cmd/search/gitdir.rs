@@ -53,7 +53,7 @@ pub(super) type OwnerCheck = fn(&Path) -> bool;
 /// from below, and never reaches the filesystem root from below. A start folder
 /// is never excluded: it can be a ceiling, the home folder or `/` itself.
 #[derive(Debug, Clone)]
-pub(super) struct RootRules {
+pub(in crate::cmd) struct RootRules {
     pub(super) ceilings: Vec<PathBuf>,
     pub(super) home: Option<PathBuf>,
     /// How many absolute entries of `GIT_CEILING_DIRECTORIES` lie past the
@@ -65,6 +65,7 @@ pub(super) struct RootRules {
     pub(super) owns: OwnerCheck,
 }
 
+#[cfg(test)]
 impl Default for RootRules {
     fn default() -> Self {
         RootRules {
@@ -77,9 +78,9 @@ impl Default for RootRules {
 }
 
 impl RootRules {
-    /// The rules of this process: `GIT_CEILING_DIRECTORIES` and the home
-    /// folder.
-    pub(super) fn from_env() -> Self {
+    /// Read `GIT_CEILING_DIRECTORIES` and the home folder of this process.
+    /// Use this constructor in production.
+    pub(in crate::cmd) fn from_env() -> Self {
         let (ceilings, ceilings_dropped) = std::env::var_os("GIT_CEILING_DIRECTORIES")
             .map(|value| (parse_ceilings(&value), dropped_ceilings(&value)))
             .unwrap_or_default();
@@ -88,7 +89,7 @@ impl RootRules {
             ceilings,
             home,
             ceilings_dropped,
-            ..RootRules::default()
+            owns: owned_by_current_user,
         }
     }
 
@@ -235,17 +236,17 @@ pub(super) fn resolve_git_dir(project_root: &Path) -> Option<PathBuf> {
 
 /// The repository that holds a root.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Repository {
+pub(in crate::cmd) struct Repository {
     /// The top folder of the repository; the root itself when it has a `.git`
     /// entry.
-    pub(super) top: PathBuf,
+    pub(in crate::cmd) top: PathBuf,
     /// The root relative to `top`; empty when the root is `top`.
     pub(super) prefix: PathBuf,
 }
 
 /// What the lookup of the repository that holds a root found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum RepoLookup {
+pub(in crate::cmd) enum RepoLookup {
     /// The root is in this repository.
     Within(Repository),
     /// No repository the search may use holds the root: there is none within
@@ -253,15 +254,28 @@ pub(super) enum RepoLookup {
     /// or a `.git` entry that another user owns). The file walk is then the
     /// whole universe.
     Outside,
-    /// A repository holds the root, but the search cannot use it. The text
+    /// The lookup cannot resolve the root or use its repository. The text
     /// says why. There is no partial universe for it: tracked files would
     /// leave the answer with no count.
     Unresolved(String),
 }
 
-/// Find the repository that holds `root` (a canonical path): `root` itself when
-/// it has a `.git` entry, else the nearest enclosing repository under `rules`.
+/// Look up the repository for a root from a sibling command.
+/// Canonicalize `root` before the walk. Return [`RepoLookup::Unresolved`] if
+/// the path cannot be resolved.
+#[allow(dead_code)] // Used in tests and available to sibling commands.
+pub(in crate::cmd) fn lookup_repository(root: &Path, rules: &RootRules) -> RepoLookup {
+    let canonical = match root.canonicalize() {
+        Ok(canonical) => canonical,
+        Err(e) => return RepoLookup::Unresolved(format!("cannot resolve {root:?}: {e}")),
+    };
+    find_repository(&canonical, rules)
+}
+
+/// Find the repository that holds `root`: `root` itself when it has a `.git`
+/// entry, else the nearest enclosing repository under `rules`.
 ///
+/// Pass a canonical path. Sibling commands use [`lookup_repository`] instead.
 /// A repository is `Unresolved` when `root` holds a `.git` entry that cannot be
 /// examined, or when the enclosing repository found has no readable git
 /// directory or `HEAD` file. Only "no repository" gives `Outside`.

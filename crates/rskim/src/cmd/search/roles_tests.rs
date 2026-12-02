@@ -226,6 +226,67 @@ fn a_capped_declaration_walk_refuses_labels_before_name_links() {
     ));
 }
 
+/// Require a call to the exact name inside each caller, not a mention in prose.
+fn assert_shared_calls(source: &str, callee: &str, callers: &[&str]) {
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let super::Parts::Code { tree, .. } = &labels.parts else {
+        panic!("expected Rust source");
+    };
+    for &caller in callers {
+        assert!(
+            source.match_indices(callee).any(|(start, name)| {
+                let Some(token) = super::node_at(tree, start) else {
+                    return false;
+                };
+                token.byte_range() == (start..start + name.len())
+                    && token.parent().is_some_and(|call| {
+                        call.kind() == "call_expression"
+                            && call.child_by_field_name("function") == Some(token)
+                    })
+                    && labels.holder(start).is_some_and(|h| h.name == caller)
+            }),
+            "{caller} must call {callee}"
+        );
+    }
+}
+
+#[test]
+fn search_uses_a_shared_call_shape_decision() {
+    assert_shared_calls(
+        include_str!("roles.rs"),
+        "decide_call_shape",
+        &["call_shape"],
+    );
+}
+
+#[test]
+fn both_search_assignment_paths_use_the_shared_predicate() {
+    let (production, _) = include_str!("scan.rs")
+        .split_once("\n#[cfg(test)]")
+        .expect("scan.rs ends with its test module");
+    assert_shared_calls(
+        production,
+        "call_fits_definition",
+        &["collect_lines", "assigned_call_line"],
+    );
+
+    let (before, predicate_and_after) = production
+        .split_once("\npub(in crate::cmd) fn call_fits_definition(")
+        .expect("scan.rs has the shared predicate");
+    let (_, after) = predicate_and_after
+        .split_once("\n}\n")
+        .expect("the shared predicate has a closing brace");
+    let forbidden = "(CallShape::Plain, false) | (CallShape::OwnMember, true)";
+    assert!(
+        !before
+            .lines()
+            .chain(after.lines())
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .any(|line| line.contains(forbidden)),
+        "scan.rs repeats the call shape match outside call_fits_definition"
+    );
+}
+
 #[test]
 fn the_call_shape_is_plain_own_member_or_other_per_language() {
     use super::CallShape::{Other, OwnMember, Plain};
