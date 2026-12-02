@@ -8,8 +8,15 @@ The four corpus commits are those in `../corpora.toml`. The template matrix uses
 
 Use `curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --max-filesize CAP` with fail and redirect flags.
 The trials used separate scratch folders outside the repository. Neither a package manager nor a PATH lookup selected a tool.
-The rg and Probe archive hashes matched both upstream `.sha256` files per tool. The ast-grep archive hashes came from the first download.
-Check the pinned ast-grep Linux archive against that hash in CI. The ast-grep release has no separate checksum file.
+The rg and Probe archive hashes matched the upstream `.sha256` files for both targets.
+The GitHub release asset `digest` fields matched the ast-grep archive pins in `tools.toml`.
+
+| ast-grep target | Source | Date | Result |
+|---|---|---|---|
+| `linux-x86_64` | `https://api.github.com/repos/ast-grep/ast-grep/releases/tags/0.51.3` | 2026-12-02 | Match |
+| `macos-aarch64` | `https://api.github.com/repos/ast-grep/ast-grep/releases/tags/0.51.3` | 2026-12-02 | Match |
+
+Check the pinned ast-grep Linux archive against its pin in CI.
 Check the archive member name and hash before use. ZIP does not supply the ast-grep licence; `LICENSE` at tag `0.51.3` supplies it.
 The rg archives supply `LICENSE-MIT` and `UNLICENSE`. The Probe archives supply `LICENSE` (Apache-2.0).
 
