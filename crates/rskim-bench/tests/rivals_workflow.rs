@@ -164,22 +164,28 @@ fn job_installs_the_shared_rust_pin_builds_both_bins_and_runs_all_arms() {
             "            --tools-dir \"$RUNNER_TEMP/rivals-tools\" --out target/rivals",
         )
     );
-    let run_order: Vec<_> = steps
+}
+
+#[test]
+fn builds_follow_cache_restore_and_publication_follows_the_report() {
+    let workflow = read("rivals.yml");
+    let steps = steps(&workflow);
+    let headers: Vec<_> = steps
         .iter()
-        .filter_map(|line| {
-            let (header, body) = line.split_once('\n')?;
-            body.contains("        run:").then_some(header)
-        })
+        .map(|step| step.lines().next().expect("step header"))
         .collect();
+    // The four caches can appear in any order. All must precede the builds.
+    assert_eq!(headers[1], "name: Install the pinned Rust toolchain");
+    assert!(headers[2..6].iter().all(|h| h.starts_with("name: Cache ")));
     assert_eq!(
-        run_order,
+        headers[6..],
         [
-            "name: Install the pinned Rust toolchain",
             "name: Build skim",
             "name: Build rivals",
             "name: Fetch the pinned comparison tools",
             "name: Run all arms",
             "name: Publish the step summary",
+            "name: Upload the rivals report",
         ]
     );
 }
