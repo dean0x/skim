@@ -1102,3 +1102,22 @@ The first line of each span below is its name line.
 | `ZodUnion` | `packages/zod/src/v4/classic/schemas.ts` | 1630 → `union` 1626–1635. |
 
 All 36 frozen call sites have holders: 33 spans and three `module` values. All other Zod tasks have no frozen call sites.
+
+### Commit record
+
+| Order | Commit | Change |
+|---:|---|---|
+| 1 | `cfe649f0` | `docs(rivals): freeze the task draw` |
+| 2 | `54da03ac` | `chore(rivals): pin the comparison tools` |
+| 3 | `8d3dfcad` | `feat(rivals): parse pinned arm results` |
+| 4 | `5b9d04e6` | Freeze skim tasks and holders. |
+| 5 | `371cc81f` | Freeze ripgrep tasks and holders. |
+| 6 | `0cb75083` | Freeze Flask tasks and holders. |
+| 7 | `d131dbcc` | Amend the declaration rule and redraw Zod names. |
+| 8 | `95beb5ee` | Accept dollar signs in holder names. |
+| 9 | `f6bcb074` | Freeze Zod tasks and holders. |
+
+The first three entries come from the PR 1 branch history. Its squash commits on main are `2d9d8120` and `2846db8f`.
+No arm ran on a held-out task before the last freeze commit, and the squash merge removes this order from main.
+
+Zod redraw: `invalidFormatEndsWith` → `ConversionContext`; `finalized` → `NullSchema`; `validatedFunction` → `uint32`; `invalidFuncInstance` → `ZodUnion`; `inhalidFormatEndsWith` → `ConversionContexm`; `invalxdFormatEndsWith` → `InnerTypeOfKunction`.
