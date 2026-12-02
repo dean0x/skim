@@ -311,7 +311,9 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v10: every guarded transformed view that is not empty ends in LF (#661).
 /// v11: entries are keyed by the SHA-256 of the source bytes, not the mtime (#662),
 /// and by the language of the read (#668).
-const CACHE_SCHEMA_VERSION: u32 = 11;
+/// v12: a `--tokens` step-down charges the guard the notice of the served view
+/// (#681), so a v11 entry near the guard threshold can hold other bytes.
+const CACHE_SCHEMA_VERSION: u32 = 12;
 
 struct CacheKey {
     hash: String,
@@ -1121,8 +1123,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 11,
-            "Source digests require cache schema 11"
+            CACHE_SCHEMA_VERSION, 12,
+            "The served-view charge requires cache schema 12"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

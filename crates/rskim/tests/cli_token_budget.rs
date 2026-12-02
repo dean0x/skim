@@ -803,3 +803,31 @@ fn test_tokens_run_notice_names_each_view_of_its_files() {
         "[skim] structure view: bodies removed: 1/2 files; signatures view: all but signatures removed: 1/2 files \u{2014} SKIM_PASSTHROUGH=1 for full output\n",
     );
 }
+
+#[test]
+fn test_tokens_raw_line_cut_notice_names_the_full_view() {
+    // A heading-less Markdown file has empty views, and a file with no known
+    // language has none: --tokens cuts the raw lines, so the view is `full`.
+    let dir = TempDir::new().unwrap();
+    let body: String = (0..200)
+        .map(|i| format!("plain prose line number {i} with some words\n"))
+        .collect();
+    for name in ["plain.md", "data.xyz"] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, &body).unwrap();
+        let output = skim_cmd()
+            .arg(&file)
+            .args(["--tokens", "30", "--no-cache"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{name}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("truncated"), "{name}: {stdout}");
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("[skim] full view: lines outside range omitted"),
+            "{name}: {stderr}"
+        );
+        assert!(!stderr.contains("structure view"), "{name}: {stderr}");
+    }
+}

@@ -1490,7 +1490,8 @@ pub(super) enum Section {
 ///
 /// Counts are always spelled out, including the `,1` git omits for
 /// single-line ranges, so the rendering is a function of the parsed
-/// [`DiffHunk`] fields alone and never of the bytes git happened to print.
+/// [`DiffHunk`] fields alone. With [`Section::Keep`], one of those fields is
+/// the section text that git printed (#680).
 pub(super) fn hunk_header(hunk: &DiffHunk<'_>, section: Section) -> String {
     let (old_start, old_count) = (hunk.old_start, hunk.old_count);
     let (new_start, new_count) = (hunk.new_start, hunk.new_count);

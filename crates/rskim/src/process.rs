@@ -338,12 +338,32 @@ pub(crate) fn single_file_notice(
 /// # Built once, threaded down
 ///
 /// Built once before the transform in [`process_file`] / [`process_stdin`].
-/// The cache read key, guard charge and cache write key share this value.
+/// The cache read key and cache write key share this value. The guard charge
+/// shares it unless `--tokens` steps down: then [`charged_view_notice`] prices
+/// the notice of the served view, whose length depends only on the key inputs.
 /// The requested mode, character budget and this prospective notice size form
 /// the pre-transform identity. A served bound outcome belongs in the entry
 /// body only: it is not known when the read key is built.
 fn view_notice_absolute(options: &ProcessOptions) -> Option<String> {
     view_notice_for_mode(options, options.mode)
+}
+
+/// The notice the guard of a file read is charged: the notice of the view it
+/// serves, which is the line [`write_result_and_stats`] prints (#681).
+///
+/// `requested` is [`view_notice_absolute`]; it keys the cache. A `--tokens`
+/// step-down serves `token_mode`, so the charge is that view's notice. Its
+/// length depends only on the cache key inputs (the source, the requested
+/// mode and the budget), so the read key and the write key still agree.
+fn charged_view_notice(
+    options: &ProcessOptions,
+    token_mode: Option<Mode>,
+    requested: Option<String>,
+) -> Option<String> {
+    match token_mode {
+        Some(mode) => view_notice_for_mode(options, mode),
+        None => requested,
+    }
 }
 
 /// [`view_notice_absolute`] for the view of `mode`. A `--tokens` read can serve
@@ -353,7 +373,9 @@ fn view_notice_for_mode(options: &ProcessOptions, mode: Mode) -> Option<String> 
     // Ordered so the batch hot path returns before reading the environment.
     // Do not hoist `rewrite_origin` above this check: it scans `environ`, and
     // the <1s/100-files target depends on batch reads never paying for it.
-    if options.batch || mode == Mode::Full {
+    // A `full` request prints no notice. A `--tokens` raw line cut serves
+    // `full` from another request, and that read prints the `full` notice.
+    if options.batch || options.mode == Mode::Full {
         return None;
     }
     let origin = crate::output::rewrite_origin();
@@ -659,7 +681,8 @@ fn run_transform(
                             .unwrap_or(false)
                     }),
                 };
-                return Ok((final_output, options.mode, false, None, true)); // degraded=true
+                // A raw line cut: the served view is `full` (#681).
+                return Ok((final_output, Mode::Full, false, None, true)); // degraded=true
             };
 
             // AC-10: Token counting for mode selection does NOT include line number annotations.
@@ -1637,12 +1660,13 @@ pub(crate) fn process_stdin(
 
 /// Process a single file and return transformed content with optional token statistics.
 pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Result<ProcessResult> {
-    // ONE derivation for the whole read. The cache READ key below, the ADR-001
-    // guard charge, and the cache WRITE key at the end of this function all
-    // take their number from `notice_bytes`; deriving it three times made the
-    // two keys agree by coincidence rather than by construction, and a read
-    // key that disagrees with its write key serves another invocation's stdout
-    // with no error (`cache::CacheKeyParams`).
+    // ONE derivation for the whole read. The cache READ key below and the
+    // cache WRITE key at the end of this function both take their number
+    // from `notice_bytes`. The ADR-001 guard charge uses the same notice
+    // unless `--tokens` steps down ([`charged_view_notice`], #681). Separate
+    // derivations made the two keys agree by coincidence rather than by
+    // construction, and a read key that disagrees with its write key serves
+    // another invocation's stdout with no error (`cache::CacheKeyParams`).
     //
     // `view_notice_absolute` short-circuits on batch/full BEFORE it reads the
     // environment, so hoisting the call here costs a batch read nothing.
@@ -1722,12 +1746,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
         // that keeping the compressed view would cost the reader, so a view that
         // cannot pay for its own marker serves raw instead.
         let (final_output, guardrail_triggered) = if options.mode != Mode::Full {
-            // The pre-transform notice keys the cache; the charge prices the
-            // notice of the view this read serves (#681).
-            let served_notice = match token_mode {
-                Some(mode) => view_notice_for_mode(&options, mode),
-                None => view_notice.clone(),
-            };
+            let served_notice = charged_view_notice(&options, token_mode, view_notice.clone());
             let charged =
                 prospective_view_notice(served_notice.as_deref(), &options.trunc, &contents);
             let outcome = guard_terminated_view(contents.clone(), result, charged)?;
@@ -3288,6 +3307,25 @@ mod tests {
         let absolute = view_notice_absolute(&opts);
         assert!(absolute.is_none(), "full mode never reaches the guard");
         assert_eq!(view_notice_cache_bytes(absolute.as_deref()), 0);
+    }
+
+    /// #681: a `--tokens` step-down charges the guard the notice of the served
+    /// view, which is the line that prints, not the notice of the requested
+    /// mode. A raw line cut serves `full` and prints the `full` notice.
+    #[test]
+    fn guard_is_charged_the_notice_of_the_served_view() {
+        let opts = notice_opts(Mode::Structure, TruncationOptions::default(), false);
+        let requested = view_notice_absolute(&opts);
+        assert_eq!(
+            charged_view_notice(&opts, None, requested.clone()),
+            requested
+        );
+        for served in [Mode::Signatures, Mode::Types, Mode::Full] {
+            let charged = charged_view_notice(&opts, Some(served), requested.clone())
+                .expect("a step-down has a notice");
+            let printed = single_file_notice(served.name(), true, None).expect("printed");
+            assert_eq!(format!("{charged}\n"), printed.line(), "{served:?}");
+        }
     }
 
     /// `multi.rs` emits ONE aggregate marker per run, so no single file's

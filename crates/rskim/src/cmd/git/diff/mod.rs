@@ -140,8 +140,9 @@ fn print_diff_help() {
     println!("    A second column is not emitted -- it needs 76 B where the measured");
     println!("    raw-diff margin is 68 B or less (ADR-003) -- and the @@ header is");
     println!("    withheld on single-hunk files, so there the prefix is the only cue.");
-    println!("    A view with no AST breadcrumbs keeps the function or type that git");
-    println!("    names after @@, also on a single-hunk file.");
+    println!("    The raw-hunk view (no parser, a file over 100 KB, or an AST fallback)");
+    println!("    keeps the function or type that git names after @@, also on a");
+    println!("    single-hunk file.");
     println!();
     println!("GIT OPTIONS:");
     println!("    --staged, --cached    Diff staged changes");
