@@ -2,7 +2,7 @@
 
 ## Pins and scope
 
-The task draw in `freeze-transcript.md` was committed before these trials. No held-out query ran.
+The task draw in `freeze-transcript.md` was committed before the initial pin trials. Those trials used seen queries only.
 The four corpus commits are those in `../corpora.toml`. The template matrix uses the pinned skim corpus.
 `tools.toml` is the source of the release URLs, member names, hashes, version lines and licences.
 
@@ -71,18 +71,63 @@ The upstream checksum URL for each row is its asset URL plus `.sha256`.
 - macOS: `Mach-O 64-bit executable arm64`
 
 The Linux pin uses musl because the asset needs no loader. Neither Linux binary ran.
-Only macOS `--version` ran, outside any repository or corpus. Its first line was:
+The first macOS `--version` check ran outside any repository or corpus. Its first line was:
 
 ```text
 fff-mcp 0.11.0 (d1c7dd47130ca670ab71e7466a1a3b4a57d5348d)
 ```
 
-The Linux version line is an expectation for the same release tag.
+The Linux version line is an expectation for the same release tag. The unchanged rivals workflow checks it on Linux.
+
+### fff request lines
+
+Run `fff-mcp --no-update-check --no-watch` at the clone root. Use scratch `HOME` and XDG paths. Do not open a frecency database.
+Send these LF-terminated lines in one write. For each trial, use the first two lines and the call for that class.
+Replace `NAME` with the validated query. Close stdin after the complete reply with ID `2`.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rivals","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grep","arguments":{"query":"NAME","mode":"literal","context":0,"definitions_only":true}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"grep","arguments":{"query":"NAME","mode":"literal","context":0,"maxResults":200}}}
+```
+
+### fff macOS arm64 live proof (2026-12-02)
+
+At `2c66dfb0`, `rivals fetch` installed four pinned tools and exited `0`. The macOS fff executable matched its pin.
+A locked `rivals run --arms fff,rg` on all four corpora exited `0`. Neither arm returned an error row.
+The fff arm verified the version line above. Its longest trial took 78.9647 ms (`strip_ansi` on skim).
+
+Five more locked runs used `--arms fff`. A local diagnostic build of the same harness recorded reply bytes and monotonic timestamps.
+It took the EOF timestamp just before stdin close and the exit timestamp after the child wait.
+The trial time includes process start and exit but excludes parse, score and clone checks.
+Each run completed 72 fff trials, with zero arm errors. All child processes and all five harness runs exited `0`.
+The clone guard passed on all four corpora in all six report runs. The five diagnostic runs gave the same fff scores as the unmodified run.
+
+| Run | UTC start | UTC finish | Elapsed (s) | Max trial (ms) | Max EOF to exit (ms) | Exit |
+|---:|---|---|---:|---:|---:|---:|
+| 1 | 10:10:29 | 10:10:44 | 15.36 | 78.7299 | 9.718833 | 0 |
+| 2 | 10:10:44 | 10:10:59 | 14.71 | 79.1905 | 42.641375 | 0 |
+| 3 | 10:10:59 | 10:11:14 | 14.79 | 84.1886 | 13.334500 | 0 |
+| 4 | 10:11:14 | 10:11:28 | 14.80 | 78.0958 | 12.700167 | 0 |
+| 5 | 10:11:28 | 10:11:43 | 14.77 | 77.6537 | 12.168291 | 0 |
+
+The EOF-to-exit range was 2.566209–42.641375 ms over 360 trials. No trial exceeded the 4 s trial limit or the 2 s EOF limit.
+For 52 of 52 seen tasks, all five runs gave the same sequence of `(path, line)` sites. All 20 held-out tasks also agreed.
+The largest multi-location truth set had 41 sites (`strip_ansi` on skim), below the 200-line page limit. That query also gave the largest reply page: 107 match lines.
+
+All 360 exchanges returned exactly two LF-terminated JSON-RPC responses, ID `1` then ID `2`. There was no unsolicited stdout.
+The initialize result returned `protocolVersion: "2025-06-18"`, `capabilities: {"tools":{}}`, `serverInfo` and `instructions`.
+The call result had `isError: false` and one `content` item of type `text`.
+The text used relative path blocks and numbered hits, with no context rows.
+Lookup for zod `Params` returned 30 hits and a blank line before `cursor: 1` in all five runs. No `X/Y matches shown` header appeared.
+Two lookup queries per run returned the reference fallback notice. No fuzzy, no-hit, filename-only or scope notice appeared on these tasks.
+The parser accepted every reply without a change. The page, timeout and clone guard limits stay the same.
 
 ## Exact argv templates
 
 Use separate argv elements, not a shell. `NAME` is a validated identifier, and `RULE` is a generated inline rule.
-`ROOT` is the canonical clone root. Set cwd to that root. Pass null stdin. Use the arm environment allow-list.
+`ROOT` is the canonical clone root. Set cwd to that root. For the arms below, pass null stdin. Use the arm environment allow-list.
 `CONFIG` is an absolute path to a harness file with `ruleDirs: []`. It is not a path in the clone.
 
 ```text

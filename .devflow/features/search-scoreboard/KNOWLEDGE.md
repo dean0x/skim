@@ -52,6 +52,7 @@ The runbook is `crates/rskim-bench/scoreboard/README.md`. This file covers what 
 couple across the crates, which invariant is enforced where, and the traps.
 
 The `rivals` module and `rivals` bin use the optional `rivals` feature. They produce an INFO report, not a merge gate.
+The fff arm uses stdio MCP for lookup and multi-location only. The report omits its unsupported trials and templates.
 The runbook is `crates/rskim-bench/scoreboard/rivals/README.md`.
 The fresh-clone check verifies the Git config, origin, hooks and object paths before in-clone Git commands run.
 It applies to new and reused clones. The clone guard verifies the tree and control digests again before report publication.
@@ -77,7 +78,10 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
   leaves a permanent, unhelpful `accepted_regressions[]` record.
 - **KB-AP-2** Do not ledger a failure without a filed ticket or with guessed ids. Copy the exact ids from `report.json`.
 - **KB-AP-3** Do not derive golden data from skim's output.
-- **KB-AP-4** Use `git_output_with_timeout` for scoreboard subprocesses. Use `output_with_timeout_capped` for rivals and fetch tools without an input exchange. For a piped request that needs a reply before stdin EOF, use `exchange_with_timeout_capped`. Kill the process group on a timeout or output cap hit, not just the direct child.
+- **KB-AP-4** Use `git_output_with_timeout` for scoreboard captures. Use `output_with_timeout_capped` for rivals
+  and fetch captures without an input exchange. For fff, use `exchange_with_timeout_capped`. Close stdin after
+  the complete call reply, then drain the streams and check the full capture. On a timeout or output cap hit,
+  kill the process group, not only the direct child.
 
 ## Business Context
 
@@ -284,12 +288,14 @@ The scan engine reads the files on every call, so a run has no build step, no st
 
 ### Subprocess timeouts kill the whole process group (`clone.rs`)
 
-Every subprocess goes through `rskim_research::clone::git_output_with_timeout` (skim calls 120 s /
-`SKIM_TIMEOUT_SECS`, network git 300 s, local git and `ls-files` 120 s). Killing only the direct child is not enough: a
-grandchild holding the pipes keeps `wait_with_output` blocked. `spawn_in_own_group` sets `process_group(0)`; on the
-deadline `kill_process_tree` sends SIGKILL to `-pid` then `pid` (`taskkill /T` off-unix), and the wait thread is joined
-only if it finishes within `KILL_GRACE` (2 s), otherwise detached, so nothing blocks past timeout + 2 s. Reuse
-`git_output_with_timeout` / `git_run_with_timeout` for any new subprocess.
+Scoreboard captures use `rskim_research::clone::git_output_with_timeout`. The limits are 120 s for skim unless
+`SKIM_TIMEOUT_SECS` sets another value, 300 s for network git, and 120 s for local git and `ls-files`.
+Rivals and fetch use the capped capture functions in KB-AP-4. The fff trial timeout is 8 s, which includes the exchange
+and the child exit.
+
+A grandchild can keep a pipe open after the direct child exits. `spawn_in_own_group` sets `process_group(0)`.
+At the deadline, `kill_process_tree` sends SIGKILL to `-pid` then `pid` (`taskkill /T` off Unix).
+The wait thread has `KILL_GRACE` (2 s) to finish. If it does not finish, the caller detaches it.
 
 ### The `rskim-oracle` crate and the role oracle
 

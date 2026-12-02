@@ -1,6 +1,6 @@
 # Search rivals runbook
 
-Rivals compares four search tools on pinned source files. It uses no model to score results.
+Rivals compares five search tools on pinned source files. It uses no model to score results.
 The live report is INFO only. It does not replace the [search scoreboard](../README.md) or block a merge.
 
 ## Terms
@@ -29,19 +29,23 @@ They use pinned source and existing golden IDs, not arm output.
 | `rg` | No | No | No | `--sort=path` |
 | `ast-grep` | Yes | No | No | Native |
 | `probe` | Yes | No | No | Native for `search`; `rg` path order for clash `grep` |
+| `fff` | No | No | No | Native: frecency and git recency rank files, then declarations come first |
 
 The scorer does not infer a capability from a match site. It marks an unsupported measure `NA`.
+The fff arm runs lookup and multi-location only. For clash and no-answer, the tables show `not supported`.
 Skim can use `[top]` for module scope or a declaration named `top`. The scorer excludes an ambiguous holder from its mean.
 
 The [pin transcript](pins-transcript.md) records the commands and order checks.
 Use native order where five trials at the pinned version agree. If native order changes, stop and report the change.
 The report run does not repeat a trial to test its order.
 The 2,000- and 8,000-token cuts use sums of `cl100k_base` counts for complete stdout lines, with their line endings.
-Probe clash uses sorted records with their original bytes instead. The counts estimate the context cost.
+Probe clash uses sorted records with their original bytes. The fff arm counts only the decoded result text, not the JSON-RPC frames.
+The counts estimate the context cost.
 
 ## Fetch and run locally
 
 Use Linux x86-64 or macOS arm64. On Linux x86-64, the pinned ast-grep binary requires glibc 2.34 or newer.
+The pinned Linux fff binary is static and needs no libc loader.
 For the comparison tool versions and pins, see [`tools.toml`](tools.toml).
 The skim arm uses your release build. It has no entry in `tools.toml`.
 
@@ -58,7 +62,7 @@ Use a new or empty fetch directory. Do not use tools from `PATH` in its place.
 
 `fetch` installs the four pinned tools for the build target. It checks both the release asset and executable hashes.
 `run` checks the installed tools before use. It uses `.bench-corpus/rivals` for corpus clones.
-All four arms run by default. For a local subset, add `--arms skim,rg`. Omitted arms show as `not run`.
+All five arms run by default. For a local subset, add `--arms fff,rg`. Omitted arms show as `not run`.
 
 Read `target/rivals/rivals.md` for the tables and `target/rivals/rivals.json` for the data.
 Check the sample count and arm errors before you compare scores. An arm error is not an empty answer.
@@ -67,8 +71,9 @@ The weekly and manual workflow runs also put the Markdown in the step summary an
 
 ## Update a pin
 
-1. For a tool pin, record the new archive SHA-256 and the extracted binary SHA-256 for each supported target.
-2. Compare the archive SHA-256 with the upstream sum. If upstream has no checksum file, record its release asset digest.
+1. For each supported target, record the release asset SHA-256 and the binary SHA-256.
+   For a bare fff executable, use the same SHA-256 in both fields and set `member` to the asset file name.
+2. Compare the release asset SHA-256 with the upstream sum. If upstream has no checksum file, record its release asset digest.
 3. Record the absence of an upstream sum if neither source supplies one.
 4. Update the tool entry in `tools.toml`.
 5. Add a new Step 1 transcript to [`pins-transcript.md`](pins-transcript.md) with the hash checks, command checks and order checks.
@@ -96,8 +101,13 @@ It does not replace the hand read.
 ## Limits
 
 - The sandbox redirects `HOME` and the XDG paths. Arm processes can still use the network and read files outside the sandbox by absolute path.
-- The weekly job runs three prebuilt tools on the default branch. SHA-256 checks confirm that the archives and executables match the pins.
+- The weekly job runs four prebuilt tools on the default branch. SHA-256 checks confirm that the assets and executables match the pins.
   The checks do not restrict what the tools can do.
+- The fff arm runs `fff-mcp --no-update-check --no-watch` in the clone. It uses no frecency database.
+  The arm sends one `grep` call over stdio MCP. It closes stdin after the call reply.
+  The query uses a case-sensitive literal substring and `context:0`. Lookup asks for `definitions_only:true`.
+  Multi-location asks for up to 200 match lines. The arm reads one page and does not follow a cursor.
+  If there are no exact results, fff can return references or fuzzy matches. The scorer treats that page as the answer.
 - Rivals uses separate cache keys. The weekly job uses the default-branch Actions cache scope.
   The `ci.yml` workflow and the release test job can restore caches from that scope.
   The release build job does not restore a cache.
