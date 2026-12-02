@@ -415,6 +415,124 @@ fn a_name_in_a_file_with_no_site_gives_empty_lists() {
 }
 
 // ============================================================================
+// All call sites and their holders
+// ============================================================================
+
+type CallRow<'a> = (&'a str, u32, usize, Option<(&'a str, u32, u32)>);
+
+fn assert_call_sites(lang: OracleLang, source: &str, expected: &[CallRow<'_>]) {
+    let sites = call_sites(lang, source).unwrap();
+    let found: Vec<_> = sites
+        .iter()
+        .map(|site| {
+            let holder = site
+                .holder
+                .as_ref()
+                .map(|h| (h.name.as_str(), h.first_line, h.last_line));
+            (site.callee.as_str(), site.line, site.column, holder)
+        })
+        .collect();
+    assert_eq!(found, expected, "{lang}");
+}
+
+#[test]
+fn rust_impl_method_holds_calls_but_impl_does_not() {
+    let source =
+        "impl Widget {\n    const X: usize = init();\n    fn run() {\n        next();\n    }\n}\n";
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[("init", 2, 21, None), ("next", 4, 8, Some(("run", 3, 5)))],
+    );
+}
+
+#[test]
+fn rust_leaf_declarations_leave_calls_to_their_containers() {
+    let source = concat!(
+        "mod shapes {\n",
+        "    const N: usize = len();\n",
+        "    type Row = [u8; len()];\n",
+        "    struct Board { row: [u8; len()] }\n",
+        "    enum Side { West = len() }\n",
+        "    fn run() { let x = len(); }\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("len", 2, 21, Some(("shapes", 1, 7))),
+            ("len", 3, 20, Some(("shapes", 1, 7))),
+            ("len", 4, 29, Some(("Board", 4, 4))),
+            ("len", 5, 23, Some(("Side", 5, 5))),
+            ("len", 6, 23, Some(("run", 6, 6))),
+        ],
+    );
+}
+
+#[test]
+fn python_calls_use_the_innermost_holder_and_keep_same_line_sites() {
+    let source = concat!(
+        "class Widget:\n",
+        "    configure()\n",
+        "    def run(self):\n",
+        "        def nested():\n",
+        "            z(a()); a()\n",
+        "        done()\n",
+        "finish()\n",
+    );
+    assert_call_sites(
+        OracleLang::Python,
+        source,
+        &[
+            ("configure", 2, 4, Some(("Widget", 1, 6))),
+            ("z", 5, 12, Some(("nested", 4, 5))),
+            ("a", 5, 14, Some(("nested", 4, 5))),
+            ("a", 5, 20, Some(("nested", 4, 5))),
+            ("done", 6, 8, Some(("run", 3, 6))),
+            ("finish", 7, 0, None),
+        ],
+    );
+}
+
+#[test]
+fn go_type_specs_and_methods_hold_calls_but_var_and_const_specs_do_not() {
+    let source = concat!(
+        "package widget\n",
+        "type Widget struct { row [size()]byte }\n",
+        "const limit = size()\n",
+        "var widget = makeWidget()\n",
+        "func (w Widget) Run() {\n",
+        "    var x = size()\n",
+        "    const y = size()\n",
+        "    f := func() { use() }\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Go,
+        source,
+        &[
+            ("size", 2, 26, Some(("Widget", 2, 2))),
+            ("size", 3, 14, None),
+            ("makeWidget", 4, 13, None),
+            ("size", 6, 12, Some(("Run", 5, 9))),
+            ("size", 7, 14, Some(("Run", 5, 9))),
+            ("use", 8, 18, Some(("Run", 5, 9))),
+        ],
+    );
+}
+
+#[test]
+fn last_holder_line_excludes_a_trailing_newline() {
+    // The grammar recovers the missing `}` at column 0 of line 3.
+    assert_call_sites(
+        OracleLang::Go,
+        "func broken() {\n    init()\n",
+        &[("init", 2, 4, Some(("broken", 1, 2)))],
+    );
+}
+
+// ============================================================================
 // Registry: compilation, files on disk, grammar identity
 // ============================================================================
 
@@ -429,16 +547,14 @@ fn there_is_one_query_for_each_role_and_language() {
         .iter()
         .map(|q| (q.role.file_stem(), q.lang.as_str()))
         .collect();
-    assert_eq!(ROLE_QUERIES.len(), 18);
-    assert_eq!(
-        keys.len(),
-        18,
-        "a (role, language) pair is registered twice"
-    );
+    assert_eq!(keys.len(), ROLE_QUERIES.len());
     for role in ["definition", "call", "import"] {
         for lang in OracleLang::ALL {
             assert!(keys.contains(&(role, lang.as_str())), "{role}.{lang}");
         }
+    }
+    for lang in [OracleLang::Go, OracleLang::Python, OracleLang::Rust] {
+        assert!(keys.contains(&("holder", lang.as_str())), "holder.{lang}");
     }
 }
 

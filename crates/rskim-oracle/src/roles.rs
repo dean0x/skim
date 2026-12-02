@@ -9,7 +9,8 @@
 //! - `import`: the lines where the name is an identifier below an import node.
 //!
 //! [`definition_names`] lists every declared name of a file with its line,
-//! from the same definition queries.
+//! from the same definition queries. [`call_sites`] lists all callee captures
+//! with their enclosing holders where a holder query exists.
 //!
 //! The role names are those of the scoreboard's hand classification
 //! (`SiteRole` in `rskim-bench`'s golden module) and of the search engine's
@@ -20,7 +21,7 @@
 //!
 //! # Queries
 //!
-//! The grammar knowledge lives in 18 query files,
+//! The grammar knowledge lives in query files,
 //! `crates/rskim-oracle/queries/roles/<role>.<lang>.scm`, compiled in with
 //! `include_str!`. Line 2 of each is `; Grammar: <crate> <version>`, and a test
 //! keeps it equal to the version the workspace `Cargo.lock` resolves (the
@@ -57,6 +58,9 @@
 //!   identifier leaves under it (a leaf whose kind is `identifier` or ends in
 //!   `_identifier`). The path string of an import is a string, not an
 //!   identifier, so it never counts.
+//! - `holder.<lang>.scm` captures `@holder`, the whole declaration of a
+//!   function or container. `@holder.outside_block` also checks whether a
+//!   variable is local before it can hold a call.
 //!
 //! A name counts where the identifier's text equals it exactly: a longer
 //! identifier that contains the name does not, and neither does a comment or a
@@ -70,10 +74,12 @@
 //! destructured binding, and a Go generic call (`f[T](x)`, which the grammar
 //! shares with indexing).
 
+use std::cmp::Reverse;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use anyhow::Context;
-use tree_sitter::{Node, Query, StreamingIterator, Tree};
+use tree_sitter::{Node, Point, Query, StreamingIterator, Tree};
 
 use crate::structural::{OracleLang, OracleScratch, first_line};
 
@@ -127,15 +133,86 @@ pub fn definition_names(lang: OracleLang, source: &str) -> anyhow::Result<Vec<(S
     oracle.definitions(lang, &mut scratch, &tree, source)
 }
 
+/// A named declaration that holds a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// The declared name as it appears in the source.
+    pub name: String,
+    /// First line of the declaration (1-based).
+    pub first_line: u32,
+    /// Last line of the declaration (1-based, inclusive).
+    pub last_line: u32,
+}
+
+/// One callee capture, with its position and innermost holder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSite {
+    /// Text of the callee identifier.
+    pub callee: String,
+    /// Line of the callee (1-based).
+    pub line: u32,
+    /// Byte column of the callee (0-based).
+    pub column: usize,
+    /// The smallest declaration that holds the callee byte, or `None`.
+    pub holder: Option<Holder>,
+}
+
+/// Every callee capture in `source`, sorted by `(line, column, callee)`.
+/// Separate captures on the same line are not merged.
+///
+/// # Errors
+///
+/// A query is absent or does not compile, the parser returns no tree, a
+/// position does not fit, or the query exceeds the cursor's match limit.
+#[must_use = "the oracle can fail to report call sites"]
+pub fn call_sites(lang: OracleLang, source: &str) -> anyhow::Result<Vec<CallSite>> {
+    let oracle = ORACLE
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("the role oracle does not compile: {message}"))?;
+    let mut scratch = OracleScratch::new();
+    let tree = scratch.parse(lang, source)?;
+    let mut calls = Vec::new();
+    oracle.visit(Role::Call, lang, &mut scratch, &tree, source, |_, node| {
+        calls.push((
+            node.start_byte(),
+            CallSite {
+                callee: text(node, source)?.to_owned(),
+                line: first_line(node)?,
+                column: node.start_position().column,
+                holder: None,
+            },
+        ));
+        Ok(())
+    })?;
+    let mut holders = Vec::new();
+    oracle.visit(
+        Role::Holder,
+        lang,
+        &mut scratch,
+        &tree,
+        source,
+        |kind, node| {
+            if (kind != Capture::HolderOutsideBlock || !holder_in_body(node))
+                && let Some(holder) = read_holder(node, source)?
+            {
+                holders.push((node.byte_range(), holder));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(assign_holders(calls, holders))
+}
+
 // ============================================================================
 // Registry
 // ============================================================================
 
-/// The three roles the oracle answers.
+/// Query roles within the oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
     Definition,
     Call,
+    Holder,
     Import,
 }
 
@@ -145,6 +222,7 @@ impl Role {
         match self {
             Role::Definition => "definition",
             Role::Call => "call",
+            Role::Holder => "holder",
             Role::Import => "import",
         }
     }
@@ -156,6 +234,8 @@ impl Role {
             (Role::Definition, "name") => Some(Capture::Name),
             (Role::Definition, "name.outside_block") => Some(Capture::NameOutsideBlock),
             (Role::Call, "callee") => Some(Capture::Callee),
+            (Role::Holder, "holder") => Some(Capture::Holder),
+            (Role::Holder, "holder.outside_block") => Some(Capture::HolderOutsideBlock),
             (Role::Import, "import") => Some(Capture::ImportNode),
             _ => None,
         }
@@ -166,6 +246,7 @@ impl Role {
         match self {
             Role::Definition => "name",
             Role::Call => "callee",
+            Role::Holder => "holder",
             Role::Import => "import",
         }
     }
@@ -180,6 +261,10 @@ enum Capture {
     NameOutsideBlock,
     /// An identifier in callee position.
     Callee,
+    /// A whole holder declaration.
+    Holder,
+    /// A variable declaration that can hold a call only if it is not local.
+    HolderOutsideBlock,
     /// An import node; the identifier leaves below it are the sites.
     ImportNode,
 }
@@ -227,6 +312,9 @@ const ROLE_QUERIES: &[RoleQuery] = &[
     role_query!(Definition, "definition", Rust, "rust"),
     role_query!(Definition, "definition", Tsx, "tsx"),
     role_query!(Definition, "definition", TypeScript, "typescript"),
+    role_query!(Holder, "holder", Go, "go"),
+    role_query!(Holder, "holder", Python, "python"),
+    role_query!(Holder, "holder", Rust, "rust"),
     role_query!(Import, "import", Go, "go"),
     role_query!(Import, "import", JavaScript, "javascript"),
     role_query!(Import, "import", Python, "python"),
@@ -339,7 +427,10 @@ impl RoleOracle {
                 let counts = match kind {
                     Capture::Name => true,
                     Capture::NameOutsideBlock => !inside(node, BLOCK_KIND),
-                    Capture::Callee | Capture::ImportNode => false,
+                    Capture::Callee
+                    | Capture::Holder
+                    | Capture::HolderOutsideBlock
+                    | Capture::ImportNode => false,
                 };
                 if counts {
                     names.push((text(node, source)?.to_string(), first_line(node)?));
@@ -460,8 +551,97 @@ fn collect(
                 push_if_named(node, source, name, lines)
             }
         }
+        Capture::Holder | Capture::HolderOutsideBlock => Ok(()),
         Capture::ImportNode => identifier_leaves_named(node, source, name, lines),
     }
+}
+
+/// Sweep source-ordered captures. Tree nodes have nested or disjoint byte
+/// ranges. Open equal-start holders from outer to inner so the top of the
+/// stack is the smallest live holder. Each holder enters and leaves once.
+fn assign_holders(
+    mut calls: Vec<(usize, CallSite)>,
+    mut holders: Vec<(Range<usize>, Holder)>,
+) -> Vec<CallSite> {
+    // Byte offsets order calls by (line, byte column).
+    calls.sort_unstable_by(|(a, left), (b, right)| a.cmp(b).then(left.callee.cmp(&right.callee)));
+    holders.sort_unstable_by_key(|(bytes, _)| (bytes.start, Reverse(bytes.end)));
+    let mut pending = holders.iter().peekable();
+    let mut open: Vec<&(Range<usize>, Holder)> = Vec::new();
+
+    for (byte, call) in &mut calls {
+        for _ in 0..open.len() {
+            if open.last().is_none_or(|(bytes, _)| bytes.end > *byte) {
+                break;
+            }
+            open.pop();
+        }
+        for _ in 0..pending.len() {
+            let Some(holder) = pending.next_if(|(bytes, _)| bytes.start <= *byte) else {
+                break;
+            };
+            if holder.0.contains(byte) {
+                open.push(holder);
+            }
+        }
+        call.holder = open.last().map(|(_, holder)| holder.clone());
+    }
+    calls.into_iter().map(|(_, call)| call).collect()
+}
+
+/// Copy of `usable_name` and the source text check in `push_declarations`
+/// (`crates/rskim-core/src/decl.rs`). Holder kinds each have one usable name.
+fn read_holder(node: Node<'_>, source: &str) -> anyhow::Result<Option<Holder>> {
+    let mut cursor = node.walk();
+    for name in node.children_by_field_name("name", &mut cursor) {
+        if !name.is_named()
+            || name.is_missing()
+            || (node.kind() == "variable_declarator" && name.kind() != "identifier")
+        {
+            continue;
+        }
+        let name = text(name, source)?;
+        if !name.is_empty() {
+            return Ok(Some(Holder {
+                name: name.to_owned(),
+                first_line: first_line(node)?,
+                last_line: holder_last_line(node.start_position(), node.end_position())?,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Copy of the last-row rule in `crates/rskim-core/src/decl.rs` (180–186).
+fn holder_last_line(start: Point, end: Point) -> anyhow::Result<u32> {
+    let row = if end.column == 0 && end.row > start.row {
+        end.row - 1
+    } else {
+        end.row
+    };
+    row.checked_add(1)
+        .and_then(|line| u32::try_from(line).ok())
+        .with_context(|| format!("holder ends on row {row}, which does not fit a u32 line number"))
+}
+
+/// Apply the nested-variable drop only to `@holder.outside_block` captures.
+/// This copies `placement` and `ancestor_role` for TS/JS from
+/// `crates/rskim-core/src/decl.rs`: a block makes a local only when no
+/// container is nearer. Call assignment uses byte ranges, not this walk.
+fn holder_in_body(node: Node<'_>) -> bool {
+    // Copy of `AstWalkConfig::DEFAULT_MAX_DEPTH` in rskim-core/src/ast_walk.rs.
+    const MAX_HOPS: usize = 500;
+    for ancestor in std::iter::successors(node.parent(), Node::parent).take(MAX_HOPS) {
+        match ancestor.kind() {
+            BLOCK_KIND => return true,
+            "class_declaration"
+            | "abstract_class_declaration"
+            | "interface_declaration"
+            | "enum_declaration" => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Push the line of `node` when its text is exactly `name`.
