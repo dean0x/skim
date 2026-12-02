@@ -269,8 +269,11 @@ impl VerifiedTool<'_> {
         self.arm
     }
 
-    pub(super) fn config_path(&self) -> PathBuf {
-        self.sandbox.ast_grep_config()
+    pub(super) fn trial_config(&self) -> Result<PathBuf> {
+        match self.arm {
+            ToolArm::AstGrep => self.sandbox.checked_ast_grep_config(),
+            ToolArm::Rg | ToolArm::Probe => Ok(PathBuf::new()),
+        }
     }
 
     pub fn command(&self, clone_root: &Path) -> Result<Command> {

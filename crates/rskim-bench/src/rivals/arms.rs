@@ -169,7 +169,7 @@ impl<'a> Invocation<'a> {
             }
             VerifiedArm::Rival(tool) if self.arm.name() == tool.arm().name() => (
                 tool.command(clone_root)?,
-                tool.config_path().into_os_string(),
+                tool.trial_config()?.into_os_string(),
             ),
             _ => anyhow::bail!("arm binary mismatch"),
         };

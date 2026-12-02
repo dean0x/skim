@@ -5,9 +5,38 @@ use std::{
     path::Path,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
+use rskim_bench::rivals::arms::Arm;
+use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
 
 use super::{Fixture, capture, json};
+
+#[test]
+fn changed_ast_grep_config_stops_the_run_before_the_next_trial() -> Result<()> {
+    let f = Fixture::new()?;
+    let calls = f.path("ast-grep.calls");
+    let log = calls.display().to_string().replace('\'', "'\\''");
+    let version = "ast-grep fixture";
+    let hash = f.script(
+        "tools/ast-grep/ast-grep",
+        version,
+        "",
+        &format!(
+            "printf 'TRIAL\\n' >> '{log}'\n[ \"$2\" = -c ] || exit 98\n/bin/chmod u+w \"$3\" || exit 98\nprintf 'ruleDirs: {{}}\\n' > \"$3\" || exit 98\nexit 7"
+        ),
+    )?;
+    let pins = f.pin_tool("ast-grep", &hash, version)?;
+
+    let result = f.run_pinned(&pins, &[Arm::AstGrep]);
+
+    assert_eq!(fs::read_to_string(calls)?, "TRIAL\n");
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("ast-grep config changed")
+    );
+    f.no_reports();
+    Ok(())
+}
 
 #[test]
 fn config_changes_after_arm_start_prevent_publication() -> Result<()> {
@@ -115,11 +144,91 @@ fn fresh_check_refuses_an_extra_key_before_reading_the_index() -> Result<()> {
     Ok(())
 }
 
+struct DirectCalls {
+    parser: Parser,
+    non_code: Query,
+    calls: regex::bytes::Regex,
+}
+
+impl DirectCalls {
+    fn new() -> Result<Self> {
+        let rust = tree_sitter_rust::LANGUAGE.into();
+        let mut parser = Parser::new();
+        parser.set_language(&rust)?;
+        // Use the Rust grammar to cover nested comments, raw strings and escapes.
+        let non_code = Query::new(
+            &rust,
+            "[(line_comment) (block_comment) (string_literal) (raw_string_literal) (char_literal)] @blank",
+        )?;
+        let calls = regex::bytes::Regex::new(r"(?:\.|::)\s*(spawn|output|status)\s*\(")?;
+        Ok(Self {
+            parser,
+            non_code,
+            calls,
+        })
+    }
+
+    fn is_match(&mut self, source: &str) -> Result<bool> {
+        let tree = self.parser.parse(source, None).context("no Rust parse")?;
+        // Scan the full source even if the grammar has to recover from new Rust syntax.
+        ensure!(
+            tree.root_node().end_byte() == source.len(),
+            "incomplete Rust parse"
+        );
+        let mut masked = source.as_bytes().to_vec();
+        let mut cursor = QueryCursor::new();
+        let mut captures = cursor.captures(&self.non_code, tree.root_node(), source.as_bytes());
+        // Each capture has one nonempty span. Allow one more step for the end.
+        for _ in 0..=source.len() {
+            let Some((matched, index)) = captures.next() else {
+                return Ok(self.calls.is_match(&masked));
+            };
+            let range = matched.captures[*index].node.byte_range();
+            masked[range].fill(b' ');
+        }
+        anyhow::bail!("spawn scan exceeded its capture bound")
+    }
+}
+
+#[test]
+fn spawn_scan_detects_methods_and_associated_calls() -> Result<()> {
+    let mut calls = DirectCalls::new()?;
+    for source in [
+        "cmd.spawn();",
+        "cmd.output();",
+        "cmd.status();",
+        "std::process::Command::spawn(&mut cmd);",
+        "Command::output(&mut cmd);",
+        "Command::status(&mut cmd);",
+        "Command::/* gap */output(&mut cmd);",
+    ] {
+        assert!(calls.is_match(source)?, "missed {source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn spawn_scan_ignores_wrapper_calls_comments_and_literals() -> Result<()> {
+    let mut calls = DirectCalls::new()?;
+    for source in [
+        "output_with_timeout_capped(cmd, label, timeout, cap);",
+        "// cmd.spawn()",
+        "/* outer /* nested */ Command::status(&mut cmd) */",
+        r#"let example = "cmd.output()";"#,
+        r##"let example = r#"Command::output(&mut cmd)"#;"##,
+        r#"let example = b"cmd.\"output(); cmd.status()";"#,
+        r#"example!("cmd.output()");"#,
+    ] {
+        assert!(!calls.is_match(source)?, "matched {source}");
+    }
+    Ok(())
+}
+
 #[test]
 fn production_rivals_uses_no_direct_spawn() -> Result<()> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut pending = vec![src.join("rivals"), src.join("bin/rivals.rs")];
-    let calls = regex::Regex::new(r"\.\s*(spawn|output|status)\s*\(")?;
+    let mut calls = DirectCalls::new()?;
     let mut checked = 0;
     for _ in 0..512 {
         let Some(path) = pending.pop() else {
@@ -137,11 +246,10 @@ fn production_rivals_uses_no_direct_spawn() -> Result<()> {
             }
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             checked += 1;
-            assert!(
-                !calls.is_match(&fs::read_to_string(&path)?),
-                "direct spawn in {}",
-                path.display()
-            );
+            let direct = calls
+                .is_match(&fs::read_to_string(&path)?)
+                .with_context(|| format!("scan {}", path.display()))?;
+            assert!(!direct, "direct spawn in {}", path.display());
         }
     }
     assert!(checked > 0);

@@ -6,8 +6,13 @@ mod clone_guard;
 #[cfg(unix)]
 pub use clone_guard::{CloneGuard, DEFAULT_CORPUS_DIR};
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+use std::{io::Read, os::unix::fs::OpenOptionsExt};
 
 use crate::scoreboard::runner::SkimSandbox;
 
@@ -55,12 +60,42 @@ impl RivalSandbox {
         for (_, name) in DIRECTORIES {
             std::fs::create_dir(root.join(name))?;
         }
-        std::fs::write(root.join(AST_GREP_CONFIG_NAME), AST_GREP_CONFIG)?;
+        let mut config = OpenOptions::new();
+        config.write(true).create_new(true);
+        #[cfg(unix)]
+        config.mode(0o400);
+        config
+            .open(root.join(AST_GREP_CONFIG_NAME))?
+            .write_all(AST_GREP_CONFIG)?;
         Ok(Self { _temp: temp, root })
     }
 
-    pub(super) fn ast_grep_config(&self) -> PathBuf {
-        self.root.join(AST_GREP_CONFIG_NAME)
+    /// Confirm that the trial uses the same config bytes as its template hash.
+    #[cfg(unix)]
+    pub(super) fn checked_ast_grep_config(&self) -> anyhow::Result<PathBuf> {
+        use anyhow::{Context, ensure};
+
+        let path = self.root.join(AST_GREP_CONFIG_NAME);
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .context("ast-grep config changed")?;
+        ensure!(
+            file.metadata()
+                .context("ast-grep config changed")?
+                .is_file(),
+            "ast-grep config changed"
+        );
+        let mut bytes = [0; AST_GREP_CONFIG.len()];
+        file.read_exact(&mut bytes)
+            .context("ast-grep config changed")?;
+        let extra = file.read(&mut [0]).context("ast-grep config changed")?;
+        ensure!(
+            bytes == AST_GREP_CONFIG && extra == 0,
+            "ast-grep config changed"
+        );
+        Ok(path)
     }
 
     pub fn root(&self) -> &Path {
@@ -130,6 +165,21 @@ mod tests {
     use super::*;
     use rskim_research::clone::output_with_timeout_capped;
     use std::{collections::BTreeMap, process::Stdio};
+
+    #[test]
+    fn ast_grep_config_starts_read_only() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let sandbox = RivalSandbox::new()?;
+        let mode = sandbox
+            .root()
+            .join("ast-grep.yml")
+            .metadata()?
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o400);
+        Ok(())
+    }
 
     #[test]
     fn arm_environments_have_only_the_exact_names_and_values() {

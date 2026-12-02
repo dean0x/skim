@@ -108,10 +108,14 @@ impl Fixture {
     }
 
     pub fn pin_rg(&self, hash: &str, version: &str) -> Result<PathBuf> {
+        self.pin_tool("rg", hash, version)
+    }
+
+    pub fn pin_tool(&self, arm: &str, hash: &str, version: &str) -> Result<PathBuf> {
         let mut pins: toml::Value = toml::from_str(REAL_PINS)?;
         for platform in ["linux-x86_64", "macos-aarch64"] {
-            pins["rg"][platform]["binary_sha256"] = hash.into();
-            pins["rg"][platform]["version_line"] = version.into();
+            pins[arm][platform]["binary_sha256"] = hash.into();
+            pins[arm][platform]["version_line"] = version.into();
         }
         self.write("tools.toml", toml::to_string(&pins)?)?;
         Ok(self.path("tools.toml"))
