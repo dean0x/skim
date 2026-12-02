@@ -74,8 +74,8 @@ impl<'a> CloneGuard<'a> {
             .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
         let ownership_path = sidecar("rivals-owner");
         let journal_path = sidecar("rivals-modes");
+        recover(&root, &journal_path)?;
         let owned = is_owned(&root, &ownership_path)?;
-        recover(&root, &journal_path, owned)?;
 
         let source = RivalSource {
             root: &root,
@@ -136,10 +136,11 @@ impl Drop for CloneGuard<'_> {
     }
 }
 
-fn recover(root: &Path, path: &Path, owned: bool) -> Result<()> {
+fn recover(root: &Path, path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => {
-            ensure!(owned, "mode journal ownership not proven");
+            // The journal authorizes mode recovery only. It does not authorize
+            // replacement of a clone without the separate ownership record.
             Journal::read(path)?.restore(root)?;
             fs::remove_file(path)?;
             bail!("previous run did not finish; modes restored, digests not proven");
@@ -524,17 +525,38 @@ mod tests {
     }
 
     #[test]
-    fn journal_is_not_recovered_without_external_ownership() {
+    fn journal_with_the_wrong_or_missing_identity_changes_no_modes() {
         let clone = fixture();
         let root = clone.path().canonicalize().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("modes");
-        Journal::capture(&root).unwrap().write(&path).unwrap();
-        assert_error(
-            recover(&root, &path, false),
-            "mode journal ownership not proven",
-        );
-        assert!(path.is_file());
+        let pending = Journal::capture(&root).unwrap();
+        let original = serde_json::to_value(&pending).unwrap();
+        pending.make_read_only(&root).unwrap();
+        let protected = serde_json::to_value(Journal::capture(&root).unwrap()).unwrap();
+        for (identity, reason) in [
+            (
+                Some(serde_json::json!({"dev": 0, "ino": 0})),
+                "mode journal root changed",
+            ),
+            (None, "mode journal invalid"),
+        ] {
+            let mut journal = original.clone();
+            if let Some(identity) = identity {
+                journal["root_identity"] = identity;
+            } else {
+                journal.as_object_mut().unwrap().remove("root_identity");
+            }
+            fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+            let result = recover(&root, &path);
+            let actual = serde_json::to_value(Journal::capture(&root).unwrap()).unwrap();
+            pending.restore(&root).unwrap();
+            assert_error(result, reason);
+            assert_eq!(actual, protected);
+            assert!(path.is_file());
+            pending.make_read_only(&root).unwrap();
+        }
+        pending.restore(&root).unwrap();
     }
 
     #[test]

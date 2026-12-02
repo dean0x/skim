@@ -20,8 +20,16 @@ const RESTORE_ERROR: &str = "clone modes not restored";
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Journal {
+    root_identity: RootIdentity,
     entries: Vec<Entry>,
     pub(super) digests: ControlDigests,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RootIdentity {
+    dev: u64,
+    ino: u64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -92,8 +100,20 @@ impl Entry {
 impl Journal {
     pub(super) fn capture(root: &Path) -> Result<Self> {
         let entries = snapshot(root)?;
+        let entry = entries
+            .first()
+            .filter(|entry| entry.path.as_os_str().is_empty() && entry.kind == Kind::Dir)
+            .ok_or_else(|| anyhow::anyhow!("invalid clone root"))?;
+        let root_identity = RootIdentity {
+            dev: entry.dev,
+            ino: entry.ino,
+        };
         let digests = ControlDigests::capture(root)?;
-        Ok(Self { entries, digests })
+        Ok(Self {
+            root_identity,
+            entries,
+            digests,
+        })
     }
 
     pub(super) fn write(&self, path: &Path) -> Result<()> {
@@ -146,6 +166,14 @@ impl Journal {
     }
 
     pub(super) fn restore(&self, root: &Path) -> Result<()> {
+        ensure!(
+            root.symlink_metadata().is_ok_and(|meta| {
+                meta.is_dir()
+                    && meta.dev() == self.root_identity.dev
+                    && meta.ino() == self.root_identity.ino
+            }),
+            "mode journal root changed"
+        );
         let mut ok = true;
         for entry in &self.entries {
             ok &= entry.set_mode(root, entry.mode).is_ok();
