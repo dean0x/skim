@@ -1,6 +1,8 @@
 //! The declaration counts that the step-down uses to choose between the
 //! signatures and the types view (#683).
 
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Unwrapping/expect is acceptable in tests
+
 use rskim_core::{KeptDeclarations, Language, kept_declarations};
 use std::path::Path;
 
