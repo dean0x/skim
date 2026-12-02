@@ -4,12 +4,14 @@ use std::{
     collections::BTreeSet,
     io,
     path::{Component, Path, PathBuf},
-    process::Stdio,
-    time::Instant,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use rskim_research::clone::{exchange_with_timeout_capped, output_with_timeout_capped};
+use rskim_research::clone::{
+    CappedOutput, exchange_with_timeout_capped, output_with_timeout_capped,
+};
 
 use super::{
     arms::{Arm, Class, Invocation, Language, VerifiedArm},
@@ -232,25 +234,8 @@ impl CorpusTrials<'_> {
                     continue;
                 }
                 let invocation = Invocation::new(arm, class, self.lang, task.query())?;
-                let mut command = invocation.command(tool.binary(), self.root)?;
-                command.stdout(Stdio::piped()).stderr(Stdio::piped());
-                let input = invocation.stdin();
-                let start = Instant::now();
-                let capture = if let Some(input) = input {
-                    command.stdin(Stdio::piped());
-                    // Wait for the call reply before stdin EOF. Still parse the full capture.
-                    exchange_with_timeout_capped(
-                        command,
-                        arm.name(),
-                        TIMEOUT_SECS,
-                        OUTPUT_BYTES,
-                        input,
-                        has_call_response,
-                    )
-                } else {
-                    output_with_timeout_capped(command, arm.name(), TIMEOUT_SECS, OUTPUT_BYTES)
-                };
-                let duration = start.elapsed();
+                let command = invocation.command(tool.binary(), self.root)?;
+                let (capture, duration) = capture_trial(command, &invocation);
                 let mut scope = None;
                 let outcome = match capture {
                     Ok(output) => {
@@ -268,7 +253,7 @@ impl CorpusTrials<'_> {
                             Err(error) => Err(error),
                         }
                     }
-                    Err(error) => match capture_arm_error(&error) {
+                    Err(error) => match capture_arm_error(arm, &error) {
                         Some(error) => Err(error),
                         None => return Err(error).context("arm execution failed"),
                     },
@@ -280,10 +265,39 @@ impl CorpusTrials<'_> {
     }
 }
 
-/// Keep a trial timeout in the report. Other capture errors stop the run.
-fn capture_arm_error(error: &anyhow::Error) -> Option<ArmError> {
-    (error.downcast_ref::<io::Error>()?.kind() == io::ErrorKind::TimedOut)
-        .then_some(ArmError::Timeout)
+fn capture_trial(
+    mut command: Command,
+    invocation: &Invocation<'_>,
+) -> (Result<CappedOutput>, Duration) {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let label = invocation.arm().name();
+    let input = invocation.stdin();
+    let start = Instant::now();
+    let capture = match input {
+        Some(input) => {
+            command.stdin(Stdio::piped());
+            exchange_with_timeout_capped(
+                command,
+                label,
+                TIMEOUT_SECS,
+                OUTPUT_BYTES,
+                input,
+                has_call_response,
+            )
+        }
+        None => output_with_timeout_capped(command, label, TIMEOUT_SECS, OUTPUT_BYTES),
+    };
+    (capture, start.elapsed())
+}
+
+/// A trial can time out, or the MCP server can close stdin before it reads
+/// the request. Keep either failure in its row. Other I/O errors stop the run.
+fn capture_arm_error(arm: Arm, error: &anyhow::Error) -> Option<ArmError> {
+    match error.downcast_ref::<io::Error>()?.kind() {
+        io::ErrorKind::TimedOut => Some(ArmError::Timeout),
+        io::ErrorKind::BrokenPipe if arm == Arm::Fff => Some(ArmError::ToolError),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -293,7 +307,7 @@ mod tests {
     #[test]
     fn only_a_timed_out_io_error_produces_a_timeout_row() {
         let timeout = io::Error::from(io::ErrorKind::TimedOut).into();
-        let arm_error = capture_arm_error(&timeout);
+        let arm_error = capture_arm_error(Arm::Rg, &timeout);
         assert_eq!(arm_error, Some(ArmError::Timeout));
         assert_eq!(
             arm_error.map(|error| error.to_string()).as_deref(),
@@ -301,6 +315,16 @@ mod tests {
         );
 
         let other = io::Error::new(io::ErrorKind::PermissionDenied, "tool timed out").into();
-        assert_eq!(capture_arm_error(&other), None);
+        assert_eq!(capture_arm_error(Arm::Fff, &other), None);
+    }
+
+    #[test]
+    fn a_closed_input_pipe_is_an_error_row_only_for_the_stdio_arm() {
+        let closed = io::Error::from(io::ErrorKind::BrokenPipe).into();
+        assert_eq!(
+            capture_arm_error(Arm::Fff, &closed),
+            Some(ArmError::ToolError)
+        );
+        assert_eq!(capture_arm_error(Arm::Rg, &closed), None);
     }
 }

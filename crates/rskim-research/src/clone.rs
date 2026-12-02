@@ -138,7 +138,7 @@ where
 
     match rx.recv_timeout(Duration::from_secs(timeout_secs)) {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => Err(anyhow::anyhow!("{label} wait error: {e}")),
+        Ok(Err(e)) => Err(io::Error::new(e.kind(), format!("{label} wait error: {e}")).into()),
         Err(_timeout) => {
             kill_process_tree(child_id);
             // Join only a thread that has finished: one still blocked on a
@@ -1693,12 +1693,48 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn exchange_with_timeout_capped_refuses_unpiped_stdin() {
+        let error = exchange_with_timeout_capped(
+            capped_fixture("exit 0"),
+            "no input pipe",
+            4,
+            64,
+            Vec::new(),
+            |_| true,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("stdin must be piped"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_with_timeout_capped_reports_an_incomplete_request() {
+        let mut cmd = capped_fixture("exit 0");
+        cmd.stdin(std::process::Stdio::piped());
+        // Use more than a pipe can hold. The child never reads the request.
+        let error = exchange_with_timeout_capped(
+            cmd,
+            "closed input",
+            4,
+            64,
+            vec![0; 4 * 1024 * 1024],
+            |_| false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::BrokenPipe)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn exchange_with_timeout_capped_times_out_if_the_child_keeps_running_after_eof() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("eof");
         let mut cmd = exchange_fixture(
             dir.path(),
-            "printf 'ready\\n'; /bin/cat >/dev/null; : > \"$1\"; /bin/sleep 20 & wait",
+            "printf 'ready\\n'; /bin/cat >/dev/null; /bin/sleep 20 & printf '%s\\n' \"$!\" > \"$1\"; wait",
         );
         cmd.arg(&marker);
 
@@ -1713,6 +1749,15 @@ mod tests {
         .expect_err("child must time out");
 
         assert!(marker.is_file(), "child did not receive EOF");
+        let pid = std::fs::read_to_string(marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            gone_within(pid, std::time::Duration::from_secs(3)),
+            "grandchild {pid} survived"
+        );
         assert_eq!(
             err.downcast_ref::<io::Error>().map(io::Error::kind),
             Some(io::ErrorKind::TimedOut)
