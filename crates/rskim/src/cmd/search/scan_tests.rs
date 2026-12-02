@@ -355,6 +355,46 @@ fn unlabelled_and_non_code_files_keep_no_name_links() {
     );
 }
 
+#[test]
+fn a_call_fits_only_with_the_right_shape_and_import_rule() {
+    use CallShape::{Other, OwnMember, Plain};
+
+    for (shape, is_method, has_import, fits) in [
+        (Some(Plain), false, false, true),
+        (Some(OwnMember), true, true, true),
+        (Some(Plain), true, false, false),
+        (Some(OwnMember), false, false, false),
+        (Some(Other), false, false, false),
+        (Some(Plain), false, true, false),
+        (None, false, true, false),
+    ] {
+        assert_eq!(
+            call_fits_definition(shape, is_method, has_import),
+            fits,
+            "{shape:?}, is_method={is_method}, has_import={has_import}"
+        );
+    }
+}
+
+#[test]
+fn both_search_assignment_paths_use_the_shared_predicate() {
+    let source = include_str!("scan.rs");
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let predicate = "call_fits_definition";
+    for caller in ["collect_lines", "assigned_call_line"] {
+        let (_, tail) = source.split_once(&format!("\nfn {caller}(")).unwrap();
+        let (body, _) = tail.split_once("\n}\n").unwrap();
+        let body_start = source.len() - tail.len();
+        assert!(
+            body.match_indices(predicate).any(|(offset, name)| {
+                let start = body_start + offset;
+                labels.role(&(start..start + name.len())) == Role::Call
+            }),
+            "{caller} must call {predicate}"
+        );
+    }
+}
+
 fn assignments(file: &FileScan) -> Vec<(u32, Option<u32>)> {
     file.records
         .iter()

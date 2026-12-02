@@ -1266,12 +1266,34 @@ fn collect_lines(
         file.roles.get(Role::Def) == 1
             && file.defs.len() == 1
             && file.defs[0].line == target.line
-            && (target.is_method || file.roles.get(Role::Import) == 0)
+            && call_fits_definition(None, target.is_method, file.roles.get(Role::Import) != 0)
     });
     if !valid {
         file.clear_call_assignments();
     }
     caps
+}
+
+/// A plain call fits a free function only if the file has no import of the name.
+/// An own-member call fits a method, even if the file imports the name.
+/// First find one callable definition of the exact name. Pass `Some(shape)`
+/// for a call that does not yet have a shape check.
+///
+/// `assigned_call_line` checks each call shape before the import count is final.
+/// It passes `false` for `has_import`. `collect_lines` checks the final import
+/// count and passes `None` for the shapes that passed the first check.
+pub(in crate::cmd) fn call_fits_definition(
+    shape: Option<CallShape>,
+    is_method: bool,
+    has_import: bool,
+) -> bool {
+    (is_method || !has_import)
+        && shape.is_none_or(|shape| {
+            matches!(
+                (shape, is_method),
+                (CallShape::Plain, false) | (CallShape::OwnMember, true)
+            )
+        })
 }
 
 /// Every call match on a line must fit the same exact-name declaration.
@@ -1292,11 +1314,8 @@ fn assigned_call_line(
         }
         calls += 1;
         let (shape, name) = labels.call_shape(source, absolute.start);
-        let fits = matches!(
-            (shape, target.is_method),
-            (CallShape::Plain, false) | (CallShape::OwnMember, true)
-        );
-        if name != Some(target.name) || !fits {
+        if name != Some(target.name) || !call_fits_definition(Some(shape), target.is_method, false)
+        {
             return None;
         }
     }

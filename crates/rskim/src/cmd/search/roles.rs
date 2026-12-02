@@ -200,7 +200,7 @@ pub(super) enum Labelling {
 
 /// A call shape that can support a same-file assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CallShape {
+pub(in crate::cmd) enum CallShape {
     Plain,
     OwnMember,
     Other,
