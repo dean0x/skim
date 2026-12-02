@@ -4208,6 +4208,28 @@ fn test_heatmap_card_of_a_named_file_of_the_default_excludes_needs_no_flag() {
 }
 
 #[test]
+fn test_heatmap_card_of_a_named_quoted_file_of_the_default_excludes() {
+    // #671 review: git quotes these names in its log, so a match on the plain
+    // name alone would drop the file and print a false "not in history window".
+    let dir = tempfile::tempdir().expect("tempdir");
+    git_init(dir.path());
+    let ts = recent_ts();
+    for (i, name) in ["generated/café.rs", "generated/a\"b.rs"]
+        .iter()
+        .enumerate()
+    {
+        git_commit(dir.path(), name, "fn g() {}\n", "gen", ts + 60 * i as u64);
+        let text = heatmap_stdout(dir.path(), &[name]);
+        assert!(
+            text.lines().any(|line| line.ends_with(": 1 commit")),
+            "{name}: {text}"
+        );
+        assert!(!text.contains("not in history window"), "{name}: {text}");
+        assert!(!text.contains("left out by"), "{name}: {text}");
+    }
+}
+
+#[test]
 fn test_heatmap_card_keeps_the_lockfile_with_no_exclude() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_lockfile_repo(dir.path());

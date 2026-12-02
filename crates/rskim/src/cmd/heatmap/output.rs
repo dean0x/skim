@@ -9,8 +9,7 @@
 //! ranked insights, already sorted, gated and capped, so this module sorts,
 //! filters and caps nothing.
 
-use super::card::{Card, CardCounts, shown_path};
-use super::excludes::ExcludeReason;
+use super::card::{Card, CardCounts, Excluded, shown_path};
 use super::noise;
 use super::types::{DetailSection, HeatmapResult, InsightsResult, Severity, WindowInfo};
 use super::view::{
@@ -247,12 +246,14 @@ pub(crate) fn render_cards_text(
 /// heading: they are text from the repository, not instructions. The owner
 /// names are in quotes too, so a name with `, ` stays one entry.
 fn push_card(out: &mut String, card: &Card, window: &WindowInfo, caps: ListCaps) {
-    if let Some(reason) = card.excluded {
-        let filter = match reason {
-            ExcludeReason::Default => "the default excludes; --no-exclude keeps it",
-            ExcludeReason::User => "--exclude; remove the matching patterns to keep it",
-        };
-        push_line(out, &format!("{}: left out by {filter}", card.path));
+    if let Some(Excluded::User) = card.excluded {
+        push_line(
+            out,
+            &format!(
+                "{}: left out by --exclude; remove the matching patterns to keep it",
+                card.path
+            ),
+        );
         return;
     }
     if !card.in_window {

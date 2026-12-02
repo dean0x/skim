@@ -73,6 +73,23 @@ pub(crate) struct CardCounts {
     pub(crate) fix_commits: Count,
 }
 
+/// The filter that left a named file out. A named file passes the default
+/// excludes (#671), so only a user `--exclude` can leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Excluded {
+    User,
+}
+
+/// The commits that keep the card targets which only the default excludes
+/// match (#671). Only the cards of `paths` read them: every other number
+/// comes from the shared commits, which keep all excludes.
+pub(crate) struct NamedExcluded {
+    pub(crate) commits: Vec<CommitInfo>,
+    /// The targets in the path form of the history.
+    pub(crate) paths: HashSet<String>,
+}
+
 /// One card.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Card {
@@ -80,7 +97,7 @@ pub(crate) struct Card {
     /// False when no counted commit touches the file.
     pub(crate) in_window: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) excluded: Option<ExcludeReason>,
+    pub(crate) excluded: Option<Excluded>,
     /// Commits of the window that touch the file.
     pub(crate) commits: usize,
     pub(crate) counts: CardCounts,
@@ -91,7 +108,7 @@ pub(crate) struct Card {
 
 impl Card {
     /// The card of a file with no counted commits, with the filter if it matched.
-    fn not_counted(path: String, excluded: Option<ExcludeReason>) -> Self {
+    fn not_counted(path: String, excluded: Option<Excluded>) -> Self {
         let none = Count { total: 0, shown: 0 };
         Self {
             path,
@@ -478,34 +495,38 @@ fn short_sha(hash: &str) -> &str {
 /// the confidence are the ones of the coupling metric; this module counts
 /// no pairs. The section total is the count of all targets. The second
 /// result has one large-commit count per card, in the same order as the rows.
+/// A target in `named` takes its commits from that set.
 #[must_use]
 pub(crate) fn build_cards(
     commits: &[CommitInfo],
+    named: Option<&NamedExcluded>,
     result: &HeatmapResult,
     targets: &[String],
     caps: ListCaps,
     excludes: &Excludes,
 ) -> (Section<Card>, Vec<usize>) {
     let shown = targets.get(..caps.cards).unwrap_or(targets);
-    let touching = commits_touching(commits, shown);
+    let shared = commits_touching(commits, shown);
+    let kept = named.map(|named| (&named.paths, commits_touching(&named.commits, shown)));
     let (rows, counts) = shown
         .iter()
         .map(|target| {
             let metrics = result.files.iter().find(|f| f.path == *target);
+            let touching = match &kept {
+                Some((paths, touching)) if paths.contains(target) => touching,
+                _ => &shared,
+            };
             let touched = touching.get(target.as_str()).map_or(&[][..], Vec::as_slice);
             match metrics {
                 Some(metrics) => (
                     card_of(metrics, touched, caps),
                     large_commits_touching(touched),
                 ),
-                // A named target passes the default excludes (#671), so only
-                // `--exclude` can have left it out.
                 None => (
                     Card::not_counted(
                         shown_path(target),
-                        excludes
-                            .excluded_by(target)
-                            .filter(|reason| *reason == ExcludeReason::User),
+                        (excludes.excluded_by(target) == Some(ExcludeReason::User))
+                            .then_some(Excluded::User),
                     ),
                     0,
                 ),
@@ -1117,7 +1138,7 @@ mod tests {
         caps: ListCaps,
     ) -> Section<Card> {
         let excludes = Excludes::new(false, &[]).unwrap();
-        super::build_cards(commits, result, targets, caps, &excludes).0
+        super::build_cards(commits, None, result, targets, caps, &excludes).0
     }
 
     #[test]
@@ -1131,6 +1152,7 @@ mod tests {
         let result = result_with(vec![metrics("src/core.rs", 2), metrics("src/small.rs", 1)]);
         let (_, counts) = super::build_cards(
             &commits,
+            None,
             &result,
             &[
                 "src/core.rs".into(),

@@ -446,7 +446,7 @@ skim heatmap --insights --top 50 --json  # Top 50 findings as JSON
 - `counts.<section>.{total,shown}` gives the full and the shown count of each section (`hotspots`, `coupling`, `fix_risk`, `modules`, `bus_factor`).
 - `files[]` keeps its per-file keys. No support minimum applies. `files[].lines` gives the text line count at HEAD, or zero if there is no count. `files[].score` gives commits × lines.
 - `left_out.{hotspots,fix_risk,modules}` counts non-code paths. `left_out.not_at_head` counts history paths that are not regular files at HEAD. Skim omits `left_out` if all counts are zero.
-- With file arguments, `cards[]` holds the cards (`path`, `in_window`, `commits`, `counts`, `owners`, `partners`, `fix_commits`) and `counts.cards` their counts. An excluded card has `in_window: false` and an `excluded` field of `"default"` or `"user"`. Other cards omit `excluded`.
+- With file arguments, `cards[]` holds the cards (`path`, `in_window`, `commits`, `counts`, `owners`, `partners`, `fix_commits`) and `counts.cards` their counts. A card that `--exclude` left out has `in_window: false` and `excluded: "user"`. Other cards omit `excluded`. A named file of the default excludes gets a normal card and a `files[]` row: their numbers come from the commits that keep it. The numbers of the other files and `window` do not change.
 - `--insights --json` gives `insights[]`, `top_files[]` and `flagged_modules[]` for the shown findings only, with `counts.insights`. Its `warnings[]` is the same list as in `--json`.
 - `repository` gives the repository name, the same name as the text header, never the absolute path. This is the same in `--insights --json` and with file arguments.
 
