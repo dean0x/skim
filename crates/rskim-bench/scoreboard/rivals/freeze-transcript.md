@@ -813,3 +813,100 @@ Use the seen call sites from the golden file, not every grep hit.
 | `file_type` | `crates/ignore/src/walk.rs` | 68 → `file_type` 67–69; 192 and 193 → `file_type` 188–195; 228 → `is_dir` 227–229; 326 → `from_entry` 322–331; 393 → `from_path` 384–398; 412 → `from_path` 401–417; 1474 → `is_symlink` 1473–1475; 1752 → `generate_work` 1731–1801; 2007, 2010 and 2013 → `walkdir_is_dir` 2006–2014 |
 
 The 49 holder rows include 11 `module` holders. All other tasks have no frozen call sites.
+
+### flask
+
+Use `PIN=7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392` and the Flask corpus as `<clone>`.
+Both the pin and `HEAD` resolve to that SHA.
+Use the environment in **Git commands**.
+
+```sh
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -cwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -nwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' show "${PIN}:$PATH_IN_CORPUS"
+```
+
+For each name, the sum from `-cwF` equals the line count from `-nwF`.
+Zero hits means grep exit 1. All other entries have grep exit 0.
+Use each path in the tables for `show`. Each span includes both end lines.
+Start each Python span at `def` or `class`, not a decorator.
+The golden `jinja_loader` span starts at line 272, after `@cached_property` at line 271.
+
+#### New tasks
+
+| `NAME` | Class and split | Hits | Hand read |
+|---|---|---:|---|
+| `ProxyMixin` | Lookup, held out | 6 | `src/flask/globals.py:17–18`: one protocol class inside `TYPE_CHECKING`. Lines 22, 24, 26, 28 and 30 use it as a base class. |
+| `from_bad_wsgi` | Lookup, held out | 1 | `tests/test_basic.py:1256–1257`: one nested route function. Its decorator is at 1255. |
+| `test_subdomain_matching_with_ports` | Lookup, held out | 1 | `tests/test_basic.py:1813–1823`: one test function, which includes a nested route. |
+| `app_template_global` | Multi-location, held out | 8 | `src/flask/sansio/blueprints.py`: two overloads at 556 and 558, one implementation at 562 and a docstring at 595. In `tests/test_blueprints.py`, lines 717, 725 and 729 call it. Line 721 has no explicit call. |
+| `__repr__` | Multi-location, held out | 9 | Four methods: `src/flask/config.py:366`, `src/flask/ctx.py:111,518` and `src/flask/sansio/scaffold.py:217`. Lines 367 in `config.py` and 115 in `ctx.py` call built-in methods. The first call is inside an f-string expression. `docs/patterns/sqlalchemy.rst:85,156` are code examples. `tests/test_appctx.py:158` is a comment. |
+| `redirect` | Clash, held out | 95 | Three definitions and 13 calls. See the file checks below. |
+| `captures` | No-answer, held out | 3 | Comment or doc. `docs/errorhandling.rst:40` and `docs/testing.rst:250` are prose. `src/flask/helpers.py:143` is a comment. This name has the lowest no-answer key. |
+| `quickly` | No-answer, seen | 5 | Comment or doc. The prose is at `docs/blueprints.rst:185`, `docs/config.rst:747`, `docs/patterns/sqlalchemy.rst:18`, `docs/patterns/wtforms.rst:5` and `docs/quickstart.rst:767`. |
+| `test_subdomain_matthing_with_ports` | No-answer, seen | 0 | One-letter variant. Replace `c` in `matching` with `t`. The source declaration is `tests/test_basic.py:1813`. |
+| `ProxyQixin` | No-answer, seen | 0 | One-letter variant. Replace `M` with `Q`. The source declaration is `src/flask/globals.py:17`. |
+| `keyValidator` | No-answer, seen | 0 | Other corpus. Use the same commands with the Zod clone and pin `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`. Zod has two hits in `packages/zod/src/v3/types.ts`: one declaration at 2500 and one use at 2504. |
+
+| `redirect` path | Hits | Hand read |
+|---|---:|---|
+| `CHANGES.rst` and the `.rst` files under `docs/` | 51 | Prose, references and code examples. No Python source calls. |
+| `examples/tutorial/flaskr/auth.py` | 5 | One import at 6 and four calls. |
+| `examples/tutorial/flaskr/blog.py` | 4 | One import at 4 and three calls. |
+| `src/flask/__init__.py` | 1 | Re-export at 18. |
+| `src/flask/app.py` | 1 | Docstring at 565. |
+| `src/flask/debughelpers.py` | 3 | Docstring at 51 and string fragments at 62 and 68. |
+| `src/flask/helpers.py` | 10 | Import at 14, function at 254–278 and call at 276. The other seven lines are in the docstring. |
+| `src/flask/sansio/app.py` | 7 | Import at 18 and method at 939–958. The other five lines are in the docstring. |
+| `src/flask/views.py` | 1 | Line 158 is a code example in a docstring, not a call. |
+| `tests/test_basic.py` | 1 | Comment at 1726. |
+| `tests/test_helpers.py` | 4 | Calls at 165 and 177, nested function at 171–172 and assignment at 174. |
+| `tests/test_regression.py` | 1 | Call at 14. |
+| `tests/test_signals.py` | 1 | Call at 143. |
+| `tests/test_testing.py` | 5 | Call at 144. The other lines contain route or session strings. |
+
+The call at `src/flask/helpers.py:276` uses the current app's method.
+The test at `tests/test_helpers.py:174` replaces that method with a local function.
+One source call can reach more than one definition. Use `split = "none"` and mark all calls `unassigned`.
+
+#### Holders
+
+Set `NAME` to the query in the table below and use both grep commands above.
+For each holder row, use its path as `PATH_IN_CORPUS` for `show`.
+Use the seen call sites from the golden file, not every grep hit.
+
+| Task | `NAME` | Whole-word hits | Holder rows |
+|---|---|---:|---:|
+| `flask-R01` | `get_debug_flag` | 10 | 5 |
+| `flask-R02` | `find_best_app` | 15 | 9 |
+| `flask-R03` | `has_level_handler` | 7 | 5 |
+| `flask-D01` | `send_static_file` | 11 | 6 |
+| `app_template_global` | `app_template_global` | 8 | 3 |
+| `__repr__` | `__repr__` | 9 | 2 |
+| `redirect` | `redirect` | 95 | 13 |
+
+| Task | `PATH_IN_CORPUS` | Hand read: call line → holder name and range |
+|---|---|---|
+| `flask-R01` | `src/flask/app.py` | 714 → `run` 632–753 |
+| `flask-R01` | `src/flask/cli.py` | 369 → `load_app` 333–372; 973 → `run_command` 935–993 |
+| `flask-R01` | `src/flask/sansio/app.py` | 492 → `make_config` 479–493 |
+| `flask-R01` | `tests/test_helpers.py` | 340 → `test_get_debug_flag` 338–340 |
+| `flask-R02` | `src/flask/cli.py` | 262 → `locate_app` 241–264. This is the implementation, not an overload. |
+| `flask-R02` | `tests/test_cli.py` | 52, 57, 62, 69, 78, 87, 98 and 107 → `test_find_best_app` 48–132 |
+| `flask-R03` | `src/flask/logging.py` | 76 → `create_logger` 58–79 |
+| `flask-R03` | `tests/test_logging.py` | 72, 76, 79 and 83 → `test_has_level_handler` 70–83 |
+| `flask-D01` | `src/flask/app.py` | 362 → `__init__` 310–363. The lambda is not a declaration. |
+| `flask-D01` | `tests/test_blueprints.py` | 233 → `test_default_static_max_age` 223–235 |
+| `flask-D01` | `tests/test_helpers.py` | 48, 58, 66 and 77 → `test_static_file` 44–82. The call at 77 is outside the nested class. |
+| `app_template_global` | `tests/test_blueprints.py` | 717, 725 and 729 → `test_template_global` 714–765. Each decorator is outside the span of the function it decorates. |
+| `__repr__` | `src/flask/config.py` | 367 → `__repr__` 366–367 |
+| `__repr__` | `src/flask/ctx.py` | 115 → `__repr__` 111–115 |
+| `redirect` | `examples/tutorial/flaskr/auth.py` | 25 → `wrapped_view` 23–27; 77 → `register` 47–81; 105 → `login` 85–109; 116 → `logout` 113–116 |
+| `redirect` | `examples/tutorial/flaskr/blog.py` | 81 → `create` 62–83; 108 → `update` 88–110; 125 → `delete` 115–125 |
+| `redirect` | `src/flask/helpers.py` | 276 → `redirect` 254–278 |
+| `redirect` | `tests/test_helpers.py` | 165 → `test_redirect_no_app` 164–167; 177 → `test_redirect_with_app` 170–177 |
+| `redirect` | `tests/test_regression.py` | 14 → `index` 13–14 |
+| `redirect` | `tests/test_signals.py` | 143 → `index` 141–143 |
+| `redirect` | `tests/test_testing.py` | 144 → `index` 142–144 |
+
+All 43 call sites have a span holder. All other tasks have no frozen call sites.
