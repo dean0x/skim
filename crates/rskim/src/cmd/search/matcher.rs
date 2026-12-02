@@ -47,7 +47,7 @@ pub(super) const REGEX_NEST_LIMIT: u32 = 250;
 
 /// How the pattern text is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PatternKind {
+pub(in crate::cmd) enum PatternKind {
     /// The text is escaped, so it matches itself.
     Literal,
     /// The text is a `regex` crate pattern.
@@ -56,7 +56,7 @@ pub(super) enum PatternKind {
 
 /// The case rule of a pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CaseMode {
+pub(in crate::cmd) enum CaseMode {
     /// Case matters.
     Sensitive,
     /// Case does not matter.
@@ -78,17 +78,17 @@ impl CaseMode {
 
 /// What a [`Matcher`] is built from.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct MatcherSpec<'a> {
-    pub(super) pattern: &'a str,
-    pub(super) kind: PatternKind,
-    pub(super) case: CaseMode,
+pub(in crate::cmd) struct MatcherSpec<'a> {
+    pub(in crate::cmd) pattern: &'a str,
+    pub(in crate::cmd) kind: PatternKind,
+    pub(in crate::cmd) case: CaseMode,
     /// Apply the whole-word rule.
-    pub(super) word: bool,
+    pub(in crate::cmd) word: bool,
 }
 
 /// Why a pattern cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum MatcherError {
+pub(in crate::cmd) enum MatcherError {
     /// A literal pattern with no text.
     EmptyPattern,
     /// The pattern does not compile, or compiles past a size limit.
@@ -110,7 +110,7 @@ impl std::error::Error for MatcherError {}
 
 /// A compiled pattern with its case and whole-word rules.
 #[derive(Debug, Clone)]
-pub(super) struct Matcher {
+pub(in crate::cmd) struct Matcher {
     regex: Regex,
     /// A byte-exact finder for a case-sensitive literal. A text without the
     /// literal has no match, so the finder rejects whole files before any line
@@ -127,7 +127,7 @@ impl Matcher {
     /// [`MatcherError::EmptyPattern`] for an empty literal (an empty regex is
     /// allowed and matches every line); [`MatcherError::Invalid`] when the
     /// pattern does not compile or exceeds a size limit.
-    pub(super) fn new(spec: MatcherSpec<'_>) -> Result<Self, MatcherError> {
+    pub(in crate::cmd) fn new(spec: MatcherSpec<'_>) -> Result<Self, MatcherError> {
         if spec.kind == PatternKind::Literal && spec.pattern.is_empty() {
             return Err(MatcherError::EmptyPattern);
         }
@@ -172,7 +172,7 @@ impl Matcher {
     }
 
     /// Whether `line` (without its `\n`) holds a match.
-    pub(super) fn is_match(&self, line: &str) -> bool {
+    pub(in crate::cmd) fn is_match(&self, line: &str) -> bool {
         self.regex.is_match(line)
     }
 

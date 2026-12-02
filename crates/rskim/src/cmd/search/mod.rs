@@ -22,7 +22,7 @@
 //! A query never calls `hooks` or `legacy_cache`. `skim init`, `skim init --uninstall`
 //! and `skim --clear-cache` remove old data, and `skim doctor` reports it.
 
-mod args;
+pub(in crate::cmd) mod args;
 mod classifier;
 mod field;
 mod fields;
@@ -30,14 +30,14 @@ mod filter;
 pub(in crate::cmd) mod gitdir;
 pub(crate) mod hooks;
 pub(crate) mod legacy_cache;
-mod matcher;
+pub(in crate::cmd) mod matcher;
 mod rank;
 mod render;
-mod roles;
+pub(in crate::cmd) mod roles;
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod run_tests;
-mod scan;
+pub(in crate::cmd) mod scan;
 pub(in crate::cmd) mod universe;
 
 use std::path::{Path, PathBuf};

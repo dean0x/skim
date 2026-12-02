@@ -140,7 +140,7 @@ impl RoleCounts {
 
 /// Why a matched file has no labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Unlabelled {
+pub(in crate::cmd) enum Unlabelled {
     /// The parse budget (files or bytes) was spent before this file.
     Budget,
     /// The file is above the per-file parse cap.

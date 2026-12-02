@@ -56,7 +56,7 @@ use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, R
 use crate::output::escape_text;
 
 /// Most threads of the scan pool.
-pub(super) const MAX_SCAN_THREADS: usize = 8;
+pub(in crate::cmd) const MAX_SCAN_THREADS: usize = 8;
 
 /// Most line records kept over the whole result.
 pub(super) const MAX_STORED_LINES: usize = 10_000;
@@ -65,7 +65,7 @@ pub(super) const MAX_STORED_LINES: usize = 10_000;
 pub(super) const MAX_CONTEXT_LINES: usize = 100_000;
 
 /// Bytes of a stored line; a longer line is clipped at a character boundary.
-pub(super) const LINE_WIDTH_CAP: usize = 300;
+pub(in crate::cmd) const LINE_WIDTH_CAP: usize = 300;
 
 /// Most files parsed for labels.
 pub(super) const PARSE_BUDGET_FILES: usize = 500;
@@ -74,7 +74,7 @@ pub(super) const PARSE_BUDGET_FILES: usize = 500;
 pub(super) const PARSE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
 /// A file above this size is not parsed.
-pub(super) const PER_FILE_PARSE_CAP: usize = 1024 * 1024;
+pub(in crate::cmd) const PER_FILE_PARSE_CAP: usize = 1024 * 1024;
 
 /// Most definition lines kept per file. The definitions past it are counted in
 /// the role counts and not listed.
@@ -91,7 +91,7 @@ pub(super) const MAX_WORD_DEFS_PER_FILE: usize = 64;
 /// Most callable word declarations kept over all files, in parse order.
 pub(super) const MAX_WORD_DEFS: usize = 5_000;
 /// Most bytes in a stored name. Longer names are counted, not copied.
-pub(super) const MAX_NAME_BYTES: usize = 256;
+pub(in crate::cmd) const MAX_NAME_BYTES: usize = 256;
 /// Most called declarations listed in the word view.
 pub(super) const MAX_CALLED_SHOWN: usize = 10;
 
@@ -575,7 +575,7 @@ fn phase_a_file(
     }
 }
 
-fn digest(text: &str) -> u64 {
+pub(in crate::cmd) fn digest(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write(text.as_bytes());
     hasher.finish()
