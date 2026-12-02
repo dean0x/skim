@@ -48,7 +48,7 @@ fn run_recovers_its_journal_for_a_fresh_existing_clone() -> Result<()> {
     f.no_reports();
     let diagnostic = String::from_utf8(output.stderr)?;
     assert!(
-        diagnostic.contains("previous run did not finish; modes restored, digests not proven"),
+        diagnostic.contains("previous run did not finish; modes restored and clone verified"),
         "{diagnostic}; mode before: {original:o}; mode after: {mode_after:o}"
     );
     assert!(!journal.exists());
