@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-03
+
 ### Changed
 
 - When a bounded read steps down to the signatures view and the types view also fits, skim serves the view that keeps more declarations. A tie keeps signatures. This holds for the default output limit, for `--tokens` on one file and for a multi-file run, which counts all its files. A typed `--mode=signatures` is not changed. The notice names the served view. Before, a file with 39 types and 1 function got the 1-line signatures view, although its types view fit (#683).
@@ -16,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim git diff` keeps the function or type that git names after each `@@` hunk header in the raw-hunk view. That view serves files with no parser, files over 100 KB, files after the first 200, and files where the AST view falls back. It also keeps the header of a single-hunk file when git names a section. The `--json` patch keeps the section too. Before, skim printed only the line numbers, and the reader could not see which function a hunk changed (#680).
 - With `--tokens N`, the stderr view notice names the view that skim served. Before, it named the requested mode (`structure view: bodies removed`) also when the budget made skim serve the signatures view or a cut types view. A warm cached read and stdin give the same notice. A multi-file run whose files serve different views names each view with its own file count (#681).
 - `--mode=signatures` on TypeScript and JavaScript shows an arrow function or function expression with the name it gets from `const`/`let`/`var`, a class field, an object key, an assignment or `export default`, and without its body. A wrapped value at the top level of the file, such as `const Card = memo((p: Props) =>`, shows too, when each callee is a name or a dotted name. Callbacks in a function body, call chains and IIFEs show nothing. Before, each arrow showed without its name, an expression body showed, and each callback showed as a bare line such as `() =>` (#679).
-- `skim heatmap <path>` gives the card of a named file that the default excludes match, such as `CHANGELOG.md` or a lock file, with no flag. Before, it printed `left out by the default excludes; --no-exclude keeps it`. The ranked views keep the default excludes, and `--exclude` still leaves out a named file.
+- `skim heatmap <path>` gives the card of a named file that the default excludes match, such as `CHANGELOG.md` or a lock file, with no flag. Before, it printed `left out by the default excludes; --no-exclude keeps it`. The ranked views keep the default excludes, and `--exclude` still leaves out a named file (#671).
 
 ## [3.5.0] - 2026-12-02
 
