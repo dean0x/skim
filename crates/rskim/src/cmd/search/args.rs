@@ -333,7 +333,7 @@ fn unknown_flag(arg: &str) -> UsageError {
     ))
 }
 
-/// Parse a whole number of a flag, within `0..=max`.
+/// Parse a whole number for a flag within `min..=max`, inclusive.
 pub(in crate::cmd) fn parse_number(
     flag: &str,
     raw: &str,

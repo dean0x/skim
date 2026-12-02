@@ -376,25 +376,6 @@ fn a_call_fits_only_with_the_right_shape_and_import_rule() {
     }
 }
 
-#[test]
-fn both_search_assignment_paths_use_the_shared_predicate() {
-    let source = include_str!("scan.rs");
-    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
-    let predicate = "call_fits_definition";
-    for caller in ["collect_lines", "assigned_call_line"] {
-        let (_, tail) = source.split_once(&format!("\nfn {caller}(")).unwrap();
-        let (body, _) = tail.split_once("\n}\n").unwrap();
-        let body_start = source.len() - tail.len();
-        assert!(
-            body.match_indices(predicate).any(|(offset, name)| {
-                let start = body_start + offset;
-                labels.role(&(start..start + name.len())) == Role::Call
-            }),
-            "{caller} must call {predicate}"
-        );
-    }
-}
-
 fn assignments(file: &FileScan) -> Vec<(u32, Option<u32>)> {
     file.records
         .iter()

@@ -226,17 +226,46 @@ fn a_capped_declaration_walk_refuses_labels_before_name_links() {
     ));
 }
 
+/// Require a call to the exact name inside each caller, not a mention in prose.
+fn assert_shared_calls(source: &str, callee: &str, callers: &[&str]) {
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let super::Parts::Code { tree, .. } = &labels.parts else {
+        panic!("expected Rust source");
+    };
+    for &caller in callers {
+        assert!(
+            source.match_indices(callee).any(|(start, name)| {
+                let Some(token) = super::node_at(tree, start) else {
+                    return false;
+                };
+                token.byte_range() == (start..start + name.len())
+                    && token.parent().is_some_and(|call| {
+                        call.kind() == "call_expression"
+                            && call.child_by_field_name("function") == Some(token)
+                    })
+                    && labels.holder(start).is_some_and(|h| h.name == caller)
+            }),
+            "{caller} must call {callee}"
+        );
+    }
+}
+
 #[test]
 fn search_uses_a_shared_call_shape_decision() {
-    let source = include_str!("roles.rs");
-    let search_shape = source
-        .split_once("fn call_shape<")
-        .unwrap()
-        .1
-        .split_once("/// Count declarations")
-        .unwrap()
-        .0;
-    assert!(search_shape.contains("decide_call_shape("));
+    assert_shared_calls(
+        include_str!("roles.rs"),
+        "decide_call_shape",
+        &["call_shape"],
+    );
+}
+
+#[test]
+fn both_search_assignment_paths_use_the_shared_predicate() {
+    assert_shared_calls(
+        include_str!("scan.rs"),
+        "call_fits_definition",
+        &["collect_lines", "assigned_call_line"],
+    );
 }
 
 #[test]

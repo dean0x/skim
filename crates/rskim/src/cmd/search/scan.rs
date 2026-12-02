@@ -575,6 +575,7 @@ fn phase_a_file(
     }
 }
 
+/// Hash file text to compare two reads in one scan. The hash is not a stable file ID.
 pub(in crate::cmd) fn digest(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write(text.as_bytes());
