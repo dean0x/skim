@@ -9,11 +9,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rskim_research::clone::output_with_timeout_capped;
+use rskim_research::clone::{exchange_with_timeout_capped, output_with_timeout_capped};
 
 use super::{
     arms::{Arm, Class, Invocation, Language, VerifiedArm},
-    parse::{ArmError, SkimHolderExclusions, parse_output},
+    parse::{ArmError, SkimHolderExclusions, has_call_response, parse_output},
     report::{Case, Provenance, Report, Trial, clear_outputs, write_outputs},
     rg_scope,
     sandbox::{CloneGuard, RivalSandbox},
@@ -225,15 +225,31 @@ impl CorpusTrials<'_> {
         for task in tasks.tasks() {
             let case = Case::for_task(self.spec, task);
             let excluded = SkimHolderExclusions::for_task(task, self.universe)?;
+            let class = Class::from(task.truth());
             for tool in tools {
                 let arm = tool.arm();
-                let invocation =
-                    Invocation::new(arm, Class::from(task.truth()), self.lang, task.query())?;
+                if !arm.supports(class) {
+                    continue;
+                }
+                let invocation = Invocation::new(arm, class, self.lang, task.query())?;
                 let mut command = invocation.command(tool.binary(), self.root)?;
                 command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let input = invocation.stdin();
                 let start = Instant::now();
-                let capture =
-                    output_with_timeout_capped(command, arm.name(), TIMEOUT_SECS, OUTPUT_BYTES);
+                let capture = if let Some(input) = input {
+                    command.stdin(Stdio::piped());
+                    // Wait for the call reply before stdin EOF. Still parse the full capture.
+                    exchange_with_timeout_capped(
+                        command,
+                        arm.name(),
+                        TIMEOUT_SECS,
+                        OUTPUT_BYTES,
+                        input,
+                        has_call_response,
+                    )
+                } else {
+                    output_with_timeout_capped(command, arm.name(), TIMEOUT_SECS, OUTPUT_BYTES)
+                };
                 let duration = start.elapsed();
                 let mut scope = None;
                 let outcome = match capture {
