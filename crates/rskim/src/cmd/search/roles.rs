@@ -157,7 +157,7 @@ pub(in crate::cmd) enum Unlabelled {
 
 impl Unlabelled {
     /// The name of the reason in the output.
-    pub(super) fn key(self) -> &'static str {
+    pub(in crate::cmd) fn key(self) -> &'static str {
         match self {
             Unlabelled::Budget => "budget",
             Unlabelled::ParseCap => "parse_cap",
@@ -256,40 +256,49 @@ impl<T> Default for NameScan<T> {
 
 #[allow(dead_code, reason = "consumer is skim graph, PR B")]
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct CallSite {
-    pub(super) name: Range<usize>,
-    pub(super) line: u32,
+pub(in crate::cmd) struct CallSite {
+    pub(in crate::cmd) name: Range<usize>,
+    pub(in crate::cmd) line: u32,
     /// Zero-based byte offset in the line, as in search.
-    pub(super) column: usize,
-    pub(super) shape: CallShape,
+    pub(in crate::cmd) column: usize,
+    pub(in crate::cmd) shape: CallShape,
     /// The macro namespace, not an ordinary call inside a macro's arguments.
-    pub(super) is_macro: bool,
-    pub(super) macro_argument: bool,
-    pub(super) below_import: bool,
+    pub(in crate::cmd) is_macro: bool,
+    pub(in crate::cmd) macro_argument: bool,
+    pub(in crate::cmd) below_import: bool,
     /// Index in `CallSites::Complete::declarations`.
-    pub(super) holder: Option<usize>,
+    pub(in crate::cmd) holder: Option<usize>,
 }
 
 #[allow(dead_code, reason = "consumer is skim graph, PR B")]
-pub(super) struct GraphDeclaration<'a> {
-    pub(super) declaration: &'a Declaration,
-    pub(super) callable: bool,
-    pub(super) is_method: bool,
+pub(in crate::cmd) struct GraphDeclaration<'a> {
+    pub(in crate::cmd) declaration: &'a Declaration,
+    pub(in crate::cmd) callable: bool,
+    pub(in crate::cmd) is_method: bool,
     holds_sites: bool,
 }
 
 #[allow(dead_code, reason = "consumer is skim graph, PR B")]
-pub(super) enum CallSites<'a> {
+pub(in crate::cmd) enum CallSites<'a> {
     Complete {
         sites: Vec<CallSite>,
         declarations: Vec<GraphDeclaration<'a>>,
         long_names: u64,
+        /// Identifier occurrences under import nodes. The node cap bounds this map.
+        import_names: HashMap<&'a str, u64>,
+        /// Import identifiers above the name cap, separate from long callees.
+        long_import_names: u64,
+        /// The parser recovered a tree. Keep formed calls, but check for misses.
+        syntax_error: bool,
     },
-    Truncated,
+    /// The file exceeded its call-site cap. Do not use a partial result.
+    CallCap,
+    /// No complete graph walk is available. Do not treat the file as empty.
+    WalkCap,
 }
 
 /// What the rules read from one labelled file.
-pub(super) struct Labels {
+pub(in crate::cmd) struct Labels {
     parts: Parts,
 }
 
@@ -318,7 +327,11 @@ enum Parts {
 impl Labels {
     /// Parse and collect declarations without the search classifier or name index.
     #[allow(dead_code, reason = "consumer is skim graph, PR B")]
-    pub(super) fn for_graph(source: &str, lang: Language, ext: &str) -> Result<Self, Unlabelled> {
+    pub(in crate::cmd) fn for_graph(
+        source: &str,
+        lang: Language,
+        ext: &str,
+    ) -> Result<Self, Unlabelled> {
         let mut parser =
             Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
         let tree = parser.parse(source).map_err(|_| Unlabelled::ParseFailed)?;
@@ -337,13 +350,13 @@ impl Labels {
 
     /// Extract calls from the same source passed to `for_graph`.
     #[allow(dead_code, reason = "consumer is skim graph, PR B")]
-    pub(super) fn call_sites(&self, source: &str, max_calls: usize) -> CallSites<'_> {
+    pub(in crate::cmd) fn call_sites<'a>(
+        &'a self,
+        source: &'a str,
+        max_calls: usize,
+    ) -> CallSites<'a> {
         let Parts::Graph { lang, tree, decls } = &self.parts else {
-            return CallSites::Complete {
-                sites: Vec::new(),
-                declarations: Vec::new(),
-                long_names: 0,
-            };
+            return CallSites::WalkCap;
         };
         // Evaluate callable_kind and is_method once per declaration, before the cursor walk.
         let declarations = decls
@@ -694,7 +707,7 @@ struct PendingCall<'tree> {
 
 fn walk_call_sites<'a>(
     tree: &Tree,
-    source: &str,
+    source: &'a str,
     lang: Language,
     declarations: Vec<GraphDeclaration<'a>>,
     max_calls: usize,
@@ -706,6 +719,8 @@ fn walk_call_sites<'a>(
     let mut holders = OpenDeclarations::default();
     let mut sites = Vec::new();
     let mut long_names = 0;
+    let mut import_names = HashMap::new();
+    let mut long_import_names = 0;
     let kinds = call_kinds(lang);
     let assign = assignment_language(lang);
     for _ in 0..cap.max_nodes {
@@ -720,6 +735,19 @@ fn walk_call_sites<'a>(
             frames.last().and_then(|frame| frame.import_depth)
         };
         let in_import = import_depth.is_some_and(|import| depth - import < MAX_IMPORT_HOPS);
+        if in_import
+            && is_identifier(node)
+            && !node.is_missing()
+            && let Some(text) = source
+                .get(node.byte_range())
+                .filter(|text| !text.is_empty())
+        {
+            if text.len() > MAX_NAME_BYTES {
+                long_import_names += 1;
+            } else {
+                *import_names.entry(text).or_default() += 1;
+            }
+        }
 
         // A Rust token_tree stores a macro argument call as adjacent siblings.
         // When the cursor enters the argument list, the previous two tokens
@@ -756,7 +784,7 @@ fn walk_call_sites<'a>(
                 continue;
             }
             if sites.len() == max_calls {
-                return CallSites::Truncated;
+                return CallSites::CallCap;
             }
             let point = call.token.start_position();
             sites.push(CallSite {
@@ -780,11 +808,14 @@ fn walk_call_sites<'a>(
                 sites,
                 declarations,
                 long_names,
+                import_names,
+                long_import_names,
+                syntax_error: tree.root_node().has_error(),
             };
         }
     }
     // A complete declaration scan must have admitted this same bounded tree.
-    CallSites::Truncated
+    CallSites::WalkCap
 }
 
 fn advance_call_cursor<'tree>(

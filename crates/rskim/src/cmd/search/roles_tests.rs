@@ -636,6 +636,7 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             sites,
             declarations,
             long_names,
+            ..
         } = graph.call_sites(&source, usize::MAX)
         else {
             panic!("fixture was cut: {}", fixture.label);
@@ -742,10 +743,95 @@ fn graph_calls_count_long_names_without_spending_call_slots() {
 }
 
 #[test]
+fn graph_and_search_agree_on_which_fixture_names_are_imported() {
+    for fixture in fixtures() {
+        let graph = Labels::for_graph(fixture.source, fixture.lang, fixture.ext).unwrap();
+        let CallSites::Complete { import_names, .. } = graph.call_sites(fixture.source, usize::MAX)
+        else {
+            panic!("fixture was cut: {}", fixture.label);
+        };
+        let mut names = words(fixture.source);
+        names.extend(
+            import_names
+                .keys()
+                .copied()
+                .filter(|name| super::super::args::is_bare_identifier(name)),
+        );
+        for (name, search) in engine_sites(&fixture, &names) {
+            assert_eq!(
+                import_names.get(name.as_str()).copied().unwrap_or(0) == 0,
+                search.imports.is_empty(),
+                "{}: import-name parity for {name}",
+                fixture.label,
+            );
+        }
+    }
+}
+
+#[test]
+fn graph_counts_each_import_identifier_but_does_not_store_overlong_names() {
+    let long = "x".repeat(super::super::scan::MAX_NAME_BYTES + 1);
+    let source =
+        format!("use a::{{ping}};\nuse b::{{ping}};\nuse c::{{{long}}};\nuse d::{{{long}}};\n");
+    let graph = Labels::for_graph(&source, Language::Rust, "rs").unwrap();
+    let CallSites::Complete {
+        import_names,
+        long_import_names,
+        ..
+    } = graph.call_sites(&source, 0)
+    else {
+        panic!("imports must not spend call slots");
+    };
+    assert_eq!(import_names.get("ping"), Some(&2));
+    assert!(!import_names.contains_key(long.as_str()));
+    assert_eq!(long_import_names, 2);
+}
+
+#[test]
+fn graph_reports_syntax_errors_and_keeps_formed_calls() {
+    let source = "ping()\nunfinished(\n";
+    let graph = Labels::for_graph(source, Language::Python, "py").unwrap();
+    let CallSites::Complete {
+        syntax_error,
+        sites,
+        ..
+    } = graph.call_sites(source, usize::MAX)
+    else {
+        panic!("the syntax error must not discard formed calls");
+    };
+    assert!(syntax_error);
+    assert!(
+        sites
+            .iter()
+            .any(|site| &source[site.name.clone()] == "ping")
+    );
+}
+
+#[test]
+fn graph_does_not_report_a_syntax_error_for_valid_code() {
+    let source = "fn main() { ping(); }";
+    let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+    assert!(matches!(
+        graph.call_sites(source, 1),
+        CallSites::Complete {
+            syntax_error: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn graph_calls_reject_labels_built_for_search() {
+    let source = "fn main() { ping(); }";
+    let search = Labels::new(source, Language::Rust, "rs").unwrap();
+    assert!(matches!(search.call_sites(source, 1), CallSites::WalkCap));
+}
+
+#[test]
 fn graph_calls_discard_all_sites_when_the_call_cap_is_exceeded() {
     let source = "fn main() { ping(); pong(); }";
     let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
-    assert!(matches!(graph.call_sites(source, 1), CallSites::Truncated));
+    assert!(matches!(graph.call_sites(source, 1), CallSites::CallCap));
 }
 
 #[test]
