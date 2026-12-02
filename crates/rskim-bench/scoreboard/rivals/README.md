@@ -100,13 +100,17 @@ It does not replace the hand read.
 
 ## Limits
 
-- The sandbox redirects `HOME` and the XDG paths. Arm processes can still use the network and read files outside the sandbox by absolute path.
+- The harness redirects `HOME` and the XDG paths to scratch directories. These settings do not restrict filesystem access.
+  Arm processes can read and write outside those directories wherever the account that starts the harness has permission.
+  For example, they can read and write in the workspace `target` folder if that account has access.
+  They can still use the network.
 - The weekly job runs four prebuilt tools on the default branch. SHA-256 checks confirm that the assets and executables match the pins.
   The checks do not restrict what the tools can do.
 - The fff arm runs `fff-mcp --no-update-check --no-watch` in the clone. It uses no frecency database.
   The arm sends one `grep` call over stdio MCP. It closes stdin after the call reply.
-  The query uses a case-sensitive literal substring and `context:0`. Lookup asks for `definitions_only:true`.
-  Multi-location asks for up to 200 match lines. The arm reads one page and does not follow a cursor.
+  The query uses a case-sensitive literal substring and `context:0`.
+  Lookup uses `definitions_only:true` and gets at most 30 match lines. Multi-location gets at most 200 match lines.
+  The arm reads one page and does not follow a cursor.
   If there are no exact results, fff can return references or fuzzy matches. The scorer treats that page as the answer.
 - Rivals uses separate cache keys. The weekly job uses the default-branch Actions cache scope.
   The `ci.yml` workflow and the release test job can restore caches from that scope.

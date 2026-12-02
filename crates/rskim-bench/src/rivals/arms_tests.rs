@@ -251,6 +251,7 @@ fn fff_notes_state_the_report_limits() {
         "zero-hit",
         "substring",
         "one page",
+        "at most 30 lines for lookup",
         "result text",
         "scratch HOME",
         "not supported",

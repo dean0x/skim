@@ -44,7 +44,8 @@ const FFF_NOTES: &[&str] = &[
     "Send initialize (2025-06-18), notifications/initialized and one tools/call for grep. Use mode:literal and context:0.",
     "Use definitions_only:true for lookup and maxResults:200 for multi. Literal mode uses a case-sensitive substring match.",
     "Score the zero-hit fallback as the answer, with any reference or fuzzy sites it returns.",
-    "Read one page of at most 200 matches. Count only the result text for the budget, not the JSON-RPC frames.",
+    "Read one page: at most 30 lines for lookup and 200 lines for multi. Do not follow a cursor.",
+    "Count only the result text for the budget, not the JSON-RPC frames.",
 ];
 
 impl Arm {
