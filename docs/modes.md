@@ -124,7 +124,7 @@ Signatures mode is more aggressive - it keeps ONLY callable signatures and remov
 - Function declarations (name, parameters, return type)
 - Method signatures
 - Function names and their types
-- TypeScript and JavaScript arrow functions and function expressions, with the name they get from `const`/`let`/`var`, a class field, an object key, an assignment or `export default`, and without their body (`const top = (a: number): number =>`). A wrapped value prints when the function is the first argument of the wrapper call and the call is the value of a module-level declaration or of `export default` (`const Card = memo((p: Props) =>`). A function value with no name (a callback, an IIFE, a returned function) prints nothing.
+- TypeScript and JavaScript arrow functions and function expressions, with the name they get from `const`/`let`/`var`, a class field, an object key, an assignment or `export default`, and without their body (`const top = (a: number): number =>`). A wrapped value prints when the function is the first argument of each call, each callee is a name or a dotted name (`memo`, `React.memo`), and the outer call is the value of a declaration at the top level of the file or of `export default` (`const Card = memo((p: Props) =>`). Skim reads syntax, not types, so a top-level `const ys = xs.map((x) =>` prints too. A function value with no name (a callback in a function body, an IIFE, a returned function) prints nothing.
 
 ### What's Removed
 
