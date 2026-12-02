@@ -298,6 +298,15 @@ struct TypeNodeTypes {
     struct_def: &'static str,
 }
 
+/// Whether a types-view span is a named type definition, which counts as a
+/// kept declaration (#683). A Go named type is one `type_declaration` span,
+/// and the walk does not enter it, so a separate `struct_type` or
+/// `interface_type` span is a type literal with no name, such as `struct{}{}`
+/// in a function body or the element type of `[]struct{ ... }`.
+pub(crate) fn is_named_type_span(language: Language, node_kind: &str) -> bool {
+    !(language == Language::Go && matches!(node_kind, "struct_type" | "interface_type"))
+}
+
 /// Get type node types for language
 ///
 /// Returns None for languages that don't use tree-sitter (e.g., JSON).

@@ -462,7 +462,8 @@ struct Args {
     ///
     /// The budget counts stdout, not stderr.
     /// Modes: full -> minimal -> pseudo -> structure -> signatures -> types.
-    /// Start at --mode if set, else structure. If no view fits, cut whole lines
+    /// Start at --mode if set, else structure. A step-down serves types over
+    /// signatures when types fits and keeps more declarations. If no view fits, cut whole lines
     /// with exact counts, then omit trailing files.
     ///
     /// For tiny multi-file budgets, the omitted-files line can exceed N; no file
@@ -474,6 +475,7 @@ struct Args {
         help = "One budget covers the whole output of a run, with headers and markers. \
                 The budget counts stdout, not stderr. \
                 Modes: full -> minimal -> pseudo -> structure -> signatures -> types. \
+                A step-down serves types over signatures when types fits and keeps more declarations. \
                 Cut whole lines, then omit trailing files. For tiny multi-file budgets, \
                 the omitted-files line can exceed N; no file content prints. \
                 Use SKIM_PASSTHROUGH=1 for full output"

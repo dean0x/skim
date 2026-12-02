@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- When a bounded read steps down to the signatures view and the types view also fits, skim serves the view that keeps more declarations. A tie keeps signatures. This holds for the default output limit, for `--tokens` on one file and for a multi-file run, which counts all its files. A typed `--mode=signatures` is not changed. The notice names the served view. Before, a file with 39 types and 1 function got the 1-line signatures view, although its types view fit (#683).
+
 ### Fixed
 
 - `skim git diff` keeps the function or type that git names after each `@@` hunk header in the raw-hunk view. That view serves files with no parser, files over 100 KB, files after the first 200, and files where the AST view falls back. It also keeps the header of a single-hunk file when git names a section. The `--json` patch keeps the section too. Before, skim printed only the line numbers, and the reader could not see which function a hunk changed (#680).

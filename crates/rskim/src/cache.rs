@@ -315,7 +315,9 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// (#681), so a v11 entry near the guard threshold can hold other bytes.
 /// v13: signatures mode names TypeScript and JavaScript function values and omits
 /// callbacks (#679).
-const CACHE_SCHEMA_VERSION: u32 = 13;
+/// v14: a step-down serves types over signatures when types keeps more
+/// declarations (#683).
+const CACHE_SCHEMA_VERSION: u32 = 14;
 
 struct CacheKey {
     hash: String,
@@ -1125,8 +1127,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 13,
-            "Named function values in signatures mode require cache schema 13"
+            CACHE_SCHEMA_VERSION, 14,
+            "The declaration choice of the step-down requires cache schema 14"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

@@ -699,7 +699,16 @@ fn run_transform(
                 } else {
                     cascade::CascadeLines::Print
                 },
-                transform_file,
+                cascade::InputViews {
+                    transform: transform_file,
+                    // Count with the language that `transform_file` uses.
+                    kept: || {
+                        let view_language = detect_language_from_path(path)
+                            .or(explicit_lang)
+                            .or_else(|| detect_language_from_shebang(contents))?;
+                        rskim_core::kept_declarations(contents, view_language, path)
+                    },
+                },
             )?;
 
             // Re-run for source coordinates, but keep the cascade's token cut.
@@ -1248,6 +1257,10 @@ fn default_view(
                     + usize::from(!rung.text.ends_with('\n'))
                     + notice_chars(mode, true, Some(make_bound(mode, false)))
             },
+            || {
+                let path = path.unwrap_or_else(|| Path::new(""));
+                rskim_core::kept_declarations(raw, language, path)
+            },
         )?
     } else {
         cascade::RungWalk::NoOutput
@@ -1471,10 +1484,16 @@ pub(crate) fn process_stdin(
                     language,
                     source_line_count,
                     cascade::CascadeLines::Print,
-                    // Not the auto-detecting transform: it would ignore --language.
-                    |config| {
-                        let (text, ..) = transform_lines(&buffer, language, hint_path, config)?;
-                        Ok(Some(text))
+                    cascade::InputViews {
+                        // Not the auto-detecting transform: it would ignore --language.
+                        transform: |config: &rskim_core::TransformConfig| {
+                            let (text, ..) = transform_lines(&buffer, language, hint_path, config)?;
+                            Ok(Some(text))
+                        },
+                        kept: || {
+                            let path = hint_path.unwrap_or_else(|| Path::new(""));
+                            rskim_core::kept_declarations(&buffer, language, path)
+                        },
                     },
                 )?;
                 // Re-run for source coordinates, but keep the cascade's token cut.

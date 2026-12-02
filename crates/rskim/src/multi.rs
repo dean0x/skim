@@ -13,12 +13,12 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use rskim_core::{
-    ElidedSide, Language, Mode, TruncationCountSource, detect_language_from_path,
+    ElidedSide, KeptDeclarations, Language, Mode, TruncationCountSource, detect_language_from_path,
     elision_marker_line, truncate_with_count_source,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::cascade::{RungWalk, serde_rungs, walk_rungs};
+use crate::cascade::{RungWalk, prefers_types, serde_rungs, walk_rungs};
 use crate::cmd::{FileCopyError, copy_file_raw, display_path};
 use crate::output::{
     ELISION_HINT, EmittedNotice, MAX_STDOUT_CHARS, RunBudget, RunNoticeFacts, emitted_notice_cost,
@@ -597,6 +597,49 @@ fn run_rung<'a>(
     set
 }
 
+/// The declarations that the signatures and types rungs of a whole run keep:
+/// the sum over its files (#683). A file with no count (no language, a data
+/// format, a read or parse failure) adds nothing.
+fn run_kept_declarations(files: &[RunFile<'_>], opts: ProcessOptions) -> KeptDeclarations {
+    let none = KeptDeclarations {
+        signatures: 0,
+        types: 0,
+    };
+    files
+        .par_iter()
+        .map(|file| {
+            // `run_rung` makes a rung only for a file with this language.
+            let rung_language = opts
+                .explicit_lang
+                .or_else(|| detect_language_from_path(file.path))?;
+            // The transform tries the extension first, as `transform_file` does.
+            let language = detect_language_from_path(file.path).unwrap_or(rung_language);
+            let source = crate::process::read_source(file.path).ok()?;
+            rskim_core::kept_declarations(&source, language, file.path)
+        })
+        .map(|kept| kept.map_or(none, rung_declarations))
+        .reduce(
+            || none,
+            |a, b| KeptDeclarations {
+                signatures: a.signatures + b.signatures,
+                types: a.types + b.types,
+            },
+        )
+}
+
+/// The declarations that each rung keeps of one file. A rung whose view of the
+/// file is empty keeps the pass-1 body of the file (`run_rung`), and that body
+/// holds the declarations of the other view: a file with no callables keeps its
+/// types in the signatures rung, and a file with no types keeps its signatures
+/// in the types rung.
+fn rung_declarations(kept: KeptDeclarations) -> KeptDeclarations {
+    let KeptDeclarations { signatures, types } = kept;
+    KeptDeclarations {
+        signatures: if signatures == 0 { types } else { signatures },
+        types: if types == 0 { signatures } else { types },
+    }
+}
+
 fn select_run(
     files: &[RunFile<'_>],
     stage: RunStage,
@@ -630,6 +673,7 @@ fn select_run(
             accepted = set.fitting(stage.budget, rung, count);
             accepted.is_some()
         },
+        prefers_types(opts.mode, || Some(run_kept_declarations(files, opts))),
     )?;
     let (mode, base) = match walked {
         RungWalk::Fits { mode, rung } => {

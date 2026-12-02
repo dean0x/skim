@@ -32,7 +32,7 @@ With no `--mode`, `--max-lines`, `--last-lines`, `--tokens` or `--symbol`, `skim
 Stdout plus its view notice stays strictly below **29,000 characters** (Unicode scalar values, not bytes).
 The count includes source line numbers and the elision marker.
 The bound applies to every output destination: terminals, pipes and file redirects.
-Skim tries **structure → signatures → types** and serves the first non-empty view that fits.
+Skim tries **structure → signatures → types** and serves the first non-empty view that fits, with one choice. When signatures fits, skim also tries types, and serves types when types fits and keeps more declarations (type definitions against signatures). A tie keeps signatures.
 JSON, YAML and TOML keep their structure view instead of this step-down.
 
 If no view fits, skim cuts the last non-empty view on whole lines.
@@ -55,7 +55,7 @@ A directory or glob with one match, or a list that resolves to one path, still u
 The limit counts stdout, including headers, line numbers and markers, plus the view notice.
 File errors, warnings, the `Processed` summary, `--show-stats` and `SKIM_DEBUG` do not count.
 
-Skim tries structure, signatures and types for the run. If none fits, skim cuts whole lines and can omit trailing files in command-line order.
+Skim tries structure, signatures and types for the run. When signatures fits, the run also tries types and serves the view that keeps more declarations over all its files. If none fits, skim cuts whole lines and can omit trailing files in command-line order.
 Cut markers count hidden view lines. The last stdout line counts omitted files, even with `--no-header`.
 Use `--tokens N`, a typed `--mode`, or fewer files for more content.
 Use `SKIM_PASSTHROUGH=1` or `--passthrough` for raw output.

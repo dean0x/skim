@@ -831,3 +831,217 @@ fn test_tokens_raw_line_cut_notice_names_the_full_view() {
         assert!(!stderr.contains("structure view"), "{name}: {stderr}");
     }
 }
+
+/// A TypeScript file with `types` interfaces, `functions` functions and
+/// `consts` constants. The constants make the structure view large; the
+/// signatures and types views leave them out.
+fn declarations_source(types: usize, functions: usize, consts: usize) -> String {
+    let mut source = String::new();
+    for i in 1..=types {
+        source.push_str(&format!(
+            "export interface Shape{i} {{\n  id: string;\n  size: number;\n  label: string;\n}}\n"
+        ));
+    }
+    for i in 1..=consts {
+        source.push_str(&format!(
+            "export const LIMIT_{i} = \"a fixed table value number {i} for the limit\";\n"
+        ));
+    }
+    for i in 1..=functions {
+        source.push_str(&format!(
+            "export function isShape{i}(value: unknown): boolean {{\n  return value !== null;\n}}\n"
+        ));
+    }
+    source
+}
+
+/// The view that the stderr notice of `args` on `source` names.
+fn served_view(source: &str, args: &[&str]) -> String {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("decls.ts");
+    std::fs::write(&file, source).unwrap();
+    let output = skim_cmd().arg(&file).args(args).output().unwrap();
+    assert!(output.status.success());
+    let stderr = stderr_of(&output);
+    ["structure", "signatures", "types"]
+        .into_iter()
+        .find(|view| stderr.contains(&format!("[skim] {view} view")))
+        .unwrap_or_else(|| panic!("no view named: {stderr}"))
+        .to_owned()
+}
+
+/// #683: when the step-down reaches signatures and types also fits, skim
+/// serves the view that keeps more declarations. A tie keeps signatures. The
+/// default bound and `--tokens` take the same rule.
+#[test]
+fn test_step_down_serves_the_view_that_keeps_more_declarations() {
+    let cases = [
+        (
+            "40 types, 1 function",
+            declarations_source(40, 1, 400),
+            "types",
+        ),
+        (
+            "2 types, 40 functions",
+            declarations_source(2, 40, 400),
+            "signatures",
+        ),
+        (
+            "3 types, 3 functions",
+            declarations_source(3, 3, 400),
+            "signatures",
+        ),
+    ];
+    for (name, source, want) in &cases {
+        assert!(
+            source.len() > 29_000,
+            "{name}: the structure view must not fit"
+        );
+        assert_eq!(
+            served_view(source, &["--no-cache"]),
+            *want,
+            "{name}: default"
+        );
+        assert_eq!(
+            served_view(source, &["--tokens", "1500", "--no-cache"]),
+            *want,
+            "{name}: --tokens"
+        );
+    }
+}
+
+/// #683: a request for signatures is not a step-down, so it stays signatures.
+#[test]
+fn test_requested_signatures_view_is_never_changed() {
+    let source = declarations_source(40, 1, 400);
+    assert_eq!(
+        served_view(
+            &source,
+            &["--mode=signatures", "--tokens", "1500", "--no-cache"]
+        ),
+        "signatures"
+    );
+}
+
+/// #683: a multi-file run that steps down as a whole counts the declarations
+/// of all its files.
+#[test]
+fn test_run_step_down_counts_the_declarations_of_all_files() {
+    let dir = TempDir::new().unwrap();
+    let small = dir.path().join("a.ts");
+    let large = dir.path().join("b.ts");
+    std::fs::write(&small, declarations_source(4, 1, 6)).unwrap();
+    std::fs::write(&large, declarations_source(40, 1, 400)).unwrap();
+    let output = skim_cmd()
+        .arg(&small)
+        .arg(&large)
+        .args(["--tokens", "1000", "--no-cache"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("[skim] types view: all but types removed: 2/2 files"),
+        "{stderr}"
+    );
+}
+
+/// #683: stdin takes the same rule, with the default bound and with `--tokens`.
+#[test]
+fn test_step_down_on_stdin_serves_the_view_that_keeps_more_declarations() {
+    for args in [vec![], vec!["--tokens", "1500"]] {
+        let output = skim_cmd()
+            .args(["-", "--language=typescript"])
+            .args(&args)
+            .write_stdin(declarations_source(40, 1, 400))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        let stderr = stderr_of(&output);
+        assert!(stderr.contains("[skim] types view"), "{args:?}: {stderr}");
+    }
+}
+
+/// The stderr notice of a default run over `sources`, each written as its own
+/// file in that order.
+fn run_notice(sources: &[(&str, String)]) -> String {
+    let dir = TempDir::new().unwrap();
+    let mut cmd = skim_cmd();
+    for (name, source) in sources {
+        let file = dir.path().join(name);
+        std::fs::write(&file, source).unwrap();
+        cmd.arg(file);
+    }
+    let output = cmd.arg("--no-cache").output().unwrap();
+    assert!(output.status.success());
+    stderr_of(&output)
+}
+
+/// #683: a run that steps down as a whole sums the declarations of its files.
+/// `d.ts` alone gets signatures (3 functions, 2 types); with `c.ts` the run
+/// keeps 12 types and 4 functions, so it gets types.
+#[test]
+fn test_run_step_down_sums_the_declarations_of_its_files() {
+    let large = declarations_source(2, 3, 400);
+    assert_eq!(served_view(&large, &["--no-cache"]), "signatures");
+    let stderr = run_notice(&[("c.ts", declarations_source(10, 1, 0)), ("d.ts", large)]);
+    assert!(
+        stderr.contains("[skim] types view: all but types removed: 2/2 files"),
+        "{stderr}"
+    );
+}
+
+/// #683: a file with no callables keeps its whole body in the signatures rung
+/// of a run, so its types count for that rung too.
+#[test]
+fn test_run_step_down_counts_the_body_that_an_empty_view_keeps() {
+    let stderr = run_notice(&[
+        ("a.ts", declarations_source(30, 0, 0)),
+        ("b.ts", declarations_source(1, 25, 400)),
+    ]);
+    assert!(
+        stderr.contains("[skim] signatures view: all but signatures removed: 1/2 files"),
+        "{stderr}"
+    );
+}
+
+/// #683: a Go type literal (`struct{}{}`, `chan struct{}`) has no name, so it
+/// is not a kept declaration.
+#[test]
+fn test_go_type_literals_are_not_declarations() {
+    let mut source = String::from("package p\n\n");
+    for i in 1..=480 {
+        source.push_str(&format!(
+            "const Limit{i} = \"a fixed table value number {i} for the limit\"\n"
+        ));
+    }
+    for i in 1..=10 {
+        source.push_str(&format!(
+            "func Work{i}(keys []string) int {{\n\tseen := map[string]struct{{}}{{}}\n\
+             \tdone := make(chan struct{{}})\n\t_ = done\n\tseen[\"a\"] = struct{{}}{{}}\n\
+             \treturn len(seen)\n}}\n"
+        ));
+    }
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("sets.go");
+    std::fs::write(&file, &source).unwrap();
+    let output = skim_cmd().arg(&file).arg("--no-cache").output().unwrap();
+    assert!(output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("[skim] signatures view"), "{stderr}");
+}
+
+/// #683: the count uses the language of the served views. A `.ts` file read
+/// with `--language=python` gets TypeScript views, so it gets TypeScript
+/// counts.
+#[test]
+fn test_count_uses_the_language_of_the_views() {
+    let source = declarations_source(40, 1, 400);
+    assert_eq!(
+        served_view(
+            &source,
+            &["--language=python", "--tokens", "1500", "--no-cache"]
+        ),
+        "types"
+    );
+}
