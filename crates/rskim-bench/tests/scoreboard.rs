@@ -1698,11 +1698,10 @@ impl Harness {
         }
     }
 
-    /// Serve the ident query with `TWO_DEFS` as its definition sites. Set
-    /// `def_line` on call occurrences only, so tests control the assignment
-    /// without a second envelope builder.
-    fn write_two_defs(&self, rows: &[Row], def_line: Option<u32>) {
-        let (_, q, f) = IDENT;
+    /// Build the ident page with `TWO_DEFS` as its definition sites. Set
+    /// `def_line` on call occurrences only.
+    fn two_defs_envelope(&self, rows: &[Row], def_line: Option<u32>) -> Value {
+        let (_, q, _) = IDENT;
         let mut body = envelope(q, rows, 0, by_file(rows).len(), false, self.searched());
         body["definitions"] = json!({
             "count": 2,
@@ -1721,7 +1720,12 @@ impl Harness {
                 }
             }
         }
-        self.write_full_json(q, f, &body);
+        body
+    }
+
+    fn write_two_defs(&self, rows: &[Row], def_line: Option<u32>) {
+        let (_, q, f) = IDENT;
+        self.write_full_json(q, f, &self.two_defs_envelope(rows, def_line));
         self.write_text(q, f, &text_labelled(rows));
     }
 
@@ -1928,6 +1932,36 @@ fn a_clash_call_assigned_to_the_wrong_definition_fails_clash_split_right() {
     );
     assert_eq!(
         outcome(&report, "fixture-D01", "clash.calls_recall").as_deref(),
+        Some("pass")
+    );
+}
+
+#[test]
+fn a_call_with_the_wrong_holder_range_fails_refs_call_holder() {
+    let h = frozen_answer_harness();
+    let (_, q, flags) = IDENT;
+    let rows = h.correct_rows(q, Some(DEF_PATH));
+    let mut body = h.two_defs_envelope(&rows, Some(2));
+    let file = &mut body["files"][1];
+    assert_eq!(file["path"], "src/other.rs");
+    let call = &mut file["occurrences"][0];
+    assert_eq!(call["line"], 2);
+    assert_eq!(call["holder"], "refresh");
+    assert_eq!(call["holder_range"], json!([1, 3]));
+    call["holder_range"] = json!([1, 2]);
+    h.write_full_json(q, flags, &body);
+
+    assert_exit(&h.run(), 0);
+
+    let report = h.report();
+    assert_eq!(
+        outcome(&report, "fixture-R01", "refs.call_holder").as_deref(),
+        Some("fail")
+    );
+    let detail = detail_of(&report, "fixture-R01", "refs.call_holder");
+    assert!(detail.contains("src/other.rs:2"), "{detail}");
+    assert_eq!(
+        outcome(&report, "fixture-R01", "refs.calls_recall").as_deref(),
         Some("pass")
     );
 }
