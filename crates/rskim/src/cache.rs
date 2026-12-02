@@ -313,7 +313,9 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// and by the language of the read (#668).
 /// v12: a `--tokens` step-down charges the guard the notice of the served view
 /// (#681), so a v11 entry near the guard threshold can hold other bytes.
-const CACHE_SCHEMA_VERSION: u32 = 12;
+/// v13: signatures mode names TypeScript and JavaScript function values and omits
+/// callbacks (#679).
+const CACHE_SCHEMA_VERSION: u32 = 13;
 
 struct CacheKey {
     hash: String,
@@ -1123,8 +1125,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 12,
-            "The served-view charge requires cache schema 12"
+            CACHE_SCHEMA_VERSION, 13,
+            "Named function values in signatures mode require cache schema 13"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.
