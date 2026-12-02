@@ -9,11 +9,11 @@ The four corpus commits are those in `../corpora.toml`. The template matrix uses
 Use `curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --max-filesize CAP` with fail and redirect flags.
 The trials used separate scratch folders outside the repository. Neither a package manager nor a PATH lookup selected a tool.
 The rg and Probe archive hashes matched the upstream `.sha256` files for both targets.
-The GitHub release asset `digest` fields matched the ast-grep archive pins in `tools.toml`.
+The GitHub release asset `digest` fields matched the ast-grep archive hashes.
 
 | ast-grep target | Source | Date | Result |
 |---|---|---|---|
-| `linux-x86_64` | `https://api.github.com/repos/ast-grep/ast-grep/releases/tags/0.51.3` | 2026-12-02 | Match |
+| `linux-x86_64` (initial musl pin) | `https://api.github.com/repos/ast-grep/ast-grep/releases/tags/0.51.3` | 2026-12-02 | Match |
 | `macos-aarch64` | `https://api.github.com/repos/ast-grep/ast-grep/releases/tags/0.51.3` | 2026-12-02 | Match |
 
 Check the pinned ast-grep Linux archive against its pin in CI.
@@ -30,6 +30,26 @@ The rg archives supply `LICENSE-MIT` and `UNLICENSE`. The Probe archives supply 
 The Linux archives and executable members passed hash checks. The Linux version lines are expectations for the same release tags.
 The Linux proof must execute those copies. The skim arm has no release pin in `tools.toml`.
 Probe's release is not immutable. A change to an asset does not change a pin or permit a run.
+
+### Linux x86-64 ast-grep pin change (2026-12-02)
+
+The initial ast-grep 0.51.3 binary needs the musl loader. The Ubuntu runner did not have that loader.
+In [CI run 46831192527](https://github.com/dean0x/skim/actions/runs/46831192527), `Run all arms` got `ENOENT` from `ast-grep --version`.
+The new pin uses the glibc asset of the same release. The highest required symbol version is `GLIBC_2.34`.
+The failed run used Ubuntu 26.04. This check did not execute either Linux binary.
+
+| Pin field | Old (musl) | New (glibc) |
+|---|---|---|
+| URL | `https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-musl.zip` | `https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-gnu.zip` |
+| Archive SHA-256 | `eb8eb81d91cc7a90284068bc69ed0c2427174ba6d3ac60139cf4018d7641e6c6` | `22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47` |
+| `ast-grep` SHA-256 | `b4947853aaf480f3b35852059c1aa1627bdf3c3ec06ed7d16eea992912ea3f1f` | `9abc33cdb0e75c909bead3cefb94deccb1e4d71751392ff5f5bff7d1d09d6861` |
+
+`file` results:
+
+- Old: `ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-x86_64.so.1, not stripped`
+- New: `ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, for GNU/Linux 3.2.0, BuildID[sha1]=86eb5f6dd67b74da9ea383a1f0b8c882e1add406, not stripped`
+
+The release has no upstream checksum file. The GitHub release asset `digest` fields match both measured archive hashes.
 
 ## Exact argv templates
 
