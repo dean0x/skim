@@ -1,9 +1,11 @@
 //! Parse the pinned stdout layouts without opening any path from an arm.
 
+mod fff;
 mod probe;
 mod skim;
 
 use super::tasks;
+pub use fff::has_call_response;
 pub use skim::SkimHolderExclusions;
 #[cfg(test)]
 pub(super) use skim::holder_exclusions;
@@ -31,6 +33,7 @@ pub enum ArmError {
     Timeout,
     Signal,
     Exit(i32),
+    ToolError,
     Parse { byte: usize },
     PathOutsideUniverse,
     OutputCap,
@@ -42,6 +45,7 @@ impl fmt::Display for ArmError {
             Self::Timeout => f.write_str("timeout"),
             Self::Signal => f.write_str("signal"),
             Self::Exit(code) => write!(f, "exit {code}"),
+            Self::ToolError => f.write_str("tool error"),
             Self::Parse { byte } => write!(f, "parse error at byte {byte}"),
             Self::PathOutsideUniverse => f.write_str("path outside the universe"),
             Self::OutputCap => f.write_str("output cap"),
@@ -68,7 +72,8 @@ pub struct Span {
 pub struct Item {
     pub path: String,
     pub line: u32,
-    /// One-based line in the budget input. Probe grep uses sorted record positions.
+    /// One-based line in the budget input. Probe grep uses sorted records.
+    /// fff uses decoded result text.
     pub stdout_line: usize,
     pub span: Option<Span>,
     pub holder: Option<Holder>,
@@ -141,7 +146,16 @@ fn parse_inner<'a>(
         Arm::AstGrep => ast_grep(&mut rows, &mut out, class, exit, stderr)?,
         Arm::Probe => probe::parse(&mut rows, &mut out, root, invocation, stderr)?,
         Arm::Skim => skim::parse(&mut rows, &mut out, invocation, exit == empty_exit, stderr)?,
-        Arm::Fff => return Err(rows.bad()),
+        Arm::Fff => {
+            let (empty, text) = fff::parse(&mut rows, &mut out, class)?;
+            return Ok(Parsed {
+                answer: Answer {
+                    items: out.items,
+                    empty,
+                },
+                budget: BudgetInput::Owned(text),
+            });
+        }
     };
     let (items, budget) = if (arm, class) == (Arm::Probe, Class::Clash) {
         let (items, records) = probe::order_grep(out.items, text)?;
@@ -448,3 +462,7 @@ fn ast_grep(
 #[cfg(test)]
 #[path = "parse_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "parse/fff_tests.rs"]
+mod fff_tests;

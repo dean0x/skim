@@ -21,6 +21,10 @@ pub enum Arm {
     Fff,
 }
 
+pub(super) const FFF_PROTOCOL_VERSION: &str = "2025-06-18";
+pub(super) const FFF_CALL_ID: u32 = 2;
+pub(super) const FFF_PAGE_LIMIT: usize = 200;
+
 const NATIVE_ORDER: &str = "native order";
 const RG_ORDER: &str = "rg --sort=path order";
 pub(super) const SKIM_HOLDER_LIMIT: &str = "Read [top] as module scope. If the frozen holder is top or the role oracle finds a declaration named top in the file, count the holder row as n/a (ambiguous top label).";
@@ -240,18 +244,18 @@ fn build_stdin(arm: Arm, class: Class, query: &str) -> Option<Vec<u8>> {
             "query": query, "mode": "literal", "context": 0, "definitions_only": true,
         }),
         (Arm::Fff, Class::Multi) => json!({
-            "query": query, "mode": "literal", "context": 0, "maxResults": 200,
+            "query": query, "mode": "literal", "context": 0, "maxResults": FFF_PAGE_LIMIT,
         }),
         _ => return None,
     };
     let init = json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {},
+            "protocolVersion": FFF_PROTOCOL_VERSION, "capabilities": {},
             "clientInfo": {"name": "rivals", "version": "1"},
         },
     });
     let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+    let call = json!({"jsonrpc": "2.0", "id": FFF_CALL_ID, "method": "tools/call", "params": {
         "name": "grep", "arguments": arguments,
     }});
     Some(format!("{init}\n{ready}\n{call}\n").into_bytes())

@@ -23,11 +23,13 @@ pub struct TokenCounts {
 
 static BPE: OnceLock<Result<CoreBPE>> = OnceLock::new();
 
-/// The ordered view borrows whole records, including their original line endings.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BudgetInput<'a> {
     Physical(&'a [u8]),
+    /// Whole records in adapter order, including their original line endings.
     Ordered(Vec<&'a str>),
+    /// Decoded result text, without its transport frames.
+    Owned(String),
 }
 
 /// Count stdout in the adapter's order. Count stderr separately for INFO only.
@@ -46,6 +48,7 @@ pub fn measure(input: BudgetInput<'_>, stderr: &[u8]) -> Result<TokenCounts> {
                 count,
             ),
             BudgetInput::Ordered(records) => prefix_lines(records, count),
+            BudgetInput::Owned(text) => prefix_with(&text, count),
         },
         stderr_tokens: count(&String::from_utf8_lossy(stderr)),
     })
