@@ -699,8 +699,10 @@ fn run_transform(
                 } else {
                     cascade::CascadeLines::Print
                 },
-                transform_file,
-                || rskim_core::kept_declarations(contents, language, path),
+                cascade::InputViews {
+                    transform: transform_file,
+                    kept: || rskim_core::kept_declarations(contents, language, path),
+                },
             )?;
 
             // Re-run for source coordinates, but keep the cascade's token cut.
@@ -1476,14 +1478,16 @@ pub(crate) fn process_stdin(
                     language,
                     source_line_count,
                     cascade::CascadeLines::Print,
-                    // Not the auto-detecting transform: it would ignore --language.
-                    |config| {
-                        let (text, ..) = transform_lines(&buffer, language, hint_path, config)?;
-                        Ok(Some(text))
-                    },
-                    || {
-                        let path = hint_path.unwrap_or_else(|| Path::new(""));
-                        rskim_core::kept_declarations(&buffer, language, path)
+                    cascade::InputViews {
+                        // Not the auto-detecting transform: it would ignore --language.
+                        transform: |config: &rskim_core::TransformConfig| {
+                            let (text, ..) = transform_lines(&buffer, language, hint_path, config)?;
+                            Ok(Some(text))
+                        },
+                        kept: || {
+                            let path = hint_path.unwrap_or_else(|| Path::new(""));
+                            rskim_core::kept_declarations(&buffer, language, path)
+                        },
                     },
                 )?;
                 // Re-run for source coordinates, but keep the cascade's token cut.

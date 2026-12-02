@@ -210,12 +210,18 @@ fn fallback_line_truncate(
     Ok((truncated, mode))
 }
 
+/// The views of one input for [`cascade_for_token_budget`]: the transform of
+/// each mode, and the declaration counts for the signatures-or-types choice
+/// (see [`walk_rungs`]). `kept` runs only when that choice comes up.
+pub(crate) struct InputViews<F, K> {
+    pub(crate) transform: F,
+    pub(crate) kept: K,
+}
+
 /// Cascade through transformation modes until output fits within `token_budget`.
 ///
 /// Tries each mode from `starting_mode` through increasingly aggressive modes.
 /// If no mode fits, applies line-based truncation as a final fallback.
-/// `kept` gives the declaration counts for the signatures-or-types choice
-/// (see [`walk_rungs`]); it runs only when that choice comes up.
 /// Diagnostics are emitted to stderr only when escalating beyond the starting mode.
 ///
 /// `source_line_count` is absent when the source has lone CR. In that case
@@ -227,12 +233,15 @@ pub(crate) fn cascade_for_token_budget<F>(
     language: Language,
     source_line_count: Option<usize>,
     lines: CascadeLines,
-    transform_fn: F,
-    kept: impl FnOnce() -> Option<KeptDeclarations>,
+    views: InputViews<F, impl FnOnce() -> Option<KeptDeclarations>>,
 ) -> anyhow::Result<(String, Mode)>
 where
     F: Fn(&TransformConfig) -> anyhow::Result<Option<String>>,
 {
+    let InputViews {
+        transform: transform_fn,
+        kept,
+    } = views;
     // Serde-based languages produce at most 2 distinct outputs regardless of mode:
     // - Full/Minimal: original source (passthrough)
     // - Structure/Signatures/Types: structure-extracted (all identical)
@@ -665,8 +674,10 @@ mod tests {
                 Language::Rust,
                 Some(1),
                 CascadeLines::Print,
-                transform,
-                || None,
+                InputViews {
+                    transform,
+                    kept: || None,
+                },
             )
             .unwrap();
             let chars = select_for_char_budget(
@@ -750,8 +761,10 @@ mod tests {
                     language,
                     Some(100),
                     lines,
-                    mock_transform(&source, sizes),
-                    || None,
+                    InputViews {
+                        transform: mock_transform(&source, sizes),
+                        kept: || None,
+                    },
                 )
                 .map_err(|error| error.to_string())
             };
@@ -770,8 +783,10 @@ mod tests {
                     language,
                     Some(100),
                     lines,
-                    |_| Err(anyhow::anyhow!("transform failed")),
-                    || None,
+                    InputViews {
+                        transform: |_: &TransformConfig| Err(anyhow::anyhow!("transform failed")),
+                        kept: || None,
+                    },
                 )
                 .map_err(|error| error.to_string())
             };
@@ -800,8 +815,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -828,8 +845,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -855,8 +874,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -892,8 +913,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -915,8 +938,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         );
 
         assert!(result.is_err());
@@ -946,8 +971,10 @@ mod tests {
             Language::Json,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -970,8 +997,10 @@ mod tests {
             Language::Json,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -995,8 +1024,10 @@ mod tests {
             Language::Json,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -1028,8 +1059,10 @@ mod tests {
             Language::Yaml,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -1059,8 +1092,10 @@ mod tests {
             Language::Toml,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         );
 
         assert!(result.is_err());
@@ -1185,8 +1220,10 @@ mod tests {
             Language::Rust,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -1229,8 +1266,10 @@ mod tests {
             Language::Rust,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         );
 
         let (output, _mode_used) = result.expect("should not error when raw source is available");
@@ -1268,8 +1307,10 @@ mod tests {
             Language::Rust,
             Some(100),
             CascadeLines::Print,
-            transform,
-            || None,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
