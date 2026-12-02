@@ -15,8 +15,12 @@ fn run(mut cmd: Command) -> CappedOutput {
     result
 }
 
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
 #[test]
-fn cli_refuses_nonempty_output_without_a_download() {
+fn cli_refuses_nonempty_output() {
     let out = tempfile::tempdir().unwrap();
     let keep = out.path().join("keep");
     fs::write(&keep, b"keep me").unwrap();

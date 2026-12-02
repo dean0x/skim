@@ -117,10 +117,14 @@ struct PreparedBinary {
 }
 
 /// Use only the embedded pins and the system tools at fixed paths.
-/// Prepare every binary before the first install, so a download failure leaves no arm behind.
+/// Prepare all binaries before install. On install failure, remove the entries from this run.
 pub fn fetch(out: &Path) -> Result<()> {
     let platform = Platform::current()?;
     let pins = ToolPins::load()?;
+    fetch_with(out, platform, &pins, SYSTEM_TOOLS)
+}
+
+fn fetch_with(out: &Path, platform: Platform, pins: &ToolPins, tools: ToolPaths<'_>) -> Result<()> {
     let sandbox = FetchSandbox::new()?;
     install_all(out, |arm| {
         let pin = pins.pin(arm, platform);
@@ -128,8 +132,8 @@ pub fn fetch(out: &Path) -> Result<()> {
             .root
             .join("tmp")
             .join(format!("{}.archive", arm.name()));
-        sandbox.download(SYSTEM_TOOLS.curl, pin.url(), &archive)?;
-        prepare_binary(&sandbox, SYSTEM_TOOLS, &archive, &pin.into())
+        sandbox.download(tools.curl, pin.url(), &archive)?;
+        prepare_binary(&sandbox, tools, &archive, &pin.into())
     })
 }
 
@@ -143,10 +147,7 @@ fn install_all(
         let binary = prepare(arm).with_context(|| format!("{} fetch failed", arm.name()))?;
         prepared.push((arm, binary));
     }
-    for (arm, binary) in prepared {
-        publish(&out, arm, &binary)?;
-    }
-    Ok(())
+    publish_all(&out, &prepared)
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -154,23 +155,37 @@ fn private_dir(path: &Path) -> io::Result<()> {
 }
 
 fn prepare_output(requested: &Path) -> Result<PathBuf> {
+    prepare_output_with(requested, || {})
+}
+
+fn prepare_output_with(requested: &Path, before_open: impl FnOnce()) -> Result<PathBuf> {
     // Remove trailing separators and dot components before testing the last entry.
     let path: PathBuf = requested.components().collect();
-    match private_dir(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            ensure!(
-                path.symlink_metadata()?.is_dir(),
-                "output path is not a real directory"
-            );
-            ensure!(
-                fs::read_dir(&path)?.next().is_none(),
-                "output directory is not empty"
-            );
-        }
+    let created = match private_dir(&path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
         Err(e) => return Err(e).context("cannot create output directory"),
+    };
+    let checked = path.symlink_metadata()?;
+    ensure!(checked.is_dir(), "output path is not a real directory");
+    if !created {
+        ensure!(
+            fs::read_dir(&path)?.next().is_none(),
+            "output directory is not empty"
+        );
     }
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    before_open();
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&path)
+        .context("cannot open output directory")?;
+    let opened = directory.metadata()?;
+    ensure!(
+        opened.is_dir() && checked.dev() == opened.dev() && checked.ino() == opened.ino(),
+        "output directory changed"
+    );
+    directory.set_permissions(fs::Permissions::from_mode(0o700))?;
     Ok(path)
 }
 
@@ -278,20 +293,227 @@ fn check_extracted(root: &Path, member: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn publish(out: &Path, arm: ToolArm, binary: &PreparedBinary) -> Result<()> {
+enum CreatedEntry {
+    Directory(PathBuf),
+    File(PathBuf),
+}
+
+impl CreatedEntry {
+    fn remove(self) -> Result<()> {
+        let (path, result) = match self {
+            Self::Directory(path) => {
+                let result = fs::remove_dir(&path);
+                (path, result)
+            }
+            Self::File(path) => {
+                let result = fs::remove_file(&path);
+                (path, result)
+            }
+        };
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result.with_context(|| format!("cannot remove {path:?}")),
+        }
+    }
+}
+
+fn publish_all(out: &Path, prepared: &[(ToolArm, PreparedBinary)]) -> Result<()> {
+    let mut created = Vec::with_capacity(prepared.len() * 2);
+    for (arm, binary) in prepared {
+        if let Err(error) = publish(out, *arm, binary, &mut created) {
+            let mut message = format!("{} install failed", arm.name());
+            for cleanup in created
+                .into_iter()
+                .rev()
+                .filter_map(|entry| entry.remove().err())
+            {
+                message.push_str(&format!("; cleanup failed: {cleanup:#}"));
+            }
+            return Err(error.context(message));
+        }
+    }
+    Ok(())
+}
+
+fn publish(
+    out: &Path,
+    arm: ToolArm,
+    binary: &PreparedBinary,
+    created: &mut Vec<CreatedEntry>,
+) -> Result<()> {
     let name = arm.name();
     let dir = out.join(name);
     private_dir(&dir)?;
+    let path = dir.join(name);
+    created.push(CreatedEntry::Directory(dir));
     let mut target = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o755)
-        .open(dir.join(name))?;
+        .open(&path)?;
+    created.push(CreatedEntry::File(path));
     let source = open_regular(&binary.path, BINARY_BYTES)?;
     let size = io::copy(&mut source.take(BINARY_BYTES + 1), &mut target)?;
     ensure!(size <= BINARY_BYTES, "member exceeds binary size cap");
     target.set_permissions(fs::Permissions::from_mode(0o755))?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::scoreboard::golden::hex_sha256;
+    use std::fmt::Write as _;
+
+    fn fixture_pins(root: &Path) -> ToolPins {
+        let mut text = String::new();
+        for (arm, repo, suffix) in [
+            (ToolArm::Rg, "BurntSushi/ripgrep", "tar.gz"),
+            (ToolArm::AstGrep, "ast-grep/ast-grep", "zip"),
+            (ToolArm::Probe, "probelabs/probe", "tar.gz"),
+        ] {
+            let name = arm.name();
+            let asset = format!("{name}-linux.{suffix}");
+            fs::write(root.join(name), name).unwrap();
+            let mut cmd = if suffix == "zip" {
+                let mut cmd = Command::new("/usr/bin/zip");
+                cmd.arg("-q");
+                cmd
+            } else {
+                let mut cmd = Command::new(SYSTEM_TOOLS.tar);
+                cmd.arg("-czf");
+                cmd
+            };
+            cmd.env_clear().current_dir(root).args([&asset, name]);
+            capture(
+                cmd,
+                "build fixture archive",
+                ARCHIVE_TOOL_SECS,
+                OUTPUT_BYTES,
+            )
+            .unwrap();
+            let archive_hash = hex_sha256(&fs::read(root.join(&asset)).unwrap());
+            let binary_hash = hex_sha256(name.as_bytes());
+            for (platform, target) in [("linux-x86_64", "linux"), ("macos-aarch64", "macos")] {
+                writeln!(
+                    text,
+                    r#"
+[{name}.{platform}]
+url = "https://github.com/{repo}/releases/download/0/{name}-{target}.{suffix}"
+archive_sha256 = "{archive_hash}"
+member = "{name}"
+binary_sha256 = "{binary_hash}"
+version_line = "fixture 0"
+licence = "MIT""#
+                )
+                .unwrap();
+            }
+        }
+        ToolPins::parse(&text).unwrap()
+    }
+
+    #[test]
+    fn fetch_installs_all_selected_pins_from_offline_archives() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let pins = fixture_pins(&root);
+        let curl = root.join("fixture-curl");
+        fs::write(
+            &curl,
+            r#"#!/bin/sh
+for arg do
+    [ "$#" -le 4 ] && break
+    shift
+done
+[ "$#" -eq 4 ] && [ "$1" = --output ] && [ "$3" = --url ] || exit 2
+exec /bin/cp "${0%/*}/${4##*/}" "$2"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
+        let tools = ToolPaths {
+            curl: curl.to_str().unwrap(),
+            ..SYSTEM_TOOLS
+        };
+        let out = root.join("out");
+
+        fetch_with(&out, Platform::LinuxX86_64, &pins, tools).unwrap();
+
+        assert_eq!(fs::read_dir(&out).unwrap().count(), ToolArm::ALL.len());
+        for arm in ToolArm::ALL {
+            let name = arm.name();
+            let binary = out.join(name).join(name);
+            assert_eq!(fs::read(&binary).unwrap(), name.as_bytes());
+            assert_eq!(binary.metadata().unwrap().mode() & 0o777, 0o755);
+        }
+    }
+
+    #[test]
+    fn nonempty_output_is_refused_before_any_prepare() {
+        let out = tempfile::tempdir().unwrap();
+        fs::write(out.path().join("keep"), b"original").unwrap();
+
+        let error = test_support::install_batch(out.path(), &[]).unwrap_err();
+
+        assert_eq!(error.to_string(), "output directory is not empty");
+        assert_eq!(fs::read(out.path().join("keep")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn listing_refuses_a_backslash_outside_the_expected_member() {
+        let error = check_listing(b"bin/tool\nbin/ab\\cd\n", "bin/tool").unwrap_err();
+        assert_eq!(error.to_string(), "unsafe archive entry");
+    }
+
+    #[test]
+    fn listing_refuses_a_control_byte_outside_the_expected_member() {
+        let error = check_listing(b"bin/tool\nbin/ab\tcd\n", "bin/tool").unwrap_err();
+        assert_eq!(error.to_string(), "unsafe archive entry");
+    }
+
+    #[test]
+    fn second_publish_failure_removes_its_outputs_and_keeps_other_entries() {
+        let fixture = tempfile::tempdir().unwrap();
+        let out = fixture.path().join("out");
+
+        let result = install_all(&out, |arm| {
+            let dir = tempfile::tempdir_in(fixture.path())?;
+            let path = dir.path().join("binary");
+            if arm != ToolArm::AstGrep {
+                fs::write(&path, arm.name())?;
+            }
+            if arm == ToolArm::Probe {
+                fs::create_dir(out.join("probe"))?;
+                fs::write(out.join("probe/keep"), b"keep")?;
+            }
+            Ok(PreparedBinary { _dir: dir, path })
+        });
+
+        assert!(!out.join("rg").exists(), "first arm remains");
+        assert!(!out.join("ast-grep").exists(), "partial second arm remains");
+        assert_eq!(fs::read(out.join("probe/keep")).unwrap(), b"keep");
+        assert_eq!(result.unwrap_err().to_string(), "ast-grep install failed");
+    }
+
+    #[test]
+    fn output_path_replacement_gets_no_mode_change() {
+        let fixture = tempfile::tempdir().unwrap();
+        let out = fixture.path().join("out");
+        let original = fixture.path().join("original");
+        let replacement = fixture.path().join("replacement");
+        fs::create_dir(&out).unwrap();
+        fs::create_dir(&replacement).unwrap();
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o750)).unwrap();
+
+        let result = prepare_output_with(&out, || {
+            fs::rename(&out, &original).unwrap();
+            fs::rename(&replacement, &out).unwrap();
+        });
+
+        assert_eq!(out.symlink_metadata().unwrap().mode() & 0o777, 0o750);
+        assert!(result.is_err());
+    }
 }
 
 /// Offline test seams. The CLI cannot select these paths or test pins.
@@ -329,7 +551,7 @@ pub mod test_support {
             let sandbox = FetchSandbox::new()?;
             let out = prepare_output(out)?;
             let binary = self.prepare(&sandbox, paths)?;
-            publish(&out, self.arm, &binary)
+            publish_all(&out, &[(self.arm, binary)])
         }
 
         fn prepare(&self, sandbox: &FetchSandbox, paths: ToolPaths<'_>) -> Result<PreparedBinary> {

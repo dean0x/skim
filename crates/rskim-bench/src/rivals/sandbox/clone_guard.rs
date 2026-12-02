@@ -57,21 +57,7 @@ impl<'a> CloneGuard<'a> {
             "sandbox must be outside the clone"
         );
         let sidecar = |suffix: &str| parent.join(format!("{}.{suffix}", spec.name));
-        let lock_path = sidecar("rivals-lock");
-        match fs::symlink_metadata(&lock_path) {
-            Ok(meta) => ensure!(meta.is_file() && meta.nlink() == 1, "invalid corpus lock"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(lock_path)?;
-        lock.try_lock()
-            .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
+        let lock = open_corpus_lock(&sidecar("rivals-lock"), || {})?;
         let ownership_path = sidecar("rivals-owner");
         let journal_path = sidecar("rivals-modes");
         recover(&root, &journal_path, |journal| {
@@ -132,6 +118,44 @@ impl Drop for CloneGuard<'_> {
             let _restore = self.journal.restore(&self.root);
         }
     }
+}
+
+fn open_corpus_lock(path: &Path, before_open: impl FnOnce()) -> Result<File> {
+    let checked = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(meta.is_file() && meta.nlink() == 1, "invalid corpus lock");
+            Some(meta)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    before_open();
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(checked.is_none())
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .context("cannot open corpus lock")?;
+    let opened = lock.metadata()?;
+    let named = path.symlink_metadata()?;
+    let same_file = |meta: &fs::Metadata| {
+        meta.is_file()
+            && meta.nlink() == 1
+            && meta.dev() == opened.dev()
+            && meta.ino() == opened.ino()
+    };
+    ensure!(
+        opened.is_file()
+            && opened.nlink() == 1
+            && same_file(&named)
+            && checked.as_ref().is_none_or(same_file),
+        "invalid corpus lock"
+    );
+    lock.try_lock()
+        .map_err(|_| anyhow::anyhow!("corpus lock unavailable"))?;
+    Ok(lock)
 }
 
 fn check_post_arm(
@@ -723,6 +747,34 @@ mod tests {
     #[test]
     fn entry_rejects_a_hard_link_lock() {
         assert_entry_rejects_linked_lock(|target, lock| fs::hard_link(target, lock));
+    }
+
+    #[test]
+    fn corpus_lock_must_match_the_checked_entry() {
+        let fixture = tempfile::tempdir().unwrap();
+        let lock = fixture.path().join("corpus.rivals-lock");
+        let original = fixture.path().join("original");
+        fs::write(&lock, b"original").unwrap();
+
+        let result = open_corpus_lock(&lock, || {
+            fs::rename(&lock, &original).unwrap();
+            fs::write(&lock, b"replacement").unwrap();
+        });
+
+        assert_error(result, "invalid corpus lock");
+    }
+
+    #[test]
+    fn corpus_lock_must_have_one_link_at_open() {
+        let fixture = tempfile::tempdir().unwrap();
+        let lock = fixture.path().join("corpus.rivals-lock");
+        fs::write(&lock, b"original").unwrap();
+
+        let result = open_corpus_lock(&lock, || {
+            fs::hard_link(&lock, fixture.path().join("second-name")).unwrap();
+        });
+
+        assert_error(result, "invalid corpus lock");
     }
 
     #[test]
