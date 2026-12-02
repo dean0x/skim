@@ -10,6 +10,7 @@ The pin and the golden table commit agree for each corpus.
 
 - Use ASCII identifiers of 6 to 128 bytes. Exclude identifier tokens from `id` and `query` in every golden table for that corpus.
 - For each class, sort candidates by the lowercase SHA-256 of `corpus:name`, with no newline. Take the first candidates that pass.
+- A truth declaration is not a variable declarator (const, let or var) inside a block.
 - For lookup, take three names with one declaration line each. If all three are functions, replace the third with the first non-function.
 - For multi-location, take two names with 5 to 25 whole-word lines and at least one `NAME(` call in source.
 - For clash, take one name with at least two declaration lines and a `NAME(` call in source. If none passes, record `none` and `low n`.
@@ -18,6 +19,8 @@ The pin and the golden table commit agree for each corpus.
 - Draw two one-letter substitutions of the selected lookup names. Replace one ASCII letter with another of the same case. Require zero whole-word lines.
 - Draw one name with a declaration in exactly one other corpus and no whole-word lines in this corpus.
 - A new task ID equals its query. Hold out every new lookup, multi-location and clash task. Hold out only the lowest-key no-answer task in each corpus.
+
+**2026-12-02.** The TypeScript prefix also matches an indented `const` inside a block. The new rule states the role oracle's own exclusion for these variables. Apply it by hand to lookup, multi-location and clash truth declarations in every corpus. Do not apply it to no-answer source names, which supply no truth declaration. The 33 frozen skim, ripgrep and Flask names pass: `real_task_integrity_at_pins` checks their truth declarations against the role oracle. Keep those selections. A new draw under these rules gives the same 44 names as the revised selection below.
 
 The golden tables supply 10 seen lookup, 3 seen multi-location and 1 seen clash task per corpus. The draw below adds 11 tasks per corpus. Seven of the 11 are held out per corpus. The four seen no-answer names per corpus are new data for the later freeze, not Step 1 inputs.
 
@@ -468,22 +471,29 @@ Pin: `7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392`.
 
 Pin: `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`.
 
-| Class | Candidate | Key prefix | Definition lines | Whole-word lines | Result |
+| Class | Candidate | Key prefix | Prefix lines | Whole-word lines | Result |
 |---|---|---|---:|---:|---|
-| lookup | `invalidFormatEndsWith` | `0074a6cb7482` | 1 | 3 | Pass |
+| lookup | `invalidFormatEndsWith` | `0074a6cb7482` | 1 | 3 | Only a block-local variable |
 | lookup | `ZodMiniGUID` | `00d62bc5bca7` | 2 | 6 | Not one declaration |
-| lookup | `merged` | `012036b131a1` | 4 | 35 | Not one declaration |
+| lookup | `merged` | `012036b131a1` | 4 | 35 | Only block-local variables |
 | lookup | `ZodMiniIPv4` | `01517de32e82` | 2 | 6 | Not one declaration |
-| lookup | `validatedFunction` | `0196c24c19f5` | 4 | 8 | Not one declaration |
-| lookup | `finalized` | `019c85c9c7d3` | 1 | 3 | Pass |
+| lookup | `validatedFunction` | `0196c24c19f5` | 4 | 8 | Only block-local variables |
+| lookup | `finalized` | `019c85c9c7d3` | 1 | 3 | Only a block-local variable |
 | lookup | `fruitEnum` | `01c75bae015a` | 12 | 45 | Not one declaration |
 | lookup | `InnerTypeOfFunction` | `01d4c740c618` | 1 | 4 | Pass |
-| multi-location | `invalidFormatEndsWith` | `0074a6cb7482` | 1 | 3 | Task ID already selected |
+| lookup | `FirstSchema` | `022edb118982` | 1 | 2 | Only a block-local variable |
+| lookup | `starsMap` | `0241d7fe399b` | 1 | 3 | Only a block-local variable |
+| lookup | `dashMac` | `0242bea8f5e5` | 1 | 5 | Only a block-local variable |
+| lookup | `SafeExtendShape` | `025cf79a273f` | 2 | 4 | Not one declaration |
+| lookup | `BaseError` | `02a4d5cb1bda` | 1 | 12 | Only a block-local variable |
+| lookup | `ConversionContext` | `02a840a43f48` | 1 | 5 | Pass |
+| lookup | `NullSchema` | `02c62016ff8d` | 1 | 2 | Pass |
+| multi-location | `invalidFormatEndsWith` | `0074a6cb7482` | 1 | 3 | Only a block-local variable |
 | multi-location | `ZodMiniGUID` | `00d62bc5bca7` | 2 | 6 | No call line |
-| multi-location | `merged` | `012036b131a1` | 4 | 35 | Outside 5 to 25 lines |
+| multi-location | `merged` | `012036b131a1` | 4 | 35 | Only block-local variables |
 | multi-location | `ZodMiniIPv4` | `01517de32e82` | 2 | 6 | No call line |
-| multi-location | `validatedFunction` | `0196c24c19f5` | 4 | 8 | Pass |
-| multi-location | `finalized` | `019c85c9c7d3` | 1 | 3 | Task ID already selected |
+| multi-location | `validatedFunction` | `0196c24c19f5` | 4 | 8 | Only block-local variables |
+| multi-location | `finalized` | `019c85c9c7d3` | 1 | 3 | Only a block-local variable |
 | multi-location | `fruitEnum` | `01c75bae015a` | 12 | 45 | Outside 5 to 25 lines |
 | multi-location | `InnerTypeOfFunction` | `01d4c740c618` | 1 | 4 | Task ID already selected |
 | multi-location | `FirstSchema` | `022edb118982` | 1 | 2 | Outside 5 to 25 lines |
@@ -491,9 +501,9 @@ Pin: `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`.
 | multi-location | `dashMac` | `0242bea8f5e5` | 1 | 5 | No call line |
 | multi-location | `SafeExtendShape` | `025cf79a273f` | 2 | 4 | Outside 5 to 25 lines |
 | multi-location | `BaseError` | `02a4d5cb1bda` | 1 | 12 | No call line |
-| multi-location | `ConversionContext` | `02a840a43f48` | 1 | 5 | No call line |
-| multi-location | `NullSchema` | `02c62016ff8d` | 1 | 2 | Outside 5 to 25 lines |
-| multi-location | `invalidFuncInstance` | `02dd697b9fb1` | 2 | 4 | Outside 5 to 25 lines |
+| multi-location | `ConversionContext` | `02a840a43f48` | 1 | 5 | Task ID already selected |
+| multi-location | `NullSchema` | `02c62016ff8d` | 1 | 2 | Task ID already selected |
+| multi-location | `invalidFuncInstance` | `02dd697b9fb1` | 2 | 4 | Only block-local variables |
 | multi-location | `invalidFormatStartsWith` | `03153209d875` | 2 | 6 | No call line |
 | multi-location | `error2` | `03b3c28abcc6` | 1 | 7 | No call line |
 | multi-location | `invalidHttpResult` | `043de95361c7` | 1 | 2 | Outside 5 to 25 lines |
@@ -564,12 +574,43 @@ Pin: `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`.
 | multi-location | `ZodMiniBase64URL` | `0c2b7e4a8f8f` | 2 | 6 | No call line |
 | multi-location | `option` | `0c2e8155d432` | 1 | 70 | Outside 5 to 25 lines |
 | multi-location | `handleCodecTxResult` | `0c38d7271181` | 1 | 5 | Pass |
-| clash | `invalidFormatEndsWith` | `0074a6cb7482` | 1 | 3 | Task ID already selected |
+| multi-location | `ArmenianSizable` | `0c48f2939f9c` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `zodUtilities` | `0cbd77856674` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `readonlyArray` | `0d03ffa4a31b` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `invalidIPs` | `0d5585cc5f79` | 1 | 2 | Outside 5 to 25 lines |
+| multi-location | `result4` | `0d6185eb3b4d` | 6 | 18 | Only block-local variables |
+| multi-location | `cloned` | `0de74331f8b2` | 1 | 5 | Only a block-local variable |
+| multi-location | `randomString` | `0e0342b316cb` | 2 | 44 | Outside 5 to 25 lines |
+| multi-location | `readonlyProcessor` | `0e0e6133dbd0` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `UnknownKeysParam` | `0e4007f88598` | 1 | 8 | No call line |
+| multi-location | `processError` | `0e61d5be31c2` | 3 | 15 | Only block-local variables |
+| multi-location | `sizing` | `0e777cecbeae` | 100 | 316 | Outside 5 to 25 lines |
+| multi-location | `maxCheck` | `0e7b566c8487` | 3 | 15 | No call line |
+| multi-location | `sizeZeroResult` | `0e913b5698a0` | 3 | 6 | Only block-local variables |
+| multi-location | `decodedHttp` | `0e99c2270af4` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `jsrJson` | `0ee56a5aabaf` | 1 | 2 | Outside 5 to 25 lines |
+| multi-location | `result3` | `0f1217791370` | 6 | 14 | Only block-local variables |
+| multi-location | `coerce` | `0f52c31256ba` | 1 | 165 | Outside 5 to 25 lines |
+| multi-location | `ZodMiniObject` | `0f53775c066c` | 2 | 34 | Outside 5 to 25 lines |
+| multi-location | `payloadBase64` | `0fc46763a969` | 2 | 4 | Outside 5 to 25 lines |
+| multi-location | `coreMetadataKeys` | `0fe9e3d4a752` | 1 | 2 | Outside 5 to 25 lines |
+| multi-location | `_parse` | `107e7ecca7d5` | 1 | 67 | Outside 5 to 25 lines |
+| multi-location | `_issue` | `10b98a9e187f` | 52 | 350 | Outside 5 to 25 lines |
+| multi-location | `ZodArrayDef` | `10c0945f9e33` | 1 | 5 | No call line |
+| multi-location | `caseInsensitive` | `10d508dd295e` | 2 | 4 | Outside 5 to 25 lines |
+| multi-location | `JSONSchemaGeneratorConstructorParams` | `10dc37447d1c` | 1 | 2 | Outside 5 to 25 lines |
+| multi-location | `SchemaPart` | `10ee9492c61e` | 1 | 2 | Outside 5 to 25 lines |
+| multi-location | `commentEnd` | `112096e2ae89` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `AgeInput1` | `1121392c6fe9` | 1 | 3 | Outside 5 to 25 lines |
+| multi-location | `JSONType` | `1127c265feb2` | 1 | 9 | No call line |
+| multi-location | `shallow` | `112a5d20e84a` | 6 | 32 | Outside 5 to 25 lines |
+| multi-location | `uint32` | `113af8d24880` | 2 | 11 | Pass |
+| clash | `invalidFormatEndsWith` | `0074a6cb7482` | 1 | 3 | Only a block-local variable |
 | clash | `ZodMiniGUID` | `00d62bc5bca7` | 2 | 6 | No call line |
-| clash | `merged` | `012036b131a1` | 4 | 35 | No call line |
+| clash | `merged` | `012036b131a1` | 4 | 35 | Only block-local variables |
 | clash | `ZodMiniIPv4` | `01517de32e82` | 2 | 6 | No call line |
-| clash | `validatedFunction` | `0196c24c19f5` | 4 | 8 | Task ID already selected |
-| clash | `finalized` | `019c85c9c7d3` | 1 | 3 | Task ID already selected |
+| clash | `validatedFunction` | `0196c24c19f5` | 4 | 8 | Only block-local variables |
+| clash | `finalized` | `019c85c9c7d3` | 1 | 3 | Only a block-local variable |
 | clash | `fruitEnum` | `01c75bae015a` | 12 | 45 | No call line |
 | clash | `InnerTypeOfFunction` | `01d4c740c618` | 1 | 4 | Task ID already selected |
 | clash | `FirstSchema` | `022edb118982` | 1 | 2 | Fewer than two declarations |
@@ -577,9 +618,50 @@ Pin: `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`.
 | clash | `dashMac` | `0242bea8f5e5` | 1 | 5 | Fewer than two declarations |
 | clash | `SafeExtendShape` | `025cf79a273f` | 2 | 4 | No call line |
 | clash | `BaseError` | `02a4d5cb1bda` | 1 | 12 | Fewer than two declarations |
-| clash | `ConversionContext` | `02a840a43f48` | 1 | 5 | Fewer than two declarations |
-| clash | `NullSchema` | `02c62016ff8d` | 1 | 2 | Fewer than two declarations |
-| clash | `invalidFuncInstance` | `02dd697b9fb1` | 2 | 4 | Pass |
+| clash | `ConversionContext` | `02a840a43f48` | 1 | 5 | Task ID already selected |
+| clash | `NullSchema` | `02c62016ff8d` | 1 | 2 | Task ID already selected |
+| clash | `invalidFuncInstance` | `02dd697b9fb1` | 2 | 4 | Only block-local variables |
+| clash | `invalidFormatStartsWith` | `03153209d875` | 2 | 6 | Only block-local variables |
+| clash | `error2` | `03b3c28abcc6` | 1 | 7 | Fewer than two declarations |
+| clash | `invalidHttpResult` | `043de95361c7` | 1 | 2 | Fewer than two declarations |
+| clash | `Category` | `043ef9ee88d4` | 17 | 91 | No call line |
+| clash | `returnResult` | `043f43760edb` | 1 | 2 | Fewer than two declarations |
+| clash | `getTabValue` | `048822744ee6` | 1 | 2 | Fewer than two declarations |
+| clash | `preserveUrl` | `04f9baa01adf` | 1 | 4 | Fewer than two declarations |
+| clash | `Strings` | `05101ed7749e` | 5 | 21 | Only block-local variables |
+| clash | `myType` | `052555818058` | 6 | 10 | No call line |
+| clash | `cleanEnum` | `05496aa67fd5` | 1 | 1 | Fewer than two declarations |
+| clash | `MySchema` | `056b0b419d95` | 3 | 10 | No call line |
+| clash | `NodeBase` | `05adcfc1cb60` | 1 | 9 | Fewer than two declarations |
+| clash | `browserEmail` | `05bed38371bc` | 1 | 1 | Fewer than two declarations |
+| clash | `handleExclusiveUnionResults` | `05c36a15e20f` | 1 | 3 | Fewer than two declarations |
+| clash | `zodToXConverters` | `05c96adc6f44` | 1 | 3 | Fewer than two declarations |
+| clash | `valDecCount` | `05df46c64b8c` | 1 | 2 | Fewer than two declarations |
+| clash | `validCidrs` | `062e2435f7ef` | 1 | 2 | Fewer than two declarations |
+| clash | `unionType` | `06351acef5e4` | 1 | 2 | Fewer than two declarations |
+| clash | `parseStr` | `06476b9e827c` | 1 | 2 | Fewer than two declarations |
+| clash | `numberSuite` | `0651435f545e` | 1 | 3 | Fewer than two declarations |
+| clash | `ZodNativeEnumDef` | `067933d92687` | 1 | 2 | Fewer than two declarations |
+| clash | `stringSchemaOptional` | `06aa33b19fa9` | 2 | 4 | No call line |
+| clash | `neverType` | `06aa3cbe98f2` | 1 | 2 | Fewer than two declarations |
+| clash | `element` | `06c1dd650d4d` | 1 | 97 | Fewer than two declarations |
+| clash | `_isoDuration` | `06d435ed6344` | 1 | 4 | Fewer than two declarations |
+| clash | `IsProp` | `06d6b0071e23` | 1 | 1 | Fewer than two declarations |
+| clash | `_nonpositive` | `06f9ccc02837` | 1 | 3 | Fewer than two declarations |
+| clash | `Author` | `071469402a77` | 2 | 4 | Only block-local variables |
+| clash | `probeArgs` | `071d6850f07f` | 1 | 2 | Fewer than two declarations |
+| clash | `wrapper` | `073d37a003a7` | 2 | 16 | Only block-local variables |
+| clash | `foodsError` | `07409406ab13` | 2 | 5 | Only block-local variables |
+| clash | `makeReturnsIssue` | `07589a2c4f62` | 1 | 3 | Fewer than two declarations |
+| clash | `ZodMiniString` | `078cefa457ea` | 2 | 19 | No call line |
+| clash | `partialed` | `07aa3e85f70c` | 2 | 3 | Fewer than two eligible declarations |
+| clash | `_super` | `07de302a8641` | 1 | 2 | Fewer than two declarations |
+| clash | `values` | `07e183372952` | 6 | 404 | Only block-local variables |
+| clash | `nextLen` | `07f9e9c1b009` | 2 | 4 | Only block-local variables |
+| clash | `ValidationErrors` | `081dbe171414` | 1 | 2 | Fewer than two declarations |
+| clash | `lazyProcessor` | `0851e2512862` | 1 | 3 | Fewer than two declarations |
+| clash | `outerSchema` | `08ae51884a97` | 2 | 4 | No call line |
+| clash | `ZodUnion` | `08fbc930dc6a` | 3 | 55 | Pass |
 | Comment or doc | `override` | `000426eff532` | 0 | 78 | Has a hit outside comments or docs |
 | Comment or doc | `visibility` | `000c4f2bdf94` | 0 | 3 | Has a hit outside comments or docs |
 | Comment or doc | `particularly` | `00117fe2e1a7` | 0 | 9 | Has a hit outside comments or docs |
@@ -587,42 +669,58 @@ Pin: `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`.
 | Comment or doc | `Nested` | `0014d7962ddc` | 0 | 2 | Pass |
 | Comment or doc | `primitive` | `00373c5951a3` | 0 | 109 | Has a hit outside comments or docs |
 | Comment or doc | `AugmentFactory` | `005f118a7562` | 0 | 1 | Pass |
-| One-letter variant | `inhalidFormatEndsWith` | `0010fdcf2f35` | 0 | 0 | Pass |
-| One-letter variant | `invalxdFormatEndsWith` | `0029ef486db4` | 0 | 0 | Pass |
+| One-letter variant | `ConversionContexm` | `0054bc6c5061` | 0 | 0 | Pass |
+| One-letter variant | `InnerTypeOfKunction` | `0074ee676e94` | 0 | 0 | Pass |
 | Other corpus | `parse_blast_radius_missing_value_error` | `00025d33a56a` | 0 | 0 | Pass |
+
+**Changes from the original draw**
+
+The prefix-line column counts the regex hits before the scope check. A block-local variable cannot supply a truth declaration.
+
+| Class | Dropped name and key prefix | Reason | New name and key prefix |
+|---|---|---|---|
+| lookup | `invalidFormatEndsWith` (`0074a6cb7482`) | Its only declaration is a `const` inside a test callback. | `ConversionContext` (`02a840a43f48`) |
+| lookup | `finalized` (`019c85c9c7d3`) | Its only declaration is a `const` inside a method. | `NullSchema` (`02c62016ff8d`) |
+| multi-location | `validatedFunction` (`0196c24c19f5`) | All four declaration lines have a `const` inside a test callback. | `uint32` (`113af8d24880`) |
+| clash | `invalidFuncInstance` (`02dd697b9fb1`) | Both declaration lines have a `const` inside a test callback. | `ZodUnion` (`08fbc930dc6a`) |
+| One-letter variant | `inhalidFormatEndsWith` (`0010fdcf2f35`) | Its source name is not a selected lookup. Redraw by key from all selected lookups. | `ConversionContexm` (`0054bc6c5061`) |
+| One-letter variant | `invalxdFormatEndsWith` (`0029ef486db4`) | Its source name is not a selected lookup. Redraw by key from all selected lookups. | `InnerTypeOfKunction` (`0074ee676e94`) |
+
+The three lookup declarations are not functions. No non-function replacement is necessary.
+The multi-location and clash draws skip names with a selected task ID.
+The other-corpus name still has the lowest no-answer key.
 
 **Drawn names and source checks**
 
-- lookup, held out: `invalidFormatEndsWith` `0074a6cb7482c923d701aa4b642629e85bba9d86e6169d32b8185e1b33d85529`.
-  - `packages/zod/src/v4/core/tests/locales/uz.test.ts:57`: ` const invalidFormatEndsWith = z.string().endsWith("xyz").safeParse("invalid-string"); `
-- lookup, held out: `finalized` `019c85c9c7d34491eec914f8d6c1ba708c0558b705619b47f24afa5057a4b273`.
-  - `packages/zod/src/v4/core/to-json-schema.ts:507`: ` const finalized = JSON.parse(JSON.stringify(result)); `
 - lookup, held out: `InnerTypeOfFunction` `01d4c740c61835aa82332859edc9fd40445cc183fe94fd7058953f8e721dd78e`.
-  - `packages/zod/src/v3/types.ts:3812`: ` export type InnerTypeOfFunction< `
-- multi-location, held out: `validatedFunction` `0196c24c19f58412ab640c19612d508e1c69177630c0b4bcb000b2172cb94c2c`.
-  - `packages/zod/src/v3/tests/promise.test.ts:65`: ` const validatedFunction = asyncFunction.implement(async () => { `
-  - `packages/zod/src/v3/tests/promise.test.ts:75`: ` const validatedFunction = asyncFunction.implement(() => { `
-  - `packages/zod/src/v4/classic/tests/promise.test.ts:56`: ` const validatedFunction = asyncFunction.implementAsync(async () => { `
-  - `packages/zod/src/v4/classic/tests/promise.test.ts:66`: ` const validatedFunction = asyncFunction.implementAsync(() => { `
-  - Call line: `packages/zod/src/v3/tests/promise.test.ts:68`: ` await expect(validatedFunction()).resolves.toEqual({ `
+  - `packages/zod/src/v3/types.ts:3812`: `export type InnerTypeOfFunction<`
+- lookup, held out: `ConversionContext` `02a840a43f484acdba7c5f20e545feb66834c9539ef5eb94fc507d667dd22d8c`.
+  - `packages/zod/src/v4/classic/from-json-schema.ts:22`: `interface ConversionContext {`
+- lookup, held out: `NullSchema` `02c62016ff8d1305578f19fd3232424ef869e7637c82792b2e35a4907f8b9625`.
+  - `packages/zod/src/v4/core/json-schema.ts:145`: `export interface NullSchema extends JSONSchema {`
 - multi-location, held out: `handleCodecTxResult` `0c38d727118122c653552fd901befa7282d8a18c88752191ba0ad37788233fcc`.
-  - `packages/zod/src/v4/core/schemas.ts:4122`: ` function handleCodecTxResult(left: ParsePayload, value: any, nextSchema: SomeType, ctx: ParseContextInternal) { `
-  - Call line: `packages/zod/src/v4/core/schemas.ts:4110`: ` return transformed.then((value) => handleCodecTxResult(result, value, def.out, ctx)); `
-- clash, held out: `invalidFuncInstance` `02dd697b9fb1ea11c3532a15a595df6a208bc6bc4780104d567925ed41c67827`.
-  - `packages/zod/src/v3/tests/function.test.ts:116`: ` const invalidFuncInstance = func2.validate((_x) => { `
-  - `packages/zod/src/v3/tests/function.test.ts:128`: ` const invalidFuncInstance = func2.validate((_x) => { `
-  - Call line: `packages/zod/src/v3/tests/function.test.ts:121`: ` invalidFuncInstance("Invalid_input" as any); `
+  - `packages/zod/src/v4/core/schemas.ts:4122`: `function handleCodecTxResult(left: ParsePayload, value: any, nextSchema: SomeType, ctx: ParseContextInternal) {`
+  - Call line: `packages/zod/src/v4/core/schemas.ts:4110`: `return transformed.then((value) => handleCodecTxResult(result, value, def.out, ctx));`
+- multi-location, held out: `uint32` `113af8d248804b65bf7be19f4c984c35372817273a204d884dc3857cb1d31aa6`.
+  - `packages/zod/src/v4/classic/schemas.ts:1170`: `export function uint32(params?: string | core.$ZodCheckNumberFormatParams): ZodUInt32 {`
+  - `packages/zod/src/v4/mini/schemas.ts:602`: `export function uint32(params?: string | core.$ZodCheckNumberFormatParams): ZodMiniNumberFormat {`
+  - Call line: `packages/zod/src/v4/mini/tests/number.test.ts:60`: `const a = z.uint32();`
+- clash, held out: `ZodUnion` `08fbc930dc6af195d5b318db03ea0e8531b10c97a5dad48427cd06d5ccd9c8f8`.
+  - `packages/zod/src/v3/types.ts:2942`: `export class ZodUnion<T extends ZodUnionOptions> extends ZodType<`
+  - `packages/zod/src/v4/classic/schemas.ts:1613`: `export interface ZodUnion<T extends readonly core.SomeType[] = readonly core.$ZodType[]>`
+  - `packages/zod/src/v4/classic/schemas.ts:1619`: `export const ZodUnion: core.$constructor<ZodUnion> = /*@__PURE__*/ core.$constructor("ZodUnion", (inst, def) => {`
+  - Call line: `packages/zod/src/v3/types.ts:3051`: `return new ZodUnion({`
 - No-answer, seen, Comment or doc: `Nested` `0014d7962ddc3a3433dcc753d496ec4e6ef4167a44030f9c463831439ee556e0`.
   - `packages/zod/src/v4/classic/tests/codec.test.ts:186`: ` // Nested schema: object containing a codec as one of its properties, with refinements at all levels `
   - `packages/zod/src/v4/mini/tests/codec.test.ts:189`: ` // Nested schema: object containing a codec as one of its properties, with refinements at all levels `
 - No-answer, seen, Comment or doc: `AugmentFactory` `005f118a75625588dfaeae95436a70b4d68d3ce7fcacacd71ef4cf8fbe49fbdf`.
   - `packages/zod/src/v3/types.ts:2616`: ` // const AugmentFactory = `
-- No-answer, seen, One-letter variant: `inhalidFormatEndsWith` `0010fdcf2f350d101734fada8907ff3ce4706861f83d1953e15f76c5ac1eb2f1`.
-  - Source name: `zod:invalidFormatEndsWith`.
-  - `packages/zod/src/v4/core/tests/locales/uz.test.ts:57`: ` const invalidFormatEndsWith = z.string().endsWith("xyz").safeParse("invalid-string"); `
-- No-answer, seen, One-letter variant: `invalxdFormatEndsWith` `0029ef486db4f12d4746e8aa85083a0107ae4f358fa8d68d62270bf9b05049c8`.
-  - Source name: `zod:invalidFormatEndsWith`.
-  - `packages/zod/src/v4/core/tests/locales/uz.test.ts:57`: ` const invalidFormatEndsWith = z.string().endsWith("xyz").safeParse("invalid-string"); `
+- No-answer, seen, One-letter variant: `ConversionContexm` `0054bc6c5061b8dfd1daa366cc25444d1c1a501692af1b46c64e7cc8596ccca3`.
+  - Source name: `zod:ConversionContext`.
+  - `packages/zod/src/v4/classic/from-json-schema.ts:22`: `interface ConversionContext {`
+- No-answer, seen, One-letter variant: `InnerTypeOfKunction` `0074ee676e94d2a03b038bfcce5f72743ccff5f9c4a0893158b9ec7f2fe1a24f`.
+  - Source name: `zod:InnerTypeOfFunction`.
+  - `packages/zod/src/v3/types.ts:3812`: `export type InnerTypeOfFunction<`
 - No-answer, held out, Other corpus: `parse_blast_radius_missing_value_error` `00025d33a56a132d7645aa94b1e16f7506e9d5b16ede34ced99bed555717958c`.
   - Source name: `skim:parse_blast_radius_missing_value_error`.
   - `crates/rskim/src/cmd/search/temporal_tests.rs:1960`: ` fn parse_blast_radius_missing_value_error() { `
