@@ -54,7 +54,7 @@ pub(super) const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// Why a candidate file is left out of the universe. [`LeftOut::key`] is the
 /// `left_out` key of the JSON output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum LeftOut {
+pub(in crate::cmd) enum LeftOut {
     /// A NUL byte in the first [`BINARY_PROBE_BYTES`] bytes.
     Binary,
     /// The content is not strict UTF-8.
@@ -87,7 +87,7 @@ impl LeftOut {
     ];
 
     /// The name of the reason in the output.
-    pub(super) fn key(self) -> &'static str {
+    pub(in crate::cmd) fn key(self) -> &'static str {
         match self {
             LeftOut::Binary => "binary",
             LeftOut::NotUtf8 => "not_utf8",
@@ -106,11 +106,11 @@ impl LeftOut {
 
 /// How many candidates each [`LeftOut`] reason left out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct LeftOutCounts([u64; LeftOut::ALL.len()]);
+pub(in crate::cmd) struct LeftOutCounts([u64; LeftOut::ALL.len()]);
 
 impl LeftOutCounts {
     /// Count one more candidate under `reason`.
-    pub(super) fn add(&mut self, reason: LeftOut) {
+    pub(in crate::cmd) fn add(&mut self, reason: LeftOut) {
         let slot = &mut self.0[reason.index()];
         *slot = slot.saturating_add(1);
     }
@@ -126,7 +126,7 @@ impl LeftOutCounts {
     }
 
     /// `(reason, count)` for every reason, in output order.
-    pub(super) fn iter(&self) -> impl Iterator<Item = (LeftOut, u64)> + '_ {
+    pub(in crate::cmd) fn iter(&self) -> impl Iterator<Item = (LeftOut, u64)> + '_ {
         LeftOut::ALL.into_iter().map(|r| (r, self.get(r)))
     }
 }
@@ -177,24 +177,24 @@ pub(super) enum CandidateKind {
 
 /// One path of the universe, relative to the root.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Candidate {
-    pub(super) rel: PathBuf,
+pub(in crate::cmd) struct Candidate {
+    pub(in crate::cmd) rel: PathBuf,
     pub(super) kind: CandidateKind,
 }
 
 /// The candidates of a root, sorted in path order, and the candidates the
 /// listing itself left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Listing {
-    pub(super) candidates: Vec<Candidate>,
+pub(in crate::cmd) struct Listing {
+    pub(in crate::cmd) candidates: Vec<Candidate>,
     /// Paths the listing could not offer: an unsafe index path
     /// (`outside_root`) or a walk error (`unreadable`).
-    pub(super) left_out: LeftOutCounts,
+    pub(in crate::cmd) left_out: LeftOutCounts,
 }
 
 /// Why the universe cannot be listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum UniverseError {
+pub(in crate::cmd) enum UniverseError {
     /// The root is in a repository whose index cannot be read. There is no
     /// partial universe: a half-listed repository would answer "no match" for
     /// files it never looked at.
@@ -248,7 +248,10 @@ pub(super) fn list_universe(root: &Path) -> Result<Listing, UniverseError> {
 /// [`UniverseError::GitIndex`] when `root` is in a repository and its index
 /// cannot be opened or read. [`UniverseError::Repository`] when a repository
 /// holds `root` and its state cannot be read.
-pub(super) fn list_universe_with(root: &Path, rules: &RootRules) -> Result<Listing, UniverseError> {
+pub(in crate::cmd) fn list_universe_with(
+    root: &Path,
+    rules: &RootRules,
+) -> Result<Listing, UniverseError> {
     let mut found: BTreeMap<PathBuf, CandidateKind> = BTreeMap::new();
     let mut left_out = LeftOutCounts::default();
 
@@ -417,7 +420,7 @@ fn walk_entries(
 
 /// What reading one candidate gave.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Read {
+pub(in crate::cmd) enum Read {
     /// The text of an admitted file.
     Text(String),
     /// The file is left out, for this reason.
@@ -427,7 +430,7 @@ pub(super) enum Read {
 /// The canonical root and the canonical form of every parent folder of the
 /// candidates, so that each folder is canonicalized once.
 #[derive(Debug)]
-pub(super) struct Containment {
+pub(in crate::cmd) struct Containment {
     canonical_root: PathBuf,
     parents: HashMap<PathBuf, Result<PathBuf, io::ErrorKind>>,
 }
@@ -440,7 +443,7 @@ impl Containment {
     /// # Errors
     ///
     /// The I/O error of canonicalizing `root`.
-    pub(super) fn new(
+    pub(in crate::cmd) fn new(
         root: &Path,
         candidates: &[Candidate],
         pool: &rayon::ThreadPool,
@@ -470,7 +473,7 @@ impl Containment {
     }
 
     /// Read one candidate and admit it or name the reason it is left out.
-    pub(super) fn read(&self, candidate: &Candidate) -> Read {
+    pub(in crate::cmd) fn read(&self, candidate: &Candidate) -> Read {
         if candidate.kind == CandidateKind::Symlink {
             return Read::LeftOut(LeftOut::Symlink);
         }

@@ -27,7 +27,7 @@ mod classifier;
 mod field;
 mod fields;
 mod filter;
-mod gitdir;
+pub(in crate::cmd) mod gitdir;
 pub(crate) mod hooks;
 pub(crate) mod legacy_cache;
 mod matcher;
@@ -38,7 +38,7 @@ mod roles;
 #[path = "run_tests.rs"]
 mod run_tests;
 mod scan;
-mod universe;
+pub(in crate::cmd) mod universe;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

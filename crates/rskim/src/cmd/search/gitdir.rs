@@ -53,7 +53,7 @@ pub(super) type OwnerCheck = fn(&Path) -> bool;
 /// from below, and never reaches the filesystem root from below. A start folder
 /// is never excluded: it can be a ceiling, the home folder or `/` itself.
 #[derive(Debug, Clone)]
-pub(super) struct RootRules {
+pub(in crate::cmd) struct RootRules {
     pub(super) ceilings: Vec<PathBuf>,
     pub(super) home: Option<PathBuf>,
     /// How many absolute entries of `GIT_CEILING_DIRECTORIES` lie past the
@@ -79,7 +79,7 @@ impl Default for RootRules {
 impl RootRules {
     /// The rules of this process: `GIT_CEILING_DIRECTORIES` and the home
     /// folder.
-    pub(super) fn from_env() -> Self {
+    pub(in crate::cmd) fn from_env() -> Self {
         let (ceilings, ceilings_dropped) = std::env::var_os("GIT_CEILING_DIRECTORIES")
             .map(|value| (parse_ceilings(&value), dropped_ceilings(&value)))
             .unwrap_or_default();
@@ -235,17 +235,17 @@ pub(super) fn resolve_git_dir(project_root: &Path) -> Option<PathBuf> {
 
 /// The repository that holds a root.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Repository {
+pub(in crate::cmd) struct Repository {
     /// The top folder of the repository; the root itself when it has a `.git`
     /// entry.
-    pub(super) top: PathBuf,
+    pub(in crate::cmd) top: PathBuf,
     /// The root relative to `top`; empty when the root is `top`.
     pub(super) prefix: PathBuf,
 }
 
 /// What the lookup of the repository that holds a root found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum RepoLookup {
+pub(in crate::cmd) enum RepoLookup {
     /// The root is in this repository.
     Within(Repository),
     /// No repository the search may use holds the root: there is none within
@@ -265,7 +265,7 @@ pub(super) enum RepoLookup {
 /// A repository is `Unresolved` when `root` holds a `.git` entry that cannot be
 /// examined, or when the enclosing repository found has no readable git
 /// directory or `HEAD` file. Only "no repository" gives `Outside`.
-pub(super) fn find_repository(root: &Path, rules: &RootRules) -> RepoLookup {
+pub(in crate::cmd) fn find_repository(root: &Path, rules: &RootRules) -> RepoLookup {
     // `try_exists` tells "absent" from "exists but unreadable": a permission
     // error on `.git` must not trigger the adoption of an enclosing repository.
     match root.join(".git").try_exists() {
