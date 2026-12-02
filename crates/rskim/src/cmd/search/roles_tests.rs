@@ -262,29 +262,36 @@ fn search_uses_a_shared_call_shape_decision() {
 }
 
 #[test]
-fn both_search_assignment_paths_use_the_shared_predicate() {
+fn search_assigns_after_collection_with_one_full_input_predicate() {
     let (production, _) = include_str!("scan.rs")
         .split_once("\n#[cfg(test)]")
         .expect("scan.rs ends with its test module");
-    assert_shared_calls(
-        production,
-        "call_fits_definition",
-        &["collect_lines", "assigned_call_line"],
-    );
+    assert_shared_calls(production, "call_fits_definition", &["collect_lines"]);
 
+    let anchor = "fn call_fits_definition(";
+    assert_eq!(production.matches(anchor).count(), 1);
     let (before, predicate_and_after) = production
-        .split_once("\npub(in crate::cmd) fn call_fits_definition(")
+        .split_once(anchor)
         .expect("scan.rs has the shared predicate");
-    let (_, after) = predicate_and_after
+    let (predicate, after) = predicate_and_after
         .split_once("\n}\n")
         .expect("the shared predicate has a closing brace");
-    let forbidden = "(CallShape::Plain, false) | (CallShape::OwnMember, true)";
-    assert!(
-        !before
+    let signature = predicate.split_once('{').expect("predicate body").0;
+    let compact = |source: &str| -> String {
+        source
             .lines()
-            .chain(after.lines())
             .filter(|line| !line.trim_start().starts_with("//"))
-            .any(|line| line.contains(forbidden)),
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    assert_eq!(
+        compact(signature).replace(",)", ")"),
+        "shape:CallShape,is_method:bool,imports_of_name:u64)->bool"
+    );
+    let forbidden = "(CallShape::Plain,false)|(CallShape::OwnMember,true)";
+    assert!(
+        !compact(before).contains(forbidden) && !compact(after).contains(forbidden),
         "scan.rs repeats the call shape match outside call_fits_definition"
     );
 }

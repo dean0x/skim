@@ -1131,6 +1131,32 @@ fn two_rust_definitions_of_one_name_print_both_and_the_clash_note() {
 }
 
 #[test]
+fn the_clash_note_counts_fitting_and_failing_call_lines_past_the_stored_line_cap() {
+    let repo = SearchRepo::new();
+    // Use several files so each fits the parse bounds but the calls exceed
+    // the 10,000 stored-line quota shared by the files.
+    let calls = "    capped_clash();\n    capped_clash(); other.capped_clash();\n".repeat(1_700);
+    for path in ["a.rs", "b.rs", "c.rs"] {
+        repo.write(
+            path,
+            format!("fn capped_clash() {{}}\nfn run() {{\n{calls}}}\n"),
+        );
+    }
+    repo.track_all();
+
+    let run = repo.search(&["capped_clash"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.lines()
+            .into_iter()
+            .find(|line| line.starts_with("note: ")),
+        Some(
+            "note: 3 definitions of capped_clash; call lines assigned to the one definition in their file: 5100; call lines not split by definition: 5100"
+        )
+    );
+}
+
+#[test]
 fn a_method_and_an_imported_free_function_of_one_name_split_only_the_self_calls() {
     let repo = SearchRepo::new();
     repo.write(

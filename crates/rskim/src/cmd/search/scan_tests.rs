@@ -359,22 +359,21 @@ fn unlabelled_and_non_code_files_keep_no_name_links() {
 fn a_call_fits_only_with_the_right_shape_and_import_rule() {
     use CallShape::{Other, OwnMember, Plain};
 
-    for (shape, is_method, has_import, fits) in [
-        (Some(Plain), false, false, true),
-        (Some(OwnMember), true, true, true),
-        (Some(Plain), true, false, false),
-        (Some(OwnMember), false, false, false),
-        (Some(Other), false, false, false),
-        (Some(Plain), false, true, false),
-        (None, false, true, false),
-        (None, true, true, true),
-        (None, false, false, true),
+    for (is_method, imports, expected) in [
+        (false, 0, [true, false, false]),
+        (false, 1, [false, false, false]),
+        (false, 2, [false, false, false]),
+        (true, 0, [false, true, false]),
+        (true, 1, [false, true, false]),
+        (true, 2, [false, true, false]),
     ] {
-        assert_eq!(
-            call_fits_definition(shape, is_method, has_import),
-            fits,
-            "{shape:?}, is_method={is_method}, has_import={has_import}"
-        );
+        for (shape, fits) in [Plain, OwnMember, Other].into_iter().zip(expected) {
+            assert_eq!(
+                call_fits_definition(shape, is_method, imports),
+                fits,
+                "{shape:?}, is_method={is_method}, imports={imports}"
+            );
+        }
     }
 }
 
@@ -524,13 +523,13 @@ fn the_assigned_count_is_exact_past_the_stored_line_cap() {
     let tree = Tree::new();
     tree.write(
         "a.rs",
-        "fn ping() {}\nfn run() {\n ping(); ping();\n ping();\n ping();\n}\n",
+        "fn ping() {}\nfn run() {\n ping(); ping();\n ping(); other.ping();\n ping();\n other.ping();\n}\n",
     );
     let out = scan(
         &tree,
         &pattern("ping", true),
         Limits {
-            max_stored_lines: 1,
+            max_stored_lines: 2,
             ..Limits::default()
         },
         0,
@@ -538,9 +537,9 @@ fn the_assigned_count_is_exact_past_the_stored_line_cap() {
     let f = file(&out, "a.rs");
     assert_eq!(
         (f.records.len(), f.assigned_calls, f.roles.get(Role::Call)),
-        (1, 3, 3)
+        (2, 2, 4)
     );
-    assert_eq!(assignments(f), [(3, Some(1))]);
+    assert_eq!(assignments(f), [(3, Some(1)), (4, None)]);
 }
 
 #[test]

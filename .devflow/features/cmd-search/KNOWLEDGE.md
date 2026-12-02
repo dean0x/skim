@@ -263,13 +263,14 @@ A Rust macro argument is a flat token tree with no call node. There `is_macro_ar
 The file must have exactly one definition-role line, its retained definition record, and exactly one declaration of the name.
 The callee text must equal that name byte for byte, and the declaration must be callable.
 `roles.rs` uses `decide_call_shape` for the shared shape decision. It returns `Plain`, `OwnMember` or `Other`.
-`scan.rs` uses `call_fits_definition` for both shape fit and the import rule.
+`scan.rs` uses `call_fits_definition(shape, is_method, imports_of_name)` for shape fit and the import rule.
 A plain call needs a non-method and no import-role line for the name in the file.
 A `self.`, `this.` or `Self::` call needs a method. An import does not prevent a method assignment.
-Every call match on a line must fit the same definition. `assigned_call_line` checks each match before the final import count.
-`collect_lines` uses the same predicate to check the final count. It uses `None` because the shapes passed the first check.
+`assigned_call_line` collects the distinct shapes of all call matches on one line. A different callee name rejects the line.
+`collect_lines` uses the final import count to find the shapes that fit. A line gets an assignment only if all its shapes fit.
+A fixed table counts lines per shape mask, even past the stored-line cap.
 Macros, macro arguments, generic calls, `Type::name` and other receivers stay not split.
-Any cut that removes the definition record clears the file's assignments. Counts cover all call lines, past the stored-line cap.
+Any cut that removes the definition record clears the file's assignments.
 There is no scope or container check: another class or impl in the file, or an unseen local name, can make the assignment wrong.
 
 **Word-view name links** use `name_holds_word`: whole tokens, compared with `eq_ignore_ascii_case`.
