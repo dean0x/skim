@@ -340,14 +340,43 @@ fn rejects_orphan_duplicate_and_partial_holders() {
 }
 
 #[test]
-fn refuses_large_holder_truth_and_invalid_holder_names() {
+fn refuses_large_holder_truth() {
     reject(
         &format!("{MULTI}{}", MODULE.repeat(2049)),
         "holder count exceeds cap",
     );
+}
+
+#[test]
+fn accepts_a_typescript_holder_name_with_a_dollar_sign() {
+    let data = format!("{MULTI}{METHOD}{MODULE}")
+        .replace("src.py", "src.ts")
+        .replace("method", "$ZodCheckIncludes");
+    fixture(&data, |path, spec, golden| {
+        TaskFile::load(path, spec, golden).unwrap();
+    });
+}
+
+#[test]
+fn refuses_invalid_holder_names() {
+    for name in [
+        "",
+        "9name",
+        "two words",
+        "two-words",
+        "café",
+        &"a".repeat(129),
+    ] {
+        let holder = METHOD.replace("method", name);
+        reject(&format!("{MULTI}{holder}{MODULE}"), "invalid holder name");
+    }
+}
+
+#[test]
+fn refuses_a_task_query_with_a_dollar_sign() {
     reject(
-        &format!("{MULTI}{}{MODULE}", METHOD.replace("method", "-method")),
-        "invalid holder name",
+        &MULTI.replace("\"target\"", "\"$target\""),
+        "invalid task query",
     );
 }
 
