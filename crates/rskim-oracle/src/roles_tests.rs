@@ -532,6 +532,79 @@ fn last_holder_line_excludes_a_trailing_newline() {
     );
 }
 
+const JS_FAMILY: [OracleLang; 3] = [
+    OracleLang::JavaScript,
+    OracleLang::Tsx,
+    OracleLang::TypeScript,
+];
+
+#[test]
+fn js_family_top_level_arrow_const_holds_calls_but_file_scope_does_not() {
+    let source = "const run = () => {\n    start();\n};\nfinish();\n";
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            source,
+            &[("start", 2, 4, Some(("run", 1, 3))), ("finish", 4, 0, None)],
+        );
+    }
+}
+
+#[test]
+fn js_family_block_local_variables_never_hold_calls() {
+    let source = concat!(
+        "function outer() {\n",
+        "    function inner() {\n",
+        "        const local = task();\n",
+        "    }\n",
+        "}\n",
+        "{\n",
+        "    const local = setup();\n",
+        "}\n",
+    );
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            source,
+            &[
+                ("task", 3, 22, Some(("inner", 2, 4))),
+                ("setup", 7, 18, None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn js_family_class_holds_field_calls_and_method_holds_its_calls() {
+    let source =
+        "class Widget {\n    field = configure();\n    run() {\n        step();\n    }\n}\n";
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            source,
+            &[
+                ("configure", 2, 12, Some(("Widget", 1, 6))),
+                ("step", 4, 8, Some(("run", 3, 5))),
+            ],
+        );
+    }
+}
+
+#[test]
+fn typescript_and_tsx_enums_hold_calls_but_type_aliases_do_not() {
+    let source = "type Shape = { [key()]: string };\nenum Flag { Active = enable() }\n";
+    for lang in [OracleLang::TypeScript, OracleLang::Tsx] {
+        assert_call_sites(
+            lang,
+            source,
+            &[
+                ("key", 1, 16, None),
+                ("enable", 2, 21, Some(("Flag", 2, 2))),
+            ],
+        );
+    }
+}
+
 // ============================================================================
 // Registry: compilation, files on disk, grammar identity
 // ============================================================================
@@ -548,13 +621,10 @@ fn there_is_one_query_for_each_role_and_language() {
         .map(|q| (q.role.file_stem(), q.lang.as_str()))
         .collect();
     assert_eq!(keys.len(), ROLE_QUERIES.len());
-    for role in ["definition", "call", "import"] {
+    for role in ["definition", "call", "holder", "import"] {
         for lang in OracleLang::ALL {
             assert!(keys.contains(&(role, lang.as_str())), "{role}.{lang}");
         }
-    }
-    for lang in [OracleLang::Go, OracleLang::Python, OracleLang::Rust] {
-        assert!(keys.contains(&("holder", lang.as_str())), "holder.{lang}");
     }
 }
 
