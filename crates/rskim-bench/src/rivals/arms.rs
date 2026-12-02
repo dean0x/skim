@@ -98,9 +98,10 @@ impl Arm {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Class {
+    // Match the lexical order of the report labels for stable task row order.
+    Clash,
     Lookup,
     Multi,
-    Clash,
     NoAnswer,
 }
 impl Class {

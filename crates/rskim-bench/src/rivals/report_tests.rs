@@ -7,7 +7,7 @@ use crate::rivals::{
 fn case(query: &str) -> Case {
     Case {
         split: "seen",
-        class: "multi-location",
+        class: Class::Multi,
         corpus: "skim".into(),
         query: query.into(),
     }
@@ -276,6 +276,99 @@ fn missing_duplicate_or_unselected_trials_fail_closed() {
             .map(|e| e.to_string()),
         Some("trial for unregistered arm or task".into())
     );
+}
+
+fn fff_metadata(cases: &[Case]) -> Provenance {
+    let mut provenance = Provenance::default();
+    provenance
+        .record_rival(
+            ToolPins::load()
+                .unwrap()
+                .pin(ToolArm::Fff, Platform::LinuxX86_64),
+        )
+        .unwrap();
+    provenance.cases.extend(cases.iter().cloned());
+    provenance
+}
+
+#[test]
+fn report_marks_unsupported_pairs_without_trials_or_templates() {
+    let multi = case("match_me");
+    let provenance = fff_metadata(&[
+        multi.clone(),
+        Case {
+            class: Class::Clash,
+            ..case("clash")
+        },
+        Case {
+            class: Class::NoAnswer,
+            ..case("absent")
+        },
+    ]);
+    let report = Report::new(
+        provenance,
+        vec![trial(
+            &multi,
+            Arm::Fff,
+            Ok(score(1., HolderScore::Unavailable)),
+            1,
+        )],
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["seen"]["multi-location"]["fff"]["n"], 1);
+    for split in ["seen", "held_out"] {
+        for class in ["clash", "no-answer"] {
+            assert_eq!(json[split][class]["fff"]["note"], "not supported");
+            assert_eq!(json[split][class]["fff"]["n"], 0);
+        }
+    }
+    let templates: Vec<_> = json["templates"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .filter(|key| key.starts_with("fff / "))
+        .collect();
+    assert_eq!(
+        templates,
+        [
+            "fff / lookup / Python",
+            "fff / lookup / Rust",
+            "fff / lookup / TypeScript",
+            "fff / multi-location / Python",
+            "fff / multi-location / Rust",
+            "fff / multi-location / TypeScript",
+        ]
+    );
+    let md = report.to_markdown();
+    assert_eq!(
+        md.lines()
+            .filter(|line| *line == "| fff | not supported (n 0) | 0 | (n 0) |")
+            .count(),
+        4
+    );
+    assert!(md.contains("- fff: fff is INFO only. Clash and no-answer are not supported."));
+}
+
+#[test]
+fn report_rejects_a_trial_for_each_unsupported_class() {
+    for class in [Class::Clash, Class::NoAnswer] {
+        let task = Case {
+            class,
+            ..case("stray")
+        };
+        let provenance = fff_metadata(std::slice::from_ref(&task));
+        let result = Report::new(
+            provenance,
+            vec![trial(&task, Arm::Fff, Err(ArmError::Timeout), 1)],
+        );
+        assert_eq!(
+            result.err().map(|err| err.to_string()).as_deref(),
+            Some("trial for unsupported arm class")
+        );
+    }
 }
 
 #[test]
