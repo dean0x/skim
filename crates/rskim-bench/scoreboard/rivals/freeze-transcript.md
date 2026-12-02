@@ -1008,3 +1008,97 @@ Use the seen call sites from the golden file, not every grep hit.
 | `redirect` | `tests/test_testing.py` | 144 → `index` 142–144 |
 
 All 43 call sites have a span holder. All other tasks have no frozen call sites.
+
+### zod
+
+Use `PIN=bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5` and the Zod corpus as `<clone>`.
+Both the pin and `HEAD` resolve to that SHA.
+Use the environment in **Git commands**.
+
+```sh
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -cwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -nwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' show "${PIN}:$PATH_IN_CORPUS"
+```
+
+The sum from `-cwF` equals the line count from `-nwF` for each name.
+Zero hits gives exit 1. All other entries give exit 0.
+Use the path in each row for `show`. All ranges include both end lines.
+A declaration span starts at its signature or `export const` and ends with its body or initializer.
+The golden `nullProcessor` span includes the whole `export const` statement at lines 114–122 of `packages/zod/src/v4/core/json-schema-processors.ts`.
+
+#### New tasks
+
+| `NAME` | Class and split | Hits | Hand read |
+|---|---|---:|---|
+| `InnerTypeOfFunction` | Lookup, held out | 4 | `packages/zod/src/v3/types.ts:3812–3815` is the type alias. Lines 3820, 3928 and 3937 use it as a type. |
+| `ConversionContext` | Lookup, held out | 5 | `packages/zod/src/v4/classic/from-json-schema.ts:22–29` is the interface. Lines 121, 146, 533 and 649 use its type. |
+| `NullSchema` | Lookup, held out | 2 | `packages/zod/src/v4/core/json-schema.ts:145–147` is the interface. Line 8 uses it in a union type. |
+| `handleCodecTxResult` | Multi-location, held out | 5 | `packages/zod/src/v4/core/schemas.ts:4122` is the definition. Lines 4110, 4112, 4116 and 4118 call it. |
+| `uint32` | Multi-location, held out | 11 | Two functions, one source call and eight other lines. See the file checks below. |
+| `ZodUnion` | Clash, held out | 55 | Three definitions and two calls. See the file checks below. |
+| `Nested` | No-answer, seen | 2 | Comment or doc. Both hits are comments: `packages/zod/src/v4/classic/tests/codec.test.ts:186` and `packages/zod/src/v4/mini/tests/codec.test.ts:189`. |
+| `AugmentFactory` | No-answer, seen | 1 | Comment or doc. `packages/zod/src/v3/types.ts:2616` is a comment, not a `const` declaration. |
+| `ConversionContexm` | No-answer, seen | 0 | One-letter variant. Replace the final `t` of `ConversionContext` with `m`. Show `packages/zod/src/v4/classic/from-json-schema.ts:22`. |
+| `InnerTypeOfKunction` | No-answer, seen | 0 | One-letter variant. Replace `F` in `InnerTypeOfFunction` with `K`. Show `packages/zod/src/v3/types.ts:3812`. |
+| `parse_blast_radius_missing_value_error` | No-answer, held out | 0 | Other corpus. Use the same commands with the skim clone and pin `b8a0a79463382347820f1c2572bde37b68e87c76`. It has one hit, a declaration in `crates/rskim/src/cmd/search/temporal_tests.rs:1960`. This name has the lowest no-answer key. |
+
+| `uint32` path | Hits | Hand read |
+|---|---:|---|
+| `packages/docs/content/v4/index.mdx` | 1 | Line 727 is a code example in the docs. |
+| `packages/zod/src/v4/classic/schemas.ts` | 2 | Comment at 1168 and function at 1170. |
+| `packages/zod/src/v4/core/api.ts` | 1 | String literal at 666. |
+| `packages/zod/src/v4/core/checks.ts` | 1 | String literal type at 244. |
+| `packages/zod/src/v4/core/util.ts` | 1 | Object key at 591. |
+| `packages/zod/src/v4/core/zsf.ts` | 1 | String literal type at 21. |
+| `packages/zod/src/v4/mini/schemas.ts` | 2 | Comment at 599 and function at 602. |
+| `packages/zod/src/v4/mini/tests/number.test.ts` | 2 | Test name string at 59 and call at 60. |
+
+| `ZodUnion` path | Hits | Hand read |
+|---|---:|---|
+| `packages/docs-v3/CHANGELOG.md`, `packages/docs-v3/MIGRATION.md`, `packages/docs-v3/blog/clerk-fellowship.md`, `packages/docs/content/blog/clerk-fellowship.mdx`, `packages/docs/content/packages/core.mdx` | 7 | Prose and examples. |
+| `packages/zod/src/v3/tests/firstparty.test.ts` | 1 | Enum reference at 40. |
+| `packages/zod/src/v3/types.ts` | 11 | Class at 2942 and constructor call at 3051. Line 461 calls `create`, not `ZodUnion`. Line 4974 is an enum member. |
+| `packages/zod/src/v4/classic/schemas.ts` | 13 | Interface at 1613, constructor value at 1619 and constructor call at 1630. Lines 1620, 1645 and 1679 call `init`, not `ZodUnion`. |
+| `packages/zod/src/v4/classic/tests/assignability.test.ts`, `packages/zod/src/v4/classic/tests/recursive-types.test.ts` | 7 | Comments and type references. |
+| `packages/zod/src/v4/core/api.ts`, `packages/zod/src/v4/core/json-schema-processors.ts`, `packages/zod/src/v4/core/schemas.ts` | 13 | Comments, types and calls to `init`. Whole-word hits include `$ZodUnion`. The leading `$` makes it a different identifier. |
+| `packages/zod/src/v4/mini/schemas.ts`, `packages/zod/src/v4/mini/tests/assignability.test.ts` | 3 | A call to `init`, a comment and a type reference. |
+
+The v3 call constructs the v3 class. The v4 call uses the v4 `const` value, not the interface.
+Use `split = "exact"` and assign the two calls to those value declarations.
+
+#### Holders
+
+Set `NAME` to each query below. Use both grep commands above and use each row's path for `show`.
+For seen tasks, use the golden call sites, not every grep hit.
+The first line of each span below is its name line.
+
+| Task | `NAME` | Whole-word hits | Holder rows |
+|---|---|---:|---:|
+| `zod-R01` | `mergeDefs` | 10 | 9 |
+| `zod-R02` | `shallowClone` | 9 | 7 |
+| `zod-R03` | `escapeRegex` | 9 | 7 |
+| `zod-D01` | `mergeValues` | 8 | 6 |
+| `handleCodecTxResult` | `handleCodecTxResult` | 5 | 4 |
+| `uint32` | `uint32` | 11 | 1 |
+| `ZodUnion` | `ZodUnion` | 55 | 2 |
+
+| Task | `PATH_IN_CORPUS` | Hand read: call line → holder name and range |
+|---|---|---|
+| `zod-R01` | `packages/zod/src/v4/classic/schemas.ts` | 258 → `check` 255–268. This is an object method. |
+| `zod-R01` | `packages/zod/src/v4/core/util.ts` | 313 → `cloneDef` 312–314; 610 → `pick` 601–628; 639 → `omit` 630–657; 677 → `extend` 659–685; 691 → `safeExtend` 687–699; 705 → `merge` 701–718; 732 → `partial` 720–770; 777 → `required` 772–810. |
+| `zod-R02` | `packages/zod/src/v4/classic/schemas.ts` | 2228 → `defaultValue` 2227–2229; 2258 → `defaultValue` 2257–2259. Use the getters, not the outer functions. |
+| `zod-R02` | `packages/zod/src/v4/classic/tests/index.test.ts` | 864 and 880 → `module`. The test callback has no name. The local variables are not definitions. |
+| `zod-R02` | `packages/zod/src/v4/core/api.ts` | 1478 → `defaultValue` 1477–1479. |
+| `zod-R02` | `packages/zod/src/v4/mini/schemas.ts` | 1483 → `defaultValue` 1482–1484; 1509 → `defaultValue` 1508–1510. |
+| `zod-R03` | `packages/zod/src/v4/core/checks.ts` | 969 → `$ZodCheckIncludes` 964–991; 1014 → `$ZodCheckStartsWith` 1009–1035; 1058 → `$ZodCheckEndsWith` 1053–1079. The constructor callbacks have no names. |
+| `zod-R03` | `packages/zod/src/v4/core/regexes.ts` | 70 → `mac` 69–72. The top-level `const` names the arrow function. |
+| `zod-R03` | `packages/zod/src/v4/core/schemas.ts` | 3230 → `$ZodEnum` 3220–3248; 3287 → `$ZodLiteral` 3274–3306; 4309 → `$ZodTemplateLiteral` 4288–4344. Use the named constructor values, not the callbacks. |
+| `zod-D01` | `packages/zod/src/v3/types.ts` | 3253 and 3270 → `mergeValues` 3241–3285; 3302 → `_parse` 3292–3345. The local `handleParsed` arrow function is not a definition. |
+| `zod-D01` | `packages/zod/src/v4/core/schemas.ts` | 2514 and 2535 → `mergeValues` 2495–2551; 2589 → `handleIntersectionResults` 2553–2597. |
+| `handleCodecTxResult` | `packages/zod/src/v4/core/schemas.ts` | 4110, 4112, 4116 and 4118 → `handleCodecAResult` 4098–4120. The two `then` callbacks have no names. |
+| `uint32` | `packages/zod/src/v4/mini/tests/number.test.ts` | 60 → `module`. Neither the callback nor the local `const` is a definition. |
+| `ZodUnion` | `packages/zod/src/v3/types.ts` | 3051 → `ZodUnion` 2942–3057. `static create` is a class field, not a method declaration. |
+| `ZodUnion` | `packages/zod/src/v4/classic/schemas.ts` | 1630 → `union` 1626–1635. |
+
+All 36 frozen call sites have holders: 33 spans and three `module` values. All other Zod tasks have no frozen call sites.
