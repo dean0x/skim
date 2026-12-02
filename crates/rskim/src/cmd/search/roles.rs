@@ -31,10 +31,11 @@ use std::ops::Range;
 use rskim_core::{
     AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
 };
-use tree_sitter::{Node, Tree};
+use tree_sitter::{Node, Tree, TreeCursor};
 
 use super::classifier::{classify_data_format, classify_tree};
 use super::field::SearchField;
+use super::scan::MAX_NAME_BYTES;
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
 /// identifier to a call node.
@@ -253,6 +254,40 @@ impl<T> Default for NameScan<T> {
     }
 }
 
+#[allow(dead_code, reason = "consumer is skim graph, PR B")]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct CallSite {
+    pub(super) name: Range<usize>,
+    pub(super) line: u32,
+    /// Zero-based byte offset in the line, as in search.
+    pub(super) column: usize,
+    pub(super) shape: CallShape,
+    /// The macro namespace, not an ordinary call inside a macro's arguments.
+    pub(super) is_macro: bool,
+    pub(super) macro_argument: bool,
+    pub(super) below_import: bool,
+    /// Index in `CallSites::Complete::declarations`.
+    pub(super) holder: Option<usize>,
+}
+
+#[allow(dead_code, reason = "consumer is skim graph, PR B")]
+pub(super) struct GraphDeclaration<'a> {
+    pub(super) declaration: &'a Declaration,
+    pub(super) callable: bool,
+    pub(super) is_method: bool,
+    holds_sites: bool,
+}
+
+#[allow(dead_code, reason = "consumer is skim graph, PR B")]
+pub(super) enum CallSites<'a> {
+    Complete {
+        sites: Vec<CallSite>,
+        declarations: Vec<GraphDeclaration<'a>>,
+        long_names: u64,
+    },
+    Truncated,
+}
+
 /// What the rules read from one labelled file.
 pub(super) struct Labels {
     parts: Parts,
@@ -263,6 +298,12 @@ enum Parts {
     Text,
     /// Markdown and the data formats: the classifier fields only.
     Fields(Vec<(Range<usize>, SearchField)>),
+    /// A code file for graph: no search name index or classifier fields.
+    Graph {
+        lang: Language,
+        tree: Tree,
+        decls: Vec<Declaration>,
+    },
     /// A code file: syntax tree, declarations and classifier fields.
     Code {
         lang: Language,
@@ -275,6 +316,53 @@ enum Parts {
 }
 
 impl Labels {
+    /// Parse and collect declarations without the search classifier or name index.
+    #[allow(dead_code, reason = "consumer is skim graph, PR B")]
+    pub(super) fn for_graph(source: &str, lang: Language, ext: &str) -> Result<Self, Unlabelled> {
+        let mut parser =
+            Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
+        let tree = parser.parse(source).map_err(|_| Unlabelled::ParseFailed)?;
+        let scan = declarations(&tree, source, lang);
+        if scan.truncated {
+            return Err(Unlabelled::WalkCap);
+        }
+        Ok(Self {
+            parts: Parts::Graph {
+                lang,
+                tree,
+                decls: scan.decls,
+            },
+        })
+    }
+
+    /// Extract calls from the same source passed to `for_graph`.
+    #[allow(dead_code, reason = "consumer is skim graph, PR B")]
+    pub(super) fn call_sites(&self, source: &str, max_calls: usize) -> CallSites<'_> {
+        let Parts::Graph { lang, tree, decls } = &self.parts else {
+            return CallSites::Complete {
+                sites: Vec::new(),
+                declarations: Vec::new(),
+                long_names: 0,
+            };
+        };
+        // Evaluate callable_kind and is_method once per declaration, before the cursor walk.
+        let declarations = decls
+            .iter()
+            .map(|decl| GraphDeclaration {
+                declaration: decl,
+                callable: callable_kind(decl, *lang, tree),
+                is_method: is_method(decl, *lang, tree),
+                // With one declaration, the core holder rule tests eligibility in O(1).
+                holds_sites: enclosing_declaration(
+                    std::slice::from_ref(decl),
+                    decl.byte_range.start,
+                )
+                .is_some(),
+            })
+            .collect();
+        walk_call_sites(tree, source, *lang, declarations, max_calls)
+    }
+
     /// Labels for a file with no grammar: every hit is `text`.
     pub(super) fn text() -> Self {
         Labels { parts: Parts::Text }
@@ -484,7 +572,7 @@ impl Labels {
             Parts::Code { decls, .. } => {
                 decls.iter().filter(|decl| is_name(&decl.name)).count() as u64
             }
-            Parts::Text | Parts::Fields(_) => 0,
+            Parts::Text | Parts::Fields(_) | Parts::Graph { .. } => 0,
         }
     }
 
@@ -519,7 +607,7 @@ impl Labels {
     /// order of this module. `partial` is not decided here.
     pub(super) fn role(&self, range: &Range<usize>) -> Role {
         match &self.parts {
-            Parts::Text => Role::Text,
+            Parts::Text | Parts::Graph { .. } => Role::Text,
             Parts::Fields(fields) => match field_at(fields, range.start) {
                 SearchField::Comment => Role::Comment,
                 SearchField::StringLiteral => Role::StringLit,
@@ -574,6 +662,220 @@ impl Labels {
         Some((row_to_line(decl.first_row), row_to_line(decl.last_row)))
     }
 }
+
+// BEGIN GRAPH CURSOR WALK
+#[derive(Default)]
+struct MacroTokens<'tree> {
+    previous: Option<Node<'tree>>,
+    before_previous: Option<&'static str>,
+}
+
+impl<'tree> MacroTokens<'tree> {
+    fn advance(&mut self, node: Node<'tree>) -> Option<Node<'tree>> {
+        let previous = self.previous.replace(node);
+        let before_previous = self.before_previous.take();
+        self.before_previous = previous.map(|token| token.kind());
+        previous.filter(|token| {
+            token.kind() == "identifier" && macro_argument_tokens(before_previous, node)
+        })
+    }
+}
+
+struct CallFrame<'tree> {
+    import_depth: Option<usize>,
+    macro_tokens: Option<MacroTokens<'tree>>,
+}
+
+struct PendingCall<'tree> {
+    token: Node<'tree>,
+    shape: CallShape,
+    is_macro: bool,
+}
+
+fn walk_call_sites<'a>(
+    tree: &Tree,
+    source: &str,
+    lang: Language,
+    declarations: Vec<GraphDeclaration<'a>>,
+    max_calls: usize,
+) -> CallSites<'a> {
+    let cap = AstWalkConfig::default();
+    let mut cursor = tree.walk();
+    let mut frames: Vec<CallFrame<'_>> = Vec::with_capacity(cap.max_depth as usize);
+    let mut pending = Vec::new();
+    let mut holders = OpenDeclarations::default();
+    let mut sites = Vec::new();
+    let mut long_names = 0;
+    let kinds = call_kinds(lang);
+    let assign = assignment_language(lang);
+    for _ in 0..cap.max_nodes {
+        let node = cursor.node();
+        let depth = frames.len();
+        if depth >= cap.max_depth as usize {
+            break;
+        }
+        let import_depth = if is_import_node(node, lang) {
+            Some(depth)
+        } else {
+            frames.last().and_then(|frame| frame.import_depth)
+        };
+        let in_import = import_depth.is_some_and(|import| depth - import < MAX_IMPORT_HOPS);
+
+        // A Rust token_tree stores a macro argument call as adjacent siblings.
+        // When the cursor enters the argument list, the previous two tokens
+        // identify the call without a second cursor or a reverse sibling scan.
+        let macro_token = frames
+            .last_mut()
+            .and_then(|frame| frame.macro_tokens.as_mut())
+            .and_then(|tokens| tokens.advance(node));
+        let macro_call = macro_token.map(|token| PendingCall {
+            token,
+            shape: CallShape::Other,
+            is_macro: false,
+        });
+        // Resolve the call now, but emit it when the cursor visits the token.
+        // A call in the receiver may occur before this call's callee.
+        if let Some((_, field)) = kinds.iter().find(|(kind, _)| *kind == node.kind())
+            && let Some(call) = pending_call(node, field, source, lang, assign)
+        {
+            pending.push(call);
+        }
+        let tree_call = if pending.last().is_some_and(|call| call.token == node) {
+            pending.pop()
+        } else {
+            None
+        };
+        for (call, macro_argument) in [(macro_call, true), (tree_call, false)] {
+            let Some(call) = call else { continue };
+            let name = call.token.byte_range();
+            let Some(text) = source.get(name.clone()).filter(|text| !text.is_empty()) else {
+                continue;
+            };
+            if text.len() > MAX_NAME_BYTES {
+                long_names += 1;
+                continue;
+            }
+            if sites.len() == max_calls {
+                return CallSites::Truncated;
+            }
+            let point = call.token.start_position();
+            sites.push(CallSite {
+                holder: holders.at(&declarations, name.start),
+                name,
+                line: row_to_line(point.row),
+                column: point.column,
+                shape: call.shape,
+                is_macro: call.is_macro,
+                macro_argument,
+                below_import: in_import,
+            });
+        }
+        let frame = CallFrame {
+            import_depth,
+            macro_tokens: (lang == Language::Rust && node.kind() == "token_tree")
+                .then(MacroTokens::default),
+        };
+        if !advance_call_cursor(&mut cursor, &mut frames, frame) {
+            return CallSites::Complete {
+                sites,
+                declarations,
+                long_names,
+            };
+        }
+    }
+    // A complete declaration scan must have admitted this same bounded tree.
+    CallSites::Truncated
+}
+
+fn advance_call_cursor<'tree>(
+    cursor: &mut TreeCursor<'tree>,
+    frames: &mut Vec<CallFrame<'tree>>,
+    frame: CallFrame<'tree>,
+) -> bool {
+    if cursor.goto_first_child() {
+        frames.push(frame);
+        return true;
+    }
+    for _ in 0..=frames.len() {
+        if cursor.goto_next_sibling() {
+            return true;
+        }
+        if !cursor.goto_parent() {
+            return false;
+        }
+        frames.pop();
+    }
+    false
+}
+
+fn pending_call<'tree>(
+    call: Node<'tree>,
+    field: &str,
+    source: &str,
+    lang: Language,
+    assign: bool,
+) -> Option<PendingCall<'tree>> {
+    let candidate = call
+        .child_by_field_name(field)
+        .or_else(|| call.named_child(0))?;
+    let mut token = candidate;
+    // One hop is from the call to the candidate. Each later hop crosses one wrapper.
+    for hop in 1..=MAX_CALLEE_HOPS {
+        let child = (0..token.named_child_count())
+            .filter_map(|index| token.named_child(index))
+            .find(|child| passes_through(token, *child));
+        if let Some(child) = child {
+            token = child;
+            continue;
+        }
+        if !is_identifier(token) || token.is_missing() {
+            return None;
+        }
+        let shape = if assign && hop <= 2 {
+            decide_call_shape(call, field, candidate, token, source, lang)
+        } else {
+            CallShape::Other
+        };
+        return Some(PendingCall {
+            token,
+            shape,
+            is_macro: call.kind() == "macro_invocation",
+        });
+    }
+    None
+}
+
+#[derive(Default)]
+struct OpenDeclarations {
+    next: usize,
+    open: Vec<usize>,
+}
+
+impl OpenDeclarations {
+    /// Each declaration enters and leaves the stack at most once. Source
+    /// order places the innermost eligible declaration last, even at ties.
+    fn at(&mut self, declarations: &[GraphDeclaration<'_>], byte: usize) -> Option<usize> {
+        for _ in 0..self.open.len() {
+            let index = *self.open.last()?;
+            if declarations[index].declaration.byte_range.end > byte {
+                break;
+            }
+            self.open.pop();
+        }
+        for (index, decl) in declarations.iter().enumerate().skip(self.next) {
+            let range = &decl.declaration.byte_range;
+            if range.start > byte {
+                break;
+            }
+            self.next = index + 1;
+            if decl.holds_sites && range.end > byte {
+                self.open.push(index);
+            }
+        }
+        self.open.last().copied()
+    }
+}
+// END GRAPH CURSOR WALK
 
 fn row_to_line(row: usize) -> u32 {
     u32::try_from(row.saturating_add(1)).unwrap_or(u32::MAX)
@@ -754,17 +1056,19 @@ fn is_callee(node: Node<'_>, lang: Language) -> bool {
 /// rule reads tokens, not syntax, so token soup inside a `macro_rules!` body
 /// (a pattern or a template that only looks like a call) can also match.
 fn is_macro_argument_callee(node: Node<'_>) -> bool {
-    const DEFINITION_KEYWORDS: [&str; 6] = ["fn", "struct", "enum", "union", "trait", "type"];
     if node.kind() != "identifier" || node.parent().is_none_or(|p| p.kind() != "token_tree") {
         return false;
     }
-    let opens_with_paren = node.next_sibling().is_some_and(|next| {
-        next.kind() == "token_tree" && next.child(0).is_some_and(|open| open.kind() == "(")
-    });
-    let after_definition_keyword = node
-        .prev_sibling()
-        .is_some_and(|prev| DEFINITION_KEYWORDS.contains(&prev.kind()));
-    opens_with_paren && !after_definition_keyword
+    node.next_sibling().is_some_and(|next| {
+        macro_argument_tokens(node.prev_sibling().map(|prev| prev.kind()), next)
+    })
+}
+
+fn macro_argument_tokens(before: Option<&str>, after: Node<'_>) -> bool {
+    const DEFINITION_KEYWORDS: [&str; 6] = ["fn", "struct", "enum", "union", "trait", "type"];
+    after.kind() == "token_tree"
+        && after.child(0).is_some_and(|open| open.kind() == "(")
+        && !before.is_some_and(|kind| DEFINITION_KEYWORDS.contains(&kind))
 }
 
 /// Whether `child` is the part of `wrapper` that names the thing: the part a

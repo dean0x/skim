@@ -21,7 +21,9 @@ use rskim_oracle::roles::{RoleSites, role_sites};
 use rskim_oracle::structural::OracleLang;
 
 use super::{
-    Labelling, Labels, Role, Unlabelled, declaration_keywords, has_declaration_keyword, is_partial,
+    CallShape, CallSite, CallSites, Holder, Labelling, Labels, Parts, Role, Unlabelled,
+    below_import, declaration_keywords, has_declaration_keyword, is_callee, is_identifier,
+    is_macro_argument_callee, is_partial, node_at,
 };
 
 #[test]
@@ -610,6 +612,212 @@ fn fixtures() -> Vec<Fixture> {
         ),
         fixture("go", OracleLang::Go, Language::Go, "go", GO),
     ]
+}
+
+#[test]
+fn graph_call_sites_match_per_identifier_search_rules() {
+    let mut saw_import_call = false;
+    let mut saw_macro_argument = false;
+    for fixture in fixtures() {
+        let mut source = fixture.source.to_owned();
+        source.push_str(match fixture.lang {
+            Language::Rust => {
+                "fn outer() { fn inner() { ping(); self.ping(); Self::ping(); } wrap!(ping(), a::ping(), x.ping(), fn skip(), name!()); }\n"
+            }
+            Language::TypeScript => {
+                "const arrow = () => ping();\nfunction outer() { const local = () => ping(); const café = ping(); }\nfactory().load(); this.load();\n"
+            }
+            Language::JavaScript => "import 'mod' with { type: probe() };\nafter();\n",
+            _ => "",
+        });
+        let labels = Labels::new(&source, fixture.lang, fixture.ext).unwrap();
+        let graph = Labels::for_graph(&source, fixture.lang, fixture.ext).unwrap();
+        let CallSites::Complete {
+            sites,
+            declarations,
+            long_names,
+        } = graph.call_sites(&source, usize::MAX)
+        else {
+            panic!("fixture was cut: {}", fixture.label);
+        };
+        assert_eq!(long_names, 0);
+        let mut actual = BTreeMap::new();
+        for site in sites {
+            let CallSite {
+                name,
+                line,
+                column,
+                shape,
+                macro_argument,
+                below_import,
+                holder,
+                ..
+            } = site;
+            let holder = holder.map(|index| {
+                let decl = declarations[index].declaration;
+                Holder {
+                    name: decl.name.clone(),
+                    first_line: super::row_to_line(decl.first_row),
+                    last_line: super::row_to_line(decl.last_row),
+                }
+            });
+            assert!(
+                actual
+                    .insert(
+                        name.start,
+                        (
+                            name,
+                            line,
+                            column,
+                            holder,
+                            shape,
+                            macro_argument,
+                            below_import
+                        )
+                    )
+                    .is_none()
+            );
+        }
+
+        let Parts::Code { tree, .. } = &labels.parts else {
+            panic!("expected a code fixture");
+        };
+        for item in rskim_core::AstWalkIter::new(tree.walk(), rskim_core::AstWalkConfig::default())
+        {
+            let token = item.node;
+            let start = token.start_byte();
+            if !is_identifier(token) || token.is_missing() || node_at(tree, start) != Some(token) {
+                continue;
+            }
+            let expected = is_callee(token, fixture.lang).then(|| {
+                let (shape, name) = labels.call_shape(&source, start);
+                assert_eq!(name, source.get(token.byte_range()));
+                let line = line_of(&source, start);
+                let column = source[..start]
+                    .rsplit_once('\n')
+                    .map_or(start, |(_, tail)| tail.len());
+                let macro_argument =
+                    fixture.lang == Language::Rust && is_macro_argument_callee(token);
+                let import = below_import(token, fixture.lang);
+                saw_macro_argument |= macro_argument;
+                saw_import_call |= import;
+                (
+                    token.byte_range(),
+                    line,
+                    column,
+                    labels.holder(start),
+                    shape,
+                    macro_argument,
+                    import,
+                )
+            });
+            assert_eq!(
+                actual.remove(&start),
+                expected,
+                "{}: {}",
+                fixture.label,
+                &source[token.byte_range()]
+            );
+        }
+        assert!(actual.is_empty(), "{}: {actual:?}", fixture.label);
+    }
+    assert!(saw_macro_argument, "fixture has no macro argument call");
+    assert!(saw_import_call, "fixture has no call below an import");
+}
+
+#[test]
+fn graph_calls_count_long_names_without_spending_call_slots() {
+    let long = "x".repeat(super::super::scan::MAX_NAME_BYTES + 1);
+    let source = format!("fn main() {{ {long}(); ping(); {long}(); }}");
+    let graph = Labels::for_graph(&source, Language::Rust, "rs").unwrap();
+    let CallSites::Complete {
+        sites, long_names, ..
+    } = graph.call_sites(&source, 1)
+    else {
+        panic!("long names must not spend call slots");
+    };
+    assert_eq!(long_names, 2);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(&source[sites[0].name.clone()], "ping");
+}
+
+#[test]
+fn graph_calls_discard_all_sites_when_the_call_cap_is_exceeded() {
+    let source = "fn main() { ping(); pong(); }";
+    let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+    assert!(matches!(graph.call_sites(source, 1), CallSites::Truncated));
+}
+
+#[test]
+fn graph_macro_calls_and_calls_inside_macro_arguments_are_distinct() {
+    let source = "fn main() { wrap!(ping()); }";
+    let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+    let CallSites::Complete { sites, .. } = graph.call_sites(source, 2) else {
+        panic!("fixture was cut");
+    };
+    let actual: Vec<_> = sites
+        .iter()
+        .map(|site| {
+            (
+                &source[site.name.clone()],
+                site.is_macro,
+                site.macro_argument,
+                site.shape,
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("wrap", true, false, CallShape::Other),
+            ("ping", false, true, CallShape::Other)
+        ]
+    );
+}
+
+#[test]
+fn graph_walk_and_shared_shape_use_no_per_identifier_lookups() {
+    fn region<'a>(source: &'a str, name: &str) -> &'a str {
+        source
+            .split_once(&format!("// BEGIN {name}\n"))
+            .unwrap()
+            .1
+            .split_once(&format!("// END {name}\n"))
+            .unwrap()
+            .0
+    }
+
+    let source = include_str!("roles.rs");
+    let walk = region(source, "GRAPH CURSOR WALK");
+    let shape = region(source, "SHARED CALL SHAPE");
+    for forbidden in [
+        ".parent(",
+        ".next_sibling(",
+        ".prev_sibling(",
+        ".descendant_for",
+        "node_at(",
+        "is_callee(",
+        "call_shape(",
+        "below_import(",
+        "is_macro_argument_callee(",
+        ".holder(",
+    ] {
+        // Match the helper name, not the suffix of `decide_call_shape`.
+        for text in [walk, shape] {
+            let text = text.split_whitespace().collect::<String>();
+            assert!(
+                !text.match_indices(forbidden).any(|(start, _)| {
+                    forbidden.starts_with('.')
+                        || !text[..start].ends_with(|c: char| c == '_' || c.is_alphanumeric())
+                }),
+                "forbidden form {forbidden}"
+            );
+        }
+    }
+    assert!(walk.contains("decide_call_shape("));
+    for movement in ["goto_first_child(", "goto_next_sibling(", "goto_parent("] {
+        assert!(walk.contains(movement));
+    }
 }
 
 // ============================================================================
