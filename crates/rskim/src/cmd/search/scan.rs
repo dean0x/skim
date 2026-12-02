@@ -575,7 +575,9 @@ fn phase_a_file(
     }
 }
 
-/// Hash file text to compare two reads in one scan. The hash is not a stable file ID.
+/// Compare two reads of the same file in one scan. The digest is not a stable file ID.
+/// It does not resist deliberate collisions. Do not use it to prove that two texts
+/// are equal if another party controls the text.
 pub(in crate::cmd) fn digest(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write(text.as_bytes());
