@@ -11,6 +11,7 @@ use regex::Regex;
 const WORKFLOWS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/workflows");
 const CHECKOUT: &str = "uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0";
 const FETCH: &str = r#"run: target/debug/rivals fetch --out "$RUNNER_TEMP/rivals-tools""#;
+const ROOT_KEYS: [&str; 5] = ["concurrency", "jobs", "name", "on", "permissions"];
 
 fn read(name: &str) -> String {
     let path = Path::new(WORKFLOWS).join(name);
@@ -19,6 +20,16 @@ fn read(name: &str) -> String {
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid test pattern")
+}
+
+fn root_keys(workflow: &str) -> Vec<&str> {
+    let mut keys: Vec<_> = workflow
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with([' ', '\t', '#']))
+        .map(|line| line.split_once(':').expect("plain root key and colon").0)
+        .collect();
+    keys.sort_unstable();
+    keys
 }
 
 fn block<'a>(text: &'a str, key: &str) -> &'a str {
@@ -46,6 +57,24 @@ fn step<'a>(steps: &[&'a str], name: &str) -> &'a str {
     let body = matches.next().expect(name);
     assert!(matches.next().is_none(), "duplicate step: {name}");
     body
+}
+
+#[test]
+fn workflow_has_only_expected_root_keys() {
+    assert_eq!(root_keys(&read("rivals.yml")), ROOT_KEYS);
+}
+
+#[test]
+fn root_key_check_rejects_extra_workflow_blocks() {
+    let workflow = read("rivals.yml");
+    for extra in ["env:\n  FOO: bar\n", "defaults:\n  run:\n    shell: sh\n"] {
+        let modified = format!("{extra}{workflow}");
+        assert_ne!(
+            root_keys(&modified),
+            ROOT_KEYS,
+            "accepted extra block: {extra}"
+        );
+    }
 }
 
 #[test]
