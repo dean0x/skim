@@ -1931,7 +1931,11 @@ fn file_analytics_notice(
     result: &process::ProcessResult,
     mode_str: &str,
 ) -> Option<output::EmittedNotice> {
-    process::single_file_notice(mode_str, result.view_differs, result.bound)
+    process::single_file_notice(
+        result.notice_mode(mode_str),
+        result.view_differs,
+        result.bound,
+    )
 }
 
 /// Record token analytics for file operations (single file or stdin).

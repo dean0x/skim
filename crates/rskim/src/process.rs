@@ -141,6 +141,18 @@ pub(crate) struct ProcessResult {
     pub(crate) view_differs: bool,
     /// Served outcome when the default character bound changes or cuts the view.
     pub(crate) bound: Option<crate::output::BoundNotice>,
+    /// The mode that `--tokens` served when it stepped down from the requested
+    /// mode (#681). The view notice names this mode, so it names the view on
+    /// stdout. `None` when the served mode is the requested mode.
+    pub(crate) token_mode: Option<Mode>,
+}
+
+impl ProcessResult {
+    /// The mode spelling for the view notice: the mode `--tokens` served, else
+    /// `requested`, the mode the reader asked for.
+    pub(crate) fn notice_mode<'a>(&self, requested: &'a str) -> &'a str {
+        self.token_mode.map_or(requested, |mode| mode.name())
+    }
 }
 
 /// Which view the ADR-001 guard served, from its own verdict.
@@ -268,7 +280,11 @@ pub(crate) fn write_result_and_stats(
     // terminator is part of the measured line). `record_file_analytics` calls
     // the same constructor with the same inputs, so the cost it stores is the
     // cost this line put on the wire rather than a second estimate of it.
-    if let Some(notice) = single_file_notice(mode_str, result.view_differs, result.bound) {
+    if let Some(notice) = single_file_notice(
+        result.notice_mode(mode_str),
+        result.view_differs,
+        result.bound,
+    ) {
         eprint!("{}", notice.line());
     }
 
@@ -327,10 +343,17 @@ pub(crate) fn single_file_notice(
 /// the pre-transform identity. A served bound outcome belongs in the entry
 /// body only: it is not known when the read key is built.
 fn view_notice_absolute(options: &ProcessOptions) -> Option<String> {
+    view_notice_for_mode(options, options.mode)
+}
+
+/// [`view_notice_absolute`] for the view of `mode`. A `--tokens` read can serve
+/// another mode than it requested; its guard is charged the notice of the
+/// served view, the line [`write_result_and_stats`] prints (#681).
+fn view_notice_for_mode(options: &ProcessOptions, mode: Mode) -> Option<String> {
     // Ordered so the batch hot path returns before reading the environment.
     // Do not hoist `rewrite_origin` above this check: it scans `environ`, and
     // the <1s/100-files target depends on batch reads never paying for it.
-    if options.batch || options.mode == Mode::Full {
+    if options.batch || mode == Mode::Full {
         return None;
     }
     let origin = crate::output::rewrite_origin();
@@ -339,7 +362,7 @@ fn view_notice_absolute(options: &ProcessOptions) -> Option<String> {
     // the analytics `mode` column, so no two of them can spell a mode
     // differently. A divergence here would move a guard verdict AND split the
     // cache key.
-    crate::output::lossy_view_marker(origin.as_deref(), options.mode.name(), 1, 1)
+    crate::output::lossy_view_marker(origin.as_deref(), mode.name(), 1, 1)
 }
 
 /// The **differential** disclosure cost of the guard choosing the compressed
@@ -496,6 +519,10 @@ fn try_cached_result(
         stdin_raw: None,
         view_differs,
         bound: hit.bound,
+        // The cold read stored the mode the token cascade served (#681).
+        token_mode: hit
+            .effective_mode
+            .filter(|_| options.trunc.token_budget.is_some()),
     })
 }
 
@@ -1346,6 +1373,7 @@ fn stdin_passthrough_result(
         stdin_raw,
         view_differs,
         bound,
+        token_mode: None,
     })
 }
 
@@ -1408,7 +1436,7 @@ pub(crate) fn process_stdin(
         return stdin_passthrough_result(buffer, &options);
     };
 
-    let (transformed, stdin_has_errors, stdin_line_map, stdin_degraded) =
+    let (transformed, stdin_has_errors, stdin_line_map, stdin_degraded, stdin_mode) =
         match options.trunc.token_budget {
             Some(budget) => {
                 // AC-10: Cascade mode selection without line numbers, then re-run with line numbers.
@@ -1435,7 +1463,7 @@ pub(crate) fn process_stdin(
                 } else {
                     None
                 };
-                (output, false, line_map, false) // cascade path: degraded signal N/A
+                (output, false, line_map, false, mode) // cascade path: degraded signal N/A
             }
             None => {
                 let config = cascade::build_config_with_opts(
@@ -1445,7 +1473,7 @@ pub(crate) fn process_stdin(
                 );
                 let (output, has_errors, line_map, degraded) =
                     transform_lines(&buffer, language, hint_path, &config)?;
-                (output, has_errors, line_map, degraded)
+                (output, has_errors, line_map, degraded, options.mode)
             }
         };
 
@@ -1504,7 +1532,7 @@ pub(crate) fn process_stdin(
             // Built once, as in `process_file`. stdin has no cache, so the guard
             // charge is this value's only consumer — the construction stays the
             // same so the two paths cannot price the same disclosure differently.
-            let view_notice = view_notice_absolute(&options);
+            let view_notice = view_notice_for_mode(&options, stdin_mode);
             let charged = prospective_view_notice(view_notice.as_deref(), &options.trunc, &buffer);
             let outcome = guard_terminated_view(buffer.clone(), transformed, charged)?;
             let triggered = outcome.was_triggered();
@@ -1603,6 +1631,7 @@ pub(crate) fn process_stdin(
         stdin_raw,
         view_differs,
         bound,
+        token_mode: (stdin_mode != options.mode).then_some(stdin_mode),
     })
 }
 
@@ -1627,6 +1656,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
 
     let (result, mode_used, has_errors, line_map, degraded) =
         run_transform(&contents, path, &options)?;
+    let token_mode = (mode_used != options.mode).then_some(mode_used);
 
     // Effective language, resolved exactly as run_transform resolves it: explicit
     // override, then extension, then a shebang sniff.  `None` means detection
@@ -1692,8 +1722,14 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
         // that keeping the compressed view would cost the reader, so a view that
         // cannot pay for its own marker serves raw instead.
         let (final_output, guardrail_triggered) = if options.mode != Mode::Full {
+            // The pre-transform notice keys the cache; the charge prices the
+            // notice of the view this read serves (#681).
+            let served_notice = match token_mode {
+                Some(mode) => view_notice_for_mode(&options, mode),
+                None => view_notice.clone(),
+            };
             let charged =
-                prospective_view_notice(view_notice.as_deref(), &options.trunc, &contents);
+                prospective_view_notice(served_notice.as_deref(), &options.trunc, &contents);
             let outcome = guard_terminated_view(contents.clone(), result, charged)?;
             let triggered = outcome.was_triggered();
             (outcome.into_output(), triggered)
@@ -1791,7 +1827,6 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
     // Cache the transform result (post-guardrail, post-line-number-formatting).
     // Cache write failures are non-fatal; don't fail the transformation.
     if options.use_cache {
-        let effective_mode = (mode_used != options.mode).then_some(mode_used);
         let _ = cache::write_cache(&cache::CacheWriteParams {
             key: cache::CacheKeyParams {
                 path,
@@ -1809,7 +1844,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
             content: &final_output,
             original_tokens: orig_tokens,
             transformed_tokens: trans_tokens,
-            effective_mode,
+            effective_mode: token_mode,
             parse_tier: parse_tier.map(str::to_string),
             // consistency-2: store the authoritative view_differs so the
             // cache-hit path does not have to re-derive it from the mode.
@@ -1832,6 +1867,7 @@ pub(crate) fn process_file(path: &Path, options: ProcessOptions) -> anyhow::Resu
         stdin_raw: None,
         view_differs,
         bound,
+        token_mode,
     })
 }
 
@@ -2243,6 +2279,7 @@ mod tests {
                 stdin_raw: None,
                 view_differs: view.view_differs,
                 bound: view.bound,
+                token_mode: None,
             };
             // The final fit check measures annotated stdout. The cut's prefix
             // estimate reserves space; it does not add a second notice cost.

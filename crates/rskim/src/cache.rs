@@ -173,6 +173,10 @@ pub(crate) struct CacheHit {
     pub(crate) notice: Option<String>,
     /// Parsed served outcome for a fired character bound. Never cached prose.
     pub(crate) bound: Option<crate::output::BoundNotice>,
+    /// The served mode after a cascade, when it differs from the requested
+    /// mode. A warm `--tokens` read names it in its notice, as the cold read
+    /// did (#681).
+    pub(crate) effective_mode: Option<Mode>,
 }
 
 /// Everything that identifies a cache entry.
@@ -412,11 +416,11 @@ pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
     let entry: CacheEntry = serde_json::from_str(&cache_content).ok()?;
     // A partial budgeted entry cannot reproduce the cold disclosure. Miss
     // rather than serve bytes without their bound state or a valid mode.
+    let effective_mode = match entry.effective_mode.as_deref() {
+        Some(name) => Some(Mode::parse(name)?),
+        None => None,
+    };
     let bound = if p.trunc.char_budget.is_some() {
-        let effective_mode = match entry.effective_mode.as_deref() {
-            Some(name) => Some(Mode::parse(name)?),
-            None => None,
-        };
         match entry.bound? {
             BoundState::NotFired => None,
             BoundState::Fired {
@@ -450,6 +454,7 @@ pub(crate) fn read_cache(p: &CacheKeyParams<'_>) -> Option<CacheHit> {
             view_differs: entry.view_differs,
             notice: entry.notice,
             bound,
+            effective_mode,
         })
     } else {
         // Stale entry: best-effort cleanup.
@@ -1012,9 +1017,10 @@ mod tests {
         })
         .unwrap();
 
-        // Read back succeeds (effective_mode is diagnostic-only, not part of CacheHit)
+        // Read back succeeds, and the hit carries the served mode (#681)
         let hit = read_cache(&key_params(&path, Mode::Structure, trunc)).unwrap();
         assert_eq!(hit.content, "escalated output");
+        assert_eq!(hit.effective_mode, Some(Mode::Signatures));
         assert_eq!(hit.original_tokens, Some(150));
         assert_eq!(hit.transformed_tokens, Some(60));
 

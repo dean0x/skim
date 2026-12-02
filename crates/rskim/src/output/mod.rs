@@ -1594,6 +1594,50 @@ pub(crate) fn emitted_notice_cost(
     })
 }
 
+/// The aggregate view notice of a run whose files serve two or more views
+/// (#681). `--tokens` steps each file down on its own, so one mode name would
+/// be false for some files. The notice names each view with its own count of
+/// changed files, in the order of `views`:
+///
+/// ```text
+/// [skim] structure view: bodies removed: 1/4 files; signatures view: all but signatures removed: 2/4 files — SKIM_PASSTHROUGH=1 for full output
+/// ```
+///
+/// A hook-rewritten run keeps the rewritten command, with the mode it asked for.
+pub(crate) fn emitted_views_notice(
+    origin: Option<&str>,
+    requested: &str,
+    views: &[(&str, usize)],
+    total: usize,
+    headers_added: bool,
+) -> EmittedNotice {
+    debug_assert!(views.len() >= 2, "one view uses emitted_notice_cost");
+    let remedy = fidelity::remedy_for(&fidelity::RemedyCtx {
+        tool: origin.unwrap_or(""),
+        output_format: OutputFormat::Text,
+        passthrough_reproduces_argv: true,
+    });
+    let lead = match origin {
+        Some(orig) => {
+            format!("[skim] transformed view ({orig} \u{2192} skim --mode={requested}): ")
+        }
+        None => "[skim] ".to_string(),
+    };
+    let headers = if headers_added {
+        "each file starts with a // <path> header; "
+    } else {
+        ""
+    };
+    let clauses = views
+        .iter()
+        .map(|(mode, n)| format!("{mode} view: {}: {n}/{total} files", mode_class_label(mode)))
+        .collect::<Vec<_>>()
+        .join("; ");
+    EmittedNotice {
+        line: format!("{lead}{headers}{clauses} \u{2014} {remedy}\n"),
+    }
+}
+
 /// Lossy-view marker for `--json` command output (D1 / ADR-011 class 1 —
 /// unconditional).
 ///
