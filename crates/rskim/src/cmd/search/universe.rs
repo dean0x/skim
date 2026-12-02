@@ -429,6 +429,10 @@ pub(in crate::cmd) enum Read {
 
 /// The canonical root and the canonical form of every parent folder of the
 /// candidates, so that each folder is canonicalized once.
+///
+/// Use only [`Containment::read`] to read a candidate. Do not open
+/// `top.join(rel)` directly: this skips the parent check, the `O_NOFOLLOW`
+/// open and the size bound.
 #[derive(Debug)]
 pub(in crate::cmd) struct Containment {
     canonical_root: PathBuf,

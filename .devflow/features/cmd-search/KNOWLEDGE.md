@@ -112,7 +112,7 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: the role of each hit. |
 | `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`: the rank order of both views. |
 | `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. Pure: it reads no file and writes no stream. |
-| `gitdir.rs` | `RootRules`, `walk_up`, `find_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
+| `gitdir.rs` | `RootRules`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
 | `hooks.rs` | Removal of the search git hooks that skim 2.x wrote. |
 | `legacy_cache.rs` | Removal of the index data that skim 2.x cached. |
 
@@ -120,14 +120,17 @@ of stdout closed the pipe (`pipe_closed_exit`).
 Sibling commands under `crate::cmd` can reuse these `pub(in crate::cmd)` items without a copy:
 
 - `args`: `USAGE_EXIT_CODE`, `UsageError`, `parse_number`, `is_bare_identifier`.
-- `gitdir`: `RootRules` and `RootRules::from_env`, `Repository` and `Repository::top`, `RepoLookup`, `find_repository`.
+- `gitdir`: `RootRules`, `RootRules::from_env()`, `Repository` and `Repository::top`, `RepoLookup`, `lookup_repository`.
+  `RootRules::from_env()` is the only production constructor. `lookup_repository` canonicalizes the root before the
+  walk and returns `RepoLookup::Unresolved` if it cannot resolve the path.
 - `matcher`: `PatternKind`, `CaseMode`, `MatcherSpec` and its `pattern`, `kind`, `case` and `word` fields,
   `MatcherError`, `Matcher`, `Matcher::new` and `Matcher::is_match`.
 - `roles`: `Unlabelled` and `CallShape`.
 - `scan`: `MAX_SCAN_THREADS`, `LINE_WIDTH_CAP`, `PER_FILE_PARSE_CAP`, `MAX_NAME_BYTES`, `digest`, `call_fits_definition`.
 - `universe`: `LeftOut` and `LeftOut::key`, `LeftOutCounts` and its `add` and `iter` methods, `Candidate` and
   `Candidate::rel`, `Listing` and its `candidates` and `left_out` fields, `UniverseError`, `list_universe_with`,
-  `Read`, `Containment` and its `new` and `read` methods.
+  `Read`, `Containment` and its `new` and `read` methods. Use only `Containment::read` to read a candidate.
+  Do not open `top.join(rel)` directly: this skips the parent check, the `O_NOFOLLOW` open and the size bound.
 
 Outside this folder, `crates/rskim/src/cmd/safe_fs.rs` holds `open_no_follow`, `read_regular_bounded` (with
 `ReadFailure`, `BoundedFile`) and `write_atomic`. Its tests sit in the same file. `universe.rs` and `hooks.rs` call it.
@@ -338,7 +341,9 @@ folder whose `.git` entry another user owns. No note is printed when the root ho
 
 `find_repository(root, rules)` gives the lookup of `universe.rs`: `Within` (the `Repository` top and the root prefix),
 `Outside` (no repository, or the walk stopped) or `Unresolved` (a `.git` entry that cannot be examined, an enclosing
-git directory that cannot be read, no readable `HEAD` file). `Unresolved` is exit 2 and never a walk-only answer.
+git directory that cannot be read, no readable `HEAD` file). The search callers canonicalize `root` before this call.
+Sibling commands use `lookup_repository` to resolve the path before the walk. For `skim search`, `Unresolved` is
+exit 2 and never a walk-only answer.
 `resolve_git_dir`, `resolve_repo_toplevel` and `resolve_common_dir` serve `hooks.rs` (linked worktrees, submodules and
 plain repositories resolve the way git does). `resolve_repo_toplevel` is the soft form of `find_repository`: it gives
 `None` for every state except `Within`.
