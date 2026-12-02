@@ -198,6 +198,24 @@ struct Row {
 }
 
 impl Row {
+    /// The holder name and inclusive range come from the declarations in `FILES`.
+    fn occurrence(&self) -> Value {
+        let holder = match (self.path.as_str(), self.line) {
+            ("src/staleness.rs", 2..=4) => Some(("check_staleness", [2, 4])),
+            ("src/other.rs", 1..=3) => Some(("refresh", [1, 3])),
+            ("src/lock.rs", 2) => Some(("BuildLock", [2, 2])),
+            ("src/lock.rs", 4) => Some(("acquire", [4, 4])),
+            ("src/marker.rs", 2) => Some(("marker", [2, 2])),
+            ("src/loops.rs", 1..=7) => Some(("walk", [1, 7])),
+            _ => None,
+        };
+        json!({
+            "line": self.line, "role": self.role(), "text": self.content,
+            "holder": holder.map(|(name, _)| name),
+            "holder_range": holder.map(|(_, range)| range),
+        })
+    }
+
     /// The role the engine names for this line: a declaration is `def`, a
     /// comment is `comment`, a line with a call is `call`, any other line is
     /// `text`.
@@ -277,7 +295,7 @@ fn envelope(
                 "roles": {},
                 "occurrences": lines
                     .iter()
-                    .map(|r| json!({"line": r.line, "role": r.role(), "text": r.content}))
+                    .map(|r| r.occurrence())
                     .collect::<Vec<_>>(),
                 "occurrences_elided": 0,
             })
@@ -972,7 +990,10 @@ fn a_file_that_holds_only_some_of_the_words_is_not_a_row() {
         "words_total": 2,
         "line_count": 1,
         "roles": {},
-        "occurrences": [{"line": 1, "role": "comment", "text": "// staleness checks"}],
+        "occurrences": [{
+            "line": 1, "role": "comment", "text": "// staleness checks",
+            "holder": null, "holder_range": null,
+        }],
         "occurrences_elided": 0,
     }));
     h.write_full_json(q, f, &body);
@@ -1677,11 +1698,10 @@ impl Harness {
         }
     }
 
-    /// Serve the ident query with `TWO_DEFS` as its definition sites. Set
-    /// `def_line` on call occurrences only, so tests control the assignment
-    /// without a second envelope builder.
-    fn write_two_defs(&self, rows: &[Row], def_line: Option<u32>) {
-        let (_, q, f) = IDENT;
+    /// Build the ident page with `TWO_DEFS` as its definition sites. Set
+    /// `def_line` on call occurrences only.
+    fn two_defs_envelope(&self, rows: &[Row], def_line: Option<u32>) -> Value {
+        let (_, q, _) = IDENT;
         let mut body = envelope(q, rows, 0, by_file(rows).len(), false, self.searched());
         body["definitions"] = json!({
             "count": 2,
@@ -1700,7 +1720,12 @@ impl Harness {
                 }
             }
         }
-        self.write_full_json(q, f, &body);
+        body
+    }
+
+    fn write_two_defs(&self, rows: &[Row], def_line: Option<u32>) {
+        let (_, q, f) = IDENT;
+        self.write_full_json(q, f, &self.two_defs_envelope(rows, def_line));
         self.write_text(q, f, &text_labelled(rows));
     }
 
@@ -1846,6 +1871,7 @@ fn the_frozen_answer_entries_pass_when_the_output_states_them() {
     let checks = [
         ("fixture-R01", "refs.recall"),
         ("fixture-R01", "refs.calls_recall"),
+        ("fixture-R01", "refs.call_holder"),
         ("fixture-R01", "universe.accounted"),
         ("fixture-D01", "clash.defs_complete"),
         ("fixture-D01", "clash.def_count"),
@@ -1906,6 +1932,36 @@ fn a_clash_call_assigned_to_the_wrong_definition_fails_clash_split_right() {
     );
     assert_eq!(
         outcome(&report, "fixture-D01", "clash.calls_recall").as_deref(),
+        Some("pass")
+    );
+}
+
+#[test]
+fn a_call_with_the_wrong_holder_range_fails_refs_call_holder() {
+    let h = frozen_answer_harness();
+    let (_, q, flags) = IDENT;
+    let rows = h.correct_rows(q, Some(DEF_PATH));
+    let mut body = h.two_defs_envelope(&rows, Some(2));
+    let file = &mut body["files"][1];
+    assert_eq!(file["path"], "src/other.rs");
+    let call = &mut file["occurrences"][0];
+    assert_eq!(call["line"], 2);
+    assert_eq!(call["holder"], "refresh");
+    assert_eq!(call["holder_range"], json!([1, 3]));
+    call["holder_range"] = json!([1, 2]);
+    h.write_full_json(q, flags, &body);
+
+    assert_exit(&h.run(), 0);
+
+    let report = h.report();
+    assert_eq!(
+        outcome(&report, "fixture-R01", "refs.call_holder").as_deref(),
+        Some("fail")
+    );
+    let detail = detail_of(&report, "fixture-R01", "refs.call_holder");
+    assert!(detail.contains("src/other.rs:2"), "{detail}");
+    assert_eq!(
+        outcome(&report, "fixture-R01", "refs.calls_recall").as_deref(),
         Some("pass")
     );
 }

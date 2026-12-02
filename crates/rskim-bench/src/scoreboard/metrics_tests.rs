@@ -951,6 +951,7 @@ fn occ(path: &str, line: u32, role: Option<Role>) -> Occurrence {
         path: path.to_string(),
         line,
         role,
+        holder: None,
         def_line: None,
     }
 }
@@ -1059,6 +1060,109 @@ fn refs_calls_recall_fails_when_a_frozen_call_has_any_role_other_than_call_or_is
     absent.remove(3);
     let d = detail(&check_refs_calls_recall(&with_occurrences(absent), &entry));
     assert!(d.contains("src/main.rs:1 (absent)"), "{d}");
+}
+
+fn held_call(path: &str, line: u32, name: &str, first_line: u32, last_line: u32) -> Occurrence {
+    Occurrence {
+        holder: Some(HolderRef {
+            name: name.into(),
+            first_line,
+            last_line,
+        }),
+        ..occ(path, line, Some(Role::Call))
+    }
+}
+
+#[test]
+fn refs_call_holder_compares_the_name_and_both_ends_of_the_span() {
+    let check = |name, first, last| {
+        let page = with_occurrences(vec![held_call("src/lib.rs", 2, name, first, last)]);
+        check_refs_call_holder(&page, &refs_entry(), |_| {
+            Some("fn launch() {}\nfn start() { launch();\n}\n")
+        })
+        .unwrap()
+    };
+    for (name, first, last) in [("wrong", 2, 3), ("start", 1, 3), ("start", 2, 4)] {
+        let outcome = check(name, first, last);
+        assert!(is_fail(&outcome), "{name}:{first}-{last}");
+        let d = detail(&outcome);
+        assert!(d.contains("src/lib.rs:2") && d.contains("1 of 1"), "{d}");
+    }
+    assert!(check("start", 2, 3).is_pass());
+}
+
+#[test]
+fn refs_call_holder_accepts_either_holder_on_the_line_but_only_for_the_query() {
+    let check = |name| {
+        let page = with_occurrences(vec![held_call("src/lib.rs", 2, name, 2, 2)]);
+        check_refs_call_holder(&page, &refs_entry(), |_| {
+            Some("fn launch() {}\nfn a(){launch();} fn b(){launch();} fn c(){other();}\n")
+        })
+        .unwrap()
+    };
+    assert!(is_fail(&check("c")));
+    assert!(check("a").is_pass());
+    assert!(check("b").is_pass());
+}
+
+#[test]
+fn refs_call_holder_distinguishes_an_unheld_call_from_no_oracle_call() {
+    let mut entry = refs_entry();
+    entry.sites[3].path = "main.py".into();
+    let check = |occurrence, source| {
+        let page = with_occurrences(vec![occurrence]);
+        check_refs_call_holder(&page, &entry, |_| Some(source)).unwrap()
+    };
+    let unheld = || occ("main.py", 1, Some(Role::Call));
+    assert!(is_fail(&check(unheld(), "other()\nlaunch()\n")));
+    assert!(is_fail(&check(unheld(), "def start(): launch()\n")));
+
+    let source = "launch()\n";
+    assert!(check(unheld(), source).is_pass());
+    let invented = check(held_call("main.py", 1, "launch", 1, 1), source);
+    assert!(is_fail(&invented), "{invented:?}");
+}
+
+#[test]
+fn refs_call_holder_grades_only_frozen_calls_with_a_call_label_and_an_oracle_language() {
+    let mut entry = refs_entry();
+    entry.sites[4].role = SiteRole::Call;
+    let page = with_occurrences(vec![
+        held_call("src/lib.rs", 2, "start", 2, 2),
+        occ("src/main.rs", 1, Some(Role::Ref)),
+        occ("src/lib.rs", 3, Some(Role::Call)),
+        occ("LICENSE", 1, Some(Role::Call)),
+    ]);
+    let found = check_refs_call_holder(&page, &entry, |path| match path {
+        "src/lib.rs" => Some("fn launch() {}\nfn start() { launch(); }\n"),
+        _ => None,
+    })
+    .unwrap();
+    assert!(found.is_pass(), "{found:?}");
+    assert!(is_fail(&check_refs_calls_recall(&page, &entry)));
+}
+
+#[test]
+fn refs_call_holder_fails_with_zero_graded_sites() {
+    let outcome = check_refs_call_holder(&ResultPage::default(), &refs_entry(), |_| None).unwrap();
+    assert_eq!(
+        detail(&outcome),
+        "no frozen call sites graded for \"launch\""
+    );
+}
+
+#[test]
+fn refs_call_holder_is_accepted_in_the_known_failures_ledger() {
+    use crate::scoreboard::gate::{Ledger, unplanned_ledger_refs};
+
+    let ledger = Ledger::parse(
+        "[[xfail]]\nissue = \"#659\"\ncheck = \"refs.call_holder\"\nids = [\"skim-R01\"]\n",
+    )
+    .unwrap();
+    let refs = ledger.refs_for_corpus("skim", &["skim"]);
+    assert_eq!(refs.len(), 1);
+    let queries = plan(&golden_with(REFS_TOML)).unwrap();
+    assert!(unplanned_ledger_refs(&refs, &queries).is_empty());
 }
 
 #[test]
@@ -1616,6 +1720,7 @@ fn a_refs_entry_runs_the_refs_checks_and_the_unique_path_check_only() {
             CheckId::ResultsUniquePaths,
             CheckId::RefsRecall,
             CheckId::RefsCallsRecall,
+            CheckId::RefsCallHolder,
             CheckId::UniverseAccounted,
         ]
     );
@@ -1988,8 +2093,11 @@ fn evaluate_judges_refs_clash_stakes_and_tracked_recall_entries_against_their_fr
         .iter()
         .map(|r| (r.to_string(), 0))
         .collect();
+    let mut refs_occurrences = refs_occurrences();
+    refs_occurrences[1] = held_call("src/lib.rs", 2, "start", 2, 2);
+    refs_occurrences[3] = held_call("src/main.rs", 1, "main", 1, 1);
     let refs_page = ResultPage {
-        occurrences: refs_occurrences(),
+        occurrences: refs_occurrences,
         searched_files: Some(5),
         left_out: Some(all_zero),
         cost: Some(cost(2, 50, 100)),
@@ -2064,6 +2172,7 @@ fn evaluate_judges_refs_clash_stakes_and_tracked_recall_entries_against_their_fr
     for check in [
         CheckId::RefsRecall,
         CheckId::RefsCallsRecall,
+        CheckId::RefsCallHolder,
         CheckId::UniverseAccounted,
     ] {
         assert!(outcome(&e, "skim-R01", check).is_pass(), "{check}");

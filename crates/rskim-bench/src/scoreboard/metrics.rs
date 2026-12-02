@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context;
 use regex::Regex;
-use rskim_oracle::roles::role_sites;
+use rskim_oracle::roles::{Holder, call_sites, role_sites};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,7 @@ use crate::scoreboard::oracle::{
 };
 use crate::scoreboard::runner::{EntryObservation, Sweep};
 use crate::scoreboard::types::{
-    CheckId, CheckOutcome, Cost, EntryKind, ResultPage, ResultRow, Role,
+    CheckId, CheckOutcome, Cost, EntryKind, HolderRef, ResultPage, ResultRow, Role,
 };
 use crate::scoreboard::universe::{LEFT_OUT_REASONS, TextUniverse};
 
@@ -208,9 +208,10 @@ impl PlannedQuery {
             | CheckId::PaginationHasMoreHonest => self.kind == EntryKind::Pagination,
             CheckId::OrderPrefixConsistent => self.kind == EntryKind::Prefix,
             CheckId::OrderScoreMonotone | CheckId::ResultsUniquePaths => true,
-            CheckId::RefsRecall | CheckId::RefsCallsRecall | CheckId::UniverseAccounted => {
-                self.refs_entry().is_some()
-            }
+            CheckId::RefsRecall
+            | CheckId::RefsCallsRecall
+            | CheckId::RefsCallHolder
+            | CheckId::UniverseAccounted => self.refs_entry().is_some(),
             CheckId::ClashDefsComplete
             | CheckId::ClashDefCount
             | CheckId::ClashCallsRecall
@@ -592,6 +593,100 @@ pub fn check_refs_calls_recall(page: &ResultPage, entry: &RefsEntry) -> CheckOut
         .map(|s| (s.path.as_str(), s.line));
     let (total, problems) = calls_not_labelled(page, calls);
     calls_outcome(total, &problems, "")
+}
+
+type HoldersByLine<'a> = BTreeMap<u32, Vec<Option<&'a HolderRef>>>;
+
+/// Select frozen call lines with a `call` label in an oracle language.
+fn reported_call_holders<'a>(
+    page: &'a ResultPage,
+    entry: &RefsEntry,
+) -> BTreeMap<(&'a str, OracleLang), HoldersByLine<'a>> {
+    let frozen: BTreeSet<_> = entry
+        .sites
+        .iter()
+        .filter(|s| s.role == SiteRole::Call)
+        .map(|s| (s.path.as_str(), s.line))
+        .collect();
+    let mut labelled = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
+    for o in &page.occurrences {
+        let path = o.path.as_str();
+        if o.role == Some(Role::Call)
+            && frozen.contains(&(path, o.line))
+            && let LangClass::Oracle(lang) = classify(path)
+        {
+            labelled
+                .entry((path, lang))
+                .or_default()
+                .entry(o.line)
+                .or_default()
+                .push(o.holder.as_ref());
+        }
+    }
+
+    labelled
+}
+
+/// `refs.call_holder`: compare the selected lines with the oracle. Missing
+/// labels belong to `refs.calls_recall`. A line with several calls to the
+/// query name accepts any of their holders. `None` requires an unheld call.
+fn check_refs_call_holder<'a>(
+    page: &ResultPage,
+    entry: &RefsEntry,
+    source_of: impl Fn(&str) -> Option<&'a str>,
+) -> anyhow::Result<CheckOutcome> {
+    let mut graded = 0;
+    let mut mismatches = Vec::new();
+    for ((path, lang), reported_by_line) in reported_call_holders(page, entry) {
+        let source = source_of(path).with_context(|| format!("no pinned source for {path}"))?;
+        let calls = call_sites(lang, source)
+            .with_context(|| format!("call holder oracle on {path} for {:?}", entry.query))?;
+        let mut expected_by_line = BTreeMap::<_, Vec<_>>::new();
+        for call in calls.into_iter().filter(|c| c.callee == entry.query) {
+            expected_by_line
+                .entry(call.line)
+                .or_default()
+                .push(call.holder);
+        }
+        for (line, holders) in reported_by_line {
+            graded += 1;
+            let expected = expected_by_line.get(&line).map_or(&[][..], Vec::as_slice);
+            if let Some(wrong) = holders.into_iter().find(|&reported| {
+                !expected
+                    .iter()
+                    .any(|h| holder_matches(reported, h.as_ref()))
+            }) {
+                mismatches.push(format!(
+                    "{path}:{line} (search {wrong:?}, oracle {expected:?})"
+                ));
+            }
+        }
+    }
+    if graded == 0 {
+        return Ok(CheckOutcome::fail(format!(
+            "no frozen call sites graded for {:?}",
+            entry.query
+        )));
+    }
+    if mismatches.is_empty() {
+        return Ok(CheckOutcome::Pass);
+    }
+    Ok(CheckOutcome::fail(format!(
+        "{} of {graded} frozen call site(s) of {:?} have incorrect holders: {}",
+        mismatches.len(),
+        entry.query,
+        sample_sites(&mismatches)
+    )))
+}
+
+fn holder_matches(reported: Option<&HolderRef>, expected: Option<&Holder>) -> bool {
+    match (reported, expected) {
+        (None, None) => true,
+        (Some(r), Some(e)) => {
+            r.name == e.name && r.first_line == e.first_line && r.last_line == e.last_line
+        }
+        _ => false,
+    }
 }
 
 /// `refs.call_precision` for one entry: of the occurrences labelled `call`
@@ -2274,6 +2369,9 @@ fn run_check(
         }
         CheckId::RefsRecall => check_refs_recall(&obs.full, refs()?),
         CheckId::RefsCallsRecall => check_refs_calls_recall(&obs.full, refs()?),
+        CheckId::RefsCallHolder => {
+            check_refs_call_holder(&obs.full, refs()?, |path| inputs.text.text(path))?
+        }
         CheckId::ClashDefsComplete => check_clash_defs_complete(&obs.full, clash()?),
         CheckId::ClashDefCount => check_clash_def_count(&obs.full, clash()?),
         CheckId::ClashCallsRecall => check_clash_calls_recall(&obs.full, clash()?),

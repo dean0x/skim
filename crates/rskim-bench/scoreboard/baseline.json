@@ -424,18 +424,21 @@
           "stakes.lines": "pass"
         },
         "flask-R01": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "flask-R02": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "flask-R03": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
@@ -1005,18 +1008,21 @@
           "stakes.lines": "pass"
         },
         "ripgrep-R01": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "ripgrep-R02": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "ripgrep-R03": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
@@ -1654,18 +1660,21 @@
           "stakes.lines": "pass"
         },
         "skim-R01": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "skim-R02": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "skim-R03": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
@@ -2260,18 +2269,21 @@
           "stakes.lines": "pass"
         },
         "zod-R01": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "zod-R02": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",
           "universe.accounted": "pass"
         },
         "zod-R03": {
+          "refs.call_holder": "pass",
           "refs.calls_recall": "pass",
           "refs.recall": "pass",
           "results.unique_paths": "pass",

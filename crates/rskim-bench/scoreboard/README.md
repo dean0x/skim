@@ -11,9 +11,12 @@ For the separate INFO report, see the [rivals runbook](rivals/README.md).
 
 - Code: `crates/rskim-bench/src/scoreboard/`. The binary is `src/bin/scoreboard.rs`. The offline tests are
   `tests/scoreboard.rs` (a stub skim, a fixture corpus, no network).
-- The role oracle is its own crate, `crates/rskim-oracle/` (`src/roles.rs`). It finds where a name is defined, called
-  and imported, from tree-sitter queries in `crates/rskim-oracle/queries/roles/<role>.<lang>.scm`. `golden-gen` uses it
-  to propose entries. No check scores skim with it yet (see [What it does not cover](#what-it-does-not-cover-yet)).
+- The role oracle (`crates/rskim-oracle/src/roles.rs`) uses tree-sitter queries in
+  `crates/rskim-oracle/queries/roles/<role>.<lang>.scm`. `golden-gen` and `roles.precision.<lang>` use its role data.
+  `call_sites` gives each callee's line and byte column. It also gives the innermost eligible named declaration, if any.
+  The holder queries and code copy the rule in [`rskim-core/src/decl.rs`](../../rskim-core/src/decl.rs).
+  They cite the rule and do not import it. In Rust macro arguments, `call_sites` also reads call-shaped tokens.
+  `role_sites` does not use this extra pass.
 - Data: this directory.
 
 | File | Holds |
@@ -31,7 +34,7 @@ text universe), or the answer is frozen in the golden file from a hand read.
 
 | Class | Checks | Rule |
 |---|---|---|
-| **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
+| **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `refs.call_holder`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
@@ -260,6 +263,7 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 |---|---|---|---|
 | `refs.recall` | HARD | `[[refs]]` | every frozen site is among the occurrences of the full list |
 | `refs.calls_recall` | HARD | `[[refs]]` | every frozen `call` site is an occurrence labelled `call` |
+| `refs.call_holder` | HARD | `[[refs]]` | at least one frozen call line qualifies, and each reported holder on a line that qualifies matches the oracle (see below) |
 | `clash.defs_complete` | HARD | `[[clash]]` | every frozen definition is among `definitions.sites` |
 | `clash.def_count` | HARD | `[[clash]]` | `definitions.count` equals the number of frozen definitions; an `at_least` count passes only as a valid lower bound (not above the frozen number, and within the files the parse budget left unlabelled) |
 | `clash.calls_recall` | HARD | `[[clash]]` | every frozen call site of either definition is an occurrence labelled `call`, with or without an assignment |
@@ -278,6 +282,15 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 | `roles.precision.<lang>` | RATCHET | role oracle (`rskim-oracle`) | of the `def`, `call` and `import` labels that the full lists of the `[[refs]]` and `[[clash]]` queries put on files of the language, the share whose line the role oracle lists for the same role and name (4 dp, pooled over the corpora). A label on a file outside the oracle universe counts as not confirmed. A language with no label has no value: at this commit `tsx`, `javascript` and `go` have none, because the four corpora give no labelled site in them |
 | `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET | calls that state their cost, except `[[lookup]]` | the median of each work counter (lower is better); no value while the output states no cost |
 | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO | `[[ident]]`, `[[concept]]` | output bytes of the `rg -nw` simulation (the search an agent types for a bare identifier): in total, and through the definition line. Recorded in `info.reference` of `report.json`, never gated |
+
+**Call holders.** `refs.call_holder` grades frozen call lines that search labels `call` in the oracle's six languages.
+For each reported holder, the name and inclusive line range must match at least one oracle call's holder.
+That call must be to the query name in the same file and on the same line.
+Each JSON occurrence must state both `holder` and `holder_range`. If either key is absent, the page fails to parse.
+Two explicit `null` values match only an oracle call with no holder.
+If the oracle finds no call to the query there, the site fails.
+
+Zero graded sites fail the check. `refs.calls_recall` covers absent occurrences and absent `call` labels.
 
 Lookup entries add only `lookup.def_text` to the gate. `results.unique_paths` also runs on the other tables.
 A RATCHET row with no value is absent from the report values: it fails nothing, and `bless` does not record it.

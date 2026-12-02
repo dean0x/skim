@@ -415,6 +415,293 @@ fn a_name_in_a_file_with_no_site_gives_empty_lists() {
 }
 
 // ============================================================================
+// All call sites and their holders
+// ============================================================================
+
+type CallRow<'a> = (&'a str, u32, usize, Option<(&'a str, u32, u32)>);
+
+fn assert_call_sites(lang: OracleLang, source: &str, expected: &[CallRow<'_>]) {
+    let sites = call_sites(lang, source).unwrap();
+    let found: Vec<_> = sites
+        .iter()
+        .map(|site| {
+            let holder = site
+                .holder
+                .as_ref()
+                .map(|h| (h.name.as_str(), h.first_line, h.last_line));
+            (site.callee.as_str(), site.line, site.column, holder)
+        })
+        .collect();
+    assert_eq!(found, expected, "{lang}");
+}
+
+#[test]
+fn rust_impl_method_holds_calls_but_impl_does_not() {
+    let source =
+        "impl Widget {\n    const X: usize = init();\n    fn run() {\n        next();\n    }\n}\n";
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[("init", 2, 21, None), ("next", 4, 8, Some(("run", 3, 5)))],
+    );
+}
+
+#[test]
+fn rust_nested_function_holds_its_calls_and_the_outer_function_holds_the_rest() {
+    let source = concat!(
+        "fn outer() {\n",
+        "    fn inner() {\n",
+        "        step();\n",
+        "    }\n",
+        "    after();\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("step", 3, 8, Some(("inner", 2, 4))),
+            ("after", 5, 4, Some(("outer", 1, 6))),
+        ],
+    );
+}
+
+#[test]
+fn rust_macro_argument_calls_use_the_enclosing_holder_or_none() {
+    let source = concat!(
+        "rgtest!(sample, || { if !check() {} });\n",
+        "fn trial() {\n",
+        "    assert_eq!(check(), 0);\n",
+        "    tokens!(fn declare() {}, item, (1), not_call[0]);\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("rgtest", 1, 0, None),
+            ("check", 1, 25, None),
+            ("assert_eq", 3, 4, Some(("trial", 2, 5))),
+            ("check", 3, 15, Some(("trial", 2, 5))),
+            ("tokens", 4, 4, Some(("trial", 2, 5))),
+        ],
+    );
+    assert!(
+        role_sites(OracleLang::Rust, source, "check")
+            .unwrap()
+            .calls
+            .is_empty()
+    );
+}
+
+#[test]
+fn rust_macro_argument_definitions_are_not_calls() {
+    let source = concat!(
+        "tokens!(struct Record(u8), enum Choice(u8), union Value(u8), ",
+        "trait Service(u8), type Alias(u8));\n",
+    );
+    assert_call_sites(OracleLang::Rust, source, &[("tokens", 1, 0, None)]);
+}
+
+#[test]
+fn rust_leaf_declarations_leave_calls_to_their_containers() {
+    let source = concat!(
+        "mod shapes {\n",
+        "    const N: usize = len();\n",
+        "    type Row = [u8; len()];\n",
+        "    struct Board { row: [u8; len()] }\n",
+        "    enum Side { West = len() }\n",
+        "    fn run() { let x = len(); }\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("len", 2, 21, Some(("shapes", 1, 7))),
+            ("len", 3, 20, Some(("shapes", 1, 7))),
+            ("len", 4, 29, Some(("Board", 4, 4))),
+            ("len", 5, 23, Some(("Side", 5, 5))),
+            ("len", 6, 23, Some(("run", 6, 6))),
+        ],
+    );
+}
+
+#[test]
+fn python_calls_use_the_innermost_holder_and_keep_same_line_sites() {
+    let source = concat!(
+        "class Widget:\n",
+        "    configure()\n",
+        "    def run(self):\n",
+        "        def nested():\n",
+        "            z(a()); a()\n",
+        "        done()\n",
+        "finish()\n",
+    );
+    assert_call_sites(
+        OracleLang::Python,
+        source,
+        &[
+            ("configure", 2, 4, Some(("Widget", 1, 6))),
+            ("z", 5, 12, Some(("nested", 4, 5))),
+            ("a", 5, 14, Some(("nested", 4, 5))),
+            ("a", 5, 20, Some(("nested", 4, 5))),
+            ("done", 6, 8, Some(("run", 3, 6))),
+            ("finish", 7, 0, None),
+        ],
+    );
+}
+
+#[test]
+fn go_type_specs_and_methods_hold_calls_but_var_and_const_specs_do_not() {
+    let source = concat!(
+        "package widget\n",
+        "type Widget struct { row [size()]byte }\n",
+        "const limit = size()\n",
+        "var widget = makeWidget()\n",
+        "func (w Widget) Run() {\n",
+        "    var x = size()\n",
+        "    const y = size()\n",
+        "    f := func() { use() }\n",
+        "}\n",
+    );
+    assert_call_sites(
+        OracleLang::Go,
+        source,
+        &[
+            ("size", 2, 26, Some(("Widget", 2, 2))),
+            ("size", 3, 14, None),
+            ("makeWidget", 4, 13, None),
+            ("size", 6, 12, Some(("Run", 5, 9))),
+            ("size", 7, 14, Some(("Run", 5, 9))),
+            ("use", 8, 18, Some(("Run", 5, 9))),
+        ],
+    );
+}
+
+#[test]
+fn last_holder_line_excludes_a_trailing_newline() {
+    // The grammar recovers the missing `}` at column 0 of line 3.
+    assert_call_sites(
+        OracleLang::Go,
+        "func broken() {\n    init()\n",
+        &[("init", 2, 4, Some(("broken", 1, 2)))],
+    );
+}
+
+#[test]
+fn holder_last_line_respects_the_exclusive_end_point() {
+    let start = Point::new(4, 2);
+    assert_eq!(holder_last_line(start, Point::new(7, 0)).unwrap(), 7);
+    assert_eq!(holder_last_line(start, Point::new(7, 3)).unwrap(), 8);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "open holder ranges must nest")]
+fn assign_holders_rejects_crossing_ranges() {
+    let call = CallSite {
+        callee: "step".into(),
+        line: 1,
+        column: 2,
+        holder: None,
+    };
+    let holder = |name: &str| Holder {
+        name: name.into(),
+        first_line: 1,
+        last_line: 1,
+    };
+    assign_holders(
+        vec![(2, call)],
+        vec![(0..3, holder("a")), (1..4, holder("b"))],
+    );
+}
+
+const JS_FAMILY: [OracleLang; 3] = [
+    OracleLang::JavaScript,
+    OracleLang::Tsx,
+    OracleLang::TypeScript,
+];
+
+#[test]
+fn js_family_top_level_arrow_const_holds_calls_but_file_scope_does_not() {
+    let source = "const run = () => {\n    start();\n};\nfinish();\n";
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            source,
+            &[("start", 2, 4, Some(("run", 1, 3))), ("finish", 4, 0, None)],
+        );
+    }
+}
+
+#[test]
+fn js_family_top_level_destructured_bindings_do_not_hold_calls() {
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            "const { a } = launch();\n",
+            &[("launch", 1, 14, None)],
+        );
+    }
+}
+
+#[test]
+fn js_family_block_local_variables_never_hold_calls() {
+    let source = concat!(
+        "function outer() {\n",
+        "    function inner() {\n",
+        "        const local = task();\n",
+        "    }\n",
+        "}\n",
+        "{\n",
+        "    const local = setup();\n",
+        "}\n",
+    );
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            source,
+            &[
+                ("task", 3, 22, Some(("inner", 2, 4))),
+                ("setup", 7, 18, None),
+            ],
+        );
+    }
+}
+
+#[test]
+fn js_family_class_holds_field_calls_and_method_holds_its_calls() {
+    let source =
+        "class Widget {\n    field = configure();\n    run() {\n        step();\n    }\n}\n";
+    for lang in JS_FAMILY {
+        assert_call_sites(
+            lang,
+            source,
+            &[
+                ("configure", 2, 12, Some(("Widget", 1, 6))),
+                ("step", 4, 8, Some(("run", 3, 5))),
+            ],
+        );
+    }
+}
+
+#[test]
+fn typescript_and_tsx_enums_hold_calls_but_type_aliases_do_not() {
+    let source = "type Shape = { [key()]: string };\nenum Flag { Active = enable() }\n";
+    for lang in [OracleLang::TypeScript, OracleLang::Tsx] {
+        assert_call_sites(
+            lang,
+            source,
+            &[
+                ("key", 1, 16, None),
+                ("enable", 2, 21, Some(("Flag", 2, 2))),
+            ],
+        );
+    }
+}
+
+// ============================================================================
 // Registry: compilation, files on disk, grammar identity
 // ============================================================================
 
@@ -429,13 +716,8 @@ fn there_is_one_query_for_each_role_and_language() {
         .iter()
         .map(|q| (q.role.file_stem(), q.lang.as_str()))
         .collect();
-    assert_eq!(ROLE_QUERIES.len(), 18);
-    assert_eq!(
-        keys.len(),
-        18,
-        "a (role, language) pair is registered twice"
-    );
-    for role in ["definition", "call", "import"] {
+    assert_eq!(keys.len(), ROLE_QUERIES.len());
+    for role in ["definition", "call", "holder", "import"] {
         for lang in OracleLang::ALL {
             assert!(keys.contains(&(role, lang.as_str())), "{role}.{lang}");
         }
@@ -468,9 +750,11 @@ fn every_role_query_names_the_grammar_version_cargo_lock_resolves() {
     let locked: BTreeMap<String, String> = locked_dependency_versions();
     let problems: Vec<String> = ROLE_QUERIES
         .iter()
-        .filter_map(|q| {
+        .map(|q| (q.file_name(), q))
+        .chain([("Rust macro arguments".into(), &RUST_MACRO_CALL_QUERY)])
+        .filter_map(|(name, q)| {
             grammar_header_problem(q.source, q.lang, &locked)
-                .map(|problem| format!("{}: {problem}", q.file_name()))
+                .map(|problem| format!("{name}: {problem}"))
         })
         .collect();
     assert!(
