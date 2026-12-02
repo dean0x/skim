@@ -140,6 +140,9 @@ fn print_diff_help() {
     println!("    A second column is not emitted -- it needs 76 B where the measured");
     println!("    raw-diff margin is 68 B or less (ADR-003) -- and the @@ header is");
     println!("    withheld on single-hunk files, so there the prefix is the only cue.");
+    println!("    The raw-hunk view (no parser, a file over 100 KB, or an AST fallback)");
+    println!("    keeps the function or type that git names after @@, also on a");
+    println!("    single-hunk file.");
     println!();
     println!("GIT OPTIONS:");
     println!("    --staged, --cached    Diff staged changes");
@@ -227,7 +230,7 @@ fn render_and_format<'a>(
             use std::fmt::Write as _;
             let mut buf = String::new();
             for hunk in &file_diff.hunks {
-                let _ = writeln!(buf, "{}", render::hunk_header(hunk));
+                let _ = writeln!(buf, "{}", render::hunk_header(hunk, render::Section::Keep));
                 for line in &hunk.patch_lines {
                     buf.push_str(line);
                     buf.push('\n');

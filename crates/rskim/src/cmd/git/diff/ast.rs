@@ -151,6 +151,7 @@ mod tests {
     #[test]
     fn test_build_changed_lines_additions() {
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 3,
             old_count: 1,
             new_start: 3,
@@ -173,6 +174,7 @@ mod tests {
     fn test_build_changed_lines_context_only() {
         // Context lines (starting with ' ') should not appear in the changed set
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 3,
             new_start: 1,
@@ -196,6 +198,7 @@ mod tests {
     fn test_build_changed_lines_deletions_mark_boundary() {
         // Deletions mark the current new-file position as a change boundary
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 5,
             old_count: 2,
             new_start: 5,
@@ -213,6 +216,7 @@ mod tests {
     fn test_build_changed_lines_multiple_hunks() {
         let hunks = vec![
             DiffHunk {
+                section: "",
                 old_start: 2,
                 old_count: 1,
                 new_start: 2,
@@ -220,6 +224,7 @@ mod tests {
                 patch_lines: vec!["-  old", "+  new"],
             },
             DiffHunk {
+                section: "",
                 old_start: 10,
                 old_count: 1,
                 new_start: 10,
@@ -317,6 +322,7 @@ mod tests {
 
         // Simulate a hunk that changes line 2 (inside foo)
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 2,
             old_count: 1,
             new_start: 2,
@@ -360,6 +366,7 @@ mod tests {
 
         // Simulate a hunk that changes line 1 (first import)
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 1,
             old_count: 1,
             new_start: 1,
@@ -384,6 +391,7 @@ mod tests {
 
         // Simulate a hunk that changes line 3 (inside greet method)
         let hunks = vec![DiffHunk {
+            section: "",
             old_start: 3,
             old_count: 1,
             new_start: 3,

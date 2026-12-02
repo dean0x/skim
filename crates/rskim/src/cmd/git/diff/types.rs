@@ -25,6 +25,11 @@ pub(in crate::cmd::git) struct DiffHunk<'a> {
     /// Raw patch lines (including `+`, `-`, and context ` ` prefixes).
     /// Borrows from the raw diff output string, which outlives all consumers.
     pub patch_lines: Vec<&'a str>,
+    /// The text git prints after the second `@@` of the hunk header: the
+    /// enclosing function or type that its funcname rule finds, such as
+    /// `impl Foo {`. Empty when git prints none. The raw-hunk view and the
+    /// `--json` patch keep it (#680).
+    pub section: &'a str,
 }
 
 /// Parsed representation of a single file in a unified diff.

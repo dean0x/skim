@@ -673,3 +673,161 @@ fn test_tokens_serde_tight_budget_truncates() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+// ============================================================================
+// #681: the view notice names the view that --tokens served
+// ============================================================================
+
+/// Many interfaces and one function: structure is far over a small budget, and
+/// the signatures view is the one function line.
+fn types_heavy_source() -> String {
+    let mut source: String = (0..40)
+        .map(|i| format!("export interface Shape{i} {{\n  id: string;\n  size: number;\n  label: string;\n}}\n"))
+        .collect();
+    source.push_str(
+        "export function isShape(value: unknown): value is Shape0 {\n  return value !== null;\n}\n",
+    );
+    source
+}
+
+fn stderr_of(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn test_tokens_notice_names_the_stepped_down_view_cold_and_warm() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("types.ts");
+    std::fs::write(&file, types_heavy_source()).unwrap();
+    let read = || {
+        skim_cmd()
+            .arg(&file)
+            .args(["--tokens", "200"])
+            .output()
+            .unwrap()
+    };
+    let cold = read();
+    let warm = read();
+    for (run, output) in [("cold", &cold), ("warm", &warm)] {
+        assert!(output.status.success(), "{run}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout.trim_end(),
+            "function isShape(value: unknown): value is Shape0",
+            "{run}"
+        );
+        let stderr = stderr_of(output);
+        assert!(
+            stderr.contains("[skim] signatures view: all but signatures removed"),
+            "{run}: {stderr}"
+        );
+        assert!(!stderr.contains("structure view"), "{run}: {stderr}");
+    }
+    assert!(stderr_of(&cold).contains("escalated from structure to signatures"));
+    assert_eq!(cold.stdout, warm.stdout);
+}
+
+#[test]
+fn test_tokens_notice_names_the_stepped_down_view_on_stdin() {
+    let output = skim_cmd()
+        .args(["-", "--language=typescript", "--tokens", "200"])
+        .write_stdin(types_heavy_source())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("[skim] signatures view: all but signatures removed"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("structure view"), "{stderr}");
+}
+
+#[test]
+fn test_tokens_notice_names_the_cut_types_view() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("aliases.ts");
+    let source: String = (0..80)
+        .map(|i| format!("export type Alias{i} = {{ id: string; value: number }};\n"))
+        .collect();
+    std::fs::write(&file, source).unwrap();
+    let output = skim_cmd()
+        .arg(&file)
+        .args(["--tokens", "60", "--no-cache"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("(types mode)"), "{stderr}");
+    assert!(
+        stderr.contains("[skim] types view: all but types removed"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("structure view"), "{stderr}");
+}
+
+#[test]
+fn test_tokens_run_notice_names_each_view_of_its_files() {
+    // Each file of a token run cascades on its own in pass 1. Here the run
+    // total fits, so the run shows one file in signatures and one in
+    // structure, and the notice names both views with their counts.
+    let dir = TempDir::new().unwrap();
+    let heavy = dir.path().join("a_types.ts");
+    let small = dir.path().join("b_add.ts");
+    std::fs::write(&heavy, types_heavy_source()).unwrap();
+    std::fs::write(
+        &small,
+        "export function add(a: number, b: number): number {\n  const sum = a + b;\n  return sum;\n}\n",
+    )
+    .unwrap();
+    let output = skim_cmd()
+        .arg(&heavy)
+        .arg(&small)
+        .args(["--tokens", "200", "--no-cache"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("function isShape(value: unknown): value is Shape0"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("interface Shape1"), "{stdout}");
+    assert!(
+        stdout.contains("function add(a: number, b: number): number"),
+        "{stdout}"
+    );
+    let stderr = stderr_of(&output);
+    assert_eq!(
+        stderr,
+        "[skim] structure view: bodies removed: 1/2 files; signatures view: all but signatures removed: 1/2 files \u{2014} SKIM_PASSTHROUGH=1 for full output\n",
+    );
+}
+
+#[test]
+fn test_tokens_raw_line_cut_notice_names_the_full_view() {
+    // A heading-less Markdown file has empty views, and a file with no known
+    // language has none: --tokens cuts the raw lines, so the view is `full`.
+    let dir = TempDir::new().unwrap();
+    let body: String = (0..200)
+        .map(|i| format!("plain prose line number {i} with some words\n"))
+        .collect();
+    for name in ["plain.md", "data.xyz"] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, &body).unwrap();
+        let output = skim_cmd()
+            .arg(&file)
+            .args(["--tokens", "30", "--no-cache"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{name}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("truncated"), "{name}: {stdout}");
+        let stderr = stderr_of(&output);
+        assert!(
+            stderr.contains("[skim] full view: lines outside range omitted"),
+            "{name}: {stderr}"
+        );
+        assert!(!stderr.contains("structure view"), "{name}: {stderr}");
+    }
+}

@@ -283,11 +283,12 @@ where
             if raw.trim().is_empty() {
                 return Ok((String::new(), starting_mode));
             }
+            // The text is the raw file, so the served view is `full` (#681).
             fallback_line_truncate(
                 &raw,
                 language,
                 token_budget,
-                starting_mode,
+                Mode::Full,
                 None,
                 source_line_count,
                 lines,

@@ -22,7 +22,7 @@ use crate::cascade::{RungWalk, serde_rungs, walk_rungs};
 use crate::cmd::{FileCopyError, copy_file_raw, display_path};
 use crate::output::{
     ELISION_HINT, EmittedNotice, MAX_STDOUT_CHARS, RunBudget, RunNoticeFacts, emitted_notice_cost,
-    run_trailer_line, run_view_marker, within_output_limit,
+    emitted_views_notice, run_trailer_line, run_view_marker, within_output_limit,
 };
 use crate::process::{
     ProcessOptions, ProcessResult, line_segments, process_file, report_token_stats,
@@ -792,6 +792,52 @@ impl<'a> NoticeOrigin<'a> {
             self.headers_added,
         )
     }
+
+    /// The aggregate notice of a run that shows its pass-1 bodies, named by the
+    /// views those bodies serve (#681). One view keeps [`Self::aggregate`];
+    /// two or more get one clause each.
+    fn aggregate_views(
+        self,
+        requested: Mode,
+        views: &[(Mode, usize)],
+        differing: usize,
+        total_paths: usize,
+    ) -> Option<EmittedNotice> {
+        match views {
+            [] => self.aggregate(requested, differing, total_paths),
+            [(mode, _)] => self.aggregate(*mode, differing, total_paths),
+            _ => {
+                let named: Vec<(&str, usize)> =
+                    views.iter().map(|&(mode, n)| (mode.name(), n)).collect();
+                Some(emitted_views_notice(
+                    self.tool,
+                    requested.name(),
+                    &named,
+                    total_paths,
+                    self.headers_added,
+                ))
+            }
+        }
+    }
+}
+
+/// The views that the changed pass-1 bodies serve, with their file counts, in
+/// mode order. `--tokens` steps each file down on its own (#681), so a run
+/// whose total fits can show bodies of several views.
+fn served_views(requested: Mode, files: &[RunFile<'_>]) -> Vec<(Mode, usize)> {
+    Mode::Full
+        .cascade_from_here()
+        .iter()
+        .filter_map(|&mode| {
+            let n = files
+                .iter()
+                .filter(|f| {
+                    f.pass_1.view_differs && f.pass_1.token_mode.unwrap_or(requested) == mode
+                })
+                .count();
+            (n > 0).then_some((mode, n))
+        })
+        .collect()
 }
 
 /// Pass 1 charges its exact aggregate notice. Rungs do not reserve the cut
@@ -839,16 +885,19 @@ fn char_limits(
 }
 
 /// A run notice replaces the aggregate notice. Neither is charged to a batch row.
+/// `views` are the views the shown bodies serve ([`served_views`]); an empty
+/// slice names `mode`, the requested mode.
 fn printed_notice(
     changed_run: Option<RunNoticeFacts<'_>>,
     origin: NoticeOrigin<'_>,
     mode: Mode,
+    views: &[(Mode, usize)],
     differing: usize,
     total_paths: usize,
 ) -> Option<EmittedNotice> {
     match changed_run {
         Some(facts) => Some(run_view_marker(&facts)),
-        None => origin.aggregate(mode, differing, total_paths),
+        None => origin.aggregate_views(mode, views, differing, total_paths),
     }
 }
 
@@ -909,11 +958,15 @@ fn seal_run(
     total_paths: usize,
 ) -> RunReport {
     let requested = selection.requested;
+    // An unchanged run shows each pass-1 body, in the view its own token
+    // cascade chose (#681).
+    let views = served_views(requested, files);
     let render = |facts: RunNoticeFacts<'_>, changed: bool| {
         printed_notice(
             changed.then_some(facts),
             origin,
             requested,
+            &views,
             facts.differing,
             total_paths,
         )
@@ -1126,6 +1179,7 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
             None,
             origin,
             process_options.mode,
+            &[],
             view_differs_count,
             total_paths,
         ),
@@ -1514,6 +1568,7 @@ mod tests {
             stdin_raw: None,
             view_differs: true,
             bound: None,
+            token_mode: None,
         }
     }
 
@@ -1608,14 +1663,14 @@ mod tests {
             first_omitted: None,
         };
         let origin = NoticeOrigin::new(Some("cat"), false);
-        let aggregate = printed_notice(None, origin, Mode::Structure, 1, 2).unwrap();
+        let aggregate = printed_notice(None, origin, Mode::Structure, &[], 1, 2).unwrap();
         assert_eq!(
             aggregate.line(),
             emitted_notice_cost(Some("cat"), "structure", 1, 2, false)
                 .unwrap()
                 .line()
         );
-        let changed = printed_notice(Some(facts), origin, Mode::Structure, 1, 2).unwrap();
+        let changed = printed_notice(Some(facts), origin, Mode::Structure, &[], 1, 2).unwrap();
         assert_eq!(changed.line(), run_view_marker(&facts).line());
     }
 
@@ -1626,7 +1681,7 @@ mod tests {
     fn hook_headers_print_the_notice_with_the_exact_body_count() {
         let hook = NoticeOrigin::new(Some("cat"), true);
         for differing in [0, 1] {
-            let notice = printed_notice(None, hook, Mode::Pseudo, differing, 2)
+            let notice = printed_notice(None, hook, Mode::Pseudo, &[], differing, 2)
                 .expect("the headers differ from cat");
             assert!(
                 notice
@@ -1638,10 +1693,10 @@ mod tests {
             );
         }
         let no_header = NoticeOrigin::new(Some("cat"), false);
-        assert!(printed_notice(None, no_header, Mode::Pseudo, 0, 2).is_none());
+        assert!(printed_notice(None, no_header, Mode::Pseudo, &[], 0, 2).is_none());
         let direct = NoticeOrigin::new(None, true);
-        assert!(printed_notice(None, direct, Mode::Pseudo, 0, 2).is_none());
-        let changed = printed_notice(None, direct, Mode::Pseudo, 1, 2).unwrap();
+        assert!(printed_notice(None, direct, Mode::Pseudo, &[], 0, 2).is_none());
+        let changed = printed_notice(None, direct, Mode::Pseudo, &[], 1, 2).unwrap();
         assert!(!changed.line().contains("<path>"), "{}", changed.line());
     }
 

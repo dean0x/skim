@@ -9,19 +9,22 @@ use crate::output::canonical::DiffFileStatus;
 
 /// Matches hunk headers: `@@ -N,M +N,M @@ optional context`
 static HUNK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@").expect("valid regex")
+    Regex::new(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$").expect("valid regex")
 });
 
-/// Parse a hunk header line: `@@ -N,M +N,M @@`
+/// Parse a hunk header line: `@@ -N,M +N,M @@ section`
 ///
-/// Returns `(old_start, old_count, new_start, new_count)` on success.
-pub(super) fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
+/// Returns `(old_start, old_count, new_start, new_count, section)` on
+/// success. `section` is the text after the second `@@`, trimmed: the
+/// enclosing function or type that git names (#680), or `""`.
+pub(super) fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize, &str)> {
     let caps = HUNK_RE.captures(line)?;
     let old_start: usize = caps.get(1)?.as_str().parse().ok()?;
     let old_count: usize = caps.get(2).map_or(1, |m| m.as_str().parse().unwrap_or(1));
     let new_start: usize = caps.get(3)?.as_str().parse().ok()?;
     let new_count: usize = caps.get(4).map_or(1, |m| m.as_str().parse().unwrap_or(1));
-    Some((old_start, old_count, new_start, new_count))
+    let section = caps.get(5).map_or("", |m| m.as_str().trim());
+    Some((old_start, old_count, new_start, new_count, section))
 }
 
 /// Scan extended headers from a `diff --git` block.
@@ -85,7 +88,8 @@ pub(super) fn collect_hunks<'a>(lines: &[&'a str], start: usize) -> (Vec<DiffHun
         let line = lines[i];
 
         if line.starts_with("@@")
-            && let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(line)
+            && let Some((old_start, old_count, new_start, new_count, section)) =
+                parse_hunk_header(line)
         {
             let mut patch_lines: Vec<&'a str> = Vec::new();
             i += 1;
@@ -107,6 +111,7 @@ pub(super) fn collect_hunks<'a>(lines: &[&'a str], start: usize) -> (Vec<DiffHun
             }
 
             hunks.push(DiffHunk {
+                section,
                 old_start,
                 old_count,
                 new_start,
@@ -255,19 +260,19 @@ mod tests {
     #[test]
     fn test_parse_hunk_header_basic() {
         let result = parse_hunk_header("@@ -1,5 +1,8 @@ function foo() {");
-        assert_eq!(result, Some((1, 5, 1, 8)));
+        assert_eq!(result, Some((1, 5, 1, 8, "function foo() {")));
     }
 
     #[test]
     fn test_parse_hunk_header_single_line() {
         let result = parse_hunk_header("@@ -1 +1 @@");
-        assert_eq!(result, Some((1, 1, 1, 1)));
+        assert_eq!(result, Some((1, 1, 1, 1, "")));
     }
 
     #[test]
     fn test_parse_hunk_header_with_context_label() {
         let result = parse_hunk_header("@@ -10,3 +12,5 @@ impl MyStruct {");
-        assert_eq!(result, Some((10, 3, 12, 5)));
+        assert_eq!(result, Some((10, 3, 12, 5, "impl MyStruct {")));
     }
 
     #[test]
@@ -281,13 +286,13 @@ mod tests {
     fn test_parse_hunk_header_zero_count() {
         // New file with no old content
         let result = parse_hunk_header("@@ -0,0 +1,12 @@");
-        assert_eq!(result, Some((0, 0, 1, 12)));
+        assert_eq!(result, Some((0, 0, 1, 12, "")));
     }
 
     #[test]
     fn test_parse_hunk_header_large_line_numbers() {
         let result = parse_hunk_header("@@ -1000,50 +1050,60 @@");
-        assert_eq!(result, Some((1000, 50, 1050, 60)));
+        assert_eq!(result, Some((1000, 50, 1050, 60, "")));
     }
 
     // ========================================================================
