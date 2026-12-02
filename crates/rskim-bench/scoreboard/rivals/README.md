@@ -41,7 +41,8 @@ Probe clash uses sorted records with their original bytes instead. The counts es
 
 ## Fetch and run locally
 
-Use Linux x86-64 or macOS arm64. For the comparison tool versions and pins, see [`tools.toml`](tools.toml).
+Use Linux x86-64 or macOS arm64. On Linux x86-64, the pinned ast-grep binary requires glibc 2.34 or newer.
+For the comparison tool versions and pins, see [`tools.toml`](tools.toml).
 The skim arm uses your release build. It has no entry in `tools.toml`.
 
 Run these commands from the repository root on macOS. On Linux, omit `/usr/bin/caffeinate -is`.
@@ -75,11 +76,31 @@ The weekly and manual workflow runs also put the Markdown in the step summary an
 
 For a corpus pin change, [update the scoreboard pin](../README.md#bumping-a-corpus-pin) and freeze the rivals tasks again.
 Use the [selection rules](freeze-transcript.md#selection) at the new pin. Check the sites, spans, holders and golden references.
-The offline test checks the task files against the current corpus pins and golden IDs. The live run checks the frozen truth at the pin.
+The offline test checks the task files against the current corpus pins and golden IDs.
+
+For a change to frozen tasks or a corpus pin, do one live check after the hand freeze.
+Do this check before merge. Use one of these options:
+
+- From the repository root, run this command under the shared heavy-test lock:
+
+  ```sh
+  cargo test -p rskim-bench --features rivals --test rivals real_task_integrity_at_pins -- --ignored
+  ```
+
+- Dispatch `rivals.yml` on the PR branch with `gh workflow run rivals.yml --ref <branch>`.
+  Wait for the workflow result.
+
+Record the result in the PR. The live check compares the frozen data with the pinned source.
+It does not replace the hand read.
 
 ## Limits
 
-- Redirection of `HOME` and the XDG paths does not stop absolute reads outside the sandbox. The sandbox does not restrict network access.
+- The sandbox redirects `HOME` and the XDG paths. Arm processes can still use the network and read files outside the sandbox by absolute path.
+- The weekly job runs three prebuilt tools on the default branch. SHA-256 checks confirm that the archives and executables match the pins.
+  The checks do not restrict what the tools can do.
+- Rivals uses separate cache keys. The weekly job uses the default-branch Actions cache scope.
+  The `ci.yml` workflow and the release test job can restore caches from that scope.
+  The release build job does not restore a cache.
 - Fetch does not support proxy-only networks.
 - Skim text output is not a stable contract. A format change can cause arm errors.
 - The report covers these tasks and pins only. Do not make a public “best” claim from it.
