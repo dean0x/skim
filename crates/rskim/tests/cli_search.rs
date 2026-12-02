@@ -590,9 +590,9 @@ fn debug_lines_print_only_with_skim_debug_and_carry_the_debug_prefix() {
         let line = debug
             .stderr
             .lines()
-            .find(|l| l.starts_with("skim search [debug]: walk error: "))
+            .find(|l| l.starts_with("skim [debug]: walk error: "))
             .unwrap_or_else(|| panic!("no walk error line: {}", debug.stderr));
-        let text = line.trim_start_matches("skim search [debug]: walk error: ");
+        let text = line.trim_start_matches("skim [debug]: walk error: ");
         assert!(
             text.starts_with('"') && text.ends_with('"'),
             "the error text is quoted: {line}"
@@ -623,6 +623,35 @@ fn a_folder_that_cannot_be_listed_is_counted_as_unreadable() {
     let unreadable = if listable_anyway { 0 } else { 1 };
     assert_eq!(json["left_out"]["unreadable"], unreadable);
     assert_eq!(json["searched_files"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_stderr_pipe_does_not_abort_the_debug_walk() {
+    let (repo, locked, listable_anyway) = repo_with_unlistable_folder();
+    let baseline = repo.search(&["needle", "--json"]);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let closed = repo
+        .std_search_command(&["needle", "--json"])
+        .env("SKIM_DEBUG", "1")
+        .stderr(Stdio::from(writer))
+        .output();
+    unlock(&locked);
+
+    let closed = closed.unwrap();
+    assert_eq!(closed.status.code(), Some(0));
+    assert_eq!(baseline.code, 0, "{}", baseline.stderr);
+    let mut stdout: Value = serde_json::from_slice(&closed.stdout).unwrap();
+    let mut expected = json_of(&baseline);
+    for result in [&mut stdout, &mut expected] {
+        result.as_object_mut().unwrap().remove("duration_ms");
+    }
+    assert_eq!(stdout, expected);
+    assert_eq!(
+        stdout["left_out"]["unreadable"],
+        usize::from(!listable_anyway)
+    );
 }
 
 // ============================================================================

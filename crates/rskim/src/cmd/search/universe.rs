@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use ignore::WalkBuilder;
 
 use super::gitdir::{RepoLookup, Repository, RootRules, find_repository};
+use crate::cmd::execution::write_line_to_stderr;
 use crate::cmd::safe_fs::{self, ReadFailure};
 
 /// The number of leading bytes searched for a NUL byte. A NUL byte there makes
@@ -393,7 +394,12 @@ fn walk_entries(
         let entry = match item {
             Ok(entry) => entry,
             Err(e) => {
-                crate::debug_log!("skim search [debug]: walk error: {:?}", e.to_string());
+                if crate::debug::is_debug_enabled() {
+                    let _ = write_line_to_stderr(&format!(
+                        "skim [debug]: walk error: {:?}",
+                        e.to_string()
+                    ));
+                }
                 left_out.add(LeftOut::Unreadable);
                 continue;
             }

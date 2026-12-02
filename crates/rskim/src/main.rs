@@ -1508,7 +1508,7 @@ fn main() -> ExitCode {
             // Route to hook.log — never stderr in hook mode (GRANITE #361).
             cmd::hook_log::log_hook_warning(&msg);
         } else {
-            eprintln!("{msg}");
+            let _ = cmd::execution::write_line_to_stderr(&msg);
         }
     }
 

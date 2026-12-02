@@ -142,7 +142,7 @@ impl Default for Limits {
 
 /// The number of threads of the scan pool for a machine with `available`
 /// hardware threads: at least one, at most [`MAX_SCAN_THREADS`].
-pub(super) fn pool_threads(available: usize) -> usize {
+pub(in crate::cmd) fn pool_threads(available: usize) -> usize {
     available.clamp(1, MAX_SCAN_THREADS)
 }
 
@@ -466,7 +466,7 @@ pub(super) fn numbered_lines(text: &str) -> impl Iterator<Item = (u32, usize, &s
 
 /// Clip `line` for storage: drop one trailing `\r`, then cut at `width` bytes
 /// on a character boundary. Returns the text and the bytes cut.
-pub(super) fn clip_line(line: &str, width: usize) -> (String, u32) {
+pub(in crate::cmd) fn clip_line(line: &str, width: usize) -> (String, u32) {
     let line = line.strip_suffix('\r').unwrap_or(line);
     if line.len() <= width {
         return (line.to_owned(), 0);

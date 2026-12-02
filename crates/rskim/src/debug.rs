@@ -50,24 +50,14 @@ pub(crate) fn is_debug_enabled() -> bool {
 }
 
 /// Emit a formatted message to stderr when debug output is enabled.
+/// Ignore write errors so a debug message cannot stop the command.
 ///
-/// Equivalent to:
-/// ```ignore
-/// if crate::debug::is_debug_enabled() {
-///     eprintln!($fmt, $args...);
-/// }
-/// ```
-///
-/// Use this macro instead of the inline guard to reduce boilerplate at call
-/// sites where multiple consecutive debug messages appear (e.g. a function
-/// with several fallible operations each guarded separately).
-///
-/// The format string and arguments follow the same rules as [`eprintln!`].
+/// The format string and arguments follow the same rules as [`format!`].
 #[macro_export]
 macro_rules! debug_log {
     ($($arg:tt)*) => {
         if $crate::debug::is_debug_enabled() {
-            eprintln!($($arg)*);
+            let _ = $crate::cmd::execution::write_line_to_stderr(&format!($($arg)*));
         }
     };
 }

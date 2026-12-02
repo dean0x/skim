@@ -152,6 +152,18 @@ pub(crate) fn escape_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The text of a stored line as output prints it. A match line drops its
+/// leading blanks; a context line keeps them. A clipped line ends with the
+/// number of bytes cut.
+pub(crate) fn shown_text(text: &str, truncated_bytes: u32, trim: bool) -> String {
+    let body = if trim { text.trim_start() } else { text };
+    let mut shown = escape_text(body).into_owned();
+    if truncated_bytes > 0 {
+        shown.push_str(&format!("…[+{truncated_bytes} bytes]"));
+    }
+    shown
+}
+
 // ============================================================================
 // ParseResult<T> — three-tier parse degradation
 // ============================================================================
@@ -2373,6 +2385,13 @@ impl FilterTransparencyHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_text_preserves_context_indent_and_discloses_clipping() {
+        assert_eq!(shown_text("  match\t ", 0, true), "match\t ");
+        assert_eq!(shown_text("  context\t ", 0, false), "  context\t ");
+        assert_eq!(shown_text("  λ\u{1b}[2J", 7, true), "λ\\x1B[2J…[+7 bytes]");
+    }
 
     #[test]
     fn output_limit_is_strict_and_stays_at_29000_characters() {

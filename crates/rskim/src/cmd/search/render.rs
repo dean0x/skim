@@ -48,7 +48,7 @@ use super::rank::{
 use super::roles::{Role, Unlabelled, WordDeclaration};
 use super::scan::{CapsHit, DefBody, DefText, FileScan, Limits, Record, ScanOutput};
 use super::universe::LeftOut;
-use crate::output::{elision_marker_with_remedy, escape_text, quote_path};
+use crate::output::{elision_marker_with_remedy, escape_text, quote_path, shown_text};
 
 /// A section above this many lines prints line numbers only, unless `--full`
 /// or `-C` is given.
@@ -261,18 +261,6 @@ pub(super) fn no_match_line(query: &QueryInfo, scan: &ScanOutput) -> String {
         line.push_str("; the pattern is a literal, use -E for a regex");
     }
     line
-}
-
-/// The text of a stored line as output prints it. A match line drops its
-/// leading blanks; a context line keeps them. A clipped line ends with the
-/// number of bytes cut.
-fn shown_text(text: &str, truncated_bytes: u32, trim: bool) -> String {
-    let body = if trim { text.trim_start() } else { text };
-    let mut shown = escape_text(body).into_owned();
-    if truncated_bytes > 0 {
-        shown.push_str(&format!("…[+{truncated_bytes} bytes]"));
-    }
-    shown
 }
 
 // ============================================================================
