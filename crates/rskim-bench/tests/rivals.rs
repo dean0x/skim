@@ -130,6 +130,38 @@ fn run_scores_the_verified_skim_copy_after_original_changes() -> Result<()> {
             .iter()
             .all(|row| row["scores"]["metrics"]["line recall"]["mean"] == 0.0)
     );
+
+    let held_out: Vec<_> = rows
+        .iter()
+        .filter(|row| row["split"] == "held-out")
+        .collect();
+    assert_eq!(held_out.len(), 7, "held-out rows");
+    for (class, count) in [
+        ("lookup", 3),
+        ("multi-location", 2),
+        ("clash", 1),
+        ("no-answer", 1),
+    ] {
+        assert_eq!(
+            held_out.iter().filter(|row| row["class"] == class).count(),
+            count,
+            "held-out {class} rows"
+        );
+    }
+    assert_eq!(value["held_out"]["lookup"]["skim"]["n"], 3);
+
+    let no_answers: Vec<_> = rows
+        .iter()
+        .filter(|row| row["class"] == "no-answer")
+        .collect();
+    assert_eq!(no_answers.len(), 5);
+    for row in no_answers {
+        assert_eq!(
+            row["scores"]["metrics"]["correctly empty"]["mean"], 1.0,
+            "no-answer query {}",
+            row["query"]
+        );
+    }
     Ok(())
 }
 
