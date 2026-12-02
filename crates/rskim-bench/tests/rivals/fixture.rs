@@ -20,7 +20,6 @@ use rskim_research::clone::{CappedOutput, output_with_timeout_capped};
 use sha2::{Digest, Sha256};
 
 const URL: &str = "https://example.invalid/skim";
-const REAL_TASKS: &str = include_str!("../../scoreboard/rivals/tasks/skim.toml");
 const REAL_PINS: &str = include_str!("../../scoreboard/rivals/tools.toml");
 
 pub struct Fixture {
@@ -37,9 +36,9 @@ impl Fixture {
             dir: tempfile::tempdir()?,
         };
         let repo = FixtureRepo::new();
-        let (source, golden) = documents(ignored)?;
+        let (source, golden, tasks) = documents(ignored)?;
         repo.write("a.rs", source);
-        repo.write("b.rs", "fn clash() {}\n");
+        repo.write("b.rs", "fn clash() {}\nfn held_clash() {}\n");
         if ignored {
             repo.write(".gitignore", "ignored.rs\n");
             repo.write("ignored.rs", "// multi_1\n");
@@ -64,13 +63,9 @@ impl Fixture {
             "data/golden/skim.toml",
             format!("corpus = 'skim'\ncommit = '{sha}'\n{golden}"),
         )?;
-        let real_pin = REAL_TASKS
-            .lines()
-            .nth(1)
-            .ok_or_else(|| anyhow::anyhow!("missing real fixture pin"))?;
         fixture.write(
             "data/rivals/tasks/skim.toml",
-            REAL_TASKS.replace(real_pin, &format!("commit = '{sha}'")),
+            format!("corpus = 'skim'\ncommit = '{sha}'\n{tasks}"),
         )?;
         Ok(fixture)
     }
@@ -183,11 +178,14 @@ pub fn json(path: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-fn documents(ignored: bool) -> Result<(String, String)> {
+/// Build the source, golden data and task file as one fixture.
+fn documents(ignored: bool) -> Result<(String, String, String)> {
     let mut source = String::new();
     let mut golden = String::new();
+    let mut tasks = String::new();
     for i in 1..=10 {
         writeln!(source, "fn lookup_{i}() {{}}")?;
+        writeln!(tasks, "[[lookup]]\nfrom = 'skim-U{i:02}'")?;
         writeln!(
             golden,
             "[[lookup]]\nid = 'skim-U{i:02}'\nquery = 'lookup_{i}'\norigin = 'seed'\ndef = {{ path = 'a.rs', line = {i}, first_line = {i}, end_line = {i} }}"
@@ -196,6 +194,7 @@ fn documents(ignored: bool) -> Result<(String, String)> {
     for i in 1..=3 {
         let line = 10 + i;
         writeln!(source, "fn multi_{i}() {{}}")?;
+        writeln!(tasks, "[[multi]]\nfrom = 'skim-R{i:02}'")?;
         let extra_site = if i == 1 && ignored {
             ", { path = 'ignored.rs', line = 1, role = 'comment' }"
         } else {
@@ -211,5 +210,56 @@ fn documents(ignored: bool) -> Result<(String, String)> {
         golden,
         "[[clash]]\nid = 'skim-D01'\nquery = 'clash'\norigin = 'seed'\nsplit = 'none'\ndefs = [{{ path = 'a.rs', line = 14 }}, {{ path = 'b.rs', line = 1 }}]\ncalls = [{{ path = 'a.rs', line = 15, def = 'unassigned' }}]"
     )?;
-    Ok((source, golden))
+    tasks.push_str("[[clash]]\nfrom = 'skim-D01'\n");
+    write_new_tasks(&mut source, &mut tasks)?;
+    Ok((source, golden, tasks))
+}
+
+fn write_new_tasks(source: &mut String, tasks: &mut String) -> Result<()> {
+    for i in 1..=3 {
+        let name = format!("held_lookup_{i}");
+        let line = 15 + i;
+        writeln!(source, "fn {name}() {{}}")?;
+        writeln!(
+            tasks,
+            "[[lookup]]\nquery = '{name}'\ndef = {{ path = 'a.rs', line = {line}, first_line = {line}, end_line = {line} }}\nsites = [{{ path = 'a.rs', line = {line} }}]"
+        )?;
+    }
+    for i in 1..=2 {
+        let name = format!("held_multi_{i}");
+        let def = 17 + 2 * i;
+        let call = def + 1;
+        writeln!(
+            source,
+            "fn {name}() {{}}\nfn multi_caller_{i}() {{ {name}(); }}"
+        )?;
+        writeln!(
+            tasks,
+            "[[multi]]\nquery = '{name}'\nsites = [{{ path = 'a.rs', line = {def}, role = 'def' }}, {{ path = 'a.rs', line = {call}, role = 'call' }}]"
+        )?;
+    }
+    source.push_str("fn held_clash() {}\nfn held_caller() { held_clash(); }\n");
+    tasks.push_str(
+        "[[clash]]
+query = 'held_clash'
+split = 'exact'
+defs = [{ path = 'a.rs', line = 23 }, { path = 'b.rs', line = 2 }]
+calls = [{ path = 'a.rs', line = 24, def = 0 }]
+sites = [{ path = 'a.rs', line = 23 }, { path = 'a.rs', line = 24 }, { path = 'b.rs', line = 2 }]
+",
+    );
+    for name in ["absent_comment", "missing_comment"] {
+        writeln!(source, "// {name}")?;
+        writeln!(
+            tasks,
+            "[[noanswer]]\nquery = '{name}'\nkind = 'comment-or-doc'"
+        )?;
+    }
+    for name in ["looxup_1", "looxup_2", "looxup_3"] {
+        writeln!(
+            tasks,
+            "[[noanswer]]\nquery = '{name}'\nkind = 'one-letter-variant'"
+        )?;
+    }
+    Ok(())
 }

@@ -122,9 +122,9 @@ fn run_scores_the_verified_skim_copy_after_original_changes() -> Result<()> {
     let rows = value["rows"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("missing rows"))?;
-    assert_eq!(rows.len(), 14);
+    assert_eq!(rows.len(), 25);
     let lookups: Vec<_> = rows.iter().filter(|row| row["class"] == "lookup").collect();
-    assert_eq!(lookups.len(), 10);
+    assert_eq!(lookups.len(), 13);
     assert!(
         lookups
             .iter()

@@ -94,10 +94,10 @@ pub struct TaskCounts {
 pub const TASK_COUNTS: &[TaskCounts] = &[
     TaskCounts {
         corpus: "skim",
-        lookup: (10, 0),
-        multi: (3, 0),
-        clash: (1, 0),
-        noanswer: (0, 0),
+        lookup: (10, 3),
+        multi: (3, 2),
+        clash: (1, 1),
+        noanswer: (4, 1),
     },
     TaskCounts {
         corpus: "ripgrep",

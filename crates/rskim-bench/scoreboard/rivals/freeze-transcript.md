@@ -626,3 +626,113 @@ Pin: `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5`.
 - No-answer, held out, Other corpus: `parse_blast_radius_missing_value_error` `00025d33a56a132d7645aa94b1e16f7506e9d5b16ede34ced99bed555717958c`.
   - Source name: `skim:parse_blast_radius_missing_value_error`.
   - `crates/rskim/src/cmd/search/temporal_tests.rs:1960`: ` fn parse_blast_radius_missing_value_error() { `
+
+## Freeze
+
+Selection and initial pins commit: `2d9d81202ed40be9d1fad741b3ef9b1936006ee0`.
+Seen-task and pins-transcript update: `2846db8f0d18f440f9f2e4ee272a8a7ff90631bc`.
+The first commit of each corpus subsection is its freeze commit.
+
+### skim
+
+Use `PIN=b8a0a79463382347820f1c2572bde37b68e87c76` and the skim corpus as `<clone>`.
+Both the pin and `HEAD` resolve to that SHA.
+These are the commands for the tables below. Use the environment in **Git commands**.
+
+```sh
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -cwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' grep --full-name --no-color -I -nwF -e "$NAME" "$PIN" --
+/usr/bin/git -C '<clone>' show "$PIN:$PATH_IN_CORPUS"
+```
+
+For each name, the sum from `-cwF` equals the line count from `-nwF`.
+Zero hits means grep exit 1. All other entries have grep exit 0.
+Use the path in each note for `show`. Each span includes both end lines.
+For a Rust declaration, start at the item, not at its preceding attribute or doc line.
+
+#### New tasks
+
+| `NAME` | Class and split | Hits | Hand read |
+|---|---|---:|---|
+| `test_find_subcommand_index_no_global_flags` | Lookup, held out | 1 | `crates/rskim/src/cmd/infra/mod.rs:411–414`: one test function. The name is at 411, below `#[test]`. |
+| `test_has_compound_operators_pipe_ampersand_combo` | Lookup, held out | 1 | `crates/rskim/src/cmd/rewrite/tests.rs:349–355`: one test function. The name is at 349, below `#[test]`. |
+| `cross_surface` | Lookup, held out | 1 | `crates/rskim/tests/cli_cross_surface_conformance.rs:51–1007`: one inline module. The name is at 51, below `#[cfg(unix)]`. The final brace closes the module. |
+| `has_watch_flag` | Multi-location, held out | 6 | `crates/rskim/src/cmd/rewrite/indefinite.rs`: definition at 133; calls at 85, 93, 159 and 172; line comment at 288. |
+| `is_skimmable_file` | Multi-location, held out | 11 | `crates/rskim/src/cmd/discover.rs`: definition at 296 and call at 199. The nine references at 642–650 are inside `assert!` token trees, not Rust callee nodes. |
+| `emit_result` | Clash, held out | 24 | Three definitions and ten calls. See the file checks below. The eleven other hits are comments, docs or strings. |
+| `decoding` | No-answer, held out | 5 | Comment or doc. All five lines in **Drawn names and source checks** are Rust comments. |
+| `metacharacters` | No-answer, seen | 8 | Comment or doc. The eight lines in **Drawn names and source checks** are seven Rust comments and one changelog line. |
+| `tesa_has_compound_operators_pipe_ampersand_combo` | No-answer, seen | 0 | One-letter variant. Replace the final `t` in `test` with `a`. The source declaration is `crates/rskim/src/cmd/rewrite/tests.rs:349`. |
+| `test_find_subcommand_index_no_global_ffags` | No-answer, seen | 0 | One-letter variant. Replace `l` in `flags` with `f`. The source declaration is `crates/rskim/src/cmd/infra/mod.rs:411`. |
+| `GlobSetMatchStrategy` | No-answer, seen | 0 | Other corpus. Use the same commands with the ripgrep clone and pin `4519153e5e461527f4bca45b042fff45c4ec6fb9`. That pin has 12 hits and one enum declaration at `crates/globset/src/lib.rs:654`. |
+
+The full `cross_surface` item has 957 lines and 40,735 bytes.
+The rivals lookup truth has the full span, not a slice of the declaration.
+Of the five no-answer keys in Selection, `decoding` has the lowest key.
+
+| `emit_result` path | Hits | Hand read |
+|---|---:|---|
+| `crates/rskim/src/cmd/log.rs` | 5 | Definition at 323. Calls at 120 and 136 name that local function. Lines 113 and 287 are comments. |
+| `crates/rskim/src/cmd/rewrite/mod.rs` | 8 | Definition at 686. Calls at 540, 546, 639, 668 and 716 name that local function. Lines 608 and 705 are docs. |
+| `crates/rskim/src/cmd/test/pytest.rs` | 11 | Definition at 496. Call 83 names that local function. Calls 1003 and 1027 use the parent module's function. Lines 982, 985 and 1012 are comments or docs. Lines 1004, 1008, 1028 and 1032 are strings. |
+
+Each call names the one definition in its file. Use `split = "exact"`.
+
+#### Holders
+
+Set `NAME` to the query in the table below and use both grep commands above.
+For each holder row, use its path as `PATH_IN_CORPUS` for `show`.
+Use the seen call sites from the golden file, not every grep hit.
+Each line lists its innermost named declaration and inclusive range.
+
+| Task | `NAME` | Whole-word hits | Holder rows |
+|---|---|---:|---:|
+| `skim-R01` | `is_passthrough_mode` | 23 | 11 |
+| `skim-R02` | `strip_ansi` | 41 | 20 |
+| `skim-R03` | `cache_root_from` | 16 | 2 |
+| `skim-D01` | `run_parsed_command` | 61 | 10 |
+| `has_watch_flag` | `has_watch_flag` | 6 | 4 |
+| `is_skimmable_file` | `is_skimmable_file` | 11 | 1 |
+| `emit_result` | `emit_result` | 24 | 10 |
+
+| Task | `PATH_IN_CORPUS` | Hand read: call line → holder name and range |
+|---|---|---|
+| `skim-R01` | `crates/rskim/src/cmd/dispatch.rs` | 1194 → `dispatch_inner` 1038–1314; 1237 → `dispatch_inner` 1038–1314 |
+| `skim-R01` | `crates/rskim/src/cmd/execution.rs` | 1032 → `run_parsed_command_with_exit` 992–1310 |
+| `skim-R01` | `crates/rskim/src/cmd/file/mod.rs` | 232 → `run_passthrough_tool` 222–241 |
+| `skim-R01` | `crates/rskim/src/cmd/log.rs` | 83 → `run` 70–161 |
+| `skim-R01` | `crates/rskim/src/cmd/proxy.rs` | 215 → `run` 147–231 |
+| `skim-R01` | `crates/rskim/src/cmd/rewrite/hook.rs` | 321 → `run_hook_mode` 316–534 |
+| `skim-R01` | `crates/rskim/src/cmd/test/go.rs` | 36 → `run` 30–137 |
+| `skim-R01` | `crates/rskim/src/cmd/test/pytest.rs` | 51 → `run` 45–124 |
+| `skim-R01` | `crates/rskim/src/cmd/test/shared.rs` | 134 → `run_test_runner` 121–253 |
+| `skim-R01` | `crates/rskim/src/main.rs` | 1241 → `process_single_arg` 1219–1324 |
+| `skim-R02` | `crates/rskim/src/cmd/build/mod.rs` | 179 → `run_parsed_command` 150–281; 180 → `run_parsed_command` 150–281 |
+| `skim-R02` | `crates/rskim/src/cmd/git/commit.rs` | 93 → `parse_commit` 92–132 |
+| `skim-R02` | `crates/rskim/src/cmd/git/push.rs` | 110 → `parse_push` 109–139 |
+| `skim-R02` | `crates/rskim/src/cmd/git/status.rs` | 158 → `run_status` 94–181; the closure is not a declaration |
+| `skim-R02` | `crates/rskim/src/cmd/infra/gh/pr_checks.rs` | 193 → `try_parse_checks_text` 178–226; 213 → `try_parse_checks_text` 178–226 |
+| `skim-R02` | `crates/rskim/src/cmd/infra/gh/streaming.rs` | 363 → `run_streamed_stdin` 350–405; 493 → `run_streamed_spawned` 438–571, in the stdout loop; 526 → `run_streamed_spawned` 438–571 |
+| `skim-R02` | `crates/rskim/src/cmd/test/pytest.rs` | 80 → `run` 45–124 |
+| `skim-R02` | `crates/rskim/src/cmd/test/shared.rs` | 329 → `spawn_runner` 306–330 |
+| `skim-R02` | `crates/rskim/src/cmd/test/vitest.rs` | 293 → `try_parse_regex` 289–344 |
+| `skim-R02` | `crates/rskim/src/output/mod.rs` | 1479 → `test_strip_ansi_preserves_tabs_when_esc_present` 1476–1486; 1491 → `test_strip_ansi_removes_color_codes` 1489–1493; 1498 → `test_strip_ansi_preserves_plain_text` 1496–1500; 1506 → `test_strip_ansi_handles_only_escape_codes` 1503–1508; 1713 → `test_clean_unicode_with_ansi` 1711–1714; 1720 → `test_clean_8bit_color_codes` 1717–1721 |
+| `skim-R02` | `crates/rskim/tests/cli_stdout_destination.rs` | 129 → `classify` 128–138 |
+| `skim-R03` | `crates/rskim/src/cache.rs` | 73 → `cache_root` 72–74 |
+| `skim-R03` | `crates/rskim/src/cmd/hook_log.rs` | 48 → `resolve_cache_dir` 47–49, a method in the `impl` block |
+| `skim-D01` | `crates/rskim/src/cmd/build/cargo.rs` | 101 → `run_fmt` 93–110; 141 → `run_with_json_format` 128–150 |
+| `skim-D01` | `crates/rskim/src/cmd/build/gradle.rs` | 36 → `run` 30–45 |
+| `skim-D01` | `crates/rskim/src/cmd/build/make.rs` | 45 → `run` 40–54 |
+| `skim-D01` | `crates/rskim/src/cmd/build/maven.rs` | 35 → `run` 29–44 |
+| `skim-D01` | `crates/rskim/src/cmd/build/tsc.rs` | 36 → `run` 31–45 |
+| `skim-D01` | `crates/rskim/src/cmd/git/commit.rs` | 65 → `run_commit` 47–78 |
+| `skim-D01` | `crates/rskim/src/cmd/git/fetch.rs` | 40 → `run_fetch` 22–52 |
+| `skim-D01` | `crates/rskim/src/cmd/git/push.rs` | 83 → `run_push` 54–95 |
+| `skim-D01` | `crates/rskim/src/cmd/git/status.rs` | 163 → `run_status` 94–181 |
+| `has_watch_flag` | `crates/rskim/src/cmd/rewrite/indefinite.rs` | 85 → `is_indefinite_command` 48–110; 93 → `is_indefinite_command` 48–110; 159 → `webpack_is_indefinite` 158–160; 172 → `vite_is_indefinite` 163–176 |
+| `is_skimmable_file` | `crates/rskim/src/cmd/discover.rs` | 199 → `analyze_invocations` 169–251 |
+| `emit_result` | `crates/rskim/src/cmd/log.rs` | 120 → `run` 70–161; 136 → `run` 70–161 |
+| `emit_result` | `crates/rskim/src/cmd/rewrite/mod.rs` | 540 → `run` 467–550; 546 → `run` 467–550; 639 → `run_classify_and_emit` 631–679; 668 → `run_classify_and_emit` 631–679; 716 → `emit_rewrite_result` 706–717 |
+| `emit_result` | `crates/rskim/src/cmd/test/pytest.rs` | 83 → `run` 45–124; 1003 → `test_emit_result_passthrough_returns_written` 993–1010; 1027 → `test_emit_result_full_returns_written` 1015–1034 |
+
+No call in the table has a `module` holder. All other tasks have no frozen call sites.

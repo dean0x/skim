@@ -42,3 +42,460 @@ from = "skim-U09"
 
 [[lookup]]
 from = "skim-U10"
+
+[[lookup]]
+query = "test_find_subcommand_index_no_global_flags"
+def = { path = "crates/rskim/src/cmd/infra/mod.rs", line = 411, first_line = 411, end_line = 414 }
+sites = [{ path = "crates/rskim/src/cmd/infra/mod.rs", line = 411 }]
+
+[[lookup]]
+query = "test_has_compound_operators_pipe_ampersand_combo"
+def = { path = "crates/rskim/src/cmd/rewrite/tests.rs", line = 349, first_line = 349, end_line = 355 }
+sites = [{ path = "crates/rskim/src/cmd/rewrite/tests.rs", line = 349 }]
+
+[[lookup]]
+query = "cross_surface"
+def = { path = "crates/rskim/tests/cli_cross_surface_conformance.rs", line = 51, first_line = 51, end_line = 1007 }
+sites = [{ path = "crates/rskim/tests/cli_cross_surface_conformance.rs", line = 51 }]
+
+[[multi]]
+query = "has_watch_flag"
+sites = [
+    { path = "crates/rskim/src/cmd/rewrite/indefinite.rs", line = 85, role = "call" },
+    { path = "crates/rskim/src/cmd/rewrite/indefinite.rs", line = 93, role = "call" },
+    { path = "crates/rskim/src/cmd/rewrite/indefinite.rs", line = 133, role = "def" },
+    { path = "crates/rskim/src/cmd/rewrite/indefinite.rs", line = 159, role = "call" },
+    { path = "crates/rskim/src/cmd/rewrite/indefinite.rs", line = 172, role = "call" },
+    { path = "crates/rskim/src/cmd/rewrite/indefinite.rs", line = 288, role = "comment" },
+]
+
+[[multi]]
+query = "is_skimmable_file"
+sites = [
+    { path = "crates/rskim/src/cmd/discover.rs", line = 199, role = "call" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 296, role = "def" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 642, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 643, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 644, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 645, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 646, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 647, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 648, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 649, role = "ref" },
+    { path = "crates/rskim/src/cmd/discover.rs", line = 650, role = "ref" },
+]
+
+[[clash]]
+query = "emit_result"
+defs = [
+    { path = "crates/rskim/src/cmd/log.rs", line = 323 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 686 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 496 },
+]
+calls = [
+    { path = "crates/rskim/src/cmd/log.rs", line = 120, def = 0 },
+    { path = "crates/rskim/src/cmd/log.rs", line = 136, def = 0 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 540, def = 1 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 546, def = 1 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 639, def = 1 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 668, def = 1 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 716, def = 1 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 83, def = 2 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1003, def = 2 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1027, def = 2 },
+]
+split = "exact"
+sites = [
+    { path = "crates/rskim/src/cmd/log.rs", line = 113 },
+    { path = "crates/rskim/src/cmd/log.rs", line = 120 },
+    { path = "crates/rskim/src/cmd/log.rs", line = 136 },
+    { path = "crates/rskim/src/cmd/log.rs", line = 287 },
+    { path = "crates/rskim/src/cmd/log.rs", line = 323 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 540 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 546 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 608 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 639 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 668 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 686 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 705 },
+    { path = "crates/rskim/src/cmd/rewrite/mod.rs", line = 716 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 83 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 496 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 982 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 985 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1003 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1004 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1008 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1012 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1027 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1028 },
+    { path = "crates/rskim/src/cmd/test/pytest.rs", line = 1032 },
+]
+
+[[noanswer]]
+query = "decoding"
+kind = "comment-or-doc"
+
+[[noanswer]]
+query = "metacharacters"
+kind = "comment-or-doc"
+
+[[noanswer]]
+query = "tesa_has_compound_operators_pipe_ampersand_combo"
+kind = "one-letter-variant"
+
+[[noanswer]]
+query = "test_find_subcommand_index_no_global_ffags"
+kind = "one-letter-variant"
+
+[[noanswer]]
+query = "GlobSetMatchStrategy"
+kind = "other-corpus"
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/dispatch.rs"
+line = 1194
+value = { name = "dispatch_inner", line = 1038, first_line = 1038, end_line = 1314 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/dispatch.rs"
+line = 1237
+value = { name = "dispatch_inner", line = 1038, first_line = 1038, end_line = 1314 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/execution.rs"
+line = 1032
+value = { name = "run_parsed_command_with_exit", line = 992, first_line = 992, end_line = 1310 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/file/mod.rs"
+line = 232
+value = { name = "run_passthrough_tool", line = 222, first_line = 222, end_line = 241 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/log.rs"
+line = 83
+value = { name = "run", line = 70, first_line = 70, end_line = 161 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/proxy.rs"
+line = 215
+value = { name = "run", line = 147, first_line = 147, end_line = 231 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/rewrite/hook.rs"
+line = 321
+value = { name = "run_hook_mode", line = 316, first_line = 316, end_line = 534 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/test/go.rs"
+line = 36
+value = { name = "run", line = 30, first_line = 30, end_line = 137 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/test/pytest.rs"
+line = 51
+value = { name = "run", line = 45, first_line = 45, end_line = 124 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/cmd/test/shared.rs"
+line = 134
+value = { name = "run_test_runner", line = 121, first_line = 121, end_line = 253 }
+
+[[holder]]
+task = "skim-R01"
+path = "crates/rskim/src/main.rs"
+line = 1241
+value = { name = "process_single_arg", line = 1219, first_line = 1219, end_line = 1324 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/build/mod.rs"
+line = 179
+value = { name = "run_parsed_command", line = 150, first_line = 150, end_line = 281 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/build/mod.rs"
+line = 180
+value = { name = "run_parsed_command", line = 150, first_line = 150, end_line = 281 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/git/commit.rs"
+line = 93
+value = { name = "parse_commit", line = 92, first_line = 92, end_line = 132 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/git/push.rs"
+line = 110
+value = { name = "parse_push", line = 109, first_line = 109, end_line = 139 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/git/status.rs"
+line = 158
+value = { name = "run_status", line = 94, first_line = 94, end_line = 181 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/infra/gh/pr_checks.rs"
+line = 193
+value = { name = "try_parse_checks_text", line = 178, first_line = 178, end_line = 226 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/infra/gh/pr_checks.rs"
+line = 213
+value = { name = "try_parse_checks_text", line = 178, first_line = 178, end_line = 226 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/infra/gh/streaming.rs"
+line = 363
+value = { name = "run_streamed_stdin", line = 350, first_line = 350, end_line = 405 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/infra/gh/streaming.rs"
+line = 493
+value = { name = "run_streamed_spawned", line = 438, first_line = 438, end_line = 571 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/infra/gh/streaming.rs"
+line = 526
+value = { name = "run_streamed_spawned", line = 438, first_line = 438, end_line = 571 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/test/pytest.rs"
+line = 80
+value = { name = "run", line = 45, first_line = 45, end_line = 124 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/test/shared.rs"
+line = 329
+value = { name = "spawn_runner", line = 306, first_line = 306, end_line = 330 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/cmd/test/vitest.rs"
+line = 293
+value = { name = "try_parse_regex", line = 289, first_line = 289, end_line = 344 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/output/mod.rs"
+line = 1479
+value = { name = "test_strip_ansi_preserves_tabs_when_esc_present", line = 1476, first_line = 1476, end_line = 1486 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/output/mod.rs"
+line = 1491
+value = { name = "test_strip_ansi_removes_color_codes", line = 1489, first_line = 1489, end_line = 1493 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/output/mod.rs"
+line = 1498
+value = { name = "test_strip_ansi_preserves_plain_text", line = 1496, first_line = 1496, end_line = 1500 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/output/mod.rs"
+line = 1506
+value = { name = "test_strip_ansi_handles_only_escape_codes", line = 1503, first_line = 1503, end_line = 1508 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/output/mod.rs"
+line = 1713
+value = { name = "test_clean_unicode_with_ansi", line = 1711, first_line = 1711, end_line = 1714 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/src/output/mod.rs"
+line = 1720
+value = { name = "test_clean_8bit_color_codes", line = 1717, first_line = 1717, end_line = 1721 }
+
+[[holder]]
+task = "skim-R02"
+path = "crates/rskim/tests/cli_stdout_destination.rs"
+line = 129
+value = { name = "classify", line = 128, first_line = 128, end_line = 138 }
+
+[[holder]]
+task = "skim-R03"
+path = "crates/rskim/src/cache.rs"
+line = 73
+value = { name = "cache_root", line = 72, first_line = 72, end_line = 74 }
+
+[[holder]]
+task = "skim-R03"
+path = "crates/rskim/src/cmd/hook_log.rs"
+line = 48
+value = { name = "resolve_cache_dir", line = 47, first_line = 47, end_line = 49 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/build/cargo.rs"
+line = 101
+value = { name = "run_fmt", line = 93, first_line = 93, end_line = 110 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/build/cargo.rs"
+line = 141
+value = { name = "run_with_json_format", line = 128, first_line = 128, end_line = 150 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/build/gradle.rs"
+line = 36
+value = { name = "run", line = 30, first_line = 30, end_line = 45 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/build/make.rs"
+line = 45
+value = { name = "run", line = 40, first_line = 40, end_line = 54 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/build/maven.rs"
+line = 35
+value = { name = "run", line = 29, first_line = 29, end_line = 44 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/build/tsc.rs"
+line = 36
+value = { name = "run", line = 31, first_line = 31, end_line = 45 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/git/commit.rs"
+line = 65
+value = { name = "run_commit", line = 47, first_line = 47, end_line = 78 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/git/fetch.rs"
+line = 40
+value = { name = "run_fetch", line = 22, first_line = 22, end_line = 52 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/git/push.rs"
+line = 83
+value = { name = "run_push", line = 54, first_line = 54, end_line = 95 }
+
+[[holder]]
+task = "skim-D01"
+path = "crates/rskim/src/cmd/git/status.rs"
+line = 163
+value = { name = "run_status", line = 94, first_line = 94, end_line = 181 }
+
+[[holder]]
+task = "has_watch_flag"
+path = "crates/rskim/src/cmd/rewrite/indefinite.rs"
+line = 85
+value = { name = "is_indefinite_command", line = 48, first_line = 48, end_line = 110 }
+
+[[holder]]
+task = "has_watch_flag"
+path = "crates/rskim/src/cmd/rewrite/indefinite.rs"
+line = 93
+value = { name = "is_indefinite_command", line = 48, first_line = 48, end_line = 110 }
+
+[[holder]]
+task = "has_watch_flag"
+path = "crates/rskim/src/cmd/rewrite/indefinite.rs"
+line = 159
+value = { name = "webpack_is_indefinite", line = 158, first_line = 158, end_line = 160 }
+
+[[holder]]
+task = "has_watch_flag"
+path = "crates/rskim/src/cmd/rewrite/indefinite.rs"
+line = 172
+value = { name = "vite_is_indefinite", line = 163, first_line = 163, end_line = 176 }
+
+[[holder]]
+task = "is_skimmable_file"
+path = "crates/rskim/src/cmd/discover.rs"
+line = 199
+value = { name = "analyze_invocations", line = 169, first_line = 169, end_line = 251 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/log.rs"
+line = 120
+value = { name = "run", line = 70, first_line = 70, end_line = 161 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/log.rs"
+line = 136
+value = { name = "run", line = 70, first_line = 70, end_line = 161 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/rewrite/mod.rs"
+line = 540
+value = { name = "run", line = 467, first_line = 467, end_line = 550 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/rewrite/mod.rs"
+line = 546
+value = { name = "run", line = 467, first_line = 467, end_line = 550 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/rewrite/mod.rs"
+line = 639
+value = { name = "run_classify_and_emit", line = 631, first_line = 631, end_line = 679 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/rewrite/mod.rs"
+line = 668
+value = { name = "run_classify_and_emit", line = 631, first_line = 631, end_line = 679 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/rewrite/mod.rs"
+line = 716
+value = { name = "emit_rewrite_result", line = 706, first_line = 706, end_line = 717 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/test/pytest.rs"
+line = 83
+value = { name = "run", line = 45, first_line = 45, end_line = 124 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/test/pytest.rs"
+line = 1003
+value = { name = "test_emit_result_passthrough_returns_written", line = 993, first_line = 993, end_line = 1010 }
+
+[[holder]]
+task = "emit_result"
+path = "crates/rskim/src/cmd/test/pytest.rs"
+line = 1027
+value = { name = "test_emit_result_full_returns_written", line = 1015, first_line = 1015, end_line = 1034 }
