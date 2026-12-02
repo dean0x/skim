@@ -1,9 +1,11 @@
-//! Pinned corpus clones and bounded git subprocesses for the search scoreboard.
+//! Pinned corpus clones and bounded subprocesses for the search scoreboard.
 //!
 //! [`ensure_pinned_history_clone`] and [`verify_pinned_clone`] manage the
 //! corpus clones. [`git_output_with_timeout`] runs a command under a hard
-//! deadline. [`extract_repo_name`] names a clone folder from its URL.
+//! deadline. [`output_with_timeout_capped`] also limits captured bytes.
+//! [`extract_repo_name`] names a clone folder from its URL.
 
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -153,6 +155,135 @@ pub fn git_output_with_timeout(
 ) -> anyhow::Result<std::process::Output> {
     let child = spawn_in_own_group(&mut cmd, label)?;
     run_with_timeout(child, label, timeout_secs, |c| c.wait_with_output())
+}
+
+/// The child output stream that exceeded its cap.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// A stream produced more than `limit` bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CapHit {
+    pub stream: OutputStream,
+    pub limit: usize,
+}
+
+/// Captured output and the child's actual exit status.
+#[derive(Debug)]
+pub struct CappedOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub cap_hit: Option<CapHit>,
+}
+
+/// Run a command under a deadline and retain at most `max_bytes` per stream.
+///
+/// Either reader kills the process group when it reads the first excess byte.
+/// Check `cap_hit` before the exit status. If both streams exceed their cap,
+/// `cap_hit` names stdout. Output from a killed group can be incomplete.
+///
+/// This is the capped entry point in the spawn rule of the search-scoreboard
+/// knowledge file. It shares the spawn and deadline code with
+/// [`git_output_with_timeout`].
+///
+/// # Errors
+///
+/// Returns an error if either output stream is not piped, the read limit
+/// cannot be represented, spawn or capture fails, or the deadline expires.
+#[must_use = "check the command result and its output cap"]
+pub fn output_with_timeout_capped(
+    mut cmd: std::process::Command,
+    label: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> anyhow::Result<CappedOutput> {
+    let read_limit = max_bytes
+        .checked_add(1)
+        .and_then(|limit| u64::try_from(limit).ok())
+        .context("output cap is too large")?;
+    let child = spawn_in_own_group(&mut cmd, label)?;
+    run_with_timeout(child, label, timeout_secs, move |child| {
+        wait_capped(child, max_bytes, read_limit)
+    })
+}
+
+fn wait_capped(
+    mut child: std::process::Child,
+    max_bytes: usize,
+    read_limit: u64,
+) -> io::Result<CappedOutput> {
+    drop(child.stdin.take());
+    let child_id = child.id();
+    let captured = (|| -> io::Result<_> {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("stdout must be piped"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("stderr must be piped"))?;
+        let stderr_reader = std::thread::Builder::new().spawn(move || {
+            read_capped(
+                stderr,
+                child_id,
+                OutputStream::Stderr,
+                max_bytes,
+                read_limit,
+            )
+        })?;
+        let stdout = read_capped(
+            stdout,
+            child_id,
+            OutputStream::Stdout,
+            max_bytes,
+            read_limit,
+        );
+        let stderr = stderr_reader
+            .join()
+            .map_err(|_| io::Error::other("stderr reader failed"))?;
+        let (stdout, stdout_hit) = stdout?;
+        let (stderr, stderr_hit) = stderr?;
+        Ok((stdout, stderr, stdout_hit.or(stderr_hit)))
+    })();
+    if captured.is_err() {
+        kill_process_tree(child_id);
+    }
+    // Reap only after both readers finish so both can still use the group ID.
+    let status = child.wait();
+    let (stdout, stderr, cap_hit) = captured?;
+    Ok(CappedOutput {
+        status: status?,
+        stdout,
+        stderr,
+        cap_hit,
+    })
+}
+
+fn read_capped(
+    reader: impl Read,
+    child_id: u32,
+    stream: OutputStream,
+    limit: usize,
+    read_limit: u64,
+) -> io::Result<(Vec<u8>, Option<CapHit>)> {
+    let mut bytes = Vec::new();
+    reader
+        .take(read_limit)
+        .read_to_end(&mut bytes)
+        .inspect_err(|_| kill_process_tree(child_id))?;
+    let cap_hit = if bytes.len() > limit {
+        kill_process_tree(child_id);
+        bytes.truncate(limit);
+        Some(CapHit { stream, limit })
+    } else {
+        None
+    };
+    Ok((bytes, cap_hit))
 }
 
 // ============================================================================
@@ -333,6 +464,17 @@ pub fn ensure_pinned_history_clone(url: &str, commit: &str, dest: &Path) -> anyh
 /// question (not a repository, `HEAD` unresolvable) is a verdict, not an
 /// error.
 pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCloneState> {
+    verify_pinned_clone_with(dest, commit, &default_git)
+}
+
+/// Verify with a caller-supplied Git command builder, for example one with a
+/// private HOME and no inherited config. The builder must return a fresh
+/// Git command without a subcommand or repository path.
+pub fn verify_pinned_clone_with(
+    dest: &Path,
+    commit: &str,
+    git: &dyn Fn() -> std::process::Command,
+) -> anyhow::Result<PinnedCloneState> {
     validate_pinned_commit(commit)?;
 
     let meta = match std::fs::symlink_metadata(dest) {
@@ -353,7 +495,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
     let canonical = std::fs::canonicalize(dest)
         .with_context(|| format!("canonicalizing {}", dest.display()))?;
 
-    let toplevel_out = run_pinned_git(&canonical, &["rev-parse", "--show-toplevel"])?;
+    let toplevel_out = run_pinned_git(&canonical, &["rev-parse", "--show-toplevel"], git)?;
     if !toplevel_out.status.success() {
         return Ok(PinnedCloneState::NotRepositoryRoot {
             detail: first_line_lossy(&toplevel_out.stderr),
@@ -367,7 +509,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
         });
     }
 
-    let head_out = run_pinned_git(&canonical, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let head_out = run_pinned_git(&canonical, &["rev-parse", "--verify", "HEAD^{commit}"], git)?;
     let actual = head_out
         .status
         .success()
@@ -384,6 +526,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
         &canonical,
         &["rev-parse", "--is-shallow-repository"],
         "git rev-parse --is-shallow-repository",
+        git,
     )?;
     if stdout_trimmed(&shallow_out) != "false" {
         return Ok(PinnedCloneState::Shallow);
@@ -398,6 +541,7 @@ pub fn verify_pinned_clone(dest: &Path, commit: &str) -> anyhow::Result<PinnedCl
             "--ignored",
         ],
         "git status",
+        git,
     )?;
     let status = String::from_utf8_lossy(&status_out.stdout);
     if !status.trim().is_empty() {
@@ -426,7 +570,11 @@ fn ensure_pinned_history_clone_from(url: &str, commit: &str, dest: &Path) -> any
         remove_owned_clone(dest, &before)?;
     }
 
-    clone_pinned_history_once(url, commit, dest)?;
+    clone_pinned_history_once(url, commit, dest, &default_git, &|dest| {
+        let marker = dest.join(".git").join(OWNERSHIP_MARKER);
+        std::fs::write(&marker, format!("{url}\n{commit}\n"))
+            .with_context(|| format!("writing ownership marker {}", marker.display()))
+    })?;
 
     match verify_pinned_clone(dest, commit)? {
         PinnedCloneState::Reusable => Ok(()),
@@ -476,17 +624,48 @@ fn remove_owned_clone(dest: &Path, state: &PinnedCloneState) -> anyhow::Result<(
     std::fs::remove_dir_all(dest).with_context(|| format!("removing {}", dest.display()))
 }
 
-/// Clone `url` with full history (`--no-checkout`) into `dest`, mark it as
-/// owned, and check out `commit` detached — fetching the commit once
+fn default_git() -> std::process::Command {
+    std::process::Command::new("git")
+}
+
+/// Create a clone at a new absolute path in a caller-owned directory. Never
+/// reuse or remove a destination. Run `before_checkout` after `git clone`
+/// but before the first Git command inside the clone.
+pub fn create_pinned_history_clone_with(
+    url: &str,
+    commit: &str,
+    dest: &Path,
+    git: &dyn Fn() -> std::process::Command,
+    before_checkout: &dyn Fn(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(url.starts_with("https://"), "clone URL must use HTTPS");
+    anyhow::ensure!(dest.is_absolute(), "clone destination must be absolute");
+    validate_pinned_commit(commit)?;
+    match std::fs::symlink_metadata(dest) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => anyhow::bail!("clone destination already exists"),
+    }
+    clone_pinned_history_once(url, commit, dest, git, before_checkout)
+}
+
+/// Clone `url` with full history (`--no-checkout`) into `dest`, run the
+/// pre-checkout callback, and check out `commit` detached — fetching it once
 /// explicitly if the clone did not bring it in. Exactly one attempt; the
 /// caller owns the "re-clone once" contract.
-fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Result<()> {
+fn clone_pinned_history_once(
+    url: &str,
+    commit: &str,
+    dest: &Path,
+    git: &dyn Fn() -> std::process::Command,
+    before_checkout: &dyn Fn(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating parent dir for {}", dest.display()))?;
     }
 
-    let mut clone_cmd = std::process::Command::new("git");
+    let mut clone_cmd = git();
     clone_cmd
         .args(PINNED_CLONE_SECURITY_ARGS)
         .args(["clone", "--no-checkout", "--", url])
@@ -507,17 +686,16 @@ fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Re
     // Absolute from here on, so every later command gets a discovery fence.
     let dest = std::fs::canonicalize(dest)
         .with_context(|| format!("canonicalizing fresh clone {}", dest.display()))?;
-    let marker = dest.join(".git").join(OWNERSHIP_MARKER);
-    std::fs::write(&marker, format!("{url}\n{commit}\n"))
-        .with_context(|| format!("writing ownership marker {}", marker.display()))?;
+    before_checkout(&dest)?;
 
-    if checkout_detached(&dest, commit)? {
+    if checkout_detached(&dest, commit, git)? {
         return Ok(());
     }
 
     let mut fetch_args: Vec<&str> = PINNED_CLONE_SECURITY_ARGS.to_vec();
     fetch_args.extend(["fetch", "origin", commit]);
-    let fetch_out = run_pinned_git_with_timeout(&dest, &fetch_args, PINNED_NETWORK_TIMEOUT_SECS)?;
+    let fetch_out =
+        run_pinned_git_with_timeout(&dest, &fetch_args, PINNED_NETWORK_TIMEOUT_SECS, git)?;
     if !fetch_out.status.success() {
         anyhow::bail!(
             "commit {commit} is not reachable in {url}: git fetch origin {commit} failed: {}",
@@ -525,7 +703,7 @@ fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Re
         );
     }
 
-    if !checkout_detached(&dest, commit)? {
+    if !checkout_detached(&dest, commit, git)? {
         anyhow::bail!(
             "git checkout --detach {commit} failed in {} after fetch",
             dest.display()
@@ -536,14 +714,22 @@ fn clone_pinned_history_once(url: &str, commit: &str, dest: &Path) -> anyhow::Re
 
 /// `git checkout --detach <commit>` in `dest`. `Ok(false)` on a non-zero
 /// exit (typically: commit not present yet).
-fn checkout_detached(dest: &Path, commit: &str) -> anyhow::Result<bool> {
-    let out = run_pinned_git(dest, &["checkout", "--quiet", "--detach", commit])?;
+fn checkout_detached(
+    dest: &Path,
+    commit: &str,
+    git: &dyn Fn() -> std::process::Command,
+) -> anyhow::Result<bool> {
+    let out = run_pinned_git(dest, &["checkout", "--quiet", "--detach", commit], git)?;
     Ok(out.status.success())
 }
 
 /// Run `git -C <dir> <args>` under [`PINNED_LOCAL_TIMEOUT_SECS`].
-fn run_pinned_git(dir: &Path, args: &[&str]) -> anyhow::Result<std::process::Output> {
-    run_pinned_git_with_timeout(dir, args, PINNED_LOCAL_TIMEOUT_SECS)
+fn run_pinned_git(
+    dir: &Path,
+    args: &[&str],
+    git: &dyn Fn() -> std::process::Command,
+) -> anyhow::Result<std::process::Output> {
+    run_pinned_git_with_timeout(dir, args, PINNED_LOCAL_TIMEOUT_SECS, git)
 }
 
 /// [`run_pinned_git`] for a step that must succeed: a non-zero exit is an
@@ -552,8 +738,9 @@ fn run_pinned_git_ok(
     dir: &Path,
     args: &[&str],
     what: &str,
+    git: &dyn Fn() -> std::process::Command,
 ) -> anyhow::Result<std::process::Output> {
-    let out = run_pinned_git(dir, args)?;
+    let out = run_pinned_git(dir, args, git)?;
     if !out.status.success() {
         anyhow::bail!(
             "{what} failed in {}: {}",
@@ -572,8 +759,9 @@ fn run_pinned_git_with_timeout(
     dir: &Path,
     args: &[&str],
     timeout_secs: u64,
+    git: &dyn Fn() -> std::process::Command,
 ) -> anyhow::Result<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = git();
     cmd.arg("-C").arg(dir).args(args);
     scrub_git_redirect_env(&mut cmd);
     match dir.parent().filter(|p| p.is_absolute()) {
@@ -836,6 +1024,89 @@ mod tests {
             dest.join("keep.txt").exists(),
             "dest must be left untouched"
         );
+    }
+
+    #[test]
+    fn callback_can_stop_clone_before_first_in_clone_git_command() {
+        let remote = FixtureRemote::new();
+        let (_parent, dest) = fresh_dest();
+        let commands = std::cell::Cell::new(0);
+        let git = || {
+            commands.set(commands.get() + 1);
+            let mut cmd = fixture_git(remote.repo.path(), remote.home.path(), &[]);
+            cmd.env("GIT_ALLOW_PROTOCOL", "file");
+            cmd
+        };
+
+        let result =
+            clone_pinned_history_once(&remote.url(), &remote.second, &dest, &git, &|root| {
+                assert_eq!(root, dest.canonicalize().unwrap());
+                assert!(root.join(".git").is_dir());
+                assert_eq!(commands.get(), 1, "only the clone command may have run");
+                anyhow::bail!("stop before checkout")
+            });
+
+        assert!(!dest.join("a.txt").exists());
+        assert!(!dest.join("b.txt").exists());
+        assert_eq!(commands.get(), 1);
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
+        assert_eq!(result.unwrap_err().to_string(), "stop before checkout");
+    }
+
+    fn assert_create_refuses_before_git(url: &str, dest: &Path, reason: &str) {
+        let started = std::cell::Cell::new(false);
+        let git = || {
+            started.set(true);
+            let mut cmd = default_git();
+            cmd.arg("--version");
+            cmd
+        };
+        let error = create_pinned_history_clone_with(url, &"a".repeat(40), dest, &git, &|_| {
+            anyhow::bail!("unexpected clone callback")
+        })
+        .unwrap_err();
+        assert!(!started.get(), "Git started: {error}");
+        assert_eq!(error.to_string(), reason);
+    }
+
+    #[test]
+    fn create_pinned_history_clone_requires_https() {
+        let (_parent, dest) = fresh_dest();
+        assert_create_refuses_before_git(
+            "http://example.invalid/repo",
+            &dest,
+            "clone URL must use HTTPS",
+        );
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn create_pinned_history_clone_requires_an_absolute_destination() {
+        assert_create_refuses_before_git(
+            "https://example.invalid/repo",
+            Path::new("relative-clone"),
+            "clone destination must be absolute",
+        );
+    }
+
+    #[test]
+    fn create_pinned_history_clone_leaves_existing_destination_unchanged() {
+        let (_parent, dest) = fresh_dest();
+        std::fs::create_dir(&dest).unwrap();
+        let keep = dest.join("keep.txt");
+        std::fs::write(&keep, "original contents\n").unwrap();
+
+        assert_create_refuses_before_git(
+            "https://example.invalid/repo",
+            &dest,
+            "clone destination already exists",
+        );
+
+        assert_eq!(
+            std::fs::read_to_string(keep).unwrap(),
+            "original contents\n"
+        );
+        assert_eq!(std::fs::read_dir(dest).unwrap().count(), 1);
     }
 
     #[test]
@@ -1185,6 +1456,122 @@ mod tests {
 
         let msg = format!("{err:#}");
         assert!(msg.contains("hasDotgit"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    fn capped_fixture(script: &str) -> Command {
+        use std::process::Stdio;
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_stdout_flood_kills_the_group_and_returns_its_prefix() {
+        // The sleeper holds stderr open even after the shell exits.
+        let cmd = capped_fixture("/bin/sleep 20 & printf '%04096d' 0");
+        let result = output_with_timeout_capped(cmd, "stdout flood", 4, 64);
+        assert!(result.is_ok(), "{result:?}");
+        let out = result.unwrap();
+        assert_eq!(
+            out.cap_hit,
+            Some(CapHit {
+                stream: OutputStream::Stdout,
+                limit: 64,
+            })
+        );
+        assert_eq!(out.stdout, vec![b'0'; 64]);
+        assert!(out.stderr.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_stderr_flood_kills_the_group_and_returns_its_prefix() {
+        // The sleeper holds stdout open even after the shell exits.
+        let cmd = capped_fixture("/bin/sleep 20 & printf '%04096d' 0 >&2");
+        let result = output_with_timeout_capped(cmd, "stderr flood", 4, 64);
+        assert!(result.is_ok(), "{result:?}");
+        let out = result.unwrap();
+        assert_eq!(
+            out.cap_hit,
+            Some(CapHit {
+                stream: OutputStream::Stderr,
+                limit: 64,
+            })
+        );
+        assert_eq!(out.stderr, vec![b'0'; 64]);
+        assert!(out.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_keeps_exact_bytes_and_status_at_or_below_the_limit() {
+        let cmd = capped_fixture(r"printf '\000\377a'; printf 'b\r\n!' >&2; exit 7");
+        let out = output_with_timeout_capped(cmd, "binary output", 4, 4).unwrap();
+        assert_eq!(out.cap_hit, None);
+        assert_eq!(out.stdout, b"\0\xffa");
+        assert_eq!(out.stderr, b"b\r\n!");
+        assert_eq!(out.status.code(), Some(7));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_rejects_unpiped_stdout() {
+        let mut cmd = capped_fixture("exit 0");
+        cmd.stdout(std::process::Stdio::null());
+        let result = output_with_timeout_capped(cmd, "missing stdout", 4, 64);
+        assert!(matches!(result, Err(err) if err.to_string().contains("stdout must be piped")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_rejects_unpiped_stderr() {
+        let mut cmd = capped_fixture("exit 0");
+        cmd.stderr(std::process::Stdio::null());
+        let result = output_with_timeout_capped(cmd, "missing stderr", 4, 64);
+        assert!(matches!(result, Err(err) if err.to_string().contains("stderr must be piped")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_output_rejects_an_unrepresentable_read_limit() {
+        let cmd = capped_fixture("exit 0");
+        let result = output_with_timeout_capped(cmd, "overflow", 4, usize::MAX);
+        assert!(matches!(result, Err(err) if err.to_string().contains("output cap is too large")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capped_timeout_kills_the_grandchild_within_the_bound() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = capped_fixture("/bin/sleep 20 & printf '%s\\n' \"$!\" > \"$1\"");
+        cmd.arg("sh").arg(&pid_file);
+        let start = Instant::now();
+        let err = output_with_timeout_capped(cmd, "capped sleeper", 1, 64).unwrap_err();
+        let elapsed = start.elapsed();
+        let pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        assert!(err.to_string().contains("capped sleeper timed out"));
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "returned after {elapsed:?}"
+        );
+        assert!(
+            gone_within(pid, Duration::from_secs(3)),
+            "grandchild {pid} survived"
+        );
     }
 
     /// Whether `pid` stops existing within `within` (polled every 50 ms).

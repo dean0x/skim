@@ -12,6 +12,11 @@ publish = false
 name = "scoreboard"
 path = "src/bin/scoreboard.rs"
 
+[[bin]]
+name = "rivals"
+path = "src/bin/rivals.rs"
+required-features = ["rivals"]
+
 [lib]
 name = "rskim_bench"
 path = "src/lib.rs"
@@ -26,9 +31,14 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
+tiktoken-rs = { workspace = true, optional = true }
 toml = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [features]
+rivals = ["dep:tiktoken-rs"]
 ## Expose the scoreboard test helpers (`scoreboard::test_support` and the
 ## corpus fixtures) to integration tests. Not included in production builds by
 ## default.

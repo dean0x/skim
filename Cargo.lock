@@ -2586,6 +2586,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "regex",
  "rskim-bench",
  "rskim-oracle",
@@ -2594,6 +2595,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tiktoken-rs",
  "toml 0.8.23",
 ]
 

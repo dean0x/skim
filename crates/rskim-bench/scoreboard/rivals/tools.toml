@@ -1,0 +1,49 @@
+# See pins-transcript.md for the release and CLI checks.
+
+[rg.linux-x86_64]
+url = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz"
+archive_sha256 = "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+member = "ripgrep-16.0.0-x86_64-unknown-linux-musl/rg"
+binary_sha256 = "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613"
+version_line = "ripgrep 16.0.0 (rev 669cb4c755)"
+licence = "MIT OR Unlicense"
+
+[rg.macos-aarch64]
+url = "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-apple-darwin.tar.gz"
+archive_sha256 = "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1"
+member = "ripgrep-16.0.0-aarch64-apple-darwin/rg"
+binary_sha256 = "de3a7aa933fb5f2ddfcbf6043b4276fe59d0df08bc91d9003e64050e834e4b24"
+version_line = "ripgrep 16.0.0 (rev 669cb4c755)"
+licence = "MIT OR Unlicense"
+
+[ast-grep.linux-x86_64]
+url = "https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-x86_64-unknown-linux-musl.zip"
+archive_sha256 = "eb8eb81d91cc7a90284068bc69ed0c2427174ba6d3ac60139cf4018d7641e6c6"
+member = "ast-grep"
+binary_sha256 = "b4947853aaf480f3b35852059c1aa1627bdf3c3ec06ed7d16eea992912ea3f1f"
+version_line = "ast-grep 0.51.3"
+licence = "MIT"
+
+[ast-grep.macos-aarch64]
+url = "https://github.com/ast-grep/ast-grep/releases/download/0.51.3/app-aarch64-apple-darwin.zip"
+archive_sha256 = "7954eab1e2803d1485f263377be7f359db6d3915312b5d773cd575eb009330b1"
+member = "ast-grep"
+binary_sha256 = "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60"
+version_line = "ast-grep 0.51.3"
+licence = "MIT"
+
+[probe.linux-x86_64]
+url = "https://github.com/probelabs/probe/releases/download/v0.6.0-rc347/probe-v0.6.0-rc347-x86_64-unknown-linux-musl.tar.gz"
+archive_sha256 = "d44a558421ca1c0a0d20ccf760b81f730deb3c68f7fc3c38566bc68b3d344d5b"
+member = "probe-v0.6.0-rc347-x86_64-unknown-linux-musl/probe"
+binary_sha256 = "e536b786b4002a38baa0997a396170bf227768037e206736fd7954742ea32949"
+version_line = "probe-code 0.6.0"
+licence = "Apache-2.0"
+
+[probe.macos-aarch64]
+url = "https://github.com/probelabs/probe/releases/download/v0.6.0-rc347/probe-v0.6.0-rc347-aarch64-apple-darwin.tar.gz"
+archive_sha256 = "69a2a3582e7131e9a14f6e2963e4a71dc87411a58a15891560532984c21afe5b"
+member = "probe-v0.6.0-rc347-aarch64-apple-darwin/probe"
+binary_sha256 = "599fbdd96eff677ee7ee87de51cb452593e1a3fc73dcbf66a0bae0107e9bc838"
+version_line = "probe-code 0.6.0"
+licence = "Apache-2.0"
