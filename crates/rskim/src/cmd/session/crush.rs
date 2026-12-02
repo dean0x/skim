@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 use super::SessionProvider;
+use super::scan::{SessionLayout, SessionSource};
 use super::types::*;
 
 /// Maximum session file size (100 MB) to prevent unbounded reads.
@@ -20,6 +21,20 @@ pub(crate) struct CrushProvider {
 }
 
 impl CrushProvider {
+    pub(super) fn source(&self) -> SessionSource {
+        SessionSource::TextFiles {
+            agent: AgentKind::Crush,
+            layout: SessionLayout {
+                root: self.sessions_dir.clone(),
+                file_depth: 1,
+                name_prefix: None,
+                count_nested: false,
+            },
+            cap: MAX_SESSION_SIZE,
+            parse: parse_crush_text,
+        }
+    }
+
     /// Detect Crush by checking if the config directory exists.
     ///
     /// Uses `SKIM_CRUSH_DIR` env var override for testability.
@@ -136,30 +151,41 @@ impl SessionProvider for CrushProvider {
         // tends to be smaller, but Crush sessions can saturate the limit.
         // See: intentional divergence from Claude/Gemini/Codex parse_session.
         let reader = BufReader::new(std::fs::File::open(&file.path)?);
-        let mut invocations = Vec::new();
-
-        for line in reader.lines() {
-            let line = line?;
-            // BufReader::lines() strips the line terminator (\n / \r\n).
-            // trim() is still needed to remove any leading whitespace that
-            // some editors or tooling may prepend.
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let json: serde_json::Value = match serde_json::from_str(line) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            // Crush uses Claude Code-compatible JSONL format
-            if let Some(inv) = parse_crush_line(&json, &file.session_id) {
-                invocations.push(inv);
-            }
-        }
-
-        Ok(invocations)
+        parse_crush_reader(reader, &file.session_id)
     }
+}
+
+fn parse_crush_text(text: &str, session_id: &str) -> anyhow::Result<Vec<ToolInvocation>> {
+    parse_crush_reader(text.as_bytes(), session_id)
+}
+
+fn parse_crush_reader(
+    reader: impl BufRead,
+    session_id: &str,
+) -> anyhow::Result<Vec<ToolInvocation>> {
+    let mut invocations = Vec::new();
+
+    for line in reader.lines() {
+        let line = line?;
+        // BufRead::lines() strips the line terminator (\n / \r\n).
+        // trim() is still needed to remove any leading whitespace that
+        // some editors or tooling may prepend.
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let json: serde_json::Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        // Crush uses Claude Code-compatible JSONL format
+        if let Some(inv) = parse_crush_line(&json, session_id) {
+            invocations.push(inv);
+        }
+    }
+
+    Ok(invocations)
 }
 
 /// Parse a single JSONL line from a Crush session file.
@@ -245,6 +271,53 @@ fn parse_crush_line(json: &serde_json::Value, session_id: &str) -> Option<ToolIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DISCOVER_FIXTURE: &str = concat!(
+        "not-json\r\n\r\n",
+        r#"  {"timestamp":"test-time","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+        "\r\n",
+        r#"{"message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+    );
+
+    #[test]
+    fn discover_source_lists_the_same_files_as_find_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = CrushProvider {
+            sessions_dir: dir.path().into(),
+        };
+        let calls = super::super::tests::assert_text_source(
+            &provider,
+            provider.source(),
+            dir.path(),
+            "session.jsonl",
+            DISCOVER_FIXTURE,
+        );
+        assert!(calls[0].result.is_none());
+    }
+
+    #[test]
+    fn crush_text_parse_gives_the_same_calls_as_the_file_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("session.jsonl"), DISCOVER_FIXTURE).unwrap();
+        let provider = CrushProvider {
+            sessions_dir: dir.path().into(),
+        };
+        let files = provider.find_sessions(&TimeFilter::default()).unwrap();
+        let file_calls = provider.parse_session(&files[0]).unwrap();
+        let text_calls = parse_crush_text(DISCOVER_FIXTURE, &files[0].session_id).unwrap();
+        assert_eq!(text_calls.len(), 1);
+        assert_eq!(file_calls.len(), 1);
+        let call = &text_calls[0];
+        assert_eq!(call.tool_name, file_calls[0].tool_name);
+        assert_eq!(call.timestamp, file_calls[0].timestamp);
+        assert_eq!(call.session_id, file_calls[0].session_id);
+        assert_eq!(call.agent, file_calls[0].agent);
+        assert!(matches!((&call.input, &file_calls[0].input),
+            (ToolInput::Bash { command }, ToolInput::Bash { command: file_command })
+                if command == "cargo test" && command == file_command
+        ));
+        assert!(call.result.is_none() && file_calls[0].result.is_none());
+    }
 
     #[test]
     fn test_crush_provider_detect_nonexistent_dir() {

@@ -192,7 +192,7 @@ codegen-units = 1
 
 ### 5. Intelligent Caching
 
-mtime-based cache invalidation (no unnecessary re-parsing):
+A warm read hashes the source bytes. If the key matches, Skim uses the cached view without a parse.
 
 **Impact:** 40-50x speedup on cached files
 
@@ -394,7 +394,7 @@ skim src/ > temp.txt && cat temp.txt | grep "export" && rm temp.txt
 **Causes:**
 1. Cache on slow disk (network filesystem)
 2. Very large cache (thousands of entries)
-3. File timestamps changing (cache invalidation)
+3. File content changing (each change is a new cache entry)
 
 **Solutions:**
 ```bash

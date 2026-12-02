@@ -10,15 +10,9 @@ Skim uses an intelligent caching system that dramatically speeds up repeated fil
 
 ### Cache Key
 
-The cache key is a SHA256 hash of three components:
-- **File path** - Absolute path to the file
-- **Modification time** - File's mtime (modification timestamp)
-- **Transformation mode** - Structure, signatures, types, or full
-
-This ensures cache hits only occur when:
-- Same file is processed
-- File hasn't been modified
-- Same transformation mode is used
+The cache key is a SHA-256 hash of the canonical path, the source digest, the language of the read, the mode, the options, and the schema version.
+The source digest is the SHA-256 of the exact bytes Skim reads from the file.
+On a miss, Skim transforms those same bytes.
 
 ### Cache Location
 
@@ -33,8 +27,8 @@ Each cached entry is stored as a JSON file with:
 ```json
 {
   "path": "/path/to/file.ts",
-  "mode": "structure",
-  "mtime": 1634567890,
+  "mode": "Structure",
+  "source_sha256": "<64 lowercase hex digits>",
   "content": "transformed content...",
   "original_tokens": 1000,
   "transformed_tokens": 200
@@ -43,12 +37,9 @@ Each cached entry is stored as a JSON file with:
 
 ### Cache Invalidation
 
-Cache is automatically invalidated when:
-- File is modified (mtime changes)
-- Different transformation mode is used
-- Cache is manually cleared with `--clear-cache`
-
-**No manual invalidation needed!** The mtime-based approach ensures cache is always fresh.
+A change to the source bytes, language, mode, options, or schema version selects a different key.
+A timestamp change alone does not affect the key.
+Use `--clear-cache` to remove parser cache entries.
 
 ## Performance Impact
 
@@ -162,8 +153,7 @@ skim src/ --no-cache | llm "Explain this code"
 ```
 
 ⚠️ **Piping through stdin**
-- Stdin has no file path or mtime
-- Caching not supported
+- Skim does not cache stdin, which has no file path.
 
 ```bash
 # Stdin never uses cache
@@ -262,8 +252,8 @@ Each file gets a separate cache entry per mode.
 ```json
 {
   "path": "/workspace/skim/src/main.rs",
-  "mode": "structure",
-  "mtime": 1698765432,
+  "mode": "Structure",
+  "source_sha256": "<64 lowercase hex digits>",
   "content": "pub fn main() { /* ... */ }\n",
   "original_tokens": 1500,
   "transformed_tokens": 300
@@ -302,20 +292,10 @@ skim --clear-cache
 find ~/.cache/skim/ -mtime +30 -delete  # Remove entries older than 30 days
 ```
 
-### Stale Cache
+### Unexpected Cached Output
 
-**Symptoms:** Getting old results even though file was modified.
-
-**Cause:** Filesystem doesn't update mtime properly (rare on network filesystems).
-
-**Solution:**
-```bash
-# Force cache clear
-skim --clear-cache
-
-# Then re-process
-skim src/
-```
+Repeat the same command with `--no-cache` to compare the output.
+If the results differ, report the commands and their output.
 
 ## Best Practices
 

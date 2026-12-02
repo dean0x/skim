@@ -104,14 +104,28 @@ fn over_structure(home: &Path, file: &Path, source: &str, args: &[&str]) -> Stre
 }
 
 #[test]
-fn default_file_and_stdin_end_transformed_views_but_preserve_raw_bytes() {
+fn file_and_stdin_end_transformed_views_but_preserve_raw_bytes() {
     let source = functions(2, false).trim_end_matches('\n').to_owned();
     let (home, file) = fixture("without_newline.rs", &source);
     let typed = run(home.path(), &file, &["--mode=structure"]);
     assert_ne!(typed.out, source);
-    assert!(!typed.out.ends_with('\n'));
+    assert!(typed.out.ends_with('\n') && !typed.out.ends_with("\n\n"));
+    assert_eq!(
+        run(home.path(), &file, &["--mode=structure"]),
+        typed,
+        "warm cache"
+    );
+    assert_eq!(
+        stdin(
+            home.path(),
+            &source,
+            &["--mode=structure", "--language=rust"]
+        )
+        .out,
+        typed.out
+    );
     let default = run(home.path(), &file, &[]);
-    let expected = format!("{}\n", typed.out);
+    let expected = typed.out.clone();
     assert_eq!(default.out, expected);
     assert_eq!(run(home.path(), &file, &[]), default, "warm cache");
     assert_eq!(
@@ -131,24 +145,25 @@ fn final_newline_counts_at_the_strict_single_input_boundary() {
     let base = format!("{}const PAD: &str = \"\";", functions(2, false));
     let (home, file) = fixture("boundary.rs", &base);
     let args = ["--mode=structure", "--no-cache"];
+    // The source has no final newline. The typed view adds one and has no
+    // bound, so at `LIMIT` only the added newline puts the view over it.
     let typed = run(home.path(), &file, &args);
     let base_count = typed.out.chars().count() + typed.err.chars().count();
     for target in [LIMIT - 1, LIMIT] {
-        let padding = "é".repeat(target - 1 - base_count);
+        let padding = "é".repeat(target - base_count);
         let source = base.replace("\"\"", &format!("\"{padding}\""));
         fs::write(&file, &source).unwrap();
         let typed = run(home.path(), &file, &args);
-        assert!(!typed.out.ends_with('\n'));
+        assert!(typed.out.ends_with('\n'));
         assert_eq!(
             typed.out.chars().count() + typed.err.chars().count(),
-            target - 1
+            target
         );
         let default = run(home.path(), &file, &["--no-cache"]);
         let piped = stdin(home.path(), &source, &["--language=rust"]);
         if target < LIMIT {
-            let expected = format!("{}\n", typed.out);
-            assert_eq!(default.out, expected);
-            assert_eq!(piped.out, expected);
+            assert_eq!(default.out, typed.out);
+            assert_eq!(piped.out, typed.out);
         } else {
             for view in [&default, &piped] {
                 bounded(view);
@@ -166,8 +181,8 @@ fn default_steps_to_signatures_with_one_exact_notice() {
     let view = run(home.path(), &file, &[]);
     bounded(&view);
     let signatures = run(home.path(), &file, &["--mode=signatures"]);
-    assert!(!signatures.out.ends_with('\n'));
-    assert_eq!(view.out, format!("{}\n", signatures.out));
+    assert!(signatures.out.ends_with('\n'));
+    assert_eq!(view.out, signatures.out);
     assert_eq!(
         view.err,
         format!(
@@ -213,8 +228,8 @@ fn default_steps_to_types_when_signatures_exceed_the_limit() {
     let view = run(home.path(), &file, &[]);
     bounded(&view);
     let types = run(home.path(), &file, &["--mode=types"]);
-    assert!(!types.out.ends_with('\n'));
-    assert_eq!(view.out, format!("{}\n", types.out));
+    assert!(types.out.ends_with('\n'));
+    assert_eq!(view.out, types.out);
     assert!(
         view.err
             .starts_with("[skim] types view: all but types removed;")
@@ -232,8 +247,8 @@ fn line_prefixes_can_trigger_the_bound() {
     bounded(&view);
     assert!(view.err.starts_with("[skim] signatures view:"));
     let signatures = run(home.path(), &file, &["--mode=signatures", "-n"]);
-    assert!(!signatures.out.ends_with('\n'));
-    assert_eq!(view.out, format!("{}\n", signatures.out));
+    assert!(signatures.out.ends_with('\n'));
+    assert_eq!(view.out, signatures.out);
 }
 
 #[test]
@@ -748,19 +763,24 @@ fn directory_glob_and_explicit_file_list_are_bounded() {
 }
 
 #[test]
-fn warm_default_read_replays_the_cold_bound_even_after_content_changes() {
+fn warm_default_read_replays_the_bound_only_for_unchanged_content() {
     let (home, file) = fixture("cached.rs", &functions(100, true));
     let mtime = fs::metadata(&file).unwrap().modified().unwrap();
     let cold = run(home.path(), &file, &[]);
     bounded(&cold);
-    fs::write(&file, "pub fn replaced() {}\n").unwrap();
+    assert_eq!(run(home.path(), &file, &[]), cold);
+
+    let replacement = "pub fn replaced() {}\n";
+    fs::write(&file, replacement).unwrap();
     fs::File::options()
         .write(true)
         .open(&file)
         .unwrap()
         .set_modified(mtime)
         .unwrap();
-    assert_eq!(run(home.path(), &file, &[]), cold);
+    let updated = run(home.path(), &file, &[]);
+    assert_eq!(updated.out, replacement);
+    assert!(updated.err.is_empty());
 }
 
 #[test]

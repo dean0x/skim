@@ -96,6 +96,26 @@ pub(crate) trait GitDataSource {
     /// Return the path of the cwd below the repository root
     /// (`git rev-parse --show-prefix`): empty at the root, else it ends in `/`.
     fn show_prefix(&self) -> anyhow::Result<String>;
+
+    /// Describe a card target that the HEAD tree does not hold. `path` is
+    /// repo-relative. See [`OffTreeTarget`] for the order of the checks.
+    fn off_tree_target(&self, repo_root: &str, path: &str, no_lazy_fetch: bool) -> OffTreeTarget;
+}
+
+/// What a card target is when the HEAD tree does not hold it (#664). The
+/// checks run in this order: a folder on disk, then a commit reachable from
+/// HEAD that changed the path (a file deleted or renamed before HEAD), then
+/// any other entry on disk. A failed `git log` gives [`Self::InHistory`], so
+/// the card keeps its history view and the run does not stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OffTreeTarget {
+    Folder,
+    InHistory,
+    /// On disk, but in no commit of HEAD or its history: an untracked or
+    /// staged file, a name that differs only in case on a case-insensitive
+    /// disk, or a file of a submodule.
+    OnDisk,
+    Missing,
 }
 
 // ============================================================================
@@ -390,6 +410,26 @@ impl GitDataSource for CliGitSource {
             .map_err(git_not_found)?;
         rev_parse_path(&out, "--show-prefix")
     }
+
+    fn off_tree_target(&self, repo_root: &str, path: &str, no_lazy_fetch: bool) -> OffTreeTarget {
+        // No link is followed: a link to a folder is not a folder here.
+        let on_disk = Path::new(repo_root).join(path).symlink_metadata().ok();
+        if on_disk.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            return OffTreeTarget::Folder;
+        }
+        let args = path_history_args(repo_root, path, no_lazy_fetch);
+        let in_history = match self.run_head_query(args) {
+            Ok((out, _)) if out.exit_code == Some(0) => !out.stdout.trim().is_empty(),
+            _ => true,
+        };
+        if in_history {
+            OffTreeTarget::InHistory
+        } else if on_disk.is_some() {
+            OffTreeTarget::OnDisk
+        } else {
+            OffTreeTarget::Missing
+        }
+    }
 }
 
 /// `git config --null --get-regexp` writes NUL-terminated records with a
@@ -422,6 +462,32 @@ fn disabled_promisor(record: &str) -> bool {
         && ["false", "no", "off", "0", ""]
             .iter()
             .any(|disabled| value.eq_ignore_ascii_case(disabled))
+}
+
+/// One commit reachable from HEAD that changed `path`, as a literal
+/// repo-relative pathspec. The path goes after `--`, so it is never read as
+/// an option or a revision. `--full-history` keeps a file whose history is
+/// only on a merged side branch: the default simplification skips that
+/// branch when the merge result equals the first parent. With
+/// `no_lazy_fetch`, a partial clone fails instead of a fetch, and the caller
+/// then keeps the history view.
+fn path_history_args<'a>(repo_root: &'a str, path: &'a str, no_lazy_fetch: bool) -> Vec<&'a str> {
+    let mut args = Vec::with_capacity(12);
+    args.extend(no_lazy_fetch.then_some("--no-lazy-fetch"));
+    args.extend([
+        "-C",
+        repo_root,
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        "--full-history",
+        "--no-show-signature",
+        "--format=%H",
+        "HEAD",
+        "--",
+        path,
+    ]);
+    args
 }
 
 /// The arg list that lists the paths of the HEAD tree of `repo_root`.

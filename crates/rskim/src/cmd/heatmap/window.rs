@@ -432,6 +432,14 @@ mod tests {
         fn show_prefix(&self) -> anyhow::Result<String> {
             Ok(String::new())
         }
+        fn off_tree_target(
+            &self,
+            _repo_root: &str,
+            _path: &str,
+            _no_lazy_fetch: bool,
+        ) -> super::super::git_source::OffTreeTarget {
+            super::super::git_source::OffTreeTarget::InHistory
+        }
     }
 
     fn base_args() -> HeatmapArgs {

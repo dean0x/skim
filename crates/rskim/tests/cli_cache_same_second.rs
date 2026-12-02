@@ -1,0 +1,109 @@
+mod common;
+
+use filetime::{FileTime, set_file_mtime};
+use std::fs;
+use std::path::Path;
+use std::process::Output;
+use tempfile::TempDir;
+
+fn read(home: &Path, path: &Path, args: &[&str]) -> Output {
+    common::skim_sandboxed(home)
+        .env("SKIM_CACHE_DIR", home.join("parser-cache"))
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn stdout(output: Output) -> String {
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn mtime(path: &Path) -> FileTime {
+    FileTime::from_last_modification_time(&fs::metadata(path).unwrap())
+}
+
+#[test]
+fn signatures_follow_a_same_size_edit_with_the_same_mtime() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("source.rs");
+    let source = format!(
+        "fn alpha() -> u32 {{\n    // {}\n    42\n}}\n",
+        "body ".repeat(80)
+    );
+    fs::write(&path, &source).unwrap();
+    let modified = mtime(&path);
+    let args = ["--mode=signatures"];
+
+    let first = stdout(read(home.path(), &path, &args));
+    assert_eq!(first.trim(), "fn alpha() -> u32");
+    assert_eq!(stdout(read(home.path(), &path, &args)), first);
+
+    let updated = source.replace("alpha", "bravo");
+    assert_eq!(source.len(), updated.len());
+    fs::write(&path, updated).unwrap();
+    set_file_mtime(&path, modified).unwrap();
+    assert_eq!(mtime(&path), modified);
+
+    let second = stdout(read(home.path(), &path, &args));
+    assert_eq!(second.trim(), "fn bravo() -> u32");
+    assert_eq!(stdout(read(home.path(), &path, &args)), second);
+}
+
+#[test]
+fn symbol_reads_follow_a_same_size_edit_with_the_same_mtime() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("source.rs");
+    let source = "fn value() -> u32 { 1 }\n";
+    let updated = "fn value() -> u32 { 2 }\n";
+    let args = ["--symbol", "value"];
+    fs::write(&path, source).unwrap();
+    let modified = mtime(&path);
+
+    assert_eq!(stdout(read(home.path(), &path, &args)), source);
+    fs::write(&path, updated).unwrap();
+    set_file_mtime(&path, modified).unwrap();
+    assert_eq!(mtime(&path), modified);
+
+    assert_eq!(stdout(read(home.path(), &path, &args)), updated);
+}
+
+#[test]
+fn file_and_symbol_reads_reject_invalid_sources_after_a_cached_read() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("source.rs");
+    fs::write(&path, "fn value() {}\n").unwrap();
+    let modified = mtime(&path);
+    let modes: [&[&str]; 2] = [&["--mode=signatures"], &["--symbol", "value"]];
+    for args in &modes {
+        assert!(read(home.path(), &path, args).status.success());
+    }
+
+    fs::write(&path, b"fn value() {\xff}\n").unwrap();
+    set_file_mtime(&path, modified).unwrap();
+    assert_read_errors(home.path(), &path, &modes, "valid UTF-8");
+
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(50 * 1024 * 1024 + 1)
+        .unwrap();
+    set_file_mtime(&path, modified).unwrap();
+    assert_read_errors(home.path(), &path, &modes, "File too large");
+
+    fs::remove_file(&path).unwrap();
+    let missing = fs::File::open(&path).unwrap_err();
+    assert_read_errors(home.path(), &path, &modes, &missing.to_string());
+}
+
+fn assert_read_errors(home: &Path, path: &Path, modes: &[&[&str]], message: &str) {
+    for &args in modes {
+        let uncached = read(home, path, &[args, &["--no-cache"]].concat());
+        let cached = read(home, path, args);
+        assert!(!uncached.status.success(), "{uncached:?}");
+        assert!(String::from_utf8_lossy(&uncached.stderr).contains(message));
+        assert_eq!(cached.status, uncached.status, "{cached:?}");
+        assert_eq!(cached.stderr, uncached.stderr);
+        assert!(cached.stdout.is_empty());
+    }
+}

@@ -1087,11 +1087,15 @@ pub(crate) const REWRITE_ORIGIN_ENV: &str = "SKIM_REWRITTEN_FROM";
 /// Returns `None` for any other value to prevent stderr-text injection via
 /// arbitrary env vars (closed vocabulary guard).
 pub(crate) fn rewrite_origin() -> Option<String> {
-    let val = std::env::var(REWRITE_ORIGIN_ENV).ok()?;
-    match val.as_str() {
-        "cat" | "head" | "tail" => Some(val),
-        _ => None,
-    }
+    std::env::var(REWRITE_ORIGIN_ENV)
+        .ok()
+        .filter(|value| is_rewrite_origin(value))
+}
+
+/// Check the file-read origin without access to the process environment.
+#[must_use]
+pub(crate) fn is_rewrite_origin(value: &str) -> bool {
+    matches!(value, "cat" | "head" | "tail")
 }
 
 /// Map a mode name to the ELIDED CLASS — what is gone from the served view.

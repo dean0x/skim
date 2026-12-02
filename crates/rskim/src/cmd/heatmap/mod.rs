@@ -30,7 +30,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::analytics::{CommandType, RecordingContext};
 
 use args::{parse_args, print_help};
-use excludes::Excludes;
+use excludes::{ExcludeReason, Excludes};
 use git_source::{
     CliGitSource, GitDataSource, HeadEntry, HeadTree, NoToplevel, ParsedLog, disk_path,
 };
@@ -348,6 +348,8 @@ struct PreparedCommits {
     module_roots: ModuleRoots,
     head: Option<HeadData>,
     excludes: Excludes,
+    /// The commits that keep each named target of the default excludes (#671).
+    named: Option<card::NamedExcluded>,
 }
 
 /// Pair the HEAD tree with the fetch rule for later reads of its blobs.
@@ -397,7 +399,8 @@ fn prepare_commits(
 
     let mut warnings: Vec<String> = Vec::new();
 
-    if source.detect_shallow_clone() {
+    let shallow = source.detect_shallow_clone();
+    if shallow {
         warnings.push(
             "Shallow clone detected — history may be incomplete, metrics may be skewed."
                 .to_string(),
@@ -478,17 +481,15 @@ fn prepare_commits(
         return Ok(None);
     }
 
-    // Step 4: Apply exclusions
+    // Step 4: Apply exclusions. Every view reads the commits with all
+    // excludes. A card target that only the default set matches was named by
+    // the reader (#671): its card reads a second set that keeps it, so no
+    // other number changes. `--exclude` still wins.
     let excludes = Excludes::new(config.no_exclude, &config.extra_excludes)?;
     let raw_commit_count = raw_commits.len();
+    let named = named_excluded(&config.targets, &raw_commits, &excludes);
     let mut commits = raw_commits;
-    for commit in &mut commits {
-        commit
-            .changed_files
-            .retain(|f| excludes.excluded_by(&f.path.to_string_lossy()).is_none());
-    }
-    // Remove commits that are now file-less after exclusion
-    commits.retain(|c| !c.changed_files.is_empty());
+    retain_files(&mut commits, |path| excludes.excluded_by(path).is_none());
 
     if debug {
         debug_note(format_args!(
@@ -511,6 +512,23 @@ fn prepare_commits(
     let (module_roots, head) =
         load_head_data(source, &repo_root, config.path.as_deref(), &mut warnings);
 
+    // Step 5 (#664): each card target names a file. Without HEAD data the
+    // check cannot tell a typo from a file, so the cards keep their history
+    // view, as before. A shallow clone has an incomplete history, so only a
+    // folder is refused there; the shallow warning prints with the card.
+    if let (FileTargets::Cards(targets), Some(head)) = (&config.targets, &head)
+        && let Err(e) = card::check_targets(targets, &head.tree, |path| {
+            match source.off_tree_target(&repo_root, path, head.no_lazy_fetch) {
+                git_source::OffTreeTarget::Folder => git_source::OffTreeTarget::Folder,
+                _ if shallow => git_source::OffTreeTarget::InHistory,
+                other => other,
+            }
+        })
+    {
+        note(format_args!("skim heatmap: {e}"));
+        return Ok(None);
+    }
+
     Ok(Some(PreparedCommits {
         commits,
         config,
@@ -521,7 +539,96 @@ fn prepare_commits(
         module_roots,
         head,
         excludes,
+        named,
     }))
+}
+
+/// Keep the changed files for which `keep` holds, then drop each commit that
+/// has no file left.
+fn retain_files(commits: &mut Vec<CommitInfo>, keep: impl Fn(&str) -> bool) {
+    for commit in commits.iter_mut() {
+        commit.changed_files.retain(|f| keep(&f.path_str()));
+    }
+    commits.retain(|c| !c.changed_files.is_empty());
+}
+
+/// The card targets that only the default excludes match and that a commit
+/// changed, with the commits that keep them (#671). `None` when there is no
+/// such target, so the run computes no second set. A target matches in both
+/// forms of git's numstat path, as in [`card::history_paths`].
+fn named_excluded(
+    targets: &FileTargets,
+    raw: &[CommitInfo],
+    excludes: &Excludes,
+) -> Option<card::NamedExcluded> {
+    let FileTargets::Cards(targets) = targets else {
+        return None;
+    };
+    let forms: HashSet<String> = targets
+        .iter()
+        .flat_map(|t| [card::git_quoted(t, true), card::git_quoted(t, false)])
+        .filter(|form| excludes.excluded_by(form) == Some(ExcludeReason::Default))
+        .collect();
+    if forms.is_empty() {
+        return None;
+    }
+    let paths: HashSet<String> = raw
+        .iter()
+        .flat_map(|c| &c.changed_files)
+        .map(|f| f.path_str())
+        .filter(|path| forms.contains(path.as_ref()))
+        .map(std::borrow::Cow::into_owned)
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let mut commits = raw.to_vec();
+    retain_files(&mut commits, |path| {
+        excludes.excluded_by(path).is_none() || paths.contains(path)
+    });
+    Some(card::NamedExcluded { commits, paths })
+}
+
+/// [`compute_heatmap`] over the shared commits, plus the metrics of each
+/// named target of the default excludes from the set that keeps it (#671).
+/// The shared metrics, window counts and warnings do not change.
+#[allow(clippy::too_many_arguments)]
+fn compute_with_named(
+    commits: &[CommitInfo],
+    named: Option<&card::NamedExcluded>,
+    config: &HeatmapConfig,
+    window: &ResolvedWindow,
+    now_epoch: u64,
+    repository: String,
+    warnings: Vec<String>,
+    module_roots: &ModuleRoots,
+) -> HeatmapResult {
+    let named_files = named.map(|named| {
+        let kept = compute_heatmap(
+            &named.commits,
+            config,
+            window,
+            now_epoch,
+            repository.clone(),
+            Vec::new(),
+            module_roots,
+        );
+        kept.files
+            .into_iter()
+            .filter(|f| named.paths.contains(&f.path))
+            .collect::<Vec<_>>()
+    });
+    let mut result = compute_heatmap(
+        commits,
+        config,
+        window,
+        now_epoch,
+        repository,
+        warnings,
+        module_roots,
+    );
+    result.files.extend(named_files.into_iter().flatten());
+    result
 }
 
 /// Normalise the file arguments against the repository root, by text only,
@@ -630,6 +737,7 @@ fn run_with_source(
         module_roots,
         head,
         excludes,
+        named,
     } = match prepare_commits(source, args)? {
         Some(p) => p,
         None => return Ok(ExitCode::FAILURE),
@@ -642,8 +750,9 @@ fn run_with_source(
 
     // Steps 5-9: Compute metrics and assemble result
     let start_time = std::time::Instant::now();
-    let result = compute_heatmap(
+    let result = compute_with_named(
         &commits,
+        named.as_ref(),
         &config,
         &window,
         now_epoch,
@@ -668,6 +777,7 @@ fn run_with_source(
             let cards = scope_cards(
                 &mut result,
                 &commits,
+                named.as_ref(),
                 paths,
                 spec.lists(),
                 &module_roots,
@@ -904,13 +1014,14 @@ fn warn_missing_targets(result: &mut HeatmapResult, files: &[String], dropped: &
 fn scope_cards(
     result: &mut HeatmapResult,
     commits: &[CommitInfo],
+    named: Option<&card::NamedExcluded>,
     paths: &[String],
     caps: view::ListCaps,
     roots: &ModuleRoots,
     excludes: &Excludes,
 ) -> view::Section<card::Card> {
     let targets = card::history_paths(paths, &result.files);
-    let (cards, counts) = card::build_cards(commits, result, &targets, caps, excludes);
+    let (cards, counts) = card::build_cards(commits, named, result, &targets, caps, excludes);
     debug_assert_eq!(cards.rows.len(), counts.len());
     let skipped = commits
         .iter()
@@ -1683,6 +1794,14 @@ mod tests {
         fn show_prefix(&self) -> anyhow::Result<String> {
             Ok(String::new())
         }
+        fn off_tree_target(
+            &self,
+            _repo_root: &str,
+            _path: &str,
+            _no_lazy_fetch: bool,
+        ) -> git_source::OffTreeTarget {
+            git_source::OffTreeTarget::InHistory
+        }
     }
 
     #[test]
@@ -2061,8 +2180,9 @@ mod tests {
         let FileTargets::Cards(paths) = &p.config.targets else {
             panic!("expected file targets");
         };
-        let mut result = compute_heatmap(
+        let mut result = compute_with_named(
             &p.commits,
+            p.named.as_ref(),
             &p.config,
             &p.window,
             p.now_epoch,
@@ -2073,6 +2193,7 @@ mod tests {
         let cards = scope_cards(
             &mut result,
             &p.commits,
+            p.named.as_ref(),
             paths,
             caps,
             &p.module_roots,
@@ -2139,23 +2260,81 @@ mod tests {
     }
 
     #[test]
-    fn test_excluded_card_names_the_filter_and_preserves_the_window_count() {
+    fn test_a_named_file_of_the_default_excludes_gets_its_card() {
+        // #671: the reader named the file, so the default excludes do not
+        // apply to it. Its card counts its commits with no flag.
         let (result, cards, caps) = card_view(
-            vec![stub_commit(0, &["package-lock.json"])],
+            vec![
+                stub_commit(0, &["package-lock.json", "src/core.rs"]),
+                stub_commit(1, &["package-lock.json"]),
+            ],
             HeatmapArgs {
                 files: vec!["package-lock.json".into()],
                 ..HeatmapArgs::default()
             },
         );
         let rendered = render_cards_text(&result, &cards, caps);
-        assert_eq!(result.window.commits_analyzed, 0);
-        assert_eq!(
-            rendered.lines().last(),
-            Some("package-lock.json: left out by the default excludes; --no-exclude keeps it")
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line == "package-lock.json: 2 commits"),
+            "{rendered}"
         );
+        assert!(!rendered.contains("left out by"), "{rendered}");
         let json = serde_json::to_value(&cards.rows[0]).unwrap();
-        assert_eq!(json["in_window"], false);
-        assert_eq!(json["excluded"], "default");
+        assert_eq!(json["in_window"], true);
+        assert!(json.get("excluded").is_none());
+    }
+
+    #[test]
+    fn test_an_unnamed_file_of_the_default_excludes_stays_out_of_a_card() {
+        // Only the named file passes the default excludes: a lock file that
+        // shares a commit with the named file is not one of its partners.
+        let commits: Vec<_> = (0..4)
+            .map(|i| stub_commit(i, &["package-lock.json", "src/core.rs", "src/util.rs"]))
+            .collect();
+        let (result, cards, caps) = card_view(
+            commits,
+            HeatmapArgs {
+                files: vec!["src/core.rs".into()],
+                ..HeatmapArgs::default()
+            },
+        );
+        let rendered = render_cards_text(&result, &cards, caps);
+        assert!(rendered.contains("src/util.rs"), "{rendered}");
+        assert!(!rendered.contains("package-lock.json"), "{rendered}");
+    }
+
+    #[test]
+    fn test_naming_a_file_of_the_default_excludes_keeps_the_other_numbers() {
+        // #671 review: the named file reads its own commit set, so the card of
+        // another target and the window count are the same with or without it.
+        let mut commits: Vec<_> = (0..3)
+            .map(|i| stub_commit(i, &["src/core.rs", "src/util.rs", "CHANGELOG.md"]))
+            .collect();
+        commits.push(stub_commit(3, &["src/core.rs"]));
+        commits.push(stub_commit(4, &["src/core.rs"]));
+        commits.push(stub_commit(5, &["CHANGELOG.md"]));
+        let view = |files: &[&str]| {
+            card_view(
+                commits.clone(),
+                HeatmapArgs {
+                    files: files.iter().map(|f| f.to_string()).collect(),
+                    ..HeatmapArgs::default()
+                },
+            )
+        };
+        let (alone, alone_cards, _) = view(&["src/core.rs"]);
+        let (both, both_cards, caps) = view(&["src/core.rs", "CHANGELOG.md"]);
+        assert_eq!(both_cards.rows[0], alone_cards.rows[0]);
+        assert_eq!(both.window.commits_analyzed, alone.window.commits_analyzed);
+        assert_eq!(both.window.commits_analyzed, 5);
+
+        let changelog = &both_cards.rows[1];
+        assert_eq!(changelog.commits, 4);
+        assert!(changelog.excluded.is_none());
+        let rendered = render_cards_text(&both, &both_cards, caps);
+        assert!(rendered.contains("CHANGELOG.md: 4 commits"), "{rendered}");
     }
 
     #[test]

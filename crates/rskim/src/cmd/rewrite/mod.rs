@@ -46,13 +46,28 @@ use hook::{parse_agent_flag, run_hook_mode};
 use suggest::{print_help, print_suggest};
 use types::{CommandSegment, CompoundOp, CompoundSplitResult, RewriteCategory, RewriteResult};
 
-// Re-export the clap command for completions.rs
+pub(crate) use compound::{command_head_shape, command_heads};
+#[cfg(test)]
+pub(super) use post_hook::served_view_with_tokenizer;
+pub(crate) use post_hook::{ServedView, ViewDecline, served_view};
 pub(crate) use rules::npx_flag_tails;
 pub(super) use suggest::command;
 
 // ============================================================================
 // Public API for other modules
 // ============================================================================
+
+/// Check a program name against the rule table without a PATH check or rewrite.
+#[must_use]
+pub(crate) fn is_rule_program(program: &str) -> bool {
+    rules::all_rules().any(|rule| rule.prefix.starts_with(&[program]))
+}
+
+/// Check a label pair against the rule table without a PATH check or rewrite.
+#[must_use]
+pub(crate) fn rule_starts_with(program: &str, word: &str) -> bool {
+    rules::all_rules().any(|rule| rule.prefix.starts_with(&[program, word]))
+}
 
 /// Tri-state classification of a shell command (AD-RW-2).
 ///
@@ -109,27 +124,6 @@ pub(crate) fn classify_command(command: &str) -> CommandClassification {
     }
 }
 
-/// Check if a command would be rewritten, returning the rewritten form.
-///
-/// Thin wrapper around `classify_command` that preserves the existing
-/// `Option<String>` API for backwards compatibility with discover tests.
-///
-/// Returns `Some(rewritten_command)` if the command matches a rewrite rule,
-/// `None` if no rewrite applies (including skim commands, empty input,
-/// unsupported shell syntax, and acknowledged-compact commands).
-///
-/// # Mixed-compound semantics (AD-RW-2 / regression-2)
-///
-/// For compound commands containing a segment with no match, this function
-/// returns `None` — even if other segments would rewrite successfully.
-/// This changed from the old behavior (which could return `Some` for
-/// "any-match wins").  The new rule is:
-///
-/// - `"cargo test && cargo clippy"` → `Some(...)` (all segments rewrite)
-/// - `"cargo test && echo done"` → `None` (one segment is `Unhandled`)
-/// - `"git worktree list && cargo test"` → `Some(...)` (AlreadyCompact + Rewritten)
-///
-/// If you need the full tri-state result, call `classify_command` directly.
 /// Match a CLI argument against a flag pattern, accepting both the exact
 /// space-separated form and the `--flag=value` equals-separated form.
 ///
@@ -251,15 +245,6 @@ pub(crate) fn require_flags_for_tool(tool_name: &str) -> Option<Vec<&'static str
         .flat_map(|r| r.require_flag.iter().copied())
         .collect();
     if flags.is_empty() { None } else { Some(flags) }
-}
-
-// Kept for backward-compatibility; primary callers are tests in discover.rs.
-#[allow(dead_code)]
-pub(crate) fn would_rewrite(command: &str) -> Option<String> {
-    match classify_command(command) {
-        CommandClassification::Rewritten(s) => Some(s),
-        _ => None,
-    }
 }
 
 // ============================================================================

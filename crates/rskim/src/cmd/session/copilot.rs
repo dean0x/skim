@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::SessionProvider;
+use super::scan::{SessionLayout, SessionSource};
 use super::types::{AgentKind, SessionFile, TimeFilter, ToolInput, ToolInvocation, ToolResult};
 
 /// Maximum session file size: 100 MB.
@@ -19,6 +20,20 @@ pub(crate) struct CopilotCliProvider {
 }
 
 impl CopilotCliProvider {
+    pub(super) fn source(&self) -> SessionSource {
+        SessionSource::TextFiles {
+            agent: AgentKind::CopilotCli,
+            layout: SessionLayout {
+                root: self.sessions_dir.clone(),
+                file_depth: 1,
+                name_prefix: None,
+                count_nested: false,
+            },
+            cap: MAX_SESSION_SIZE,
+            parse: parse_copilot_jsonl,
+        }
+    }
+
     /// Detect Copilot CLI by checking if the session directory exists.
     ///
     /// Uses `SKIM_COPILOT_DIR` env var override for testability.
@@ -306,6 +321,28 @@ fn parse_copilot_tool_input(tool_name: &str, args: &serde_json::Value) -> ToolIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_source_lists_the_same_files_as_find_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = CopilotCliProvider {
+            sessions_dir: dir.path().into(),
+        };
+        let fixture = concat!(
+            "---\nmodel: test\n---\n",
+            r#"{"type":"tool_use","toolName":"bash","toolArgs":{"command":"cargo test"},"id":"call-1"}"#,
+            "\n",
+            r#"{"type":"tool_result","toolUseId":"call-1","resultType":"success","content":"ok"}"#,
+        );
+        let calls = super::super::tests::assert_text_source(
+            &provider,
+            provider.source(),
+            dir.path(),
+            "session.jsonl",
+            fixture,
+        );
+        assert_eq!(calls[0].result.as_ref().unwrap().content, "ok");
+    }
 
     // ---- JSONL parsing without YAML header ----
 
