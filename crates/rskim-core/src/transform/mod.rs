@@ -72,18 +72,24 @@ pub(crate) fn transform_tree(
 }
 
 /// The number of declarations that the signatures view and the types view of
-/// `tree` keep, in that order (#683). Each view gives one span per
-/// declaration: a signature, a type definition or a Markdown heading.
+/// `tree` keep, in that order (#683). Each view gives one span per signature,
+/// type definition or Markdown heading. A type literal with no name is not a
+/// declaration ([`types::is_named_type_span`]).
 pub(crate) fn kept_declaration_counts(
     source: &str,
     tree: &Tree,
     language: Language,
 ) -> Result<(usize, usize)> {
-    let count = |mode| {
+    let spans = |mode| {
         transform_tree_with_spans(source, tree, language, &TransformConfig::with_mode(mode))
-            .map(|(_text, spans)| spans.len())
+            .map(|(_text, spans)| spans)
     };
-    Ok((count(Mode::Signatures)?, count(Mode::Types)?))
+    let signatures = spans(Mode::Signatures)?.len();
+    let types = spans(Mode::Types)?
+        .iter()
+        .filter(|span| types::is_named_type_span(language, span.node_kind))
+        .count();
+    Ok((signatures, types))
 }
 
 /// Transform AST and return both text and NodeSpan metadata

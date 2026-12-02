@@ -597,7 +597,7 @@ fn run_rung<'a>(
     set
 }
 
-/// The declarations that the signatures and types views of a whole run keep:
+/// The declarations that the signatures and types rungs of a whole run keep:
 /// the sum over its files (#683). A file with no count (no language, a data
 /// format, a read or parse failure) adds nothing.
 fn run_kept_declarations(files: &[RunFile<'_>], opts: ProcessOptions) -> KeptDeclarations {
@@ -608,13 +608,16 @@ fn run_kept_declarations(files: &[RunFile<'_>], opts: ProcessOptions) -> KeptDec
     files
         .par_iter()
         .map(|file| {
-            let language = opts
+            // `run_rung` makes a rung only for a file with this language.
+            let rung_language = opts
                 .explicit_lang
                 .or_else(|| detect_language_from_path(file.path))?;
+            // The transform tries the extension first, as `transform_file` does.
+            let language = detect_language_from_path(file.path).unwrap_or(rung_language);
             let source = crate::process::read_source(file.path).ok()?;
             rskim_core::kept_declarations(&source, language, file.path)
         })
-        .map(|kept| kept.unwrap_or(none))
+        .map(|kept| kept.map_or(none, rung_declarations))
         .reduce(
             || none,
             |a, b| KeptDeclarations {
@@ -622,6 +625,19 @@ fn run_kept_declarations(files: &[RunFile<'_>], opts: ProcessOptions) -> KeptDec
                 types: a.types + b.types,
             },
         )
+}
+
+/// The declarations that each rung keeps of one file. A rung whose view of the
+/// file is empty keeps the pass-1 body of the file (`run_rung`), and that body
+/// holds the declarations of the other view: a file with no callables keeps its
+/// types in the signatures rung, and a file with no types keeps its signatures
+/// in the types rung.
+fn rung_declarations(kept: KeptDeclarations) -> KeptDeclarations {
+    let KeptDeclarations { signatures, types } = kept;
+    KeptDeclarations {
+        signatures: if signatures == 0 { types } else { signatures },
+        types: if types == 0 { signatures } else { types },
+    }
 }
 
 fn select_run(

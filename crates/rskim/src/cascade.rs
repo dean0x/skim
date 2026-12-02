@@ -321,7 +321,8 @@ pub(crate) enum RungWalk<R> {
     NoOutput,
 }
 
-/// Walk `modes` in order and return the first non-empty view that fits.
+/// Walk `modes` in order and return the first non-empty view that fits, with
+/// one choice between signatures and types (below).
 ///
 /// # Design Decision (#683)
 /// Structure and the views above it keep every declaration, so the first of
@@ -354,6 +355,8 @@ pub(crate) fn walk_rungs<R>(
         if fits(mode, &rung) {
             let types_next = mode == Mode::Signatures && modes.get(idx + 1) == Some(&Mode::Types);
             if types_next && prefer_types.take().is_some_and(|prefer| prefer()) {
+                // Hold at most two views while types is measured.
+                drop(last.take());
                 if let Some(types) = transform(&build_config(Mode::Types, trunc))?
                     && !is_empty(&types)
                     && fits(Mode::Types, &types)

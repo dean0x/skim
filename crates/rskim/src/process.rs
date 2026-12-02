@@ -701,7 +701,13 @@ fn run_transform(
                 },
                 cascade::InputViews {
                     transform: transform_file,
-                    kept: || rskim_core::kept_declarations(contents, language, path),
+                    // Count with the language that `transform_file` uses.
+                    kept: || {
+                        let view_language = detect_language_from_path(path)
+                            .or(explicit_lang)
+                            .or_else(|| detect_language_from_shebang(contents))?;
+                        rskim_core::kept_declarations(contents, view_language, path)
+                    },
                 },
             )?;
 

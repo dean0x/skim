@@ -961,3 +961,87 @@ fn test_step_down_on_stdin_serves_the_view_that_keeps_more_declarations() {
         assert!(stderr.contains("[skim] types view"), "{args:?}: {stderr}");
     }
 }
+
+/// The stderr notice of a default run over `sources`, each written as its own
+/// file in that order.
+fn run_notice(sources: &[(&str, String)]) -> String {
+    let dir = TempDir::new().unwrap();
+    let mut cmd = skim_cmd();
+    for (name, source) in sources {
+        let file = dir.path().join(name);
+        std::fs::write(&file, source).unwrap();
+        cmd.arg(file);
+    }
+    let output = cmd.arg("--no-cache").output().unwrap();
+    assert!(output.status.success());
+    stderr_of(&output)
+}
+
+/// #683: a run that steps down as a whole sums the declarations of its files.
+/// `d.ts` alone gets signatures (3 functions, 2 types); with `c.ts` the run
+/// keeps 12 types and 4 functions, so it gets types.
+#[test]
+fn test_run_step_down_sums_the_declarations_of_its_files() {
+    let large = declarations_source(2, 3, 400);
+    assert_eq!(served_view(&large, &["--no-cache"]), "signatures");
+    let stderr = run_notice(&[("c.ts", declarations_source(10, 1, 0)), ("d.ts", large)]);
+    assert!(
+        stderr.contains("[skim] types view: all but types removed: 2/2 files"),
+        "{stderr}"
+    );
+}
+
+/// #683: a file with no callables keeps its whole body in the signatures rung
+/// of a run, so its types count for that rung too.
+#[test]
+fn test_run_step_down_counts_the_body_that_an_empty_view_keeps() {
+    let stderr = run_notice(&[
+        ("a.ts", declarations_source(30, 0, 0)),
+        ("b.ts", declarations_source(1, 25, 400)),
+    ]);
+    assert!(
+        stderr.contains("[skim] signatures view: all but signatures removed: 1/2 files"),
+        "{stderr}"
+    );
+}
+
+/// #683: a Go type literal (`struct{}{}`, `chan struct{}`) has no name, so it
+/// is not a kept declaration.
+#[test]
+fn test_go_type_literals_are_not_declarations() {
+    let mut source = String::from("package p\n\n");
+    for i in 1..=480 {
+        source.push_str(&format!(
+            "const Limit{i} = \"a fixed table value number {i} for the limit\"\n"
+        ));
+    }
+    for i in 1..=10 {
+        source.push_str(&format!(
+            "func Work{i}(keys []string) int {{\n\tseen := map[string]struct{{}}{{}}\n\
+             \tdone := make(chan struct{{}})\n\t_ = done\n\tseen[\"a\"] = struct{{}}{{}}\n\
+             \treturn len(seen)\n}}\n"
+        ));
+    }
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("sets.go");
+    std::fs::write(&file, &source).unwrap();
+    let output = skim_cmd().arg(&file).arg("--no-cache").output().unwrap();
+    assert!(output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("[skim] signatures view"), "{stderr}");
+}
+
+/// #683: the count uses the language of the served views. A `.ts` file read
+/// with `--language=python` gets TypeScript views, so it gets TypeScript
+/// counts.
+#[test]
+fn test_count_uses_the_language_of_the_views() {
+    let source = declarations_source(40, 1, 400);
+    assert_eq!(
+        served_view(
+            &source,
+            &["--language=python", "--tokens", "1500", "--no-cache"]
+        ),
+        "types"
+    );
+}
