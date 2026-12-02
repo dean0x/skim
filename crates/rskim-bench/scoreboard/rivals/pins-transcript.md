@@ -348,9 +348,9 @@ It counted all 400 captures. Both reports matched run 1 apart from latency.
 | Probe | zod `Params` | 353,288 | 42 | 4.00 | 1027.4056 |
 | skim | skim `cross_surface` | 8,326 | 111 | 169.73 | 72.1390 |
 
-The 1,413,152 B cap remains four times the largest stream. No run hit the cap or timed out.
+On macOS, the 1,413,152 B cap remains four times the largest stream. No macOS run hit the cap or timed out.
 Ast-grep on skim `PairEntry` took the longest in the three runs: 1.8555657 s.
-The 8 s timeout leaves 6.1444343 s above that peak. Both constants stay unchanged.
+The 8 s timeout leaves 6.1444343 s above that peak.
 
 The scope check found zero missing lines in scope and zero extra lines on all 20 rg multi-location tasks in each run.
 The native all-sites line recall was 1.0 on 19 tasks. An ignore rule still excludes one `strip_ansi` site that the seen run also missed.
@@ -388,3 +388,24 @@ Its native score remains 0.9756. The literal TP-52 check for 1.0 on every native
 
 Each arm had 12 held-out lookup, eight multi-location, four clash, and four no-answer trials.
 The seen no-answer cells each had 16 trials. The reports contain no `none frozen` cell.
+
+### Post-freeze Linux check
+
+[Run 46833727534](https://github.com/dean0x/skim/actions/runs/46833727534) used `ubuntu-latest` with PR head `d2722bd0`.
+The report contains 400 trials: 288 seen and 112 held-out.
+
+| Arm | Peak time (ms) |
+|---|---:|
+| rg | 16.0966 |
+| ast-grep | 2,863.7899 |
+| Probe | 1,598.2843 |
+| skim | 118.4663 |
+
+Ast-grep reached its peak on skim `read_cache_dir_env`. Thirteen ast-grep trials exceeded 2 s.
+Probe on ripgrep `Version` had the only arm error: `path outside the universe`, as on macOS.
+No trial timed out or hit the output cap. The artifact does not record peak stream bytes.
+
+The 8 s timeout is 2.79 times the Linux peak and leaves 5.136 s above it.
+This run shows headroom, not the fourfold margin that set 8 s from the seen-task peak.
+For the Linux check, change a constant only if a run exceeds its bound.
+Both constants stay unchanged. If a Linux run reports a timeout row, change the timeout.
