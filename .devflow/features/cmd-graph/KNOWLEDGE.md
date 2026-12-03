@@ -46,7 +46,8 @@ Use the same candidate index for the build, coverage re-read and usage re-read. 
 `TaskResult` uses a name table of `Name` values and numeric rows. `Name::new` enforces `MAX_NAME_BYTES` (256 bytes).
 A task drops its source and tree before it returns. It does not keep a source slice, path string or usage line.
 `graph_source_enforces_the_read_owner_and_shared_assignment` checks the production graph modules in `contract_tests.rs`.
-The guard requires the shared predicate call and rejects direct I/O, subprocesses, print and debug macros, and another copy of the assignment rule.
+The guard requires the shared predicate call and rejects direct I/O, subprocesses, and print and debug macros.
+It rejects `Plain` and `OwnMember` tokens in graph production code. The shared predicate owns that rule.
 It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, integers, integer ranges and vectors of permitted types.
 
 ## Nodes, keys and edges
@@ -54,6 +55,8 @@ It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, in
 - A node identifies a holder by candidate path, name and first line. An edge at file scope has no holder node.
 - A callee key is `(family, namespace, name)`. TypeScript, TSX and JavaScript share one family. C and C++ do not share a family.
 - The function (`fn`) and `macro` namespaces stay apart. Constructor calls count as function calls. A call inside a Rust macro argument is not in the macro namespace.
+- The graph skips C++ qualified calls and template calls, scoped Java constructors, and C# generic calls. These forms are outside `complete`.
+  `pending_call` rejects the C++ and Java compound keys. The graph does not add wrapper rules that would change search labels.
 - Each edge is a call site with a path, a one-based line and a zero-based byte column. Several calls on one line can give separate edges.
 - `assigned` adds the same-file definition line if the unique declaration and shared shape and import rules permit it (cmd-search KB-INV-5).
   Every other edge is `name_only`. A link between files never resolves an import or a type.

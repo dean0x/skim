@@ -260,6 +260,8 @@ Skim uses a 32-file parse window and merges results in path order. The graph kee
 
 Read `complete` in JSON or on the last line of the text result. It refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
 
+Skim skips qualified C++ calls such as `ns::f()` and template calls such as `f<int>()`. Skim also skips scoped Java constructors such as `new a.B()` and C# generic calls such as `F<int>()`. These forms are outside `complete`.
+
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
 
 A re-read checks at most 8,192 overlap candidates per file. Above that bound, Skim counts the file as a match. The notice gives the number of files that exceed the bound.

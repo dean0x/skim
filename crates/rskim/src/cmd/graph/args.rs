@@ -198,6 +198,9 @@ FLAGS (--depth, --limit and --offset apply only to callers):
 NAME is a bare identifier of at most {MAX_NAME_BYTES} bytes. Omit ! for macro names.
 Constructor calls (new, object creation) count as calls.
 A call between files is name_only. Skim does not resolve imports or types.
+Skim skips qualified C++ calls such as ns::f() and template calls such as f<int>().
+Skim also skips scoped Java constructors such as new a.B() and C# generic calls such as F<int>().
+These forms are outside complete.
 Skim includes tracked hidden and secret-bearing files. Their lines can print.
 Universe left-out files are counted separately.
 

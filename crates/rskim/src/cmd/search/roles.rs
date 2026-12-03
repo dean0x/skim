@@ -207,6 +207,19 @@ pub(in crate::cmd) enum CallShape {
     Other,
 }
 
+impl CallShape {
+    pub(super) const ALL: [Self; 3] = [Self::Plain, Self::OwnMember, Self::Other];
+
+    /// One distinct bit per shape, independent of assignment rules.
+    pub(super) fn bit(self) -> u8 {
+        match self {
+            Self::Plain => 1 << 0,
+            Self::OwnMember => 1 << 1,
+            Self::Other => 1 << 2,
+        }
+    }
+}
+
 /// The one callable declaration of the queried name.
 pub(super) struct SingleDef<'a> {
     pub(super) name: &'a str,
@@ -866,7 +879,16 @@ fn pending_call<'tree>(
             token = child;
             continue;
         }
-        if !is_identifier(token) || token.is_missing() {
+        // These wrappers end in "identifier", but neither leaf is a callee
+        // under the search rules. Do not store the whole path as a graph name.
+        if !is_identifier(token)
+            || token.is_missing()
+            || matches!(
+                (lang, token.kind()),
+                (Language::Cpp, "qualified_identifier")
+                    | (Language::Java, "scoped_type_identifier")
+            )
+        {
             return None;
         }
         let shape = if assign && hop <= 2 {

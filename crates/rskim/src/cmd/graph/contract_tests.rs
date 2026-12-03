@@ -3,53 +3,11 @@
 use std::fs;
 use std::path::Path;
 
-use regex::Regex;
 use rskim_core::{Language, Parser};
 
-/// Use the Rust grammar for nested comments, escaped strings and raw strings.
-/// Preserve offsets so the type check can still read the original field node.
-fn blank(source: &str) -> String {
-    let tree = Parser::new(Language::Rust).unwrap().parse(source).unwrap();
-    let mut bytes = source.as_bytes().to_vec();
-    let root = tree.root_node();
-    let mut cursor = root.walk();
-    let mut descend = true;
-    for _ in 0..=2 * root.descendant_count() {
-        if descend {
-            let node = cursor.node();
-            let skip = matches!(
-                node.kind(),
-                "line_comment"
-                    | "block_comment"
-                    | "string_literal"
-                    | "raw_string_literal"
-                    | "char_literal"
-            );
-            if skip {
-                bytes[node.byte_range()].fill(b' ');
-            } else if cursor.goto_first_child() {
-                continue;
-            }
-        }
-        if cursor.goto_next_sibling() {
-            descend = true;
-        } else if cursor.goto_parent() {
-            descend = false;
-        } else {
-            return String::from_utf8(bytes).unwrap();
-        }
-    }
-    panic!("Rust source cursor did not finish");
-}
-
-fn tokens(source: &str) -> Vec<&str> {
-    let token = std::sync::LazyLock::force(&TOKEN);
-    token.find_iter(source).map(|m| m.as_str()).collect()
-}
-
-static TOKEN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?:r#)?[\p{XID_Start}_][\p{XID_Continue}]*|::|[^\s]").unwrap()
-});
+use crate::cmd::test_utils::{
+    blank_rust_source as blank, names_assignment_variant, rust_source_tokens as tokens,
+};
 
 fn has(tokens: &[&str], pattern: &[&str]) -> bool {
     tokens
@@ -59,11 +17,6 @@ fn has(tokens: &[&str], pattern: &[&str]) -> bool {
 
 fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
     let mut violations = Vec::new();
-    let normalized: Vec<_> = source
-        .iter()
-        .map(|token| token.strip_prefix("r#").unwrap_or(token))
-        .collect();
-    let source = normalized.as_slice();
     for word in [
         "File",
         "OpenOptions",
@@ -120,7 +73,7 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
             violations.push(name);
         }
     }
-    if has(source, &["(", "CallShape", "::", "Plain", ",", "false"]) {
+    if names_assignment_variant(source) {
         violations.push("duplicate assignment rule");
     }
     violations
@@ -238,19 +191,36 @@ fn graph_source_enforces_the_read_owner_and_shared_assignment() {
 #[test]
 fn source_contract_ignores_comments_strings_and_look_alike_names() {
     let source = r####"
-        // std::fs
-        /* outer /* std::process */ File */
+        // std::fs; CallShape::Plain
+        /* outer /* std::process */ File OwnMember */
         fn prefs(refs: &str) {
             let text = "use std::fs; File";
             let raw = br###"std::fs; OpenOptions"###;
-            let other = r#"std::process; debug_log!()"#;
+            let other = r#"std::process; debug_log!(); CallShape::OwnMember"#;
             let quoted = '\'';
+            call_fits_definition(shape, method, imports);
         }
     "####;
     let blanked = blank(source);
     let tokens = tokens(&blanked);
     assert!(tokens.contains(&"refs") && tokens.contains(&"prefs"));
     assert!(forbidden(&tokens, false).is_empty());
+}
+
+#[test]
+fn source_contract_rejects_assignment_variant_references() {
+    for source in [
+        "fn fits() { shape == CallShape::Plain && !method && imports == 0; }",
+        "fn fits() { shape == CallShape /* path */ :: r#OwnMember && method; }",
+        "use CallShape::{Other, Plain as Free};",
+        "fn fits() { shape == OwnMember; }",
+    ] {
+        assert_eq!(
+            forbidden(&tokens(&blank(source)), false),
+            ["duplicate assignment rule"],
+            "{source}"
+        );
+    }
 }
 
 #[test]

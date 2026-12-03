@@ -1,4 +1,4 @@
-//! Shared test helpers for subcommand parser unit tests.
+//! Shared test helpers for subcommands.
 //!
 //! Provides canonical `make_output`, `make_output_full`, `make_output_stderr`,
 //! and `load_fixture` helpers so that subcommand parsers (e.g. `log`, `eslint`,
@@ -79,4 +79,65 @@ pub(crate) fn load_fixture(subdir: &str, name: &str) -> String {
     path.push(name);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("Failed to load fixture '{name}': {e}"))
+}
+
+/// Blank comments and literals before a Rust source contract checks tokens.
+/// Keep byte offsets so callers can also inspect individual source ranges.
+pub(super) fn blank_rust_source(source: &str) -> String {
+    let tree = rskim_core::Parser::new(rskim_core::Language::Rust)
+        .unwrap()
+        .parse(source)
+        .unwrap();
+    let mut bytes = source.as_bytes().to_vec();
+    let root = tree.root_node();
+    assert!(
+        !root.has_error(),
+        "source contract input must parse as Rust"
+    );
+    let mut cursor = root.walk();
+    let mut descend = true;
+    for _ in 0..=2 * root.descendant_count() {
+        if descend {
+            let node = cursor.node();
+            let skip = matches!(
+                node.kind(),
+                "line_comment"
+                    | "block_comment"
+                    | "string_literal"
+                    | "raw_string_literal"
+                    | "char_literal"
+            );
+            if skip {
+                bytes[node.byte_range()].fill(b' ');
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+        }
+        if cursor.goto_next_sibling() {
+            descend = true;
+        } else if cursor.goto_parent() {
+            descend = false;
+        } else {
+            return String::from_utf8(bytes).unwrap();
+        }
+    }
+    panic!("Rust source cursor did not finish");
+}
+
+/// Tokenize blanked source and treat raw identifiers as their ordinary names.
+pub(super) fn rust_source_tokens(source: &str) -> Vec<&str> {
+    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:r#)?[\p{XID_Start}_][\p{XID_Continue}]*|::|[^\s]").unwrap()
+    });
+    TOKEN
+        .find_iter(source)
+        .map(|m| m.as_str().strip_prefix("r#").unwrap_or(m.as_str()))
+        .collect()
+}
+
+/// Reject the assignment variants even in grouped imports or bare patterns.
+pub(super) fn names_assignment_variant(tokens: &[&str]) -> bool {
+    tokens
+        .iter()
+        .any(|token| matches!(*token, "Plain" | "OwnMember"))
 }

@@ -206,15 +206,10 @@ impl std::error::Error for ScanError {}
 pub(super) struct CallShapeMask(u8);
 
 impl CallShapeMask {
-    const SHAPES: [CallShape; 3] = [CallShape::Plain, CallShape::OwnMember, CallShape::Other];
-    const COUNT: usize = 1 << Self::SHAPES.len();
+    const COUNT: usize = 1 << CallShape::ALL.len();
 
     fn insert(&mut self, shape: CallShape) {
-        self.0 |= match shape {
-            CallShape::Plain => 1 << 0,
-            CallShape::OwnMember => 1 << 1,
-            CallShape::Other => 1 << 2,
-        };
+        self.0 |= shape.bit();
     }
 
     fn fits(self, allowed: Self) -> bool {
@@ -1300,7 +1295,7 @@ fn collect_lines(
     }) {
         let imports = u64::from(file.roles.get(Role::Import));
         let mut allowed = CallShapeMask::default();
-        for shape in CallShapeMask::SHAPES {
+        for shape in CallShape::ALL {
             if call_fits_definition(shape, target.is_method, imports) {
                 allowed.insert(shape);
             }

@@ -20,6 +20,8 @@ use rskim_core::Language;
 use rskim_oracle::roles::{RoleSites, role_sites};
 use rskim_oracle::structural::OracleLang;
 
+use crate::cmd::test_utils::{blank_rust_source, names_assignment_variant, rust_source_tokens};
+
 use super::{
     CallShape, CallSite, CallSites, Holder, Labelling, Labels, Parts, Role, Unlabelled,
     below_import, declaration_keywords, has_declaration_keyword, is_callee, is_identifier,
@@ -268,6 +270,7 @@ fn search_assigns_after_collection_with_one_full_input_predicate() {
         .expect("scan.rs ends with its test module");
     assert_shared_calls(production, "call_fits_definition", &["collect_lines"]);
 
+    let production = blank_rust_source(production);
     let anchor = "fn call_fits_definition(";
     assert_eq!(production.matches(anchor).count(), 1);
     let (before, predicate_and_after) = production
@@ -289,11 +292,12 @@ fn search_assigns_after_collection_with_one_full_input_predicate() {
         compact(signature).replace(",)", ")"),
         "shape:CallShape,is_method:bool,imports_of_name:u64)->bool"
     );
-    let forbidden = "(CallShape::Plain,false)|(CallShape::OwnMember,true)";
-    assert!(
-        !compact(before).contains(forbidden) && !compact(after).contains(forbidden),
-        "scan.rs repeats the call shape match outside call_fits_definition"
-    );
+    for outside_body in [before, signature, after] {
+        assert!(
+            !names_assignment_variant(&rust_source_tokens(outside_body)),
+            "scan.rs names an assignment variant outside call_fits_definition"
+        );
+    }
 }
 
 #[test]
@@ -621,11 +625,109 @@ fn fixtures() -> Vec<Fixture> {
     ]
 }
 
+type ExpectedSite = (&'static str, u32, usize);
+
+struct GraphFixture {
+    lang: Language,
+    ext: &'static str,
+    source: &'static str,
+    expected: &'static [ExpectedSite],
+}
+
+// Positions come from the name tokens in the grammar, not from graph output.
+// Calls with qualified C++ names, scoped Java types, or C++ and C# generic
+// names do not have a name token that the search callee rule can reach.
+const GRAPH_FIXTURES: &[GraphFixture] = &[
+    GraphFixture {
+        lang: Language::Java,
+        ext: "java",
+        source: "class A {\n  void run() {\n    helper(1);\n    obj.helper(2);\n    new Helper();\n    new a.B();\n  }\n}\n",
+        expected: &[("helper", 3, 4), ("helper", 4, 8), ("Helper", 5, 8)],
+    },
+    GraphFixture {
+        lang: Language::CSharp,
+        ext: "cs",
+        source: "class A {\n  void Run() {\n    Helper(1);\n    obj.Helper(2);\n    new Foo();\n    Foo<int>();\n  }\n}\n",
+        expected: &[("Helper", 3, 4), ("Helper", 4, 8), ("Foo", 5, 8)],
+    },
+    GraphFixture {
+        lang: Language::C,
+        ext: "c",
+        source: "void run(void) {\n    helper(1);\n    s.fn(2);\n}\n",
+        expected: &[("helper", 2, 4), ("fn", 3, 6)],
+    },
+    GraphFixture {
+        lang: Language::Cpp,
+        ext: "cpp",
+        source: "void run() {\n    helper(1);\n    obj.helper(2);\n    ns::helper(3);\n    helper<int>();\n}\n",
+        expected: &[("helper", 2, 4), ("helper", 3, 8)],
+    },
+    GraphFixture {
+        lang: Language::Kotlin,
+        ext: "kt",
+        source: "fun run() {\n    helper(1)\n    obj.helper(2)\n    obj?.helper(3)\n}\n",
+        expected: &[("helper", 2, 4), ("helper", 3, 8), ("helper", 4, 9)],
+    },
+    GraphFixture {
+        lang: Language::Swift,
+        ext: "swift",
+        source: "func run() {\n    helper(1)\n    obj.helper(2)\n}\n",
+        expected: &[("helper", 2, 4), ("helper", 3, 8)],
+    },
+    GraphFixture {
+        lang: Language::Ruby,
+        ext: "rb",
+        source: "def run\n  helper(1)\n  obj.build(2)\nend\n",
+        expected: &[("helper", 2, 2), ("build", 3, 6)],
+    },
+    GraphFixture {
+        lang: Language::Bash,
+        ext: "sh",
+        source: "run() { FOO=1 helper 1; }\n",
+        expected: &[("helper", 1, 14)],
+    },
+    GraphFixture {
+        lang: Language::TypeScript,
+        ext: "ts",
+        source: "const w = new /* c */ Widget();\n",
+        expected: &[("Widget", 1, 22)],
+    },
+];
+
+#[test]
+fn graph_call_sites_match_hand_read_names_and_positions() {
+    let mut differences = Vec::new();
+    for fixture in GRAPH_FIXTURES {
+        let graph = Labels::for_graph(fixture.source, fixture.lang, fixture.ext).unwrap();
+        let CallSites::Complete {
+            sites,
+            long_names: 0,
+            syntax_error: false,
+            ..
+        } = graph.call_sites(fixture.source, usize::MAX)
+        else {
+            panic!("fixture parse or walk failed: {}", fixture.ext);
+        };
+        assert!(!fixture.expected.is_empty(), "{}", fixture.ext);
+        let actual: Vec<_> = sites
+            .into_iter()
+            .map(|site| (&fixture.source[site.name], site.line, site.column))
+            .collect();
+        if actual != fixture.expected {
+            differences.push((fixture.ext, actual, fixture.expected));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "extension, actual, expected: {differences:?}"
+    );
+}
+
 #[test]
 fn graph_call_sites_match_per_identifier_search_rules() {
     let mut saw_import_call = false;
     let mut saw_macro_argument = false;
-    for fixture in fixtures() {
+    let oracle_cases = fixtures().into_iter().map(|fixture| {
         let mut source = fixture.source.to_owned();
         source.push_str(match fixture.lang {
             Language::Rust => {
@@ -637,8 +739,19 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             Language::JavaScript => "import 'mod' with { type: probe() };\nafter();\n",
             _ => "",
         });
-        let labels = Labels::new(&source, fixture.lang, fixture.ext).unwrap();
-        let graph = Labels::for_graph(&source, fixture.lang, fixture.ext).unwrap();
+        (fixture.label, fixture.lang, fixture.ext, source)
+    });
+    let extra_cases = GRAPH_FIXTURES.iter().map(|fixture| {
+        (
+            fixture.ext,
+            fixture.lang,
+            fixture.ext,
+            fixture.source.to_owned(),
+        )
+    });
+    for (label, lang, ext, source) in oracle_cases.chain(extra_cases) {
+        let labels = Labels::new(&source, lang, ext).unwrap();
+        let graph = Labels::for_graph(&source, lang, ext).unwrap();
         let CallSites::Complete {
             sites,
             declarations,
@@ -646,9 +759,10 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             ..
         } = graph.call_sites(&source, usize::MAX)
         else {
-            panic!("fixture was cut: {}", fixture.label);
+            panic!("fixture was cut: {label}");
         };
-        assert_eq!(long_names, 0);
+        assert_eq!(long_names, 0, "{label}");
+        assert!(!sites.is_empty(), "fixture has no calls: {label}");
         let mut actual = BTreeMap::new();
         for site in sites {
             let CallSite {
@@ -697,16 +811,15 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             if !is_identifier(token) || token.is_missing() || node_at(tree, start) != Some(token) {
                 continue;
             }
-            let expected = is_callee(token, fixture.lang).then(|| {
+            let expected = is_callee(token, lang).then(|| {
                 let (shape, name) = labels.call_shape(&source, start);
                 assert_eq!(name, source.get(token.byte_range()));
                 let line = line_of(&source, start);
                 let column = source[..start]
                     .rsplit_once('\n')
                     .map_or(start, |(_, tail)| tail.len());
-                let macro_argument =
-                    fixture.lang == Language::Rust && is_macro_argument_callee(token);
-                let import = below_import(token, fixture.lang);
+                let macro_argument = lang == Language::Rust && is_macro_argument_callee(token);
+                let import = below_import(token, lang);
                 saw_macro_argument |= macro_argument;
                 saw_import_call |= import;
                 (
@@ -722,12 +835,11 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             assert_eq!(
                 actual.remove(&start),
                 expected,
-                "{}: {}",
-                fixture.label,
+                "{label}: {}",
                 &source[token.byte_range()]
             );
         }
-        assert!(actual.is_empty(), "{}: {actual:?}", fixture.label);
+        assert!(actual.is_empty(), "{label}: {actual:?}");
     }
     assert!(saw_macro_argument, "fixture has no macro argument call");
     assert!(saw_import_call, "fixture has no call below an import");
