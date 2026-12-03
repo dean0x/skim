@@ -1,0 +1,115 @@
+use std::{fs, path::Path};
+
+use super::*;
+use crate::cmd::graph::build::{self, Limits};
+
+fn pool() -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn graph_refuses_implicit_filesystem_root_in_its_own_words() {
+    let result = GraphSource::open_at(None, Path::new("/"), &RootRules::default(), &pool());
+    assert_eq!(
+        result.unwrap_err().message(),
+        "refusing to graph / implicitly; pass --root /"
+    );
+}
+
+#[test]
+fn graph_refuses_an_unreadable_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    gix::init(dir.path()).unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::remove_file(dir.path().join(".git/HEAD")).unwrap();
+    let error = GraphSource::open_at(Some(&sub), &sub, &RootRules::default(), &pool()).unwrap_err();
+    assert!(error.message().contains("HEAD"), "{}", error.message());
+}
+
+#[test]
+fn graph_root_note_and_explicit_subfolder_use_shared_root_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    gix::init(dir.path()).unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(dir.path().join("outer.rs"), "fn outer() {}").unwrap();
+    fs::write(sub.join("inner.rs"), "fn inner() {}").unwrap();
+    let sub = sub.canonicalize().unwrap();
+    let rules = RootRules::default();
+    let pool = pool();
+    let implicit = GraphSource::open_at(None, &sub, &rules, &pool).unwrap();
+    assert!(implicit.notice.unwrap().starts_with("graphing "));
+    let explicit = GraphSource::open_at(Some(&sub), &sub, &rules, &pool).unwrap();
+    assert_eq!(explicit.paths(), [Path::new("inner.rs")]);
+    assert!(explicit.notice.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn only_code_candidates_are_read_and_both_count_identities_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |path: &str, text: &str| fs::write(dir.path().join(path), text).unwrap();
+    file("a.rs", "fn f() { target(); }");
+    file("b.rs", "fn f() { target(); target(); }");
+    file("x.sql", "select target();");
+    file("x.md", "# target");
+    file("x", "#!/usr/bin/env python\ntarget()");
+    fs::File::create(dir.path().join("big.rs"))
+        .unwrap()
+        .set_len(5 * 1024 * 1024 + 1)
+        .unwrap();
+    std::os::unix::fs::symlink("a.rs", dir.path().join("link.rs")).unwrap();
+    let pool = pool();
+    let source =
+        GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool).unwrap();
+    let paths = source.paths();
+    assert_eq!(paths, ["a.rs", "b.rs", "big.rs", "link.rs"].map(Path::new));
+    let graph = build::build(
+        &paths,
+        &|i| source.read(i),
+        "target",
+        Limits {
+            calls_per_file: 1,
+            parse_files: 4,
+            parse_bytes: 128,
+            per_file_parse_cap: 64,
+            edges_total: 4,
+            name_bytes: 6,
+        },
+        &pool,
+    );
+    let left_out: Vec<_> = graph
+        .left_out
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(reason, count)| (reason.key(), count))
+        .collect();
+    assert_eq!(left_out, [("too_large", 1), ("symlink", 1)]);
+    assert_eq!(
+        (
+            source.not_code,
+            graph.admitted,
+            graph.files.len(),
+            graph.unparsed.len()
+        ),
+        (3, 2, 1, 1)
+    );
+    assert_eq!(source.not_code + 2 + graph.admitted, source.candidates);
+    assert_eq!(graph.files.len() + graph.unparsed.len(), graph.admitted);
+}
+
+#[test]
+fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rs");
+    fs::write(&path, "fn f() {}").unwrap();
+    let source =
+        GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool()).unwrap();
+    assert!(matches!(source.read(0), Read::Text(_)));
+    fs::remove_file(path).unwrap();
+    assert_eq!(source.read(0), Read::LeftOut(LeftOut::Vanished));
+}

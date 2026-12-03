@@ -25,7 +25,6 @@ pub(super) enum Action<'a> {
 
 #[derive(Debug)]
 pub(super) struct CallerFlags<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B3"))]
     pub(super) name: &'a str,
     #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) depth: usize,
@@ -33,7 +32,6 @@ pub(super) struct CallerFlags<'a> {
     pub(super) limit: usize,
     #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) offset: u32,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B3"))]
     pub(super) root: Option<&'a Path>,
     pub(super) json: bool,
 }

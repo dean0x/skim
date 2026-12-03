@@ -1,0 +1,593 @@
+//! Build a bounded graph from two contained reads of the code candidates.
+
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use rayon::prelude::*;
+use rskim_core::Language;
+
+use super::super::search::roles::{
+    CallSites, GraphDeclaration, Labels, Unlabelled, unique_callable_declaration,
+};
+use super::super::search::scan::{
+    MAX_NAME_BYTES, MAX_SCAN_THREADS, PER_FILE_PARSE_CAP, call_fits_definition, digest,
+};
+use super::super::search::universe::{LeftOut, LeftOutCounts, Read};
+use super::{debug_line, debug_times};
+
+const GRAPH_PARSE_BUDGET_FILES: usize = 2_048;
+const GRAPH_PARSE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
+const MAX_CALLS_PER_FILE: usize = 20_000;
+const MAX_EDGES_TOTAL: usize = 1_048_576;
+
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) parse_files: usize,
+    pub(super) parse_bytes: usize,
+    pub(super) per_file_parse_cap: usize,
+    pub(super) calls_per_file: usize,
+    pub(super) edges_total: usize,
+    pub(super) name_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            parse_files: GRAPH_PARSE_BUDGET_FILES,
+            parse_bytes: GRAPH_PARSE_BUDGET_BYTES,
+            per_file_parse_cap: PER_FILE_PARSE_CAP,
+            calls_per_file: MAX_CALLS_PER_FILE,
+            edges_total: MAX_EDGES_TOTAL,
+            name_bytes: MAX_NAME_BYTES,
+        }
+    }
+}
+
+/// The only owned string that a parse task can return.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) struct Name(Arc<str>);
+
+impl Name {
+    fn new(name: &str, limit: usize) -> Option<Self> {
+        (name.len() <= limit.min(MAX_NAME_BYTES)).then(|| Self(Arc::from(name)))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Family {
+    Rust,
+    JavaScript,
+    Python,
+    Go,
+    Java,
+    C,
+    Cpp,
+    CSharp,
+    Ruby,
+    Kotlin,
+    Swift,
+    Bash,
+}
+
+impl Family {
+    fn of(lang: Language) -> Option<Self> {
+        Some(match lang {
+            Language::Rust => Self::Rust,
+            Language::TypeScript | Language::JavaScript => Self::JavaScript,
+            Language::Python => Self::Python,
+            Language::Go => Self::Go,
+            Language::Java => Self::Java,
+            Language::C => Self::C,
+            Language::Cpp => Self::Cpp,
+            Language::CSharp => Self::CSharp,
+            Language::Ruby => Self::Ruby,
+            Language::Kotlin => Self::Kotlin,
+            Language::Swift => Self::Swift,
+            Language::Bash => Self::Bash,
+            Language::Markdown
+            | Language::Json
+            | Language::Yaml
+            | Language::Toml
+            | Language::Sql => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Namespace {
+    Function,
+    Macro,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Key {
+    pub(super) family: Family,
+    pub(super) namespace: Namespace,
+    pub(super) name: Name,
+}
+
+#[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "read in B4"))]
+pub(super) struct Holder {
+    pub(super) name: Name,
+    pub(super) first_line: u32,
+    pub(super) callable: bool,
+}
+
+#[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "read in B4"))]
+pub(super) struct Edge {
+    pub(super) file: usize,
+    pub(super) line: u32,
+    pub(super) column: u32,
+    pub(super) holder: Option<Holder>,
+    pub(super) definition: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Reason {
+    Search(Unlabelled),
+    CallCap,
+    EdgeCap,
+}
+
+impl Reason {
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Search(reason) => reason.key(),
+            Self::CallCap => "call_cap",
+            Self::EdgeCap => "edge_cap",
+        }
+    }
+}
+
+impl From<Unlabelled> for Reason {
+    fn from(reason: Unlabelled) -> Self {
+        Self::Search(reason)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stamp {
+    pub(super) len: usize,
+    pub(super) digest: u64,
+}
+
+impl Stamp {
+    fn of(text: &str) -> Self {
+        Self {
+            len: text.len(),
+            digest: digest(text),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FileStamp {
+    pub(super) index: usize,
+    pub(super) stamp: Stamp,
+}
+
+#[derive(Default)]
+pub(super) struct Graph {
+    pub(super) admitted: usize,
+    pub(super) left_out: LeftOutCounts,
+    pub(super) files: Vec<FileStamp>,
+    pub(super) unparsed: Vec<(FileStamp, Reason)>,
+    pub(super) syntax_errors: Vec<FileStamp>,
+    pub(super) edges: BTreeMap<Key, Vec<Edge>>,
+    pub(super) long_holders: BTreeMap<Key, usize>,
+    pub(super) long_names: u64,
+    pub(super) long_import_names: u64,
+    pub(super) edge_count: usize,
+    pub(super) definitions: usize,
+    pub(super) parsed_bytes: usize,
+    pub(super) bytes_read_1: usize,
+    pub(super) bytes_read_2: usize,
+    pub(super) peak_records: usize,
+    pub(super) max_calls: usize,
+    pub(super) max_calls_index: Option<usize>,
+}
+
+/// A task returns only bounded names and integers. Rows store a name-table index
+/// and numeric call data; neither a source slice nor a tree can leave the task.
+#[derive(Default)]
+struct TaskResult {
+    names: Vec<Name>,
+    rows: Vec<u32>,
+    long_names: u64,
+    long_import_names: u64,
+    definitions: usize,
+    syntax_error: u8,
+}
+
+const ROW_WIDTH: usize = 8;
+const NO_HOLDER: u32 = u32::MAX;
+const LONG_HOLDER: u32 = u32::MAX - 1;
+
+impl TaskResult {
+    fn calls(&self) -> usize {
+        self.rows.len() / ROW_WIDTH
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Job {
+    file: FileStamp,
+    lang: Language,
+    family: Family,
+}
+
+/// The input paths are code candidates. `read` must use the same index space.
+/// With fixed-width waves, thread count can change time but cannot change a cut.
+pub(super) fn build(
+    paths: &[&Path],
+    read: &(impl Fn(usize) -> Read + Sync),
+    seed: &str,
+    limits: Limits,
+    pool: &rayon::ThreadPool,
+) -> Graph {
+    let timer = debug_times();
+    let first: Vec<_> = pool.install(|| {
+        (0..paths.len())
+            .into_par_iter()
+            .map(|index| match read(index) {
+                Read::Text(text) => Ok(FileStamp {
+                    index,
+                    stamp: Stamp::of(&text),
+                }),
+                Read::LeftOut(reason) => Err(reason),
+            })
+            .collect()
+    });
+    debug_line(|| format!("phase a: {} candidates", first.len()));
+    let mut graph = Graph::default();
+    let jobs = plan(first, paths, limits, &mut graph);
+    if let Some(timer) = timer {
+        debug_line(|| format!("phase a and plan: {} us", timer.elapsed().as_micros()));
+    }
+    let timer = debug_times();
+    parse_waves(&jobs, paths, read, seed, limits, pool, &mut graph);
+    if let Some(timer) = timer {
+        debug_line(|| format!("phase b: {} us", timer.elapsed().as_micros()));
+    }
+    graph
+        .unparsed
+        .sort_unstable_by_key(|(file, _)| paths[file.index]);
+    debug_assert_eq!(graph.files.len() + graph.unparsed.len(), graph.admitted);
+    graph
+}
+
+fn plan(
+    first: Vec<Result<FileStamp, LeftOut>>,
+    paths: &[&Path],
+    limits: Limits,
+    graph: &mut Graph,
+) -> Vec<Job> {
+    let mut admitted = Vec::with_capacity(first.len());
+    for result in first {
+        match result {
+            Ok(file) => admitted.push(file),
+            Err(reason) => graph.left_out.add(reason),
+        }
+    }
+    admitted.sort_unstable_by_key(|file| paths[file.index]);
+    graph.admitted = admitted.len();
+    let mut jobs = Vec::with_capacity(admitted.len().min(limits.parse_files));
+    let mut bytes = 0usize;
+    for file in admitted {
+        graph.bytes_read_1 += file.stamp.len;
+        let reason = if file.stamp.len > limits.per_file_parse_cap {
+            Unlabelled::ParseCap
+        } else if jobs.len() >= limits.parse_files || file.stamp.len > limits.parse_bytes - bytes {
+            Unlabelled::Budget
+        } else if let Some(lang) = Language::from_path(paths[file.index])
+            && let Some(family) = Family::of(lang)
+        {
+            bytes += file.stamp.len;
+            jobs.push(Job { file, lang, family });
+            continue;
+        } else {
+            Unlabelled::ParseFailed
+        };
+        graph.unparsed.push((file, reason.into()));
+    }
+    jobs
+}
+
+fn parse_waves(
+    jobs: &[Job],
+    paths: &[&Path],
+    read: &(impl Fn(usize) -> Read + Sync),
+    seed: &str,
+    limits: Limits,
+    pool: &rayon::ThreadPool,
+    graph: &mut Graph,
+) {
+    let mut names = HashSet::new();
+    let mut kept_records = 0;
+    let mut cut = false;
+    for wave in jobs.chunks(MAX_SCAN_THREADS) {
+        if cut {
+            graph
+                .unparsed
+                .extend(wave.iter().map(|job| (job.file, Reason::EdgeCap)));
+            continue;
+        }
+        let mut parsed: Vec<_> = pool.install(|| {
+            wave.par_iter()
+                .map(|job| {
+                    (
+                        *job,
+                        parse_job(*job, paths[job.file.index], read, seed, limits),
+                    )
+                })
+                .collect()
+        });
+        parsed.sort_unstable_by_key(|(job, _)| paths[job.file.index]);
+        let wave_records = parsed
+            .iter()
+            .filter_map(|(_, (result, _))| result.as_ref().ok())
+            .map(TaskResult::calls)
+            .sum::<usize>();
+        graph.peak_records = graph.peak_records.max(kept_records + wave_records);
+        debug_assert!(wave_records <= MAX_SCAN_THREADS.saturating_mul(limits.calls_per_file));
+        for (job, (result, bytes_read)) in parsed {
+            graph.bytes_read_2 += bytes_read;
+            if let Ok(task) = &result
+                && task.calls() > graph.max_calls
+            {
+                graph.max_calls = task.calls();
+                graph.max_calls_index = Some(job.file.index);
+            }
+            match result {
+                Ok(task) if !cut && task.calls() <= limits.edges_total - kept_records => {
+                    kept_records += task.calls();
+                    keep(graph, job, task, &mut names);
+                }
+                Ok(_) => {
+                    cut = true;
+                    graph.unparsed.push((job.file, Reason::EdgeCap));
+                }
+                Err(reason) => graph
+                    .unparsed
+                    .push((job.file, if cut { Reason::EdgeCap } else { reason })),
+            }
+        }
+    }
+}
+
+fn parse_job(
+    job: Job,
+    path: &Path,
+    read: &(impl Fn(usize) -> Read + Sync),
+    seed: &str,
+    limits: Limits,
+) -> (Result<TaskResult, Reason>, usize) {
+    let Read::Text(text) = read(job.file.index) else {
+        return (Err(Unlabelled::Changed.into()), 0);
+    };
+    let bytes = text.len();
+    if bytes != job.file.stamp.len || digest(&text) != job.file.stamp.digest {
+        return (Err(Unlabelled::Changed.into()), bytes);
+    }
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    (extract(&text, job.lang, ext, seed, limits), bytes)
+}
+
+fn extract(
+    source: &str,
+    lang: Language,
+    ext: &str,
+    seed: &str,
+    limits: Limits,
+) -> Result<TaskResult, Reason> {
+    let labels = Labels::for_graph(source, lang, ext)?;
+    let (sites, declarations, import_names, long_names, long_import_names, syntax_error) =
+        match labels.call_sites(source, limits.calls_per_file) {
+            CallSites::Complete {
+                sites,
+                declarations,
+                import_names,
+                long_names,
+                long_import_names,
+                syntax_error,
+            } => (
+                sites,
+                declarations,
+                import_names,
+                long_names,
+                long_import_names,
+                syntax_error,
+            ),
+            CallSites::CallCap => return Err(Reason::CallCap),
+            CallSites::WalkCap => return Err(Unlabelled::WalkCap.into()),
+        };
+    let (unique, definitions) = index_definitions(source, lang, &declarations, seed);
+    let mut result = TaskResult {
+        definitions,
+        syntax_error: u8::from(syntax_error),
+        long_names,
+        long_import_names,
+        rows: Vec::with_capacity(sites.len() * ROW_WIDTH),
+        ..TaskResult::default()
+    };
+    let mut indices = HashMap::new();
+    for site in sites {
+        let callee = source.get(site.name).ok_or(Unlabelled::ParseFailed)?;
+        let Some(callee_index) =
+            name_index(&mut indices, &mut result.names, callee, limits.name_bytes)
+        else {
+            result.long_names += 1;
+            continue;
+        };
+        let decl = site.holder.and_then(|index| declarations.get(index));
+        let (holder, holder_line, callable) = match decl {
+            Some(decl) => (
+                name_index(
+                    &mut indices,
+                    &mut result.names,
+                    &decl.declaration.name,
+                    limits.name_bytes,
+                )
+                .unwrap_or(LONG_HOLDER),
+                line(decl.declaration.first_row),
+                u32::from(decl.callable),
+            ),
+            None => (NO_HOLDER, 0, 0),
+        };
+        let imports = import_names.get(callee).copied().unwrap_or(0);
+        let definition = unique
+            .get(callee)
+            .copied()
+            .filter(|&(_, method)| call_fits_definition(site.shape, method, imports))
+            .map_or(0, |(line, _)| line);
+        result.rows.extend_from_slice(&[
+            callee_index,
+            holder,
+            holder_line,
+            callable,
+            site.line,
+            site.column as u32,
+            definition,
+            u32::from(site.is_macro),
+        ]);
+    }
+    Ok(result)
+}
+
+fn index_definitions<'a>(
+    source: &str,
+    lang: Language,
+    declarations: &'a [GraphDeclaration<'_>],
+    seed: &str,
+) -> (HashMap<&'a str, (u32, bool)>, usize) {
+    let mut groups = HashMap::new();
+    let mut definitions = 0;
+    for decl in declarations {
+        let name = decl.declaration.name.as_str();
+        definitions += usize::from(decl.callable && name == seed);
+        groups
+            .entry(name)
+            .and_modify(|(_, second)| *second = Some(decl))
+            .or_insert((decl, None));
+    }
+    let unique = groups
+        .into_iter()
+        .filter_map(|(name, (first, second))| {
+            let matching = [Some(first), second].into_iter().flatten();
+            let decl = unique_callable_declaration(lang, matching, |decl| decl.callable)?;
+            // Search assigns to the name line. A holder starts at the declaration line.
+            let bounds = decl.declaration.byte_range.start..decl.declaration.name_bytes.start;
+            let prefix = source.get(bounds)?;
+            let row = decl.declaration.first_row + prefix.bytes().filter(|&b| b == b'\n').count();
+            Some((name, (line(row), decl.is_method)))
+        })
+        .collect();
+    (unique, definitions)
+}
+
+fn line(row: usize) -> u32 {
+    // All rows are within the shared size bound of the source file.
+    (row as u32) + 1
+}
+
+fn name_index<'a>(
+    indices: &mut HashMap<&'a str, u32>,
+    names: &mut Vec<Name>,
+    raw: &'a str,
+    limit: usize,
+) -> Option<u32> {
+    if let Some(&index) = indices.get(raw) {
+        return Some(index);
+    }
+    let name = Name::new(raw, limit)?;
+    let index = u32::try_from(names.len())
+        .ok()
+        .filter(|&i| i < LONG_HOLDER)?;
+    names.push(name);
+    indices.insert(raw, index);
+    Some(index)
+}
+
+fn intern(names: &mut HashSet<Name>, name: Name) -> Name {
+    if let Some(existing) = names.get(name.as_str()) {
+        return existing.clone();
+    }
+    names.insert(name.clone());
+    name
+}
+
+fn keep(graph: &mut Graph, job: Job, task: TaskResult, names: &mut HashSet<Name>) {
+    graph.files.push(job.file);
+    graph.parsed_bytes += job.file.stamp.len;
+    if task.syntax_error != 0 {
+        graph.syntax_errors.push(job.file);
+    }
+    graph.long_names += task.long_names;
+    graph.long_import_names += task.long_import_names;
+    graph.definitions += task.definitions;
+    let names: Vec<_> = task
+        .names
+        .into_iter()
+        .map(|name| intern(names, name))
+        .collect();
+    for &[
+        callee,
+        holder,
+        first_line,
+        callable,
+        line,
+        column,
+        definition,
+        is_macro,
+    ] in task.rows.as_chunks::<ROW_WIDTH>().0
+    {
+        let key = Key {
+            family: job.family,
+            namespace: if is_macro == 0 {
+                Namespace::Function
+            } else {
+                Namespace::Macro
+            },
+            name: names[callee as usize].clone(),
+        };
+        if holder == LONG_HOLDER {
+            *graph.long_holders.entry(key).or_default() += 1;
+            continue;
+        }
+        let holder = (holder != NO_HOLDER).then(|| Holder {
+            name: names[holder as usize].clone(),
+            first_line,
+            callable: callable != 0,
+        });
+        graph.edges.entry(key).or_default().push(Edge {
+            file: job.file.index,
+            line,
+            column,
+            holder,
+            definition: (definition != 0).then_some(definition),
+        });
+        graph.edge_count += 1;
+    }
+}
+
+#[cfg(test)]
+#[path = "build_tests.rs"]
+mod tests;

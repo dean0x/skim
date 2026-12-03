@@ -254,7 +254,6 @@ impl<T> Default for NameScan<T> {
     }
 }
 
-#[allow(dead_code, reason = "consumer is skim graph, PR B")]
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::cmd) struct CallSite {
     pub(in crate::cmd) name: Range<usize>,
@@ -270,7 +269,6 @@ pub(in crate::cmd) struct CallSite {
     pub(in crate::cmd) holder: Option<usize>,
 }
 
-#[allow(dead_code, reason = "consumer is skim graph, PR B")]
 pub(in crate::cmd) struct GraphDeclaration<'a> {
     pub(in crate::cmd) declaration: &'a Declaration,
     pub(in crate::cmd) callable: bool,
@@ -278,7 +276,6 @@ pub(in crate::cmd) struct GraphDeclaration<'a> {
     holds_sites: bool,
 }
 
-#[allow(dead_code, reason = "consumer is skim graph, PR B")]
 pub(in crate::cmd) enum CallSites<'a> {
     Complete {
         sites: Vec<CallSite>,
@@ -326,7 +323,6 @@ enum Parts {
 
 impl Labels {
     /// Parse and collect declarations without the search classifier or name index.
-    #[allow(dead_code, reason = "consumer is skim graph, PR B")]
     pub(in crate::cmd) fn for_graph(
         source: &str,
         lang: Language,
@@ -349,7 +345,6 @@ impl Labels {
     }
 
     /// Extract calls from the same source passed to `for_graph`.
-    #[allow(dead_code, reason = "consumer is skim graph, PR B")]
     pub(in crate::cmd) fn call_sites<'a>(
         &'a self,
         source: &'a str,
@@ -1055,6 +1050,11 @@ fn call_kinds(lang: Language) -> &'static [(&'static str, &'static str)] {
             &[]
         }
     }
+}
+
+/// Whether the extension-selected language has call syntax for graph.
+pub(in crate::cmd) fn has_call_grammar(lang: Language) -> bool {
+    !call_kinds(lang).is_empty()
 }
 
 /// Whether the identifier `node` names the callee of a call.
