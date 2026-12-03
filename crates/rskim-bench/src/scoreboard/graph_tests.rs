@@ -197,7 +197,8 @@ pub(super) fn envelope() -> Value {
             "hop": 1, "path": "lib.rs", "path_lossy": false, "line": 2, "column": 14,
             "callee": "target", "family": "rust", "namespace": "fn",
             "holder": {"name": "caller", "first_line": 2, "callable": true},
-            "kind": "assigned", "def_line": 1, "name_only": false
+            "kind": "assigned", "def_line": 1, "name_only": false, "back_edge": false,
+            "text": "fn caller() { target(); }", "truncated_bytes": 0, "text_reason": null
         }],
         "hops": [{ "hop": 1, "listed": 1, "hidden": 0, "total": 1 }],
         "left_out": { "binary": 0, "not_utf8": 0, "too_large": 0, "unreadable": 0,

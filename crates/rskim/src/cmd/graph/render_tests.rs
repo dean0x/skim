@@ -595,53 +595,26 @@ fn path_escapes_names_paths_and_usage_and_clips_without_splitting_characters() {
 
 #[test]
 fn path_discloses_a_capped_count_with_the_exact_lower_bound() {
-    let files = ["fn start() { target(); }"];
+    let cap = walk::MAX_CHAINS_COUNTED;
+    let source = format!("fn start() {{\n{}}}", "    target();\n".repeat(cap + 1));
     let paths = [Path::new("a.rs")];
-    let graph = build_fixture(&paths, &files, build::Limits::default());
-    let flags = |json| PathFlags {
-        from: "start",
-        to: "target",
-        root: None,
-        json,
-    };
-    let report = |json, test: &mut dyn FnMut(&Report<'_>)| {
-        let flags = flags(json);
-        let mut result = walk::path(
-            &graph,
-            &paths,
-            flags.from,
-            flags.to,
-            walk::Limits::default(),
-        );
-        let chain = result.chain.as_mut().unwrap();
-        chain.other_chains = 16_383;
-        chain.other_chains_capped = true;
-        let check = complete::check(
-            &graph,
-            &result.walk,
-            complete::Limits::default(),
-            |_| unreachable!(),
-        );
-        test(&Report::new(
-            View::Path(&flags, result.chain),
-            &graph,
-            result.walk,
-            &check,
-            context(&paths),
-        ));
-    };
-    let notice =
-        "chain count capped: at least 16383 other shortest chains — run callers on each hop";
-    let read = |i: usize| Read::Text(files[i].into());
-    report(false, &mut |report| {
+    let graph = build_fixture(&paths, &[&source], build::Limits::default());
+    let others = cap - 1;
+    let notice = format!(
+        "chain count capped: at least {others} other shortest chains — run callers on each hop"
+    );
+    let read = |_| Read::Text(source.clone());
+    with_path_report(&graph, context(&paths), "start", false, |report| {
         let (text, notices) = collect(report, read);
-        assert!(text.ends_with("other shortest chains: at least 16383\ncomplete: true\n"));
-        assert_eq!(notices, [notice]);
+        assert!(text.ends_with(&format!(
+            "other shortest chains: at least {others}\ncomplete: true\n"
+        )));
+        assert_eq!(notices, [notice.as_str()]);
     });
-    report(true, &mut |report| {
+    with_path_report(&graph, context(&paths), "start", true, |report| {
         let (json, notices) = json_view(report, read);
-        assert_eq!(json["cost"]["chains_counted"], 16_384);
-        assert_eq!(json["other_chains"], 16_383);
+        assert_eq!(json["cost"]["chains_counted"], cap);
+        assert_eq!(json["other_chains"], others);
         assert_eq!(json["other_chains_capped"], true);
         assert_eq!(json["complete"], true);
         assert_eq!(json["notices"], json!([notice]));
