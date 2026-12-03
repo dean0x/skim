@@ -21,6 +21,7 @@ pub(super) const COMPLETE_RULE: &str = concat!(
 pub(super) enum Action<'a> {
     Help,
     Callers(CallerFlags<'a>),
+    Path(PathFlags<'a>),
 }
 
 #[derive(Debug)]
@@ -33,21 +34,40 @@ pub(super) struct CallerFlags<'a> {
     pub(super) json: bool,
 }
 
+#[derive(Debug)]
+pub(super) struct PathFlags<'a> {
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
+    pub(super) from: &'a str,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
+    pub(super) to: &'a str,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
+    pub(super) root: Option<&'a Path>,
+    pub(super) json: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Callers,
+    Path,
+}
+
 pub(super) fn parse_flags(args: &[String]) -> Result<Action<'_>, UsageError> {
     let Some((op, rest)) = args.split_first() else {
         return Ok(Action::Help);
     };
     match op.as_str() {
         "-h" | "--help" => Ok(Action::Help),
-        "callers" => parse_callers(rest),
+        "callers" => parse_query(Operation::Callers, rest),
+        "path" => parse_query(Operation::Path, rest),
         _ => Err(UsageError::new("unknown operation; run skim graph --help")),
     }
 }
 
-fn parse_callers(args: &[String]) -> Result<Action<'_>, UsageError> {
+fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError> {
     let mut args = args.iter().map(String::as_str);
     let mut flags_open = true;
-    let mut name = None;
+    let mut first = None;
+    let mut second = None;
     let mut depth = DEFAULT_DEPTH;
     let mut limit = DEFAULT_LIMIT;
     let mut offset = 0;
@@ -56,10 +76,16 @@ fn parse_callers(args: &[String]) -> Result<Action<'_>, UsageError> {
 
     while let Some(arg) = args.next() {
         if !flags_open || !arg.starts_with('-') {
-            if name.is_some() {
-                return Err(UsageError::new("callers takes one NAME"));
+            match (op, first, second) {
+                (_, None, _) => first = Some(parse_name(arg)?),
+                (Operation::Callers, _, _) => {
+                    return Err(UsageError::new("callers takes one NAME"));
+                }
+                (Operation::Path, _, None) => second = Some(parse_name(arg)?),
+                (Operation::Path, _, Some(_)) => {
+                    return Err(UsageError::new("path takes two names: A B"));
+                }
             }
-            name = Some(parse_name(arg)?);
             continue;
         }
         match arg {
@@ -78,6 +104,9 @@ fn parse_callers(args: &[String]) -> Result<Action<'_>, UsageError> {
                 };
                 // Each bound fits the destination integer type.
                 match flag {
+                    "--depth" | "--limit" | "--offset" if op == Operation::Path => {
+                        return Err(UsageError::new(format!("{flag} does not apply to path")));
+                    }
                     "--depth" => {
                         depth = parse_number(flag, value()?, 1, MAX_DEPTH as u64)? as usize
                     }
@@ -98,15 +127,34 @@ fn parse_callers(args: &[String]) -> Result<Action<'_>, UsageError> {
             }
         }
     }
-    let name = name.ok_or_else(|| UsageError::new("callers needs one NAME"))?;
-    Ok(Action::Callers(CallerFlags {
-        name,
-        depth,
-        limit,
-        offset,
-        root,
-        json,
-    }))
+    match op {
+        Operation::Callers => Ok(Action::Callers(CallerFlags {
+            name: first.ok_or_else(|| UsageError::new("callers needs one NAME"))?,
+            depth,
+            limit,
+            offset,
+            root,
+            json,
+        })),
+        Operation::Path => {
+            let (Some(from), Some(to)) = (first, second) else {
+                return Err(UsageError::new("path needs two names: A B"));
+            };
+            if from == to {
+                // A bare identifier can contain $, but cannot contain a quote.
+                let quote = if from.contains('$') { "'" } else { "" };
+                return Err(UsageError::new(format!(
+                    "path needs two different names; run skim graph callers {quote}{from}{quote} --depth {MAX_DEPTH}"
+                )));
+            }
+            Ok(Action::Path(PathFlags {
+                from,
+                to,
+                root,
+                json,
+            }))
+        }
+    }
 }
 
 fn parse_name(name: &str) -> Result<&str, UsageError> {
@@ -131,13 +179,14 @@ skim graph — Find calls by name
 
 USAGE:
     skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+    skim graph path A B [--json] [--root DIR]
     skim graph -h | --help
 
 OPERATIONS:
     callers NAME  List calls of NAME.
-    path A B      Planned: show one shortest call chain from A to B.
+    path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
 
-FLAGS:
+FLAGS (--depth, --limit and --offset apply only to callers):
     --depth N     Walk 1 to {MAX_DEPTH} hops (default {DEFAULT_DEPTH}).
     --limit N     List 1 to {MAX_LIMIT} edges (default {DEFAULT_LIMIT}).
     --offset N    Skip 0 to {max_offset} edges (default 0).

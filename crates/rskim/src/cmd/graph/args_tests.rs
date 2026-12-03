@@ -95,10 +95,9 @@ fn callers_explains_how_to_query_a_macro_name() {
 }
 
 #[test]
-fn graph_accepts_only_the_implemented_operation_and_its_flags() {
+fn graph_rejects_unknown_operations_and_flags() {
     let cases: &[&[&str]] = &[
         &["other"],
-        &["path", "A", "B"],
         &["callers", "seed", "--def"],
         &["callers", "seed", "--unknown"],
         &["callers", "seed", "--json=true"],
@@ -111,6 +110,71 @@ fn graph_accepts_only_the_implemented_operation_and_its_flags() {
     for args in cases {
         assert!(parse(args).is_err(), "accepted {args:?}");
     }
+}
+
+#[test]
+fn path_accepts_two_bounded_names_and_shared_flags() {
+    let name = "é".repeat(128);
+    let args = ["path", "--json", "--root=code", "--", &name, "B"].map(String::from);
+    let Action::Path(flags) = parse_flags(&args).unwrap() else {
+        panic!("expected a path query");
+    };
+    assert_eq!((flags.from, flags.to), (name.as_str(), "B"));
+    assert_eq!(flags.root, Some(Path::new("code")));
+    assert!(flags.json);
+    assert!(parse(&["path", "A", "--root", "code", "B", "--json"]).is_ok());
+}
+
+#[test]
+fn path_refuses_callers_only_flags_even_without_values() {
+    for (flag, token) in [
+        ("--depth", "--depth"),
+        ("--limit", "--limit=2"),
+        ("--offset", "--offset=0"),
+    ] {
+        let error = parse(&["path", "A", "B", token, "--json"]).unwrap_err();
+        assert_eq!(error.message(), format!("{flag} does not apply to path"));
+    }
+}
+
+#[test]
+fn path_rejects_missing_extra_or_invalid_names() {
+    let long = "é".repeat(129);
+    for (args, expected) in [
+        (&["path"][..], "path needs two names: A B"),
+        (&["path", "A"][..], "path needs two names: A B"),
+        (&["path", "A", "B", "C"][..], "path takes two names: A B"),
+        (&["path", "A.B", "B"][..], "NAME must be a bare identifier"),
+        (&["path", "A", &long][..], "NAME must be a bare identifier"),
+        (&["path", "A", "B!"][..], "drop the !"),
+        (
+            &["path", "A", "--", "--json"][..],
+            "NAME must be a bare identifier",
+        ),
+    ] {
+        let error = parse(args).unwrap_err();
+        assert!(error.message().starts_with(expected), "{args:?}: {error:?}");
+    }
+}
+
+#[test]
+fn path_to_the_same_name_points_to_callers() {
+    let error = parse(&["path", "same", "same"]).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("skim graph callers same --depth 3")
+    );
+}
+
+#[test]
+fn path_hint_quotes_a_name_that_the_shell_can_expand() {
+    let error = parse(&["path", "$same", "$same"]).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("skim graph callers '$same' --depth 3")
+    );
 }
 
 #[test]

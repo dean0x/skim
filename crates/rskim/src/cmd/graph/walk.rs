@@ -2,7 +2,9 @@
 //! key and edge sets; the walk bounds the subset that it visits.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+use super::args::MAX_DEPTH;
 use super::build::{Edge, Graph, Holder, Key, Name, Namespace};
 
 const MAX_NAMES_PER_HOP: usize = 8_192;
@@ -26,6 +28,7 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct WalkedEdge<'a> {
     pub(super) key: &'a Key,
     pub(super) edge: &'a Edge,
@@ -105,6 +108,16 @@ pub(super) fn callers<'a>(
     depth: usize,
     limits: Limits,
 ) -> Walk<'a> {
+    walk_layers(graph, seed, depth, limits, |_| false)
+}
+
+fn walk_layers<'a>(
+    graph: &'a Graph,
+    seed: &'a str,
+    depth: usize,
+    limits: Limits,
+    stop: impl Fn(&Hop<'_>) -> bool,
+) -> Walk<'a> {
     let mut frontier: BTreeSet<_> = graph
         .edges
         .keys()
@@ -119,7 +132,11 @@ pub(super) fn callers<'a>(
             break;
         }
         let (hop, next) = walk_hop(graph, frontier, &mut visited, limits, layer + 1 < depth);
+        let done = stop(&hop);
         hops.push(hop);
+        if done {
+            break;
+        }
         frontier = next;
     }
     Walk {
@@ -134,6 +151,172 @@ pub(super) fn callers<'a>(
             .map(|(key, _)| key.name)
             .collect(),
     }
+}
+
+const MAX_CHAINS_COUNTED: usize = 1_048_576;
+
+#[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
+pub(super) struct PathWalk<'a> {
+    pub(super) walk: Walk<'a>,
+    pub(super) chain: Option<Chain<'a>>,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
+pub(super) struct Chain<'a> {
+    pub(super) edges: Vec<WalkedEdge<'a>>,
+    pub(super) name_only: bool,
+    pub(super) other_chains: usize,
+    pub(super) other_chains_capped: bool,
+}
+
+/// Stop after the first layer with a visible caller named `from`. Keep the
+/// whole layer, including its cuts, for the count and completeness check.
+#[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
+pub(super) fn path<'a>(
+    graph: &'a Graph,
+    paths: &[&Path],
+    from: &str,
+    to: &'a str,
+    limits: Limits,
+) -> PathWalk<'a> {
+    path_with_depth(graph, paths, from, to, MAX_DEPTH, limits)
+}
+
+fn path_with_depth<'a>(
+    graph: &'a Graph,
+    paths: &[&Path],
+    from: &str,
+    to: &'a str,
+    depth: usize,
+    limits: Limits,
+) -> PathWalk<'a> {
+    let walk = walk_layers(graph, to, depth, limits, |hop| {
+        hop.edges.iter().any(|site| holder_is(site.edge, from))
+    });
+    let chain = select_chain(&walk.hops, paths, from);
+    PathWalk { walk, chain }
+}
+
+fn holder_is(edge: &Edge, name: &str) -> bool {
+    edge.holder
+        .as_ref()
+        .is_some_and(|holder| holder.name.as_str() == name)
+}
+
+fn callable_key(key: &Key, holder: &Holder) -> Option<Key> {
+    holder.callable.then(|| Key {
+        family: key.family,
+        namespace: Namespace::Function,
+        name: holder.name.clone(),
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Route<'a> {
+    first: WalkedEdge<'a>,
+    count: usize,
+}
+
+type Routes<'a> = BTreeMap<Key, Route<'a>>;
+
+impl<'a> Route<'a> {
+    fn through(site: WalkedEdge<'a>, previous: Option<&Routes<'a>>) -> Option<Self> {
+        // Seed keys count once. Every later callee entered the frontier from
+        // a retained callable edge in the preceding layer.
+        let count = match previous {
+            None => 1,
+            Some(routes) => routes.get(site.key)?.count,
+        };
+        Some(Self { first: site, count })
+    }
+
+    fn merge(self, other: Self, paths: &[&Path], lower: &[Routes<'a>]) -> Self {
+        let first = if positions(other.first, paths, lower)
+            .cmp(positions(self.first, paths, lower))
+            .is_lt()
+        {
+            other.first
+        } else {
+            self.first
+        };
+        Self {
+            first,
+            // The extra value distinguishes an exact count at the cap from
+            // a lower bound. It does not count as a hidden edge.
+            count: self
+                .count
+                .saturating_add(other.count)
+                .min(MAX_CHAINS_COUNTED + 1),
+        }
+    }
+}
+
+/// Compare from the A end. If two calls are on the same line, compare
+/// their chosen suffixes before breaking a tie by the existing walk order.
+fn positions<'p, 'a>(
+    first: WalkedEdge<'a>,
+    paths: &'p [&Path],
+    lower: &'p [Routes<'a>],
+) -> impl Iterator<Item = (&'p Path, u32)> {
+    let suffix = lower.iter().rev().scan(first.key, |key, routes| {
+        let next = routes.get(*key)?.first;
+        *key = next.key;
+        Some(next)
+    });
+    std::iter::once(first)
+        .chain(suffix)
+        .map(|site| (paths[site.edge.file], site.edge.line))
+}
+
+fn select_chain<'a>(hops: &[Hop<'a>], paths: &[&Path], from: &str) -> Option<Chain<'a>> {
+    let (last, lower) = hops.split_last()?;
+    let mut starts = last
+        .edges
+        .iter()
+        .copied()
+        .filter(|site| holder_is(site.edge, from));
+    let first_site = starts.next()?;
+
+    // Sum counts by callable key, one layer at a time. Keep the first edge
+    // for each key so reconstruction never enumerates the other chains.
+    let mut layers: Vec<Routes<'a>> = Vec::with_capacity(lower.len());
+    for hop in lower {
+        let mut routes = Routes::new();
+        for &site in &hop.edges {
+            let Some(caller) = site
+                .edge
+                .holder
+                .as_ref()
+                .and_then(|holder| callable_key(site.key, holder))
+            else {
+                continue;
+            };
+            let route = Route::through(site, layers.last())?;
+            routes
+                .entry(caller)
+                .and_modify(|best| *best = best.merge(route, paths, &layers))
+                .or_insert(route);
+        }
+        layers.push(routes);
+    }
+
+    let mut first = Route::through(first_site, layers.last())?;
+    for site in starts {
+        first = first.merge(Route::through(site, layers.last())?, paths, &layers);
+    }
+    let count = first.count;
+    let mut edges = Vec::with_capacity(hops.len());
+    edges.push(first.first);
+    for routes in layers.iter().rev() {
+        first = *routes.get(first.first.key)?;
+        edges.push(first.first);
+    }
+    Some(Chain {
+        name_only: edges.iter().any(|site| site.edge.definition.is_none()),
+        edges,
+        other_chains: count.min(MAX_CHAINS_COUNTED) - 1,
+        other_chains_capped: count > MAX_CHAINS_COUNTED,
+    })
 }
 
 /// Each key belongs to its first hop only, even if the name bound hides it.
@@ -203,12 +386,7 @@ fn visit_edge<'a>(
             hop.hidden_nodes += 1;
             return;
         }
-        if holder.callable {
-            let caller = Key {
-                family: key.family,
-                namespace: Namespace::Function,
-                name: holder.name.clone(),
-            };
+        if let Some(caller) = callable_key(key, holder) {
             // An edge to a callable key in this or an earlier layer goes
             // back to an expansion already made by the walk.
             let state = visited.keys.get(&caller);

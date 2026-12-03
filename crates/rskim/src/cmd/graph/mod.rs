@@ -25,6 +25,7 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
     Ok(match args::parse_flags(argv) {
         Ok(args::Action::Help) => print_help(),
         Ok(args::Action::Callers(flags)) => run_callers(&flags),
+        Ok(args::Action::Path(flags)) => fail("path is not available in this build", flags.json),
         Err(error) => fail(error.message(), wants_json(argv)),
     })
 }
