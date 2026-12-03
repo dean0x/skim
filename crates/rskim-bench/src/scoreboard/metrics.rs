@@ -238,7 +238,8 @@ impl PlannedQuery {
             | CheckId::GraphCallersRecall
             | CheckId::GraphKindRight
             | CheckId::GraphAccounted
-            | CheckId::GraphExit => true,
+            | CheckId::GraphExit
+            | CheckId::GraphPathValid => true,
         }
     }
 
@@ -374,7 +375,7 @@ pub fn plan(golden: &GoldenFile) -> anyhow::Result<Vec<PlannedQuery>> {
         graph::validate_entry(e).with_context(|| e.id.clone())?;
         out.push(frozen_entry(
             &e.id,
-            EntryKind::Graph,
+            e.kind(),
             &e.query,
             Vec::new(),
             Oracle::Graph(e.clone()),
@@ -2218,7 +2219,7 @@ pub fn evaluate(
             outcomes.push((q.id.clone(), check, outcome));
         }
 
-        if q.kind == EntryKind::Graph {
+        if matches!(q.kind, EntryKind::Graph | EntryKind::GraphPath) {
             graphs.push(
                 graph::measure(
                     q.graph_entry().context("no graph oracle")?,
@@ -2229,7 +2230,10 @@ pub fn evaluate(
             );
         }
         // Lookup and graph do not contribute to the search samples.
-        if matches!(q.kind, EntryKind::Lookup | EntryKind::Graph) {
+        if matches!(
+            q.kind,
+            EntryKind::Lookup | EntryKind::Graph | EntryKind::GraphPath
+        ) {
             continue;
         }
         let gt = oracle.ground_truth();
@@ -2422,7 +2426,8 @@ fn run_check(
         CheckId::GraphCallersRecall
         | CheckId::GraphKindRight
         | CheckId::GraphAccounted
-        | CheckId::GraphExit => graph::check(
+        | CheckId::GraphExit
+        | CheckId::GraphPathValid => graph::check(
             check,
             q.graph_entry().context("no graph oracle")?,
             obs.graph.as_ref().context("no graph observation")?,

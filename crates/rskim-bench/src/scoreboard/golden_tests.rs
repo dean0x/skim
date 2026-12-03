@@ -1146,6 +1146,35 @@ fn graph_integrity_requires_pinned_source_with_a_role_oracle() {
     }
 }
 
+#[test]
+fn graph_path_integrity_rejects_non_calls_wrong_holders_and_unjoined_hops() {
+    use super::super::graph_tests::{PATH_ENTRY, PATH_SOURCE};
+
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", PATH_SOURCE);
+    let sha = repo.commit_all("init");
+    let universe = universe_of(&repo);
+    let v = check_against(&universe, &sha, PATH_ENTRY);
+    assert!(v.is_empty(), "{v:?}");
+    for (answer, reason) in [
+        (
+            PATH_ENTRY.replace("line = 2, column = 4", "line = 4, column = 7"),
+            "not an oracle call",
+        ),
+        (
+            PATH_ENTRY.replace("last_line = 5", "last_line = 4"),
+            "innermost holder",
+        ),
+        (
+            PATH_ENTRY.replace("name = \"b\"", "name = \"other\""),
+            "do not join",
+        ),
+    ] {
+        let v = check_against(&universe, &sha, &answer);
+        assert!(message_of(&v, "skim-G98").contains(reason), "{v:?}");
+    }
+}
+
 fn ident(path: &str, line: u32) -> String {
     format!(
         "[[ident]]\nid = \"skim-L01\"\nquery = \"check_staleness\"\n\

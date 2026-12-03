@@ -16,6 +16,172 @@ edges = [
 ]
 "#;
 
+pub(super) const PATH_SOURCE: &str =
+    "fn a() {\n    b();\n    b();\n    // b();\n}\nfn b() {\n    c();\n}\nfn c() {}\n";
+
+pub(super) const PATH_ENTRY: &str = r#"
+[[graph]]
+id = "skim-G98"
+op = "path"
+query = "a"
+target = "c"
+complete = false
+exit = 0
+chains = [
+  [
+    { key = { hop = 2, path = "lib.rs", line = 3, column = 4, callee = "b", family = "rust", namespace = "fn" }, holder = { name = "a", first_line = 1, last_line = 5, callable = true } },
+    { key = { hop = 1, path = "lib.rs", line = 7, column = 4, callee = "c", family = "rust", namespace = "fn" }, holder = { name = "b", first_line = 6, last_line = 8, callable = true } },
+  ],
+  [
+    { key = { hop = 2, path = "lib.rs", line = 2, column = 4, callee = "b", family = "rust", namespace = "fn" }, holder = { name = "a", first_line = 1, last_line = 5, callable = true } },
+    { key = { hop = 1, path = "lib.rs", line = 7, column = 4, callee = "c", family = "rust", namespace = "fn" }, holder = { name = "b", first_line = 6, last_line = 8, callable = true } },
+  ],
+]
+"#;
+
+fn path_envelope() -> Value {
+    let mut page = envelope();
+    let mut first = page.as_object_mut().unwrap().remove("edges").unwrap()[0].clone();
+    first["hop"] = json!(2);
+    first["line"] = json!(2);
+    first["column"] = json!(4);
+    first["callee"] = json!("b");
+    first["def_line"] = json!(6);
+    first["holder"] = json!({"name": "a", "first_line": 1, "callable": true});
+    let last = json!({
+        "hop": 1, "path": "lib.rs", "path_lossy": false, "line": 7, "column": 4,
+        "callee": "c", "family": "rust", "namespace": "fn",
+        "holder": {"name": "b", "first_line": 6, "callable": true},
+        "kind": "assigned", "def_line": 9, "name_only": false
+    });
+    page["op"] = json!("path");
+    page["query"] = json!({"from": "a", "to": "c", "max_depth": 3});
+    page["chain"] = json!([first, last]);
+    page["other_chains"] = json!(1);
+    page["other_chains_capped"] = json!(false);
+    page
+}
+
+#[test]
+fn graph_path_parser_requires_the_chain_count_and_complete() {
+    use super::graph::{GraphEnvelope, GraphOp};
+
+    let path: GraphOp = serde_json::from_value(json!("path")).unwrap();
+    let page = path_envelope();
+    assert!(GraphEnvelope::parse(page.to_string().as_bytes(), path).is_ok());
+    for key in ["chain", "other_chains", "other_chains_capped", "complete"] {
+        let mut missing = page.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        let err = GraphEnvelope::parse(missing.to_string().as_bytes(), path).unwrap_err();
+        assert!(format!("{err:#}").contains(key), "{err:#}");
+    }
+    let mut invalid = page;
+    invalid["complete"] = json!("false");
+    let err = GraphEnvelope::parse(invalid.to_string().as_bytes(), path).unwrap_err();
+    assert!(format!("{err:#}").contains("expected a boolean"), "{err:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_path_uses_the_sandbox_without_callers_flags() {
+    use super::{metrics::plan, test_support::script_runner};
+
+    let dir = tempfile::tempdir().unwrap();
+    let q = plan(&golden(PATH_ENTRY).unwrap()).unwrap().remove(0);
+    let page = path_envelope();
+    let script = format!(
+        r#"
+[ "$# $1 $2 $3 $4 $5 $6 $7 $8" = '8 graph path --root offline-root --json -- a c' ] || exit 42
+[ "$SKIM_DISABLE_ANALYTICS" = 1 ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] || exit 43
+cat <<'JSON'
+{page}
+JSON
+"#
+    );
+    let run = script_runner(dir.path(), &script)
+        .observe(std::path::Path::new("offline-root"), &q)
+        .unwrap();
+    assert_eq!(run.timings.len(), 1);
+    assert_eq!(run.observation.graph.unwrap().exit_code, 0);
+}
+
+#[test]
+fn graph_path_gate_rejects_wrong_chain_count_exit_or_complete() {
+    let text = path_text(PATH_SOURCE);
+    let page = path_envelope();
+    assert!(path_passes(&text, &page, 0));
+    assert!(!path_passes(&text, &page, 1));
+    for (key, value) in [
+        ("/chain", json!([page["chain"][1].clone()])),
+        ("/chain/0/holder/name", json!("not_a")),
+        ("/chain/1/callee", json!("not_c")),
+        ("/chain/0/callee", json!("not_b")),
+        ("/chain/0/line", json!(3)),
+        ("/chain/0/path_lossy", json!(true)),
+        ("/other_chains", json!(0)),
+        ("/other_chains_capped", json!(true)),
+        ("/complete", json!(true)),
+        ("/query/to", json!("not_c")),
+    ] {
+        let mut wrong = page.clone();
+        *wrong.pointer_mut(key).unwrap() = value;
+        assert!(!path_passes(&text, &wrong, 0), "{key}");
+    }
+}
+
+#[test]
+fn graph_path_gate_rejects_a_frozen_hop_that_is_not_a_real_call() {
+    let text = path_text(&PATH_SOURCE.replace("    b();", "    //b();"));
+    assert!(!path_passes(&text, &path_envelope(), 0));
+}
+
+fn path_text(source: &str) -> super::universe::TextUniverse {
+    use super::test_support::FixtureRepo;
+    use super::universe::{GitIsolation, text_universe};
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", source);
+    repo.commit_all("init");
+    text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap()
+}
+
+fn path_passes(text: &super::universe::TextUniverse, page: &Value, exit_code: i32) -> bool {
+    use super::graph::{GraphEnvelope, GraphObservation};
+    use super::metrics::{evaluate, plan};
+    use super::runner::EntryObservation;
+    let golden = golden(&format!(
+        "[[lexical]]\nid = 'skim-X01'\nquery = 'lib'\ncategory = 'substr'\n{PATH_ENTRY}"
+    ))
+    .unwrap();
+    let q = plan(&golden).unwrap();
+    let search = EntryObservation {
+        id: "skim-X01".into(),
+        full: super::types::ResultPage {
+            searched_files: Some(1),
+            left_out: Some(Default::default()),
+            ..Default::default()
+        },
+        ..EntryObservation::default()
+    };
+    let graph = EntryObservation {
+        id: "skim-G98".into(),
+        graph: Some(GraphObservation {
+            page: GraphEnvelope::parse(page.to_string().as_bytes(), super::graph::GraphOp::Path)
+                .unwrap(),
+            exit_code,
+        }),
+        ..EntryObservation::default()
+    };
+    let result = evaluate(text, &q, &[search, graph]).unwrap();
+    let path_checks: Vec<_> = result
+        .outcomes
+        .iter()
+        .filter(|(id, _, _)| id == "skim-G98")
+        .collect();
+    assert_eq!(path_checks.len(), 1, "path must run only one HARD check");
+    assert_eq!(path_checks[0].1.as_str(), "graph.path_valid");
+    path_checks[0].2.is_pass()
+}
+
 fn golden(entry: &str) -> anyhow::Result<GoldenFile> {
     parse_golden(&format!(
         "corpus = \"skim\"\ncommit = \"{}\"\n{entry}",
@@ -98,7 +264,7 @@ fn graph_parser_rejects_missing_fields_wrong_types_and_error_envelopes() {
     for (key, value, expected) in [
         ("version", json!(2), "unsupported graph version"),
         ("complete", json!("false"), "expected a boolean"),
-        ("op", json!("path"), "unknown variant"),
+        ("op", json!("unknown"), "unknown variant"),
         ("error", Value::Null, "error envelope"),
     ] {
         let mut page = envelope();

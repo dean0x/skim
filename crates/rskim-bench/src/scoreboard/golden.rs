@@ -17,13 +17,11 @@ use std::sync::LazyLock;
 
 use anyhow::Context;
 use regex::Regex;
-use rskim_oracle::roles::{CallSite, call_sites};
-use rskim_oracle::structural::{LangClass, classify};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::scoreboard::MAX_PAGES;
-use crate::scoreboard::graph::{GraphEntry, validate_entry};
+use crate::scoreboard::graph::{self, GraphEntry};
 use crate::scoreboard::oracle::{
     LangFilter, LexicalQuery, LineMode, LineQuery, PathFilter, ground_truth, is_case_insensitive,
     line_truth,
@@ -618,11 +616,7 @@ impl GoldenFile {
                     .iter()
                     .map(|e| (e.id.as_str(), EntryKind::Lookup)),
             )
-            .chain(
-                self.graphs
-                    .iter()
-                    .map(|e| (e.id.as_str(), EntryKind::Graph)),
-            )
+            .chain(self.graphs.iter().map(|e| (e.id.as_str(), e.kind())))
     }
 
     /// The kind of the entry with `id`.
@@ -895,7 +889,7 @@ pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<I
         v.entry_err(&e.id, check_lookup(e, ctx.universe));
     }
     for e in &golden.graphs {
-        v.entry_err(&e.id, check_graph(e, ctx.universe));
+        v.entry_err(&e.id, graph::check_integrity(e, ctx.universe));
     }
     check_ledger(golden, ctx.ledger, &mut v);
 
@@ -913,7 +907,7 @@ fn check_ids(golden: &GoldenFile, corpus: &str, v: &mut Violations) {
         };
         let (letter, label) = match kind {
             EntryKind::Lookup => (b'U', "lookup"),
-            EntryKind::Graph => (b'G', "graph"),
+            EntryKind::Graph | EntryKind::GraphPath => (b'G', "graph"),
             _ => continue,
         };
         if !matches!(suffix.as_bytes(), [first, b'0'..=b'9', b'0'..=b'9'] if *first == letter) {
@@ -1185,64 +1179,6 @@ fn check_lookup(e: &LookupEntry, universe: Option<&TextUniverse>) -> anyhow::Res
         &e.def.path,
         e.def.line,
     )
-}
-
-/// Confirm the exact call coordinate and the full innermost holder span.
-/// A frozen path is only a key into the verified text universe.
-fn check_graph(e: &GraphEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {
-    validate_entry(e)?;
-    let Some(universe) = universe else {
-        return Ok(());
-    };
-    let mut calls_by_path = BTreeMap::new();
-    for edge in &e.edges {
-        let key = &edge.key;
-        let path = key.path.as_str();
-        let calls = match calls_by_path.entry(path) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(graph_calls(universe, path)?)
-            }
-        };
-        let coordinate = (key.line, key.column, key.callee.as_str());
-        let index = calls
-            .binary_search_by_key(&coordinate, |call| {
-                (call.line, call.column, call.callee.as_str())
-            })
-            .ok()
-            .with_context(|| {
-                format!(
-                    "{path}:{}:{} is not an oracle call to {:?}",
-                    key.line, key.column, key.callee
-                )
-            })?;
-        let holder_matches = match (&edge.holder, &calls[index].holder) {
-            (None, None) => true,
-            (Some(frozen), Some(oracle)) => {
-                frozen.name == oracle.name
-                    && frozen.first_line == oracle.first_line
-                    && frozen.last_line == oracle.last_line
-            }
-            _ => false,
-        };
-        anyhow::ensure!(
-            holder_matches,
-            "{path}:{}:{} frozen holder does not match the oracle's innermost holder",
-            key.line,
-            key.column
-        );
-    }
-    Ok(())
-}
-
-fn graph_calls(universe: &TextUniverse, path: &str) -> anyhow::Result<Vec<CallSite>> {
-    let source = universe.text(path).with_context(|| {
-        format!("{path} is not in the oracle's text universe at the pinned commit")
-    })?;
-    let LangClass::Oracle(lang) = classify(path) else {
-        anyhow::bail!("{path} has no call-site oracle");
-    };
-    call_sites(lang, source).with_context(|| format!("reading oracle calls in {path}"))
 }
 
 /// A `[[stakes]]` entry has known flags, a query the regex oracle can read

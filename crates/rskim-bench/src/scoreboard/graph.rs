@@ -10,34 +10,64 @@ use serde::{Deserialize, Deserializer};
 
 use super::fmt::round4;
 use super::metrics::{Direction, MetricDef, Tolerance, percentile};
-use super::types::{CheckId, CheckOutcome};
+use super::types::{CheckId, CheckOutcome, EntryKind};
 use super::universe::{LEFT_OUT_REASONS, TextUniverse};
 
-/// A hand-frozen answer at the corpus pin. Zero callers is an explicit empty
-/// `edges` array, not a missing answer.
+/// A hand-frozen answer at the corpus pin. An empty answer is an explicit
+/// empty `edges` or `chains` array, not a missing answer.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct GraphEntry {
     pub id: String,
-    pub op: GraphOp,
     pub query: String,
-    pub namespace: Namespace,
-    pub depth: u32,
     pub complete: bool,
     pub exit: i32,
-    pub edges: Vec<FrozenEdge>,
+    #[serde(flatten)]
+    pub answer: GraphAnswer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphAnswer {
+    Callers {
+        namespace: Namespace,
+        depth: u32,
+        edges: Vec<FrozenEdge>,
+    },
+    /// One entry per shortest chain. Each chain lists call sites from A to B.
+    Path {
+        target: String,
+        chains: Vec<Vec<FrozenEdge>>,
+    },
+}
+
+impl GraphEntry {
+    pub fn op(&self) -> GraphOp {
+        match self.answer {
+            GraphAnswer::Callers { .. } => GraphOp::Callers,
+            GraphAnswer::Path { .. } => GraphOp::Path,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> EntryKind {
+        match self.op() {
+            GraphOp::Callers => EntryKind::Graph,
+            GraphOp::Path => EntryKind::GraphPath,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphOp {
     Callers,
+    Path,
 }
 
 impl GraphOp {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Callers => "callers",
+            Self::Path => "path",
         }
     }
 }
@@ -203,11 +233,42 @@ struct Bounds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct Query {
+struct CallersQuery {
     name: String,
     depth: u32,
     limit: u32,
     offset: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CallersPage {
+    query: CallersQuery,
+    edges: Vec<PageEdge>,
+    hops: Vec<Hop>,
+    left_out: BTreeMap<String, u64>,
+    bounds: Bounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PathQuery {
+    from: String,
+    to: String,
+    max_depth: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PathPage {
+    query: PathQuery,
+    chain: Vec<PageEdge>,
+    other_chains: u64,
+    other_chains_capped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum GraphPage {
+    Callers(CallersPage),
+    Path(PathPage),
 }
 
 /// The fields of the graph JSON page that the scoreboard grades. Other fields
@@ -215,15 +276,11 @@ struct Query {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GraphEnvelope {
     version: u32,
-    op: GraphOp,
     pub complete: bool,
     pub duration_ms: Option<u64>,
-    query: Query,
-    edges: Vec<PageEdge>,
-    hops: Vec<Hop>,
-    left_out: BTreeMap<String, u64>,
     parse: Parse,
-    bounds: Bounds,
+    #[serde(flatten)]
+    page: GraphPage,
     #[serde(default, rename = "error", deserialize_with = "reject_error")]
     _error: (),
 }
@@ -242,7 +299,13 @@ impl GraphEnvelope {
             "unsupported graph version {}",
             page.version
         );
-        anyhow::ensure!(page.op == op, "graph returned the wrong op");
+        anyhow::ensure!(
+            matches!(
+                (&page.page, op),
+                (GraphPage::Callers(_), GraphOp::Callers) | (GraphPage::Path(_), GraphOp::Path)
+            ),
+            "graph returned the wrong op"
+        );
         Ok(page)
     }
 }
@@ -254,8 +317,9 @@ pub struct GraphObservation {
     pub exit_code: i32,
 }
 
+const MAX_DEPTH: u32 = 3;
+
 /// Reject table entries that would make the checks vacuous or ambiguous.
-/// The pinned-source checks belong to golden integrity.
 pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
     static NAME: LazyLock<Result<regex::Regex, regex::Error>> =
         LazyLock::new(|| regex::Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$"));
@@ -265,44 +329,207 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
         valid_name(&entry.query),
         "graph query is not a bounded bare identifier"
     );
-    anyhow::ensure!((1..=3).contains(&entry.depth), "graph depth must be 1 to 3");
+    let empty = match &entry.answer {
+        GraphAnswer::Callers { depth, edges, .. } => {
+            anyhow::ensure!(
+                (1..=MAX_DEPTH).contains(depth),
+                "graph depth must be 1 to 3"
+            );
+            let mut keys = BTreeMap::new();
+            for edge in edges {
+                validate_edge(edge, *depth, &valid_name)?;
+                let key = &edge.key;
+                anyhow::ensure!(
+                    key.hop != 1 || key.callee == entry.query,
+                    "first-hop edge does not call the graph query"
+                );
+                anyhow::ensure!(
+                    keys.insert(key, ()).is_none(),
+                    "duplicate frozen graph edge"
+                );
+            }
+            edges.is_empty()
+        }
+        GraphAnswer::Path { target, chains } => {
+            anyhow::ensure!(
+                valid_name(target) && *target != entry.query,
+                "invalid graph path target"
+            );
+            validate_chains(chains, &entry.query, target, &valid_name)?;
+            chains.is_empty()
+        }
+    };
     anyhow::ensure!(
-        entry.exit == i32::from(entry.edges.is_empty()),
+        entry.exit == i32::from(empty),
         "graph exit does not match its frozen answer"
     );
-    let mut keys = BTreeMap::new();
-    for edge in &entry.edges {
-        let key = &edge.key;
+    Ok(())
+}
+
+fn validate_edge(
+    edge: &FrozenEdge,
+    depth: u32,
+    valid_name: &impl Fn(&str) -> bool,
+) -> anyhow::Result<()> {
+    let key = &edge.key;
+    anyhow::ensure!(
+        (1..=depth).contains(&key.hop)
+            && key.line > 0
+            && !key.path.is_empty()
+            && valid_name(&key.callee),
+        "invalid frozen graph edge coordinate"
+    );
+    anyhow::ensure!(
+        edge.def_line != Some(0),
+        "invalid frozen graph definition line"
+    );
+    if let Some(holder) = &edge.holder {
         anyhow::ensure!(
-            (1..=entry.depth).contains(&key.hop)
-                && key.line > 0
-                && !key.path.is_empty()
-                && valid_name(&key.callee),
-            "invalid frozen graph edge coordinate"
-        );
-        anyhow::ensure!(
-            key.hop != 1 || key.callee == entry.query,
-            "first-hop edge does not call the graph query"
-        );
-        anyhow::ensure!(
-            edge.def_line != Some(0),
-            "invalid frozen graph definition line"
-        );
-        if let Some(holder) = &edge.holder {
-            anyhow::ensure!(
-                holder.first_line > 0
-                    && holder.first_line <= key.line
-                    && key.line <= holder.last_line
-                    && !holder.name.is_empty(),
-                "invalid frozen graph holder"
-            );
-        }
-        anyhow::ensure!(
-            keys.insert(key, ()).is_none(),
-            "duplicate frozen graph edge"
+            holder.first_line > 0
+                && holder.first_line <= key.line
+                && key.line <= holder.last_line
+                && !holder.name.is_empty(),
+            "invalid frozen graph holder"
         );
     }
     Ok(())
+}
+
+fn validate_chains(
+    chains: &[Vec<FrozenEdge>],
+    from: &str,
+    to: &str,
+    valid_name: &impl Fn(&str) -> bool,
+) -> anyhow::Result<()> {
+    let depth = chains.first().map_or(0, Vec::len);
+    let mut keys = BTreeMap::new();
+    for chain in chains {
+        let [first, .., last] = chain.as_slice() else {
+            anyhow::bail!("frozen graph path must have 2 or 3 hops");
+        };
+        anyhow::ensure!(
+            chain.len() == depth && depth <= MAX_DEPTH as usize,
+            "invalid frozen graph path length"
+        );
+        anyhow::ensure!(
+            first
+                .holder
+                .as_ref()
+                .is_some_and(|holder| holder.name == from)
+                && last.key.callee == to,
+            "frozen graph path does not connect its endpoints"
+        );
+        for (edge, hop) in chain.iter().zip((1..=depth as u32).rev()) {
+            validate_edge(edge, MAX_DEPTH, valid_name)?;
+            anyhow::ensure!(
+                edge.key.hop == hop,
+                "frozen graph path hops are out of order"
+            );
+        }
+        anyhow::ensure!(
+            chain.windows(2).all(|pair| {
+                let [left, right] = pair else { return false };
+                left.key.family == right.key.family
+                    && left.key.namespace == Namespace::Fn
+                    && right
+                        .holder
+                        .as_ref()
+                        .is_some_and(|holder| holder.callable && holder.name == left.key.callee)
+            }),
+            "frozen graph path hops do not join"
+        );
+        let sites: Vec<_> = chain.iter().map(|edge| &edge.key).collect();
+        anyhow::ensure!(
+            keys.insert(sites, ()).is_none(),
+            "duplicate frozen graph path"
+        );
+    }
+    Ok(())
+}
+
+/// Validate each frozen call against the exact coordinates and holder span
+/// in the pinned text. Never open a path from a graph entry or page.
+pub(crate) fn check_integrity(
+    entry: &GraphEntry,
+    text: Option<&TextUniverse>,
+) -> anyhow::Result<()> {
+    validate_entry(entry)?;
+    let Some(text) = text else { return Ok(()) };
+    let mut oracle = PinnedCalls::new(text);
+    match &entry.answer {
+        GraphAnswer::Callers { edges, .. } => {
+            edges.iter().try_for_each(|edge| oracle.confirm(edge))
+        }
+        GraphAnswer::Path { chains, .. } => chains
+            .iter()
+            .flatten()
+            .try_for_each(|edge| oracle.confirm(edge)),
+    }
+}
+
+struct PinnedCalls<'a> {
+    text: &'a TextUniverse,
+    files: BTreeMap<&'a str, (Family, Vec<CallSite>)>,
+}
+
+impl<'a> PinnedCalls<'a> {
+    fn new(text: &'a TextUniverse) -> Self {
+        Self {
+            text,
+            files: BTreeMap::new(),
+        }
+    }
+
+    fn confirm(&mut self, edge: &'a FrozenEdge) -> anyhow::Result<()> {
+        let key = &edge.key;
+        let path = key.path.as_str();
+        let (family, calls) = match self.files.entry(path) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let source = self.text.text(path).with_context(|| {
+                    format!("{path} is not in the oracle's text universe at the pinned commit")
+                })?;
+                let LangClass::Oracle(lang) = classify(path) else {
+                    anyhow::bail!("{path} has no call-site oracle");
+                };
+                let calls = call_sites(lang, source)
+                    .with_context(|| format!("reading oracle calls in {path}"))?;
+                entry.insert((Family::from(lang), calls))
+            }
+        };
+        anyhow::ensure!(
+            key.family == *family,
+            "{path} does not belong to the frozen graph family"
+        );
+        let coordinate = (key.line, key.column, key.callee.as_str());
+        let index = calls
+            .binary_search_by_key(&coordinate, |call| {
+                (call.line, call.column, call.callee.as_str())
+            })
+            .ok()
+            .with_context(|| {
+                format!(
+                    "{path}:{}:{} is not an oracle call to {:?}",
+                    key.line, key.column, key.callee
+                )
+            })?;
+        let holder_matches = match (&edge.holder, &calls[index].holder) {
+            (None, None) => true,
+            (Some(frozen), Some(oracle)) => {
+                frozen.name == oracle.name
+                    && frozen.first_line == oracle.first_line
+                    && frozen.last_line == oracle.last_line
+            }
+            _ => false,
+        };
+        anyhow::ensure!(
+            holder_matches,
+            "{path}:{}:{} frozen holder does not match the oracle's innermost holder",
+            key.line,
+            key.column
+        );
+        Ok(())
+    }
 }
 
 /// The frozen answers and the page keyed independently of assignment, so
@@ -313,9 +540,9 @@ struct GraphOracle<'a> {
 }
 
 impl<'a> GraphOracle<'a> {
-    fn new(entry: &'a GraphEntry, page: &'a GraphEnvelope) -> Self {
+    fn new(edges: &'a [FrozenEdge], page: &'a CallersPage) -> Self {
         Self {
-            frozen: entry.edges.iter().map(|e| (&e.key, e)).collect(),
+            frozen: edges.iter().map(|e| (&e.key, e)).collect(),
             page: page.edges.iter().map(|e| (&e.key, e)).collect(),
         }
     }
@@ -336,7 +563,7 @@ impl<'a> GraphOracle<'a> {
         })
     }
 
-    fn kind_right(&self, page: &GraphEnvelope) -> CheckOutcome {
+    fn kind_right(&self, page: &CallersPage) -> CheckOutcome {
         let wrong = page
             .edges
             .iter()
@@ -366,16 +593,77 @@ pub(crate) fn check(
     observed: &GraphObservation,
     text: &TextUniverse,
 ) -> anyhow::Result<CheckOutcome> {
-    let page = &observed.page;
-    Ok(match check {
-        CheckId::GraphCallersRecall => GraphOracle::new(entry, page).recall(),
-        CheckId::GraphKindRight => GraphOracle::new(entry, page).kind_right(page),
-        CheckId::GraphAccounted => accounted(entry, page, text),
-        CheckId::GraphExit => outcome(observed.exit_code == entry.exit, || {
-            format!("graph exit {}, expected {}", observed.exit_code, entry.exit)
+    let envelope = &observed.page;
+    match (&entry.answer, &envelope.page) {
+        (GraphAnswer::Callers { depth, edges, .. }, GraphPage::Callers(page)) => Ok(match check {
+            CheckId::GraphCallersRecall => GraphOracle::new(edges, page).recall(),
+            CheckId::GraphKindRight => GraphOracle::new(edges, page).kind_right(page),
+            CheckId::GraphAccounted => accounted(entry, *depth, envelope, page, text),
+            CheckId::GraphExit => outcome(observed.exit_code == entry.exit, || {
+                format!("graph exit {}, expected {}", observed.exit_code, entry.exit)
+            }),
+            _ => anyhow::bail!("not a graph callers check: {check}"),
         }),
-        _ => anyhow::bail!("not a graph check: {check}"),
-    })
+        (GraphAnswer::Path { target, chains }, GraphPage::Path(page))
+            if check == CheckId::GraphPathValid =>
+        {
+            Ok(path_valid(entry, target, chains, observed, page, text))
+        }
+        _ => anyhow::bail!("graph check {check} does not match the entry and page"),
+    }
+}
+
+fn path_valid(
+    entry: &GraphEntry,
+    target: &str,
+    chains: &[Vec<FrozenEdge>],
+    observed: &GraphObservation,
+    page: &PathPage,
+    text: &TextUniverse,
+) -> CheckOutcome {
+    if page.query.from != entry.query
+        || page.query.to != target
+        || page.query.max_depth != MAX_DEPTH
+    {
+        return CheckOutcome::fail("graph page does not describe the planned path query");
+    }
+    if observed.exit_code != entry.exit || observed.page.complete != entry.complete {
+        return CheckOutcome::fail(format!(
+            "graph path exit {}, complete {}; expected exit {}, complete {}",
+            observed.exit_code, observed.page.complete, entry.exit, entry.complete
+        ));
+    }
+    if page.other_chains_capped || page.other_chains != chains.len().saturating_sub(1) as u64 {
+        return CheckOutcome::fail(
+            "graph path does not state the exact frozen count of other chains",
+        );
+    }
+    // Compare paths and lines from A, not backward hop numbers. For equal
+    // position sequences, keep the first chain from the frozen answer.
+    let first = chains.iter().min_by(|a, b| positions(a).cmp(positions(b)));
+    let expected = first.map_or(&[][..], Vec::as_slice);
+    if page.chain.len() != expected.len()
+        || !page
+            .chain
+            .iter()
+            .zip(expected)
+            .all(|(got, want)| !got.path_lossy && got.key == want.key && got.holder_matches(want))
+    {
+        return CheckOutcome::fail("graph path does not match the first frozen shortest chain");
+    }
+    // Frozen equality proves the names join. The independent oracle still
+    // must confirm the calls and holders at those exact pinned coordinates.
+    let mut oracle = PinnedCalls::new(text);
+    match expected.iter().try_for_each(|edge| oracle.confirm(edge)) {
+        Ok(()) => CheckOutcome::Pass,
+        Err(err) => CheckOutcome::fail(format!("{err:#}")),
+    }
+}
+
+fn positions(chain: &[FrozenEdge]) -> impl Iterator<Item = (&std::path::Path, u32)> {
+    chain
+        .iter()
+        .map(|edge| (std::path::Path::new(&edge.key.path), edge.key.line))
 }
 
 fn outcome(pass: bool, detail: impl FnOnce() -> String) -> CheckOutcome {
@@ -390,16 +678,21 @@ fn sum(values: impl IntoIterator<Item = u64>) -> Option<u64> {
     values.into_iter().try_fold(0u64, u64::checked_add)
 }
 
-fn accounted(entry: &GraphEntry, page: &GraphEnvelope, text: &TextUniverse) -> CheckOutcome {
-    if page.complete != entry.complete {
+fn accounted(
+    entry: &GraphEntry,
+    depth: u32,
+    envelope: &GraphEnvelope,
+    page: &CallersPage,
+    text: &TextUniverse,
+) -> CheckOutcome {
+    if envelope.complete != entry.complete {
         return CheckOutcome::fail(format!(
             "graph complete {}, expected {}",
-            page.complete, entry.complete
+            envelope.complete, entry.complete
         ));
     }
-    if page.op != entry.op
-        || page.query.name != entry.query
-        || page.query.depth != entry.depth
+    if page.query.name != entry.query
+        || page.query.depth != depth
         || page.query.offset != 0
         || page.query.limit != super::runner::FULL_LIST_LIMIT
     {
@@ -408,7 +701,7 @@ fn accounted(entry: &GraphEntry, page: &GraphEnvelope, text: &TextUniverse) -> C
     if !hops_accounted(page) {
         return CheckOutcome::fail("graph hop counts do not account for the edge rows");
     }
-    let parse = &page.parse;
+    let parse = &envelope.parse;
     if sum(parse.unparsed.values().copied().chain([parse.files])) != Some(parse.admitted) {
         return CheckOutcome::fail("graph parsed plus unparsed does not equal admitted");
     }
@@ -429,7 +722,7 @@ fn accounted(entry: &GraphEntry, page: &GraphEnvelope, text: &TextUniverse) -> C
     )
 }
 
-fn hops_accounted(page: &GraphEnvelope) -> bool {
+fn hops_accounted(page: &CallersPage) -> bool {
     let mut listed = BTreeMap::<u32, u64>::new();
     let mut keys = BTreeMap::new();
     for edge in &page.edges {
@@ -496,16 +789,23 @@ pub(crate) fn measure(
     observed: &GraphObservation,
     text: &TextUniverse,
 ) -> anyhow::Result<GraphSample> {
-    let page = &observed.page;
-    let oracle = GraphOracle::new(entry, page);
-    let mut calls = BTreeMap::new();
+    let envelope = &observed.page;
     let mut sample = GraphSample {
         edge_precision: BTreeMap::new(),
         true_precision: Tally::default(),
         assigned: Tally::default(),
-        files: page.parse.files,
-        bytes: page.parse.bytes,
+        files: envelope.parse.files,
+        bytes: envelope.parse.bytes,
     };
+    // Path reports one selected chain, not a page of callers. Only its
+    // parse costs belong in the shared graph ratchets.
+    let (GraphAnswer::Callers { edges, .. }, GraphPage::Callers(page)) =
+        (&entry.answer, &envelope.page)
+    else {
+        return Ok(sample);
+    };
+    let oracle = GraphOracle::new(edges, page);
+    let mut calls = BTreeMap::new();
     for edge in &page.edges {
         sample.true_precision.record(
             !edge.path_lossy
