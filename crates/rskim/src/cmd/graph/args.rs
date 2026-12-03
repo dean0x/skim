@@ -26,7 +26,6 @@ pub(super) enum Action<'a> {
 #[derive(Debug)]
 pub(super) struct CallerFlags<'a> {
     pub(super) name: &'a str,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) depth: usize,
     #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) limit: usize,

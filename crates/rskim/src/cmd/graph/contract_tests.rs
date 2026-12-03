@@ -192,6 +192,7 @@ fn graph_source_enforces_the_read_owner_and_shared_assignment() {
     let graph = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cmd/graph");
     let mut has_build = false;
     let mut has_read = false;
+    let mut has_complete = false;
     for entry in fs::read_dir(graph).unwrap() {
         let path = entry.unwrap().path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -206,6 +207,9 @@ fn graph_source_enforces_the_read_owner_and_shared_assignment() {
         assert!(violations.is_empty(), "{name}: {violations:?}");
         if name == "read.rs" {
             has_read = true;
+        }
+        if name == "complete.rs" {
+            has_complete = true;
         }
         if name == "build.rs" {
             has_build = true;
@@ -226,8 +230,8 @@ fn graph_source_enforces_the_read_owner_and_shared_assignment() {
         }
     }
     assert!(
-        has_build && has_read,
-        "read.rs and build.rs must be checked"
+        has_build && has_read && has_complete,
+        "read.rs, build.rs and complete.rs must be checked"
     );
 }
 

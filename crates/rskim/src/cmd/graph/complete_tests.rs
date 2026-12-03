@@ -1,0 +1,376 @@
+use std::cell::Cell;
+use std::path::Path;
+
+use super::*;
+use crate::cmd::graph::{
+    build::{self, Reason},
+    walk,
+};
+use crate::cmd::search::roles::Unlabelled;
+
+fn file(index: usize, len: usize) -> FileStamp {
+    FileStamp {
+        index,
+        stamp: build::Stamp { len, digest: 0 },
+    }
+}
+
+fn omitted(lengths: &[usize]) -> Graph {
+    Graph {
+        unparsed: lengths
+            .iter()
+            .enumerate()
+            .map(|(i, len)| (file(i, *len), Unlabelled::Budget.into()))
+            .collect(),
+        ..Graph::default()
+    }
+}
+
+fn run(graph: &Graph, limits: Limits, read: impl FnMut(usize) -> Read) -> Check {
+    let walk = walk::callers(graph, "target", 1, walk::Limits::default());
+    check(graph, &walk, limits, read)
+}
+
+fn graph(files: &[(&str, &str)], limits: build::Limits) -> Graph {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let paths: Vec<_> = files.iter().map(|(path, _)| Path::new(path)).collect();
+    build::build(
+        &paths,
+        &|i| Read::Text(files[i].1.to_owned()),
+        "target",
+        limits,
+        &pool,
+    )
+}
+
+#[test]
+fn every_unparsed_reason_counts_matches_but_not_substrings_or_case_variants() {
+    let reasons = [
+        Unlabelled::Budget.into(),
+        Unlabelled::ParseCap.into(),
+        Unlabelled::ParseFailed.into(),
+        Unlabelled::WalkCap.into(),
+        Reason::CallCap,
+        Unlabelled::Changed.into(),
+        Reason::EdgeCap,
+    ];
+    for reason in reasons {
+        let graph = Graph {
+            unparsed: vec![(file(0, 16), reason)],
+            ..Graph::default()
+        };
+        let miss = run(&graph, Limits::default(), |_| {
+            Read::Text("_target targeté TARGET".into())
+        });
+        assert!(miss.complete, "{reason:?}");
+        assert_eq!(
+            miss.rows[reason.key()],
+            Counts {
+                files: 1,
+                matched: 0
+            }
+        );
+        let hit = run(&graph, Limits::default(), |_| {
+            Read::Text("_target (target)\n".into())
+        });
+        assert!(!hit.complete, "{reason:?}");
+        assert_eq!(
+            hit.rows[reason.key()],
+            Counts {
+                files: 1,
+                matched: 1
+            }
+        );
+    }
+}
+
+#[test]
+fn the_pattern_uses_only_expanded_names_and_escapes_regex_characters() {
+    let files = [
+        (
+            "a.ts",
+            "function ob$ject() { target(); }\nfunction outer() { ob$ject(); }",
+        ),
+        ("b.ts", "// outer ob$ject"),
+    ];
+    let graph = graph(
+        &files,
+        build::Limits {
+            parse_files: 1,
+            ..build::Limits::default()
+        },
+    );
+    let get = |i: usize| Read::Text(files[i].1.into());
+    for (depth, expected, pattern_bytes) in [(1, true, 6), (2, false, 15)] {
+        let result = walk::callers(&graph, "target", depth, walk::Limits::default());
+        let verdict = check(&graph, &result, Limits::default(), get);
+        assert_eq!(
+            (verdict.complete, verdict.pattern_bytes),
+            (expected, pattern_bytes)
+        );
+    }
+    let result = walk::callers(&graph, "target", 2, walk::Limits::default());
+    assert!(
+        check(&graph, &result, Limits::default(), |_| Read::Text(
+            "outer object".into()
+        ))
+        .complete
+    );
+}
+
+#[test]
+fn a_failed_reread_counts_as_a_match() {
+    let result = run(&omitted(&[0]), Limits::default(), |_| {
+        Read::LeftOut(LeftOut::Unreadable)
+    });
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+}
+
+#[test]
+fn a_now_left_out_file_counts_as_a_match() {
+    let result = run(&omitted(&[0]), Limits::default(), |_| {
+        Read::LeftOut(LeftOut::Vanished)
+    });
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+}
+
+#[test]
+fn a_planned_reread_above_the_cap_counts_every_file_without_a_read() {
+    let graph = omitted(&[3, 3]);
+    let at = Limits {
+        reread_bytes: 6,
+        ..Limits::default()
+    };
+    let read = |_: usize| Read::Text("abc".into());
+    let result = run(&graph, at, read);
+    assert!(result.complete);
+    assert_eq!(result.reread_bytes, 6);
+    let result = run(
+        &graph,
+        Limits {
+            reread_bytes: 5,
+            ..at
+        },
+        |_| panic!("must not read"),
+    );
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 2);
+    assert_eq!(result.reread_bytes, 0);
+    assert_eq!(
+        result.notice(),
+        Some("class A byte cap (planned): 2 files count as matches".into())
+    );
+}
+
+#[test]
+fn file_growth_counts_the_crossing_file_and_all_unchecked_files_as_matches() {
+    let graph = omitted(&[1, 1, 1]);
+    let actual = ["x", "123456", "target"];
+    let reads = Cell::new(0);
+    let result = run(
+        &graph,
+        Limits {
+            reread_bytes: 6,
+            ..Limits::default()
+        },
+        |i| {
+            reads.set(reads.get() + 1);
+            Read::Text(actual[i].into())
+        },
+    );
+    assert!(!result.complete);
+    assert_eq!(reads.get(), 2);
+    assert_eq!(result.rows["budget"].matched, 2);
+    assert_eq!(result.reread_bytes, 7);
+    assert_eq!(
+        result.notice(),
+        Some("class A byte cap (actual): 2 files count as matches".into())
+    );
+}
+
+#[test]
+fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
+    let graph = omitted(&[0, 0]);
+    let at = Limits {
+        pattern_bytes: 6,
+        ..Limits::default()
+    };
+    let result = run(&graph, at, |_| Read::Text("nothing".into()));
+    assert!(result.complete);
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let result = check_with(
+        &graph,
+        &walk,
+        Limits {
+            pattern_bytes: 5,
+            ..at
+        },
+        |_| panic!("must not read"),
+        |_| panic!("must not compile"),
+    );
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 2);
+    assert_eq!(result.pattern_bytes, 6);
+    assert_eq!(
+        result.notice(),
+        Some("class A pattern cap: 2 files count as matches".into())
+    );
+}
+
+#[test]
+fn a_matcher_compile_error_counts_every_file_and_only_reports_fixed_text() {
+    let graph = omitted(&[1, 1]);
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let result = check_with(
+        &graph,
+        &walk,
+        Limits::default(),
+        |_| panic!("must not read"),
+        |_| {
+            Err(MatcherError::Invalid {
+                pattern: "never print this pattern".into(),
+                detail: "never print this error".into(),
+            })
+        },
+    );
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 2);
+    assert_eq!(
+        result.notice(),
+        Some("class A matcher did not compile: 2 files count as matches".into())
+    );
+}
+
+#[test]
+fn a_first_matching_file_does_not_hide_the_counts_of_other_files() {
+    let graph = Graph {
+        unparsed: vec![
+            (file(0, 6), Unlabelled::Budget.into()),
+            (file(1, 6), Reason::CallCap),
+        ],
+        ..Graph::default()
+    };
+    let result = run(&graph, Limits::default(), |_| Read::Text("target".into()));
+    assert_eq!(result.rows["budget"].matched, 1);
+    assert_eq!(result.rows["call_cap"].matched, 1);
+}
+
+#[test]
+fn each_class_b_cut_is_incomplete_without_a_class_a_read() {
+    let graph = graph(
+        &[(
+            "a.rs",
+            &format!(
+                "fn a() {{ target(); }}\nfn {}() {{ long_target(); }}",
+                "x".repeat(257)
+            ),
+        )],
+        build::Limits::default(),
+    );
+    let default = walk::Limits::default();
+    for (name, limits) in [
+        (
+            "target",
+            walk::Limits {
+                names_per_hop: 0,
+                ..default
+            },
+        ),
+        (
+            "target",
+            walk::Limits {
+                nodes: 0,
+                ..default
+            },
+        ),
+        (
+            "target",
+            walk::Limits {
+                edges: 0,
+                ..default
+            },
+        ),
+        ("long_target", default),
+    ] {
+        let walk = walk::callers(&graph, name, 1, limits);
+        assert!(
+            !check(&graph, &walk, Limits::default(), |_| panic!(
+                "no class A files"
+            ))
+            .complete
+        );
+    }
+}
+
+#[test]
+fn left_out_and_long_callees_do_not_affect_the_verdict() {
+    let paths = [Path::new("a.rs"), Path::new("b.rs")];
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let graph = build::build(
+        &paths,
+        &|i| {
+            if i == 0 {
+                Read::LeftOut(LeftOut::TooLarge)
+            } else {
+                Read::Text(format!("fn f() {{ {}(); }}", "x".repeat(257)))
+            }
+        },
+        "target",
+        build::Limits::default(),
+        &pool,
+    );
+    let result = run(&graph, Limits::default(), |_| panic!("outside class A"));
+    assert!(result.complete);
+    assert_eq!(
+        graph.left_out.iter().find(|(_, n)| *n == 1),
+        Some((LeftOut::TooLarge, 1))
+    );
+    assert_eq!(graph.long_names, 1);
+}
+
+fn syntax_fixture(path: &str, source: &str, matches: bool) {
+    let graph = graph(&[(path, source)], build::Limits::default());
+    let walk = walk::callers(&graph, "target", 2, walk::Limits::default());
+    let result = check(&graph, &walk, Limits::default(), |_| {
+        Read::Text(source.into())
+    });
+    assert_eq!(result.complete, !matches);
+    assert_eq!(
+        result.rows["syntax_error"],
+        Counts {
+            files: 1,
+            matched: usize::from(matches)
+        }
+    );
+    assert_eq!(graph.syntax_errors.len(), 1);
+    assert!(!graph.edges.is_empty());
+    assert!(graph.edges.keys().any(|key| key.name.as_str() == "formed"));
+}
+
+#[test]
+fn python_syntax_error_keeps_edges_and_matches() {
+    syntax_fixture("a.py", "def holder():\n    formed()\n    target(\n", true);
+}
+
+#[test]
+fn python_syntax_error_keeps_edges_without_a_match() {
+    syntax_fixture("a.py", "def holder():\n    formed()\n    other(\n", false);
+}
+
+#[test]
+fn rust_syntax_error_keeps_edges_and_matches() {
+    syntax_fixture("a.rs", "fn holder() { formed(); target( }", true);
+}
+
+#[test]
+fn rust_syntax_error_keeps_edges_without_a_match() {
+    syntax_fixture("a.rs", "fn holder() { formed(); other( }", false);
+}

@@ -2,6 +2,7 @@ use std::{fs, path::Path};
 
 use super::*;
 use crate::cmd::graph::build::{self, Limits};
+use crate::cmd::graph::{complete, walk};
 
 fn pool() -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new()
@@ -110,6 +111,23 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     let source =
         GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool()).unwrap();
     assert!(matches!(source.read(0), Read::Text(_)));
+    let graph = build::build(
+        &source.paths(),
+        &|i| source.read(i),
+        "target",
+        Limits {
+            parse_files: 0,
+            ..Limits::default()
+        },
+        &pool(),
+    );
     fs::remove_file(path).unwrap();
     assert_eq!(source.read(0), Read::LeftOut(LeftOut::Vanished));
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+        source.read(i)
+    });
+    assert!(!check.complete);
+    assert_eq!(check.rows["budget"].matched, 1);
+    assert_eq!(check.now_left_out, 1);
 }

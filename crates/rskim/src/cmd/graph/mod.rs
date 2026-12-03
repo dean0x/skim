@@ -2,7 +2,9 @@
 
 mod args;
 mod build;
+mod complete;
 mod read;
+mod walk;
 
 use std::time::Instant;
 
@@ -85,6 +87,27 @@ fn build_callers(flags: &args::CallerFlags<'_>) -> Result<Option<String>, UsageE
             graph.bytes_read_2,
             graph.peak_records,
             graph.max_calls,
+        )
+    });
+    let walk = walk::callers(&graph, flags.name, flags.depth, walk::Limits::default());
+    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+        source.read(i)
+    });
+    if let Some(notice) = check.notice() {
+        let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+    }
+    debug_line(|| {
+        format!(
+            "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} class_a={:?}",
+            check.complete,
+            walk.nodes_visited,
+            walk.edges_walked,
+            walk.hops.iter().map(|hop| hop.back_edges).sum::<usize>(),
+            check.pattern_bytes,
+            check.reread_bytes,
+            check.read_failed,
+            check.now_left_out,
+            check.rows,
         )
     });
     Ok(source.notice)

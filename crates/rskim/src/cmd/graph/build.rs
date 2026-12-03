@@ -18,7 +18,7 @@ use super::super::search::universe::{LeftOut, LeftOutCounts, Read};
 use super::{debug_line, debug_times};
 
 const GRAPH_PARSE_BUDGET_FILES: usize = 2_048;
-const GRAPH_PARSE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
+pub(super) const GRAPH_PARSE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 const MAX_CALLS_PER_FILE: usize = 20_000;
 const MAX_EDGES_TOTAL: usize = 1_048_576;
 
@@ -50,7 +50,7 @@ impl Default for Limits {
 pub(super) struct Name(Arc<str>);
 
 impl Name {
-    fn new(name: &str, limit: usize) -> Option<Self> {
+    pub(super) fn new(name: &str, limit: usize) -> Option<Self> {
         (name.len() <= limit.min(MAX_NAME_BYTES)).then(|| Self(Arc::from(name)))
     }
 
@@ -119,7 +119,6 @@ pub(super) struct Key {
 }
 
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read in B4"))]
 pub(super) struct Holder {
     pub(super) name: Name,
     pub(super) first_line: u32,
@@ -127,12 +126,14 @@ pub(super) struct Holder {
 }
 
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read in B4"))]
 pub(super) struct Edge {
     pub(super) file: usize,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) line: u32,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) column: u32,
     pub(super) holder: Option<Holder>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) definition: Option<u32>,
 }
 
@@ -144,7 +145,6 @@ pub(super) enum Reason {
 }
 
 impl Reason {
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) fn key(self) -> &'static str {
         match self {
             Self::Search(reason) => reason.key(),
