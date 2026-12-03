@@ -254,7 +254,7 @@ Skim counts the other shortest chains but does not list them. The count cap is 3
 
 #### Scope and completeness
 
-The graph uses the same file universe and root rules as [search](#code-search-skim-search). With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
+The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
 Skim uses a 32-file parse window and merges results in path order. The graph keeps at most 786,432 edge and task records in total. At the edge limit, it omits the whole file that exceeds the limit and all later parse jobs.
 

@@ -287,7 +287,7 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 | `lookup.def_text` | HARD | `[[lookup]]` | `skim search --def --json` exits 0 and reports `definitions.count = 1`, `definitions.at_least = false` and one site. The path and all three line numbers match the frozen site. The decoded `text` equals the pinned bytes, with line ends intact. The site has no `text_lines_hidden`. |
 | `refs.call_precision` | RATCHET | `[[refs]]` | of the occurrences labelled `call`, the share that are frozen calls (4 dp); no value when the output labels no `call` |
 | `roles.precision.<lang>` | RATCHET | role oracle (`rskim-oracle`) | of the `def`, `call` and `import` labels that the full lists of the `[[refs]]` and `[[clash]]` queries put on files of the language, the share whose line the role oracle lists for the same role and name (4 dp, pooled over the corpora). A label on a file outside the oracle universe counts as not confirmed. A language with no label has no value: at this commit `tsx`, `javascript` and `go` have none, because the four corpora give no labelled site in them |
-| `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET | calls that state their cost, except `[[lookup]]` | the median of each work counter (lower is better); no value while the output states no cost |
+| `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET | search calls that state their cost, except `[[lookup]]` | the median of each work counter (lower is better); no value while the output states no cost |
 | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO | `[[ident]]`, `[[concept]]` | output bytes of the `rg -nw` simulation (the search an agent types for a bare identifier): in total, and through the definition line. Recorded in `info.reference` of `report.json`, never gated |
 
 **Call holders.** `refs.call_holder` grades frozen call lines that search labels `call` in the oracle's six languages.
@@ -299,7 +299,7 @@ If the oracle finds no call to the query there, the site fails.
 
 Zero graded sites fail the check. `refs.calls_recall` covers absent occurrences and absent `call` labels.
 
-Lookup entries add only `lookup.def_text` to the gate. `results.unique_paths` also runs on the other tables.
+Lookup entries add only `lookup.def_text` to the gate. `results.unique_paths` runs on the other search tables, not on graph entries.
 A RATCHET row with no value is absent from the report values: it fails nothing, and `bless` does not record it.
 
 **The text universe.** One function, `text_universe` (`src/scoreboard/universe.rs`), gives the universe that
