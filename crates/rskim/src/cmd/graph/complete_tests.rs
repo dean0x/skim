@@ -211,7 +211,7 @@ fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
             ..at
         },
         |_| panic!("must not read"),
-        |_| panic!("must not compile"),
+        |_| -> Result<_, ()> { panic!("must not compile") },
     );
     assert!(!result.complete);
     assert_eq!(result.rows["budget"].matched, 2);
@@ -223,6 +223,59 @@ fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
 }
 
 #[test]
+fn a_pattern_at_the_cap_matches_whole_words_but_not_substrings() {
+    let planted = format!("n{:04x}_{:057x}", 1, 1);
+    let walk = Walk {
+        seed: &"s".repeat(64),
+        expanded_names: (1..MAX_PATTERN_BYTES / 64)
+            .map(|i| build::Name::new(&format!("n{i:04x}_{i:057x}"), 63).unwrap())
+            .collect(),
+        hops: Vec::new(),
+        nodes_visited: 0,
+        edges_walked: 0,
+    };
+    let files = [format!("({planted})"), format!("_{planted} {planted}é")];
+    let graph = omitted(&files.each_ref().map(String::len));
+    let result = check(&graph, &walk, Limits::default(), |i| {
+        Read::Text(files[i].clone())
+    });
+    assert_eq!(result.pattern_bytes, MAX_PATTERN_BYTES);
+    assert_eq!(result.notice(), None);
+    assert_eq!(
+        result.rows["budget"],
+        Counts {
+            files: 2,
+            matched: 1
+        }
+    );
+    assert!(!result.complete);
+}
+
+#[test]
+fn whole_word_matching_checks_unicode_neighbours_and_overlapping_names() {
+    let graph = omitted(&[0]);
+    let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    walk.expanded_names
+        .insert(build::Name::new("target_suffix", 13).unwrap());
+    walk.expanded_names
+        .insert(build::Name::new("target_suffix$tail", 18).unwrap());
+    for (text, matched) in [
+        ("éTarget étarget targeté", false),
+        ("_target target0 target\u{301}", false),
+        ("\u{200c}target target\u{203f}", false),
+        ("target_suffix0", false),
+        ("target_suffix", true),
+        ("target_suffix$tail", true),
+        ("💡target$", true),
+    ] {
+        let result = check(&graph, &walk, Limits::default(), |_| {
+            Read::Text(text.into())
+        });
+        assert_eq!(result.complete, !matched, "{text:?}");
+    }
+}
+
+#[test]
 fn a_matcher_compile_error_counts_every_file_and_only_reports_fixed_text() {
     let graph = omitted(&[1, 1]);
     let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
@@ -231,12 +284,7 @@ fn a_matcher_compile_error_counts_every_file_and_only_reports_fixed_text() {
         &walk,
         Limits::default(),
         |_| panic!("must not read"),
-        |_| {
-            Err(MatcherError::Invalid {
-                pattern: "never print this pattern".into(),
-                detail: "never print this error".into(),
-            })
-        },
+        |_| Err("never print this error"),
     );
     assert!(!result.complete);
     assert_eq!(result.rows["budget"].matched, 2);

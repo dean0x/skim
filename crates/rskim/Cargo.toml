@@ -42,7 +42,9 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 clap_complete = { workspace = true }
 memchr = "2.8.0"
+aho-corasick = "1.1"
 regex = { workspace = true }
+regex-syntax = "0.8"
 rusqlite = { workspace = true }
 colored = { workspace = true }
 indicatif = { workspace = true }

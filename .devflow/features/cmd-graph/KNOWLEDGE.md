@@ -120,7 +120,9 @@ complete is false when a walk bound or a holder name above 256 bytes hides an ed
 | B: cut in the walk | Names not expanded, node or edge cuts, or hidden long holders on a visited hop | Mark the answer incomplete without a match test. Count hidden edges by reason and hop. |
 | Outside coverage | Initial `left_out`, `not_code`, callers page cuts, text cuts, path chain count cap, and usage text that fails verification | Count or mark the omission, but do not change `complete`. |
 
-The class A matcher uses case-sensitive whole words. It includes the seed (`NAME` or B) even if no seed key exists.
+The class A matcher uses a case-sensitive literal trie with the same Unicode word boundary as `search -w`.
+The pattern byte count still charges the escapes and separators of a regex alternation.
+The matcher includes the seed (`NAME` or B) even if no seed key exists.
 It also includes the names of the keys that the walk expanded. It does not add A only because A is an endpoint.
 A re-read failure or a file that is now left out counts as a match for that file.
 A planned byte cut, pattern cut or matcher failure counts all class A files as matches. An actual byte cut counts that file and all remaining files.

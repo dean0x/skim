@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use regex_syntax::{is_meta_character, is_word_character};
+
 use super::build::{FileStamp, GRAPH_PARSE_BUDGET_BYTES, Graph};
 use super::walk::Walk;
-use crate::cmd::search::matcher::{CaseMode, Matcher, MatcherError, MatcherSpec, PatternKind};
 use crate::cmd::search::universe::{LeftOut, Read};
 
 const MAX_PATTERN_BYTES: usize = 512 * 1024;
@@ -102,10 +104,10 @@ fn class_a(graph: &Graph) -> impl Iterator<Item = (FileStamp, &'static str)> {
 }
 
 /// Include the requested name even when the parsed graph has no seed key.
-/// Escape each name before counting it. Keep the exact total even after the
-/// pattern can no longer fit, but do not retain its excess text.
-fn pattern(walk: &Walk<'_>, limit: usize) -> (String, usize) {
-    let mut pattern = String::new();
+/// Charge the escaped alternation as before, but compile the literal names.
+/// Count all names even when they no longer fit.
+fn pattern<'a>(walk: &'a Walk<'_>, limit: usize) -> (Vec<&'a str>, usize) {
+    let mut literals = Vec::new();
     let mut bytes = 0;
     let names = walk
         .expanded_names
@@ -113,17 +115,28 @@ fn pattern(walk: &Walk<'_>, limit: usize) -> (String, usize) {
         .map(|name| name.as_str())
         .filter(|name| *name != walk.seed);
     for (index, name) in std::iter::once(walk.seed).chain(names).enumerate() {
-        let escaped = regex::escape(name);
-        let separator = index > 0;
-        bytes += escaped.len() + usize::from(separator);
+        let escapes = name.chars().filter(|&c| is_meta_character(c)).count();
+        bytes += name.len() + escapes + usize::from(index > 0);
         if bytes <= limit {
-            if separator {
-                pattern.push('|');
-            }
-            pattern.push_str(&escaped);
+            literals.push(name);
         }
     }
-    (pattern, bytes)
+    (literals, bytes)
+}
+
+/// Check the characters outside each literal with the same Unicode word rule
+/// as search. Check overlaps so a rejected match cannot hide a longer one.
+fn whole_word(matcher: &AhoCorasick, line: &str) -> bool {
+    matcher.find_overlapping_iter(line).any(|site| {
+        // A nonempty UTF-8 literal cannot match inside a character. The same
+        // is not true of an empty literal, so check both boundaries.
+        line.get(..site.start())
+            .zip(line.get(site.end()..))
+            .is_some_and(|(before, after)| {
+                !before.chars().next_back().is_some_and(is_word_character)
+                    && !after.chars().next().is_some_and(is_word_character)
+            })
+    })
 }
 
 /// Re-read a file through the same read owner as the build. The injected
@@ -134,15 +147,21 @@ pub(super) fn check(
     limits: Limits,
     read: impl FnMut(usize) -> Read,
 ) -> Check {
-    check_with(graph, walk, limits, read, Matcher::new)
+    check_with(graph, walk, limits, read, |literals| {
+        // The sparse trie adds at most one state per literal byte, plus
+        // fixed states. The pattern cap bounds both state and pattern IDs.
+        AhoCorasick::builder()
+            .kind(Some(AhoCorasickKind::NoncontiguousNFA))
+            .build(literals)
+    })
 }
 
-fn check_with(
+fn check_with<E>(
     graph: &Graph,
     walk: &Walk<'_>,
     limits: Limits,
     read: impl FnMut(usize) -> Read,
-    compile: impl FnOnce(MatcherSpec<'_>) -> Result<Matcher, MatcherError>,
+    compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
 ) -> Check {
     let mut result = Check {
         complete: !walk.cut(),
@@ -165,19 +184,14 @@ fn check_with(
         result.count_all(Stop::PlannedByteCap);
         return result;
     }
-    let (pattern, bytes) = pattern(walk, limits.pattern_bytes);
+    let (literals, bytes) = pattern(walk, limits.pattern_bytes);
     result.pattern_bytes = bytes;
     if bytes > limits.pattern_bytes {
         result.count_all(Stop::PatternCap);
         return result;
     }
-    let Ok(matcher) = compile(MatcherSpec {
-        pattern: &pattern,
-        kind: PatternKind::Regex,
-        case: CaseMode::Sensitive,
-        word: true,
-    }) else {
-        // Never expose the pattern or details from MatcherError in a notice.
+    let Ok(matcher) = compile(literals) else {
+        // Never expose the names or the compile error in a notice.
         result.count_all(Stop::MatcherFailed);
         return result;
     };
@@ -189,7 +203,7 @@ fn reread(
     graph: &Graph,
     limit: usize,
     mut read: impl FnMut(usize) -> Read,
-    matcher: &Matcher,
+    matcher: &AhoCorasick,
     result: &mut Check,
 ) {
     let mut over_cap = 0;
@@ -206,7 +220,7 @@ fn reread(
                     over_cap = 1;
                     true
                 } else {
-                    text.lines().any(|line| matcher.is_match(line))
+                    text.lines().any(|line| whole_word(matcher, line))
                 }
             }
             Read::LeftOut(LeftOut::Unreadable) => {
