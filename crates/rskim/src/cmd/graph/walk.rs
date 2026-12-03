@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::build::{Edge, Graph, Holder, Key, Name, Namespace};
 
-const MAX_NAMES_PER_HOP: usize = 65_536;
-const MAX_NODES_VISITED: usize = 1_048_576;
-const MAX_EDGES_WALKED: usize = 1_048_576;
+const MAX_NAMES_PER_HOP: usize = 8_192;
+const MAX_NODES_VISITED: usize = 16_384;
+const MAX_EDGES_WALKED: usize = 32_768;
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {

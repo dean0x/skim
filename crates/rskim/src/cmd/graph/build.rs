@@ -18,9 +18,9 @@ use super::super::search::universe::{LeftOut, LeftOutCounts, Read};
 use super::{debug_line, debug_times};
 
 const GRAPH_PARSE_BUDGET_FILES: usize = 2_048;
-pub(super) const GRAPH_PARSE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
-const MAX_CALLS_PER_FILE: usize = 20_000;
-const MAX_EDGES_TOTAL: usize = 1_048_576;
+pub(super) const GRAPH_PARSE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CALLS_PER_FILE: usize = 8_192;
+const MAX_EDGES_TOTAL: usize = 524_288;
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {

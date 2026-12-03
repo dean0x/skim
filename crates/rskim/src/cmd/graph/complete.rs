@@ -7,7 +7,7 @@ use super::walk::Walk;
 use crate::cmd::search::matcher::{CaseMode, Matcher, MatcherError, MatcherSpec, PatternKind};
 use crate::cmd::search::universe::{LeftOut, Read};
 
-const MAX_PATTERN_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PATTERN_BYTES: usize = 512 * 1024;
 const MAX_COMPLETENESS_REREAD_BYTES: usize = GRAPH_PARSE_BUDGET_BYTES;
 
 #[derive(Clone, Copy)]
