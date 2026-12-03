@@ -516,6 +516,70 @@ calls = [
 split = "none"
 origin = "curated"
 
+# Call sites and holder spans come from git grep and a hand read at the pin.
+# The class A files have no whole-word match for the names expanded by G03 or G04.
+# For G05 they have 11 matching lines: one definition and ten comment lines.
+[[graph]]
+id = "skim-G03"
+op = "callers"
+query = "compute_stability"
+namespace = "fn"
+depth = 2
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 630, column = 21, callee = "compute_stability", family = "rust", namespace = "fn" }, holder = { name = "test_stability_empty", first_line = 629, last_line = 632, callable = true }, def_line = 186 },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 646, column = 21, callee = "compute_stability", family = "rust", namespace = "fn" }, holder = { name = "test_stability_moderate_for_max_churn_old_file", first_line = 635, last_line = 654, callable = true }, def_line = 186 },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 666, column = 21, callee = "compute_stability", family = "rust", namespace = "fn" }, holder = { name = "test_stability_recent_fix_lowers_score", first_line = 657, last_line = 670, callable = true }, def_line = 186 },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 461, column = 19, callee = "compute_stability", family = "rust", namespace = "fn" }, holder = { name = "compute_heatmap", first_line = 437, last_line = 541, callable = true } },
+    { key = { hop = 2, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 301, column = 21, callee = "compute_heatmap", family = "rust", namespace = "fn" }, holder = { name = "run_with_source", first_line = 282, last_line = 350, callable = true }, def_line = 437 },
+]
+
+# Each hop-1 call is in a Rust macro argument and gives no basis for assignment.
+[[graph]]
+id = "skim-G04"
+op = "callers"
+query = "format_duration_ms"
+namespace = "fn"
+depth = 2
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 398, column = 12, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "render_by_category", first_line = 376, last_line = 404, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 504, column = 12, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "render_by_original_cmd", first_line = 481, last_line = 510, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 1436, column = 19, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "test_format_duration_ms_sub_second", first_line = 1435, last_line = 1439, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 1437, column = 19, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "test_format_duration_ms_sub_second", first_line = 1435, last_line = 1439, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 1438, column = 19, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "test_format_duration_ms_sub_second", first_line = 1435, last_line = 1439, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 1443, column = 19, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "test_format_duration_ms_seconds", first_line = 1442, last_line = 1446, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 1444, column = 19, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "test_format_duration_ms_seconds", first_line = 1442, last_line = 1446, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 1445, column = 19, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "test_format_duration_ms_seconds", first_line = 1442, last_line = 1446, callable = true } },
+    { key = { hop = 2, path = "crates/rskim/src/cmd/stats.rs", line = 627, column = 4, callee = "render_by_category", family = "rust", namespace = "fn" }, holder = { name = "run_dashboard", first_line = 601, last_line = 638, callable = true }, def_line = 376 },
+    { key = { hop = 2, path = "crates/rskim/src/cmd/stats.rs", line = 630, column = 4, callee = "render_by_original_cmd", family = "rust", namespace = "fn" }, holder = { name = "run_dashboard", first_line = 601, last_line = 638, callable = true }, def_line = 481 },
+    { key = { hop = 2, path = "crates/rskim/src/cmd/stats.rs", line = 1312, column = 8, callee = "render_by_original_cmd", family = "rust", namespace = "fn" }, holder = { name = "test_render_by_original_cmd_truncation", first_line = 1301, last_line = 1324, callable = true }, def_line = 481 },
+    { key = { hop = 2, path = "crates/rskim/src/cmd/stats.rs", line = 1330, column = 8, callee = "render_by_original_cmd", family = "rust", namespace = "fn" }, holder = { name = "test_render_by_original_cmd_empty", first_line = 1327, last_line = 1336, callable = true }, def_line = 481 },
+]
+
+[[graph]]
+id = "skim-G05"
+op = "callers"
+query = "run_parsed_command"
+namespace = "fn"
+depth = 1
+complete = false
+exit = 0
+edges = [
+    { key = { hop = 1, path = "crates/rskim/src/cmd/build/cargo.rs", line = 101, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_fmt", first_line = 93, last_line = 110, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/build/cargo.rs", line = 141, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_with_json_format", first_line = 128, last_line = 150, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/build/gradle.rs", line = 36, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run", first_line = 30, last_line = 45, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/build/make.rs", line = 45, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run", first_line = 40, last_line = 54, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/build/maven.rs", line = 35, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run", first_line = 29, last_line = 44, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/build/tsc.rs", line = 36, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run", first_line = 31, last_line = 45, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/git/commit.rs", line = 65, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_commit", first_line = 47, last_line = 78, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/git/fetch.rs", line = 40, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_fetch", first_line = 22, last_line = 52, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/git/push.rs", line = 83, column = 4, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_push", first_line = 54, last_line = 95, callable = true } },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/git/status.rs", line = 163, column = 11, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_status", first_line = 94, last_line = 181, callable = true } },
+]
+
 # Plain-word queries with the files that hold the answer (meaning-1 and meaning-2
 # of the same query set, each file checked at b8a0a79). The relevance regex was
 # written from the source before any skim run.
