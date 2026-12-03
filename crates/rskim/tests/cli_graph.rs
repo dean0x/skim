@@ -1,4 +1,4 @@
-//! End-to-end contracts for `skim graph callers`.
+//! End-to-end contracts for `skim graph callers` and `skim graph path`.
 
 mod common;
 
@@ -174,6 +174,49 @@ fn invalid_callers_arguments_print_only_the_graph_usage_error() {
         assert_eq!(run.code, 2, "{args:?}: {run:?}");
         assert_eq!(run.stdout, "", "{args:?}");
         assert_eq!(run.stderr, format!("skim graph: {expected}\n"), "{args:?}");
+    }
+}
+
+#[test]
+fn invalid_path_arguments_print_only_the_graph_usage_error() {
+    let repo = SearchRepo::new();
+    let long = "é".repeat(129);
+    let invalid_name = "NAME must be a bare identifier of at most 256 bytes";
+    for (args, expected) in [
+        (&["path"][..], "path needs two names: A B"),
+        (&["path", "a"][..], "path needs two names: A B"),
+        (&["path", "a", "b", "c"][..], "path takes two names: A B"),
+        (&["path", "a.b", "b"][..], invalid_name),
+        (&["path", "a", &long][..], invalid_name),
+        (
+            &["path", "a", "b!"][..],
+            "drop the ! from NAME; macro calls are listed with namespace macro",
+        ),
+        (
+            &["path", "$a", "$a"][..],
+            "path needs two different names; run skim graph callers '$a' --depth 3",
+        ),
+        (
+            &["path", "a", "b", "--depth"][..],
+            "--depth does not apply to path",
+        ),
+        (
+            &["path", "a", "b", "--limit=1"][..],
+            "--limit does not apply to path",
+        ),
+        (
+            &["path", "a", "b", "--offset", "0"][..],
+            "--offset does not apply to path",
+        ),
+    ] {
+        let diagnostic = format!("skim graph: {expected}\n");
+        let text = repo.graph(args);
+        assert_eq!(text.code, 2, "{args:?}: {text:?}");
+        assert_eq!(text.stdout, "", "{args:?}");
+        assert_eq!(text.stderr, diagnostic, "{args:?}");
+        let machine = repo.graph(&[&["path", "--json"], &args[1..]].concat());
+        assert_eq!(machine.json(2), json!({"error": expected}), "{args:?}");
+        assert_eq!(machine.stderr, diagnostic, "{args:?}");
     }
 }
 
@@ -363,11 +406,9 @@ fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
          complete: true\n"
     );
 
-    let json = repo.graph(&["path", "start", "target", "--json"]);
-    assert_eq!(json.code, 0, "{json:?}");
-    assert_eq!(json.stdout.lines().count(), 1);
-    assert!(json.stderr.is_empty(), "{json:?}");
-    let json: Value = serde_json::from_str(&json.stdout).unwrap();
+    let run = repo.graph(&["path", "start", "target", "--json"]);
+    let json = run.json(0);
+    assert_eq!(run.stderr, "");
     assert_eq!(json["version"], 1);
     assert_eq!(json["op"], "path");
     assert_eq!(json["complete"], true);
@@ -402,38 +443,183 @@ fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
 }
 
 #[test]
-fn path_distinguishes_no_chain_from_an_incomplete_walk() {
+fn path_prefers_the_first_path_then_line_at_the_start_end() {
+    // The first chain from the target end is the second from the start end.
+    let start = "fn start() { beta(); }\nfn start() { alpha(); }\n";
+    for first in ["a.rs", "b.rs"] {
+        let repo = SearchRepo::new();
+        repo.write("a.rs", "fn alpha() { target(); }\n");
+        repo.write("z.rs", "fn beta() { target(); }\n");
+        if first == "a.rs" {
+            repo.write(first, format!("fn alpha() {{ target(); }}\n\n{start}"));
+        } else {
+            repo.write(first, "\n\nfn start() { beta(); }\n");
+            repo.write("c.rs", "fn start() { alpha(); }\n");
+        }
+        let text = repo.graph(&["path", "start", "target"]);
+        assert_eq!(text.code, 0, "{text:?}");
+        assert_eq!(text.stderr, "");
+        assert_eq!(
+            text.stdout,
+            format!(
+                "path: rust fn start -> target (2 hops, name_only)\n\
+                 {first}:3: [start] (name_only) fn start() {{ beta(); }}\n\
+                 z.rs:1: [beta] (name_only) fn beta() {{ target(); }}\n\
+                 other shortest chains: 1\n\
+                 complete: true\n"
+            )
+        );
+        let run = repo.graph(&["path", "start", "target", "--json"]);
+        let value = run.json(0);
+        assert_eq!(run.stderr, "");
+        assert_eq!(value["chain"].as_array().unwrap().len(), 2);
+        for (edge, (path, line, callee)) in value["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip([(first, 3, "beta"), ("z.rs", 1, "target")])
+        {
+            assert_eq!(edge["path"], path);
+            assert_eq!(edge["line"], line);
+            assert_eq!(edge["callee"], callee);
+        }
+        assert_eq!(value["other_chains"], 1, "{first}");
+        assert_eq!(value["other_chains_capped"], false);
+        assert_eq!(value["chain_name_only"], true);
+        assert_eq!(value["complete"], true);
+    }
+}
+
+#[test]
+fn path_finds_three_hops_but_reports_a_complete_miss_at_four() {
     let repo = SearchRepo::new();
-    repo.write("a.rs", "fn start() {}\nfn target() {}\n");
-    let empty = repo.graph(&["path", "start", "target", "--json"]);
-    assert_eq!(empty.code, 1, "{empty:?}");
-    assert_eq!(
-        empty.stderr,
-        "skim graph: no chain from \"start\" to \"target\" within 3 hops in 1 parsed files (1 and 1 definitions)\n"
+    repo.write(
+        "a.rs",
+        "fn target() {}\nfn one() { target(); }\nfn two() { one(); }\nfn three() { two(); }\nfn four() { three(); }\n",
     );
-    let json: Value = serde_json::from_str(&empty.stdout).unwrap();
-    assert_eq!(json["complete"], true);
-    assert_eq!(json["chain"], json!([]));
-    assert_eq!(json["nodes"], json!([]));
-    assert_eq!(json["cost"]["chains_counted"], 0);
-
-    repo.write("b.rs", format!("fn {}() {{ target(); }}", "x".repeat(257)));
-    let missing = repo.graph(&["path", "start", "target"]);
-    assert_eq!(missing.code, 1, "{missing:?}");
-    assert_eq!(missing.stdout, "complete: false\n");
-    let coverage = "skim graph: coverage: complete false; hop 1: 0 names not expanded; 1 edges hidden (names 0, nodes 0, edges 0, long holders 1) — use --root to narrow the graph\n";
-    assert_eq!(missing.stderr, coverage);
-
-    repo.write("a.rs", "fn start() { target(); }\n");
-    let found = repo.graph(&["path", "start", "target"]);
+    let found = repo.graph(&["path", "three", "target"]);
     assert_eq!(found.code, 0, "{found:?}");
-    assert!(
-        found
-            .stdout
-            .starts_with("path: rust fn start -> target (1 hop, name_only)\n")
+    assert_eq!(found.stderr, "");
+    assert_eq!(
+        found.stdout,
+        "path: rust fn three -> target (3 hops, assigned)\n\
+         a.rs:4: [three] (def 3) fn three() { two(); }\n\
+         a.rs:3: [two] (def 2) fn two() { one(); }\n\
+         a.rs:2: [one] (def 1) fn one() { target(); }\n\
+         other shortest chains: 0\n\
+         complete: true\n"
     );
-    assert!(found.stdout.ends_with("complete: false\n"));
-    assert_eq!(found.stderr, coverage);
+    let note = "no chain from \"four\" to \"target\" within 3 hops in 1 parsed files (1 and 1 definitions)";
+    let missing = repo.graph(&["path", "four", "target"]);
+    assert_eq!(missing.code, 1, "{missing:?}");
+    assert_eq!(missing.stdout, "complete: true\n");
+    assert_eq!(missing.stderr, format!("skim graph: {note}\n"));
+    let run = repo.graph(&["path", "four", "target", "--json"]);
+    let value = run.json(1);
+    assert_eq!(run.stderr, missing.stderr);
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["chain"], json!([]));
+    assert_eq!(value["nodes"], json!([]));
+    assert_eq!(value["hops"].as_array().unwrap().len(), 3);
+    assert_eq!(value["notices"], json!([note]));
+}
+
+#[test]
+fn path_checks_a_whole_word_of_an_expanded_intermediate_name() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn bridge() { target(); }\nfn start() { bridge(); }\n",
+    );
+    // Keep this file above the per-file parse cap but inside the universe.
+    let large_comment = "x".repeat(1 << 20);
+    for (word, complete, matched) in [("bridge", false, 1), ("bridge_v2 start", true, 0)] {
+        repo.write("cut.rs", format!("// {word}\n// {large_comment}\n"));
+        let run = repo.graph(&["path", "start", "target", "--json"]);
+        let value = run.json(0);
+        assert_eq!(value["complete"], complete, "{word}");
+        assert_eq!(value["parse"]["unparsed"], json!({"parse_cap":1}));
+        assert_eq!(
+            value["bounds"]["class_a"],
+            json!({"parse_cap":{"files":1,"matched":matched}})
+        );
+        assert_eq!(value["chain"].as_array().unwrap().len(), 2);
+        assert_eq!(value["chain"][0]["callee"], "bridge");
+        assert_eq!(value["chain"][1]["callee"], "target");
+        let note = format!(
+            "coverage: complete {complete}; parse_cap: 1 files, {matched} matched — use --root to narrow the graph"
+        );
+        assert_eq!(value["notices"], json!([note]));
+        assert_eq!(run.stderr, format!("skim graph: {note}\n"));
+    }
+}
+
+#[test]
+fn path_counts_a_walk_cut_with_or_without_a_chain() {
+    use std::fmt::Write as _;
+
+    let repo = SearchRepo::new();
+    // Produce one name past the 8,192-name walk cap. Split the holders
+    // across files so neither file reaches the call count or byte cap.
+    for range in [0..4096, 4096..8193] {
+        let path = format!("holders{}.rs", range.start);
+        let mut source = String::new();
+        for n in range {
+            writeln!(source, "fn holder{n:04}() {{ target(); }}").unwrap();
+        }
+        repo.write(&path, source);
+    }
+    repo.write(
+        "a.rs",
+        "fn start() { holder0000(); }\nfn cut() { holder8192(); }\n",
+    );
+    let note = "coverage: complete false; hop 2: 1 names not expanded; 1 edges hidden (names 1, nodes 0, edges 0, long holders 0) — use --root to narrow the graph";
+    let found = "path: rust fn start -> target (2 hops, name_only)\n\
+                 a.rs:1: [start] (name_only) fn start() { holder0000(); }\n\
+                 holders0.rs:1: [holder0000] (name_only) fn holder0000() { target(); }\n\
+                 other shortest chains: 0\n\
+                 complete: false\n";
+    for (from, code, hops, stdout) in [("cut", 1, 0, "complete: false\n"), ("start", 0, 2, found)] {
+        let text = repo.graph(&["path", from, "target"]);
+        assert_eq!(text.code, code, "{text:?}");
+        assert_eq!(text.stdout, stdout);
+        assert_eq!(text.stderr, format!("skim graph: {note}\n"));
+        let run = repo.graph(&["path", from, "target", "--json"]);
+        let value = run.json(code);
+        assert_eq!(run.stderr, text.stderr);
+        assert_eq!(value["chain"].as_array().unwrap().len(), hops);
+        assert_eq!(value["complete"], false);
+        assert_eq!(value["bounds"]["names_not_expanded"], 1);
+        assert_eq!(value["bounds"]["hidden_names"], 1);
+        assert_eq!(value["bounds"]["class_a"], json!({}));
+        assert_eq!(value["hops"][1]["hidden"], if code == 0 { 1 } else { 2 });
+        assert_eq!(value["notices"], json!([note]));
+    }
+}
+
+#[test]
+fn a_long_holder_on_an_intermediate_hop_makes_the_path_incomplete() {
+    let repo = SearchRepo::new();
+    let long = "x".repeat(257);
+    repo.write(
+        "a.rs",
+        "fn bridge() { target(); }\nfn start() { bridge(); }\n",
+    );
+    repo.write("b.rs", format!("fn {long}() {{ bridge(); }}\n"));
+    let run = repo.graph(&["path", "start", "target", "--json"]);
+    let value = run.json(0);
+    assert_eq!(value["complete"], false);
+    assert_eq!(value["bounds"]["hidden_long_holders"], 1);
+    assert_eq!(value["hops"][0]["hidden_long_holders"], 0);
+    assert_eq!(value["hops"][1]["hidden_long_holders"], 1);
+    assert_eq!(value["hops"][1]["total"], 2);
+    assert_eq!(value["chain"].as_array().unwrap().len(), 2);
+    assert_eq!(value["chain"][0]["holder"]["name"], "start");
+    assert_eq!(value["chain"][1]["holder"]["name"], "bridge");
+    let note = "coverage: complete false; hop 2: 0 names not expanded; 1 edges hidden (names 0, nodes 0, edges 0, long holders 1) — use --root to narrow the graph";
+    assert_eq!(value["notices"], json!([note]));
+    assert_eq!(run.stderr, format!("skim graph: {note}\n"));
+    assert!(!run.stdout.contains(&long));
 }
 
 #[cfg(unix)]
@@ -445,7 +631,11 @@ fn path_only_changes_its_exit_code_for_a_closed_stdout() {
     let args = ["path", "missing", "target"];
     let open = repo.graph(&args);
     assert_eq!(open.code, 1, "{open:?}");
-    assert!(open.stderr.contains("no chain from"), "{open:?}");
+    assert_eq!(open.stdout, "complete: true\n");
+    assert_eq!(
+        open.stderr,
+        "skim graph: no chain from \"missing\" to \"target\" within 3 hops in 0 parsed files (0 and 0 definitions)\n"
+    );
     for stdout in [false, true] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
@@ -461,18 +651,12 @@ fn path_only_changes_its_exit_code_for_a_closed_stdout() {
             Some(if stdout { 141 } else { 1 }),
             "{result:?}"
         );
-        if !stdout {
-            assert_eq!(result.stdout, open.stdout.as_bytes());
+        if stdout {
+            assert_eq!(result.stderr, open.stderr.as_bytes());
+        } else {
+            assert_eq!(result.stdout, b"complete: true\n");
         }
     }
-    let invalid = repo.graph(&["path", "target", "target"]);
-    assert_eq!(invalid.code, 2, "{invalid:?}");
-    assert!(invalid.stdout.is_empty(), "{invalid:?}");
-    assert!(
-        invalid
-            .stderr
-            .contains("skim graph callers target --depth 3")
-    );
 }
 
 #[cfg(unix)]

@@ -1,4 +1,4 @@
-//! Trust-boundary contracts for `skim graph callers`.
+//! Trust-boundary contracts for `skim graph callers` and `skim graph path`.
 
 mod common;
 
@@ -11,6 +11,24 @@ use serde_json::{Value, json};
 const CALL: &str = "fn caller() { target(); }\n";
 const EDGE: &str = "ok.rs:1: [caller] (name_only) fn caller() { target(); }";
 const QUERY: &[&str] = &["callers", "target", "--json"];
+const PATH_QUERY: &[&str] = &["path", "caller", "target", "--json"];
+const PATH_TEXT: &[&str] = &["path", "caller", "target"];
+const PATH_FOUND: &str = "path: rust fn caller -> target (1 hop, name_only)\n\
+                          ok.rs:1: [caller] (name_only) fn caller() { target(); }\n\
+                          other shortest chains: 0\n\
+                          complete: true\n";
+
+fn assert_caller_path(value: &Value) {
+    let chain = value["chain"].as_array().unwrap();
+    assert_eq!(chain.len(), 1);
+    assert_eq!(chain[0]["path"], "ok.rs");
+    assert_eq!(chain[0]["line"], 1);
+    assert_eq!(chain[0]["holder"]["name"], "caller");
+    assert_eq!(chain[0]["callee"], "target");
+    assert_eq!(chain[0]["text"], CALL.trim_end());
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["other_chains"], 0);
+}
 
 fn paths(value: &Value) -> Vec<&str> {
     value["edges"]
@@ -27,23 +45,19 @@ fn a_repository_without_head_does_not_fall_back_to_a_walk() {
     repo.write("src/visible.rs", CALL);
     repo.track_all();
     fs::remove_file(repo.root().join(".git/HEAD")).unwrap();
-    let text = repo.graph(&["callers", "target", "--root", "src"]);
-    assert_eq!(text.code, 2, "{text:?}");
-    assert!(text.stdout.is_empty(), "{text:?}");
-    let error = text
-        .stderr
-        .strip_prefix("skim graph: cannot read the repository")
-        .unwrap();
-    assert!(
-        error.contains("HEAD") && !error.contains("skim search"),
-        "{text:?}"
-    );
-    let run = repo.graph(&["callers", "target", "--root", "src", "--json"]);
-    assert_eq!(
-        run.json(2),
-        json!({"error": text.stderr.trim_end().strip_prefix("skim graph: ").unwrap()})
-    );
-    assert_eq!(run.stderr, text.stderr);
+    for op in [&["callers", "target"][..], PATH_TEXT] {
+        let args = [op, &["--root", "src"]].concat();
+        let text = repo.graph(&args);
+        assert_eq!(text.code, 2, "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        let error = text.stderr.strip_prefix("skim graph: ").unwrap();
+        let error = error.strip_suffix('\n').unwrap();
+        assert!(error.starts_with("cannot read the repository"), "{text:?}");
+        assert!(error.contains("HEAD") && !error.contains('\n'), "{text:?}");
+        let run = repo.graph(&[args.as_slice(), &["--json"]].concat());
+        assert_eq!(run.json(2), json!({"error": error}));
+        assert_eq!(run.stderr, text.stderr);
+    }
 }
 
 #[cfg(unix)]
@@ -55,30 +69,42 @@ fn a_tracked_path_with_an_external_parent_or_final_link_is_not_read() {
     repo.write("ok.rs", CALL);
     repo.write("parent/held.rs", CALL);
     repo.write("last.rs", CALL);
-    repo.track_all();
     let outside = tempfile::tempdir().unwrap();
-    fs::write(
-        outside.path().join("held.rs"),
-        "fn outside_name() { target(); }\n",
-    )
-    .unwrap();
+    let held = outside.path().join("held.rs");
+    fs::write(&held, "fn outside_name() { target(); }\n").unwrap();
+    symlink(&held, repo.root().join("indexed.rs")).unwrap();
+    repo.track_all();
     fs::remove_dir_all(repo.root().join("parent")).unwrap();
     fs::remove_file(repo.root().join("last.rs")).unwrap();
     symlink(outside.path(), repo.root().join("parent")).unwrap();
-    symlink(outside.path().join("held.rs"), repo.root().join("last.rs")).unwrap();
+    symlink(&held, repo.root().join("last.rs")).unwrap();
 
-    let run = repo.graph(QUERY);
-    let value = run.json(0);
-    assert_eq!(paths(&value), ["ok.rs"]);
-    assert_eq!(value["left_out"]["outside_root"], 1);
-    assert_eq!(value["left_out"]["symlink"], 1);
+    let note = "coverage: complete true; outside_root: 1 files left out; symlink: 2 files left out — use --root to narrow the graph";
+    for args in [QUERY, PATH_QUERY] {
+        let run = repo.graph(args);
+        let value = run.json(0);
+        if args == PATH_QUERY {
+            assert_caller_path(&value);
+        } else {
+            assert_eq!(paths(&value), ["ok.rs"]);
+        }
+        assert_eq!(value["left_out"]["outside_root"], 1);
+        assert_eq!(value["left_out"]["symlink"], 2);
+        assert_eq!(value["complete"], true);
+        assert_eq!(value["notices"], json!([note]));
+        assert_eq!(run.stderr, format!("skim graph: {note}\n"));
+        assert!(!run.stdout.contains("outside_name"));
+    }
+    let miss = repo.graph(&["path", "outside_name", "target", "--json"]);
+    let value = miss.json(1);
+    let absent = "no chain from \"outside_name\" to \"target\" within 3 hops in 1 parsed files (0 and 0 definitions)";
+    assert_eq!(value["chain"], json!([]));
     assert_eq!(value["complete"], true);
-    assert!(!run.stdout.contains("outside_name") && !run.stderr.contains("outside_name"));
-    assert!(
-        run.stderr.contains("outside_root: 1 files left out"),
-        "{run:?}"
+    assert_eq!(value["notices"], json!([note, absent]));
+    assert_eq!(
+        miss.stderr,
+        format!("skim graph: {note}\nskim graph: {absent}\n")
     );
-    assert!(run.stderr.contains("symlink: 1 files left out"), "{run:?}");
 }
 
 #[cfg(unix)]
@@ -96,20 +122,26 @@ fn a_tracked_code_path_replaced_by_a_fifo_is_counted_and_does_not_block() {
     let path = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: The NUL-terminated path lives through the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let output = common::run_bounded(repo.std_graph_command(QUERY));
-    let run = Run {
-        code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8(output.stdout).unwrap(),
-        stderr: String::from_utf8(output.stderr).unwrap(),
-    };
-    let value = run.json(0);
-    assert_eq!(paths(&value), ["ok.rs"]);
-    assert_eq!(value["left_out"]["unreadable"], 1);
-    assert_eq!(value["complete"], true);
-    assert_eq!(
-        run.stderr,
-        "skim graph: coverage: complete true; unreadable: 1 files left out — use --root to narrow the graph\n"
-    );
+    let note =
+        "coverage: complete true; unreadable: 1 files left out — use --root to narrow the graph";
+    for args in [QUERY, PATH_QUERY] {
+        let output = common::run_bounded(repo.std_graph_command(args));
+        let run = Run {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        };
+        let value = run.json(0);
+        if args == PATH_QUERY {
+            assert_caller_path(&value);
+        } else {
+            assert_eq!(paths(&value), ["ok.rs"]);
+        }
+        assert_eq!(value["left_out"]["unreadable"], 1);
+        assert_eq!(value["complete"], true);
+        assert_eq!(value["notices"], json!([note]));
+        assert_eq!(run.stderr, format!("skim graph: {note}\n"));
+    }
 }
 
 #[test]
@@ -423,23 +455,74 @@ fn unusual_paths_are_quoted_in_rows_and_root_notices() {
     assert_eq!(value["edges"][1]["path_lossy"], false);
 }
 
+#[cfg(unix)]
+#[test]
+fn path_escapes_controls_in_chain_hops_but_preserves_json_names_and_text() {
+    let repo = SearchRepo::new();
+    let path = "a\u{1b}\r\u{202e}\u{7f}.sh";
+    let name = "alpha_\u{202e}\u{7f}";
+    let text = "target # A\u{1b}[2J\rB\u{202e}C\u{7f}D";
+    repo.write(
+        path,
+        format!("caller() {{\n  {name}\n}}\n{name}() {{\n  {text}\n}}\n"),
+    );
+    let quoted = r#""a\033\r\342\200\256\177.sh""#;
+    let escaped = r"alpha_\u{202e}\x7F";
+    let run = repo.graph(PATH_TEXT);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stderr, "");
+    assert_eq!(
+        run.stdout,
+        format!(
+            "path: bash fn caller -> target (2 hops, name_only)\n\
+             {quoted}:2: [caller] (name_only) {escaped}\n\
+             {quoted}:5: [{escaped}] (name_only) target # A\\x1B[2J\\x0DB\\u{{202e}}C\\x7FD\n\
+             other shortest chains: 0\n\
+             complete: true\n"
+        )
+    );
+    let run = repo.graph(PATH_QUERY);
+    let value = run.json(0);
+    assert_eq!(run.stderr, "");
+    let chain = value["chain"].as_array().unwrap();
+    assert_eq!(chain.len(), 2);
+    for (hop, (line, holder, callee, source)) in chain.iter().zip([
+        (2, "caller", name, format!("  {name}")),
+        (5, name, "target", format!("  {text}")),
+    ]) {
+        assert_eq!(hop["path"], quoted);
+        assert_eq!(hop["path_lossy"], false);
+        assert_eq!(hop["line"], line);
+        assert_eq!(hop["holder"]["name"], holder);
+        assert_eq!(hop["callee"], callee);
+        assert_eq!(hop["text"], source);
+        assert_eq!(hop["truncated_bytes"], 0);
+    }
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["notices"], json!([]));
+}
+
 #[test]
 fn user_arguments_cannot_add_lines_or_control_bytes_to_diagnostics() {
     let repo = SearchRepo::new();
     let control = "\n\u{1b}[2J\r\u{202e}\u{7f}";
     let flag = format!("--bad{control}");
-    let run = repo.graph(&["callers", "target", "--json", &flag]);
     let error = r#"unknown flag "--bad\n\u{1b}[2J\r\u{202e}\u{7f}"; run skim graph --help"#;
-    assert_eq!(run.json(2), json!({"error":error}));
-    assert_eq!(run.stderr, format!("skim graph: {error}\n"));
+    for args in [QUERY, PATH_QUERY] {
+        let run = repo.graph(&[args, &[&flag]].concat());
+        assert_eq!(run.json(2), json!({"error":error}));
+        assert_eq!(run.stderr, format!("skim graph: {error}\n"));
+    }
     let name = format!("target{control}");
-    let run = repo.graph(&["callers", &name]);
-    assert_eq!(run.code, 2, "{run:?}");
-    assert_eq!(run.stdout, "");
-    assert_eq!(
-        run.stderr,
-        "skim graph: NAME must be a bare identifier of at most 256 bytes\n"
-    );
+    for args in [&["callers", &name][..], &["path", "caller", &name]] {
+        let run = repo.graph(args);
+        assert_eq!(run.code, 2, "{run:?}");
+        assert_eq!(run.stdout, "");
+        assert_eq!(
+            run.stderr,
+            "skim graph: NAME must be a bare identifier of at most 256 bytes\n"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -455,49 +538,67 @@ fn marker_stub(dir: &Path, name: &str) {
 }
 
 #[cfg(unix)]
+fn checked_marker_stubs(bin: &Path) {
+    fs::create_dir(bin).unwrap();
+    for name in ["git", "graph"] {
+        marker_stub(bin, name);
+        let check = std::process::Command::new(bin.join(name))
+            .env("GRAPH_PROBE_DIR", bin)
+            .current_dir(bin)
+            .output()
+            .unwrap();
+        assert_eq!(check.status.code(), Some(77));
+        assert_eq!(check.stdout, b"unexpected stub output\n");
+        fs::remove_file(bin.join(format!("{name}.ran"))).unwrap();
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn graph_uses_no_external_git_or_graph_even_with_passthrough() {
     let repo = SearchRepo::new();
     repo.write("ok.rs", CALL);
     repo.track_all();
-    let bin = tempfile::tempdir().unwrap();
-    for name in ["git", "graph"] {
-        marker_stub(bin.path(), name);
-        let marker = bin.path().join(format!("{name}.ran"));
-        let check = std::process::Command::new(bin.path().join(name))
-            .env("GRAPH_PROBE_DIR", bin.path())
-            .current_dir(bin.path())
-            .output()
-            .unwrap();
-        assert_eq!(check.status.code(), Some(77));
-        assert_eq!(check.stdout, b"unexpected stub output\n");
-        fs::remove_file(marker).unwrap();
-    }
+    let bin = repo.home().join("stubs");
+    checked_marker_stubs(&bin);
     for (pass, args) in [
         ("0", &["graph", "callers", "target"][..]),
         ("0", &["graph", "callers", "target", "--json"][..]),
         ("1", &["graph", "callers", "target"][..]),
         ("0", &["--passthrough", "graph", "callers", "target"][..]),
+        ("1", &["graph", "path", "caller", "target"][..]),
+        (
+            "0",
+            &[
+                "--passthrough",
+                "graph",
+                "path",
+                "caller",
+                "target",
+                "--json",
+            ][..],
+        ),
     ] {
         let run = finish(
             repo.skim()
-                .env("PATH", common::stub_path(bin.path()))
-                .env("GRAPH_PROBE_DIR", bin.path())
+                .env("PATH", common::stub_path(&bin))
+                .env("GRAPH_PROBE_DIR", &bin)
                 .env("SKIM_PASSTHROUGH", pass)
                 .args(args),
         );
         assert_eq!(run.code, 0, "{args:?}: {run:?}");
-        if args.contains(&"--json") {
-            assert_eq!(paths(&run.json(0)), ["ok.rs"]);
-        } else {
-            assert_eq!(
+        match (args.contains(&"path"), args.contains(&"--json")) {
+            (true, true) => assert_caller_path(&run.json(0)),
+            (true, false) => assert_eq!(run.stdout, PATH_FOUND),
+            (false, true) => assert_eq!(paths(&run.json(0)), ["ok.rs"]),
+            (false, false) => assert_eq!(
                 run.lines(),
                 ["hop 1: rust fn target", EDGE, "complete: true"]
-            );
+            ),
         }
         assert!(run.stderr.is_empty(), "{run:?}");
         for name in ["git.ran", "graph.ran"] {
-            assert!(!bin.path().join(name).exists(), "{args:?} ran {name}");
+            assert!(!bin.join(name).exists(), "{args:?} ran {name}");
         }
     }
 }
@@ -547,12 +648,36 @@ fn graph_does_not_write_files_or_record_analytics() {
     };
     let before_rows = rows();
     assert!(before_rows > 0, "the control run did not enable analytics");
+    #[cfg(unix)]
+    let bin = {
+        let bin = repo.home().join("stubs");
+        checked_marker_stubs(&bin);
+        bin
+    };
     let snapshot = || [tree(repo.root()), tree(repo.home())];
     let before = snapshot();
-    let run = finish(analytics().arg("graph").args(QUERY));
-    assert_eq!(paths(&run.json(0)), ["ok.rs"]);
-    assert_eq!(snapshot(), before);
-    assert_eq!(rows(), before_rows);
+    for args in [QUERY, PATH_TEXT, PATH_QUERY] {
+        let mut cmd = analytics();
+        #[cfg(unix)]
+        cmd.env("PATH", common::stub_path(&bin))
+            .env("GRAPH_PROBE_DIR", &bin);
+        let run = finish(cmd.arg("graph").args(args));
+        assert_eq!(run.code, 0, "{args:?}: {run:?}");
+        assert_eq!(run.stderr, "", "{args:?}");
+        if args == PATH_TEXT {
+            assert_eq!(run.stdout, PATH_FOUND);
+        } else if args == PATH_QUERY {
+            assert_caller_path(&run.json(0));
+        } else {
+            assert_eq!(paths(&run.json(0)), ["ok.rs"]);
+        }
+        #[cfg(unix)]
+        for marker in ["git.ran", "graph.ran"] {
+            assert!(!bin.join(marker).exists(), "{args:?} ran {marker}");
+        }
+        assert_eq!(snapshot(), before, "{args:?}");
+        assert_eq!(rows(), before_rows, "{args:?}");
+    }
 }
 
 /// Capture the contents as well as the paths. Do not follow links.
