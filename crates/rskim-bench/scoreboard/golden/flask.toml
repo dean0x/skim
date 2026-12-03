@@ -472,6 +472,22 @@ edges = [
     { key = { hop = 1, path = "tests/test_helpers.py", line = 77, column = 21, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "test_static_file", first_line = 44, last_line = 82, callable = true } },
 ]
 
+# Path from whole-word git grep and a hand read at 7374c85d.
+# G02 supplies the reverse closure. Only logger calls a first-hop holder.
+[[graph]]
+id = "flask-G05"
+op = "path"
+query = "logger"
+target = "has_level_handler"
+complete = true
+exit = 0
+chains = [
+  [
+    { key = { hop = 2, path = "src/flask/sansio/app.py", line = 464, column = 15, callee = "create_logger", family = "python", namespace = "fn" }, holder = { name = "logger", first_line = 440, last_line = 464, callable = true } },
+    { key = { hop = 1, path = "src/flask/logging.py", line = 76, column = 11, callee = "has_level_handler", family = "python", namespace = "fn" }, holder = { name = "create_logger", first_line = 58, last_line = 79, callable = true }, def_line = 31 },
+  ],
+]
+
 # Plain-word queries with the files that hold the answer. The relevance regex was
 # written from the source before any skim run.
 [[concept]]

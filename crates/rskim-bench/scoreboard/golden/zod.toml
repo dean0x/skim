@@ -451,6 +451,22 @@ edges = [
     { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2589, column = 17, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "handleIntersectionResults", first_line = 2553, last_line = 2597, callable = true }, def_line = 2495 },
 ]
 
+# Path from whole-word git grep and a hand read at bbc68f99.
+# G02 supplies the reverse closure. Class A files match both expanded names.
+[[graph]]
+id = "zod-G05"
+op = "path"
+query = "ZodEnum"
+target = "getEnumValues"
+complete = false
+exit = 0
+chains = [
+  [
+    { key = { hop = 2, path = "packages/zod/src/v4/classic/schemas.ts", line = 1934, column = 66, callee = "enumProcessor", family = "javascript", namespace = "fn" }, holder = { name = "ZodEnum", first_line = 1931, last_line = 1970, callable = false } },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 156, column = 17, callee = "getEnumValues", family = "javascript", namespace = "fn" }, holder = { name = "enumProcessor", first_line = 154, last_line = 161, callable = true } },
+  ],
+]
+
 # Plain-word queries with the files that hold the answer. The relevance regex was
 # written from the source before any skim run.
 [[concept]]

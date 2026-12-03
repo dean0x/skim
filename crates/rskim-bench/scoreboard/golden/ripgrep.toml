@@ -444,6 +444,26 @@ edges = [
     { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1587, column = 17, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "trim_ascii_prefix", first_line = 1582, last_line = 1588, callable = true } },
 ]
 
+# Path from whole-word git grep and a hand read at 4519153e.
+# G03 supplies the reverse closure. The call in json.rs sorts before the call in standard.rs.
+[[graph]]
+id = "ripgrep-G05"
+op = "path"
+query = "replace"
+target = "replace_with_captures_in_context"
+complete = true
+exit = 0
+chains = [
+  [
+    { key = { hop = 2, path = "crates/printer/src/json.rs", line = 696, column = 26, callee = "replace_all", family = "rust", namespace = "fn" }, holder = { name = "replace", first_line = 686, last_line = 705, callable = true } },
+    { key = { hop = 1, path = "crates/printer/src/util.rs", line = 86, column = 12, callee = "replace_with_captures_in_context", family = "rust", namespace = "fn" }, holder = { name = "replace_all", first_line = 51, last_line = 109, callable = true }, def_line = 557 },
+  ],
+  [
+    { key = { hop = 2, path = "crates/printer/src/standard.rs", line = 751, column = 26, callee = "replace_all", family = "rust", namespace = "fn" }, holder = { name = "replace", first_line = 741, last_line = 760, callable = true } },
+    { key = { hop = 1, path = "crates/printer/src/util.rs", line = 86, column = 12, callee = "replace_with_captures_in_context", family = "rust", namespace = "fn" }, holder = { name = "replace_all", first_line = 51, last_line = 109, callable = true }, def_line = 557 },
+  ],
+]
+
 # Plain-word queries with the file that holds the answer. The relevance regex was
 # written from the source before any skim run.
 [[concept]]

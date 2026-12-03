@@ -580,6 +580,26 @@ edges = [
     { key = { hop = 1, path = "crates/rskim/src/cmd/git/status.rs", line = 163, column = 11, callee = "run_parsed_command", family = "rust", namespace = "fn" }, holder = { name = "run_status", first_line = 94, last_line = 181, callable = true } },
 ]
 
+# Path from whole-word git grep and a hand read at b8a0a794.
+# G04 supplies the reverse closure. Only the two calls in run_dashboard start a shortest path.
+[[graph]]
+id = "skim-G06"
+op = "path"
+query = "run_dashboard"
+target = "format_duration_ms"
+complete = true
+exit = 0
+chains = [
+  [
+    { key = { hop = 2, path = "crates/rskim/src/cmd/stats.rs", line = 627, column = 4, callee = "render_by_category", family = "rust", namespace = "fn" }, holder = { name = "run_dashboard", first_line = 601, last_line = 638, callable = true }, def_line = 376 },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 398, column = 12, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "render_by_category", first_line = 376, last_line = 404, callable = true } },
+  ],
+  [
+    { key = { hop = 2, path = "crates/rskim/src/cmd/stats.rs", line = 630, column = 4, callee = "render_by_original_cmd", family = "rust", namespace = "fn" }, holder = { name = "run_dashboard", first_line = 601, last_line = 638, callable = true }, def_line = 481 },
+    { key = { hop = 1, path = "crates/rskim/src/cmd/stats.rs", line = 504, column = 12, callee = "format_duration_ms", family = "rust", namespace = "fn" }, holder = { name = "render_by_original_cmd", first_line = 481, last_line = 510, callable = true } },
+  ],
+]
+
 # Plain-word queries with the files that hold the answer (meaning-1 and meaning-2
 # of the same query set, each file checked at b8a0a79). The relevance regex was
 # written from the source before any skim run.
