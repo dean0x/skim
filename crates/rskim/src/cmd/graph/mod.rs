@@ -7,7 +7,7 @@ mod read;
 mod render;
 mod walk;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::execution::{
     StdoutStatus, pipe_closed_exit, write_generated_stdout, write_line_to_stderr,
@@ -65,9 +65,7 @@ fn execute(
         .map_err(|error| UsageError::new(format!("cannot start the scan pool: {error}")))?;
     let timer = debug_times();
     let source = read::GraphSource::open(root, &pool)?;
-    if let Some(timer) = timer {
-        debug_line(|| format!("root and universe: {} us", timer.elapsed().as_micros()));
-    }
+    debug_stage("root and universe", timer.map(|start| start.elapsed()));
     let paths = source.paths();
     let graph = build::build(
         &paths,
@@ -108,6 +106,7 @@ fn execute(
             graph.max_calls,
         )
     });
+    let timer = debug_times();
     let limits = walk::Limits::default();
     let (walk, view) = match query {
         Query::Callers(flags) => (
@@ -119,9 +118,12 @@ fn execute(
             (result.walk, render::View::Path(flags, result.chain))
         }
     };
+    debug_stage("walk", timer.map(|start| start.elapsed()));
+    let timer = debug_times();
     let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
         source.read(i)
     });
+    debug_stage("completeness", timer.map(|start| start.elapsed()));
     debug_line(|| {
         format!(
             "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} class_a={:?}",
@@ -136,6 +138,7 @@ fn execute(
             check.rows,
         )
     });
+    let timer = debug_times();
     let report = render::Report::new(
         view,
         &graph,
@@ -149,25 +152,34 @@ fn execute(
             duration_ms: start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
         },
     );
-    Ok(
-        match write_generated_stdout(|out| {
-            report.write(
-                out,
-                |index| source.read(index),
-                |notice| {
-                    let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
-                },
-            )
-        }) {
-            Ok(StdoutStatus::Written) => ExitCode::from(u8::from(!report.found())),
-            Ok(StdoutStatus::PipeClosed) => pipe_closed_exit(),
-            Err(error) => {
-                let _ =
-                    write_line_to_stderr(&format!("skim graph: cannot write the result: {error}"));
-                ExitCode::FAILURE
-            }
-        },
-    )
+    let mut reader = read::UsageRead::new(|index| source.read(index));
+    let result = write_generated_stdout(|out| {
+        report.write(out, &mut reader, |notice| {
+            let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+        })
+    });
+    // Reports stream to stdout. Time render and output together, but count
+    // verified usage reads and line lookup only in their own stage.
+    let usage = reader.elapsed();
+    let render = timer
+        .zip(usage)
+        .map(|(timer, usage)| timer.elapsed().saturating_sub(usage));
+    debug_stage("render", render);
+    debug_stage("usage read", usage);
+    Ok(match result {
+        Ok(StdoutStatus::Written) => ExitCode::from(u8::from(!report.found())),
+        Ok(StdoutStatus::PipeClosed) => pipe_closed_exit(),
+        Err(error) => {
+            let _ = write_line_to_stderr(&format!("skim graph: cannot write the result: {error}"));
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn debug_stage(stage: &str, elapsed: Option<Duration>) {
+    if let Some(elapsed) = elapsed {
+        debug_line(|| format!("{stage}: {} us", elapsed.as_micros()));
+    }
 }
 
 fn debug_times() -> Option<Instant> {

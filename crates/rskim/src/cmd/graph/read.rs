@@ -1,6 +1,7 @@
 //! Own the graph universe and all reads of its source files.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rskim_core::Language;
 
@@ -12,6 +13,7 @@ use super::super::search::universe::{
     Candidate, Containment, LeftOut, LeftOutCounts, Read, list_universe_with,
 };
 use super::build::Stamp;
+use crate::debug::is_debug_enabled;
 use crate::output::quote_path;
 
 const GRAPH_ROOT_WORDS: RootWords = RootWords {
@@ -100,6 +102,7 @@ pub(super) struct UsageRead<F> {
     line: u32,
     start: usize,
     end: Option<usize>,
+    elapsed: Option<Duration>,
 }
 
 impl<F: FnMut(usize) -> Read> UsageRead<F> {
@@ -111,7 +114,12 @@ impl<F: FnMut(usize) -> Read> UsageRead<F> {
             line: 1,
             start: 0,
             end: None,
+            elapsed: is_debug_enabled().then_some(Duration::ZERO),
         }
+    }
+
+    pub(super) fn elapsed(&self) -> Option<Duration> {
+        self.elapsed
     }
 
     pub(super) fn holds(&self, file: usize) -> bool {
@@ -124,6 +132,15 @@ impl<F: FnMut(usize) -> Read> UsageRead<F> {
         stamp: Option<Stamp>,
         line: u32,
     ) -> Option<(String, u32)> {
+        let start = self.elapsed.is_some().then(Instant::now);
+        let text = self.read_line(file, stamp, line);
+        if let (Some(start), Some(elapsed)) = (start, &mut self.elapsed) {
+            *elapsed += start.elapsed();
+        }
+        text
+    }
+
+    fn read_line(&mut self, file: usize, stamp: Option<Stamp>, line: u32) -> Option<(String, u32)> {
         if !self.holds(file) {
             self.text = stamp.and_then(|stamp| match (self.read)(file) {
                 Read::Text(text) if text.len() == stamp.len && digest(&text) == stamp.digest => {

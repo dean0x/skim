@@ -50,6 +50,37 @@ fn callers_list_each_edge_with_its_kind_and_source_line() {
 }
 
 #[test]
+fn debug_reports_separate_stage_times_for_callers_and_path() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", HIT);
+    for args in [&["callers", "target"][..], &["path", "caller", "target"]] {
+        let plain = repo.graph(args);
+        assert_eq!(plain.code, 0, "{plain:?}");
+        assert!(plain.stderr.is_empty(), "{plain:?}");
+        let debug = repo
+            .std_graph_command(args)
+            .env("SKIM_DEBUG", "1")
+            .output()
+            .unwrap();
+        assert_eq!(debug.status.code(), Some(plain.code));
+        assert_eq!(debug.stdout, plain.stdout.as_bytes());
+        let stderr = String::from_utf8(debug.stderr).unwrap();
+        for stage in ["walk", "completeness", "render", "usage read"] {
+            let prefix = format!("skim graph [debug]: {stage}: ");
+            let mut lines = stderr.lines().filter_map(|line| line.strip_prefix(&prefix));
+            assert!(
+                lines
+                    .next()
+                    .and_then(|line| line.strip_suffix(" us"))
+                    .is_some_and(|us| us.parse::<u128>().is_ok()),
+                "missing {stage} time: {stderr}"
+            );
+            assert!(lines.next().is_none(), "repeated {stage} time: {stderr}");
+        }
+    }
+}
+
+#[test]
 fn assigned_edges_agree_with_search_on_separate_lines() {
     let repo = SearchRepo::new();
     repo.write(

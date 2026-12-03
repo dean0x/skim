@@ -141,10 +141,9 @@ impl<'a> Report<'a> {
     pub(super) fn write(
         &self,
         out: &mut dyn Write,
-        read: impl FnMut(usize) -> Read,
+        reader: &mut UsageRead<impl FnMut(usize) -> Read>,
         mut notice: impl FnMut(&str),
     ) -> io::Result<()> {
-        let mut reader = UsageRead::new(read);
         let mut served = Served {
             by_hop: vec![0; self.walk.hops.len()],
             ..Served::default()
@@ -154,9 +153,9 @@ impl<'a> Report<'a> {
             View::Path(flags, _) => flags.json,
         };
         let notices = if json {
-            self.write_json(out, &mut reader, &mut served)?
+            self.write_json(out, reader, &mut served)?
         } else {
-            let text = self.text(&mut reader, &mut served, MAX_STDOUT_CHARS);
+            let text = self.text(reader, &mut served, MAX_STDOUT_CHARS);
             out.write_all(text.as_bytes())?;
             self.notices(&served)
         };

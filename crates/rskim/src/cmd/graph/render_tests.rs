@@ -76,7 +76,9 @@ fn collect(report: &Report<'_>, read: impl FnMut(usize) -> Read) -> (String, Vec
     let mut out = Vec::new();
     let mut notices = Vec::new();
     report
-        .write(&mut out, read, |notice| notices.push(notice.to_owned()))
+        .write(&mut out, &mut UsageRead::new(read), |notice| {
+            notices.push(notice.to_owned());
+        })
         .unwrap();
     (String::from_utf8(out).unwrap(), notices)
 }
