@@ -42,6 +42,7 @@ use crate::scoreboard::golden::{
     CallDef, ClashEntry, ClashSplit, DefSite, GoldenFile, LookupEntry, RefsEntry, SiteRole,
     StakesEntry, StakesExpect, StakesRun,
 };
+use crate::scoreboard::graph::{self, GraphEntry, GraphSample};
 use crate::scoreboard::oracle::{
     LexicalQuery, baseline_alphabetical, baseline_occurrence_count, ground_truth, line_truth,
     simulate_rg_fixed, simulate_rg_word,
@@ -86,6 +87,8 @@ pub enum Oracle {
     Stakes(StakesOracle),
     /// The pinned source range for a `[[lookup]]` query.
     Lookup(LookupEntry),
+    /// The hand-frozen answer for a `[[graph]]` query.
+    Graph(GraphEntry),
 }
 
 /// A `[[stakes]]` entry with its regex-oracle reading, resolved once by
@@ -157,6 +160,14 @@ impl PlannedQuery {
         }
     }
 
+    /// The frozen answer and command for a `[[graph]]` entry.
+    pub fn graph_entry(&self) -> Option<&GraphEntry> {
+        match &self.oracle {
+            Oracle::Graph(entry) => Some(entry),
+            _ => None,
+        }
+    }
+
     /// The acceptable first files of a `[[concept]]` entry that freezes them.
     pub fn first_files(&self) -> Option<&[String]> {
         match &self.target {
@@ -223,7 +234,11 @@ impl PlannedQuery {
             CheckId::StakesFiles => self.stakes_expects(StakesExpect::Files),
             CheckId::StakesCounts => self.stakes_expects(StakesExpect::Counts),
             CheckId::StakesExit => self.stakes_expects(StakesExpect::Exit),
-            CheckId::LookupDefText => true,
+            CheckId::LookupDefText
+            | CheckId::GraphCallersRecall
+            | CheckId::GraphKindRight
+            | CheckId::GraphAccounted
+            | CheckId::GraphExit => true,
         }
     }
 
@@ -353,6 +368,16 @@ pub fn plan(golden: &GoldenFile) -> anyhow::Result<Vec<PlannedQuery>> {
             &e.query,
             vec!["--def".into()],
             Oracle::Lookup(e.clone()),
+        ));
+    }
+    for e in &golden.graphs {
+        graph::validate_entry(e).with_context(|| e.id.clone())?;
+        out.push(frozen_entry(
+            &e.id,
+            EntryKind::Graph,
+            &e.query,
+            Vec::new(),
+            Oracle::Graph(e.clone()),
         ));
     }
     Ok(out)
@@ -1500,6 +1525,7 @@ pub struct CorpusSamples {
     pub roles: BTreeMap<OracleLang, RoleTally>,
     /// The work counters of every call that states them, in plan order.
     pub costs: Vec<Cost>,
+    pub graphs: Vec<GraphSample>,
 }
 
 // ============================================================================
@@ -1753,7 +1779,10 @@ pub const RATCHET_METRICS: &[MetricDef] = &[
 
 /// The definition of the RATCHET metric `name`.
 pub fn metric_def(name: &str) -> Option<&'static MetricDef> {
-    RATCHET_METRICS.iter().find(|d| d.name == name)
+    RATCHET_METRICS
+        .iter()
+        .find(|d| d.name == name)
+        .or_else(|| graph::metric_def(name))
 }
 
 /// How a RATCHET value moved against its baseline.
@@ -1899,6 +1928,7 @@ pub fn ratchet_values(samples: &[&CorpusSamples]) -> BTreeMap<String, f64> {
     );
     put_role_values(&mut out, samples);
     put_cost_values(&mut out, samples);
+    graph::add_ratchets(&mut out, samples.iter().flat_map(|s| &s.graphs));
     out
 }
 
@@ -2171,6 +2201,7 @@ pub fn evaluate(
     let mut clash_split_assigned_counts = Vec::new();
     let mut costs = Vec::new();
     let mut roles: BTreeMap<OracleLang, RoleTally> = BTreeMap::new();
+    let mut graphs = Vec::new();
 
     for (q, obs) in paired(plan, observations)? {
         let oracle = eval_oracle(q, text);
@@ -2187,9 +2218,18 @@ pub fn evaluate(
             outcomes.push((q.id.clone(), check, outcome));
         }
 
-        // Lookup grades exact bytes only. Keep its cost and role labels out
-        // of the same populations as the other golden entries.
-        if q.kind == EntryKind::Lookup {
+        if q.kind == EntryKind::Graph {
+            graphs.push(
+                graph::measure(
+                    q.graph_entry().context("no graph oracle")?,
+                    obs.graph.as_ref().context("no graph observation")?,
+                    text,
+                )
+                .with_context(|| q.id.clone())?,
+            );
+        }
+        // Lookup and graph do not contribute to the search samples.
+        if matches!(q.kind, EntryKind::Lookup | EntryKind::Graph) {
             continue;
         }
         let gt = oracle.ground_truth();
@@ -2241,6 +2281,7 @@ pub fn evaluate(
             clash_split_assigned: clash_split_assigned_counts,
             roles,
             costs,
+            graphs,
         },
         searched_files: searched,
         left_out: left_out.clone(),
@@ -2311,9 +2352,11 @@ fn eval_oracle(q: &PlannedQuery, text: &TextUniverse) -> OracleEval {
         Oracle::Lexical(query) => OracleEval::Lexical {
             gt: ground_truth(text.files(), query),
         },
-        Oracle::Refs(_) | Oracle::Clash(_) | Oracle::Stakes(_) | Oracle::Lookup(_) => {
-            OracleEval::Frozen
-        }
+        Oracle::Refs(_)
+        | Oracle::Clash(_)
+        | Oracle::Stakes(_)
+        | Oracle::Lookup(_)
+        | Oracle::Graph(_) => OracleEval::Frozen,
     }
 }
 
@@ -2376,6 +2419,15 @@ fn run_check(
         CheckId::ClashDefCount => check_clash_def_count(&obs.full, clash()?),
         CheckId::ClashCallsRecall => check_clash_calls_recall(&obs.full, clash()?),
         CheckId::ClashSplitRight => check_clash_split_right(&obs.full, clash()?),
+        CheckId::GraphCallersRecall
+        | CheckId::GraphKindRight
+        | CheckId::GraphAccounted
+        | CheckId::GraphExit => graph::check(
+            check,
+            q.graph_entry().context("no graph oracle")?,
+            obs.graph.as_ref().context("no graph observation")?,
+            inputs.text,
+        )?,
         CheckId::LookupDefText => {
             let entry = q.lookup_entry().context("not a [[lookup]] entry")?;
             check_lookup_def_text(&obs.full, entry, entry.def.source(inputs.text)?)

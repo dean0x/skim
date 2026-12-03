@@ -96,6 +96,7 @@ fn lookup_json() -> serde_json::Value {
 
 fn lookup_observation(page: serde_json::Value) -> EntryObservation {
     EntryObservation {
+        graph: None,
         id: "skim-U01".to_owned(),
         full: ResultPage::from_json(&page).unwrap(),
         sweeps: Vec::new(),
@@ -214,6 +215,88 @@ fn lookup_adds_only_its_hard_outcome_and_no_samples_to_existing_rows() {
     assert_eq!(
         args[3..],
         ["--json", "--limit", "50", "--def", "--", "lookup"]
+    );
+}
+
+#[test]
+fn graph_outcomes_and_costs_do_not_move_search_rows() {
+    use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use crate::scoreboard::graph_tests::{GRAPH_ENTRY, envelope};
+
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", "fn target() {}\nfn caller() { target(); }\n");
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let lexical = LEXICAL_TOML.replace("lookup", "target");
+    let base = evaluate(
+        &text,
+        &plan(&golden_with(&lexical)).unwrap(),
+        &[lexical_observation()],
+    )
+    .unwrap();
+    let plans = plan(&golden_with(&format!("{lexical}{GRAPH_ENTRY}"))).unwrap();
+    let graph = EntryObservation {
+        id: "skim-G99".into(),
+        graph: Some(GraphObservation {
+            page: GraphEnvelope::parse(envelope().to_string().as_bytes(), GraphOp::Callers)
+                .unwrap(),
+            exit_code: 0,
+        }),
+        // If a future adapter supplies search data, the graph branch still skips it.
+        full: ResultPage {
+            cost: Some(cost(100, 200, 300)),
+            ..Default::default()
+        },
+        ..EntryObservation::default()
+    };
+    let combined = evaluate(&text, &plans, &[lexical_observation(), graph]).unwrap();
+    let (own, search): (Vec<_>, Vec<_>) = combined
+        .outcomes
+        .into_iter()
+        .partition(|(id, _, _)| id == "skim-G99");
+    assert_eq!(search, base.outcomes);
+    assert_eq!(own.len(), 4);
+    assert!(own.iter().all(|(_, _, o)| o.is_pass()));
+    assert_eq!(
+        reference_values(&[&combined.samples]),
+        reference_values(&[&base.samples])
+    );
+    let mut rows = ratchet_values(&[&combined.samples]);
+    for (name, value) in [
+        ("graph.edge_precision.rust", 1.0),
+        ("graph.true_precision", 1.0),
+        ("graph.assigned_share", 1.0),
+        ("cost.graph_files_parsed", 1.0),
+        ("cost.graph_bytes_parsed", 40.0),
+    ] {
+        assert_eq!(rows.remove(name), Some(value), "{name}");
+    }
+    assert_eq!(rows, ratchet_values(&[&base.samples]));
+    assert_eq!(
+        compare_ratchet("graph.edge_precision.rust", 1.0, 0.5),
+        RatchetChange::Regressed
+    );
+    assert_eq!(
+        compare_ratchet("cost.graph_bytes_parsed", 40.0, 50.0),
+        RatchetChange::Regressed
+    );
+}
+
+#[test]
+fn a_planned_graph_entry_without_a_graph_observation_fails() {
+    use crate::scoreboard::graph_tests::GRAPH_ENTRY;
+
+    let repo = lookup_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let plans = plan(&golden_with(&format!("{LEXICAL_TOML}{GRAPH_ENTRY}"))).unwrap();
+    let graph = EntryObservation {
+        id: "skim-G99".into(),
+        ..EntryObservation::default()
+    };
+    let err = evaluate(&text, &plans, &[lexical_observation(), graph]).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("no graph observation"),
+        "{err:#}"
     );
 }
 
@@ -679,6 +762,7 @@ fn ident(id: &str, rank: Option<u64>, first_correct: Option<u64>) -> IdentSample
 
 fn samples(idents: Vec<IdentSample>) -> CorpusSamples {
     CorpusSamples {
+        graphs: Vec::new(),
         universe_delta: 0,
         skipped_mismatch: 0,
         indexed_tracked: 9,
@@ -795,6 +879,7 @@ fn evaluate_scores_a_fixture_corpus_end_to_end() {
     let concept_text = "src/c.rs  lock=1\nsrc/c.rs:1: // build lock\nsrc/a.rs  lock=1\n";
     let observations = vec![
         EntryObservation {
+            graph: None,
             id: "skim-L01".to_string(),
             full: accounted(page(ident_rows, false), 3),
             sweeps: Vec::new(),
@@ -805,6 +890,7 @@ fn evaluate_scores_a_fixture_corpus_end_to_end() {
             }),
         },
         EntryObservation {
+            graph: None,
             id: "skim-C01".to_string(),
             // The ground truth for "lock" is src/c.rs only; skim adds a.rs.
             full: page(rows(&["src/c.rs", "src/a.rs"]), false),
@@ -886,6 +972,7 @@ fn evaluate_counts_the_files_and_left_out_reasons_that_differ_from_the_oracle() 
         ..page(rows(&["a.rs", "b.rs"]), false)
     };
     let observations = vec![EntryObservation {
+        graph: None,
         id: "skim-X01".to_string(),
         full,
         sweeps: Vec::new(),
@@ -918,6 +1005,7 @@ fn evaluate_needs_an_observation_that_states_the_file_accounting() {
     .unwrap();
     let plan = plan(&golden).unwrap();
     let observations = vec![EntryObservation {
+        graph: None,
         id: "skim-X01".to_string(),
         full: page(rows(&["a.rs"]), false),
         sweeps: Vec::new(),
@@ -1233,6 +1321,7 @@ fn split_evaluation(entry: ClashEntry, occurrences: Vec<Occurrence>) -> CorpusEv
     let mut golden = golden_with("");
     golden.clashes.push(entry.clone());
     let observation = EntryObservation {
+        graph: None,
         id: entry.id,
         full: ResultPage {
             occurrences,
@@ -2143,6 +2232,7 @@ fn evaluate_judges_refs_clash_stakes_and_tracked_recall_entries_against_their_fr
     let observe = |tracked: bool| -> Vec<EntryObservation> {
         plan.iter()
             .map(|q| EntryObservation {
+                graph: None,
                 id: q.id.clone(),
                 full: page_for(&q.id, tracked).expect("a page is frozen for every planned entry"),
                 sweeps: Vec::new(),
@@ -2317,6 +2407,7 @@ fn evaluate_judges_each_stakes_expectation_with_its_own_comparison() {
         let observations: Vec<EntryObservation> = plan
             .iter()
             .map(|q| EntryObservation {
+                graph: None,
                 id: q.id.clone(),
                 full: accounted(page.clone(), 3),
                 sweeps: Vec::new(),

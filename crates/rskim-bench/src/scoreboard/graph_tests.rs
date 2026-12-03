@@ -1,0 +1,213 @@
+use serde_json::{Value, json};
+
+use super::golden::{GoldenFile, parse_golden};
+
+pub(super) const GRAPH_ENTRY: &str = r#"
+[[graph]]
+id = "skim-G99"
+op = "callers"
+query = "target"
+namespace = "fn"
+depth = 1
+complete = false
+exit = 0
+edges = [
+  { key = { hop = 1, path = "lib.rs", line = 2, column = 14, callee = "target", family = "rust", namespace = "fn" }, def_line = 1, holder = { name = "caller", first_line = 2, last_line = 2, callable = true } },
+]
+"#;
+
+fn golden(entry: &str) -> anyhow::Result<GoldenFile> {
+    parse_golden(&format!(
+        "corpus = \"skim\"\ncommit = \"{}\"\n{entry}",
+        "a".repeat(40)
+    ))
+}
+
+pub(super) fn envelope() -> Value {
+    json!({
+        "version": 1, "op": "callers", "complete": false, "duration_ms": 7,
+        "query": { "name": "target", "depth": 1, "limit": 1000000, "offset": 0 },
+        "edges": [{
+            "hop": 1, "path": "lib.rs", "path_lossy": false, "line": 2, "column": 14,
+            "callee": "target", "family": "rust", "namespace": "fn",
+            "holder": {"name": "caller", "first_line": 2, "callable": true},
+            "kind": "assigned", "def_line": 1, "name_only": false
+        }],
+        "hops": [{ "hop": 1, "listed": 1, "hidden": 0, "total": 1 }],
+        "left_out": { "binary": 0, "not_utf8": 0, "too_large": 0, "unreadable": 0,
+                      "vanished": 0, "outside_root": 0, "symlink": 0 },
+        "parse": { "admitted": 1, "files": 1, "bytes": 40, "not_code": 0, "unparsed": {} },
+        "bounds": { "limit_hidden": 0, "offset_hidden": 0, "text_hidden": 0, "hidden_names": 0, "hidden_nodes": 0, "hidden_edges": 0, "hidden_long_holders": 0 }
+    })
+}
+
+#[test]
+fn graph_table_requires_an_explicit_complete_and_typed_edges() {
+    assert!(golden(GRAPH_ENTRY).is_ok());
+    for bad in [
+        GRAPH_ENTRY.replace("complete = false\n", ""),
+        GRAPH_ENTRY.replace("complete = false", "complete = 'false'"),
+        GRAPH_ENTRY.replace("column = 14", "column = '14'"),
+        GRAPH_ENTRY.replace("op = \"callers\"", "op = \"unknown\""),
+        GRAPH_ENTRY.replace("column = 14", "column = 14, bogus = true"),
+    ] {
+        assert!(golden(&bad).is_err(), "{bad}");
+    }
+}
+
+#[cfg(unix)]
+fn observe(page: &Value, exit: i32) -> anyhow::Result<super::runner::Observed> {
+    use super::{metrics::plan, test_support::script_runner};
+    let dir = tempfile::tempdir()?;
+    let q = plan(&golden(GRAPH_ENTRY)?)?.remove(0);
+    let script = format!(
+        r#"
+[ "$1 $2 $3 $5 $6 $7 $8 $9 ${{10}} ${{11}}" = 'graph callers --root --json --depth 1 --limit 1000000 -- target' ] || exit 42
+[ "$4" = {} ] && [ "$SKIM_DISABLE_ANALYTICS" = 1 ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] || exit 43
+cat <<'JSON'
+{page}
+JSON
+exit {exit}
+"#,
+        dir.path().display()
+    );
+    script_runner(dir.path(), &script).observe(dir.path(), &q)
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_callers_uses_the_sandbox_and_accepts_incomplete_results() {
+    let observed = observe(&envelope(), 1).unwrap();
+    assert_eq!(observed.observation.id, "skim-G99");
+    assert_eq!(observed.timings.len(), 1);
+    assert_eq!(observed.timings[0].duration_ms, Some(7));
+}
+
+#[test]
+fn graph_parser_rejects_missing_fields_wrong_types_and_error_envelopes() {
+    use super::graph::{GraphEnvelope, GraphOp};
+
+    for field in [
+        "version", "op", "complete", "edges", "hops", "parse", "bounds",
+    ] {
+        let mut page = envelope();
+        page.as_object_mut().unwrap().remove(field);
+        let err = GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Callers).unwrap_err();
+        assert!(format!("{err:#}").contains(field), "{err:#}");
+    }
+    for (key, value, expected) in [
+        ("version", json!(2), "unsupported graph version"),
+        ("complete", json!("false"), "expected a boolean"),
+        ("op", json!("path"), "unknown variant"),
+        ("error", Value::Null, "error envelope"),
+    ] {
+        let mut page = envelope();
+        page[key] = value;
+        let err = GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Callers).unwrap_err();
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
+    }
+}
+
+#[test]
+fn graph_parser_requires_holder_and_definition_keys_even_for_a_name_only_edge() {
+    use super::graph::{GraphEnvelope, GraphOp};
+
+    let mut page = envelope();
+    let edge = &mut page["edges"][0];
+    edge["kind"] = json!("name_only");
+    edge["name_only"] = json!(true);
+    edge["holder"] = Value::Null;
+    edge["def_line"] = Value::Null;
+    assert!(GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Callers).is_ok());
+    for field in ["holder", "def_line"] {
+        let mut missing = page.clone();
+        missing["edges"][0].as_object_mut().unwrap().remove(field);
+        let err =
+            GraphEnvelope::parse(missing.to_string().as_bytes(), GraphOp::Callers).unwrap_err();
+        assert!(format!("{err:#}").contains(field), "{err:#}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn graph_runner_rejects_a_stalled_call_with_its_shared_timeout() {
+    use super::{metrics::plan, test_support::script_runner};
+    let dir = tempfile::tempdir().unwrap();
+    let q = plan(&golden(GRAPH_ENTRY).unwrap()).unwrap().remove(0);
+    let runner =
+        script_runner(dir.path(), "[ \"$1\" != graph ] || exec sleep 3").with_timeout_secs(1);
+    let err = runner.observe(dir.path(), &q).unwrap_err();
+    assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+}
+
+#[test]
+fn graph_hard_checks_fail_on_bad_calls_and_counts() {
+    use super::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use super::metrics::{evaluate, plan};
+    use super::runner::EntryObservation;
+    use super::test_support::FixtureRepo;
+    use super::universe::{GitIsolation, text_universe};
+
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", "fn target() {}\nfn caller() { target(); }\n");
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let golden = golden(&format!(
+        "[[lexical]]\nid = 'skim-X01'\nquery = 'target'\ncategory = 'substr'\n{GRAPH_ENTRY}"
+    ))
+    .unwrap();
+    let plan = plan(&golden).unwrap();
+    let search = EntryObservation {
+        graph: None,
+        id: "skim-X01".into(),
+        full: super::types::ResultPage {
+            searched_files: Some(1),
+            left_out: Some(Default::default()),
+            ..Default::default()
+        },
+        sweeps: Vec::new(),
+        limited: Vec::new(),
+        text: None,
+    };
+
+    for (key, replacement, exit, expected) in [
+        ("", Value::Null, 0, None),
+        (
+            "/edges/0/holder/name",
+            json!("other"),
+            0,
+            Some("graph.callers_recall"),
+        ),
+        ("/edges/0/def_line", json!(2), 0, Some("graph.kind_right")),
+        ("/hops/0/total", json!(2), 0, Some("graph.accounted")),
+        ("/parse/files", json!(2), 0, Some("graph.accounted")),
+        ("/complete", json!(true), 0, Some("graph.accounted")),
+        ("", Value::Null, 1, Some("graph.exit")),
+    ] {
+        let mut page = envelope();
+        if !key.is_empty() {
+            *page.pointer_mut(key).unwrap() = replacement;
+        }
+        let graph = EntryObservation {
+            id: "skim-G99".into(),
+            graph: Some(GraphObservation {
+                page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Callers).unwrap(),
+                exit_code: exit,
+            }),
+            ..EntryObservation::default()
+        };
+        let result = evaluate(&text, &plan, &[search.clone(), graph]).unwrap();
+        let hard: Vec<_> = result
+            .outcomes
+            .iter()
+            .filter(|(id, _, _)| id == "skim-G99")
+            .collect();
+        assert_eq!(hard.len(), 4);
+        let failures: Vec<_> = hard
+            .iter()
+            .filter(|(_, _, o)| !o.is_pass())
+            .map(|(_, c, _)| c.as_str())
+            .collect();
+        assert_eq!(failures, expected.into_iter().collect::<Vec<_>>(), "{key}");
+    }
+}

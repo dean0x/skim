@@ -565,11 +565,13 @@ pub struct GoldenFile {
     pub stakes: Vec<StakesEntry>,
     #[serde(default, rename = "lookup")]
     pub lookups: Vec<LookupEntry>,
+    #[serde(default, rename = "graph")]
+    pub graphs: Vec<super::graph::GraphEntry>,
 }
 
 impl GoldenFile {
     /// Every `(id, kind)`, in file order within each kind (ident, concept,
-    /// lexical, pagination, prefix, refs, clash, stakes, lookup).
+    /// lexical, pagination, prefix, refs, clash, stakes, lookup, graph).
     pub fn ids(&self) -> impl Iterator<Item = (&str, EntryKind)> {
         let idents = self
             .idents
@@ -612,6 +614,11 @@ impl GoldenFile {
                 self.lookups
                     .iter()
                     .map(|e| (e.id.as_str(), EntryKind::Lookup)),
+            )
+            .chain(
+                self.graphs
+                    .iter()
+                    .map(|e| (e.id.as_str(), EntryKind::Graph)),
             )
     }
 

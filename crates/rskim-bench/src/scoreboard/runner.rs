@@ -34,6 +34,7 @@ use serde_json::Value;
 
 use crate::scoreboard::MAX_PAGES;
 use crate::scoreboard::golden::{StakesEntry, StakesExpect};
+use crate::scoreboard::graph::{GraphEntry, GraphEnvelope, GraphObservation};
 use crate::scoreboard::metrics::PlannedQuery;
 use crate::scoreboard::types::{EntryKind, ResultPage};
 use crate::scoreboard::universe::GitIsolation;
@@ -137,6 +138,23 @@ pub fn search_args(
     args
 }
 
+/// Fetch the full graph page in one call. Use the same full-list limit as search.
+pub fn graph_args(root: &Path, entry: &GraphEntry) -> Vec<OsString> {
+    vec![
+        "graph".into(),
+        entry.op.as_str().into(),
+        "--root".into(),
+        root.as_os_str().to_owned(),
+        "--json".into(),
+        "--depth".into(),
+        entry.depth.to_string().into(),
+        "--limit".into(),
+        FULL_LIST_LIMIT.to_string().into(),
+        "--".into(),
+        entry.query.as_str().into(),
+    ]
+}
+
 /// Arguments for a text-mode run at the default `--limit` (what an agent
 /// reads): `search --root <root> <flags> -- <query>`.
 pub fn text_args(root: &Path, query: &str, flags: &[String]) -> Vec<OsString> {
@@ -211,7 +229,7 @@ pub struct TextOutput {
 }
 
 /// Everything the runner observed for one golden entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct EntryObservation {
     pub id: String,
     /// The full list (`--limit` [`FULL_LIST_LIMIT`], no offset). A
@@ -224,6 +242,8 @@ pub struct EntryObservation {
     pub limited: Vec<(u32, ResultPage)>,
     /// Text-mode output (`[[ident]]` / `[[concept]]` only).
     pub text: Option<TextOutput>,
+    /// The complete graph page (`[[graph]]` only).
+    pub graph: Option<GraphObservation>,
 }
 
 /// An observation plus the timings of every call behind it.
@@ -412,6 +432,9 @@ impl SkimRunner {
     ///
     /// Any call error.
     pub fn observe(&self, root: &Path, q: &PlannedQuery) -> anyhow::Result<Observed> {
+        if let Some(entry) = q.graph_entry() {
+            return self.observe_graph(root, entry);
+        }
         if let Some(stakes) = q.stakes_oracle() {
             return self.observe_stakes(root, q, &stakes.entry);
         }
@@ -452,6 +475,7 @@ impl SkimRunner {
                 sweeps,
                 limited,
                 text,
+                graph: None,
             },
             timings,
         })
@@ -498,11 +522,33 @@ impl SkimRunner {
             observation: EntryObservation {
                 id: q.id.clone(),
                 full,
-                sweeps: Vec::new(),
-                limited: Vec::new(),
-                text: None,
+                ..EntryObservation::default()
             },
             timings: vec![timing],
+        })
+    }
+
+    fn observe_graph(&self, root: &Path, entry: &GraphEntry) -> anyhow::Result<Observed> {
+        let label = format!("skim graph {} -- {:?}", entry.op.as_str(), entry.query);
+        let (out, wall_ms) = self.exec(&graph_args(root, entry), &label)?;
+        ensure_not_signalled(&out, &label)?;
+        let exit_code = out
+            .status
+            .code()
+            .context("graph process has no exit code")?;
+        let page = GraphEnvelope::parse(&out.stdout, entry.op)
+            .with_context(|| format!("{label}: unexpected JSON envelope ({})", out.status))?;
+        let duration_ms = page.duration_ms;
+        Ok(Observed {
+            observation: EntryObservation {
+                id: entry.id.clone(),
+                graph: Some(GraphObservation { page, exit_code }),
+                ..EntryObservation::default()
+            },
+            timings: vec![Timing {
+                wall_ms,
+                duration_ms,
+            }],
         })
     }
 

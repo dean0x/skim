@@ -553,6 +553,8 @@ pub enum EntryKind {
     Stakes,
     /// `[[lookup]]`: the full source of one frozen definition.
     Lookup,
+    /// `[[graph]]`: frozen graph answers.
+    Graph,
 }
 
 /// A HARD check (tolerance 0; the ledger in `known_failures.toml` names
@@ -625,6 +627,10 @@ pub enum CheckId {
     StakesExit,
     /// `[[lookup]]`: one complete definition equals its pinned source bytes.
     LookupDefText,
+    GraphCallersRecall,
+    GraphKindRight,
+    GraphAccounted,
+    GraphExit,
 }
 
 impl CheckId {
@@ -656,6 +662,10 @@ impl CheckId {
         CheckId::StakesCounts,
         CheckId::StakesExit,
         CheckId::LookupDefText,
+        CheckId::GraphCallersRecall,
+        CheckId::GraphKindRight,
+        CheckId::GraphAccounted,
+        CheckId::GraphExit,
     ];
 
     /// The dotted name used in reports and the ledger.
@@ -687,6 +697,10 @@ impl CheckId {
             CheckId::StakesCounts => "stakes.counts",
             CheckId::StakesExit => "stakes.exit",
             CheckId::LookupDefText => "lookup.def_text",
+            CheckId::GraphCallersRecall => "graph.callers_recall",
+            CheckId::GraphKindRight => "graph.kind_right",
+            CheckId::GraphAccounted => "graph.accounted",
+            CheckId::GraphExit => "graph.exit",
         }
     }
 
@@ -714,9 +728,13 @@ impl CheckId {
                     | EntryKind::Pagination
                     | EntryKind::Prefix
             ),
-            // Lookup grades the definition site, not the result list.
-            CheckId::ResultsUniquePaths => kind != EntryKind::Lookup,
+            // Lookup and graph do not grade search result rows.
+            CheckId::ResultsUniquePaths => !matches!(kind, EntryKind::Lookup | EntryKind::Graph),
             CheckId::LookupDefText => kind == EntryKind::Lookup,
+            CheckId::GraphCallersRecall
+            | CheckId::GraphKindRight
+            | CheckId::GraphAccounted
+            | CheckId::GraphExit => kind == EntryKind::Graph,
             CheckId::RefsRecall
             | CheckId::RefsCallsRecall
             | CheckId::RefsCallHolder
@@ -1172,7 +1190,7 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", check.as_str()));
             assert_eq!(serde_json::from_str::<CheckId>(&json).unwrap(), *check);
         }
-        assert_eq!(CheckId::ALL.len(), 26);
+        assert_eq!(CheckId::ALL.len(), 30);
         assert!("lexical.recal".parse::<CheckId>().is_err());
     }
 
@@ -1199,13 +1217,13 @@ mod tests {
         for kind in ALL_KINDS {
             assert_eq!(
                 CheckId::ResultsUniquePaths.applies_to(kind),
-                kind != EntryKind::Lookup,
+                !matches!(kind, EntryKind::Lookup | EntryKind::Graph),
                 "{kind:?}"
             );
         }
     }
 
-    const ALL_KINDS: [EntryKind; 9] = [
+    const ALL_KINDS: [EntryKind; 10] = [
         EntryKind::Ident,
         EntryKind::Concept,
         EntryKind::Lexical,
@@ -1215,6 +1233,7 @@ mod tests {
         EntryKind::Clash,
         EntryKind::Stakes,
         EntryKind::Lookup,
+        EntryKind::Graph,
     ];
 
     #[test]
@@ -1291,6 +1310,18 @@ mod tests {
             (CheckId::StakesCounts, "stakes.counts", EntryKind::Stakes),
             (CheckId::StakesExit, "stakes.exit", EntryKind::Stakes),
             (CheckId::LookupDefText, "lookup.def_text", EntryKind::Lookup),
+            (
+                CheckId::GraphCallersRecall,
+                "graph.callers_recall",
+                EntryKind::Graph,
+            ),
+            (
+                CheckId::GraphKindRight,
+                "graph.kind_right",
+                EntryKind::Graph,
+            ),
+            (CheckId::GraphAccounted, "graph.accounted", EntryKind::Graph),
+            (CheckId::GraphExit, "graph.exit", EntryKind::Graph),
         ];
         for (check, name, own) in table {
             assert_eq!(check.as_str(), name);
