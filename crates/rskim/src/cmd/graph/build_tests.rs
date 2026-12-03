@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use super::*;
 use crate::cmd::search::universe::LeftOut;
@@ -291,39 +292,215 @@ fn a_walk_cap_does_not_keep_a_partial_file() {
     assert!(edges(&graph).is_empty());
 }
 
-#[test]
-fn wave_width_and_cut_do_not_depend_on_pool_size() {
-    let paths: Vec<_> = (0..MAX_SCAN_THREADS * 3)
+const TWO_CALLS: &str = "fn f() { target(); target(); }";
+
+fn numbered_paths(count: usize) -> Vec<PathBuf> {
+    (0..count)
         .rev()
         .map(|n| PathBuf::from(format!("{n:03}.rs")))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn in_flight_and_buffered_files_share_32_record_slots() {
+    let paths = numbered_paths(64);
     let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
     let limit = Limits {
-        edges_total: 2 * MAX_SCAN_THREADS + 1,
+        parse_files: paths.len(),
+        edges_total: 2,
         calls_per_file: 2,
         ..limits()
     };
-    for threads in [1, MAX_SCAN_THREADS] {
-        let visits = Mutex::new(vec![0; paths.len()]);
-        let graph = build(
-            &paths,
-            &|i| {
-                visits.lock().unwrap()[i] += 1;
-                Read::Text("fn f() { target(); target(); }".to_owned())
-            },
-            QueryNames::callers("target"),
+    let graph = build(
+        &paths,
+        &|_| Read::Text(TWO_CALLS.to_owned()),
+        QueryNames::callers("target"),
+        limit,
+        &pool(2),
+    );
+    assert_eq!(graph.peak_records, limit.edges_total + 32 * 2);
+}
+
+#[test]
+fn a_later_file_can_finish_first_but_edges_merge_in_path_order() {
+    let paths = numbered_paths(34);
+    let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    let (release, ready) = mpsc::channel();
+    let ready = Mutex::new(ready);
+    let limit = Limits {
+        parse_files: 34,
+        edges_total: 68,
+        ..limits()
+    };
+    let mut graph = Graph::default();
+    let jobs = plan(stamps(&[TWO_CALLS; 34]), &paths, limit, &mut graph);
+    parse_window(
+        &jobs,
+        limit,
+        &pool(2),
+        &mut graph,
+        &|job| {
+            if job.file.index == 32 {
+                assert_eq!(
+                    ready.lock().unwrap().recv_timeout(Duration::from_secs(2)),
+                    Ok(())
+                );
+            }
+            parse_job(
+                job,
+                paths[job.file.index],
+                &|_| Read::Text(TWO_CALLS.to_owned()),
+                QueryNames::callers("target"),
+                limit,
+            )
+        },
+        &|job| {
+            // The second job waits for the first replacement to finish.
+            if job.file.index == 1 {
+                release.send(()).unwrap();
+            }
+        },
+    );
+    assert_eq!(
+        edges(&graph)
+            .iter()
+            .step_by(2)
+            .map(|e| e.file)
+            .collect::<Vec<_>>(),
+        (0..34).rev().collect::<Vec<_>>()
+    );
+}
+
+fn stamps(files: &[&str]) -> Vec<Result<FileStamp, LeftOut>> {
+    files
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            Ok(FileStamp {
+                index,
+                stamp: Stamp::of(text),
+            })
+        })
+        .collect()
+}
+
+fn sequential_build(
+    paths: &[&Path],
+    files: &[&str],
+    names: QueryNames<'_>,
+    limit: Limits,
+) -> Graph {
+    let mut graph = Graph::default();
+    let mut interned = HashSet::new();
+    let mut kept = 0;
+    let mut account_until = usize::MAX;
+    let mut cut = false;
+    for (i, job) in plan(stamps(files), paths, limit, &mut graph)
+        .into_iter()
+        .enumerate()
+    {
+        if i >= account_until {
+            graph.unparsed.push((job.file, Reason::EdgeCap));
+            continue;
+        }
+        let (parsed, bytes) = parse_job(
+            job,
+            paths[job.file.index],
+            &|n| Read::Text(files[n].to_owned()),
+            names,
             limit,
-            &pool(threads),
         );
-        assert_eq!(graph.files.len(), MAX_SCAN_THREADS);
-        assert_eq!(graph.edge_count, 2 * MAX_SCAN_THREADS);
-        assert_eq!(graph.unparsed.len(), 2 * MAX_SCAN_THREADS);
-        assert_eq!(graph.unparsed[0].0.index, 2 * MAX_SCAN_THREADS - 1);
-        assert_eq!(graph.peak_records, 4 * MAX_SCAN_THREADS);
-        assert!(graph.peak_records <= limit.edges_total + MAX_SCAN_THREADS * limit.calls_per_file);
-        let visits = visits.into_inner().unwrap();
-        assert!(visits[..MAX_SCAN_THREADS].iter().all(|n| *n == 1));
-        assert!(visits[MAX_SCAN_THREADS..].iter().all(|n| *n == 2));
+        graph.bytes_read_2 += bytes;
+        if let Ok(task) = &parsed
+            && task.calls() > graph.max_calls
+        {
+            graph.max_calls = task.calls();
+            graph.max_calls_index = Some(job.file.index);
+        }
+        match parsed {
+            _ if cut => graph.unparsed.push((job.file, Reason::EdgeCap)),
+            Ok(task) if kept + task.calls() <= limit.edges_total => {
+                kept += task.calls();
+                keep(&mut graph, job, task, &mut interned);
+            }
+            Ok(_) => {
+                cut = true;
+                account_until = (i / 8 + 1) * 8;
+                graph.unparsed.push((job.file, Reason::EdgeCap));
+            }
+            Err(reason) => graph.unparsed.push((job.file, reason)),
+        }
+    }
+    graph
+        .unparsed
+        .sort_unstable_by_key(|(file, _)| paths[file.index]);
+    graph
+}
+
+fn graph_bytes(graph: &Graph) -> Vec<u8> {
+    // The debug-only peak estimate measures the scheduler, not the graph.
+    format!(
+        "{:?}",
+        (
+            (
+                &graph.files,
+                &graph.unparsed,
+                &graph.syntax_errors,
+                &graph.edges,
+                &graph.long_holders
+            ),
+            (
+                graph.admitted,
+                graph.left_out,
+                graph.long_names,
+                graph.long_import_names,
+                graph.edge_count,
+                graph.definitions,
+                graph.from_definitions,
+                graph.parsed_bytes,
+                graph.bytes_read_1,
+                graph.bytes_read_2,
+                graph.max_calls,
+                graph.max_calls_index
+            ),
+        )
+    )
+    .into_bytes()
+}
+
+#[test]
+fn window_graph_bytes_equal_a_sequential_path_order_build_with_and_without_cut() {
+    let mut paths = numbered_paths(48);
+    paths[46].set_extension("ts");
+    paths[45].set_extension("py");
+    let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    let mut files = [TWO_CALLS; 48];
+    files[47] = "fn target() {} fn f() { target(); target!(); }";
+    files[46] = "function f() { target(); }";
+    files[45] = "def f():\n    target()\n    unfinished(\n";
+    files[43] = "fn f() { target(); target(); target(); }";
+    files[40] = "fn f() { target(); target(); target(); target(); target(); }";
+    files[39] = "fn f() { target(); target(); target(); target(); }";
+    let names = QueryNames::path("f", "target");
+    for edges_total in [5, 128] {
+        let limit = Limits {
+            edges_total,
+            parse_files: paths.len(),
+            calls_per_file: 4,
+            ..limits()
+        };
+        let reference = sequential_build(&paths, &files, names, limit);
+        assert_eq!(reference.edge_count, if edges_total == 5 { 4 } else { 95 });
+        for threads in [1, 8] {
+            let graph = build(
+                &paths,
+                &|i| Read::Text(files[i].to_owned()),
+                names,
+                limit,
+                &pool(threads),
+            );
+            assert_eq!(graph_bytes(&graph), graph_bytes(&reference));
+        }
     }
 }
 

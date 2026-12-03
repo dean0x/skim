@@ -1,9 +1,9 @@
 //! Build a bounded graph from two contained reads of the code candidates.
 
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use rayon::prelude::*;
 use rskim_core::Language;
@@ -12,7 +12,7 @@ use super::super::search::roles::{
     CallSites, GraphDeclaration, Labels, Unlabelled, unique_callable_declaration,
 };
 use super::super::search::scan::{
-    MAX_NAME_BYTES, MAX_SCAN_THREADS, PER_FILE_PARSE_CAP, call_fits_definition, digest,
+    MAX_NAME_BYTES, PER_FILE_PARSE_CAP, call_fits_definition, digest,
 };
 use super::super::search::universe::{LeftOut, LeftOutCounts, Read};
 use super::{debug_line, debug_times};
@@ -21,6 +21,12 @@ const GRAPH_PARSE_BUDGET_FILES: usize = 2_048;
 pub(super) const GRAPH_PARSE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CALLS_PER_FILE: usize = 8_192;
 const MAX_EDGES_TOTAL: usize = 524_288;
+const PARSE_WINDOW: usize = 32;
+// Keep the original accounting group for bytes_read_2 and max_calls. It does
+// not set a scheduling boundary. The whole group fits in the parse window.
+const CUT_ACCOUNTING_GROUP: usize = 8;
+const _: () = assert!(PARSE_WINDOW >= CUT_ACCOUNTING_GROUP);
+const _: () = assert!(MAX_EDGES_TOTAL + PARSE_WINDOW * MAX_CALLS_PER_FILE == 786_432);
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -251,7 +257,7 @@ struct Job {
 }
 
 /// The input paths are code candidates. `read` must use the same index space.
-/// With fixed-width waves, thread count can change time but cannot change a cut.
+/// Call from outside the scan pool. Only path order can affect the edge cut.
 pub(super) fn build(
     paths: &[&Path],
     read: &(impl Fn(usize) -> Read + Sync),
@@ -279,7 +285,15 @@ pub(super) fn build(
         debug_line(|| format!("phase a and plan: {} us", timer.elapsed().as_micros()));
     }
     let timer = debug_times();
-    parse_waves(&jobs, paths, read, names, limits, pool, &mut graph);
+    parse_window(
+        &jobs,
+        limits,
+        pool,
+        &mut graph,
+        &|job| parse_job(job, paths[job.file.index], read, names, limits),
+        #[cfg(test)]
+        &|_| {},
+    );
     if let Some(timer) = timer {
         debug_line(|| format!("phase b: {} us", timer.elapsed().as_micros()));
     }
@@ -327,65 +341,120 @@ fn plan(
     jobs
 }
 
-fn parse_waves(
+type ParsedJob = (Result<TaskResult, Reason>, usize);
+
+/// A slot stays reserved from submission through merge. Workers can finish out
+/// of order without waiting for a receiver. The caller retires the oldest slot
+/// before it submits a replacement, so queued, active and buffered work share
+/// one bound. Keep the receiver off the pool so even one worker can make progress.
+fn parse_window(
     jobs: &[Job],
-    paths: &[&Path],
-    read: &(impl Fn(usize) -> Read + Sync),
-    names: QueryNames<'_>,
     limits: Limits,
     pool: &rayon::ThreadPool,
     graph: &mut Graph,
+    parse: &(impl Fn(Job) -> ParsedJob + Sync),
+    #[cfg(test)] finished: &(impl Fn(Job) + Sync),
 ) {
-    let mut interned = HashSet::new();
-    let mut kept_records = 0;
-    let mut cut = false;
-    for wave in jobs.chunks(MAX_SCAN_THREADS) {
-        if cut {
-            graph
-                .unparsed
-                .extend(wave.iter().map(|job| (job.file, Reason::EdgeCap)));
-            continue;
-        }
-        let mut parsed: Vec<_> = pool.install(|| {
-            wave.par_iter()
-                .map(|job| {
-                    (
-                        *job,
-                        parse_job(*job, paths[job.file.index], read, names, limits),
-                    )
-                })
-                .collect()
-        });
-        parsed.sort_unstable_by_key(|(job, _)| paths[job.file.index]);
-        let wave_records = parsed
-            .iter()
-            .filter_map(|(_, (result, _))| result.as_ref().ok())
-            .map(TaskResult::calls)
-            .sum::<usize>();
-        graph.peak_records = graph.peak_records.max(kept_records + wave_records);
-        debug_assert!(wave_records <= MAX_SCAN_THREADS.saturating_mul(limits.calls_per_file));
-        for (job, (result, bytes_read)) in parsed {
-            graph.bytes_read_2 += bytes_read;
-            if let Ok(task) = &result
-                && task.calls() > graph.max_calls
+    assert!(pool.current_thread_index().is_none());
+    pool.in_place_scope_fifo(|scope| {
+        let submit = |job| {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            scope.spawn_fifo(move |_| {
+                // The receiver may be gone when an edge cut discards this slot.
+                let _sent = sender.send(parse(job));
+                #[cfg(test)]
+                if _sent.is_ok() {
+                    finished(job);
+                }
+            });
+            (job, receiver)
+        };
+        let mut unstarted = jobs.iter().copied();
+        let mut pending = VecDeque::with_capacity(PARSE_WINDOW);
+        pending.extend(unstarted.by_ref().take(PARSE_WINDOW).map(submit));
+        let mut merge = Merge::new(graph, limits);
+        let mut account_until = jobs.len();
+        for (index, &planned) in jobs.iter().enumerate() {
+            if index == account_until {
+                break;
+            }
+            merge.reserve(pending.len());
+            let (job, parsed) = match pending.pop_front() {
+                Some((job, slot)) => (job, slot.recv().ok()),
+                None => (planned, None),
+            };
+            let parsed = parsed.unwrap_or((Err(Unlabelled::ParseFailed.into()), 0));
+            if merge.record(job, parsed) {
+                // Count bytes and calls through the original cut group, but
+                // discard all records after the cut. All these jobs already
+                // have slots because the window is at least one group wide.
+                account_until =
+                    account_until.min((index / CUT_ACCOUNTING_GROUP + 1) * CUT_ACCOUNTING_GROUP);
+            }
+            if !merge.cut
+                && let Some(next) = unstarted.next()
             {
-                graph.max_calls = task.calls();
-                graph.max_calls_index = Some(job.file.index);
-            }
-            match result {
-                Ok(task) if !cut && task.calls() <= limits.edges_total - kept_records => {
-                    kept_records += task.calls();
-                    keep(graph, job, task, &mut interned);
-                }
-                Ok(_) => {
-                    cut = true;
-                    graph.unparsed.push((job.file, Reason::EdgeCap));
-                }
-                Err(reason) => graph
-                    .unparsed
-                    .push((job.file, if cut { Reason::EdgeCap } else { reason })),
+                pending.push_back(submit(next));
             }
         }
+        merge.graph.unparsed.extend(
+            jobs[account_until..]
+                .iter()
+                .map(|job| (job.file, Reason::EdgeCap)),
+        );
+    });
+}
+
+struct Merge<'a> {
+    graph: &'a mut Graph,
+    limits: Limits,
+    interned: HashSet<Name>,
+    kept_records: usize,
+    cut: bool,
+}
+
+impl<'a> Merge<'a> {
+    fn new(graph: &'a mut Graph, limits: Limits) -> Self {
+        Self {
+            graph,
+            limits,
+            interned: HashSet::new(),
+            kept_records: 0,
+            cut: false,
+        }
+    }
+
+    fn reserve(&mut self, slots: usize) {
+        // Reserve enough rows for every slot, even if its task has not finished.
+        self.graph.peak_records = self
+            .graph
+            .peak_records
+            .max(self.kept_records + slots * self.limits.calls_per_file);
+    }
+
+    /// Return true only for the first file that exceeds the edge bound.
+    fn record(&mut self, job: Job, (result, bytes_read): ParsedJob) -> bool {
+        self.graph.bytes_read_2 += bytes_read;
+        if let Ok(task) = &result
+            && task.calls() > self.graph.max_calls
+        {
+            self.graph.max_calls = task.calls();
+            self.graph.max_calls_index = Some(job.file.index);
+        }
+        let reason = match result {
+            _ if self.cut => Reason::EdgeCap,
+            Ok(task) if task.calls() <= self.limits.edges_total - self.kept_records => {
+                self.kept_records += task.calls();
+                keep(self.graph, job, task, &mut self.interned);
+                return false;
+            }
+            Ok(_) => Reason::EdgeCap,
+            Err(reason) => reason,
+        };
+        self.graph.unparsed.push((job.file, reason));
+        let first_cut = !self.cut && reason == Reason::EdgeCap;
+        self.cut |= first_cut;
+        first_cut
     }
 }
 
