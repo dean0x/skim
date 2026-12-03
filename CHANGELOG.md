@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `skim graph callers NAME` lists calls by name. `skim graph path A B` gives one shortest chain within three hops. Ties go to the first `(path, line)` sequence from A. A chain is `name_only` if any hop is `name_only`. Skim counts the other shortest chains, with a cap of 32 chains total. See the [graph options and exit codes](README.md#code-graph-skim-graph).
+
+### Changed
+
+- `skim graph` now routes to the subcommand, not to a file named `graph`. Use `skim ./graph` to read that file.
+
 ### Fixed
 
 - `skim heatmap <path>` gives the card of a named file that the default excludes match, such as `CHANGELOG.md` or a lock file, with no flag. Before, it printed `left out by the default excludes; --no-exclude keeps it`. The ranked views keep the default excludes, and `--exclude` still leaves out a named file.

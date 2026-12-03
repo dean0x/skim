@@ -1,11 +1,8 @@
 # Search scoreboard
 
-The scoreboard is the end-to-end quality gate for `skim search` (#203). It runs the **release `skim` binary** as a
-subprocess, the same path an agent takes, against four pinned corpora. It checks every answer against oracles that
-share no code with skim's search code. It also compares ranking with naive baselines.
+The scoreboard is the end-to-end quality gate for `skim search` (#203) and `skim graph` (#659). It runs the **release `skim` binary** on four pinned corpora. It checks answers against independent oracles and frozen answers. It also compares search rank with simple baselines.
 
-It is the **required merge gate for search PRs** (owner decision 2026-09-25, SEARCH-ADR-007 amendment). In CI it is the
-`Search Scoreboard` job in `.github/workflows/ci.yml`.
+The `Search Scoreboard` job in `.github/workflows/ci.yml` is the required merge gate for search and graph changes.
 
 For the separate INFO report, see the [rivals runbook](rivals/README.md).
 
@@ -37,6 +34,15 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `refs.call_holder`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
+
+The harness also reads one JSON object per `skim graph callers` or `skim graph path` query. Each `[[graph]]` entry states the expected `complete` value. The harness requires a boolean value and accepts `false` when it matches the frozen answer.
+
+| Class | Graph checks | Rule |
+|---|---|---|
+| **HARD** | `graph.callers_recall`, `graph.kind_right`, `graph.accounted`, `graph.exit` | Check the frozen calls, edge kinds, coverage counts, completeness and exit code for `callers`. |
+| **HARD** | `graph.path_valid` | Check the first frozen shortest chain in `(path, line)` order from A, the exact count of other chains, completeness and exit code. The independent role oracle checks each call and its holder against the pinned source. |
+| **RATCHET** | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | Check the precision and assigned share of the `callers` samples. The path chain is not part of these samples. |
+| **RATCHET** | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` | Use the median parse counts from both operations. |
 
 A changed golden file, corpus pin, or HARD outcome (for example `xfail -> pass`) also means "bless required". A HARD
 downgrade (`pass -> xfail`, or a blessed check, entry or corpus that no longer runs) is blessed like a RATCHET
@@ -335,25 +341,34 @@ Two jobs in `.github/workflows/ci.yml` run the gate: `changes` (**Detect Search 
 
 - **When it runs.** The scoreboard always runs on `workflow_dispatch` and on pushes to `main`. It never runs on pushes
   to `feature/*` or `wave/**`, because their pull-request run gates. On a pull request it runs only if the PR's own
-  change set (`git diff --no-renames HEAD^1 HEAD` on the merge commit, so a file renamed out of a search path still
-  counts as touching it) touches one of:
-  - `crates/rskim/src/cmd/search/`, `crates/rskim-core/`, `crates/rskim-bench/`, `crates/rskim-oracle/`,
-    `crates/rskim-research/`;
-  - the `rskim` files outside `cmd/search/` that it depends on: `crates/rskim/src/cmd/mod.rs`
+  change set matches the `SEARCH_PATHS` filter below. The diff includes the old path of a file that the PR renames.
+
+  ```sh
+  SEARCH_PATHS='^(crates/rskim/src/cmd/search/|crates/rskim/src/cmd/graph/|crates/rskim/src/cmd/registry\.rs$|crates/rskim/src/cmd/mod\.rs$|crates/rskim/src/cmd/safe_fs\.rs$|crates/rskim/src/cmd/execution\.rs$|crates/rskim/src/cmd/dispatch\.rs$|crates/rskim/src/output/mod\.rs$|crates/rskim/src/main\.rs$|crates/rskim/src/debug\.rs$|crates/rskim/src/analytics/mod\.rs$|crates/rskim/src/analytics/schema\.rs$|crates/rskim/src/tokens\.rs$|crates/rskim/Cargo\.toml$|crates/rskim-core/|crates/rskim-bench/|crates/rskim-oracle/|crates/rskim-research/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$|\.github/actions/setup-rust/)'
+  ```
+
+  - `crates/rskim/src/cmd/search/`, `crates/rskim/src/cmd/graph/`, `crates/rskim-core/`, `crates/rskim-bench/`,
+    `crates/rskim-oracle/`, `crates/rskim-research/`;
+  - the other `rskim` files that search or graph needs: `crates/rskim/src/cmd/registry.rs` (subcommand names),
+    `crates/rskim/src/cmd/mod.rs`
     (`is_repo_relative_safe`), `crates/rskim/src/cmd/safe_fs.rs` (`read_regular_bounded`, the bounded read of
     every file, and `write_atomic`), `crates/rskim/src/cmd/execution.rs` (`StdoutStatus`, `pipe_closed_exit` and the stdout
-    writers), `crates/rskim/src/cmd/dispatch.rs` (it dispatches `search`), `crates/rskim/src/debug.rs`
+    writers), `crates/rskim/src/cmd/dispatch.rs` (dispatch for `search` and `graph`), `crates/rskim/src/debug.rs`
     (`is_debug_enabled`, `debug_log!`), `crates/rskim/src/output/mod.rs` (`elision_marker_with_remedy`),
     `crates/rskim/src/analytics/mod.rs` (`AnalyticsConfig`) with the `crates/rskim/src/analytics/schema.rs` and
     `crates/rskim/src/tokens.rs` it compiles in, `crates/rskim/src/main.rs` (dispatch) and `crates/rskim/Cargo.toml`;
   - the root `Cargo.toml` / `Cargo.lock`;
   - `.github/workflows/ci.yml` and `.github/actions/setup-rust/` (the pinned Rust version of every Rust job).
 
-  Adding a `crate::` import to `cmd/search/` from another `rskim` file means adding that file here and to
-  `SEARCH_PATHS` in the `changes` job. To find the files, run
-  ``git grep -h -o -P 'crate::[a-z_]+(::[a-z_]+)*' -- crates/rskim/src/cmd/search`` and read each `use crate::{…}`
-  group. Map each path `a::b` to `a/b.rs` or `a/b/mod.rs`. The frozen-answer tables and checks live in
-  `crates/rskim-bench/` and `crates/rskim-oracle/`, which are already listed, so `SEARCH_PATHS` does not change for them.
+  If search or graph adds a `crate::` import from another `rskim` file, add that path to all three copies of `SEARCH_PATHS`.
+  The copies are here, in the CI `changes` job and in the `CLAUDE.md` quality gate bullet.
+  To find imports, use the command below and read each `use crate::{…}` group.
+
+  ```sh
+  git grep -h -o -P 'crate::[a-z_]+(::[a-z_]+)*' -- crates/rskim/src/cmd/search crates/rskim/src/cmd/graph
+  ```
+
+  Map `a::b` to `a/b.rs` or `a/b/mod.rs`. The filter already lists the directories for the frozen answers and oracles.
 
   A PR outside these paths skips the job, and GitHub reports a skipped job as passing.
 - **Binary.** Build Check uploads its release `skim` as the `skim-release` artifact (kept 1 day). The scoreboard

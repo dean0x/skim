@@ -227,6 +227,54 @@ Median calls counts the search calls in the wrapper log of each run; file reads 
 
 skim loses in these cells: lookup right answers in the trial (9 against 10 for ast-grep), median calls in lookup (against Semble and Serena), in same name and in pattern (against Serena), lookup tokens in the re-check (against Semble), and pattern tokens (against ast-grep).
 
+### Code Graph (`skim graph`)
+
+Use `skim graph` to trace calls by name. Each query reads the current files. It starts no other program, writes no file and records no analytics row.
+
+```text
+skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+skim graph path A B [--json] [--root DIR]
+```
+
+Use bare identifiers of at most 256 bytes. Omit `!` from macro names. Use `--` to end flags.
+
+#### Callers
+
+`callers NAME` lists calls of `NAME` at hop 1. At later hops it lists calls of the named functions that contain those calls. It marks back edges instead of expanding them again. Constructor calls count as calls. Language families stay separate, as do the function and macro namespaces.
+
+The default depth is 1. Set `--depth N` from 1 to 3. The default page lists up to 100 edges across the hops. Set `--limit N` from 1 to 1,000,000. Set `--offset N` from 0 to 4,294,967,295. Page cuts do not change `complete`. JSON includes only nodes for the edges on that page.
+
+An `assigned` edge points to the one same-file definition when the call shape and import rules permit it. Other edges are `name_only`. Every edge between files is `name_only`. Skim does not resolve imports or types.
+
+#### Path
+
+`path A B` prints one shortest chain from A to B within three hops of the call walk. A and B must differ. The walk starts at calls of B in each family and namespace, and matches A by the holder name in the same family. If two chains have the same length, compare their sequences of `(path, line)` pairs from A. Skim prints the first chain in that order. If any hop is `name_only`, the chain is `name_only`.
+
+Skim counts the other shortest chains but does not list them. The count cap is 32 chains total. Above that cap, the text says `at least 31` other shortest chains. In JSON, `other_chains` is 31 and `other_chains_capped` is `true`. The cap does not change `complete`. The `--depth`, `--limit` and `--offset` flags apply only to `callers`.
+
+#### Scope and completeness
+
+The graph uses the same file universe and root rules as [search](#code-search-skim-search). With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
+
+Read `complete` in JSON or on the last line of the text result. It refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
+
+complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
+
+For example, on the pinned skim corpus (b8a0a794), 631 code files passed the initial read and 630 parsed. In the callers count run, `compute_stability` had `complete: true` at depths 1 and 2, but `complete: false` at depth 3. `format_duration_ms` had `complete: true` at all three depths. `new` had `complete: false` at all three depths.
+
+#### Output and exit codes
+
+`--json` prints one object on one line with `version: 1`, `op` and `complete`. A path result includes `chain`, `chain_name_only`, `other_chains` and `other_chains_capped`. An error prints `skim graph:` on stderr. With `--json`, it also prints `{"error":"…"}` on stdout.
+
+| Code | Result |
+|---:|---|
+| `0` | Skim found a call or chain, or printed help. Check `complete` even if Skim found a result. |
+| `1` | Skim found no call or chain. If `complete` is true, Skim gives a no-result note. If it is false, Skim gives an unconditional notice. |
+| `2` | Usage error, invalid root, or unreadable repository. |
+| `141` | The stdout pipe closed (Unix). |
+
+A closed stderr pipe does not change the exit code. To read a file named `graph`, use `skim ./graph`.
+
 ### LLM Proxy (`skim proxy`)
 - Resident loopback HTTP/1.1 reverse proxy that sits between your agent and the LLM API
 - **Availability**: prebuilt release binaries (GitHub Releases, npm, Homebrew) include `skim proxy`.
