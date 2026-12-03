@@ -20,6 +20,30 @@ fn graph_refuses_implicit_filesystem_root_in_its_own_words() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn graph_keeps_subtree_below_foreign_owned_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().canonicalize().unwrap();
+    let repo = parent.join("re\u{1b}po");
+    let sub = repo.join("src");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir(&sub).unwrap();
+    let rules = RootRules::with_owner_check(|_| false);
+
+    let root = resolve_scan_root(None, &sub, &rules, &GRAPH_ROOT_WORDS).unwrap();
+
+    assert_eq!(root.path, sub);
+    assert_eq!(
+        root.notice.unwrap(),
+        format!(
+            "the .git entry in \"{0}/re\\033po\" belongs to another user; \
+             the graph does not go above \"{0}/re\\033po/src\" to find a repository",
+            parent.display()
+        )
+    );
+}
+
 #[test]
 fn graph_refuses_an_unreadable_repository() {
     let dir = tempfile::tempdir().unwrap();

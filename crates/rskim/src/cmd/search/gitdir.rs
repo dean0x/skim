@@ -80,6 +80,15 @@ impl Default for RootRules {
 }
 
 impl RootRules {
+    /// Use a stand-in for the owner check without file owner permissions.
+    #[cfg(all(test, unix))]
+    pub(in crate::cmd) fn with_owner_check(owns: OwnerCheck) -> Self {
+        Self {
+            owns,
+            ..Self::default()
+        }
+    }
+
     /// Read `GIT_CEILING_DIRECTORIES` and the home folder of this process.
     /// Use this constructor in production.
     pub(in crate::cmd) fn from_env() -> Self {
