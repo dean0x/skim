@@ -630,6 +630,7 @@ fn a_folder_that_cannot_be_listed_is_counted_as_unreadable() {
 fn a_closed_stderr_pipe_does_not_abort_the_debug_walk() {
     let (repo, locked, listable_anyway) = repo_with_unlistable_folder();
     let baseline = repo.search(&["needle", "--json"]);
+    // The closed pipe checks that crate::debug_log! does not abort search.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let closed = repo
