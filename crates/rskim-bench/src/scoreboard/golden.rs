@@ -17,10 +17,13 @@ use std::sync::LazyLock;
 
 use anyhow::Context;
 use regex::Regex;
+use rskim_oracle::roles::{CallSite, call_sites};
+use rskim_oracle::structural::{LangClass, classify};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::scoreboard::MAX_PAGES;
+use crate::scoreboard::graph::{GraphEntry, validate_entry};
 use crate::scoreboard::oracle::{
     LangFilter, LexicalQuery, LineMode, LineQuery, PathFilter, ground_truth, is_case_insensitive,
     line_truth,
@@ -566,7 +569,7 @@ pub struct GoldenFile {
     #[serde(default, rename = "lookup")]
     pub lookups: Vec<LookupEntry>,
     #[serde(default, rename = "graph")]
-    pub graphs: Vec<super::graph::GraphEntry>,
+    pub graphs: Vec<GraphEntry>,
 }
 
 impl GoldenFile {
@@ -833,7 +836,8 @@ impl Violations {
 /// [`STAKES_FLAGS`] and none the runner sets itself, reads as a regex-oracle
 /// query (or, for `exit = 2`, as a query the search rejects), pairs `-l` with
 /// `expect = "files"` and `-c` with `expect = "counts"`, and has `exit`
-/// exactly when `expect = "exit"`, and that `exit` is 0, 1 or 2; every ledger
+/// exactly when `expect = "exit"`, and that `exit` is 0, 1 or 2; a `[[graph]]`
+/// id is `<corpus>-Gnn` and its frozen answer has a valid shape; every ledger
 /// entry names an existing id whose kind its check applies to.
 ///
 /// With the universe: every `[[ident]]` `def.path` is in it and its `def.line`
@@ -844,7 +848,8 @@ impl Violations {
 /// query, and its `def` line is one of them; every `[[clash]]` def and call
 /// line holds the query as a whole word; every `[[stakes]]` `exit = 1` has no
 /// matching line, and every `exit = 0` and every `lines`, `files` or `counts`
-/// entry has at least one (an empty oracle answer would pass any output).
+/// entry has at least one (an empty oracle answer would pass any output);
+/// each frozen graph edge names an oracle call and its innermost holder.
 pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<IntegrityViolation> {
     let mut v = Violations(Vec::new());
 
@@ -889,6 +894,9 @@ pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<I
     for e in &golden.lookups {
         v.entry_err(&e.id, check_lookup(e, ctx.universe));
     }
+    for e in &golden.graphs {
+        v.entry_err(&e.id, check_graph(e, ctx.universe));
+    }
     check_ledger(golden, ctx.ledger, &mut v);
 
     v.0
@@ -903,12 +911,18 @@ fn check_ids(golden: &GoldenFile, corpus: &str, v: &mut Violations) {
             v.entry(id, format!("id must start with {prefix:?}"));
             continue;
         };
-        if kind == EntryKind::Lookup
-            && !matches!(suffix.as_bytes(), [b'U', b'0'..=b'9', b'0'..=b'9'])
-        {
+        let (letter, label) = match kind {
+            EntryKind::Lookup => (b'U', "lookup"),
+            EntryKind::Graph => (b'G', "graph"),
+            _ => continue,
+        };
+        if !matches!(suffix.as_bytes(), [first, b'0'..=b'9', b'0'..=b'9'] if *first == letter) {
             v.entry(
                 id,
-                format!("lookup id must match {prefix}Uxx (two ASCII digits)"),
+                format!(
+                    "{label} id must match {prefix}{}xx (two ASCII digits)",
+                    char::from(letter)
+                ),
             );
         }
     }
@@ -1171,6 +1185,64 @@ fn check_lookup(e: &LookupEntry, universe: Option<&TextUniverse>) -> anyhow::Res
         &e.def.path,
         e.def.line,
     )
+}
+
+/// Confirm the exact call coordinate and the full innermost holder span.
+/// A frozen path is only a key into the verified text universe.
+fn check_graph(e: &GraphEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {
+    validate_entry(e)?;
+    let Some(universe) = universe else {
+        return Ok(());
+    };
+    let mut calls_by_path = BTreeMap::new();
+    for edge in &e.edges {
+        let key = &edge.key;
+        let path = key.path.as_str();
+        let calls = match calls_by_path.entry(path) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(graph_calls(universe, path)?)
+            }
+        };
+        let coordinate = (key.line, key.column, key.callee.as_str());
+        let index = calls
+            .binary_search_by_key(&coordinate, |call| {
+                (call.line, call.column, call.callee.as_str())
+            })
+            .ok()
+            .with_context(|| {
+                format!(
+                    "{path}:{}:{} is not an oracle call to {:?}",
+                    key.line, key.column, key.callee
+                )
+            })?;
+        let holder_matches = match (&edge.holder, &calls[index].holder) {
+            (None, None) => true,
+            (Some(frozen), Some(oracle)) => {
+                frozen.name == oracle.name
+                    && frozen.first_line == oracle.first_line
+                    && frozen.last_line == oracle.last_line
+            }
+            _ => false,
+        };
+        anyhow::ensure!(
+            holder_matches,
+            "{path}:{}:{} frozen holder does not match the oracle's innermost holder",
+            key.line,
+            key.column
+        );
+    }
+    Ok(())
+}
+
+fn graph_calls(universe: &TextUniverse, path: &str) -> anyhow::Result<Vec<CallSite>> {
+    let source = universe.text(path).with_context(|| {
+        format!("{path} is not in the oracle's text universe at the pinned commit")
+    })?;
+    let LangClass::Oracle(lang) = classify(path) else {
+        anyhow::bail!("{path} has no call-site oracle");
+    };
+    call_sites(lang, source).with_context(|| format!("reading oracle calls in {path}"))
 }
 
 /// A `[[stakes]]` entry has known flags, a query the regex oracle can read
