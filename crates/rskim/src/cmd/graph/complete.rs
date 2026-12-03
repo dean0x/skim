@@ -8,6 +8,7 @@ use regex_syntax::{is_meta_character, is_word_character};
 use super::build::{FileStamp, GRAPH_PARSE_BUDGET_BYTES, Graph};
 use super::walk::Walk;
 use crate::cmd::search::universe::{LeftOut, Read};
+use crate::output::counted_form;
 
 const MAX_PATTERN_BYTES: usize = 512 * 1024;
 const MAX_COMPLETENESS_REREAD_BYTES: usize = GRAPH_PARSE_BUDGET_BYTES;
@@ -65,10 +66,12 @@ pub(super) struct Check {
 impl Check {
     pub(super) fn notice(&self) -> Option<String> {
         self.stop.map(|(stop, files)| {
-            format!(
-                "class A {}: {files} files count as matches",
-                stop.description()
-            )
+            let phrase = counted_form(
+                files == 1,
+                "file counts as a match",
+                "files count as matches",
+            );
+            format!("class A {}: {files} {phrase}", stop.description())
         })
     }
 

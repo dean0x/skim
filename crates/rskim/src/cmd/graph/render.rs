@@ -14,7 +14,7 @@ use super::walk::{Chain, Node, Walk, WalkedEdge};
 use crate::cmd::search::scan::LINE_WIDTH_CAP;
 use crate::cmd::search::universe::{LeftOutCounts, Read};
 use crate::output::{
-    MAX_STDOUT_CHARS, elision_marker_with_remedy, escape_text, quote_path, shown_text,
+    MAX_STDOUT_CHARS, counted_form, elision_marker_with_remedy, escape_text, quote_path, shown_text,
 };
 
 const PAGE_REMEDY: &str = "use --limit and --offset to page the edges";
@@ -177,7 +177,8 @@ impl<'a> Report<'a> {
         let chain = self.chain();
         let mut footer = String::new();
         if let Some(chain) = chain {
-            footer.push_str(&format!("other shortest chains: {}\n", other_chains(chain)));
+            let unit = counted_form(chain.other_chains == 1, "chain", "chains");
+            footer.push_str(&format!("other shortest {unit}: {}\n", other_chains(chain)));
         }
         footer.push_str(&format!("complete: {}\n", self.check.complete));
         let page_count = chain.map_or(self.end - self.start, |chain| chain.edges.len());
@@ -431,20 +432,22 @@ impl<'a> Report<'a> {
             notices.push(marker);
         }
         if self.start > 0 || self.end < self.total {
+            let offset = self.start;
+            let limit = self.total - self.end;
+            let offset_unit = counted_form(offset == 1, "edge", "edges");
+            let limit_unit = counted_form(limit == 1, "edge", "edges");
             notices.push(format!(
-                "page: --offset hides {} edges; --limit hides {} edges — {PAGE_REMEDY}",
-                self.start,
-                self.total - self.end
+                "page: --offset hides {offset} {offset_unit}; --limit hides {limit} {limit_unit} — {PAGE_REMEDY}"
             ));
         }
         if served.changed > 0 {
-            let unit = match self.view {
-                View::Callers(_) => "edges",
-                View::Path(..) => "chain hops",
+            let changed = served.changed;
+            let phrase = match self.view {
+                View::Callers(_) => counted_form(changed == 1, "edge has", "edges have"),
+                View::Path(..) => counted_form(changed == 1, "chain hop has", "chain hops have"),
             };
             notices.push(format!(
-                "{} {unit} have no text (changed); run the query again",
-                served.changed
+                "{changed} {phrase} no text (changed); run the query again"
             ));
         }
         if let Some(chain) = self.chain().filter(|chain| chain.other_chains_capped) {
@@ -455,16 +458,23 @@ impl<'a> Report<'a> {
         }
         if !self.found() && self.check.complete {
             let files = self.graph.files.len();
+            let file_unit = counted_form(files == 1, "file", "files");
             let definitions = self.graph.definitions;
+            let definition_unit = counted_form(definitions == 1, "definition", "definitions");
             notices.push(match &self.view {
                 View::Callers(flags) => format!(
-                    "no call of \"{}\" in {files} parsed files ({definitions} definitions)",
+                    "no call of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
                     escape_text(flags.name)
                 ),
-                View::Path(flags, _) => format!(
-                    "no chain from \"{}\" to \"{}\" within {MAX_DEPTH} hops in {files} parsed files ({} and {definitions} definitions)",
-                    escape_text(flags.from), escape_text(flags.to), self.graph.from_definitions
-                ),
+                View::Path(flags, _) => {
+                    let from = self.graph.from_definitions;
+                    let from_unit = counted_form(from == 1, "definition", "definitions");
+                    format!(
+                        "no chain from \"{}\" to \"{}\" within {MAX_DEPTH} hops in {files} parsed {file_unit} ({from} {from_unit} and {definitions} {definition_unit})",
+                        escape_text(flags.from),
+                        escape_text(flags.to)
+                    )
+                }
             });
         }
         notices
@@ -479,16 +489,15 @@ impl<'a> Report<'a> {
             .iter()
             .zip(self.context.listing_left_out.iter())
         {
-            if build + listing > 0 {
-                counts.push(format!(
-                    "{}: {} files left out",
-                    reason.key(),
-                    build + listing
-                ));
+            let files = build + listing;
+            if files > 0 {
+                let unit = counted_form(files == 1, "file", "files");
+                counts.push(format!("{}: {files} {unit} left out", reason.key()));
             }
         }
         counts.extend(check.rows.iter().map(|(reason, row)| {
-            format!("{reason}: {} files, {} matched", row.files, row.matched)
+            let unit = counted_form(row.files == 1, "file", "files");
+            format!("{reason}: {} {unit}, {} matched", row.files, row.matched)
         }));
         counts.extend(check.notice());
         if check.read_failed > 0 || check.now_left_out > 0 {
@@ -498,15 +507,20 @@ impl<'a> Report<'a> {
             ));
         }
         for (n, hop) in self.walk.hops.iter().enumerate() {
-            if hop.names_not_expanded > 0 || hop.hidden() > 0 {
-                counts.push(format!("hop {}: {} names not expanded; {} edges hidden (names {}, nodes {}, edges {}, long holders {})",
-                    n + 1, hop.names_not_expanded, hop.hidden(), hop.hidden_names, hop.hidden_nodes,
-                    hop.hidden_edges, hop.hidden_long_holders));
+            let unexpanded = hop.names_not_expanded;
+            let hidden = hop.hidden();
+            if unexpanded > 0 || hidden > 0 {
+                let name_unit = counted_form(unexpanded == 1, "name", "names");
+                let edge_unit = counted_form(hidden == 1, "edge", "edges");
+                counts.push(format!("hop {}: {unexpanded} {name_unit} not expanded; {hidden} {edge_unit} hidden (names {}, nodes {}, edges {}, long holders {})",
+                    n + 1, hop.hidden_names, hop.hidden_nodes, hop.hidden_edges, hop.hidden_long_holders));
             }
         }
         if graph.long_names > 0 || graph.long_import_names > 0 {
+            let callee_unit = counted_form(graph.long_names == 1, "callee", "callees");
+            let import_unit = counted_form(graph.long_import_names == 1, "import", "imports");
             counts.push(format!(
-                "{} long callees and {} long imports ignored",
+                "{} long {callee_unit} and {} long {import_unit} ignored",
                 graph.long_names, graph.long_import_names
             ));
         }
@@ -524,7 +538,7 @@ fn path_header(flags: &PathFlags<'_>, chain: &Chain<'_>) -> String {
     // A selected chain always has at least one edge.
     let depth = chain.edges.len();
     let target = chain.edges[depth - 1].key;
-    let unit = if depth == 1 { "hop" } else { "hops" };
+    let unit = counted_form(depth == 1, "hop", "hops");
     let kind = if chain.name_only {
         "name_only"
     } else {

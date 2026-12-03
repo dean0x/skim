@@ -168,6 +168,24 @@ fn a_planned_reread_above_the_cap_counts_every_file_without_a_read() {
 }
 
 #[test]
+fn the_planned_cap_notice_names_one_file_and_is_absent_for_zero() {
+    let limit = Limits {
+        reread_bytes: 0,
+        ..Limits::default()
+    };
+    for (lengths, notice) in [
+        (&[][..], None),
+        (
+            &[1][..],
+            Some("class A byte cap (planned): 1 file counts as a match"),
+        ),
+    ] {
+        let result = run(&omitted(lengths), limit, |_| panic!("must not read"));
+        assert_eq!(result.notice().as_deref(), notice);
+    }
+}
+
+#[test]
 fn file_growth_counts_the_crossing_file_and_all_unchecked_files_as_matches() {
     let graph = omitted(&[1, 1, 1]);
     let actual = ["x", "123456", "target"];

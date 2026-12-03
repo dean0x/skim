@@ -79,7 +79,7 @@ fn a_tracked_path_with_an_external_parent_or_final_link_is_not_read() {
     symlink(outside.path(), repo.root().join("parent")).unwrap();
     symlink(&held, repo.root().join("last.rs")).unwrap();
 
-    let note = "coverage: complete true; outside_root: 1 files left out; symlink: 2 files left out — use --root to narrow the graph";
+    let note = "coverage: complete true; outside_root: 1 file left out; symlink: 2 files left out — use --root to narrow the graph";
     for args in [QUERY, PATH_QUERY] {
         let run = repo.graph(args);
         let value = run.json(0);
@@ -97,7 +97,7 @@ fn a_tracked_path_with_an_external_parent_or_final_link_is_not_read() {
     }
     let miss = repo.graph(&["path", "outside_name", "target", "--json"]);
     let value = miss.json(1);
-    let absent = "no chain from \"outside_name\" to \"target\" within 3 hops in 1 parsed files (0 and 0 definitions)";
+    let absent = "no chain from \"outside_name\" to \"target\" within 3 hops in 1 parsed file (0 definitions and 0 definitions)";
     assert_eq!(value["chain"], json!([]));
     assert_eq!(value["complete"], true);
     assert_eq!(value["notices"], json!([note, absent]));
@@ -123,7 +123,7 @@ fn a_tracked_code_path_replaced_by_a_fifo_is_counted_and_does_not_block() {
     // SAFETY: The NUL-terminated path lives through the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     let note =
-        "coverage: complete true; unreadable: 1 files left out — use --root to narrow the graph";
+        "coverage: complete true; unreadable: 1 file left out — use --root to narrow the graph";
     for args in [QUERY, PATH_QUERY] {
         let output = common::run_bounded(repo.std_graph_command(args));
         let run = Run {
@@ -307,7 +307,7 @@ fn long_callees_are_ignored_but_long_holders_hide_an_edge() {
     assert_eq!(value["cost"]["edge_count"], 1);
     assert_eq!(
         callee.stderr,
-        "skim graph: coverage: complete true; 1 long callees and 0 long imports ignored — use --root to narrow the graph\n"
+        "skim graph: coverage: complete true; 1 long callee and 0 long imports ignored — use --root to narrow the graph\n"
     );
 
     repo.write("hidden.rs", format!("fn {long_holder}() {{ target(); }}\n"));
@@ -320,7 +320,7 @@ fn long_callees_are_ignored_but_long_holders_hide_an_edge() {
     assert_eq!(value["hops"][0]["total"], 2);
     assert_eq!(
         holder.stderr,
-        "skim graph: coverage: complete false; hop 1: 0 names not expanded; 1 edges hidden (names 0, nodes 0, edges 0, long holders 1); 1 long callees and 0 long imports ignored — use --root to narrow the graph\n"
+        "skim graph: coverage: complete false; hop 1: 0 names not expanded; 1 edge hidden (names 0, nodes 0, edges 0, long holders 1); 1 long callee and 0 long imports ignored — use --root to narrow the graph\n"
     );
     let text = repo.graph(&["callers", "target"]);
     assert_eq!(text.code, 0, "{text:?}");
@@ -740,7 +740,7 @@ fn an_unreadable_walk_folder_does_not_abort_with_a_closed_stderr_pipe() {
             walk_error.contains("unlistable") && walk_error.ends_with('"'),
             "{walk_error}"
         );
-        assert!(stderr.contains("unreadable: 1 files left out"), "{stderr}");
+        assert!(stderr.contains("unreadable: 1 file left out"), "{stderr}");
     } else {
         eprintln!("skip permission-denied assertion: the test user can list a mode-000 directory");
         assert!(!stderr.contains("walk error"), "{stderr}");

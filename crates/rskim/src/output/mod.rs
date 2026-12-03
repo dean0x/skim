@@ -152,6 +152,11 @@ pub(crate) fn escape_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Select the singular form for a count of one. Use the plural for all other counts.
+pub(crate) fn counted_form<'a>(is_one: bool, one: &'a str, many: &'a str) -> &'a str {
+    if is_one { one } else { many }
+}
+
 /// The text of a stored line as output prints it. A match line drops its
 /// leading blanks; a context line keeps them. A clipped line ends with the
 /// number of bytes cut.
@@ -159,7 +164,8 @@ pub(crate) fn shown_text(text: &str, truncated_bytes: u32, trim: bool) -> String
     let body = if trim { text.trim_start() } else { text };
     let mut shown = escape_text(body).into_owned();
     if truncated_bytes > 0 {
-        shown.push_str(&format!("…[+{truncated_bytes} bytes]"));
+        let unit = counted_form(truncated_bytes == 1, "byte", "bytes");
+        shown.push_str(&format!("…[+{truncated_bytes} {unit}]"));
     }
     shown
 }

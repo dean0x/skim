@@ -90,6 +90,31 @@ fn json_view(report: &Report<'_>, read: impl FnMut(usize) -> Read) -> (Value, Ve
 }
 
 #[test]
+fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
+    let paths = [Path::new("a.rs"), Path::new("b.rs")];
+    let files = ["fn target() {}", "fn target() {}"];
+    for (count, note) in [
+        (0, "0 parsed files (0 definitions)"),
+        (1, "1 parsed file (1 definition)"),
+        (2, "2 parsed files (2 definitions)"),
+    ] {
+        let paths = &paths[..count];
+        let graph = build_fixture(paths, &files[..count], build::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let check = complete::check(
+            &graph,
+            &walk,
+            complete::Limits::default(),
+            |_| unreachable!(),
+        );
+        let flags = flags(false);
+        let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(paths));
+        let (_, notices) = collect(&report, |_| unreachable!());
+        assert_eq!(notices, [format!("no call of \"target\" in {note}")]);
+    }
+}
+
+#[test]
 fn compact_json_has_the_exact_scan_counters() {
     let files = ["fn target() {}\nfn caller() { target(); target(); }\n"];
     let paths = [Path::new("a.rs")];
@@ -202,6 +227,12 @@ fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
     );
     let (saturated, _) = query(usize::MAX, 1);
     assert_eq!(saturated["edges"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        saturated["notices"],
+        json!([
+            "page: --offset hides 1 edge; --limit hides 0 edges — use --limit and --offset to page the edges"
+        ])
+    );
     let (empty, reads) = query(usize::MAX, u32::MAX);
     assert!(reads.is_empty());
     assert_eq!(empty["edges"], json!([]));
@@ -245,12 +276,17 @@ fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
         );
         assert_eq!(page["left_out"]["too_large"], 1);
         assert_eq!(notices, [page["notices"][0].as_str().unwrap()]);
-        assert!(notices[0].contains("too_large: 1 files left out; budget: 1 files, 0 matched"));
-        assert!(notices[0].contains("use --root"));
+        let cut = if complete {
+            ""
+        } else {
+            "; hop 1: 0 names not expanded; 1 edge hidden (names 0, nodes 0, edges 1, long holders 0)"
+        };
         assert_eq!(page["bounds"]["hidden_edges"], 2 - edge_cap);
         assert_eq!(
-            notices[0].contains("1 edges hidden (names 0, nodes 0, edges 1, long holders 0)"),
-            !complete
+            notices,
+            [format!(
+                "coverage: complete {complete}; too_large: 1 file left out; budget: 1 file, 0 matched{cut} — use --root to narrow the graph"
+            )]
         );
     }
 }
@@ -342,6 +378,15 @@ fn usage_text_clips_before_a_multibyte_character_at_the_byte_cap() {
     assert!(text.contains(&format!("{prefix}…[+8 bytes]\n")));
     assert_eq!(json["edges"][0]["text"], prefix);
     assert_eq!(json["edges"][0]["truncated_bytes"], 8);
+}
+
+#[test]
+fn usage_text_names_one_clipped_byte() {
+    let start = "fn f() { target(); } // ";
+    let prefix = format!("{start}{}", "a".repeat(LINE_WIDTH_CAP - start.len()));
+    let (text, json) = single_line_views(&format!("{prefix}b"));
+    assert!(text.contains(&format!("{prefix}…[+1 byte]\n")));
+    assert_eq!(json["edges"][0]["truncated_bytes"], 1);
 }
 
 #[test]
@@ -547,7 +592,7 @@ fn path_does_not_print_changed_usage_text_or_drop_hops() {
         assert_eq!(after["chain"][0]["text_reason"], "changed");
         assert_eq!(
             notices,
-            ["1 chain hops have no text (changed); run the query again"]
+            ["1 chain hop has no text (changed); run the query again"]
         );
         after["chain"][0]["text"] = before["chain"][0]["text"].clone();
         after["chain"][0]["text_reason"] = Value::Null;

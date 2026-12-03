@@ -8,7 +8,7 @@ use common::search_repo::SearchRepo;
 use serde_json::{Value, json};
 
 const HIT: &str = "fn caller() { target(); }";
-const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 files, 1 matched — use --root to narrow the graph\n";
+const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph\n";
 
 #[test]
 fn callers_list_each_edge_with_its_kind_and_source_line() {
@@ -333,7 +333,8 @@ fn parse_cut_with_a_match_discloses_incomplete_coverage_with_or_without_edges() 
 fn a_typo_reports_a_complete_empty_answer_and_zero_definitions() {
     let repo = SearchRepo::new();
     repo.write("a.rs", "fn cible() {}\nfn caller() { cible(); }\n");
-    for (name, definitions) in [("ciblé", 0), ("caller", 1)] {
+    for (name, definitions, note) in [("ciblé", 0, "0 definitions"), ("caller", 1, "1 definition")]
+    {
         let run = repo.graph(&["callers", name, "--json"]);
         let value = run.json(1);
         assert_eq!(value["complete"], true);
@@ -341,9 +342,7 @@ fn a_typo_reports_a_complete_empty_answer_and_zero_definitions() {
         assert_eq!(value["query"]["definitions"], definitions);
         assert_eq!(
             run.stderr,
-            format!(
-                "skim graph: no call of \"{name}\" in 1 parsed files ({definitions} definitions)\n"
-            )
+            format!("skim graph: no call of \"{name}\" in 1 parsed file ({note})\n")
         );
     }
 }
@@ -363,7 +362,7 @@ fn a_code_file_above_the_universe_cap_does_not_make_the_answer_incomplete() {
     assert_eq!(value["edges"][0]["text"], HIT);
     assert_eq!(
         run.stderr,
-        "skim graph: coverage: complete true; too_large: 1 files left out — use --root to narrow the graph\n"
+        "skim graph: coverage: complete true; too_large: 1 file left out — use --root to narrow the graph\n"
     );
 }
 
@@ -408,7 +407,7 @@ fn malformed_python_and_rust_keep_formed_edges_and_check_whole_words() {
             assert_eq!(
                 run.stderr.lines().next().unwrap(),
                 format!(
-                    "skim graph: coverage: complete {}; syntax_error: 1 files, {} matched — use --root to narrow the graph",
+                    "skim graph: coverage: complete {}; syntax_error: 1 file, {} matched — use --root to narrow the graph",
                     !matches,
                     usize::from(matches)
                 )
@@ -433,7 +432,7 @@ fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
         "path: rust fn start -> target (2 hops, assigned)\n\
          a.rs:3: [start] (def 2) fn start() { bridge(); bridge(); }\n\
          a.rs:2: [bridge] (def 1) fn bridge() { target(); }\n\
-         other shortest chains: 1\n\
+         other shortest chain: 1\n\
          complete: true\n"
     );
 
@@ -525,7 +524,7 @@ fn path_prefers_the_first_path_then_line_at_the_start_end() {
                 "path: rust fn start -> target (2 hops, name_only)\n\
                  {first}:3: [start] (name_only) fn start() {{ beta(); }}\n\
                  z.rs:1: [beta] (name_only) fn beta() {{ target(); }}\n\
-                 other shortest chains: 1\n\
+                 other shortest chain: 1\n\
                  complete: true\n"
             )
         );
@@ -569,7 +568,7 @@ fn path_finds_three_hops_but_reports_a_complete_miss_at_four() {
          other shortest chains: 0\n\
          complete: true\n"
     );
-    let note = "no chain from \"four\" to \"target\" within 3 hops in 1 parsed files (1 and 1 definitions)";
+    let note = "no chain from \"four\" to \"target\" within 3 hops in 1 parsed file (1 definition and 1 definition)";
     let missing = repo.graph(&["path", "four", "target"]);
     assert_eq!(missing.code, 1, "{missing:?}");
     assert_eq!(missing.stdout, "complete: true\n");
@@ -607,7 +606,7 @@ fn path_checks_a_whole_word_of_an_expanded_intermediate_name() {
         assert_eq!(value["chain"][0]["callee"], "bridge");
         assert_eq!(value["chain"][1]["callee"], "target");
         let note = format!(
-            "coverage: complete {complete}; parse_cap: 1 files, {matched} matched — use --root to narrow the graph"
+            "coverage: complete {complete}; parse_cap: 1 file, {matched} matched — use --root to narrow the graph"
         );
         assert_eq!(value["notices"], json!([note]));
         assert_eq!(run.stderr, format!("skim graph: {note}\n"));
@@ -633,7 +632,7 @@ fn path_counts_a_walk_cut_with_or_without_a_chain() {
         "a.rs",
         "fn start() { holder0000(); }\nfn cut() { holder8192(); }\n",
     );
-    let note = "coverage: complete false; hop 2: 1 names not expanded; 1 edges hidden (names 1, nodes 0, edges 0, long holders 0) — use --root to narrow the graph";
+    let note = "coverage: complete false; hop 2: 1 name not expanded; 1 edge hidden (names 1, nodes 0, edges 0, long holders 0) — use --root to narrow the graph";
     let found = "path: rust fn start -> target (2 hops, name_only)\n\
                  a.rs:1: [start] (name_only) fn start() { holder0000(); }\n\
                  holders0.rs:1: [holder0000] (name_only) fn holder0000() { target(); }\n\
@@ -676,7 +675,7 @@ fn a_long_holder_on_an_intermediate_hop_makes_the_path_incomplete() {
     assert_eq!(value["chain"].as_array().unwrap().len(), 2);
     assert_eq!(value["chain"][0]["holder"]["name"], "start");
     assert_eq!(value["chain"][1]["holder"]["name"], "bridge");
-    let note = "coverage: complete false; hop 2: 0 names not expanded; 1 edges hidden (names 0, nodes 0, edges 0, long holders 1) — use --root to narrow the graph";
+    let note = "coverage: complete false; hop 2: 0 names not expanded; 1 edge hidden (names 0, nodes 0, edges 0, long holders 1) — use --root to narrow the graph";
     assert_eq!(value["notices"], json!([note]));
     assert_eq!(run.stderr, format!("skim graph: {note}\n"));
     assert!(!run.stdout.contains(&long));
@@ -694,7 +693,7 @@ fn path_only_changes_its_exit_code_for_a_closed_stdout() {
     assert_eq!(open.stdout, "complete: true\n");
     assert_eq!(
         open.stderr,
-        "skim graph: no chain from \"missing\" to \"target\" within 3 hops in 0 parsed files (0 and 0 definitions)\n"
+        "skim graph: no chain from \"missing\" to \"target\" within 3 hops in 0 parsed files (0 definitions and 0 definitions)\n"
     );
     for stdout in [false, true] {
         let (reader, writer) = std::io::pipe().unwrap();
