@@ -45,6 +45,24 @@ fn holders_in_different_files_or_at_different_lines_are_distinct_nodes() {
 }
 
 #[test]
+fn a_later_hop_assigns_only_to_a_holder_in_its_own_file() {
+    let graph = graph(&[
+        ("a.rs", "fn bridge() {}\nfn start() { bridge(); }"),
+        (
+            "b.rs",
+            "fn bridge() { target(); }\nfn other() { bridge(); }",
+        ),
+    ]);
+    let result = callers(&graph, "target", 2, Limits::default());
+    let assignments: Vec<_> = result.hops[1]
+        .edges
+        .iter()
+        .map(|site| (site.edge.file, site.definition))
+        .collect();
+    assert_eq!(assignments, [(0, None), (1, Some(1))]);
+}
+
+#[test]
 fn container_and_file_scope_callers_are_listed_but_terminal() {
     let graph = graph(&[
         (

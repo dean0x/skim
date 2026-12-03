@@ -133,7 +133,10 @@ fn walk_layers<'a>(
         if frontier.is_empty() {
             break;
         }
-        let (hop, next) = walk_hop(graph, frontier, &mut visited, limits, layer + 1 < depth);
+        let (mut hop, next) = walk_hop(graph, frontier, &mut visited, limits, layer + 1 < depth);
+        if let Some(previous) = hops.last() {
+            keep_local_joins(&mut hop, previous);
+        }
         let done = stop(&hop);
         hops.push(hop);
         if done {
@@ -152,6 +155,27 @@ fn walk_layers<'a>(
             .filter(|(_, state)| *state == KeyVisit::Expanded)
             .map(|(key, _)| key.name)
             .collect(),
+    }
+}
+
+/// After the seed hop, a key represents the callable holders in the prior
+/// layer. A declaration of that name elsewhere cannot support an assignment.
+fn keep_local_joins(hop: &mut Hop<'_>, previous: &Hop<'_>) {
+    if hop.edges.iter().all(|site| site.definition.is_none()) {
+        return;
+    }
+    let holders: BTreeSet<_> = previous
+        .edges
+        .iter()
+        .filter_map(|site| {
+            let holder = site.edge.holder.as_ref()?;
+            holder.callable.then_some((site.edge.file, &holder.name))
+        })
+        .collect();
+    for site in &mut hop.edges {
+        if !holders.contains(&(site.edge.file, &site.key.name)) {
+            site.definition = None;
+        }
     }
 }
 

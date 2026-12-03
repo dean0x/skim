@@ -77,7 +77,7 @@ The parser refuses unknown flags and out-of-range numbers; it does not clamp the
 
 `callers` walks one hop by default. `--depth` accepts 1 to `MAX_DEPTH` (3).
 `--limit` accepts 1 to search's `MAX_LIMIT` (1,000,000), with a default of 100. `--offset` accepts 0 to `u32::MAX`.
-The renderer orders each hop by assigned edges first, then path, line, column and key.
+After hop 1, a local assignment must match a callable holder from the preceding hop in that file. The renderer orders each hop by assigned edges first, then path, line, column and key.
 The page spans the hops. JSON `nodes` lists only holders on the page; `hops` and `bounds` account for the rest.
 An offset can leave an empty page after a successful walk. The exit code depends on the unpaged result.
 
