@@ -397,6 +397,53 @@ calls = [
 split = "exact"
 origin = "curated"
 
+# Callers from whole-word git grep and a hand read at 4519153e.
+# The class A file has no whole-word match for any expanded name.
+[[graph]]
+id = "ripgrep-G02"
+op = "callers"
+query = "sink_slow_multi_line_only_matching"
+namespace = "fn"
+depth = 2
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1034, column = 24, callee = "sink_slow_multi_line_only_matching", family = "rust", namespace = "fn" }, holder = { name = "sink_slow_multi_line", first_line = 1029, last_line = 1062, callable = true }, def_line = 1064 },
+    { key = { hop = 2, path = "crates/printer/src/standard.rs", line = 938, column = 21, callee = "sink_slow_multi_line", family = "rust", namespace = "fn" }, holder = { name = "sink", first_line = 928, last_line = 943, callable = true }, def_line = 1029 },
+]
+
+[[graph]]
+id = "ripgrep-G03"
+op = "callers"
+query = "replace_with_captures_in_context"
+namespace = "fn"
+depth = 2
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "crates/printer/src/util.rs", line = 86, column = 12, callee = "replace_with_captures_in_context", family = "rust", namespace = "fn" }, holder = { name = "replace_all", first_line = 51, last_line = 109, callable = true }, def_line = 557 },
+    { key = { hop = 2, path = "crates/printer/src/json.rs", line = 696, column = 26, callee = "replace_all", family = "rust", namespace = "fn" }, holder = { name = "replace", first_line = 686, last_line = 705, callable = true } },
+    { key = { hop = 2, path = "crates/printer/src/standard.rs", line = 751, column = 26, callee = "replace_all", family = "rust", namespace = "fn" }, holder = { name = "replace", first_line = 741, last_line = 760, callable = true } },
+]
+
+# Receiver calls fit the local method. Plain calls through the import have no assignment.
+[[graph]]
+id = "ripgrep-G04"
+op = "callers"
+query = "trim_ascii_prefix"
+namespace = "fn"
+depth = 1
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1053, column = 17, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "sink_slow_multi_line", first_line = 1029, last_line = 1062, callable = true }, def_line = 1582 },
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1075, column = 17, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "sink_slow_multi_line_only_matching", first_line = 1064, last_line = 1113, callable = true }, def_line = 1582 },
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1137, column = 21, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "sink_slow_multi_per_match", first_line = 1115, last_line = 1170, callable = true }, def_line = 1582 },
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1198, column = 24, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "write_line", first_line = 1192, last_line = 1217, callable = true } },
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1231, column = 13, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "write_colored_line", first_line = 1219, last_line = 1239, callable = true }, def_line = 1582 },
+    { key = { hop = 1, path = "crates/printer/src/standard.rs", line = 1587, column = 17, callee = "trim_ascii_prefix", family = "rust", namespace = "fn" }, holder = { name = "trim_ascii_prefix", first_line = 1582, last_line = 1588, callable = true } },
+]
+
 # Plain-word queries with the file that holds the answer. The relevance regex was
 # written from the source before any skim run.
 [[concept]]

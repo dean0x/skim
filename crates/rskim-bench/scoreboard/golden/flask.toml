@@ -415,6 +415,63 @@ calls = [
 split = "none"
 origin = "curated"
 
+# Callers from whole-word git grep and a hand read at 7374c85d.
+# Flask has no class A files at this pin.
+[[graph]]
+id = "flask-G02"
+op = "callers"
+query = "has_level_handler"
+namespace = "fn"
+depth = 2
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "src/flask/logging.py", line = 76, column = 11, callee = "has_level_handler", family = "python", namespace = "fn" }, holder = { name = "create_logger", first_line = 58, last_line = 79, callable = true }, def_line = 31 },
+    { key = { hop = 1, path = "tests/test_logging.py", line = 72, column = 15, callee = "has_level_handler", family = "python", namespace = "fn" }, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83, callable = true } },
+    { key = { hop = 1, path = "tests/test_logging.py", line = 76, column = 11, callee = "has_level_handler", family = "python", namespace = "fn" }, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83, callable = true } },
+    { key = { hop = 1, path = "tests/test_logging.py", line = 79, column = 15, callee = "has_level_handler", family = "python", namespace = "fn" }, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83, callable = true } },
+    { key = { hop = 1, path = "tests/test_logging.py", line = 83, column = 15, callee = "has_level_handler", family = "python", namespace = "fn" }, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83, callable = true } },
+    { key = { hop = 2, path = "src/flask/sansio/app.py", line = 464, column = 15, callee = "create_logger", family = "python", namespace = "fn" }, holder = { name = "logger", first_line = 440, last_line = 464, callable = true } },
+]
+
+[[graph]]
+id = "flask-G03"
+op = "callers"
+query = "_get_exc_class_and_code"
+namespace = "fn"
+depth = 2
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "src/flask/sansio/app.py", line = 876, column = 31, callee = "_get_exc_class_and_code", family = "python", namespace = "fn" }, holder = { name = "_find_error_handler", first_line = 868, last_line = 891, callable = true } },
+    { key = { hop = 1, path = "src/flask/sansio/scaffold.py", line = 653, column = 31, callee = "_get_exc_class_and_code", family = "python", namespace = "fn" }, holder = { name = "register_error_handler", first_line = 642, last_line = 654, callable = true }, def_line = 657 },
+    { key = { hop = 2, path = "src/flask/app.py", line = 860, column = 23, callee = "_find_error_handler", family = "python", namespace = "fn" }, holder = { name = "handle_http_exception", first_line = 830, last_line = 863, callable = true } },
+    { key = { hop = 2, path = "src/flask/app.py", line = 890, column = 23, callee = "_find_error_handler", family = "python", namespace = "fn" }, holder = { name = "handle_user_exception", first_line = 865, last_line = 895, callable = true } },
+    { key = { hop = 2, path = "src/flask/app.py", line = 943, column = 23, callee = "_find_error_handler", family = "python", namespace = "fn" }, holder = { name = "handle_exception", first_line = 897, last_line = 948, callable = true } },
+    { key = { hop = 2, path = "src/flask/sansio/scaffold.py", line = 636, column = 17, callee = "register_error_handler", family = "python", namespace = "fn" }, holder = { name = "decorator", first_line = 635, last_line = 637, callable = true }, def_line = 642 },
+    { key = { hop = 2, path = "tests/test_blueprints.py", line = 64, column = 9, callee = "register_error_handler", family = "python", namespace = "fn" }, holder = { name = "test_blueprint_specific_user_error_handling", first_line = 46, last_line = 77, callable = true } },
+    { key = { hop = 2, path = "tests/test_user_error_handler.py", line = 20, column = 12, callee = "register_error_handler", family = "python", namespace = "fn" }, holder = { name = "test_error_handler_no_match", first_line = 10, last_line = 58, callable = true } },
+    { key = { hop = 2, path = "tests/test_user_error_handler.py", line = 25, column = 12, callee = "register_error_handler", family = "python", namespace = "fn" }, holder = { name = "test_error_handler_no_match", first_line = 10, last_line = 58, callable = true } },
+    { key = { hop = 2, path = "tests/test_user_error_handler.py", line = 39, column = 12, callee = "register_error_handler", family = "python", namespace = "fn" }, holder = { name = "test_error_handler_no_match", first_line = 10, last_line = 58, callable = true } },
+]
+
+[[graph]]
+id = "flask-G04"
+op = "callers"
+query = "send_static_file"
+namespace = "fn"
+depth = 1
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "src/flask/app.py", line = 362, column = 50, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "__init__", first_line = 310, last_line = 363, callable = true } },
+    { key = { hop = 1, path = "tests/test_blueprints.py", line = 233, column = 47, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "test_default_static_max_age", first_line = 223, last_line = 235, callable = true } },
+    { key = { hop = 1, path = "tests/test_helpers.py", line = 48, column = 17, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "test_static_file", first_line = 44, last_line = 82, callable = true } },
+    { key = { hop = 1, path = "tests/test_helpers.py", line = 58, column = 17, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "test_static_file", first_line = 44, last_line = 82, callable = true } },
+    { key = { hop = 1, path = "tests/test_helpers.py", line = 66, column = 17, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "test_static_file", first_line = 44, last_line = 82, callable = true } },
+    { key = { hop = 1, path = "tests/test_helpers.py", line = 77, column = 21, callee = "send_static_file", family = "python", namespace = "fn" }, holder = { name = "test_static_file", first_line = 44, last_line = 82, callable = true } },
+]
+
 # Plain-word queries with the files that hold the answer. The relevance regex was
 # written from the source before any skim run.
 [[concept]]
