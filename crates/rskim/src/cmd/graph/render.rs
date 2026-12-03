@@ -142,8 +142,7 @@ impl<'a> Report<'a> {
         &self,
         out: &mut dyn Write,
         reader: &mut UsageRead<impl FnMut(usize) -> Read>,
-        mut notice: impl FnMut(&str),
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<String>> {
         let mut served = Served {
             by_hop: vec![0; self.walk.hops.len()],
             ..Served::default()
@@ -152,17 +151,13 @@ impl<'a> Report<'a> {
             View::Callers(flags) => flags.json,
             View::Path(flags, _) => flags.json,
         };
-        let notices = if json {
-            self.write_json(out, reader, &mut served)?
+        if json {
+            self.write_json(out, reader, &mut served)
         } else {
             let text = self.text(reader, &mut served, MAX_STDOUT_CHARS);
             out.write_all(text.as_bytes())?;
-            self.notices(&served)
-        };
-        for line in notices {
-            notice(&line);
+            Ok(self.notices(&served))
         }
-        Ok(())
     }
 
     /// Reserve the last line and, when needed, the whole cut marker. Do not
@@ -431,6 +426,7 @@ impl<'a> Report<'a> {
         if let Some(marker) = self.coverage_marker() {
             notices.push(marker);
         }
+        notices.extend(self.check.accounting_notice.iter().cloned());
         if self.start > 0 || self.end < self.total {
             let offset = self.start;
             let limit = self.total - self.end;

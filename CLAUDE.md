@@ -172,7 +172,7 @@ skim intercepts a sub-agent's shell command through **three independent mechanis
 
 **`skim search` is an exception to that list:** `0` a line matched (or, in the word view, a file holds a word) · `1` no match · `2` a usage error (unknown or removed flag, bad value, empty pattern, a second pattern, a flag conflict, unknown `-t` type), an invalid regex (including the size limit), a bad `--root` (or cwd `/` without `--root`), or a git index or repository state that cannot be read · `141` on unix when the reader of stdout stops (`pipe_closed_exit`; `0` elsewhere). Exit 2 writes `skim search: …` to stderr; with `--json` it also prints `{"error":"…"}` on stdout, otherwise stdout is empty.
 
-**`skim graph` also has its own exit codes:** `0` a call or chain was found, or help printed · `1` no call or chain (a no-result note if `complete` is true, an unconditional notice if false) · `2` usage error, invalid root, or unreadable repository · `141` the stdout pipe closed (Unix). A closed stderr pipe does not change the code. Exit 2 writes `skim graph:` on stderr. With `--json`, it also prints `{"error":"…"}` on stdout.
+**`skim graph` also has its own exit codes:** `0` a call or chain was found, or help printed · `1` no call or chain (a no-result note if `complete` is true, an unconditional notice if false) · `2` usage error, invalid root, unreadable repository, or the result cannot be written · `141` the stdout pipe closed (Unix). A closed stderr pipe does not change the code. Exit 2 writes `skim graph:` on stderr. With `--json`, it also prints `{"error":"…"}` on stdout.
 
 ## Adding a Language
 

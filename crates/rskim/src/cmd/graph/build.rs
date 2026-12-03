@@ -300,7 +300,6 @@ pub(super) fn build(
     graph
         .unparsed
         .sort_unstable_by_key(|(file, _)| paths[file.index]);
-    debug_assert_eq!(graph.files.len() + graph.unparsed.len(), graph.admitted);
     graph
 }
 

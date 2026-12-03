@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::super::search::args::{MAX_LIMIT, UsageError, is_bare_identifier, parse_number};
 use super::super::search::scan::MAX_NAME_BYTES;
+use super::walk::MAX_CHAINS_COUNTED;
 
 const DEFAULT_DEPTH: usize = 1;
 pub(super) const MAX_DEPTH: usize = 3;
@@ -182,6 +183,7 @@ USAGE:
 OPERATIONS:
     callers NAME  List calls of NAME.
     path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
+                  Ties go to the first sequence of (path, line) pairs from A. Skim counts up to {MAX_CHAINS_COUNTED} shortest chains in total.
 
 FLAGS (--depth, --limit and --offset apply only to callers):
     --depth N     Walk 1 to {MAX_DEPTH} hops (default {DEFAULT_DEPTH}).
@@ -200,11 +202,12 @@ Universe left-out files are counted separately.
 
 Read complete in the JSON; the text view prints it as the last stdout line.
 {COMPLETE_RULE}
+File counts that do not balance also make complete false.
 
 EXIT CODES:
     0    Found a call or chain, or showed help.
     1    No call or chain found. Check complete.
-    2    Usage error, invalid root, or unreadable repository.
+    2    Usage error, invalid root, unreadable repository, or Skim cannot write the result.
     141  The stdout pipe closed (Unix)."
     )
 }

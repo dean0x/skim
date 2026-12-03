@@ -202,6 +202,7 @@ fn help_states_both_operations_and_the_exact_complete_rule() {
     for text in [
         "callers NAME",
         "path A B",
+        "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
         "--depth N",
         "--limit N",
         "--offset N",

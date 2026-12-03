@@ -61,9 +61,30 @@ pub(super) struct Check {
     stop: Option<(Stop, usize)>,
     pub(super) read_failed: usize,
     pub(super) now_left_out: usize,
+    pub(super) accounting_notice: Option<String>,
 }
 
 impl Check {
+    /// If either count does not balance, mark coverage incomplete but keep the walk.
+    pub(super) fn with_accounting(
+        mut self,
+        graph: &Graph,
+        not_code: usize,
+        code_left_out: usize,
+        candidates: usize,
+    ) -> Self {
+        let parsed = graph.files.len();
+        let unparsed = graph.unparsed.len();
+        let admitted = graph.admitted;
+        if parsed + unparsed != admitted || not_code + code_left_out + admitted != candidates {
+            self.complete = false;
+            self.accounting_notice = Some(format!(
+                "coverage: file counts do not balance; parsed: {parsed}; unparsed: {unparsed}; admitted: {admitted}; not code: {not_code}; code left out: {code_left_out}; candidates: {candidates}"
+            ));
+        }
+        self
+    }
+
     pub(super) fn notice(&self) -> Option<String> {
         self.stop.map(|(stop, files)| {
             let phrase = counted_form(
@@ -174,6 +195,7 @@ fn check_with<E>(
         stop: None,
         read_failed: 0,
         now_left_out: 0,
+        accounting_notice: None,
     };
     let mut planned = 0usize;
     for (file, reason) in class_a(graph) {

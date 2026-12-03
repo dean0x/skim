@@ -103,7 +103,7 @@ This cap does not change `complete`. Use `callers` on each hop for more sites.
 | `0` | The walk found a call, or the command printed help. | The walk found a chain, or the command printed help. |
 | `1`, `complete:true` | No call; one no-result note. | No chain within `MAX_DEPTH`; one no-result note. |
 | `1`, `complete:false` | No call; unconditional coverage marker. | No chain; unconditional coverage marker. |
-| `2` | Usage error, invalid root or unreadable repository. | Usage error, invalid root or unreadable repository. |
+| `2` | Usage error, invalid root, unreadable repository, or Skim cannot write the result. | Usage error, invalid root, unreadable repository, or Skim cannot write the result. |
 | `141` (Unix) | The stdout pipe closed. | The stdout pipe closed. |
 
 A closed stderr pipe does not change the exit code. A successful result can still have `complete:false`.
@@ -119,6 +119,8 @@ complete is false when a walk bound or a holder name above 256 bytes hides an ed
 | A: check by file | `budget`, `parse_cap`, `parse_failed`, `walk_cap`, `call_cap`, `changed`, `edge_cap`, and `syntax_error` | An unparsed file adds no edges. A file with a recovered tree keeps its edges. Re-read both sets through `GraphSource::read`. |
 | B: cut in the walk | Names not expanded, node or edge cuts, or hidden long holders on a visited hop | Mark the answer incomplete without a match test. Count hidden edges by reason and hop. |
 | Outside coverage | Initial `left_out`, `not_code`, callers page cuts, text cuts, path chain count cap, and usage text that fails verification | Count or mark the omission, but do not change `complete`. |
+
+If the file counts do not balance, Skim sets `complete` to false and reports the counts. Skim keeps the edges it found.
 
 The class A matcher uses a case-sensitive literal trie with the same Unicode word boundary as `search -w`.
 The pattern byte count still charges the escapes and separators of a regex alternation.
@@ -136,7 +138,8 @@ The whole-word rule can give `complete:false` for a word that is not a call. It 
   If verification fails, keep the edge or chain hop and omit the usage text. JSON sets `text: null` and `text_reason: "changed"`.
 - Text uses `quote_path`, `escape_text`, `clip_line` and `shown_text`. The `MAX_STDOUT_CHARS` bound reserves the footer and an exact cut marker.
   A text cut does not change the walk or coverage result. Path JSON still gives the full selected chain.
-- Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Errors use the `skim graph: ` prefix and, with `--json`, an `error` object.
+- Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Send result notices to stderr after stdout flushes or reports a closed pipe.
+- Errors use the `skim graph: ` prefix. If Skim cannot start the query, `--json` also gives an `error` object.
   Use `UsageError::message()`. Use `write_line_to_stderr` for best-effort diagnostics, also for `skim graph [debug]: ` lines.
 
 ## Graph bound basis

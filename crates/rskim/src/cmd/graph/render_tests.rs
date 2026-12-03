@@ -74,12 +74,7 @@ fn context<'a>(paths: &'a [&'a Path]) -> Context<'a> {
 
 fn collect(report: &Report<'_>, read: impl FnMut(usize) -> Read) -> (String, Vec<String>) {
     let mut out = Vec::new();
-    let mut notices = Vec::new();
-    report
-        .write(&mut out, &mut UsageRead::new(read), |notice| {
-            notices.push(notice.to_owned());
-        })
-        .unwrap();
+    let notices = report.write(&mut out, &mut UsageRead::new(read)).unwrap();
     (String::from_utf8(out).unwrap(), notices)
 }
 
@@ -112,6 +107,48 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
         let (_, notices) = collect(&report, |_| unreachable!());
         assert_eq!(notices, [format!("no call of \"target\" in {note}")]);
     }
+}
+
+#[test]
+fn a_parse_count_mismatch_keeps_edges_in_an_incomplete_report() {
+    assert_accounting_mismatch(
+        2,
+        3,
+        "coverage: file counts do not balance; parsed: 1; unparsed: 0; admitted: 2; not code: 1; code left out: 0; candidates: 3",
+    );
+}
+
+#[test]
+fn a_candidate_count_mismatch_keeps_edges_in_an_incomplete_report() {
+    assert_accounting_mismatch(
+        1,
+        3,
+        "coverage: file counts do not balance; parsed: 1; unparsed: 0; admitted: 1; not code: 1; code left out: 0; candidates: 3",
+    );
+}
+
+fn assert_accounting_mismatch(admitted: usize, candidates: usize, expected: &str) {
+    let paths = [Path::new("a.rs")];
+    let files = ["fn caller() { target(); }\n"];
+    let mut graph = build_fixture(&paths, &files, build::Limits::default());
+    graph.admitted = admitted;
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let context = context(&paths);
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    )
+    .with_accounting(&graph, context.not_code, 0, candidates);
+    let flags = flags(true);
+    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context);
+    let (page, notices) = json_view(&report, |i| Read::Text(files[i].to_owned()));
+    assert!(report.found());
+    assert_eq!(page["edges"][0]["callee"], "target");
+    assert_eq!(page["complete"], false);
+    assert_eq!(page["notices"], json!([expected]));
+    assert_eq!(notices, [expected]);
 }
 
 #[test]

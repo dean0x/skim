@@ -79,10 +79,6 @@ fn execute(
         .iter()
         .map(|(_, n)| n as usize)
         .sum::<usize>();
-    debug_assert_eq!(
-        source.not_code + code_left_out + graph.admitted,
-        source.candidates
-    );
     debug_line(|| {
         format!(
             "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={}",
@@ -122,7 +118,8 @@ fn execute(
     let timer = debug_times();
     let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
         source.read(i)
-    });
+    })
+    .with_accounting(&graph, source.not_code, code_left_out, source.candidates);
     debug_stage("completeness", timer.map(|start| start.elapsed()));
     debug_line(|| {
         format!(
@@ -153,10 +150,10 @@ fn execute(
         },
     );
     let mut reader = read::UsageRead::new(|index| source.read(index));
+    let mut notices = Vec::new();
     let result = write_generated_stdout(|out| {
-        report.write(out, &mut reader, |notice| {
-            let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
-        })
+        notices = report.write(out, &mut reader)?;
+        Ok(())
     });
     // Reports stream to stdout. Time render and output together, but count
     // verified usage reads and line lookup only in their own stage.
@@ -164,6 +161,12 @@ fn execute(
     let render = timer
         .zip(usage)
         .map(|(timer, usage)| timer.elapsed().saturating_sub(usage));
+    // Keep notices after the full result when stdout and stderr share a pipe.
+    if result.is_ok() {
+        for notice in notices {
+            let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+        }
+    }
     debug_stage("render", render);
     debug_stage("usage read", usage);
     Ok(match result {
@@ -171,7 +174,7 @@ fn execute(
         Ok(StdoutStatus::PipeClosed) => pipe_closed_exit(),
         Err(error) => {
             let _ = write_line_to_stderr(&format!("skim graph: cannot write the result: {error}"));
-            ExitCode::FAILURE
+            ExitCode::from(USAGE_EXIT_CODE)
         }
     })
 }

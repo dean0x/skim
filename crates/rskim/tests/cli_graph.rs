@@ -273,6 +273,7 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
     for phrase in [
         "callers NAME  List calls of NAME.",
         "path A B",
+        "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
         "--depth N     Walk 1 to 3 hops (default 1).",
         "--limit N     List 1 to 1000000 edges (default 100).",
         "--offset N    Skip 0 to 4294967295 edges (default 0).",
@@ -679,6 +680,92 @@ fn a_long_holder_on_an_intermediate_hop_makes_the_path_incomplete() {
     assert_eq!(value["notices"], json!([note]));
     assert_eq!(run.stderr, format!("skim graph: {note}\n"));
     assert!(!run.stdout.contains(&long));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_stdout_device_returns_two_for_a_found_result() {
+    assert_stdout_write_failure(
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap(),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_full_nonblocking_stdout_returns_two_for_a_found_result() {
+    use std::io::{ErrorKind, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let (_reader, mut writer) = UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    // Keep the reader open, but do not drain it. A full socket gives WouldBlock,
+    // not BrokenPipe, so this also exercises the write-error exit on macOS.
+    for _ in 0..1024 {
+        match writer.write(&[0; 8192]) {
+            Ok(n) => assert_ne!(n, 0),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert_stdout_write_failure(OwnedFd::from(writer));
+                return;
+            }
+            Err(error) => panic!("cannot fill the socket: {error}"),
+        }
+    }
+    panic!("stdout socket did not fill");
+}
+
+#[cfg(unix)]
+fn assert_stdout_write_failure(stdout: impl Into<std::process::Stdio>) {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", HIT);
+    let args = ["callers", "target", "--json"];
+    assert_eq!(repo.graph(&args).json(0)["edges"][0]["callee"], "target");
+
+    let run = repo
+        .std_graph_command(&args)
+        .stdout(stdout)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        stderr.starts_with("skim graph: cannot write the result: "),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(2), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_large_json_page_precedes_its_notice_on_a_shared_pipe() {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    let repo = parse_cap_repo();
+    repo.write(
+        "a.rs",
+        format!("fn caller() {{\n{}}}\n", "target();\n".repeat(40)),
+    );
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut child = repo
+        .std_graph_command(&["callers", "target", "--json"])
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone().unwrap())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    let mut merged = String::new();
+    reader.take(64 * 1024).read_to_string(&mut merged).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+
+    let (first, rest) = merged.split_once('\n').unwrap();
+    let page: Value = serde_json::from_str(first).expect("first line must be valid JSON");
+    assert!(first.len() > 8 * 1024, "page is only {} bytes", first.len());
+    assert_eq!(page["edges"].as_array().unwrap().len(), 40);
+    assert_eq!(page["complete"], false);
+    assert_eq!(rest, COVERAGE);
 }
 
 #[cfg(unix)]
