@@ -80,3 +80,7 @@ package-lock.json
 !.devflow/conventions.md
 .claudeignore
 !.devflow/policy.json
+
+# Test runs write these vitest folders into the crate.
+crates/rskim/.vitest/
+crates/rskim/node_modules/

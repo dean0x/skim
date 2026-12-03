@@ -84,6 +84,41 @@ function multiply(a: number, b: number): number {
         .stdout(predicate::str::contains("return a + b").not());
 }
 
+/// #679: signatures mode names TypeScript arrow functions and omits callbacks.
+/// The bodies are long, so the view saves more than its notice costs and is
+/// served.
+#[test]
+fn test_cli_signatures_names_arrows_and_omits_callbacks() {
+    let temp_dir = TempDir::new().unwrap();
+    let file_path = temp_dir.path().join("m.ts");
+    let work: String = (0..12)
+        .map(|i| format!("    const step{i} = Math.round(x * {i} + 0.5) / 3;\n"))
+        .collect();
+    let source = format!(
+        "export const top = (a: number): number => a + 1;\n\
+         export function outer(xs: number[]): number[] {{\n\
+         \x20 const inner = (x: number): number => {{\n{work}    return x * 2;\n  }};\n\
+         \x20 return xs.map((x) => inner(x));\n}}\n\
+         export const Card = memo((p: Props) => {{\n{work}  return null;\n}});\n\
+         export class C {{\n  run(): void {{\n    setTimeout(() => {{\n{work}      this.stop();\n    }}, 1);\n  }}\n  stop(): void {{}}\n}}\n"
+    );
+    fs::write(&file_path, source).unwrap();
+
+    common::skim()
+        .arg(&file_path)
+        .args(["--mode=signatures", "--no-cache"])
+        .assert()
+        .success()
+        .stdout(
+            "const top = (a: number): number =>\n\
+             function outer(xs: number[]): number[]\n\
+             const inner = (x: number): number =>\n\
+             const Card = memo((p: Props) =>\n\
+             run(): void\n\
+             stop(): void\n",
+        );
+}
+
 #[test]
 fn test_cli_signatures_mode() {
     let temp_dir = TempDir::new().unwrap();

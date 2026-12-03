@@ -7,7 +7,8 @@
 use std::io::Write as _;
 
 use rskim_core::{
-    ElidedSide, Language, Mode, TransformConfig, elision_marker_line, truncate_to_token_budget,
+    ElidedSide, KeptDeclarations, Language, Mode, TransformConfig, elision_marker_line,
+    truncate_to_token_budget,
 };
 
 use crate::output::ELISION_HINT;
@@ -209,6 +210,14 @@ fn fallback_line_truncate(
     Ok((truncated, mode))
 }
 
+/// The views of one input for [`cascade_for_token_budget`]: the transform of
+/// each mode, and the declaration counts for the signatures-or-types choice
+/// (see [`walk_rungs`]). `kept` runs only when that choice comes up.
+pub(crate) struct InputViews<F, K> {
+    pub(crate) transform: F,
+    pub(crate) kept: K,
+}
+
 /// Cascade through transformation modes until output fits within `token_budget`.
 ///
 /// Tries each mode from `starting_mode` through increasingly aggressive modes.
@@ -224,11 +233,15 @@ pub(crate) fn cascade_for_token_budget<F>(
     language: Language,
     source_line_count: Option<usize>,
     lines: CascadeLines,
-    transform_fn: F,
+    views: InputViews<F, impl FnOnce() -> Option<KeptDeclarations>>,
 ) -> anyhow::Result<(String, Mode)>
 where
     F: Fn(&TransformConfig) -> anyhow::Result<Option<String>>,
 {
+    let InputViews {
+        transform: transform_fn,
+        kept,
+    } = views;
     // Serde-based languages produce at most 2 distinct outputs regardless of mode:
     // - Full/Minimal: original source (passthrough)
     // - Structure/Signatures/Types: structure-extracted (all identical)
@@ -256,6 +269,7 @@ where
             last_token_count = Some(count);
             count <= token_budget
         },
+        prefers_types(starting_mode, kept),
     )?;
     match walk {
         RungWalk::Fits { mode, rung } => {
@@ -283,11 +297,12 @@ where
             if raw.trim().is_empty() {
                 return Ok((String::new(), starting_mode));
             }
+            // The text is the raw file, so the served view is `full` (#681).
             fallback_line_truncate(
                 &raw,
                 language,
                 token_budget,
-                starting_mode,
+                Mode::Full,
                 None,
                 source_line_count,
                 lines,
@@ -306,16 +321,30 @@ pub(crate) enum RungWalk<R> {
     NoOutput,
 }
 
+/// Walk `modes` in order and return the first non-empty view that fits, with
+/// one choice between signatures and types (below).
+///
+/// # Design Decision (#683)
+/// Structure and the views above it keep every declaration, so the first of
+/// them that fits is served. Signatures and types each drop a kind of
+/// declaration: signatures keeps callables, types keeps type definitions.
+/// When the walk steps down and signatures fits, it also tries types, and it
+/// serves types when types fits and `prefer_types` says that types keeps more
+/// declarations. A tie, or no count, serves signatures. The rule is fixed, so
+/// one file gives the same view on every run, and the notice names it.
+/// `prefer_types` runs only when both views come up.
 pub(crate) fn walk_rungs<R>(
     modes: &[Mode],
     trunc: &TruncationOptions,
     mut transform: impl FnMut(&TransformConfig) -> anyhow::Result<Option<R>>,
     is_empty: impl Fn(&R) -> bool,
     mut fits: impl FnMut(Mode, &R) -> bool,
+    prefer_types: impl FnOnce() -> bool,
 ) -> anyhow::Result<RungWalk<R>> {
     let mut last = None;
     let mut saw_empty = false;
-    for &mode in modes {
+    let mut prefer_types = Some(prefer_types);
+    for (idx, &mode) in modes.iter().enumerate() {
         let Some(rung) = transform(&build_config(mode, trunc))? else {
             continue;
         };
@@ -324,6 +353,24 @@ pub(crate) fn walk_rungs<R>(
             continue;
         }
         if fits(mode, &rung) {
+            let types_next = mode == Mode::Signatures && modes.get(idx + 1) == Some(&Mode::Types);
+            if types_next && prefer_types.take().is_some_and(|prefer| prefer()) {
+                // Hold at most two views while types is measured.
+                drop(last.take());
+                if let Some(types) = transform(&build_config(Mode::Types, trunc))?
+                    && !is_empty(&types)
+                    && fits(Mode::Types, &types)
+                {
+                    return Ok(RungWalk::Fits {
+                        mode: Mode::Types,
+                        rung: types,
+                    });
+                }
+                // `fits` can keep state for the rung it measured last (the
+                // run walk keeps the counted text): measure signatures again.
+                let refit = fits(mode, &rung);
+                debug_assert!(refit, "a view that fit once fits again");
+            }
             return Ok(RungWalk::Fits { mode, rung });
         }
         last = Some((mode, rung));
@@ -333,6 +380,16 @@ pub(crate) fn walk_rungs<R>(
         None if saw_empty => RungWalk::AllEmpty,
         None => RungWalk::NoOutput,
     })
+}
+
+/// The `prefer_types` test of a walk that starts at `requested`: true when the
+/// walk steps down to signatures (the reader did not ask for signatures) and
+/// the types view keeps more declarations (#683).
+pub(crate) fn prefers_types(
+    requested: Mode,
+    kept: impl FnOnce() -> Option<KeptDeclarations>,
+) -> impl FnOnce() -> bool {
+    move || requested != Mode::Signatures && kept().is_some_and(|k| k.types > k.signatures)
 }
 
 /// A transform with its source coordinates and parse quality.
@@ -361,14 +418,16 @@ pub(crate) fn serde_rungs(mode: Mode) -> &'static [Mode] {
 
 /// Select the first non-empty, non-degraded view that fits the measured limit.
 ///
-/// Step-down can remove whole declaration kinds. It uses the mode order, not a
-/// size heuristic. The caller measures annotated characters and the exact notice.
+/// Step-down can remove whole declaration kinds. It uses the mode order, with
+/// one choice between signatures and types (see [`walk_rungs`], #683). The
+/// caller measures annotated characters and the exact notice.
 /// This path prints nothing and never counts tokens.
 pub(crate) fn select_for_char_budget(
     trunc: &TruncationOptions,
     language: Language,
     mut transform: impl FnMut(&TransformConfig) -> anyhow::Result<Option<CharBudgetRung>>,
     mut measure: impl FnMut(Mode, &CharBudgetRung) -> usize,
+    kept: impl FnOnce() -> Option<KeptDeclarations>,
 ) -> anyhow::Result<CharBudgetOutcome> {
     let modes = if language.is_serde_based() {
         serde_rungs(Mode::Structure)
@@ -385,6 +444,7 @@ pub(crate) fn select_for_char_budget(
                 .char_budget
                 .is_some_and(|limit| measure(mode, rung) < limit)
         },
+        prefers_types(Mode::Structure, kept),
     )
 }
 
@@ -477,6 +537,7 @@ mod tests {
                     }))
                 },
                 |_, rung| rung.text.chars().count(),
+                || None,
             )
             .unwrap();
             match outcome {
@@ -516,6 +577,7 @@ mod tests {
                     }))
                 },
                 |_, rung| rung.text.chars().count(),
+                || None,
             )
             .unwrap();
             match outcome {
@@ -545,6 +607,7 @@ mod tests {
                     }))
                 },
                 |_, _| 0,
+                || None,
             )
             .unwrap();
             assert!(if degraded {
@@ -575,6 +638,7 @@ mod tests {
                 }))
             },
             |_, rung| rung.text.len(),
+            || None,
         )
         .unwrap();
         assert_eq!(calls, [Mode::Structure]);
@@ -613,7 +677,10 @@ mod tests {
                 Language::Rust,
                 Some(1),
                 CascadeLines::Print,
-                transform,
+                InputViews {
+                    transform,
+                    kept: || None,
+                },
             )
             .unwrap();
             let chars = select_for_char_budget(
@@ -628,6 +695,7 @@ mod tests {
                     }))
                 },
                 |_, rung| rung.text.split_whitespace().count(),
+                || None,
             )
             .unwrap();
             let char_mode = match chars {
@@ -696,7 +764,10 @@ mod tests {
                     language,
                     Some(100),
                     lines,
-                    mock_transform(&source, sizes),
+                    InputViews {
+                        transform: mock_transform(&source, sizes),
+                        kept: || None,
+                    },
                 )
                 .map_err(|error| error.to_string())
             };
@@ -708,9 +779,18 @@ mod tests {
         }
         for language in [Language::Rust, Language::Json] {
             let run = |lines| {
-                cascade_for_token_budget(Structure, &trunc, 5, language, Some(100), lines, |_| {
-                    Err(anyhow::anyhow!("transform failed"))
-                })
+                cascade_for_token_budget(
+                    Structure,
+                    &trunc,
+                    5,
+                    language,
+                    Some(100),
+                    lines,
+                    InputViews {
+                        transform: |_: &TransformConfig| Err(anyhow::anyhow!("transform failed")),
+                        kept: || None,
+                    },
+                )
                 .map_err(|error| error.to_string())
             };
             assert_eq!(run(CascadeLines::Quiet), Err("transform failed".to_owned()));
@@ -738,7 +818,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -765,7 +848,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -791,7 +877,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -827,7 +916,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -849,7 +941,10 @@ mod tests {
             Language::TypeScript,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         );
 
         assert!(result.is_err());
@@ -879,7 +974,10 @@ mod tests {
             Language::Json,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -902,7 +1000,10 @@ mod tests {
             Language::Json,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -926,7 +1027,10 @@ mod tests {
             Language::Json,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -958,7 +1062,10 @@ mod tests {
             Language::Yaml,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -988,7 +1095,10 @@ mod tests {
             Language::Toml,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         );
 
         assert!(result.is_err());
@@ -1113,7 +1223,10 @@ mod tests {
             Language::Rust,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -1156,7 +1269,10 @@ mod tests {
             Language::Rust,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         );
 
         let (output, _mode_used) = result.expect("should not error when raw source is available");
@@ -1194,7 +1310,10 @@ mod tests {
             Language::Rust,
             Some(100),
             CascadeLines::Print,
-            transform,
+            InputViews {
+                transform,
+                kept: || None,
+            },
         )
         .unwrap();
 
@@ -1204,5 +1323,93 @@ mod tests {
             "Should have escalated to Types mode"
         );
         assert_eq!(output, "type Foo = u32;");
+    }
+
+    /// A walk over views of the given lengths. A view fits when its length is at
+    /// most `limit`. Returns the served mode and the last mode `fits` measured.
+    fn walk_lengths(
+        lengths: &[(Mode, usize)],
+        limit: usize,
+        prefer_types: impl FnOnce() -> bool,
+    ) -> (Option<Mode>, Option<Mode>) {
+        let mut last_measured = None;
+        let walk = walk_rungs(
+            Mode::Structure.cascade_from_here(),
+            &TruncationOptions::default(),
+            |config| {
+                Ok(lengths
+                    .iter()
+                    .find(|(mode, _)| *mode == config.mode)
+                    .map(|&(_, len)| "x".repeat(len)))
+            },
+            |text: &String| text.is_empty(),
+            |mode, text| {
+                last_measured = Some(mode);
+                text.len() <= limit
+            },
+            prefer_types,
+        )
+        .unwrap();
+        let served = match walk {
+            RungWalk::Fits { mode, .. } => Some(mode),
+            _ => None,
+        };
+        (served, last_measured)
+    }
+
+    /// #683: when the walk steps down and both signatures and types fit, it
+    /// serves types only when `prefer_types` says types keeps more.
+    #[test]
+    fn step_down_serves_types_when_it_fits_and_keeps_more() {
+        use Mode::{Signatures, Structure, Types};
+        let views = [(Structure, 50), (Signatures, 2), (Types, 9)];
+        assert_eq!(
+            walk_lengths(&views, 10, || true),
+            (Some(Types), Some(Types))
+        );
+        assert_eq!(
+            walk_lengths(&views, 10, || false),
+            (Some(Signatures), Some(Signatures))
+        );
+        // Types does not fit: signatures is served and measured last again,
+        // so a `fits` with state holds the signatures text.
+        assert_eq!(
+            walk_lengths(&views, 5, || true),
+            (Some(Signatures), Some(Signatures))
+        );
+        // An empty types view never wins.
+        let empty_types = [(Structure, 50), (Signatures, 2), (Types, 0)];
+        assert_eq!(walk_lengths(&empty_types, 10, || true).0, Some(Signatures));
+    }
+
+    /// #683: the choice comes up only when signatures fits, so structure and
+    /// the walk without a signatures fit never ask for the counts.
+    #[test]
+    fn step_down_asks_for_counts_only_when_signatures_fits() {
+        use Mode::{Signatures, Structure, Types};
+        let never = || -> bool { panic!("the counts were asked for") };
+        let fits_at_structure = [(Structure, 5), (Signatures, 2), (Types, 9)];
+        assert_eq!(
+            walk_lengths(&fits_at_structure, 10, never).0,
+            Some(Structure)
+        );
+        let fits_at_types = [(Structure, 50), (Signatures, 20), (Types, 9)];
+        assert_eq!(walk_lengths(&fits_at_types, 10, never).0, Some(Types));
+    }
+
+    /// #683: a request for signatures is never changed, a tie keeps
+    /// signatures, and no count keeps the mode order.
+    #[test]
+    fn prefers_types_needs_a_step_down_and_more_type_declarations() {
+        let kept = |signatures, types| move || Some(KeptDeclarations { signatures, types });
+        assert!(prefers_types(Mode::Structure, kept(1, 39))());
+        assert!(!prefers_types(Mode::Structure, kept(5, 5))());
+        assert!(!prefers_types(Mode::Structure, kept(9, 2))());
+        assert!(!prefers_types(Mode::Structure, || None)());
+        assert!(!prefers_types(
+            Mode::Signatures,
+            || -> Option<KeptDeclarations> { panic!("a signatures request needs no count") }
+        )());
+        assert!(prefers_types(Mode::Full, kept(0, 1))());
     }
 }

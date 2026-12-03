@@ -296,7 +296,7 @@ skim <file> --mode=pseudo        # logic without syntactic noise
 
 Default `skim FILE` and `skim -` keep stdout plus its view notice below 29,000 characters (Unicode scalar values, not bytes). Source line numbers count.
 Default directory, glob and file list reads have one character limit for the whole run. The same limit counts headers and the view notice.
-The bound applies to terminals, pipes and file redirects. Skim tries structure, signatures, then types and skips empty views.
+The bound applies to terminals, pipes and file redirects. Skim tries structure, signatures, then types and skips empty views. Of signatures and types, more declarations win.
 JSON/YAML/TOML skip step-down. If none fits, skim cuts whole lines with a hidden-line count. A run can also omit trailing files.
 The notice names the served view and any cut.
 
@@ -871,6 +871,7 @@ mod tests {
                 "terminals, pipes and file redirects",
                 "structure, signatures, then types",
                 "skips empty views",
+                "Of signatures and types, more declarations win",
                 "JSON/YAML/TOML skip step-down",
                 "skim cuts whole lines with a hidden-line count",
                 "notice names the served view and any cut",

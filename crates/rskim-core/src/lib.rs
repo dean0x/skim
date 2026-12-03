@@ -301,6 +301,50 @@ pub fn transform_with_line_map_for_path(
     )
 }
 
+/// How many declarations two views of one file keep (#683).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptDeclarations {
+    /// One per signature in the signatures view.
+    pub signatures: usize,
+    /// One per type definition in the types view.
+    pub types: usize,
+}
+
+/// Count the declarations that the signatures view and the types view of
+/// `source` keep. The step-down of a bounded read uses the counts to choose
+/// between the two views when both fit.
+///
+/// `path` picks the grammar, as in [`transform_with_line_map_for_path`]. The
+/// file is never read from disk.
+///
+/// Returns `None` for JSON, YAML and TOML (their views are the same), and when
+/// the source cannot be parsed or a transform stops at a size limit. A caller
+/// then keeps the mode order.
+///
+/// # Examples
+///
+/// ```
+/// use rskim_core::{kept_declarations, Language};
+/// use std::path::Path;
+///
+/// let source = "interface A { a: number }\ninterface B { b: number }\nfunction f() {}\n";
+/// let kept = kept_declarations(source, Language::TypeScript, Path::new("m.ts")).unwrap();
+/// assert_eq!((kept.signatures, kept.types), (1, 2));
+/// ```
+pub fn kept_declarations(
+    source: &str,
+    language: Language,
+    path: &std::path::Path,
+) -> Option<KeptDeclarations> {
+    if language.is_serde_based() {
+        return None;
+    }
+    let mut parser = Parser::new_for_extension(language, types::grammar_extension(path)).ok()?;
+    let tree = parser.parse(source).ok()?;
+    let (signatures, types) = transform::kept_declaration_counts(source, &tree, language).ok()?;
+    Some(KeptDeclarations { signatures, types })
+}
+
 /// Transform source code with automatic language detection from file path
 ///
 /// Convenience function that detects language from file extension. The path

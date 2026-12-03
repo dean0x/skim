@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "rskim"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "rskim-compress"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -2620,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "rskim-contract"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "criterion",
  "crossbeam-channel",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "rskim-core"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "criterion",
  "insta",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "rskim-llm"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "rskim-proxy"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "bytes",
  "criterion",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "rskim-tokens"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "anyhow",
  "criterion",

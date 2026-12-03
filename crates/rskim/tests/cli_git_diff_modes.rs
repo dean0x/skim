@@ -1078,3 +1078,90 @@ impl Widget {
          collapsed to {{...}});\ngot:\n{rendered}"
     );
 }
+
+// ============================================================================
+// #680: the raw-hunk view keeps git's section text in each hunk header
+// ============================================================================
+
+/// The section text of each hunk header of a diff, in order: what follows the
+/// second `@@`. Skim spells out the `,1` counts that git leaves out, so the
+/// numbers are not compared here.
+fn hunk_sections(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| l.starts_with("@@"))
+        .map(|l| l.splitn(3, "@@").nth(2).unwrap_or("").trim())
+        .collect()
+}
+
+/// Functions `f0..fN`, each with a 12-line body, so a one-line change in one
+/// function makes a hunk that git names by that function.
+fn many_functions(n: usize, changed: &[usize]) -> String {
+    (0..n)
+        .map(|i| {
+            let mut f = format!("fn f{i}() {{\n");
+            for j in 0..12 {
+                let value = if changed.contains(&i) && j == 6 {
+                    999
+                } else {
+                    j
+                };
+                f.push_str(&format!("    let x{j} = {value};\n"));
+            }
+            f.push_str("}\n");
+            f
+        })
+        .collect()
+}
+
+#[test]
+fn raw_hunk_view_keeps_the_section_git_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    git_in(dir.path(), &["init", "-b", "main", repo.to_str().unwrap()]);
+    git_in(&repo, &["config", "user.email", "test@example.com"]);
+    git_in(&repo, &["config", "user.name", "Test"]);
+    git_in(&repo, &["config", "diff.algorithm", "myers"]);
+    git_in(&repo, &["config", "core.autocrlf", "false"]);
+    // a.pl: no parser, two hunks. b.pl: no parser, one hunk. big.rs: over the
+    // 100 KB AST cap, two hunks. Each takes the raw-hunk view. `-U0` keeps
+    // each hunk short, so the skim view is smaller than raw git and is served.
+    std::fs::write(repo.join("a.pl"), many_functions(4, &[])).unwrap();
+    std::fs::write(repo.join("b.pl"), many_functions(2, &[])).unwrap();
+    std::fs::write(repo.join("big.rs"), many_functions(700, &[])).unwrap();
+    assert!(std::fs::metadata(repo.join("big.rs")).unwrap().len() > 100 * 1024);
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["commit", "-m", "before"]);
+    std::fs::write(repo.join("a.pl"), many_functions(4, &[0, 3])).unwrap();
+    std::fs::write(repo.join("b.pl"), many_functions(2, &[1])).unwrap();
+    std::fs::write(repo.join("big.rs"), many_functions(700, &[10, 650])).unwrap();
+    git_in(&repo, &["commit", "-qam", "after"]);
+
+    for (file, want) in [
+        ("a.pl", vec!["fn f0() {", "fn f3() {"]),
+        ("b.pl", vec!["fn f1() {"]),
+        ("big.rs", vec!["fn f10() {", "fn f650() {"]),
+    ] {
+        let raw = std::process::Command::new("git")
+            .args(["diff", "--no-color", "-U0", "HEAD~1..HEAD", "--", file])
+            .current_dir(&repo)
+            .output()
+            .expect("git diff");
+        let raw = String::from_utf8_lossy(&raw.stdout).into_owned();
+        assert_eq!(hunk_sections(&raw), want, "{file}: the fixture changed");
+
+        let out = common::skim()
+            .current_dir(&repo)
+            .args(["git", "diff", "-U0", "HEAD~1..HEAD", "--", file])
+            .output()
+            .expect("skim git diff");
+        assert!(out.status.success(), "{file}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // The skim view, not raw git: it opens with the file line.
+        assert!(
+            text.starts_with(&format!("{file} (modified)\n")),
+            "{file}: not the skim view:\n{text}"
+        );
+        assert_eq!(hunk_sections(&text), want, "{file}:\n{text}");
+    }
+}

@@ -65,9 +65,10 @@ pub(crate) fn transform_signatures_with_spans(
 /// to consecutive source lines starting from the signature's start line.
 ///
 /// # Design Decision (AC-18)
-/// Signatures mode uses `node.start_position().row + 1` to annotate each
-/// signature with its source line. Multi-line signatures get consecutive
-/// source line numbers from their start line.
+/// Signatures mode annotates each signature with the source line where its
+/// text starts: the node row, or the owner row of a named function value
+/// (#679, [`signature_start`]). Multi-line signatures get consecutive source
+/// line numbers from their start line.
 pub(crate) fn transform_signatures_with_spans_and_line_map(
     source: &str,
     tree: &Tree,
@@ -119,8 +120,9 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
         .map(|(sig, kind, source_start_line)| {
             let line_count = sig.lines().count().max(1);
             // ADR-011 source-space marker counts: the signature text is a
-            // verbatim slice of source, so this span shows `line_count`
-            // consecutive source lines starting at `source_start_line`
+            // slice of source (after a one-line keyword prefix, #679), so this
+            // span shows `line_count` consecutive source lines starting at
+            // `source_start_line`
             // (1-indexed here, 0-indexed in the span). This mirrors the
             // source_line_map built just below. The function BODY is not shown,
             // so its lines stay outside the span and are correctly counted as
@@ -145,7 +147,8 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
 
 /// Recursively collect function/method signatures with node kind AND source start line.
 ///
-/// The source start line is `node.start_position().row + 1` (1-indexed).
+/// The source start line is the 1-indexed row where the signature text starts:
+/// the node row, or the owner row of a named function value ([`signature_start`]).
 fn collect_signatures_with_kinds_and_lines(
     node: Node,
     source: &str,
@@ -164,11 +167,12 @@ fn collect_signatures_with_kinds_and_lines(
     let kind = node.kind();
 
     if is_signature_node(kind, node_types)
-        && let Some(sig) = extract_signature(node, source, node_types)?
+        && let Some(start) = signature_start(node, source)
+        && let Some(sig) = extract_signature(node, source, &start)?
     {
         let static_kind = to_static_node_kind(kind);
         // 1-indexed source line where this signature starts
-        let source_start_line = node.start_position().row + 1;
+        let source_start_line = start.row + 1;
         signatures.push((sig, static_kind, source_start_line));
     }
 
@@ -189,12 +193,205 @@ fn is_signature_node(kind: &str, node_types: &SignatureNodeTypes) -> bool {
         || node_types.extra_function_kinds.contains(&kind)
 }
 
-/// Extract signature text from node
-fn extract_signature(
-    node: Node,
-    source: &str,
-    _node_types: &SignatureNodeTypes,
-) -> Result<Option<String>> {
+/// TypeScript and JavaScript function values: nodes that get their name from
+/// the code around them, not from their own text (#679).
+const FUNCTION_VALUE_KINDS: [&str; 2] = ["arrow_function", "function_expression"];
+
+/// The declarations that hold a `variable_declarator`. The text before the
+/// first declarator is the keyword (`const`, `let`, `var`, `using`).
+const DECLARATION_KINDS: [&str; 3] = [
+    "lexical_declaration",
+    "variable_declaration",
+    "using_declaration",
+];
+
+/// The maximum number of wrapper calls between a function value and its
+/// owner: `memo(forwardRef((p) => …))` has two.
+const MAX_WRAPPER_CALLS: usize = 4;
+
+/// The maximum number of dots in a wrapper callee (`a.b.c.d.e` has four).
+const MAX_DOTTED_NAME_PARTS: usize = 4;
+
+/// Where the text of a signature starts.
+struct SignatureStart {
+    /// First source byte of the text.
+    byte: usize,
+    /// 0-indexed source row of `byte`.
+    row: usize,
+    /// Text that goes before the source slice, on the same line. It has no
+    /// newline, so the line count of the signature stays the source row count.
+    prefix: String,
+}
+
+/// The start of the signature text of `node`, or `None` when it prints nothing.
+///
+/// # Design Decision (#679)
+/// A TypeScript or JavaScript function value prints with the name that its
+/// owner gives it, and with no body. The owner is a declarator
+/// (`const f = (a) =>`), a class field, an object key, an assignment or
+/// `export default`. Signatures mode drops `export` from declarations, the
+/// same as for `export function`, and prints a class field without its
+/// decorators, the same as for methods. A function value with no owner (a
+/// callback, an IIFE, a returned function) prints nothing. The walk still
+/// visits its body, so the named functions in it print.
+///
+/// A wrapped value (`const C = memo((p) => …)`) prints when three rules hold:
+/// the function is the first argument of each wrapper call; each callee is a
+/// name or a dotted name (`memo`, `React.memo`), so no code goes into the
+/// line; and the outer call is the value of a declarator at the top level of
+/// the file, or of `export default`. Skim reads syntax, not types, so a
+/// top-level `const ys = xs.map((x) => …)` prints too. Inside a function body,
+/// in a namespace or in a class field, a wrapped value prints nothing.
+fn signature_start(node: Node, source: &str) -> Option<SignatureStart> {
+    if !FUNCTION_VALUE_KINDS.contains(&node.kind()) {
+        return Some(start_at(node, String::new()));
+    }
+    let owner = function_value_owner(node)?;
+    match owner.kind() {
+        "variable_declarator" => Some(start_at(owner, declaration_keyword(owner, source))),
+        "public_field_definition" | "field_definition" => {
+            let mut cursor = owner.walk();
+            let first = owner
+                .children(&mut cursor)
+                .find(|c| c.kind() != "decorator" && c.kind() != "comment")?;
+            Some(start_at(first, String::new()))
+        }
+        _ => Some(start_at(owner, String::new())),
+    }
+}
+
+fn start_at(node: Node, prefix: String) -> SignatureStart {
+    SignatureStart {
+        byte: node.start_byte(),
+        row: node.start_position().row,
+        prefix,
+    }
+}
+
+/// The keyword of the declaration that holds `declarator` (`const`, `let`,
+/// `var`, `using`): the keyword tokens before the first declarator, joined by
+/// one space. A comment there is a named node, so it stays out. Empty when
+/// there is no declaration.
+fn declaration_keyword(declarator: Node, source: &str) -> String {
+    let Some(decl) = declarator
+        .parent()
+        .filter(|d| DECLARATION_KINDS.contains(&d.kind()))
+    else {
+        return String::new();
+    };
+    let mut cursor = decl.walk();
+    decl.children(&mut cursor)
+        .take_while(|c| c.kind() != "variable_declarator")
+        .filter(|c| !c.is_named())
+        .filter_map(|c| source.get(c.start_byte()..c.end_byte()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The node that names the function value `node`, through at most
+/// [`MAX_WRAPPER_CALLS`] wrapper calls. See [`signature_start`].
+fn function_value_owner(node: Node) -> Option<Node> {
+    let mut value = node;
+    for _ in 0..=MAX_WRAPPER_CALLS {
+        let parent = value.parent()?;
+        if let Some(call) = wrapping_call(parent, value) {
+            value = call;
+            continue;
+        }
+        if !holds_as_value(parent, value) {
+            return None;
+        }
+        let wrapped = value.id() != node.id();
+        return (!wrapped || is_module_level(parent)).then_some(parent);
+    }
+    None
+}
+
+/// The call whose first argument is `value`, when `parent` is its argument list.
+fn wrapping_call<'t>(parent: Node<'t>, value: Node<'t>) -> Option<Node<'t>> {
+    if parent.kind() != "arguments" {
+        return None;
+    }
+    let mut cursor = parent.walk();
+    let first = parent
+        .named_children(&mut cursor)
+        .find(|c| c.kind() != "comment")?;
+    if first.id() != value.id() {
+        return None;
+    }
+    let call = parent.parent().filter(|c| c.kind() == "call_expression")?;
+    let arguments = call.child_by_field_name("arguments")?;
+    if arguments.id() != parent.id() {
+        return None;
+    }
+    call.child_by_field_name("function")
+        .is_some_and(is_dotted_name)
+        .then_some(call)
+}
+
+/// True for a name (`memo`) or a dotted name (`React.memo`, `a.b.c`). Any
+/// other callee holds code (a call chain, a curried call, a function), and its
+/// text would go into the signature line.
+fn is_dotted_name(callee: Node) -> bool {
+    let mut node = callee;
+    for _ in 0..=MAX_DOTTED_NAME_PARTS {
+        match node.kind() {
+            "identifier" => return true,
+            "member_expression" => {
+                let property_is_name = node
+                    .child_by_field_name("property")
+                    .is_some_and(|p| p.kind() == "property_identifier");
+                match node.child_by_field_name("object") {
+                    Some(object) if property_is_name => node = object,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// True when `owner` is an owner kind and `value` is in its value field.
+fn holds_as_value(owner: Node, value: Node) -> bool {
+    let field = match owner.kind() {
+        "variable_declarator"
+        | "public_field_definition"
+        | "field_definition"
+        | "pair"
+        | "export_statement" => "value",
+        "assignment_expression" => "right",
+        _ => return false,
+    };
+    owner
+        .child_by_field_name(field)
+        .is_some_and(|held| held.id() == value.id())
+        // `export = value` has no `value` field: the value follows `=`.
+        || (owner.kind() == "export_statement"
+            && value.parent().is_some_and(|p| p.id() == owner.id())
+            && value.prev_sibling().is_some_and(|p| p.kind() == "="))
+}
+
+/// True for `export default` and for a declarator of a module-level
+/// declaration (also one behind `export`).
+fn is_module_level(owner: Node) -> bool {
+    let holder = match owner.kind() {
+        "export_statement" => Some(owner),
+        "variable_declarator" => owner.parent().map(|decl| {
+            decl.parent()
+                .filter(|p| p.kind() == "export_statement")
+                .unwrap_or(decl)
+        }),
+        _ => None,
+    };
+    holder
+        .and_then(|h| h.parent())
+        .is_some_and(|p| p.kind() == "program")
+}
+
+/// Extract the signature text of `node`: `from.prefix`, then the source from
+/// `from.byte` up to the body of `node`.
+fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<Option<String>> {
     // Find the body node
     let body_node = find_body_for_signature(node);
 
@@ -206,7 +403,7 @@ fn extract_signature(
         node.end_byte()
     };
 
-    let start = node.start_byte();
+    let start = from.byte;
 
     // Validate byte ranges
     if end_pos < start || end_pos > source.len() {
@@ -228,13 +425,22 @@ fn extract_signature(
         return Ok(None);
     }
 
-    Ok(Some(signature.to_string()))
+    if from.prefix.is_empty() {
+        Ok(Some(signature.to_string()))
+    } else {
+        Ok(Some(format!("{} {signature}", from.prefix)))
+    }
 }
 
 /// Find body node for a function/method
 ///
-/// Delegates to shared `find_body_child` in utils.rs.
+/// An arrow function takes its `body` field, which is a block or an
+/// expression, so an expression body is cut too (#679). Other kinds delegate
+/// to the shared `find_body_child` in utils.rs.
 fn find_body_for_signature(node: Node) -> Option<Node> {
+    if node.kind() == "arrow_function" {
+        return node.child_by_field_name("body");
+    }
     crate::transform::utils::find_body_child(node)
 }
 
@@ -318,5 +524,200 @@ fn get_signature_node_types(language: Language) -> Option<SignatureNodeTypes> {
             extra_function_kinds: &[],
         }),
         Language::Json | Language::Yaml | Language::Toml => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)] // Unwrapping/expect is acceptable in tests
+mod function_value_tests {
+    use super::transform_signatures_with_spans_and_line_map;
+    use crate::{Language, Parser, TransformConfig};
+
+    /// The signatures view of `source` in a file with extension `ext`, with
+    /// its source line map.
+    fn view_ext(language: Language, ext: &str, source: &str) -> (String, Vec<usize>) {
+        let mut parser = Parser::new_for_extension(language, ext).unwrap();
+        let tree = parser.parse(source).unwrap();
+        let (text, _spans, line_map) = transform_signatures_with_spans_and_line_map(
+            source,
+            &tree,
+            language,
+            &TransformConfig::default(),
+        )
+        .unwrap();
+        (text, line_map)
+    }
+
+    fn view(language: Language, source: &str) -> (String, Vec<usize>) {
+        view_ext(language, "", source)
+    }
+
+    fn ts(source: &str) -> String {
+        view(Language::TypeScript, source).0
+    }
+
+    /// T1: the reproduction of #679, exact text.
+    #[test]
+    fn named_arrows_print_with_their_name_and_callbacks_print_nothing() {
+        let source = "export const top = (a: number): number => a + 1;
+export function outer(xs: number[]): number[] {
+  const inner = (x: number): number => {
+    return x * 2;
+  };
+  return xs.map((x) => inner(x));
+}
+export class C {
+  run(): void {
+    setTimeout(() => {
+      this.stop();
+    }, 1);
+  }
+  stop(): void {}
+}
+";
+        assert_eq!(
+            ts(source),
+            "const top = (a: number): number =>\n\
+             function outer(xs: number[]): number[]\n\
+             const inner = (x: number): number =>\n\
+             run(): void\n\
+             stop(): void"
+        );
+    }
+
+    /// T2: each owner kind gives the name; values with no owner print nothing.
+    #[test]
+    fn each_owner_kind_names_its_function_value() {
+        let cases: [(&str, &str); 14] = [
+            (
+                "const a = 1, b = function g(q: number) { return q; };",
+                "const b = function g(q: number)",
+            ),
+            (
+                "class K {\n  @Input() private readonly h = (e: Event): void => {};\n}",
+                "private readonly h = (e: Event): void =>",
+            ),
+            (
+                "const api = { get: (id: string) => id, put(id: string) {} };",
+                "get: (id: string) =>\nput(id: string)",
+            ),
+            (
+                "exports.h = async function (ev: string) { return ev; };",
+                "exports.h = async function (ev: string)",
+            ),
+            (
+                "export default (p: string): string => \"x\";",
+                "export default (p: string): string =>",
+            ),
+            (
+                "let v = (n: number) => n;\nvar w = function (n: number) { return n; };",
+                "let v = (n: number) =>\nvar w = function (n: number)",
+            ),
+            (
+                "(() => { function deep(z: number) {} })();",
+                "function deep(z: number)",
+            ),
+            ("function f() { return () => 1; }", "function f()"),
+            ("const xs = [() => 1, function () {}];", ""),
+            ("const t = c ? () => 1 : () => 2;", ""),
+            ("const el = <button onClick={() => go()}>x</button>;", ""),
+            ("xs.forEach((x) => use(x));", ""),
+            // A comment before the declarator stays out of the keyword.
+            (
+                "const // the handler\n  onSave = (e: Event) => e;",
+                "const onSave = (e: Event) =>",
+            ),
+            ("export = (a: number) => a;", "export = (a: number) =>"),
+        ];
+        for (source, want) in cases {
+            let ext = if source.contains('<') { "tsx" } else { "ts" };
+            assert_eq!(
+                view_ext(Language::TypeScript, ext, source).0,
+                want,
+                "{source}"
+            );
+        }
+    }
+
+    /// Wrapped values: the function is the first argument of each wrapper
+    /// call, and the outer call is the value of a module-level declarator or
+    /// of `export default`.
+    #[test]
+    fn module_level_wrapped_values_print_with_their_name() {
+        let cases: [(&str, &str); 11] = [
+            (
+                "export const Card = memo((p: Props) => {\n  return null;\n});",
+                "const Card = memo((p: Props) =>",
+            ),
+            (
+                "const Input = forwardRef<HTMLInputElement, Props>((props, ref) => null);",
+                "const Input = forwardRef<HTMLInputElement, Props>((props, ref) =>",
+            ),
+            (
+                "const Both = memo(forwardRef((p: P, r: R) => null));",
+                "const Both = memo(forwardRef((p: P, r: R) =>",
+            ),
+            (
+                "export default memo(function Card(p: Props) { return null; });",
+                "export default memo(function Card(p: Props)",
+            ),
+            // Not the first argument: a later argument can hold body text.
+            ("const s = select([a, b], (x: number) => x);", ""),
+            // Inside a function body the call holds data, not a function.
+            (
+                "function f(xs: number[]) {\n  const ys = xs.map((x) => x + 1);\n  const cb = useCallback((e: E) => {}, []);\n}",
+                "function f(xs: number[])",
+            ),
+            // A wrapper call that is not the value prints nothing.
+            ("memo((p: Props) => null);", ""),
+            // Dotted names pass; skim reads syntax, so a top-level map prints.
+            (
+                "const L = React.lazy(() => import(\"./x\"));\nconst ys = xs.map((x: number) => x + 1);",
+                "const L = React.lazy(() =>\nconst ys = xs.map((x: number) =>",
+            ),
+            // A callee that holds code prints nothing: no body goes into a line.
+            (
+                "export const ids = rows\n  .filter((r) => {\n    function check(x: number): boolean { return x > 1; }\n    return check(r.n);\n  })\n  .map((r) => r.id);",
+                "function check(x: number): boolean",
+            ),
+            (
+                "const C = withStyles((t: T) => ({ root: t.main }))((p: Props) => null);",
+                "",
+            ),
+            ("const D = ((x: number) => x * 2)((p: Props) => null);", ""),
+        ];
+        for (source, want) in cases {
+            assert_eq!(ts(source), want, "{source}");
+        }
+    }
+
+    /// T3: a signature that starts on the owner row maps to that row, and
+    /// its second line maps to the next row.
+    #[test]
+    fn owner_row_starts_the_line_map() {
+        let source = "// head\nconst f =\n  (a: number): number => a;\n";
+        let mut parser = Parser::new(Language::TypeScript).unwrap();
+        let tree = parser.parse(source).unwrap();
+        let (text, spans, line_map) = transform_signatures_with_spans_and_line_map(
+            source,
+            &tree,
+            Language::TypeScript,
+            &TransformConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(text, "const f =\n  (a: number): number =>");
+        assert_eq!(line_map, vec![2, 3]);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].source_range, Some(1..3));
+    }
+
+    /// T4: JavaScript takes the same path.
+    #[test]
+    fn javascript_function_values_take_the_same_rule() {
+        let source = "module.exports.f = function (a) {\n  return a;\n};\narr.forEach(function (x) {\n  use(x);\n});\nclass K {\n  h = (e) => e;\n}\n";
+        assert_eq!(
+            view(Language::JavaScript, source).0,
+            "module.exports.f = function (a)\nh = (e) =>"
+        );
     }
 }
