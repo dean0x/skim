@@ -2440,6 +2440,7 @@ mod tests {
     fn shown_text_preserves_context_indent_and_discloses_clipping() {
         assert_eq!(shown_text("  match\t ", 0, true), "match\t ");
         assert_eq!(shown_text("  context\t ", 0, false), "  context\t ");
+        assert_eq!(shown_text("  λ\u{1b}[2J", 1, true), "λ\\x1B[2J…[+1 byte]");
         assert_eq!(shown_text("  λ\u{1b}[2J", 7, true), "λ\\x1B[2J…[+7 bytes]");
     }
 
