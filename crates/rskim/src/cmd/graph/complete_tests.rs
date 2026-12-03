@@ -6,6 +6,7 @@ use crate::cmd::graph::{
     build::{self, Reason},
     walk,
 };
+use crate::cmd::search::matcher::{CaseMode, Matcher, MatcherSpec, PatternKind};
 use crate::cmd::search::roles::Unlabelled;
 
 fn file(index: usize, len: usize) -> FileStamp {
@@ -269,6 +270,72 @@ fn a_pattern_at_the_cap_matches_whole_words_but_not_substrings() {
     assert!(!result.complete);
 }
 
+const OVERLAP_ROWS: [(&str, bool); 7] = [
+    ("éTarget étarget targeté", false),
+    ("_target target0 target\u{301}", false),
+    ("\u{200c}target target\u{203f}", false),
+    ("target_suffix0", false),
+    ("target_suffix", true),
+    ("target_suffix$tail", true),
+    ("💡target$", true),
+];
+
+#[test]
+fn whole_word_agrees_with_search_word_boundaries() {
+    let names = [
+        "target",
+        "target_suffix",
+        "target_suffix$tail",
+        "$t",
+        "t$",
+        "café",
+    ];
+    let neighbours = [
+        "", " ", "_", "a", "0", "\u{663}", "é", "\u{301}", "\u{200c}", "\u{200d}", "\u{203f}", "$",
+        ".", "💡", "\t",
+    ];
+    let rows: Vec<_> = names
+        .iter()
+        .flat_map(|name| {
+            neighbours.iter().flat_map(move |before| {
+                neighbours
+                    .into_iter()
+                    .map(move |after| format!("{before}{name}{after}"))
+            })
+        })
+        .chain(OVERLAP_ROWS.map(|(line, _)| line.to_owned()))
+        .collect();
+    let search = names.map(|pattern| {
+        Matcher::new(MatcherSpec {
+            pattern,
+            kind: PatternKind::Literal,
+            case: CaseMode::Sensitive,
+            word: true,
+        })
+        .unwrap()
+    });
+    for (patterns, reference) in std::iter::once((names.as_slice(), search.as_slice())).chain(
+        names
+            .iter()
+            .map(std::slice::from_ref)
+            .zip(search.iter().map(std::slice::from_ref)),
+    ) {
+        let graph = AhoCorasick::new(patterns).unwrap();
+        let mut seen = [false; 2];
+        for line in &rows {
+            let expected = reference.iter().any(|matcher| matcher.is_match(line));
+            let mut remaining = MAX_REREAD_CANDIDATES_PER_FILE;
+            assert_eq!(
+                whole_word(&graph, line, &mut remaining).unwrap(),
+                expected,
+                "{patterns:?}: {line:?}"
+            );
+            seen[usize::from(expected)] = true;
+        }
+        assert_eq!(seen, [true, true], "{patterns:?}");
+    }
+}
+
 #[test]
 fn whole_word_matching_checks_unicode_neighbours_and_overlapping_names() {
     let graph = omitted(&[0]);
@@ -277,20 +344,59 @@ fn whole_word_matching_checks_unicode_neighbours_and_overlapping_names() {
         .insert(build::Name::new("target_suffix", 13).unwrap());
     walk.expanded_names
         .insert(build::Name::new("target_suffix$tail", 18).unwrap());
-    for (text, matched) in [
-        ("éTarget étarget targeté", false),
-        ("_target target0 target\u{301}", false),
-        ("\u{200c}target target\u{203f}", false),
-        ("target_suffix0", false),
-        ("target_suffix", true),
-        ("target_suffix$tail", true),
-        ("💡target$", true),
-    ] {
+    for (text, matched) in OVERLAP_ROWS {
         let result = check(&graph, &walk, Limits::default(), |_| {
             Read::Text(text.into())
         });
         assert_eq!(result.complete, !matched, "{text:?}");
     }
+}
+
+#[test]
+fn the_overlap_cap_counts_only_files_over_budget() {
+    // Each line gives two candidates and rejects both at the word boundary.
+    let at_cap = "_target_suffix0\n".repeat(MAX_REREAD_CANDIDATES_PER_FILE / 2);
+    let over_cap = format!("{at_cap}_target\n");
+    let run = |files: [&str; 3]| {
+        let graph = omitted(&files.map(str::len));
+        let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        walk.expanded_names
+            .insert(build::Name::new("target_suffix", 13).unwrap());
+        check(&graph, &walk, Limits::default(), |i| {
+            Read::Text(files[i].into())
+        })
+    };
+    let at = run([&at_cap, &at_cap, &at_cap]);
+    assert!(at.complete);
+    assert_eq!(at.rows["budget"].matched, 0);
+    assert_eq!(at.notice(), None);
+
+    let over = run([&over_cap, &at_cap, &over_cap]);
+    assert!(!over.complete);
+    assert_eq!(over.rows["budget"].matched, 2);
+    assert_eq!(
+        over.notice().as_deref(),
+        Some("class A overlap candidate cap: 2 files count as matches")
+    );
+}
+
+#[test]
+fn the_overlap_cap_and_the_actual_byte_cap_each_report_their_file_count() {
+    let over = "_target\n".repeat(MAX_REREAD_CANDIDATES_PER_FILE + 1);
+    let graph = omitted(&[1, 1, 1]);
+    let limits = Limits {
+        reread_bytes: over.len() + 1,
+        ..Limits::default()
+    };
+    let result = run(&graph, limits, |i| Read::Text([&over, "ab"][i].into()));
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 3);
+    assert_eq!(
+        result.notice().as_deref(),
+        Some(
+            "class A byte cap (actual): 2 files count as matches; class A overlap candidate cap: 1 file counts as a match"
+        )
+    );
 }
 
 #[test]

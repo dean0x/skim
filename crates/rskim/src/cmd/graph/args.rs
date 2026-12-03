@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::super::search::args::{MAX_LIMIT, UsageError, is_bare_identifier, parse_number};
 use super::super::search::scan::MAX_NAME_BYTES;
+use super::complete::MAX_REREAD_CANDIDATES_PER_FILE;
 use super::walk::MAX_CHAINS_COUNTED;
 
 const DEFAULT_DEPTH: usize = 1;
@@ -202,6 +203,8 @@ Universe left-out files are counted separately.
 
 Read complete in the JSON; the text view prints it as the last stdout line.
 {COMPLETE_RULE}
+A re-read checks at most {MAX_REREAD_CANDIDATES_PER_FILE} overlap candidates per file.
+Above that bound, Skim counts the file as a match and reports the file count.
 File counts that do not balance also make complete false.
 
 EXIT CODES:

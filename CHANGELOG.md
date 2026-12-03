@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `skim graph` now routes to the subcommand, not to a file named `graph`. Use `skim ./graph` to read that file.
 - The graph uses a 32-file parse window. It merges results in path order and caps live edge and task records at 786,432.
+- A graph re-read checks at most 8,192 overlap candidates per file. Skim reports how many files exceed the bound and marks the result incomplete.
 - Search and graph text output now use the singular clip marker `…[+1 byte]` when they omit one byte.
 
 ## [3.6.0] - 2026-12-03

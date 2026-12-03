@@ -262,6 +262,8 @@ Read `complete` in JSON or on the last line of the text result. It refers to the
 
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
 
+A re-read checks at most 8,192 overlap candidates per file. Above that bound, Skim counts the file as a match. The notice gives the number of files that exceed the bound.
+
 If the file counts do not balance, Skim sets `complete` to false and reports the counts. Skim keeps the edges it found.
 
 For example, on the pinned skim corpus (b8a0a794), 631 code files passed the initial read and 630 parsed. In the callers count run, `compute_stability` had `complete: true` at depths 1 and 2, but `complete: false` at depth 3. `format_duration_ms` had `complete: true` at all three depths. `new` had `complete: false` at all three depths.

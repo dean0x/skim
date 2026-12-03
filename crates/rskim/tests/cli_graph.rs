@@ -283,6 +283,8 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "--            End flags.",
         "A call between files is name_only.",
         "Skim includes tracked hidden and secret-bearing files. Their lines can print.",
+        "A re-read checks at most 8192 overlap candidates per file.",
+        "Above that bound, Skim counts the file as a match and reports the file count.",
         concat!(
             "complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. ",
             "A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. ",

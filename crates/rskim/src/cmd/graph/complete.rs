@@ -13,6 +13,12 @@ use crate::output::counted_form;
 const MAX_PATTERN_BYTES: usize = 512 * 1024;
 const MAX_COMPLETENESS_REREAD_BYTES: usize = GRAPH_PARSE_BUDGET_BYTES;
 
+/// The uncapped maximum was 949 candidates per file across the four pinned
+/// corpora. The probe used the union of frozen seeds and depth-3 caller names
+/// per corpus, and counted overlaps before the word check. Allow over 8 times
+/// that maximum and bound the number of boundary checks for each file.
+pub(super) const MAX_REREAD_CANDIDATES_PER_FILE: usize = 8_192;
+
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     pub(super) pattern_bytes: usize,
@@ -59,6 +65,7 @@ pub(super) struct Check {
     pub(super) pattern_bytes: usize,
     pub(super) reread_bytes: usize,
     stop: Option<(Stop, usize)>,
+    candidate_cap_files: usize,
     pub(super) read_failed: usize,
     pub(super) now_left_out: usize,
     pub(super) accounting_notice: Option<String>,
@@ -86,14 +93,17 @@ impl Check {
     }
 
     pub(super) fn notice(&self) -> Option<String> {
-        self.stop.map(|(stop, files)| {
-            let phrase = counted_form(
-                files == 1,
-                "file counts as a match",
-                "files count as matches",
-            );
-            format!("class A {}: {files} {phrase}", stop.description())
-        })
+        let stop = self
+            .stop
+            .map(|(stop, files)| match_notice(stop.description(), files));
+        if self.candidate_cap_files == 0 {
+            return stop;
+        }
+        let cap = match_notice("overlap candidate cap", self.candidate_cap_files);
+        match stop {
+            Some(stop) => Some(format!("{stop}; {cap}")),
+            None => Some(cap),
+        }
     }
 
     fn count_match(&mut self, reason: &'static str) {
@@ -110,6 +120,15 @@ impl Check {
         self.stop = Some((stop, files));
         self.complete = false;
     }
+}
+
+fn match_notice(reason: &str, files: usize) -> String {
+    let phrase = counted_form(
+        files == 1,
+        "file counts as a match",
+        "files count as matches",
+    );
+    format!("class A {reason}: {files} {phrase}")
 }
 
 /// Use the same admitted indices as the build. A parsed file with a syntax
@@ -148,19 +167,43 @@ fn pattern<'a>(walk: &'a Walk<'_>, limit: usize) -> (Vec<&'a str>, usize) {
     (literals, bytes)
 }
 
+#[derive(Debug)]
+struct CandidateCap;
+
 /// Check the characters outside each literal with the same Unicode word rule
 /// as search. Check overlaps so a rejected match cannot hide a longer one.
-fn whole_word(matcher: &AhoCorasick, line: &str) -> bool {
-    matcher.find_overlapping_iter(line).any(|site| {
+/// Report the cap only when the iterator yields a candidate past the budget.
+fn whole_word(
+    matcher: &AhoCorasick,
+    line: &str,
+    remaining: &mut usize,
+) -> Result<bool, CandidateCap> {
+    for site in matcher.find_overlapping_iter(line) {
+        *remaining = remaining.checked_sub(1).ok_or(CandidateCap)?;
         // A nonempty UTF-8 literal cannot match inside a character. The same
         // is not true of an empty literal, so check both boundaries.
-        line.get(..site.start())
+        if line
+            .get(..site.start())
             .zip(line.get(site.end()..))
             .is_some_and(|(before, after)| {
                 !before.chars().next_back().is_some_and(is_word_character)
                     && !after.chars().next().is_some_and(is_word_character)
             })
-    })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn file_matches(matcher: &AhoCorasick, text: &str) -> Result<bool, CandidateCap> {
+    let mut remaining = MAX_REREAD_CANDIDATES_PER_FILE;
+    for line in text.lines() {
+        if whole_word(matcher, line, &mut remaining)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Re-read a file through the same read owner as the build. The injected
@@ -193,6 +236,7 @@ fn check_with<E>(
         pattern_bytes: 0,
         reread_bytes: 0,
         stop: None,
+        candidate_cap_files: 0,
         read_failed: 0,
         now_left_out: 0,
         accounting_notice: None,
@@ -245,7 +289,13 @@ fn reread(
                     over_cap = 1;
                     true
                 } else {
-                    text.lines().any(|line| whole_word(matcher, line))
+                    match file_matches(matcher, &text) {
+                        Ok(matched) => matched,
+                        Err(CandidateCap) => {
+                            result.candidate_cap_files += 1;
+                            true
+                        }
+                    }
                 }
             }
             Read::LeftOut(LeftOut::Unreadable) => {

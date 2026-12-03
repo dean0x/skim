@@ -128,6 +128,8 @@ The matcher includes the seed (`NAME` or B) even if no seed key exists.
 It also includes the names of the keys that the walk expanded. It does not add A only because A is an endpoint.
 A re-read failure or a file that is now left out counts as a match for that file.
 A planned byte cut, pattern cut or matcher failure counts all class A files as matches. An actual byte cut counts that file and all remaining files.
+An overlap candidate cut counts only that file as a match. The check continues with the next file.
+The notice gives the exact file count for each cut, even when both cuts occur during one re-read pass.
 The whole-word rule can give `complete:false` for a word that is not a call. It does not use the old file digest to skip the check.
 
 ## Output and diagnostics
@@ -162,6 +164,11 @@ The first nine rows show callers maxima. The last row shows path maxima from the
 | Shortest chains → `MAX_CHAINS_COUNTED` | 13 | 16 | 14 | 2 | 32 |
 
 D2 uses the smallest power of two at or above twice the largest count. It replaces the first gate's "smallest round value". This margin can approach four times the measured count. The graph edge bound is about 3.9 times 133,685. D6 limits the parse budget to 2,048 files and 48 MiB. Neither cap lowers the D2 result. The re-read bound follows the parse byte bound by D7.
+
+A separate probe counted all literal overlaps before the word check in tracked source files up to the universe byte cap.
+For each pin, it used the union of the frozen graph seeds and the names from callers at depth 3.
+The per-file maxima were 228 for skim, 949 for ripgrep, 34 for Flask and 151 for Zod.
+`MAX_REREAD_CANDIDATES_PER_FILE` is 8,192, more than eight times the largest observed count.
 
 The peak record rule is `MAX_EDGES_TOTAL + PARSE_WINDOW × MAX_CALLS_PER_FILE`. It includes kept records and the row allowance for every reserved slot.
 At these bounds the rule gives `524,288 + 32 × 8,192 = 786,432` records. On arm64, this is at most 32 MiB of record payload.
