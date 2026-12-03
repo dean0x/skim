@@ -156,7 +156,7 @@ fn root_discovery_stops_below_home_and_at_a_git_ceiling() {
     assert_eq!(
         open.stderr,
         format!(
-            "skim graph: graphing {} (the repository that holds the current folder)\n",
+            "skim graph: the graph reads {} (the repository that holds the current folder)\n",
             repo.canonical_root().display()
         )
     );
@@ -190,7 +190,7 @@ fn the_filesystem_root_requires_explicit_root() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "skim graph: refusing to graph / implicitly; pass --root /\n"
+        "skim graph: refusing to read / implicitly for a graph; pass --root /\n"
     );
 }
 
@@ -219,7 +219,7 @@ fn the_65th_ceiling_entry_stops_discovery_and_prints_the_exact_graph_note() {
     let over = run(65);
     let value = over.json(1);
     let note = format!(
-        "GIT_CEILING_DIRECTORIES has 65 entries; the graph reads the first 64 and drops 1. It does not go above {}/src to find a repository, so the tracked files that the walk skips (hidden and ignored files) are not included in the graph",
+        "GIT_CEILING_DIRECTORIES has 65 entries; the graph reads the first 64 and drops 1. It does not go above {}/src to find a repository, so the tracked files that the walk skips (hidden and ignored files) are not read",
         repo.canonical_root().display()
     );
     let empty = "no call of \"target\" in 0 parsed files (0 definitions)";
@@ -432,7 +432,7 @@ fn unusual_paths_are_quoted_in_rows_and_root_notices() {
     assert_eq!(
         run.stderr,
         format!(
-            "skim graph: graphing \"{}/we\\nird\\033[31m\" (the repository that holds the current folder)\n",
+            "skim graph: the graph reads \"{}/we\\nird\\033[31m\" (the repository that holds the current folder)\n",
             parent.display()
         )
     );

@@ -17,11 +17,11 @@ use crate::debug::is_debug_enabled;
 use crate::output::quote_path;
 
 const GRAPH_ROOT_WORDS: RootWords = RootWords {
-    refusal: "refusing to graph / implicitly; pass --root /",
-    implicit_lead: "graphing",
+    refusal: "refusing to read / implicitly for a graph; pass --root /",
+    implicit_lead: "the graph reads",
     not_owned: "the graph does not go above",
     ceiling_reads: "the graph reads the first",
-    skipped: "are not included in the graph",
+    skipped: "are not read",
     show_path: quote_path,
 };
 

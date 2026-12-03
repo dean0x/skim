@@ -16,7 +16,7 @@ fn graph_refuses_implicit_filesystem_root_in_its_own_words() {
     let result = GraphSource::open_at(None, Path::new("/"), &RootRules::default(), &pool());
     assert_eq!(
         result.unwrap_err().message(),
-        "refusing to graph / implicitly; pass --root /"
+        "refusing to read / implicitly for a graph; pass --root /"
     );
 }
 
@@ -43,7 +43,7 @@ fn graph_root_note_and_explicit_subfolder_use_shared_root_rules() {
     let rules = RootRules::default();
     let pool = pool();
     let implicit = GraphSource::open_at(None, &sub, &rules, &pool).unwrap();
-    assert!(implicit.notice.unwrap().starts_with("graphing "));
+    assert!(implicit.notice.unwrap().starts_with("the graph reads "));
     let explicit = GraphSource::open_at(Some(&sub), &sub, &rules, &pool).unwrap();
     assert_eq!(explicit.paths(), [Path::new("inner.rs")]);
     assert!(explicit.notice.is_none());
