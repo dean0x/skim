@@ -155,13 +155,11 @@ fn walk_layers<'a>(
 
 const MAX_CHAINS_COUNTED: usize = 1_048_576;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
 pub(super) struct PathWalk<'a> {
     pub(super) walk: Walk<'a>,
     pub(super) chain: Option<Chain<'a>>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
 pub(super) struct Chain<'a> {
     pub(super) edges: Vec<WalkedEdge<'a>>,
     pub(super) name_only: bool,
@@ -171,7 +169,6 @@ pub(super) struct Chain<'a> {
 
 /// Stop after the first layer with a visible caller named `from`. Keep the
 /// whole layer, including its cuts, for the count and completeness check.
-#[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
 pub(super) fn path<'a>(
     graph: &'a Graph,
     paths: &[&Path],

@@ -72,7 +72,7 @@ fn only_code_candidates_are_read_and_both_count_identities_hold() {
     let graph = build::build(
         &paths,
         &|i| source.read(i),
-        "target",
+        build::QueryNames::callers("target"),
         Limits {
             calls_per_file: 1,
             parse_files: 4,
@@ -114,7 +114,7 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     let graph = build::build(
         &source.paths(),
         &|i| source.read(i),
-        "target",
+        build::QueryNames::callers("target"),
         Limits {
             parse_files: 0,
             ..Limits::default()
@@ -143,7 +143,7 @@ fn usage_read_checks_the_stamp_through_the_real_contained_reader() {
     let graph = build::build(
         &source.paths(),
         &|i| source.read(i),
-        "target",
+        build::QueryNames::callers("target"),
         Limits::default(),
         &pool(),
     );

@@ -178,6 +178,26 @@ pub(super) struct FileStamp {
     pub(super) stamp: Stamp,
 }
 
+/// Count only the requested definitions, in the same parse as the edges.
+#[derive(Clone, Copy)]
+pub(super) struct QueryNames<'a> {
+    target: &'a str,
+    from: Option<&'a str>,
+}
+
+impl<'a> QueryNames<'a> {
+    pub(super) fn callers(target: &'a str) -> Self {
+        Self { target, from: None }
+    }
+
+    pub(super) fn path(from: &'a str, target: &'a str) -> Self {
+        Self {
+            target,
+            from: Some(from),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) admitted: usize,
@@ -191,6 +211,7 @@ pub(super) struct Graph {
     pub(super) long_import_names: u64,
     pub(super) edge_count: usize,
     pub(super) definitions: usize,
+    pub(super) from_definitions: usize,
     pub(super) parsed_bytes: usize,
     pub(super) bytes_read_1: usize,
     pub(super) bytes_read_2: usize,
@@ -208,6 +229,7 @@ struct TaskResult {
     long_names: u64,
     long_import_names: u64,
     definitions: usize,
+    from_definitions: usize,
     syntax_error: u8,
 }
 
@@ -233,7 +255,7 @@ struct Job {
 pub(super) fn build(
     paths: &[&Path],
     read: &(impl Fn(usize) -> Read + Sync),
-    seed: &str,
+    names: QueryNames<'_>,
     limits: Limits,
     pool: &rayon::ThreadPool,
 ) -> Graph {
@@ -257,7 +279,7 @@ pub(super) fn build(
         debug_line(|| format!("phase a and plan: {} us", timer.elapsed().as_micros()));
     }
     let timer = debug_times();
-    parse_waves(&jobs, paths, read, seed, limits, pool, &mut graph);
+    parse_waves(&jobs, paths, read, names, limits, pool, &mut graph);
     if let Some(timer) = timer {
         debug_line(|| format!("phase b: {} us", timer.elapsed().as_micros()));
     }
@@ -309,12 +331,12 @@ fn parse_waves(
     jobs: &[Job],
     paths: &[&Path],
     read: &(impl Fn(usize) -> Read + Sync),
-    seed: &str,
+    names: QueryNames<'_>,
     limits: Limits,
     pool: &rayon::ThreadPool,
     graph: &mut Graph,
 ) {
-    let mut names = HashSet::new();
+    let mut interned = HashSet::new();
     let mut kept_records = 0;
     let mut cut = false;
     for wave in jobs.chunks(MAX_SCAN_THREADS) {
@@ -329,7 +351,7 @@ fn parse_waves(
                 .map(|job| {
                     (
                         *job,
-                        parse_job(*job, paths[job.file.index], read, seed, limits),
+                        parse_job(*job, paths[job.file.index], read, names, limits),
                     )
                 })
                 .collect()
@@ -353,7 +375,7 @@ fn parse_waves(
             match result {
                 Ok(task) if !cut && task.calls() <= limits.edges_total - kept_records => {
                     kept_records += task.calls();
-                    keep(graph, job, task, &mut names);
+                    keep(graph, job, task, &mut interned);
                 }
                 Ok(_) => {
                     cut = true;
@@ -371,7 +393,7 @@ fn parse_job(
     job: Job,
     path: &Path,
     read: &(impl Fn(usize) -> Read + Sync),
-    seed: &str,
+    names: QueryNames<'_>,
     limits: Limits,
 ) -> (Result<TaskResult, Reason>, usize) {
     let Read::Text(text) = read(job.file.index) else {
@@ -385,14 +407,14 @@ fn parse_job(
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
-    (extract(&text, job.lang, ext, seed, limits), bytes)
+    (extract(&text, job.lang, ext, names, limits), bytes)
 }
 
 fn extract(
     source: &str,
     lang: Language,
     ext: &str,
-    seed: &str,
+    names: QueryNames<'_>,
     limits: Limits,
 ) -> Result<TaskResult, Reason> {
     let labels = Labels::for_graph(source, lang, ext)?;
@@ -416,9 +438,10 @@ fn extract(
             CallSites::CallCap => return Err(Reason::CallCap),
             CallSites::WalkCap => return Err(Unlabelled::WalkCap.into()),
         };
-    let (unique, definitions) = index_definitions(source, lang, &declarations, seed);
+    let index = index_definitions(source, lang, &declarations, names);
     let mut result = TaskResult {
-        definitions,
+        definitions: index.target_count,
+        from_definitions: index.from_count,
         syntax_error: u8::from(syntax_error),
         long_names,
         long_import_names,
@@ -450,7 +473,8 @@ fn extract(
             None => (NO_HOLDER, 0, 0),
         };
         let imports = import_names.get(callee).copied().unwrap_or(0);
-        let definition = unique
+        let definition = index
+            .unique
             .get(callee)
             .copied()
             .filter(|&(_, method)| call_fits_definition(site.shape, method, imports))
@@ -469,17 +493,27 @@ fn extract(
     Ok(result)
 }
 
+struct DefinitionIndex<'a> {
+    unique: HashMap<&'a str, (u32, bool)>,
+    target_count: usize,
+    from_count: usize,
+}
+
 fn index_definitions<'a>(
     source: &str,
     lang: Language,
     declarations: &'a [GraphDeclaration<'_>],
-    seed: &str,
-) -> (HashMap<&'a str, (u32, bool)>, usize) {
+    names: QueryNames<'_>,
+) -> DefinitionIndex<'a> {
     let mut groups = HashMap::new();
-    let mut definitions = 0;
+    let mut target_count = 0;
+    let mut from_count = 0;
     for decl in declarations {
         let name = decl.declaration.name.as_str();
-        definitions += usize::from(decl.callable && name == seed);
+        if decl.callable {
+            target_count += usize::from(name == names.target);
+            from_count += usize::from(names.from == Some(name));
+        }
         groups
             .entry(name)
             .and_modify(|(_, second)| *second = Some(decl))
@@ -497,7 +531,11 @@ fn index_definitions<'a>(
             Some((name, (line(row), decl.is_method)))
         })
         .collect();
-    (unique, definitions)
+    DefinitionIndex {
+        unique,
+        target_count,
+        from_count,
+    }
 }
 
 fn line(row: usize) -> u32 {
@@ -540,6 +578,7 @@ fn keep(graph: &mut Graph, job: Job, task: TaskResult, names: &mut HashSet<Name>
     graph.long_names += task.long_names;
     graph.long_import_names += task.long_import_names;
     graph.definitions += task.definitions;
+    graph.from_definitions += task.from_definitions;
     let names: Vec<_> = task
         .names
         .into_iter()

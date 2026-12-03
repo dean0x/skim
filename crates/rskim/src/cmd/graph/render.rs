@@ -1,4 +1,4 @@
-//! Page and render callers without changing the walk or its completeness verdict.
+//! Render callers and paths without changing the walk or its coverage verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -6,11 +6,11 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::args::CallerFlags;
+use super::args::{CallerFlags, MAX_DEPTH, PathFlags};
 use super::build::{Edge, Family, Graph, Key, Namespace, Stamp};
 use super::complete::Check;
 use super::read::UsageRead;
-use super::walk::{Node, Walk, WalkedEdge};
+use super::walk::{Chain, Node, Walk, WalkedEdge};
 use crate::cmd::search::scan::LINE_WIDTH_CAP;
 use crate::cmd::search::universe::{LeftOutCounts, Read};
 use crate::output::{
@@ -18,6 +18,7 @@ use crate::output::{
 };
 
 const PAGE_REMEDY: &str = "use --limit and --offset to page the edges";
+const CHAIN_REMEDY: &str = "run callers on each hop";
 // A byte can become at most four display characters. Include the clip suffix.
 const MAX_USAGE_CHARS: usize = 4 * LINE_WIDTH_CAP + "…[+4294967295 bytes]".len();
 const CHANGED_TEXT: &str = "[text unavailable: changed]";
@@ -30,8 +31,13 @@ pub(super) struct Context<'a> {
     pub(super) duration_ms: u64,
 }
 
+pub(super) enum View<'a> {
+    Callers(&'a CallerFlags<'a>),
+    Path(&'a PathFlags<'a>, Option<Chain<'a>>),
+}
+
 pub(super) struct Report<'a> {
-    flags: &'a CallerFlags<'a>,
+    view: View<'a>,
     graph: &'a Graph,
     walk: Walk<'a>,
     check: &'a Check,
@@ -51,34 +57,38 @@ struct Served {
 
 impl<'a> Report<'a> {
     pub(super) fn new(
-        flags: &'a CallerFlags<'a>,
+        view: View<'a>,
         graph: &'a Graph,
         mut walk: Walk<'a>,
         check: &'a Check,
         context: Context<'a>,
     ) -> Self {
-        for hop in &mut walk.hops {
-            hop.edges.sort_unstable_by_key(|site| {
-                let edge = site.edge;
-                (
-                    edge.definition.is_none(),
-                    context.paths[edge.file],
-                    edge.line,
-                    edge.column,
-                    site.key,
-                )
-            });
-        }
-        let total = walk.hops.iter().map(|hop| hop.edges.len()).sum::<usize>();
-        let start = (flags.offset as usize).min(total);
-        let end = start.saturating_add(flags.limit).min(total);
+        let (total, start, end) = if let View::Callers(flags) = &view {
+            for hop in &mut walk.hops {
+                hop.edges.sort_unstable_by_key(|site| {
+                    let edge = site.edge;
+                    (
+                        edge.definition.is_none(),
+                        context.paths[edge.file],
+                        edge.line,
+                        edge.column,
+                        site.key,
+                    )
+                });
+            }
+            let total = walk.hops.iter().map(|hop| hop.edges.len()).sum::<usize>();
+            let start = (flags.offset as usize).min(total);
+            (total, start, start.saturating_add(flags.limit).min(total))
+        } else {
+            (0, 0, 0)
+        };
         let stamps = graph
             .files
             .iter()
             .map(|file| (file.index, file.stamp))
             .collect();
         Self {
-            flags,
+            view,
             graph,
             walk,
             check,
@@ -90,19 +100,34 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// A page can be empty even if the walk found calls.
+    /// A callers page can be empty even if the walk found calls.
     pub(super) fn found(&self) -> bool {
-        self.total > 0
+        self.total > 0 || self.chain().is_some()
+    }
+
+    fn chain(&self) -> Option<&Chain<'_>> {
+        match &self.view {
+            View::Callers(_) => None,
+            View::Path(_, chain) => chain.as_ref(),
+        }
     }
 
     fn page(&self) -> impl Iterator<Item = (usize, &WalkedEdge<'_>)> {
-        self.walk
+        let callers = self
+            .walk
             .hops
             .iter()
             .enumerate()
             .flat_map(|(n, hop)| hop.edges.iter().map(move |site| (n, site)))
             .skip(self.start)
-            .take(self.end - self.start)
+            .take(self.end - self.start);
+        // Keep hop numbers relative to B as in the walk. Serve the chain
+        // from A, so those numbers run backwards in the chain array.
+        let path = self
+            .chain()
+            .into_iter()
+            .flat_map(|chain| (0..chain.edges.len()).rev().zip(&chain.edges));
+        callers.chain(path)
     }
 
     fn usage<F: FnMut(usize) -> Read>(
@@ -124,7 +149,11 @@ impl<'a> Report<'a> {
             by_hop: vec![0; self.walk.hops.len()],
             ..Served::default()
         };
-        let notices = if self.flags.json {
+        let json = match &self.view {
+            View::Callers(flags) => flags.json,
+            View::Path(flags, _) => flags.json,
+        };
+        let notices = if json {
             self.write_json(out, &mut reader, &mut served)?
         } else {
             let text = self.text(&mut reader, &mut served, MAX_STDOUT_CHARS);
@@ -146,20 +175,29 @@ impl<'a> Report<'a> {
         served: &mut Served,
         max: usize,
     ) -> String {
-        let footer = format!("complete: {}\n", self.check.complete);
-        let page_count = self.end - self.start;
+        let chain = self.chain();
+        let mut footer = String::new();
+        if let Some(chain) = chain {
+            footer.push_str(&format!("other shortest chains: {}\n", other_chains(chain)));
+        }
+        footer.push_str(&format!("complete: {}\n", self.check.complete));
+        let page_count = chain.map_or(self.end - self.start, |chain| chain.edges.len());
         // This marker is at least as long as any marker for this page (the
         // hidden count is maximal at zero; add the widest kept count).
-        let reserve =
-            text_cut(0, page_count).map_or(0, |m| m.chars().count() + page_count.ilog10() as usize);
-        let mut output = String::new();
-        let mut chars = 0;
+        let reserve = self
+            .text_cut(0, page_count)
+            .map_or(0, |m| m.chars().count() + page_count.ilog10() as usize);
+        let mut output = match (&self.view, chain) {
+            (View::Path(flags, _), Some(chain)) => path_header(flags, chain),
+            _ => String::new(),
+        };
+        let mut chars = output.chars().count();
         let mut previous = None;
         let mut shown = 0;
         for (n, site) in self.page() {
             let edge = site.edge;
             let key = (n, site.key);
-            let mut row = if previous == Some(key) {
+            let mut row = if chain.is_some() || previous == Some(key) {
                 String::new()
             } else {
                 hop_header(n, site.key)
@@ -189,12 +227,21 @@ impl<'a> Report<'a> {
             served.changed += usize::from(usage.is_none());
         }
         served.text_hidden = page_count - shown;
-        if let Some(marker) = text_cut(shown, page_count) {
+        if let Some(marker) = self.text_cut(shown, page_count) {
             output.push_str(&marker);
         }
         output.push_str(&footer);
         debug_assert!(output.chars().count() < max);
         output
+    }
+
+    fn text_cut(&self, shown: usize, total: usize) -> Option<String> {
+        let (unit, remedy) = match self.view {
+            View::Callers(_) => ("edges", PAGE_REMEDY),
+            View::Path(..) => ("chain hops", "use --json for the full chain"),
+        };
+        elision_marker_with_remedy(shown, total, unit, remedy)
+            .map(|marker| format!("{marker} ({} hidden by the text limit)\n", total - shown))
     }
 
     fn edge_prefix(&self, edge: &Edge) -> String {
@@ -221,7 +268,10 @@ impl<'a> Report<'a> {
         reader: &mut UsageRead<impl FnMut(usize) -> Read>,
         served: &mut Served,
     ) -> io::Result<Vec<String>> {
-        out.write_all(b"{\"edges\":[")?;
+        out.write_all(match self.view {
+            View::Callers(_) => b"{\"edges\":[",
+            View::Path(..) => b"{\"chain\":[",
+        })?;
         let mut nodes = BTreeSet::new();
         for (index, (n, site)) in self.page().enumerate() {
             if index != 0 {
@@ -305,10 +355,24 @@ impl<'a> Report<'a> {
             .filter(|(reason, _)| **reason != "syntax_error")
             .map(|(reason, counts)| (*reason, counts.files))
             .collect();
-        json!({
-            "version": 1, "op": "callers", "complete": check.complete,
-            "query": { "name": self.flags.name, "depth": self.flags.depth, "limit": self.flags.limit,
-                "offset": self.flags.offset, "definitions": graph.definitions },
+        let (op, query) = match &self.view {
+            View::Callers(flags) => (
+                "callers",
+                json!({
+                    "name": flags.name, "depth": flags.depth, "limit": flags.limit,
+                    "offset": flags.offset, "definitions": graph.definitions,
+                }),
+            ),
+            View::Path(flags, _) => (
+                "path",
+                json!({
+                    "from": flags.from, "to": flags.to, "max_depth": MAX_DEPTH,
+                    "from_definitions": graph.from_definitions, "to_definitions": graph.definitions,
+                }),
+            ),
+        };
+        let mut envelope = json!({
+            "version": 1, "op": op, "complete": check.complete, "query": query,
             "hops": hops, "bounds": self.bounds(served), "left_out": left_out,
             "parse": { "files": graph.files.len(), "bytes": graph.parsed_bytes, "admitted": graph.admitted,
                 "not_code": self.context.not_code, "syntax_error": graph.syntax_errors.len(), "unparsed": unparsed },
@@ -319,7 +383,17 @@ impl<'a> Report<'a> {
                 "bytes_read_1": graph.bytes_read_1, "bytes_read_2": graph.bytes_read_2,
                 "pattern_bytes": check.pattern_bytes, "reread_bytes": check.reread_bytes },
             "notices": notices, "duration_ms": self.context.duration_ms,
-        })
+        });
+        if matches!(self.view, View::Path(..)) {
+            let chain = self.chain();
+            envelope["chain_name_only"] = json!(chain.is_some_and(|chain| chain.name_only));
+            envelope["other_chains"] = json!(chain.map_or(0, |chain| chain.other_chains));
+            envelope["other_chains_capped"] =
+                json!(chain.is_some_and(|chain| chain.other_chains_capped));
+            envelope["cost"]["chains_counted"] =
+                json!(chain.map_or(0, |chain| chain.other_chains + 1));
+        }
+        envelope
     }
 
     fn bounds(&self, served: &Served) -> Value {
@@ -364,18 +438,34 @@ impl<'a> Report<'a> {
             ));
         }
         if served.changed > 0 {
+            let unit = match self.view {
+                View::Callers(_) => "edges",
+                View::Path(..) => "chain hops",
+            };
             notices.push(format!(
-                "{} edges have no text (changed); run the query again",
+                "{} {unit} have no text (changed); run the query again",
                 served.changed
             ));
         }
-        if !self.found() && self.check.complete {
+        if let Some(chain) = self.chain().filter(|chain| chain.other_chains_capped) {
             notices.push(format!(
-                "no call of \"{}\" in {} parsed files ({} definitions)",
-                escape_text(self.flags.name),
-                self.graph.files.len(),
-                self.graph.definitions
+                "chain count capped: {} other shortest chains — {CHAIN_REMEDY}",
+                other_chains(chain)
             ));
+        }
+        if !self.found() && self.check.complete {
+            let files = self.graph.files.len();
+            let definitions = self.graph.definitions;
+            notices.push(match &self.view {
+                View::Callers(flags) => format!(
+                    "no call of \"{}\" in {files} parsed files ({definitions} definitions)",
+                    escape_text(flags.name)
+                ),
+                View::Path(flags, _) => format!(
+                    "no chain from \"{}\" to \"{}\" within {MAX_DEPTH} hops in {files} parsed files ({} and {definitions} definitions)",
+                    escape_text(flags.from), escape_text(flags.to), self.graph.from_definitions
+                ),
+            });
         }
         notices
     }
@@ -430,9 +520,31 @@ impl<'a> Report<'a> {
     }
 }
 
-fn text_cut(shown: usize, total: usize) -> Option<String> {
-    elision_marker_with_remedy(shown, total, "edges", PAGE_REMEDY)
-        .map(|marker| format!("{marker} ({} hidden by the text limit)\n", total - shown))
+fn path_header(flags: &PathFlags<'_>, chain: &Chain<'_>) -> String {
+    // A selected chain always has at least one edge.
+    let depth = chain.edges.len();
+    let target = chain.edges[depth - 1].key;
+    let unit = if depth == 1 { "hop" } else { "hops" };
+    let kind = if chain.name_only {
+        "name_only"
+    } else {
+        "assigned"
+    };
+    format!(
+        "path: {} {} {} -> {} ({depth} {unit}, {kind})\n",
+        family(target.family),
+        namespace(target.namespace),
+        escape_text(flags.from),
+        escape_text(flags.to)
+    )
+}
+
+fn other_chains(chain: &Chain<'_>) -> String {
+    if chain.other_chains_capped {
+        format!("at least {}", chain.other_chains)
+    } else {
+        chain.other_chains.to_string()
+    }
 }
 
 fn hop_header(n: usize, key: &Key) -> String {

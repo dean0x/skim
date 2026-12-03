@@ -13,7 +13,7 @@ fn graph(files: &[(&str, &str)]) -> Graph {
     build::build(
         &paths,
         &|i| Read::Text(files[i].1.to_owned()),
-        "target",
+        build::QueryNames::callers("target"),
         BuildLimits::default(),
         &pool,
     )

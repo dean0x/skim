@@ -24,17 +24,39 @@ use crate::output::escape_text;
 pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Result<ExitCode> {
     Ok(match args::parse_flags(argv) {
         Ok(args::Action::Help) => print_help(),
-        Ok(args::Action::Callers(flags)) => run_callers(&flags),
-        Ok(args::Action::Path(flags)) => fail("path is not available in this build", flags.json),
+        Ok(args::Action::Callers(flags)) => run_query(Query::Callers(&flags)),
+        Ok(args::Action::Path(flags)) => run_query(Query::Path(&flags)),
         Err(error) => fail(error.message(), wants_json(argv)),
     })
 }
 
-fn run_callers(flags: &args::CallerFlags<'_>) -> ExitCode {
-    query_callers(flags).unwrap_or_else(|error| fail(error.message(), flags.json))
+#[derive(Clone, Copy)]
+enum Query<'a> {
+    Callers(&'a args::CallerFlags<'a>),
+    Path(&'a args::PathFlags<'a>),
 }
 
-fn query_callers(flags: &args::CallerFlags<'_>) -> Result<ExitCode, UsageError> {
+fn run_query(query: Query<'_>) -> ExitCode {
+    let (root, names, json) = match query {
+        Query::Callers(flags) => (
+            flags.root,
+            build::QueryNames::callers(flags.name),
+            flags.json,
+        ),
+        Query::Path(flags) => (
+            flags.root,
+            build::QueryNames::path(flags.from, flags.to),
+            flags.json,
+        ),
+    };
+    execute(query, root, names).unwrap_or_else(|error| fail(error.message(), json))
+}
+
+fn execute(
+    query: Query<'_>,
+    root: Option<&std::path::Path>,
+    names: build::QueryNames<'_>,
+) -> Result<ExitCode, UsageError> {
     let start = Instant::now();
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -42,7 +64,7 @@ fn query_callers(flags: &args::CallerFlags<'_>) -> Result<ExitCode, UsageError> 
         .build()
         .map_err(|error| UsageError::new(format!("cannot start the scan pool: {error}")))?;
     let timer = debug_times();
-    let source = read::GraphSource::open(flags.root, &pool)?;
+    let source = read::GraphSource::open(root, &pool)?;
     if let Some(timer) = timer {
         debug_line(|| format!("root and universe: {} us", timer.elapsed().as_micros()));
     }
@@ -50,7 +72,7 @@ fn query_callers(flags: &args::CallerFlags<'_>) -> Result<ExitCode, UsageError> 
     let graph = build::build(
         &paths,
         &|i| source.read(i),
-        flags.name,
+        names,
         build::Limits::default(),
         &pool,
     );
@@ -86,7 +108,17 @@ fn query_callers(flags: &args::CallerFlags<'_>) -> Result<ExitCode, UsageError> 
             graph.max_calls,
         )
     });
-    let walk = walk::callers(&graph, flags.name, flags.depth, walk::Limits::default());
+    let limits = walk::Limits::default();
+    let (walk, view) = match query {
+        Query::Callers(flags) => (
+            walk::callers(&graph, flags.name, flags.depth, limits),
+            render::View::Callers(flags),
+        ),
+        Query::Path(flags) => {
+            let result = walk::path(&graph, &paths, flags.from, flags.to, limits);
+            (result.walk, render::View::Path(flags, result.chain))
+        }
+    };
     let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
         source.read(i)
     });
@@ -105,7 +137,7 @@ fn query_callers(flags: &args::CallerFlags<'_>) -> Result<ExitCode, UsageError> 
         )
     });
     let report = render::Report::new(
-        flags,
+        view,
         &graph,
         walk,
         &check,

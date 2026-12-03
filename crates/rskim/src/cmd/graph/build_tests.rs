@@ -27,7 +27,7 @@ fn fixture(files: &[(&str, &str)], limits: Limits) -> Graph {
     build(
         &paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
         &|index| Read::Text(files[index].1.to_owned()),
-        "target",
+        QueryNames::callers("target"),
         limits,
         &pool(2),
     )
@@ -236,7 +236,7 @@ fn phase_b_detects_equal_length_changes_by_digest_and_rejects_failed_reads() {
                 _ => Read::Text("fn f() { target(); }".to_owned()),
             }
         },
-        "target",
+        QueryNames::callers("target"),
         limits(),
         &pool(2),
     );
@@ -311,7 +311,7 @@ fn wave_width_and_cut_do_not_depend_on_pool_size() {
                 visits.lock().unwrap()[i] += 1;
                 Read::Text("fn f() { target(); target(); }".to_owned())
             },
-            "target",
+            QueryNames::callers("target"),
             limit,
             &pool(threads),
         );
@@ -354,6 +354,13 @@ fn a_failed_parse_does_not_admit_edges() {
     assert!(graph.files.is_empty());
     assert!(edges(&graph).is_empty());
     assert_eq!(reasons(&graph), [(0, "parse_failed")]);
-    let error = extract("{}", Language::Json, "json", "target", limits()).err();
+    let error = extract(
+        "{}",
+        Language::Json,
+        "json",
+        QueryNames::callers("target"),
+        limits(),
+    )
+    .err();
     assert_eq!(error, Some(Reason::Search(Unlabelled::ParseFailed)));
 }

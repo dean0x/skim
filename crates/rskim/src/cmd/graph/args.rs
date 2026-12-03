@@ -36,11 +36,8 @@ pub(super) struct CallerFlags<'a> {
 
 #[derive(Debug)]
 pub(super) struct PathFlags<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
     pub(super) from: &'a str,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
     pub(super) to: &'a str,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in P2"))]
     pub(super) root: Option<&'a Path>,
     pub(super) json: bool,
 }

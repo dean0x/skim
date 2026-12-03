@@ -343,6 +343,138 @@ fn malformed_python_and_rust_keep_formed_edges_and_check_whole_words() {
     }
 }
 
+#[test]
+fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn target() {}\nfn bridge() { target(); }\nfn start() { bridge(); bridge(); }\nfn unused() { target(); }\n",
+    );
+    repo.write("b.rs", "fn target() {}\n");
+    let text = repo.graph(&["path", "start", "target"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(text.stderr.is_empty(), "{text:?}");
+    assert_eq!(
+        text.stdout,
+        "path: rust fn start -> target (2 hops, assigned)\n\
+         a.rs:3: [start] (def 2) fn start() { bridge(); bridge(); }\n\
+         a.rs:2: [bridge] (def 1) fn bridge() { target(); }\n\
+         other shortest chains: 1\n\
+         complete: true\n"
+    );
+
+    let json = repo.graph(&["path", "start", "target", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    assert_eq!(json.stdout.lines().count(), 1);
+    assert!(json.stderr.is_empty(), "{json:?}");
+    let json: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["op"], "path");
+    assert_eq!(json["complete"], true);
+    assert_eq!(json["chain_name_only"], false);
+    assert_eq!(json["other_chains"], 1);
+    assert_eq!(json["other_chains_capped"], false);
+    assert_eq!(json["cost"]["chains_counted"], 2);
+    assert_eq!(json["parse"]["files"], 2);
+    assert_eq!(json["bounds"]["class_a"], json!({}));
+    assert_eq!(json["left_out"]["unreadable"], 0);
+    assert_eq!(json["notices"], json!([]));
+    assert_eq!(json["hops"][0]["total"], 2);
+    assert_eq!(json["hops"][0]["listed"], 1);
+    assert_eq!(
+        json["query"],
+        json!({"from":"start", "to":"target", "max_depth":3, "from_definitions":1, "to_definitions":2})
+    );
+    assert_eq!(json["chain"].as_array().unwrap().len(), 2);
+    assert_eq!(json["chain"][0]["holder"]["name"], "start");
+    assert_eq!(json["chain"][0]["callee"], "bridge");
+    assert_eq!(json["chain"][0]["def_line"], 2);
+    assert_eq!(json["chain"][1]["holder"]["name"], "bridge");
+    assert_eq!(json["chain"][1]["callee"], "target");
+    assert_eq!(json["chain"][1]["def_line"], 1);
+    assert_eq!(
+        json["nodes"],
+        json!([
+            {"path":"a.rs", "path_lossy":false, "name":"bridge", "first_line":2},
+            {"path":"a.rs", "path_lossy":false, "name":"start", "first_line":3}
+        ])
+    );
+}
+
+#[test]
+fn path_distinguishes_no_chain_from_an_incomplete_walk() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn start() {}\nfn target() {}\n");
+    let empty = repo.graph(&["path", "start", "target", "--json"]);
+    assert_eq!(empty.code, 1, "{empty:?}");
+    assert_eq!(
+        empty.stderr,
+        "skim graph: no chain from \"start\" to \"target\" within 3 hops in 1 parsed files (1 and 1 definitions)\n"
+    );
+    let json: Value = serde_json::from_str(&empty.stdout).unwrap();
+    assert_eq!(json["complete"], true);
+    assert_eq!(json["chain"], json!([]));
+    assert_eq!(json["nodes"], json!([]));
+    assert_eq!(json["cost"]["chains_counted"], 0);
+
+    repo.write("b.rs", format!("fn {}() {{ target(); }}", "x".repeat(257)));
+    let missing = repo.graph(&["path", "start", "target"]);
+    assert_eq!(missing.code, 1, "{missing:?}");
+    assert_eq!(missing.stdout, "complete: false\n");
+    let coverage = "skim graph: coverage: complete false; hop 1: 0 names not expanded; 1 edges hidden (names 0, nodes 0, edges 0, long holders 1) — use --root to narrow the graph\n";
+    assert_eq!(missing.stderr, coverage);
+
+    repo.write("a.rs", "fn start() { target(); }\n");
+    let found = repo.graph(&["path", "start", "target"]);
+    assert_eq!(found.code, 0, "{found:?}");
+    assert!(
+        found
+            .stdout
+            .starts_with("path: rust fn start -> target (1 hop, name_only)\n")
+    );
+    assert!(found.stdout.ends_with("complete: false\n"));
+    assert_eq!(found.stderr, coverage);
+}
+
+#[cfg(unix)]
+#[test]
+fn path_only_changes_its_exit_code_for_a_closed_stdout() {
+    use std::process::Stdio;
+
+    let repo = SearchRepo::new();
+    let args = ["path", "missing", "target"];
+    let open = repo.graph(&args);
+    assert_eq!(open.code, 1, "{open:?}");
+    assert!(open.stderr.contains("no chain from"), "{open:?}");
+    for stdout in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = repo.std_graph_command(&args);
+        if stdout {
+            command.stdout(Stdio::from(writer));
+        } else {
+            command.stderr(Stdio::from(writer));
+        }
+        let result = command.output().unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(if stdout { 141 } else { 1 }),
+            "{result:?}"
+        );
+        if !stdout {
+            assert_eq!(result.stdout, open.stdout.as_bytes());
+        }
+    }
+    let invalid = repo.graph(&["path", "target", "target"]);
+    assert_eq!(invalid.code, 2, "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    assert!(
+        invalid
+            .stderr
+            .contains("skim graph callers target --depth 3")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_stdout_pipe_closed_after_the_first_line_exits_141() {
