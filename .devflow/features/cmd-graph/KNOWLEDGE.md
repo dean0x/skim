@@ -151,7 +151,7 @@ The whole-word rule can give `complete:false` for a word that is not a call. It 
 
 B5a used the pinned clones below and the debug binary at `91202fef`. Each seed ran at depths 1, 2 and 3 with `--json --limit 1`. These counters do not use the clock or the page size. The lane record `graph-bounds-2026-12-03.md` holds the seed list, full pins, commands and completeness results. Its adjacent data directory holds the raw output and exit codes.
 
-The first nine rows show callers maxima. The last row shows path maxima from the P2a run.
+The first nine rows show callers maxima. The tenth row shows the overlap-candidate maxima of the separate probe below. The last row shows path maxima from the P2a run.
 
 | Counter | skim `b8a0a794` | ripgrep `4519153e` | Flask `7374c85d` | Zod `bbc68f99` | Chosen bound |
 |---|---:|---:|---:|---:|---:|
@@ -164,6 +164,7 @@ The first nine rows show callers maxima. The last row shows path maxima from the
 | Walked edges → `MAX_EDGES_WALKED` | 14,709 | 6,321 | 897 | 4,437 | 32,768 |
 | Pattern bytes → `MAX_PATTERN_BYTES` | 192,231 | 12,160 | 0 | 736 | 524,288 |
 | Re-read bytes → `MAX_COMPLETENESS_REREAD_BYTES` | 3,574,769 | 1,453 | 0 | 344,819 | 33,554,432 |
+| Overlap candidates per file → `MAX_REREAD_CANDIDATES_PER_FILE` | 228 | 949 | 34 | 151 | 8,192 |
 | Shortest chains → `MAX_CHAINS_COUNTED` | 13 | 16 | 14 | 2 | 32 |
 
 D2 uses the smallest power of two at or above twice the largest count. It replaces the first gate's "smallest round value". This margin can approach four times the measured count. The graph edge bound is about 3.9 times 133,685. D6 limits the parse budget to 2,048 files and 48 MiB. Neither cap lowers the D2 result. The re-read bound follows the parse byte bound by D7.

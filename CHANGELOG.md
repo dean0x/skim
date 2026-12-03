@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `skim graph callers NAME` lists calls by name. `skim graph path A B` gives one shortest chain within three hops. Ties go to the first `(path, line)` sequence from A. A chain is `name_only` if any hop is `name_only`. Skim counts the other shortest chains, with a cap of 32 chains total. See the [graph options and exit codes](README.md#code-graph-skim-graph).
+- `skim graph callers NAME` lists calls by name. `skim graph path A B` gives one shortest chain within three hops. Ties go to the first `(path, line)` sequence from A. A chain is `name_only` if any hop is `name_only`. Skim counts the other shortest chains, with a cap of 32 chains total. Exit codes: `0` a call or chain was found, `1` no call or chain, `2` usage error, invalid root, unreadable repository or a result that cannot be written, `141` the stdout pipe closed. See the [graph options and exit codes](README.md#code-graph-skim-graph).
 - The graph skips C++ qualified calls and template calls, scoped Java constructors, and C# generic calls. These forms are outside `complete`.
 
 ### Changed
