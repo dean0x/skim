@@ -153,7 +153,8 @@ fn walk_layers<'a>(
     }
 }
 
-const MAX_CHAINS_COUNTED: usize = 1_048_576;
+/// Twice the largest chain count in the pinned path run (16).
+const MAX_CHAINS_COUNTED: usize = 32;
 
 pub(super) struct PathWalk<'a> {
     pub(super) walk: Walk<'a>,
