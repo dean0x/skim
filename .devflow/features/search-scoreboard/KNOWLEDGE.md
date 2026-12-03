@@ -1,7 +1,7 @@
 ---
 feature: search-scoreboard
 name: Search scoreboard (quality gate) and the role oracle
-description: "Use when you run the search gate or the rivals report, fix CI failures, freeze tasks, change an oracle or pin, or bless results. Keywords: scoreboard, rivals, lookup.def_text, HARD, RATCHET, baseline.json, SEARCH_PATHS."
+description: "Use when you run the search gate or rivals report, freeze search or graph answers, change an oracle or pin, or bless results. Keywords: scoreboard, graph.path_valid, lookup.def_text, HARD, RATCHET, SEARCH_PATHS."
 category: domain-knowledge
 directories: [crates/rskim-bench/src/scoreboard/, crates/rskim-bench/src/bin/scoreboard.rs, crates/rskim-bench/src/rivals/, crates/rskim-bench/src/bin/rivals.rs, crates/rskim-bench/scoreboard/, crates/rskim-bench/tests/scoreboard.rs, crates/rskim-oracle/, crates/rskim-research/src/clone.rs, .github/workflows/ci.yml, .github/workflows/rivals.yml]
 referencedFiles:
@@ -11,6 +11,7 @@ referencedFiles:
   - crates/rskim-bench/src/scoreboard/gate.rs
   - crates/rskim-bench/src/scoreboard/baseline.rs
   - crates/rskim-bench/src/scoreboard/golden.rs
+  - crates/rskim-bench/src/scoreboard/graph.rs
   - crates/rskim-bench/src/scoreboard/universe.rs
   - crates/rskim-bench/src/scoreboard/oracle.rs
   - crates/rskim-bench/src/scoreboard/types.rs
@@ -27,7 +28,7 @@ referencedFiles:
   - .github/workflows/ci.yml
   - .github/workflows/rivals.yml
 created: 2026-09-25
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # Search scoreboard (quality gate) and the role oracle
@@ -40,8 +41,8 @@ corpora (skim, ripgrep, flask, zod; the pins are in `corpora.toml`, never the li
 oracles that share no code with skim's search code, and compares ranking with naive baselines. It replaced the manual
 dog-food campaign as the standing gate. Manual dog-food remains only where the scoreboard is blind:
 
-- the text layout of the labelled view, the word view and the notices. Lookup runs check JSON and the exit code.
-  They do not measure tokens per call or compare `--def` with search plus `--symbol`;
+- the text layout of the labelled view, the word view, graph results and notices. Lookup and graph runs check JSON and the exit code.
+  Lookup runs do not measure tokens per call or compare `--def` with search plus `--symbol`;
 - role precision outside the frozen names (`refs.call_precision` covers the `[[refs]]` names only; `roles.precision.*`
   covers the `[[refs]]` and `[[clash]]` names only);
 - call assignment outside the frozen `[[clash]]` entries (`clash.split_right` checks assigned calls; `clash.split_assigned` counts assigned frozen calls);
@@ -71,9 +72,10 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
 - **KB-INV-4** Every report, baseline and oracle-answer map is a `BTreeMap` or a struct, never a `HashMap`. The
   workspace `serde_json` has `preserve_order`, so a hash map would break byte-stable reports.
 - **KB-INV-5** A check whose data the page does not state fails. It never passes by default.
-- **KB-INV-6** `SEARCH_PATHS` is one list in three places: `ci.yml`, the scoreboard README "CI" section and CLAUDE.md.
-  Edit all three together.
+- **KB-INV-6** Keep `SEARCH_PATHS` identical in `ci.yml`, the scoreboard README "CI" section and `CLAUDE.md`. The filter includes search and graph.
 - **KB-INV-7** Rivals never writes golden files, the known-failures ledger or the baseline. It uses a separate clone folder, `.bench-corpus/rivals`.
+- **KB-INV-8** Freeze `complete` for each graph entry. Reject a missing or non-boolean value, not a valid `false`.
+- **KB-INV-9** Keep graph samples out of search ratchets. Path contributes only graph parse costs, not callers precision or assigned share.
 - **KB-AP-1** Do not bless without reading the failure. "Bless required" means look. A vague `--accept-regression`
   leaves a permanent, unhelpful `accepted_regressions[]` record.
 - **KB-AP-2** Do not ledger a failure without a filed ticket or with guessed ids. Copy the exact ids from `report.json`.
@@ -109,9 +111,9 @@ same plan, so a ledger entry can never name a check that does not run):
 - `lexical.recall`, `.precision`, `.silent_fn` compare skim's full list with the regex oracle's files that hold every
   word of the query (an AND set).
 - `pagination.*` only on `[[pagination]]`, `order.prefix_consistent` only on `[[prefix]]` entries.
-  `results.unique_paths` runs within each list on every entry except `[[lookup]]`.
-- The frozen-answer checks run on their own entry kind only (next section). No `lexical.*` or ordering check runs on
-  `[[refs]]`, `[[clash]]`, `[[stakes]]` or `[[lookup]]` entries. `lookup.def_text` is the only check on `[[lookup]]`.
+  `results.unique_paths` runs within each search list, except on `[[lookup]]`. It does not run on `[[graph]]`.
+- The frozen-answer checks run on their own entry kind only. No `lexical.*` or order check runs on
+  `[[refs]]`, `[[clash]]`, `[[stakes]]`, `[[lookup]]` or `[[graph]]`. `lookup.def_text` is the only check on `[[lookup]]`.
 
 Pagination and prefix checks compare skim with **its own full list** (`--limit 1_000_000`), so oracle-less entries can
 be pagination entries. `lexical.silent_fn` fails when a ground-truth file is missing from the list.
@@ -138,6 +140,10 @@ from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of 
 | `[[concept]]` `first` (optional) | `concept.first_right_top5` (a frozen first file is among the first 5 files) | HARD |
 | `[[stakes]]` | `stakes.lines`, `stakes.files`, `stakes.counts` (against the regex oracle), `stakes.exit` (the frozen exit code) | HARD |
 | `[[lookup]]` | `lookup.def_text` (one complete definition site has the exact pinned source text) | HARD |
+| `[[graph]]`, `op = "callers"` | `graph.callers_recall`, `graph.kind_right`, `graph.accounted`, `graph.exit` | HARD |
+| `[[graph]]`, `op = "path"` | `graph.path_valid` | HARD |
+| `[[graph]]`, callers only | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | RATCHET |
+| `[[graph]]`, both operations | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` (medians) | RATCHET |
 | role oracle, cost counters | `roles.precision.<lang>`, `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET (no value until the output states the data; an absent row fails nothing and is not blessed) |
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
@@ -258,6 +264,26 @@ The baseline stores only `pass` / `xfail` per `(id, check)`; any change, `new ->
 
 ## Technical Implementation Patterns
 
+### Frozen graph answers (`graph.rs`)
+
+`GraphEntry` freezes `id`, `op`, `query`, `exit` and the expected `complete`. A callers entry adds `namespace`, `depth` and `edges`.
+A path entry adds `target` and `chains`, with one row per shortest chain in A-to-B order. Derive both answer sets from pinned source (search-scoreboard KB-INV-2).
+The frozen path schema accepts two or three hops per chain, even though the CLI can find a one-hop path.
+Use an empty edge or chain list for a no-result case. Its frozen exit must be 1. A non-empty answer needs exit 0.
+
+`golden::check_integrity` routes the entries to `graph::check_integrity`. It checks coordinates and rejects duplicate sites or chains.
+For path, it also checks endpoint names, hop order, equal chain lengths and same-family joins through callable holders.
+`PinnedCalls` verifies the call and holder span with `rskim_oracle::roles::call_sites` on the text universe. Never open a path from an entry or page.
+
+- `graph.callers_recall` checks frozen edge keys and holders. `graph.kind_right` checks the reported kind, `name_only` and same-file definition line.
+- `graph.accounted` checks the planned callers query, frozen completeness, hop counts and parse and universe accounting. `graph.exit` checks the child exit.
+- `graph.path_valid` checks the planned endpoints and depth, frozen exit and completeness, and the exact uncapped count of other shortest chains.
+  It selects the first frozen `(path, line)` sequence from A and checks the returned edge keys and holders. The independent oracle confirms those pinned sites.
+  This check does not grade the path edge kinds or `chain_name_only`.
+- `graph.edge_precision.<lang>` confirms callers sites with the independent oracle. It classifies by the path's language, not the claimed family.
+  `graph.true_precision` checks callers keys and holders against the frozen set. `graph.assigned_share` counts callers edges of kind `assigned`.
+  Graph parse costs use both operations. An empty sample set gives no ratchet value (search-scoreboard KB-INV-9).
+
 ### Per-corpus pipeline (`pipeline::run_corpus`, in order)
 
 The scan engine reads the files on every call, so a run has no build step, no stats call and no index to wait for.
@@ -282,6 +308,10 @@ The scan engine reads the files on every call, so a run has no build step, no st
   `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
+- `graph_args` and `observe_graph` request one JSON result per graph entry. Only callers receives depth and a full-list limit.
+  The runner keeps the real exit in `GraphObservation`, separate from search pages. `GraphEnvelope::parse` requires version 1 and the planned `op`.
+  It rejects usage errors and missing or malformed graded fields. For `complete`, both boolean values are valid (search-scoreboard KB-INV-8).
+  The checks compare the boolean with the frozen value. Missing graph data cannot pass on the placeholder search page.
 - Byte metrics come from the text-mode run at the default limit and count **stdout + stderr** (`text_bytes`).
   `bytes_through_def_line` runs to the `def <path>:` line (ident); `bytes_through_file_block` runs to the end of the
   first relevant file's block (concept).
@@ -357,10 +387,10 @@ machine path. Bless from the CI `scoreboard-report` artifact, because ubuntu is 
 
 `changes` (**Detect Search Changes**) always gates `workflow_dispatch` and pushes to `main`, never pushes to
 `feature/*` / `wave/**`, and fails closed on unknown events. On a PR, `git diff --name-only --no-renames -z HEAD^1
-HEAD` is matched against `SEARCH_PATHS`; `--no-renames` counts a file moved *out of* a search path. `SEARCH_PATHS`
-lists `crates/rskim/src/cmd/search/` and the `rskim` files that module imports from or that dispatch to it (find them
-with `git grep -n 'crate::' crates/rskim/src/cmd/search`, including grouped `use` lists), `crates/rskim-core/`,
-`crates/rskim-bench/`, `crates/rskim-oracle/`, `crates/rskim-research/`, the root `Cargo.*` and `ci.yml`.
+HEAD` is matched against `SEARCH_PATHS`. The `--no-renames` flag includes the old path of a renamed file.
+The filter includes `crates/rskim/src/cmd/search/`, `crates/rskim/src/cmd/graph/`, `crates/rskim/src/cmd/registry.rs` and shared dispatch and dependency files.
+It also includes `rskim-core`, `rskim-bench`, `rskim-oracle`, `rskim-research`, the root Cargo files, `ci.yml` and `.github/actions/setup-rust/`.
+If search or graph adds a `crate::` dependency from `rskim`, update all three filter copies (search-scoreboard KB-INV-6).
 
 ```yaml
 scoreboard:
@@ -447,7 +477,8 @@ leaves an older passing report for `bless --from`.
 - `crates/rskim-bench/src/bin/scoreboard.rs`: CLI (`run|check|bless|golden-gen`), exit codes, sandbox HOME.
 - `crates/rskim-bench/src/scoreboard/pipeline.rs`: per-corpus orchestration, exit-2 guards.
 - `crates/rskim-bench/src/scoreboard/runner.rs`: skim subprocess contract, `SkimSandbox`, `observe`, `observe_stakes`.
-- `crates/rskim-bench/src/scoreboard/metrics.rs`: `plan` / `checks`, HARD checks (including `check_lookup_def_text`), `RATCHET_METRICS`, `compare_ratchet`.
+- `crates/rskim-bench/src/scoreboard/metrics.rs`: `plan` / `checks`, search HARD checks, graph dispatch, `RATCHET_METRICS` and `compare_ratchet`.
+- `crates/rskim-bench/src/scoreboard/graph.rs`: frozen schema, graph envelope, pinned-site oracle, graph HARD checks and ratchets.
 - `crates/rskim-bench/src/scoreboard/gate.rs` / `baseline.rs`: ledger, `classify`, `evaluate`; `baseline.json` and `bless`.
 - `crates/rskim-bench/src/scoreboard/golden.rs` / `golden_gen.rs`: schema, integrity, lookup caps and pinned slices, digest; proposals.
 - `crates/rskim-bench/src/scoreboard/oracle.rs` / `universe.rs`: regex oracle, `rg` type and glob copies; the text universe.
@@ -461,5 +492,6 @@ leaves an older passing report for `bless --from`.
 
 ## Related
 
-- Feature knowledge `cmd-search`: the CLI judged here (the scan engine, its views, `left_out` reasons and exit codes).
+- Feature knowledge `cmd-search`: the scan engine, its views, `left_out` reasons and exit codes.
+- [Code graph](../cmd-graph/KNOWLEDGE.md): the callers and path contracts, completeness rules and measured bounds.
 - Feature knowledge `symbol-read`: the declaration rule that the engine's `def` role reuses.

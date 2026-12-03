@@ -1,7 +1,7 @@
 ---
 feature: cmd-graph
 name: Code Graph
-description: "Use when you change skim graph callers, graph bounds, or the corpus count run. Keywords: callers, call graph, bounds, admitted files, completeness."
+description: "Use when you change skim graph callers or path, the shared read or walk, or the corpus count run. Keywords: call graph, shortest chain, name_only, complete, bounds."
 category: architecture
 directories: [crates/rskim/src/cmd/graph/]
 created: 2026-12-03
@@ -15,11 +15,127 @@ updated: 2026-12-03
 - **KB-INV-1** Count admitted files only after the extension has a call grammar and the contained read returns text.
 - **KB-INV-2** Derive graph bounds from the largest uncapped count across the pinned corpora and frozen inputs, not from a single query.
 - **KB-INV-3** Keep `MAX_COMPLETENESS_REREAD_BYTES` equal to `GRAPH_PARSE_BUDGET_BYTES`.
+- **KB-INV-4** Use the shared root, universe and contained read through `graph/read.rs`. Never open a path from the walk or completeness check.
+- **KB-INV-5** Reuse the search assignment predicate. Keep `assigned` local to one file. Keep each family and namespace separate in the walk.
+- **KB-INV-6** Apply class A and class B coverage rules before page or text cuts. An incomplete query can still find calls or a chain.
+- **KB-INV-7** Select a single shortest path from the A end. Count alternatives by layer, not by enumeration.
+- **KB-INV-8** Keep source text and trees inside the parse task. The result carries bounded names and numeric records only.
+- **KB-INV-9** Verify the file stamp before text can print. A failed verification must not discard the edge or disclose the new text.
 - **KB-AP-1** Do not use the served page to measure traversal work. Use the unpaged counters.
+- **KB-AP-2** Do not use print or debug macros in graph. A closed stderr must not change the exit code.
+- **KB-AP-3** Do not use `UsageError` with `Display` in graph. That form adds the search prefix.
 
 ## Overview
 
-The graph builds from contained reads of code files. A callers query walks the graph in reverse, then checks for possible calls in files with incomplete coverage.
+`skim graph` reads and parses code files for each query. Both operations walk in reverse and check for possible calls in files with incomplete coverage.
+Graph starts no program, writes no file and records no analytics row. `graph` is both KNOWN and META, so passthrough does not start a PATH program named `graph`.
+
+## Read and build
+
+1. `GraphSource::open` in `read.rs` calls the shared `resolve_scan_root` with `GRAPH_ROOT_WORDS`, then calls `list_universe_with`.
+2. It filters by extension and `has_call_grammar` before it creates `Containment`. It does not read a `parse.not_code` candidate or use a shebang for admission.
+3. The build first reads code candidates through `GraphSource::read`. Only `Read::Text` contributes to `parse.admitted`.
+4. The planner uses path order and charges the parse budget from the first read's lengths. It uses search's `PER_FILE_PARSE_CAP` (1 MiB).
+5. Each parse task re-reads with the same owner. It checks length and digest before it extracts call sites.
+6. `parse_waves` commits records in path order. When a file exceeds the remaining record allowance, it and the rest of the jobs get `edge_cap`.
+
+Use the same candidate index for the build, coverage re-read and usage re-read. See cmd-search KB-INV-6 and KB-INV-12.
+`not_code + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
+`files + sum(unparsed) = admitted`. A recovered syntax tree counts in `files` and `parse.syntax_error`, not `parse.unparsed`.
+
+`TaskResult` uses a name table of `Name` values and numeric rows. `Name::new` enforces `MAX_NAME_BYTES` (256 bytes).
+A task drops its source and tree before it returns. It does not keep a source slice, path string or usage line.
+`graph_source_enforces_the_read_owner_and_shared_assignment` checks the production graph modules in `contract_tests.rs`.
+The guard requires the shared predicate call and rejects direct I/O, subprocesses, print and debug macros, and another copy of the assignment rule.
+It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, integers, integer ranges and vectors of permitted types.
+
+## Nodes, keys and edges
+
+- A node identifies a holder by candidate path, name and first line. An edge at file scope has no holder node.
+- A callee key is `(family, namespace, name)`. TypeScript, TSX and JavaScript share one family. C and C++ do not share a family.
+- The function (`fn`) and `macro` namespaces stay apart. Constructor calls count as function calls. A call inside a Rust macro argument is not in the macro namespace.
+- Each edge is a call site with a path, a one-based line and a zero-based byte column. Several calls on one line can give separate edges.
+- `assigned` adds the same-file definition line if the unique declaration and shared shape and import rules permit it (cmd-search KB-INV-5).
+  Every other edge is `name_only`. A link between files never resolves an import or a type.
+- Each seed name starts all matching family and namespace keys, even keys with only hidden long-holder edges.
+  Only a callable holder can start the next hop, with a function key in the same family. A container or file-scope edge is terminal.
+- `walk_layers` visits each key at its first hop. It marks an edge back to an expanded key as a back edge and does not expand that key again.
+  Skipped keys do not return in a later hop. The walk counts hidden long holders first to keep its hidden counts separate.
+
+## Command contracts
+
+```text
+skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+skim graph path A B [--json] [--root DIR]
+```
+
+Use a bare identifier of at most `MAX_NAME_BYTES` bytes. Omit `!` from a macro name. Use `--` to end flags.
+Bare `skim graph` prints help. Use `skim ./graph` to read a file named `graph`.
+The parser refuses unknown flags and out-of-range numbers; it does not clamp them.
+
+### Callers
+
+`callers` walks one hop by default. `--depth` accepts 1 to `MAX_DEPTH` (3).
+`--limit` accepts 1 to search's `MAX_LIMIT` (1,000,000), with a default of 100. `--offset` accepts 0 to `u32::MAX`.
+The renderer orders each hop by assigned edges first, then path, line, column and key.
+The page spans the hops. JSON `nodes` lists only holders on the page; `hops` and `bounds` account for the rest.
+An offset can leave an empty page after a successful walk. The exit code depends on the unpaged result.
+
+### Path
+
+`path A B` requires two different names. Equal names exit 2 with a hint to use `callers`.
+The `--depth`, `--limit` and `--offset` flags each exit 2 for `path`. It uses `MAX_DEPTH` (3).
+The walk starts at all keys for B. It stops after the first full layer that contains a visible holder named A in that family's walk.
+The selected chain runs from A to B. Its hop numbers still refer to the distance from B, so they decrease in `chain`.
+The walk does not cross families. Each intermediate holder must be callable.
+
+If several shortest chains exist, compare their `(path, line)` sequences from A. Select the first sequence, then use walk order if the sequences match.
+The chain is `name_only` if any hop is `name_only`. The result does not prove the calls resolve at run time.
+`select_chain` uses a saturating sum per callable key and layer. It retains a first edge for reconstruction and never lists alternative chains.
+`MAX_CHAINS_COUNTED` caps the total at 32. The extra internal count value distinguishes exactly 32 from more than 32.
+Above the cap, text says `at least 31` other shortest chains and prints a notice. JSON gives `other_chains: 31` and `other_chains_capped: true`.
+This cap does not change `complete`. Use `callers` on each hop for more sites.
+
+### Exit codes
+
+| Exit | `callers` | `path` |
+|---|---|---|
+| `0` | The walk found a call, or the command printed help. | The walk found a chain, or the command printed help. |
+| `1`, `complete:true` | No call; one no-result note. | No chain within `MAX_DEPTH`; one no-result note. |
+| `1`, `complete:false` | No call; unconditional coverage marker. | No chain; unconditional coverage marker. |
+| `2` | Usage error, invalid root or unreadable repository. | Usage error, invalid root or unreadable repository. |
+| `141` (Unix) | The stdout pipe closed. | The stdout pipe closed. |
+
+A closed stderr pipe does not change the exit code. A successful result can still have `complete:false`.
+
+## Completeness
+
+The text result ends with `complete`. The help, README, CLAUDE.md and this section use `args::COMPLETE_RULE` verbatim:
+
+complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
+
+| Coverage class | Inputs | Effect |
+|---|---|---|
+| A: check by file | `budget`, `parse_cap`, `parse_failed`, `walk_cap`, `call_cap`, `changed`, `edge_cap`, and `syntax_error` | An unparsed file adds no edges. A file with a recovered tree keeps its edges. Re-read both sets through `GraphSource::read`. |
+| B: cut in the walk | Names not expanded, node or edge cuts, or hidden long holders on a visited hop | Mark the answer incomplete without a match test. Count hidden edges by reason and hop. |
+| Outside coverage | Initial `left_out`, `not_code`, callers page cuts, text cuts, path chain count cap, and usage text that fails verification | Count or mark the omission, but do not change `complete`. |
+
+The class A matcher uses case-sensitive whole words. It includes the seed (`NAME` or B) even if no seed key exists.
+It also includes the names of the keys that the walk expanded. It does not add A only because A is an endpoint.
+A re-read failure or a file that is now left out counts as a match for that file.
+A planned byte cut, pattern cut or matcher failure counts all class A files as matches. An actual byte cut counts that file and all remaining files.
+The whole-word rule can give `complete:false` for a word that is not a call. It does not use the old file digest to skip the check.
+
+## Output and diagnostics
+
+- Both results use one JSON object with `version: 1`, `op`, `complete`, `parse`, `bounds`, `cost`, `hops`, `left_out` and `notices`.
+  Path adds `chain`, `chain_name_only`, `other_chains` and `other_chains_capped`.
+- `UsageRead` keeps at most one re-read file. It compares length and digest with the build stamp. The digest is a change check, not proof of equal text.
+  If verification fails, keep the edge or chain hop and omit the usage text. JSON sets `text: null` and `text_reason: "changed"`.
+- Text uses `quote_path`, `escape_text`, `clip_line` and `shown_text`. The `MAX_STDOUT_CHARS` bound reserves the footer and an exact cut marker.
+  A text cut does not change the walk or coverage result. Path JSON still gives the full selected chain.
+- Quote paths in root notices. Put the root notice on stderr and in JSON `notices`. Errors use the `skim graph: ` prefix and, with `--json`, an `error` object.
+  Use `UsageError::message()`. Use `write_line_to_stderr` for best-effort diagnostics, also for `skim graph [debug]: ` lines.
 
 ## Graph bound basis
 
@@ -42,7 +158,10 @@ The first nine rows show callers maxima. The last row shows path maxima from the
 
 D2 uses the smallest power of two at or above twice the largest count. It replaces the first gate's "smallest round value". This margin can approach four times the measured count. The graph edge bound is about 3.9 times 133,685. D6 limits the parse budget to 2,048 files and 48 MiB. Neither cap lowers the D2 result. The re-read bound follows the parse byte bound by D7.
 
-The peak rule is `MAX_EDGES_TOTAL + MAX_SCAN_THREADS × MAX_CALLS_PER_FILE`. At these bounds it gives 589,824 live records. On arm64, the kept edges and task rows account for at most 26 MiB of record payload. Names, container spare capacity and parser state are separate. The largest walk cell (`new`, depth 3 on pinned skim) had a debug RSS of 127,959,040 bytes. That single value is not a memory limit.
+The peak record rule is `MAX_EDGES_TOTAL + MAX_SCAN_THREADS × MAX_CALLS_PER_FILE`. It includes kept records and one wave of task rows.
+At these bounds it gives 589,824 live records. On arm64, they account for at most 26 MiB of record payload.
+Names, container spare capacity and parser state are separate. The largest walk cell (`new`, depth 3 on pinned skim) had a debug RSS of 127,959,040 bytes.
+Record peak memory when the bounds change. The measured RSS is not a memory limit.
 
 The spike measured about 16 ms per MB for parse and extract on one machine. At that rate, 48 MiB takes about 0.8 s. These are bounded defaults, not empirical thresholds or timing guarantees.
 
@@ -65,7 +184,9 @@ P2a used the same pins and the debug binary at `9598dc23`. All 12 pairs use B5a 
 | Zod | `parse` | `mergeValues` | 2 | 2 | false |
 | Zod | `parse` | `safeParse` | 1 | 1 | false |
 
-No path query reached a bound except the two expected skim file cuts. No path maximum exceeded a callers maximum for a shared counter. The highest chain count was 16, so D2 sets the bound to 32. The chain count uses one scalar per route. Its bound does not change the peak record bound.
+No path query reached a bound except the two expected skim file cuts. No path maximum exceeded a callers maximum for a shared counter.
+The highest chain count was 16, so D2 sets the bound to 32. Each route keeps one count and one edge for reconstruction.
+The chain count bound does not change the peak record bound.
 
 ## Pinned skim re-count
 
@@ -90,13 +211,32 @@ D1 excludes the seven SQL files. Of the 632 files with a call grammar, 631 passe
 
 ## Anti-Patterns
 
-- **KB-AP-1** A page cut is not a walk cut. Use `cost` and `bounds` to check that a measured maximum is not a cap. If a provisional cap fires or a measured count equals it, raise that provisional limit and repeat the count.
+- **cmd-graph KB-AP-1:** Use `cost` and `bounds` to check for a cap. If a cap fires or the count equals it, raise the provisional cap and repeat the count.
+- **cmd-graph KB-AP-2:** Use the best-effort stderr writer. The CLI tests close stderr and check the result and exit code for both operations.
+- **cmd-graph KB-AP-3:** `RootWords` changes only phrases and path display. Keep root discovery and repository errors with the shared owner.
+
+## Gotchas
+
+- **cmd-graph KB-INV-1:** Graph skips `not_code` before any source read, so graph and search can give different `left_out` counts for the same root.
+  A subtree root limits `complete` to that subtree. Tracked hidden and secret-bearing files can supply usage text.
+- **cmd-graph KB-INV-5:** A `.h` file selects C. It does not supply a C++ join.
+  Search counts assignment by line. Graph can assign one call on a line with mixed shapes even when search assigns none.
+- **cmd-graph KB-INV-6:** Long holder names can hide edges at any visited hop. Long callee and import names have separate diagnostic counts.
+  Page cuts, text cuts and chain count cuts do not imply missing graph coverage.
 
 ## Key Files
 
-- `crates/rskim/src/cmd/graph/build.rs` — parse and record bounds.
-- `crates/rskim/src/cmd/graph/walk.rs` — traversal bounds.
-- `crates/rskim/src/cmd/graph/complete.rs` — pattern and re-read bounds.
+Paths in this list are relative to `crates/rskim/src/cmd/graph/` unless noted.
+
+- `args.rs` — closed grammar, help and `COMPLETE_RULE`.
+- `mod.rs` — dispatch, exit codes and stderr.
+- `read.rs` — root, universe, contained reads and verified usage text.
+- `build.rs` — path-ordered build, parse and record bounds, and edge types.
+- `walk.rs` — iterative hop and path walks, and chain count bound.
+- `complete.rs` — coverage rules, pattern and re-read bounds.
+- `render.rs` — callers pages, path chain, JSON and notices.
+- `contract_tests.rs` — shared-owner and task-result checks.
+- `crates/rskim/tests/cli_graph.rs` and `cli_graph_security.rs` — CLI behavior and trust-boundary checks for both operations.
 - `crates/rskim-bench/scoreboard/corpora.toml` — full corpus pins.
 
 ## Related
