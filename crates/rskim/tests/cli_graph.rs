@@ -474,6 +474,35 @@ fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
 }
 
 #[test]
+fn a_cross_file_path_join_does_not_claim_an_unrelated_local_definition() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn bridge() {}\nfn start() { bridge(); }\n");
+    repo.write("b.rs", "fn target() {}\nfn bridge() { target(); }\n");
+    let page = repo.graph(&["path", "start", "target", "--json"]).json(0);
+    let chain = page["chain"].as_array().unwrap();
+    assert_eq!(chain.len(), 2);
+    assert_eq!(page["chain_name_only"], true);
+    assert_eq!(chain[0]["path"], "a.rs");
+    assert_eq!(chain[0]["kind"], "name_only");
+    assert_eq!(chain[0]["name_only"], true);
+    assert_eq!(chain[0].get("def_line"), Some(&serde_json::Value::Null));
+    assert_eq!(chain[1]["path"], "b.rs");
+    assert_eq!(chain[1]["kind"], "assigned");
+    assert_eq!(chain[1]["def_line"], 1);
+
+    let text = repo.graph(&["path", "start", "target"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert_eq!(
+        text.stdout,
+        "path: rust fn start -> target (2 hops, name_only)\n\
+        a.rs:2: [start] (name_only) fn start() { bridge(); }\n\
+        b.rs:2: [bridge] (def 1) fn bridge() { target(); }\n\
+        other shortest chains: 0\n\
+        complete: true\n"
+    );
+}
+
+#[test]
 fn path_prefers_the_first_path_then_line_at_the_start_end() {
     // The first chain from the target end is the second from the start end.
     let start = "fn start() { beta(); }\nfn start() { alpha(); }\n";

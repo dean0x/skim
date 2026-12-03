@@ -90,7 +90,7 @@ The selected chain runs from A to B. Its hop numbers still refer to the distance
 The walk does not cross families. Each intermediate holder must be callable.
 
 If several shortest chains exist, compare their `(path, line)` sequences from A. Select the first sequence, then use walk order if the sequences match.
-The chain is `name_only` if any hop is `name_only`. The result does not prove the calls resolve at run time.
+The chain is `name_only` if any hop is `name_only`. A hop to a holder in another file cannot use a local definition of that name. The result does not prove the calls resolve at run time.
 `select_chain` uses a saturating sum per callable key and layer. It retains a first edge for reconstruction and never lists alternative chains.
 `MAX_CHAINS_COUNTED` caps the total at 32. The extra internal count value distinguishes exactly 32 from more than 32.
 Above the cap, text says `at least 31` other shortest chains and prints a notice. JSON gives `other_chains: 31` and `other_chains_capped: true`.

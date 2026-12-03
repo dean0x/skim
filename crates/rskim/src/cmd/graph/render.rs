@@ -68,7 +68,7 @@ impl<'a> Report<'a> {
                 hop.edges.sort_unstable_by_key(|site| {
                     let edge = site.edge;
                     (
-                        edge.definition.is_none(),
+                        site.definition.is_none(),
                         context.paths[edge.file],
                         edge.line,
                         edge.column,
@@ -201,7 +201,7 @@ impl<'a> Report<'a> {
             } else {
                 hop_header(n, site.key)
             };
-            row.push_str(&self.edge_prefix(edge));
+            row.push_str(&self.edge_prefix(site));
             let fixed = chars + row.chars().count() + 1 + footer.chars().count();
             let pending_marker = if shown + 1 == page_count { 0 } else { reserve };
             if !reader.holds(edge.file) && fixed + MAX_USAGE_CHARS + pending_marker >= max {
@@ -243,13 +243,14 @@ impl<'a> Report<'a> {
             .map(|marker| format!("{marker} ({} hidden by the text limit)\n", total - shown))
     }
 
-    fn edge_prefix(&self, edge: &Edge) -> String {
+    fn edge_prefix(&self, site: &WalkedEdge<'_>) -> String {
+        let edge = site.edge;
         let path = quote_path(self.context.paths[edge.file]);
         let holder = edge
             .holder
             .as_ref()
             .map_or("file scope", |h| h.name.as_str());
-        let assignment = edge
+        let assignment = site
             .definition
             .map_or_else(|| "(name_only)".to_owned(), |line| format!("(def {line})"));
         format!(
@@ -318,8 +319,8 @@ impl<'a> Report<'a> {
             "hop": n + 1, "path": quote_path(path), "path_lossy": path.to_str().is_none(),
             "line": edge.line, "column": edge.column, "holder": holder, "callee": site.key.name.as_str(),
             "family": family(site.key.family), "namespace": namespace(site.key.namespace),
-            "kind": if edge.definition.is_some() { "assigned" } else { "name_only" },
-            "def_line": edge.definition, "name_only": edge.definition.is_none(), "back_edge": site.back_edge,
+            "kind": if site.definition.is_some() { "assigned" } else { "name_only" },
+            "def_line": site.definition, "name_only": site.definition.is_none(), "back_edge": site.back_edge,
             "text": usage.map(|(text, _)| text), "truncated_bytes": usage.map_or(0, |(_, cut)| *cut),
             "text_reason": usage.is_none().then_some("changed"),
         })

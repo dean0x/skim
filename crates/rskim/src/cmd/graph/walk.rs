@@ -32,6 +32,8 @@ impl Default for Limits {
 pub(super) struct WalkedEdge<'a> {
     pub(super) key: &'a Key,
     pub(super) edge: &'a Edge,
+    /// A local assignment applies only if the selected hop stays in its file.
+    pub(super) definition: Option<u32>,
     pub(super) back_edge: bool,
 }
 
@@ -304,13 +306,18 @@ fn select_chain<'a>(hops: &[Hop<'a>], paths: &[&Path], from: &str) -> Option<Cha
     }
     let count = first.count;
     let mut edges = Vec::with_capacity(hops.len());
-    edges.push(first.first);
+    let mut site = first.first;
     for routes in layers.iter().rev() {
-        first = *routes.get(first.first.key)?;
-        edges.push(first.first);
+        let next = routes.get(site.key)?.first;
+        if site.edge.file != next.edge.file {
+            site.definition = None;
+        }
+        edges.push(site);
+        site = next;
     }
+    edges.push(site);
     Some(Chain {
-        name_only: edges.iter().any(|site| site.edge.definition.is_none()),
+        name_only: edges.iter().any(|site| site.definition.is_none()),
         edges,
         other_chains: count.min(MAX_CHAINS_COUNTED) - 1,
         other_chains_capped: count > MAX_CHAINS_COUNTED,
@@ -398,6 +405,7 @@ fn visit_edge<'a>(
     hop.edges.push(WalkedEdge {
         key,
         edge,
+        definition: edge.definition,
         back_edge,
     });
 }
