@@ -760,4 +760,11 @@ fn tracked_hidden_and_key_named_code_files_are_listed() {
     assert_eq!(value["edges"][0]["text"], CALL.trim_end());
     assert_eq!(value["edges"][1]["text"], "    target()");
     assert_eq!(value["complete"], true);
+
+    let page = repo.graph(PATH_QUERY).json(0);
+    assert_eq!(page["chain"].as_array().unwrap().len(), 1);
+    assert_eq!(page["chain"][0]["path"], ".hidden.rs");
+    assert_eq!(page["chain"][0]["text"], CALL.trim_end());
+    assert_eq!(page["other_chains"], 1);
+    assert_eq!(page["complete"], true);
 }
