@@ -36,6 +36,7 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
 The harness also reads one JSON object per `skim graph callers` or `skim graph path` query. Each `[[graph]]` entry states the expected `complete` value. The harness requires a boolean value and accepts `false` when it matches the frozen answer.
+The graph merges its 32-file parse window in path order. The peak bound is 786,432 edge and task records. The scoreboard does not gate this peak or parse time.
 
 | Class | Graph checks | Rule |
 |---|---|---|

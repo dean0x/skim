@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `skim graph` now routes to the subcommand, not to a file named `graph`. Use `skim ./graph` to read that file.
+- The graph uses a 32-file parse window. It merges results in path order and caps live edge and task records at 786,432.
 
 ### Fixed
 

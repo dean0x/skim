@@ -256,6 +256,8 @@ Skim counts the other shortest chains but does not list them. The count cap is 3
 
 The graph uses the same file universe and root rules as [search](#code-search-skim-search). With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
+Skim uses a 32-file parse window and merges results in path order. The graph keeps at most 786,432 edge and task records in total. At the edge limit, it omits the whole file that exceeds the limit and all later parse jobs.
+
 Read `complete` in JSON or on the last line of the text result. It refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
 
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.

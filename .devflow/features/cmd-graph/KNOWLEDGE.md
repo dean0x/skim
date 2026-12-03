@@ -37,7 +37,7 @@ Graph starts no program, writes no file and records no analytics row. `graph` is
 3. The build first reads code candidates through `GraphSource::read`. Only `Read::Text` contributes to `parse.admitted`.
 4. The planner uses path order and charges the parse budget from the first read's lengths. It uses search's `PER_FILE_PARSE_CAP` (1 MiB).
 5. Each parse task re-reads with the same owner. It checks length and digest before it extracts call sites.
-6. `parse_waves` commits records in path order. When a file exceeds the remaining record allowance, it and the rest of the jobs get `edge_cap`.
+6. `parse_window` gives the scan pool up to 32 jobs. Each queued, active or completed job holds one slot. The caller merges the oldest slot in path order, then submits a new job. When a file exceeds the remaining record allowance, it and the rest of the jobs get `edge_cap`. For `bytes_read_2` and `max_calls`, count through the end of the eight-file group that contains the cut. This group controls counters only, not task starts.
 
 Use the same candidate index for the build, coverage re-read and usage re-read. See cmd-search KB-INV-6 and KB-INV-12.
 `not_code + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
@@ -160,8 +160,8 @@ The first nine rows show callers maxima. The last row shows path maxima from the
 
 D2 uses the smallest power of two at or above twice the largest count. It replaces the first gate's "smallest round value". This margin can approach four times the measured count. The graph edge bound is about 3.9 times 133,685. D6 limits the parse budget to 2,048 files and 48 MiB. Neither cap lowers the D2 result. The re-read bound follows the parse byte bound by D7.
 
-The peak record rule is `MAX_EDGES_TOTAL + MAX_SCAN_THREADS × MAX_CALLS_PER_FILE`. It includes kept records and one wave of task rows.
-At these bounds it gives 589,824 live records. On arm64, they account for at most 26 MiB of record payload.
+The peak record rule is `MAX_EDGES_TOTAL + PARSE_WINDOW × MAX_CALLS_PER_FILE`. It includes kept records and the row allowance for every reserved slot.
+At these bounds the rule gives `524,288 + 32 × 8,192 = 786,432` records. On arm64, this is at most 32 MiB of record payload.
 Names, container spare capacity and parser state are separate. The largest walk cell (`new`, depth 3 on pinned skim) had a debug RSS of 127,959,040 bytes.
 Record peak memory when the bounds change. The measured RSS is not a memory limit.
 
