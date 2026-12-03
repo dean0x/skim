@@ -1,0 +1,492 @@
+use super::*;
+use crate::ExitCode;
+use crate::cmd::graph::{args, build, complete, run_callers, walk};
+use crate::cmd::search::scan::MAX_NAME_BYTES;
+use crate::cmd::search::universe::LeftOut;
+
+#[test]
+fn callers_returns_success_for_a_call_in_a_real_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("fixture.rs"), "fn outer() { target(); }\n").unwrap();
+    let flags = args::CallerFlags {
+        name: "target",
+        depth: 1,
+        limit: 1,
+        offset: 0,
+        root: Some(dir.path()),
+        json: true,
+    };
+    assert_eq!(run_callers(&flags), ExitCode::SUCCESS);
+}
+
+#[test]
+fn callers_returns_one_when_a_name_has_no_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let flags = args::CallerFlags {
+        name: "absent",
+        depth: 1,
+        limit: 1,
+        offset: 0,
+        root: Some(dir.path()),
+        json: false,
+    };
+    assert_eq!(run_callers(&flags), ExitCode::from(1));
+}
+
+fn flags(json: bool) -> CallerFlags<'static> {
+    let argv = ["callers", "target"].map(str::to_owned);
+    let args::Action::Callers(parsed) = args::parse_flags(&argv).unwrap() else {
+        panic!("expected callers");
+    };
+    CallerFlags {
+        name: "target",
+        depth: parsed.depth,
+        limit: parsed.limit,
+        offset: parsed.offset,
+        root: None,
+        json,
+    }
+}
+
+fn build_fixture(paths: &[&Path], files: &[&str], limits: build::Limits) -> Graph {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    build::build(
+        paths,
+        &|i| Read::Text(files[i].to_owned()),
+        "target",
+        limits,
+        &pool,
+    )
+}
+
+fn context<'a>(paths: &'a [&'a Path]) -> Context<'a> {
+    Context {
+        paths,
+        root_notice: None,
+        listing_left_out: LeftOutCounts::default(),
+        not_code: 1,
+        duration_ms: 12,
+    }
+}
+
+fn collect(report: &Report<'_>, read: impl FnMut(usize) -> Read) -> (String, Vec<String>) {
+    let mut out = Vec::new();
+    let mut notices = Vec::new();
+    report
+        .write(&mut out, read, |notice| notices.push(notice.to_owned()))
+        .unwrap();
+    (String::from_utf8(out).unwrap(), notices)
+}
+
+fn json_view(report: &Report<'_>, read: impl FnMut(usize) -> Read) -> (Value, Vec<String>) {
+    let (output, notices) = collect(report, read);
+    assert_eq!(output.lines().count(), 1);
+    (serde_json::from_str(&output).unwrap(), notices)
+}
+
+#[test]
+fn compact_json_has_the_exact_scan_counters() {
+    let files = ["fn target() {}\nfn caller() { target(); target(); }\n"];
+    let paths = [Path::new("a.rs")];
+    let graph = build_fixture(&paths, &files, build::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let flags = flags(true);
+    let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+    let (page, _) = json_view(&report, |i| Read::Text(files[i].to_owned()));
+    assert_eq!(page["version"], 1);
+    assert_eq!(page["op"], "callers");
+    assert_eq!(page["complete"], true);
+    assert_eq!(
+        page["query"],
+        json!({"name":"target", "limit":flags.limit, "offset":0, "depth":1, "definitions":1})
+    );
+    assert_eq!(
+        page["parse"],
+        json!({"files":1, "bytes":files[0].len(), "admitted":1, "not_code":1, "syntax_error":0, "unparsed":{}})
+    );
+    assert_eq!(
+        page["cost"],
+        json!({"edge_count":2, "max_call_sites_in_file":2, "max_call_sites_path":"a.rs", "nodes_visited":1, "edges_walked":2, "names_expanded_per_hop":[1], "bytes_read_1":files[0].len(), "bytes_read_2":files[0].len(), "pattern_bytes":0, "reread_bytes":0})
+    );
+    assert_eq!(page["duration_ms"], 12);
+    assert_eq!(page["notices"], json!([]));
+    assert_eq!(page["left_out"]["unreadable"], 0);
+    assert_eq!(page["hops"][0]["nodes"], 1);
+    assert_eq!(page["nodes"][0]["name"], "caller");
+    assert_eq!(page["edges"][1]["def_line"], 1);
+    assert_eq!(page["edges"][1]["kind"], "assigned");
+    assert_eq!(page["bounds"]["text_hidden"], 0);
+}
+
+#[test]
+fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
+    let files = [
+        "fn z() { target(); }\nfn earlier_path() { target(); }\n",
+        "fn target() {}\nfn middle() { target(); }\nfn first() { middle(); target(); }\n",
+    ];
+    let paths = [Path::new("a.rs"), Path::new("z.rs")];
+    let graph = build_fixture(&paths, &files, build::Limits::default());
+    let query = |limit, offset| {
+        let walk = walk::callers(&graph, "target", 2, walk::Limits::default());
+        let check = complete::check(
+            &graph,
+            &walk,
+            complete::Limits::default(),
+            |_| unreachable!(),
+        );
+        let flags = CallerFlags {
+            depth: 2,
+            limit,
+            offset,
+            ..flags(true)
+        };
+        let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+        let mut reads = Vec::new();
+        let (page, _) = json_view(&report, |i| {
+            reads.push(i);
+            Read::Text(files[i].to_owned())
+        });
+        (page, reads)
+    };
+    let (full, _) = query(usize::MAX, 0);
+    let order: Vec<_> = full["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["hop"].as_u64().unwrap(),
+                e["kind"].as_str().unwrap(),
+                e["path"].as_str().unwrap(),
+                e["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (1, "assigned", "z.rs", 2),
+            (1, "assigned", "z.rs", 3),
+            (1, "name_only", "a.rs", 1),
+            (1, "name_only", "a.rs", 2),
+            (2, "assigned", "z.rs", 3)
+        ]
+    );
+    let (page, reads) = query(1, 2);
+    assert_eq!(reads, [0]);
+    assert_eq!(page["edges"], json!([full["edges"][2]]));
+    assert_eq!(page["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(page["nodes"][0]["name"], "z");
+    assert_eq!(page["hops"][0]["nodes"], 4);
+    assert_eq!(page["hops"][0]["listed"], 1);
+    assert_eq!(page["hops"][0]["hidden"], 3);
+    assert_eq!(page["hops"][1]["hidden"], 1);
+    assert_eq!(page["bounds"]["offset_hidden"], 2);
+    assert_eq!(page["bounds"]["limit_hidden"], 2);
+    assert!(
+        page["notices"][0]
+            .as_str()
+            .unwrap()
+            .contains("--offset hides 2 edges; --limit hides 2 edges")
+    );
+    let (saturated, _) = query(usize::MAX, 1);
+    assert_eq!(saturated["edges"].as_array().unwrap().len(), 4);
+    let (empty, reads) = query(usize::MAX, u32::MAX);
+    assert!(reads.is_empty());
+    assert_eq!(empty["edges"], json!([]));
+    assert_eq!(empty["bounds"]["offset_hidden"], 5);
+}
+
+#[test]
+fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
+    let files = ["fn f() { target(); target(); }", "fn unrelated() {}"];
+    let paths = [Path::new("a.rs"), Path::new("b.rs")];
+    let graph = build_fixture(
+        &paths,
+        &files,
+        build::Limits {
+            parse_files: 1,
+            ..build::Limits::default()
+        },
+    );
+    let flags = flags(true);
+    for (edge_cap, complete) in [(2, true), (1, false)] {
+        let walk = walk::callers(
+            &graph,
+            "target",
+            1,
+            walk::Limits {
+                edges: edge_cap,
+                ..walk::Limits::default()
+            },
+        );
+        let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+            Read::Text(files[i].to_owned())
+        });
+        let mut context = context(&paths);
+        context.listing_left_out.add(LeftOut::TooLarge);
+        let report = Report::new(&flags, &graph, walk, &check, context);
+        let (page, notices) = json_view(&report, |i| Read::Text(files[i].to_owned()));
+        assert_eq!(page["complete"], complete);
+        assert_eq!(
+            page["bounds"]["class_a"]["budget"],
+            json!({"files":1,"matched":0})
+        );
+        assert_eq!(page["left_out"]["too_large"], 1);
+        assert_eq!(notices, [page["notices"][0].as_str().unwrap()]);
+        assert!(notices[0].contains("too_large: 1 files left out; budget: 1 files, 0 matched"));
+        assert!(notices[0].contains("use --root"));
+        assert_eq!(page["bounds"]["hidden_edges"], 2 - edge_cap);
+        assert_eq!(
+            notices[0].contains("1 edges hidden (names 0, nodes 0, edges 1, long holders 0)"),
+            !complete
+        );
+    }
+}
+
+#[test]
+fn changed_usage_text_does_not_remove_an_edge_or_change_complete() {
+    let original = "fn f() { target(); target(); }";
+    let changed = "fn f() { target(); victim(); }";
+    assert_eq!(original.len(), changed.len());
+    let paths = [Path::new("x.rs")];
+    let graph = build_fixture(&paths, &[original], build::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let flags = flags(true);
+    let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+    let (old, _) = json_view(&report, |_| Read::Text(original.to_owned()));
+    assert_eq!(old["edges"][0]["text"], original);
+    for read in [
+        Read::Text(changed.to_owned()),
+        Read::LeftOut(LeftOut::Vanished),
+    ] {
+        let (new, notices) = json_view(&report, |_| match &read {
+            Read::Text(text) => Read::Text(text.clone()),
+            Read::LeftOut(reason) => Read::LeftOut(*reason),
+        });
+        for (before, after) in old["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(new["edges"].as_array().unwrap())
+        {
+            let mut expected = before.clone();
+            expected["text"] = Value::Null;
+            expected["text_reason"] = json!("changed");
+            assert_eq!(*after, expected);
+        }
+        assert_eq!(new["hops"], old["hops"]);
+        assert_eq!(new["cost"], old["cost"]);
+        assert_eq!(new["complete"], true);
+        assert_eq!(new["edges"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            notices,
+            ["2 edges have no text (changed); run the query again"]
+        );
+    }
+}
+
+fn single_line_views(line: &str) -> (String, Value) {
+    let paths = [Path::new("a.rs")];
+    let graph = build_fixture(&paths, &[line], build::Limits::default());
+    let render = |json| {
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let check = complete::check(
+            &graph,
+            &walk,
+            complete::Limits::default(),
+            |_| unreachable!(),
+        );
+        let flags = flags(json);
+        let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+        collect(&report, |_| Read::Text(line.to_owned())).0
+    };
+    (render(false), serde_json::from_str(&render(true)).unwrap())
+}
+
+#[test]
+fn usage_text_escapes_controls_but_json_retains_the_clipped_bytes() {
+    let raw = "fn f() { target(); } // \u{1b}[2J\r\u{85}\u{202e}\u{7f}end";
+    let (text, json) = single_line_views(raw);
+    assert_eq!(
+        text,
+        "hop 1: rust fn target\na.rs:1: [f] (name_only) fn f() { target(); } // \\x1B[2J\\x0D\\u{85}\\u{202e}\\x7Fend\ncomplete: true\n"
+    );
+    assert_eq!(json["edges"][0]["text"], raw);
+    assert_eq!(json["edges"][0]["truncated_bytes"], 0);
+}
+
+#[test]
+fn usage_text_clips_before_a_multibyte_character_at_the_byte_cap() {
+    let start = "fn f() { target(); } // ";
+    let prefix = format!("{start}{}", "a".repeat(LINE_WIDTH_CAP - 1 - start.len()));
+    let raw = format!("{prefix}🌿tail");
+    let (text, json) = single_line_views(&raw);
+    assert!(text.contains(&format!("{prefix}…[+8 bytes]\n")));
+    assert_eq!(json["edges"][0]["text"], prefix);
+    assert_eq!(json["edges"][0]["truncated_bytes"], 8);
+}
+
+#[test]
+fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
+    let primary = format!(
+        "fn f() {{\n{}}}",
+        "target(); // filler filler filler filler\n".repeat(2_000)
+    );
+    let primary_path = "a".repeat(240) + ".rs";
+    let paths = [Path::new(&primary_path), Path::new("z.rs")];
+    let files = [primary.as_str(), "fn z() { target(); }"];
+    let graph = build_fixture(&paths, &files, build::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let flags = CallerFlags {
+        offset: (2_000 - flags(false).limit + 1) as u32,
+        ..flags(false)
+    };
+    let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+    let mut reads = Vec::new();
+    let (text, _) = collect(&report, |i| {
+        reads.push(i);
+        Read::Text(files[i].to_owned())
+    });
+    let shown = text
+        .lines()
+        .filter(|line| line.starts_with(&primary_path))
+        .count();
+    assert_eq!(reads, [0]);
+    assert!(shown > 0 && shown < flags.limit);
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains(&text_cut(shown, flags.limit).unwrap()));
+    assert!(text.ends_with("complete: true\n"));
+}
+
+#[test]
+fn default_json_page_bounds_edge_and_node_payloads() {
+    let flags = flags(true);
+    let paths = [Path::new("fixture.rs")];
+    let name_base = "a".repeat(MAX_NAME_BYTES - flags.limit.to_string().len());
+    let line = format!(
+        "target(); // {}",
+        "\u{1b}".repeat(LINE_WIDTH_CAP - "target(); // ".len())
+    );
+    let source: String = (0..=flags.limit)
+        .map(|n| {
+            format!(
+                "fn {name_base}{n:0width$}() {{\n{line}\n}}\n",
+                width = flags.limit.to_string().len()
+            )
+        })
+        .collect();
+    let graph = build_fixture(&paths, &[&source], build::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+    let (out, _) = collect(&report, |_| Read::Text(source.clone()));
+    let page: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(page["edges"].as_array().unwrap().len(), flags.limit);
+    assert_eq!(page["nodes"].as_array().unwrap().len(), flags.limit);
+    assert_eq!(page["hops"][0]["nodes"], flags.limit + 1);
+    // Each source byte costs at most six JSON bytes. Two holders per edge
+    // (once on the edge, once in nodes) and envelope fields take fixed space.
+    let payload_bound = flags.limit * (6 * LINE_WIDTH_CAP + 2 * MAX_NAME_BYTES + 512) + 4096;
+    assert!(
+        out.len() < payload_bound,
+        "{} bytes exceeds {payload_bound}",
+        out.len()
+    );
+    assert!(out.len() > flags.limit * (5 * LINE_WIDTH_CAP + 2 * MAX_NAME_BYTES));
+}
+
+#[cfg(unix)]
+#[test]
+fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = Path::new(OsStr::from_bytes(b"file\n\x1b\xFF.rs"));
+    let paths = [path];
+    let files = ["fn caller() { target(); }"];
+    let graph = build_fixture(&paths, &files, build::Limits::default());
+    let render = |json| {
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let check = complete::check(
+            &graph,
+            &walk,
+            complete::Limits::default(),
+            |_| unreachable!(),
+        );
+        let flags = flags(json);
+        let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+        collect(&report, |i| Read::Text(files[i].to_owned())).0
+    };
+    let text = render(false);
+    let quote = r#""file\n\033\377.rs""#;
+    assert_eq!(text.lines().count(), 3);
+    assert!(text.lines().nth(1).unwrap().starts_with(quote));
+    let page: Value = serde_json::from_str(&render(true)).unwrap();
+    assert_eq!(page["edges"][0]["path"], quote);
+    assert_eq!(page["edges"][0]["path_lossy"], true);
+    assert_eq!(page["nodes"][0]["path"], quote);
+}
+
+#[test]
+fn the_text_character_bound_is_strict_and_does_not_change_complete() {
+    let line = format!(
+        "target(); // {}",
+        "\u{1b}".repeat(LINE_WIDTH_CAP - "target(); // ".len())
+    );
+    let source = format!("fn holder() {{\n{line}\n{line}\n}}\n");
+    let paths = [Path::new("a.rs")];
+    let graph = build_fixture(&paths, &[&source], build::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let flags = flags(false);
+    let report = Report::new(&flags, &graph, walk, &check, context(&paths));
+    let full = collect(&report, |_| Read::Text(source.clone())).0;
+    let render = |max| {
+        let mut reader = UsageRead::new(|_| Read::Text(source.clone()));
+        let mut served = Served {
+            by_hop: vec![0],
+            ..Served::default()
+        };
+        let output = report.text(&mut reader, &mut served, max);
+        (output, served.text_hidden)
+    };
+    let count = full.chars().count();
+    assert_eq!(render(count + 1), (full, 0));
+    let (cut, hidden) = render(count);
+    assert_eq!(hidden, 1);
+    assert!(cut.chars().count() < count);
+    assert!(cut.contains(&text_cut(1, 2).unwrap()));
+    assert!(cut.ends_with("complete: true\n"));
+}

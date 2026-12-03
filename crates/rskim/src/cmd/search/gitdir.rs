@@ -204,6 +204,7 @@ pub(in crate::cmd) struct RootWords {
     pub(in crate::cmd) not_owned: &'static str,
     pub(in crate::cmd) ceiling_reads: &'static str,
     pub(in crate::cmd) skipped: &'static str,
+    pub(in crate::cmd) show_path: fn(&Path) -> String,
 }
 
 pub(super) const SEARCH_ROOT_WORDS: RootWords = RootWords {
@@ -212,6 +213,7 @@ pub(super) const SEARCH_ROOT_WORDS: RootWords = RootWords {
     not_owned: "the search does not go above",
     ceiling_reads: "the search reads the first",
     skipped: "are not searched",
+    show_path: |path| format!("{path:?}"),
 };
 
 /// The folder a query scans, and its optional root notice.
@@ -244,12 +246,14 @@ pub(in crate::cmd) fn resolve_scan_root(
     words: &RootWords,
 ) -> Result<ScanRoot, UsageError> {
     if let Some(dir) = explicit {
+        let show = || (words.show_path)(dir);
         let canonical = dir
             .canonicalize()
-            .map_err(|e| UsageError::new(format!("--root {dir:?}: {e}")))?;
+            .map_err(|e| UsageError::new(format!("--root {}: {e}", show())))?;
         if !canonical.is_dir() {
             return Err(UsageError::new(format!(
-                "--root {dir:?} is not a directory"
+                "--root {} is not a directory",
+                show()
             )));
         }
         let notice = walk_notice(&canonical, &walk_up(&canonical, rules), rules, words);
@@ -266,8 +270,9 @@ pub(in crate::cmd) fn resolve_scan_root(
     let notice = walk_notice(&path, &walk, rules, words).or_else(|| {
         (path != cwd).then(|| {
             format!(
-                "{} {path:?} (the repository that holds the current folder)",
-                words.implicit_lead
+                "{} {} (the repository that holds the current folder)",
+                words.implicit_lead,
+                (words.show_path)(&path)
             )
         })
     });
@@ -284,18 +289,21 @@ fn walk_notice(path: &Path, walk: &Walk, rules: &RootRules, words: &RootWords) -
     match walk {
         Walk::Found(_) => None,
         Walk::NotOwned(ancestor) => Some(format!(
-            "the .git entry in {ancestor:?} belongs to another user; \
-             {} {path:?} to find a repository",
-            words.not_owned
+            "the .git entry in {} belongs to another user; \
+             {} {} to find a repository",
+            (words.show_path)(ancestor),
+            words.not_owned,
+            (words.show_path)(path)
         )),
         Walk::NotFound if rules.ceilings_dropped > 0 => Some(format!(
             "GIT_CEILING_DIRECTORIES has {} entries; {} {} and drops {}. \
-             It does not go above {path:?} to find a repository, \
+             It does not go above {} to find a repository, \
              so the tracked files that the walk skips (hidden and ignored files) {}",
             MAX_CEILING_ENTRIES.saturating_add(rules.ceilings_dropped),
             words.ceiling_reads,
             MAX_CEILING_ENTRIES,
             rules.ceilings_dropped,
+            (words.show_path)(path),
             words.skipped,
         )),
         Walk::NotFound => None,

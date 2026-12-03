@@ -27,9 +27,7 @@ pub(super) enum Action<'a> {
 pub(super) struct CallerFlags<'a> {
     pub(super) name: &'a str,
     pub(super) depth: usize,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) limit: usize,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) offset: u32,
     pub(super) root: Option<&'a Path>,
     pub(super) json: bool,

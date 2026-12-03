@@ -4,12 +4,14 @@ mod args;
 mod build;
 mod complete;
 mod read;
+mod render;
 mod walk;
 
 use std::time::Instant;
 
 use super::execution::{
-    StdoutStatus, pipe_closed_exit, write_line_to_stderr, write_line_to_stdout,
+    StdoutStatus, pipe_closed_exit, write_generated_stdout, write_line_to_stderr,
+    write_line_to_stdout,
 };
 use super::search::args::{USAGE_EXIT_CODE, UsageError, wants_json};
 use super::search::scan::pool_threads;
@@ -28,15 +30,11 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
 }
 
 fn run_callers(flags: &args::CallerFlags<'_>) -> ExitCode {
-    match build_callers(flags) {
-        Ok(notice) => {
-            fail_with_notice("callers is not available in this build", flags.json, notice)
-        }
-        Err(error) => fail(error.message(), flags.json),
-    }
+    query_callers(flags).unwrap_or_else(|error| fail(error.message(), flags.json))
 }
 
-fn build_callers(flags: &args::CallerFlags<'_>) -> Result<Option<String>, UsageError> {
+fn query_callers(flags: &args::CallerFlags<'_>) -> Result<ExitCode, UsageError> {
+    let start = Instant::now();
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(pool_threads(available))
@@ -44,14 +42,12 @@ fn build_callers(flags: &args::CallerFlags<'_>) -> Result<Option<String>, UsageE
         .map_err(|error| UsageError::new(format!("cannot start the scan pool: {error}")))?;
     let timer = debug_times();
     let source = read::GraphSource::open(flags.root, &pool)?;
-    if let Some(notice) = &source.notice {
-        let _ = write_line_to_stderr(&format!("skim graph: {}", escape_text(notice)));
-    }
     if let Some(timer) = timer {
         debug_line(|| format!("root and universe: {} us", timer.elapsed().as_micros()));
     }
+    let paths = source.paths();
     let graph = build::build(
-        &source.paths(),
+        &paths,
         &|i| source.read(i),
         flags.name,
         build::Limits::default(),
@@ -93,9 +89,6 @@ fn build_callers(flags: &args::CallerFlags<'_>) -> Result<Option<String>, UsageE
     let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
         source.read(i)
     });
-    if let Some(notice) = check.notice() {
-        let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
-    }
     debug_line(|| {
         format!(
             "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} class_a={:?}",
@@ -110,7 +103,38 @@ fn build_callers(flags: &args::CallerFlags<'_>) -> Result<Option<String>, UsageE
             check.rows,
         )
     });
-    Ok(source.notice)
+    let report = render::Report::new(
+        flags,
+        &graph,
+        walk,
+        &check,
+        render::Context {
+            paths: &paths,
+            root_notice: source.notice.as_deref(),
+            listing_left_out: source.left_out,
+            not_code: source.not_code,
+            duration_ms: start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+        },
+    );
+    Ok(
+        match write_generated_stdout(|out| {
+            report.write(
+                out,
+                |index| source.read(index),
+                |notice| {
+                    let _ = write_line_to_stderr(&format!("skim graph: {notice}"));
+                },
+            )
+        }) {
+            Ok(StdoutStatus::Written) => ExitCode::from(u8::from(!report.found())),
+            Ok(StdoutStatus::PipeClosed) => pipe_closed_exit(),
+            Err(error) => {
+                let _ =
+                    write_line_to_stderr(&format!("skim graph: cannot write the result: {error}"));
+                ExitCode::FAILURE
+            }
+        },
+    )
 }
 
 fn debug_times() -> Option<Instant> {
@@ -133,17 +157,10 @@ fn print_help() -> ExitCode {
 
 /// Report a graph error. Only a closed stdout pipe changes the usage exit code.
 fn fail(message: &str, json: bool) -> ExitCode {
-    fail_with_notice(message, json, None)
-}
-
-fn fail_with_notice(message: &str, json: bool, notice: Option<String>) -> ExitCode {
     let message = escape_text(message);
     let _ = write_line_to_stderr(&format!("skim graph: {message}"));
     if json {
-        let mut line = serde_json::json!({ "error": message });
-        if let Some(notice) = notice {
-            line["notices"] = serde_json::json!([notice]);
-        }
+        let line = serde_json::json!({ "error": message });
         if write_line_to_stdout(&line.to_string())
             .is_ok_and(|status| status == StdoutStatus::PipeClosed)
         {

@@ -128,12 +128,9 @@ pub(super) struct Holder {
 #[derive(Debug)]
 pub(super) struct Edge {
     pub(super) file: usize,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) line: u32,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) column: u32,
     pub(super) holder: Option<Holder>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
     pub(super) definition: Option<u32>,
 }
 

@@ -131,3 +131,27 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     assert_eq!(check.rows["budget"].matched, 1);
     assert_eq!(check.now_left_out, 1);
 }
+
+#[test]
+fn usage_read_checks_the_stamp_through_the_real_contained_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rs");
+    let original = "fn caller() {\n    target();\r\n}\n";
+    fs::write(&path, original).unwrap();
+    let source =
+        GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool()).unwrap();
+    let graph = build::build(
+        &source.paths(),
+        &|i| source.read(i),
+        "target",
+        Limits::default(),
+        &pool(),
+    );
+    let stamp = Some(graph.files[0].stamp);
+    assert_eq!(
+        UsageRead::new(|i| source.read(i)).line(0, stamp, 2),
+        Some(("    target();".to_owned(), 0))
+    );
+    fs::write(&path, original.replace("target", "caller")).unwrap();
+    assert_eq!(UsageRead::new(|i| source.read(i)).line(0, stamp, 2), None);
+}

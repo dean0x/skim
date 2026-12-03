@@ -1,0 +1,474 @@
+//! Page and render callers without changing the walk or its completeness verdict.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::args::CallerFlags;
+use super::build::{Edge, Family, Graph, Key, Namespace, Stamp};
+use super::complete::Check;
+use super::read::UsageRead;
+use super::walk::{Node, Walk, WalkedEdge};
+use crate::cmd::search::scan::LINE_WIDTH_CAP;
+use crate::cmd::search::universe::{LeftOutCounts, Read};
+use crate::output::{
+    MAX_STDOUT_CHARS, elision_marker_with_remedy, escape_text, quote_path, shown_text,
+};
+
+const PAGE_REMEDY: &str = "use --limit and --offset to page the edges";
+// A byte can become at most four display characters. Include the clip suffix.
+const MAX_USAGE_CHARS: usize = 4 * LINE_WIDTH_CAP + "…[+4294967295 bytes]".len();
+const CHANGED_TEXT: &str = "[text unavailable: changed]";
+
+pub(super) struct Context<'a> {
+    pub(super) paths: &'a [&'a Path],
+    pub(super) root_notice: Option<&'a str>,
+    pub(super) listing_left_out: LeftOutCounts,
+    pub(super) not_code: usize,
+    pub(super) duration_ms: u64,
+}
+
+pub(super) struct Report<'a> {
+    flags: &'a CallerFlags<'a>,
+    graph: &'a Graph,
+    walk: Walk<'a>,
+    check: &'a Check,
+    context: Context<'a>,
+    stamps: BTreeMap<usize, Stamp>,
+    total: usize,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Default)]
+struct Served {
+    by_hop: Vec<usize>,
+    changed: usize,
+    text_hidden: usize,
+}
+
+impl<'a> Report<'a> {
+    pub(super) fn new(
+        flags: &'a CallerFlags<'a>,
+        graph: &'a Graph,
+        mut walk: Walk<'a>,
+        check: &'a Check,
+        context: Context<'a>,
+    ) -> Self {
+        for hop in &mut walk.hops {
+            hop.edges.sort_unstable_by_key(|site| {
+                let edge = site.edge;
+                (
+                    edge.definition.is_none(),
+                    context.paths[edge.file],
+                    edge.line,
+                    edge.column,
+                    site.key,
+                )
+            });
+        }
+        let total = walk.hops.iter().map(|hop| hop.edges.len()).sum::<usize>();
+        let start = (flags.offset as usize).min(total);
+        let end = start.saturating_add(flags.limit).min(total);
+        let stamps = graph
+            .files
+            .iter()
+            .map(|file| (file.index, file.stamp))
+            .collect();
+        Self {
+            flags,
+            graph,
+            walk,
+            check,
+            context,
+            stamps,
+            total,
+            start,
+            end,
+        }
+    }
+
+    /// A page can be empty even if the walk found calls.
+    pub(super) fn found(&self) -> bool {
+        self.total > 0
+    }
+
+    fn page(&self) -> impl Iterator<Item = (usize, &WalkedEdge<'_>)> {
+        self.walk
+            .hops
+            .iter()
+            .enumerate()
+            .flat_map(|(n, hop)| hop.edges.iter().map(move |site| (n, site)))
+            .skip(self.start)
+            .take(self.end - self.start)
+    }
+
+    fn usage<F: FnMut(usize) -> Read>(
+        &self,
+        reader: &mut UsageRead<F>,
+        edge: &Edge,
+    ) -> Option<(String, u32)> {
+        reader.line(edge.file, self.stamps.get(&edge.file).copied(), edge.line)
+    }
+
+    pub(super) fn write(
+        &self,
+        out: &mut dyn Write,
+        read: impl FnMut(usize) -> Read,
+        mut notice: impl FnMut(&str),
+    ) -> io::Result<()> {
+        let mut reader = UsageRead::new(read);
+        let mut served = Served {
+            by_hop: vec![0; self.walk.hops.len()],
+            ..Served::default()
+        };
+        let notices = if self.flags.json {
+            self.write_json(out, &mut reader, &mut served)?
+        } else {
+            let text = self.text(&mut reader, &mut served, MAX_STDOUT_CHARS);
+            out.write_all(text.as_bytes())?;
+            self.notices(&served)
+        };
+        for line in notices {
+            notice(&line);
+        }
+        Ok(())
+    }
+
+    /// Reserve the last line and, when needed, the whole cut marker. Do not
+    /// open a new file unless its first line can fit even if fully escaped.
+    /// For the file already open, use the actual rendered length.
+    fn text(
+        &self,
+        reader: &mut UsageRead<impl FnMut(usize) -> Read>,
+        served: &mut Served,
+        max: usize,
+    ) -> String {
+        let footer = format!("complete: {}\n", self.check.complete);
+        let page_count = self.end - self.start;
+        // This marker is at least as long as any marker for this page (the
+        // hidden count is maximal at zero; add the widest kept count).
+        let reserve =
+            text_cut(0, page_count).map_or(0, |m| m.chars().count() + page_count.ilog10() as usize);
+        let mut output = String::new();
+        let mut chars = 0;
+        let mut previous = None;
+        let mut shown = 0;
+        for (n, site) in self.page() {
+            let edge = site.edge;
+            let key = (n, site.key);
+            let mut row = if previous == Some(key) {
+                String::new()
+            } else {
+                hop_header(n, site.key)
+            };
+            row.push_str(&self.edge_prefix(edge));
+            let fixed = chars + row.chars().count() + 1 + footer.chars().count();
+            let pending_marker = if shown + 1 == page_count { 0 } else { reserve };
+            if !reader.holds(edge.file) && fixed + MAX_USAGE_CHARS + pending_marker >= max {
+                break;
+            }
+            let usage = self.usage(reader, edge);
+            let usage_text = usage.as_ref().map_or_else(
+                || CHANGED_TEXT.to_owned(),
+                |(text, cut)| shown_text(text, *cut, true),
+            );
+            let next = fixed + usage_text.chars().count();
+            if next + pending_marker >= max {
+                break;
+            }
+            row.push_str(&usage_text);
+            row.push('\n');
+            output.push_str(&row);
+            chars = next - footer.chars().count();
+            previous = Some(key);
+            shown += 1;
+            served.by_hop[n] += 1;
+            served.changed += usize::from(usage.is_none());
+        }
+        served.text_hidden = page_count - shown;
+        if let Some(marker) = text_cut(shown, page_count) {
+            output.push_str(&marker);
+        }
+        output.push_str(&footer);
+        debug_assert!(output.chars().count() < max);
+        output
+    }
+
+    fn edge_prefix(&self, edge: &Edge) -> String {
+        let path = quote_path(self.context.paths[edge.file]);
+        let holder = edge
+            .holder
+            .as_ref()
+            .map_or("file scope", |h| h.name.as_str());
+        let assignment = edge
+            .definition
+            .map_or_else(|| "(name_only)".to_owned(), |line| format!("(def {line})"));
+        format!(
+            "{path}:{}: [{}] {assignment} ",
+            edge.line,
+            escape_text(holder)
+        )
+    }
+
+    /// Stream the array so an explicit large page does not need one large
+    /// buffer. Each edge and its verified line leave the renderer together.
+    fn write_json(
+        &self,
+        out: &mut dyn Write,
+        reader: &mut UsageRead<impl FnMut(usize) -> Read>,
+        served: &mut Served,
+    ) -> io::Result<Vec<String>> {
+        out.write_all(b"{\"edges\":[")?;
+        let mut nodes = BTreeSet::new();
+        for (index, (n, site)) in self.page().enumerate() {
+            if index != 0 {
+                out.write_all(b",")?;
+            }
+            if let Some(holder) = &site.edge.holder {
+                nodes.insert(Node::of(site.edge.file, holder));
+            }
+            let usage = self.usage(reader, site.edge);
+            serde_json::to_writer(&mut *out, &self.json_edge(n, site, usage.as_ref()))?;
+            served.by_hop[n] += 1;
+            served.changed += usize::from(usage.is_none());
+        }
+        out.write_all(b"],\"nodes\":[")?;
+        for (index, node) in nodes.into_iter().enumerate() {
+            if index != 0 {
+                out.write_all(b",")?;
+            }
+            let path = self.context.paths[node.file];
+            serde_json::to_writer(
+                &mut *out,
+                &json!({
+                    "path": quote_path(path), "path_lossy": path.to_str().is_none(),
+                    "name": node.name.as_str(), "first_line": node.first_line,
+                }),
+            )?;
+        }
+        let notices = self.notices(served);
+        let suffix = self.envelope(served, &notices).to_string();
+        out.write_all(b"],")?;
+        out.write_all(&suffix.as_bytes()[1..])?;
+        out.write_all(b"\n")?;
+        Ok(notices)
+    }
+
+    fn json_edge(&self, n: usize, site: &WalkedEdge<'_>, usage: Option<&(String, u32)>) -> Value {
+        let edge = site.edge;
+        let path = self.context.paths[edge.file];
+        let holder = edge.holder.as_ref().map(|h| {
+            json!({
+                "name": h.name.as_str(), "first_line": h.first_line, "callable": h.callable,
+            })
+        });
+        json!({
+            "hop": n + 1, "path": quote_path(path), "path_lossy": path.to_str().is_none(),
+            "line": edge.line, "column": edge.column, "holder": holder, "callee": site.key.name.as_str(),
+            "family": family(site.key.family), "namespace": namespace(site.key.namespace),
+            "kind": if edge.definition.is_some() { "assigned" } else { "name_only" },
+            "def_line": edge.definition, "name_only": edge.definition.is_none(), "back_edge": site.back_edge,
+            "text": usage.map(|(text, _)| text), "truncated_bytes": usage.map_or(0, |(_, cut)| *cut),
+            "text_reason": usage.is_none().then_some("changed"),
+        })
+    }
+
+    fn envelope(&self, served: &Served, notices: &[String]) -> Value {
+        let graph = self.graph;
+        let walk = &self.walk;
+        let check = self.check;
+        let hops: Vec<_> = walk.hops.iter().zip(&served.by_hop).enumerate().map(|(n, (hop, listed))| {
+            let nodes: BTreeSet<_> = hop.edges.iter().filter_map(|site| {
+                site.edge.holder.as_ref().map(|holder| Node::of(site.edge.file, holder))
+            }).collect();
+            let total = hop.edges.len() + hop.hidden();
+            json!({
+                "hop": n + 1, "listed": listed, "hidden": total - listed, "total": total,
+                "nodes": nodes.len(), "back_edges": hop.back_edges,
+                "names_expanded": hop.names_expanded, "names_not_expanded": hop.names_not_expanded,
+                "hidden_names": hop.hidden_names, "hidden_nodes": hop.hidden_nodes,
+                "hidden_edges": hop.hidden_edges, "hidden_long_holders": hop.hidden_long_holders,
+            })
+        }).collect();
+        let left_out = graph
+            .left_out
+            .iter()
+            .zip(self.context.listing_left_out.iter())
+            .map(|((reason, count), (_, listing))| (reason.key(), count + listing))
+            .collect::<BTreeMap<_, _>>();
+        let unparsed: BTreeMap<_, _> = check
+            .rows
+            .iter()
+            .filter(|(reason, _)| **reason != "syntax_error")
+            .map(|(reason, counts)| (*reason, counts.files))
+            .collect();
+        json!({
+            "version": 1, "op": "callers", "complete": check.complete,
+            "query": { "name": self.flags.name, "depth": self.flags.depth, "limit": self.flags.limit,
+                "offset": self.flags.offset, "definitions": graph.definitions },
+            "hops": hops, "bounds": self.bounds(served), "left_out": left_out,
+            "parse": { "files": graph.files.len(), "bytes": graph.parsed_bytes, "admitted": graph.admitted,
+                "not_code": self.context.not_code, "syntax_error": graph.syntax_errors.len(), "unparsed": unparsed },
+            "cost": { "edge_count": graph.edge_count, "max_call_sites_in_file": graph.max_calls,
+                "max_call_sites_path": graph.max_calls_index.map(|index| quote_path(self.context.paths[index])),
+                "nodes_visited": walk.nodes_visited, "edges_walked": walk.edges_walked,
+                "names_expanded_per_hop": walk.hops.iter().map(|hop| hop.names_expanded).collect::<Vec<_>>(),
+                "bytes_read_1": graph.bytes_read_1, "bytes_read_2": graph.bytes_read_2,
+                "pattern_bytes": check.pattern_bytes, "reread_bytes": check.reread_bytes },
+            "notices": notices, "duration_ms": self.context.duration_ms,
+        })
+    }
+
+    fn bounds(&self, served: &Served) -> Value {
+        let check = self.check;
+        let class_a: BTreeMap<_, _> = check
+            .rows
+            .iter()
+            .map(|(reason, row)| {
+                (
+                    *reason,
+                    json!({ "files": row.files, "matched": row.matched }),
+                )
+            })
+            .collect();
+        let hops = &self.walk.hops;
+        json!({
+            "class_a": class_a, "class_a_stop": check.notice(),
+            "read_failed": check.read_failed, "now_left_out": check.now_left_out,
+            "names_not_expanded": hops.iter().map(|hop| hop.names_not_expanded).sum::<usize>(),
+            "hidden_names": hops.iter().map(|hop| hop.hidden_names).sum::<usize>(),
+            "hidden_nodes": hops.iter().map(|hop| hop.hidden_nodes).sum::<usize>(),
+            "hidden_edges": hops.iter().map(|hop| hop.hidden_edges).sum::<usize>(),
+            "hidden_long_holders": hops.iter().map(|hop| hop.hidden_long_holders).sum::<usize>(),
+            "long_names": self.graph.long_names, "long_import_names": self.graph.long_import_names,
+            "offset_hidden": self.start, "limit_hidden": self.total - self.end, "text_hidden": served.text_hidden,
+        })
+    }
+
+    fn notices(&self, served: &Served) -> Vec<String> {
+        let mut notices = Vec::new();
+        if let Some(root) = self.context.root_notice {
+            notices.push(escape_text(root).into_owned());
+        }
+        if let Some(marker) = self.coverage_marker() {
+            notices.push(marker);
+        }
+        if self.start > 0 || self.end < self.total {
+            notices.push(format!(
+                "page: --offset hides {} edges; --limit hides {} edges — {PAGE_REMEDY}",
+                self.start,
+                self.total - self.end
+            ));
+        }
+        if served.changed > 0 {
+            notices.push(format!(
+                "{} edges have no text (changed); run the query again",
+                served.changed
+            ));
+        }
+        if !self.found() && self.check.complete {
+            notices.push(format!(
+                "no call of \"{}\" in {} parsed files ({} definitions)",
+                escape_text(self.flags.name),
+                self.graph.files.len(),
+                self.graph.definitions
+            ));
+        }
+        notices
+    }
+
+    fn coverage_marker(&self) -> Option<String> {
+        let graph = self.graph;
+        let check = self.check;
+        let mut counts = Vec::new();
+        for ((reason, build), (_, listing)) in graph
+            .left_out
+            .iter()
+            .zip(self.context.listing_left_out.iter())
+        {
+            if build + listing > 0 {
+                counts.push(format!(
+                    "{}: {} files left out",
+                    reason.key(),
+                    build + listing
+                ));
+            }
+        }
+        counts.extend(check.rows.iter().map(|(reason, row)| {
+            format!("{reason}: {} files, {} matched", row.files, row.matched)
+        }));
+        counts.extend(check.notice());
+        if check.read_failed > 0 || check.now_left_out > 0 {
+            counts.push(format!(
+                "re-read: {} failed, {} now left out",
+                check.read_failed, check.now_left_out
+            ));
+        }
+        for (n, hop) in self.walk.hops.iter().enumerate() {
+            if hop.names_not_expanded > 0 || hop.hidden() > 0 {
+                counts.push(format!("hop {}: {} names not expanded; {} edges hidden (names {}, nodes {}, edges {}, long holders {})",
+                    n + 1, hop.names_not_expanded, hop.hidden(), hop.hidden_names, hop.hidden_nodes,
+                    hop.hidden_edges, hop.hidden_long_holders));
+            }
+        }
+        if graph.long_names > 0 || graph.long_import_names > 0 {
+            counts.push(format!(
+                "{} long callees and {} long imports ignored",
+                graph.long_names, graph.long_import_names
+            ));
+        }
+        (!counts.is_empty()).then(|| {
+            format!(
+                "coverage: complete {}; {} — use --root to narrow the graph",
+                self.check.complete,
+                counts.join("; ")
+            )
+        })
+    }
+}
+
+fn text_cut(shown: usize, total: usize) -> Option<String> {
+    elision_marker_with_remedy(shown, total, "edges", PAGE_REMEDY)
+        .map(|marker| format!("{marker} ({} hidden by the text limit)\n", total - shown))
+}
+
+fn hop_header(n: usize, key: &Key) -> String {
+    format!(
+        "hop {}: {} {} {}\n",
+        n + 1,
+        family(key.family),
+        namespace(key.namespace),
+        escape_text(key.name.as_str())
+    )
+}
+
+fn family(family: Family) -> &'static str {
+    match family {
+        Family::Rust => "rust",
+        Family::JavaScript => "javascript",
+        Family::Python => "python",
+        Family::Go => "go",
+        Family::Java => "java",
+        Family::C => "c",
+        Family::Cpp => "cpp",
+        Family::CSharp => "csharp",
+        Family::Ruby => "ruby",
+        Family::Kotlin => "kotlin",
+        Family::Swift => "swift",
+        Family::Bash => "bash",
+    }
+}
+
+fn namespace(namespace: Namespace) -> &'static str {
+    match namespace {
+        Namespace::Function => "fn",
+        Namespace::Macro => "macro",
+    }
+}
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

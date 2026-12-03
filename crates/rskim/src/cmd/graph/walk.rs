@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::build::{Edge, Graph, Key, Name, Namespace};
+use super::build::{Edge, Graph, Holder, Key, Name, Namespace};
 
 const MAX_NAMES_PER_HOP: usize = 65_536;
 const MAX_NODES_VISITED: usize = 1_048_576;
@@ -26,7 +26,6 @@ impl Default for Limits {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "read in B5"))]
 pub(super) struct WalkedEdge<'a> {
     pub(super) key: &'a Key,
     pub(super) edge: &'a Edge,
@@ -69,10 +68,20 @@ impl Walk<'_> {
 
 /// A candidate index identifies the path. File-scope edges have no holder node.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Node<'a> {
-    file: usize,
-    name: &'a Name,
-    first_line: u32,
+pub(super) struct Node<'a> {
+    pub(super) file: usize,
+    pub(super) name: &'a Name,
+    pub(super) first_line: u32,
+}
+
+impl<'a> Node<'a> {
+    pub(super) fn of(file: usize, holder: &'a Holder) -> Self {
+        Self {
+            file,
+            name: &holder.name,
+            first_line: holder.first_line,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -187,11 +196,7 @@ fn visit_edge<'a>(
 ) {
     let mut back_edge = false;
     if let Some(holder) = &edge.holder {
-        let node = Node {
-            file: edge.file,
-            name: &holder.name,
-            first_line: holder.first_line,
-        };
+        let node = Node::of(edge.file, holder);
         if visited.nodes.len() < node_limit {
             visited.nodes.insert(node);
         } else if !visited.nodes.contains(&node) {
