@@ -1,4 +1,4 @@
-//! A throwaway git repository for `skim search` integration tests.
+//! A throwaway git repository for `skim search` and `skim graph` integration tests.
 //!
 //! The repository sits in its own folder next to a sandbox home, so the root
 //! walk of `skim search` stops at the repository and never at the home folder.
@@ -20,6 +20,14 @@ impl Run {
     /// The stdout lines.
     pub fn lines(&self) -> Vec<&str> {
         self.stdout.lines().collect()
+    }
+
+    /// Read a single JSON line and check the exit code.
+    pub fn json(&self, code: i32) -> serde_json::Value {
+        assert_eq!(self.code, code, "{self:?}");
+        assert_eq!(self.stdout.bytes().filter(|&b| b == b'\n').count(), 1);
+        assert!(self.stdout.ends_with('\n'));
+        serde_json::from_str(&self.stdout).unwrap_or_else(|error| panic!("{error}: {self:?}"))
     }
 }
 
@@ -111,6 +119,23 @@ impl SearchRepo {
         let mut cmd = self.skim();
         cmd.current_dir(dir).arg("search").args(args);
         finish(&mut cmd)
+    }
+
+    /// Run `skim graph ARGS` in the repository.
+    pub fn graph(&self, args: &[&str]) -> Run {
+        self.graph_in(&self.root, args)
+    }
+
+    /// Run `skim graph ARGS` with `dir` as the working folder.
+    pub fn graph_in(&self, dir: &Path, args: &[&str]) -> Run {
+        finish(self.skim().current_dir(dir).arg("graph").args(args))
+    }
+
+    /// A sandboxed `skim graph ARGS` command for tests that hold its pipes.
+    pub fn std_graph_command(&self, args: &[&str]) -> Command {
+        let mut cmd = super::skim_sandboxed_std(&self.home, &super::skim_bin());
+        cmd.current_dir(&self.root).arg("graph").args(args);
+        cmd
     }
 
     /// The `skim search ARGS` command as a plain `std` command, with the same
