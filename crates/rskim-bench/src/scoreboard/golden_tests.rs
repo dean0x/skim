@@ -1038,6 +1038,143 @@ fn check_against(universe: &TextUniverse, sha: &str, body: &str) -> Vec<Integrit
     check_integrity(&golden(&src), &ctx)
 }
 
+const GRAPH_ANSWER: &str = r#"
+[[graph]]
+id = "skim-G03"
+op = "callers"
+query = "target"
+namespace = "fn"
+depth = 1
+complete = true
+exit = 0
+edges = [
+    { key = { hop = 1, path = "src/calls.rs", line = 4, column = 8, callee = "target", family = "rust", namespace = "fn" }, holder = { name = "inner", first_line = 3, last_line = 5, callable = true }, def_line = 1 },
+    { key = { hop = 1, path = "src/calls.rs", line = 8, column = 24, callee = "target", family = "rust", namespace = "fn" } },
+]
+"#;
+
+#[test]
+fn graph_ids_use_two_digits_and_share_the_id_set() {
+    let malformed = GRAPH_ANSWER.replace("skim-G03", "skim-G003");
+    let v = violations_for(&format!("{}{malformed}", header()));
+    assert!(message_of(&v, "skim-G003").contains("two ASCII digits"));
+
+    let duplicate = "[[pagination]]\nid = \"skim-G03\"\nquery = \"target\"\nlimits = [1]\n";
+    let v = violations_for(&format!("{}{duplicate}{GRAPH_ANSWER}", header()));
+    assert!(message_of(&v, "skim-G03").contains("used by 2 entries"));
+}
+
+#[test]
+fn graph_integrity_checks_entry_shape_without_a_universe() {
+    let wrong_exit = GRAPH_ANSWER.replace("exit = 0", "exit = 1");
+    let v = violations_for(&format!("{}{wrong_exit}", header()));
+    assert!(message_of(&v, "skim-G03").contains("exit does not match"));
+}
+
+fn graph_corpus() -> (String, TextUniverse) {
+    let repo = FixtureRepo::new();
+    repo.write(
+        "src/calls.rs",
+        "const fn target() {}\nfn outer() {\n    fn inner() {\n        target();\n    }\n    // target()\n}\nconst VALUE: () = {     target() };\n",
+    );
+    repo.write("notes.txt", "        target();\n");
+    let sha = repo.commit_all("init");
+    (sha, universe_of(&repo))
+}
+
+#[test]
+fn graph_calls_and_innermost_holder_spans_at_the_pin_pass() {
+    let (sha, u) = graph_corpus();
+    let v = check_against(&u, &sha, GRAPH_ANSWER);
+    assert!(v.is_empty(), "{v:?}");
+}
+
+#[test]
+fn graph_integrity_rejects_non_calls_and_wrong_call_columns() {
+    let (sha, u) = graph_corpus();
+    for (answer, coordinate) in [
+        (
+            GRAPH_ANSWER
+                .replace("line = 4, column = 8", "line = 6, column = 7")
+                .replace("last_line = 5", "last_line = 6"),
+            "6:7",
+        ),
+        (
+            GRAPH_ANSWER.replace("line = 4, column = 8", "line = 4, column = 7"),
+            "4:7",
+        ),
+    ] {
+        let v = check_against(&u, &sha, &answer);
+        let message = message_of(&v, "skim-G03");
+        assert!(
+            message.contains(coordinate) && message.contains("oracle call"),
+            "{v:?}"
+        );
+    }
+}
+
+#[test]
+fn graph_integrity_rejects_outer_drifted_and_absent_holders() {
+    let (sha, u) = graph_corpus();
+    for holder in [
+        ", holder = { name = \"outer\", first_line = 2, last_line = 7, callable = true }",
+        ", holder = { name = \"inner\", first_line = 3, last_line = 6, callable = true }",
+        "",
+    ] {
+        let answer = GRAPH_ANSWER.replace(
+            ", holder = { name = \"inner\", first_line = 3, last_line = 5, callable = true }",
+            holder,
+        );
+        let v = check_against(&u, &sha, &answer);
+        assert!(
+            message_of(&v, "skim-G03").contains("innermost holder"),
+            "{v:?}"
+        );
+    }
+}
+
+#[test]
+fn graph_integrity_requires_pinned_source_with_a_role_oracle() {
+    let (sha, u) = graph_corpus();
+    for (path, reason) in [
+        ("../calls.rs", "not in the oracle's text universe"),
+        ("notes.txt", "no call-site oracle"),
+    ] {
+        let answer = GRAPH_ANSWER.replace("src/calls.rs", path);
+        let v = check_against(&u, &sha, &answer);
+        assert!(message_of(&v, "skim-G03").contains(reason), "{v:?}");
+    }
+}
+
+#[test]
+fn graph_path_integrity_rejects_non_calls_wrong_holders_and_unjoined_hops() {
+    use super::super::graph_tests::{PATH_ENTRY, PATH_SOURCE};
+
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", PATH_SOURCE);
+    let sha = repo.commit_all("init");
+    let universe = universe_of(&repo);
+    let v = check_against(&universe, &sha, PATH_ENTRY);
+    assert!(v.is_empty(), "{v:?}");
+    for (answer, reason) in [
+        (
+            PATH_ENTRY.replace("line = 2, column = 4", "line = 4, column = 7"),
+            "not an oracle call",
+        ),
+        (
+            PATH_ENTRY.replace("last_line = 5", "last_line = 4"),
+            "innermost holder",
+        ),
+        (
+            PATH_ENTRY.replace("name = \"b\"", "name = \"other\""),
+            "do not join",
+        ),
+    ] {
+        let v = check_against(&universe, &sha, &answer);
+        assert!(message_of(&v, "skim-G98").contains(reason), "{v:?}");
+    }
+}
+
 fn ident(path: &str, line: u32) -> String {
     format!(
         "[[ident]]\nid = \"skim-L01\"\nquery = \"check_staleness\"\n\

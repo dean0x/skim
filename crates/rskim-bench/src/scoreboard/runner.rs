@@ -34,6 +34,7 @@ use serde_json::Value;
 
 use crate::scoreboard::MAX_PAGES;
 use crate::scoreboard::golden::{StakesEntry, StakesExpect};
+use crate::scoreboard::graph::{GraphAnswer, GraphEntry, GraphEnvelope, GraphObservation};
 use crate::scoreboard::metrics::PlannedQuery;
 use crate::scoreboard::types::{EntryKind, ResultPage};
 use crate::scoreboard::universe::GitIsolation;
@@ -137,6 +138,30 @@ pub fn search_args(
     args
 }
 
+/// Fetch one graph page. Only callers takes a depth and the full-list limit.
+pub fn graph_args(root: &Path, entry: &GraphEntry) -> Vec<OsString> {
+    let mut args = vec![
+        "graph".into(),
+        entry.op().as_str().into(),
+        "--root".into(),
+        root.as_os_str().to_owned(),
+        "--json".into(),
+    ];
+    if let GraphAnswer::Callers { depth, .. } = &entry.answer {
+        args.extend([
+            "--depth".into(),
+            OsString::from(depth.to_string()),
+            "--limit".into(),
+            FULL_LIST_LIMIT.to_string().into(),
+        ]);
+    }
+    args.extend([OsString::from("--"), entry.query.as_str().into()]);
+    if let GraphAnswer::Path { target, .. } = &entry.answer {
+        args.push(target.into());
+    }
+    args
+}
+
 /// Arguments for a text-mode run at the default `--limit` (what an agent
 /// reads): `search --root <root> <flags> -- <query>`.
 pub fn text_args(root: &Path, query: &str, flags: &[String]) -> Vec<OsString> {
@@ -211,7 +236,7 @@ pub struct TextOutput {
 }
 
 /// Everything the runner observed for one golden entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct EntryObservation {
     pub id: String,
     /// The full list (`--limit` [`FULL_LIST_LIMIT`], no offset). A
@@ -224,6 +249,8 @@ pub struct EntryObservation {
     pub limited: Vec<(u32, ResultPage)>,
     /// Text-mode output (`[[ident]]` / `[[concept]]` only).
     pub text: Option<TextOutput>,
+    /// The complete graph page (`[[graph]]` only).
+    pub graph: Option<GraphObservation>,
 }
 
 /// An observation plus the timings of every call behind it.
@@ -412,6 +439,9 @@ impl SkimRunner {
     ///
     /// Any call error.
     pub fn observe(&self, root: &Path, q: &PlannedQuery) -> anyhow::Result<Observed> {
+        if let Some(entry) = q.graph_entry() {
+            return self.observe_graph(root, entry);
+        }
         if let Some(stakes) = q.stakes_oracle() {
             return self.observe_stakes(root, q, &stakes.entry);
         }
@@ -452,6 +482,7 @@ impl SkimRunner {
                 sweeps,
                 limited,
                 text,
+                graph: None,
             },
             timings,
         })
@@ -498,11 +529,37 @@ impl SkimRunner {
             observation: EntryObservation {
                 id: q.id.clone(),
                 full,
-                sweeps: Vec::new(),
-                limited: Vec::new(),
-                text: None,
+                ..EntryObservation::default()
             },
             timings: vec![timing],
+        })
+    }
+
+    fn observe_graph(&self, root: &Path, entry: &GraphEntry) -> anyhow::Result<Observed> {
+        let op = entry.op();
+        let mut label = format!("skim graph {} -- {:?}", op.as_str(), entry.query);
+        if let GraphAnswer::Path { target, .. } = &entry.answer {
+            label.push_str(&format!(" {target:?}"));
+        }
+        let (out, wall_ms) = self.exec(&graph_args(root, entry), &label)?;
+        ensure_not_signalled(&out, &label)?;
+        let exit_code = out
+            .status
+            .code()
+            .context("graph process has no exit code")?;
+        let page = GraphEnvelope::parse(&out.stdout, op)
+            .with_context(|| format!("{label}: unexpected JSON envelope ({})", out.status))?;
+        let duration_ms = page.duration_ms;
+        Ok(Observed {
+            observation: EntryObservation {
+                id: entry.id.clone(),
+                graph: Some(GraphObservation { page, exit_code }),
+                ..EntryObservation::default()
+            },
+            timings: vec![Timing {
+                wall_ms,
+                duration_ms,
+            }],
         })
     }
 

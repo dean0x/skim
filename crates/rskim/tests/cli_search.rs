@@ -590,9 +590,9 @@ fn debug_lines_print_only_with_skim_debug_and_carry_the_debug_prefix() {
         let line = debug
             .stderr
             .lines()
-            .find(|l| l.starts_with("skim search [debug]: walk error: "))
+            .find(|l| l.starts_with("skim [debug]: walk error: "))
             .unwrap_or_else(|| panic!("no walk error line: {}", debug.stderr));
-        let text = line.trim_start_matches("skim search [debug]: walk error: ");
+        let text = line.trim_start_matches("skim [debug]: walk error: ");
         assert!(
             text.starts_with('"') && text.ends_with('"'),
             "the error text is quoted: {line}"
@@ -623,6 +623,36 @@ fn a_folder_that_cannot_be_listed_is_counted_as_unreadable() {
     let unreadable = if listable_anyway { 0 } else { 1 };
     assert_eq!(json["left_out"]["unreadable"], unreadable);
     assert_eq!(json["searched_files"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_stderr_pipe_does_not_abort_the_debug_walk() {
+    let (repo, locked, listable_anyway) = repo_with_unlistable_folder();
+    let baseline = repo.search(&["needle", "--json"]);
+    // The closed pipe checks that crate::debug_log! does not abort search.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let closed = repo
+        .std_search_command(&["needle", "--json"])
+        .env("SKIM_DEBUG", "1")
+        .stderr(Stdio::from(writer))
+        .output();
+    unlock(&locked);
+
+    let closed = closed.unwrap();
+    assert_eq!(closed.status.code(), Some(0));
+    assert_eq!(baseline.code, 0, "{}", baseline.stderr);
+    let mut stdout: Value = serde_json::from_slice(&closed.stdout).unwrap();
+    let mut expected = json_of(&baseline);
+    for result in [&mut stdout, &mut expected] {
+        result.as_object_mut().unwrap().remove("duration_ms");
+    }
+    assert_eq!(stdout, expected);
+    assert_eq!(
+        stdout["left_out"]["unreadable"],
+        usize::from(!listable_anyway)
+    );
 }
 
 // ============================================================================
@@ -1128,6 +1158,32 @@ fn two_rust_definitions_of_one_name_print_both_and_the_clash_note() {
     assert!(lines.contains(&"note: 2 definitions of dup; call lines assigned to the one definition in their file: 1; call lines not split by definition: 0"));
     let json = json_of(&repo.search(&["dup", "--json"]));
     assert_eq!(json["definitions"]["count"], 2);
+}
+
+#[test]
+fn the_clash_note_counts_fitting_and_failing_call_lines_past_the_stored_line_cap() {
+    let repo = SearchRepo::new();
+    // Use several files so each fits the parse bounds but the calls exceed
+    // the 10,000 stored-line quota shared by the files.
+    let calls = "    capped_clash();\n    capped_clash(); other.capped_clash();\n".repeat(1_700);
+    for path in ["a.rs", "b.rs", "c.rs"] {
+        repo.write(
+            path,
+            format!("fn capped_clash() {{}}\nfn run() {{\n{calls}}}\n"),
+        );
+    }
+    repo.track_all();
+
+    let run = repo.search(&["capped_clash"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.lines()
+            .into_iter()
+            .find(|line| line.starts_with("note: ")),
+        Some(
+            "note: 3 definitions of capped_clash; call lines assigned to the one definition in their file: 5100; call lines not split by definition: 5100"
+        )
+    );
 }
 
 #[test]

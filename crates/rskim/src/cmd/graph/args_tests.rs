@@ -1,0 +1,225 @@
+use super::*;
+
+fn parse(args: &[&str]) -> Result<(), UsageError> {
+    let args = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
+    parse_flags(&args).map(|_| ())
+}
+
+#[test]
+fn callers_defaults_to_one_hop_and_a_page_of_one_hundred() {
+    let args = ["callers".into(), "seed".into()];
+    let Action::Callers(flags) = parse_flags(&args).unwrap() else {
+        panic!("expected a callers query");
+    };
+    assert_eq!(flags.name, "seed");
+    assert_eq!((flags.depth, flags.limit, flags.offset), (1, 100, 0));
+    assert_eq!(flags.root, None);
+    assert!(!flags.json);
+}
+
+#[test]
+fn callers_accepts_the_inclusive_bounds_with_root_and_json() {
+    let name = "é".repeat(128);
+    let args = [
+        "callers".into(),
+        name.clone(),
+        "--depth=3".into(),
+        "--limit".into(),
+        MAX_LIMIT.to_string(),
+        "--offset".into(),
+        u32::MAX.to_string(),
+        "--root".into(),
+        "code".into(),
+        "--json".into(),
+    ];
+    let Action::Callers(flags) = parse_flags(&args).unwrap() else {
+        panic!("expected a callers query");
+    };
+    assert_eq!(flags.name, name);
+    assert_eq!(
+        (flags.depth, flags.limit, flags.offset),
+        (3, MAX_LIMIT, u32::MAX)
+    );
+    assert_eq!(flags.root, Some(Path::new("code")));
+    assert!(flags.json);
+    assert!(
+        parse(&[
+            "callers", "seed", "--depth", "1", "--limit", "1", "--offset", "0"
+        ])
+        .is_ok()
+    );
+}
+
+#[test]
+fn callers_rejects_numbers_outside_the_bounds_without_clamping() {
+    let over_limit = (MAX_LIMIT + 1).to_string();
+    for (flag, value) in [
+        ("--depth", "0"),
+        ("--depth", "4"),
+        ("--limit", "0"),
+        ("--limit", &over_limit),
+        ("--offset", "4294967296"),
+        ("--offset", "-1"),
+    ] {
+        let error = parse(&["callers", "seed", flag, value, "--json"]).unwrap_err();
+        assert!(
+            error
+                .message()
+                .starts_with(&format!("{flag} needs a whole number")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn callers_rejects_invalid_or_excess_names() {
+    let too_long = "é".repeat(129);
+    let cases: &[&[&str]] = &[
+        &["callers"],
+        &["callers", "seed", "extra"],
+        &["callers", ""],
+        &["callers", "two words"],
+        &["callers", &too_long],
+        &["callers", "-seed"],
+    ];
+    for args in cases {
+        assert!(parse(args).is_err(), "accepted {args:?}");
+    }
+}
+
+#[test]
+fn callers_explains_how_to_query_a_macro_name() {
+    let error = parse(&["callers", "m!"]).unwrap_err();
+    assert!(error.message().contains("drop the !"));
+    assert!(error.message().contains("namespace macro"));
+}
+
+#[test]
+fn graph_rejects_unknown_operations_and_flags() {
+    let cases: &[&[&str]] = &[
+        &["other"],
+        &["callers", "seed", "--def"],
+        &["callers", "seed", "--unknown"],
+        &["callers", "seed", "--json=true"],
+        &["callers", "seed", "--root"],
+        &["callers", "seed", "--root", ""],
+        &["callers", "seed", "--root", "--"],
+        &["callers", "seed", "--root", "--json"],
+        &["callers", "seed", "--depth"],
+    ];
+    for args in cases {
+        assert!(parse(args).is_err(), "accepted {args:?}");
+    }
+}
+
+#[test]
+fn path_accepts_two_bounded_names_and_shared_flags() {
+    let name = "é".repeat(128);
+    let args = ["path", "--json", "--root=code", "--", &name, "B"].map(String::from);
+    let Action::Path(flags) = parse_flags(&args).unwrap() else {
+        panic!("expected a path query");
+    };
+    assert_eq!((flags.from, flags.to), (name.as_str(), "B"));
+    assert_eq!(flags.root, Some(Path::new("code")));
+    assert!(flags.json);
+    assert!(parse(&["path", "A", "--root", "code", "B", "--json"]).is_ok());
+}
+
+#[test]
+fn path_refuses_callers_only_flags_even_without_values() {
+    for (flag, token) in [
+        ("--depth", "--depth"),
+        ("--limit", "--limit=2"),
+        ("--offset", "--offset=0"),
+    ] {
+        let error = parse(&["path", "A", "B", token, "--json"]).unwrap_err();
+        assert_eq!(error.message(), format!("{flag} does not apply to path"));
+    }
+}
+
+#[test]
+fn path_rejects_missing_extra_or_invalid_names() {
+    let long = "é".repeat(129);
+    for (args, expected) in [
+        (&["path"][..], "path needs two names: A B"),
+        (&["path", "A"][..], "path needs two names: A B"),
+        (&["path", "A", "B", "C"][..], "path takes two names: A B"),
+        (&["path", "A.B", "B"][..], "NAME must be a bare identifier"),
+        (&["path", "A", &long][..], "NAME must be a bare identifier"),
+        (&["path", "A", "B!"][..], "drop the !"),
+        (
+            &["path", "A", "--", "--json"][..],
+            "NAME must be a bare identifier",
+        ),
+    ] {
+        let error = parse(args).unwrap_err();
+        assert!(error.message().starts_with(expected), "{args:?}: {error:?}");
+    }
+}
+
+#[test]
+fn path_to_the_same_name_points_to_callers() {
+    let error = parse(&["path", "same", "same"]).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("skim graph callers same --depth 3")
+    );
+}
+
+#[test]
+fn path_hint_quotes_a_name_that_the_shell_can_expand() {
+    let error = parse(&["path", "$same", "$same"]).unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("skim graph callers '$same' --depth 3")
+    );
+}
+
+#[test]
+fn separator_ends_flags() {
+    assert!(parse(&["callers", "--depth", "2", "--", "seed"]).is_ok());
+    for token in ["-seed", "--help", "--json"] {
+        let args = ["callers".into(), "--".into(), token.into()];
+        assert!(parse_flags(&args).is_err());
+        assert!(!crate::cmd::search::args::wants_json(&args));
+    }
+}
+
+#[test]
+fn empty_args_and_help_flags_request_help() {
+    let cases: &[&[&str]] = &[&[], &["-h"], &["--help"], &["callers", "--help"]];
+    for args in cases {
+        let args = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
+        assert!(matches!(parse_flags(&args), Ok(Action::Help)));
+    }
+}
+
+#[test]
+fn help_states_both_operations_and_the_exact_complete_rule() {
+    let help = help_text();
+    for text in [
+        "callers NAME",
+        "path A B",
+        "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
+        "--depth N",
+        "--limit N",
+        "--offset N",
+        "--json",
+        "--root DIR",
+        "name_only",
+        "tracked hidden",
+        "secret-bearing",
+        "subtree only",
+        "object creation",
+        "Skim skips qualified C++ calls such as ns::f() and template calls such as f<int>().",
+        "Skim also skips scoped Java constructors such as new a.B() and C# generic calls such as F<int>().",
+        "These forms are outside complete.",
+        "last stdout line",
+        "141",
+        COMPLETE_RULE,
+    ] {
+        assert!(help.contains(text), "help did not state {text:?}");
+    }
+}

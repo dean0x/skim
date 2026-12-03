@@ -49,8 +49,8 @@ use super::rank::{
     FilePrior, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior, rank_words,
 };
 use super::roles::{
-    CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, SingleDef,
-    Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
+    CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, Unlabelled,
+    WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
@@ -142,7 +142,7 @@ impl Default for Limits {
 
 /// The number of threads of the scan pool for a machine with `available`
 /// hardware threads: at least one, at most [`MAX_SCAN_THREADS`].
-pub(super) fn pool_threads(available: usize) -> usize {
+pub(in crate::cmd) fn pool_threads(available: usize) -> usize {
     available.clamp(1, MAX_SCAN_THREADS)
 }
 
@@ -201,6 +201,22 @@ impl std::fmt::Display for ScanError {
 
 impl std::error::Error for ScanError {}
 
+/// The distinct call shapes on one line. Zero means no assignment candidate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct CallShapeMask(u8);
+
+impl CallShapeMask {
+    const COUNT: usize = 1 << CallShape::ALL.len();
+
+    fn insert(&mut self, shape: CallShape) {
+        self.0 |= shape.bit();
+    }
+
+    fn fits(self, allowed: Self) -> bool {
+        self.0 != 0 && self.0 & !allowed.0 == 0
+    }
+}
+
 /// One stored line of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Record {
@@ -215,6 +231,8 @@ pub(super) struct Record {
     pub(super) def_lines: Option<(u32, u32)>,
     /// The name line of the assigned same-file definition, if any.
     pub(super) call_def: Option<u32>,
+    /// Shapes of the exact-name calls on this line.
+    pub(super) call_shapes: CallShapeMask,
     /// The line, clipped to [`LINE_WIDTH_CAP`] bytes, without a trailing `\r`.
     pub(super) text: String,
     /// Bytes clipped from the end of the line.
@@ -285,6 +303,8 @@ pub(super) struct FileScan {
     pub(super) roles: RoleCounts,
     /// Exact assigned call-line count, including lines without a stored record.
     pub(super) assigned_calls: u32,
+    /// Call lines per shape mask, including lines outside the stored quota.
+    pub(super) call_shape_counts: [u32; CallShapeMask::COUNT],
     pub(super) links: NameLinks,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
     pub(super) defs: Vec<Record>,
@@ -303,8 +323,10 @@ impl FileScan {
     fn clear_call_assignments(&mut self) {
         for record in &mut self.records {
             record.call_def = None;
+            record.call_shapes = CallShapeMask::default();
         }
         self.assigned_calls = 0;
+        self.call_shape_counts.fill(0);
     }
 
     /// The text of `line` if the file stored it as a record, a definition or a
@@ -439,7 +461,7 @@ pub(super) fn numbered_lines(text: &str) -> impl Iterator<Item = (u32, usize, &s
 
 /// Clip `line` for storage: drop one trailing `\r`, then cut at `width` bytes
 /// on a character boundary. Returns the text and the bytes cut.
-pub(super) fn clip_line(line: &str, width: usize) -> (String, u32) {
+pub(in crate::cmd) fn clip_line(line: &str, width: usize) -> (String, u32) {
     let line = line.strip_suffix('\r').unwrap_or(line);
     if line.len() <= width {
         return (line.to_owned(), 0);
@@ -919,6 +941,7 @@ fn file_scan(
         unlabelled,
         roles,
         assigned_calls: 0,
+        call_shape_counts: [0; CallShapeMask::COUNT],
         links: NameLinks::default(),
         defs: Vec::new(),
         def_declarations: 0,
@@ -1202,16 +1225,17 @@ fn collect_lines(
             continue;
         };
         file.roles.add(hit.role);
-        let call_def = match (&target, &query.plan, labelling) {
+        let call_shapes = match (&target, &query.plan, labelling) {
             (Some(target), QueryPlan::Pattern(matcher), Labelling::Labelled(labels))
                 if hit.role == Role::Call =>
             {
-                assigned_call_line(text, line, start, matcher, labels, target)
+                assigned_call_line(text, line, start, matcher, labels, target.name)
             }
             _ => None,
         };
-        if call_def.is_some() {
-            file.assigned_calls = file.assigned_calls.saturating_add(1);
+        if let Some(mask) = call_shapes {
+            let count = &mut file.call_shape_counts[usize::from(mask.0)];
+            *count += 1;
         }
         let is_def = hit.role == Role::Def;
         other_lines += usize::from(!is_def);
@@ -1239,7 +1263,8 @@ fn collect_lines(
             role: hit.role,
             holder: hit.holder,
             def_lines: hit.def_lines,
-            call_def,
+            call_def: None,
+            call_shapes: call_shapes.unwrap_or_default(),
             text,
             truncated_bytes,
             distinct_words: distinct,
@@ -1263,15 +1288,28 @@ fn collect_lines(
         Select::BestWords => other_lines.min(WORD_VIEW_BEST_LINES),
     };
     caps.stored_lines = file.records.len() < wanted;
-    // Counts cover the whole file, not just its stored prefix. Imports can
-    // follow calls, and the per-file definition quota can remove the witness.
-    let valid = target.as_ref().is_some_and(|target| {
-        file.roles.get(Role::Def) == 1
-            && file.defs.len() == 1
-            && file.defs[0].line == target.line
-            && call_fits_definition(None, target.is_method, file.roles.get(Role::Import) != 0)
-    });
-    if !valid {
+    // Imports can follow calls. Decide once the whole file has a role count
+    // and the one definition still has a record after the per-file cut.
+    if let Some(target) = target.filter(|target| {
+        file.roles.get(Role::Def) == 1 && file.defs.len() == 1 && file.defs[0].line == target.line
+    }) {
+        let imports = u64::from(file.roles.get(Role::Import));
+        let mut allowed = CallShapeMask::default();
+        for shape in CallShape::ALL {
+            if call_fits_definition(shape, target.is_method, imports) {
+                allowed.insert(shape);
+            }
+        }
+        // Every shape on a line must fit. The fixed counts include lines
+        // with no stored record, so the quota cannot change the clash note.
+        file.assigned_calls = (0..CallShapeMask::COUNT as u8)
+            .filter(|&bits| CallShapeMask(bits).fits(allowed))
+            .map(|bits| file.call_shape_counts[usize::from(bits)])
+            .sum();
+        for record in &mut file.records {
+            record.call_def = record.call_shapes.fits(allowed).then_some(target.line);
+        }
+    } else {
         file.clear_call_assignments();
     }
     caps
@@ -1279,50 +1317,42 @@ fn collect_lines(
 
 /// A plain call fits a free function only if the file has no import of the name.
 /// An own-member call fits a method, even if the file imports the name.
-/// First find one callable definition of the exact name. Pass `Some(shape)`
-/// for a call that does not yet have a shape check.
-///
-/// `assigned_call_line` checks each call shape before the import count is final.
-/// It passes `false` for `has_import`. `collect_lines` checks the final import
-/// count and passes `None` for the shapes that passed the first check.
+/// First find one callable definition of the exact name. Use the final import count.
 pub(in crate::cmd) fn call_fits_definition(
-    shape: Option<CallShape>,
+    shape: CallShape,
     is_method: bool,
-    has_import: bool,
+    imports_of_name: u64,
 ) -> bool {
-    (is_method || !has_import)
-        && shape.is_none_or(|shape| {
-            matches!(
-                (shape, is_method),
-                (CallShape::Plain, false) | (CallShape::OwnMember, true)
-            )
-        })
+    (is_method || imports_of_name == 0)
+        && matches!(
+            (shape, is_method),
+            (CallShape::Plain, false) | (CallShape::OwnMember, true)
+        )
 }
 
-/// Every call match on a line must fit the same exact-name declaration.
-/// Non-call matches on that line do not supply evidence for assignment.
+/// Collect the shapes of all call matches. A different callee name rejects the
+/// line. Non-call matches do not supply evidence for assignment.
 fn assigned_call_line(
     source: &str,
     line: &str,
     start: usize,
     matcher: &Matcher,
     labels: &Labels,
-    target: &SingleDef<'_>,
-) -> Option<u32> {
-    let mut calls = 0usize;
+    target_name: &str,
+) -> Option<CallShapeMask> {
+    let mut mask = CallShapeMask::default();
     for range in matcher.matches(line) {
         let absolute = start + range.start..start + range.end;
         if is_partial(line, &range) || labels.role(&absolute) != Role::Call {
             continue;
         }
-        calls += 1;
         let (shape, name) = labels.call_shape(source, absolute.start);
-        if name != Some(target.name) || !call_fits_definition(Some(shape), target.is_method, false)
-        {
+        if name != Some(target_name) {
             return None;
         }
+        mask.insert(shape);
     }
-    (calls > 0).then_some(target.line)
+    (mask.0 != 0).then_some(mask)
 }
 
 /// Keep `record` among the best `quota` records of the word view: most distinct

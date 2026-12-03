@@ -18,6 +18,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::args::UsageError;
+
 // ============================================================================
 // Byte caps for untrusted file reads
 // ============================================================================
@@ -78,6 +80,15 @@ impl Default for RootRules {
 }
 
 impl RootRules {
+    /// Use a stand-in for the owner check without file owner permissions.
+    #[cfg(all(test, unix))]
+    pub(in crate::cmd) fn with_owner_check(owns: OwnerCheck) -> Self {
+        Self {
+            owns,
+            ..Self::default()
+        }
+    }
+
     /// Read `GIT_CEILING_DIRECTORIES` and the home folder of this process.
     /// Use this constructor in production.
     pub(in crate::cmd) fn from_env() -> Self {
@@ -193,6 +204,119 @@ pub(super) fn walk_up(canonical: &Path, rules: &RootRules) -> Walk {
         }
     }
     Walk::NotFound
+}
+
+/// Command-specific phrases for the shared scan root notices.
+pub(in crate::cmd) struct RootWords {
+    pub(in crate::cmd) refusal: &'static str,
+    pub(in crate::cmd) implicit_lead: &'static str,
+    pub(in crate::cmd) not_owned: &'static str,
+    pub(in crate::cmd) ceiling_reads: &'static str,
+    pub(in crate::cmd) skipped: &'static str,
+    pub(in crate::cmd) show_path: fn(&Path) -> String,
+}
+
+pub(super) const SEARCH_ROOT_WORDS: RootWords = RootWords {
+    refusal: "refusing to search / implicitly; pass --root /",
+    implicit_lead: "searching",
+    not_owned: "the search does not go above",
+    ceiling_reads: "the search reads the first",
+    skipped: "are not searched",
+    show_path: |path| format!("{path:?}"),
+};
+
+/// The folder a query scans, and its optional root notice.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::cmd) struct ScanRoot {
+    pub(in crate::cmd) path: PathBuf,
+    /// Set when the query adopts a different folder or the walk is constrained.
+    pub(in crate::cmd) notice: Option<String>,
+}
+
+/// Decide the folder to scan.
+///
+/// With `--root` the folder must exist. Without it the root is the repository
+/// that holds `cwd` (the nearest ancestor with a `.git` entry that the user
+/// owns), found under `rules`; outside a repository it is `cwd` alone. Nothing
+/// implicit reaches `/` or the home folder from below. `cwd` is canonical.
+///
+/// A walk that does not go up for a reason the user cannot see (too many
+/// ceiling entries, a `.git` entry that another user owns) gives a notice on
+/// both paths.
+///
+/// # Errors
+///
+/// [`UsageError`] for a missing or non-folder `--root`, and for an implicit
+/// scan from `/`.
+pub(in crate::cmd) fn resolve_scan_root(
+    explicit: Option<&Path>,
+    cwd: &Path,
+    rules: &RootRules,
+    words: &RootWords,
+) -> Result<ScanRoot, UsageError> {
+    if let Some(dir) = explicit {
+        let show = || (words.show_path)(dir);
+        let canonical = dir
+            .canonicalize()
+            .map_err(|e| UsageError::new(format!("--root {}: {e}", show())))?;
+        if !canonical.is_dir() {
+            return Err(UsageError::new(format!(
+                "--root {} is not a directory",
+                show()
+            )));
+        }
+        let notice = walk_notice(&canonical, &walk_up(&canonical, rules), rules, words);
+        return Ok(ScanRoot {
+            path: canonical,
+            notice,
+        });
+    }
+    if cwd.parent().is_none() {
+        return Err(UsageError::new(words.refusal));
+    }
+    let walk = walk_up(cwd, rules);
+    let path = walk.root(cwd);
+    let notice = walk_notice(&path, &walk, rules, words).or_else(|| {
+        (path != cwd).then(|| {
+            format!(
+                "{} {} (the repository that holds the current folder)",
+                words.implicit_lead,
+                (words.show_path)(&path)
+            )
+        })
+    });
+    Ok(ScanRoot { path, notice })
+}
+
+/// The notice for a walk that did not go up from `path` for a reason that the
+/// user did not choose. `None` when the walk found a repository, or ended for
+/// a reason the user set on purpose (a ceiling, the home folder, `/`).
+///
+/// A dropped ceiling entry can hide tracked hidden and ignored files, so the
+/// notice states the exact count of the entries read and dropped.
+fn walk_notice(path: &Path, walk: &Walk, rules: &RootRules, words: &RootWords) -> Option<String> {
+    match walk {
+        Walk::Found(_) => None,
+        Walk::NotOwned(ancestor) => Some(format!(
+            "the .git entry in {} belongs to another user; \
+             {} {} to find a repository",
+            (words.show_path)(ancestor),
+            words.not_owned,
+            (words.show_path)(path)
+        )),
+        Walk::NotFound if rules.ceilings_dropped > 0 => Some(format!(
+            "GIT_CEILING_DIRECTORIES has {} entries; {} {} and drops {}. \
+             It does not go above {} to find a repository, \
+             so the tracked files that the walk skips (hidden and ignored files) {}",
+            MAX_CEILING_ENTRIES.saturating_add(rules.ceilings_dropped),
+            words.ceiling_reads,
+            MAX_CEILING_ENTRIES,
+            rules.ceilings_dropped,
+            (words.show_path)(path),
+            words.skipped,
+        )),
+        Walk::NotFound => None,
+    }
 }
 
 /// Resolve the git directory for a project root.

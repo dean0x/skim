@@ -2542,6 +2542,7 @@ dependencies = [
 name = "rskim"
 version = "3.6.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "assert_cmd",
  "clap",
@@ -2563,6 +2564,7 @@ dependencies = [
  "quick-xml",
  "rayon",
  "regex",
+ "regex-syntax",
  "rskim-compress",
  "rskim-contract",
  "rskim-core",

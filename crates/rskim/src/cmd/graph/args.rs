@@ -1,0 +1,224 @@
+//! The closed grammar for `skim graph`.
+
+use std::path::Path;
+
+use super::super::search::args::{MAX_LIMIT, UsageError, is_bare_identifier, parse_number};
+use super::super::search::scan::MAX_NAME_BYTES;
+use super::complete::MAX_REREAD_CANDIDATES_PER_FILE;
+use super::walk::MAX_CHAINS_COUNTED;
+
+const DEFAULT_DEPTH: usize = 1;
+pub(super) const MAX_DEPTH: usize = 3;
+const DEFAULT_LIMIT: usize = 100;
+
+pub(super) const COMPLETE_RULE: &str = concat!(
+    "complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. ",
+    "A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. ",
+    "A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. ",
+    "An admitted code file is a file in the universe whose language has a call grammar. ",
+    "Other files and universe left-out files are outside complete."
+);
+
+#[derive(Debug)]
+pub(super) enum Action<'a> {
+    Help,
+    Callers(CallerFlags<'a>),
+    Path(PathFlags<'a>),
+}
+
+#[derive(Debug)]
+pub(super) struct CallerFlags<'a> {
+    pub(super) name: &'a str,
+    pub(super) depth: usize,
+    pub(super) limit: usize,
+    pub(super) offset: u32,
+    pub(super) root: Option<&'a Path>,
+    pub(super) json: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct PathFlags<'a> {
+    pub(super) from: &'a str,
+    pub(super) to: &'a str,
+    pub(super) root: Option<&'a Path>,
+    pub(super) json: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Callers,
+    Path,
+}
+
+pub(super) fn parse_flags(args: &[String]) -> Result<Action<'_>, UsageError> {
+    let Some((op, rest)) = args.split_first() else {
+        return Ok(Action::Help);
+    };
+    match op.as_str() {
+        "-h" | "--help" => Ok(Action::Help),
+        "callers" => parse_query(Operation::Callers, rest),
+        "path" => parse_query(Operation::Path, rest),
+        _ => Err(UsageError::new("unknown operation; run skim graph --help")),
+    }
+}
+
+fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError> {
+    let mut args = args.iter().map(String::as_str);
+    let mut flags_open = true;
+    let mut first = None;
+    let mut second = None;
+    let mut depth = DEFAULT_DEPTH;
+    let mut limit = DEFAULT_LIMIT;
+    let mut offset = 0;
+    let mut root = None;
+    let mut json = false;
+
+    while let Some(arg) = args.next() {
+        if !flags_open || !arg.starts_with('-') {
+            match (op, first, second) {
+                (_, None, _) => first = Some(parse_name(arg)?),
+                (Operation::Callers, _, _) => {
+                    return Err(UsageError::new("callers takes one NAME"));
+                }
+                (Operation::Path, _, None) => second = Some(parse_name(arg)?),
+                (Operation::Path, _, Some(_)) => {
+                    return Err(UsageError::new("path takes two names: A B"));
+                }
+            }
+            continue;
+        }
+        match arg {
+            "--" => flags_open = false,
+            "-h" | "--help" => return Ok(Action::Help),
+            "--json" => json = true,
+            _ => {
+                let (flag, attached) = arg
+                    .split_once('=')
+                    .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+                let mut value = || {
+                    attached
+                        .or_else(|| args.next().filter(|v| !v.starts_with("--") && *v != "-h"))
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| UsageError::new(format!("{flag} needs a value")))
+                };
+                // Each bound fits the destination integer type.
+                match flag {
+                    "--depth" | "--limit" | "--offset" if op == Operation::Path => {
+                        return Err(UsageError::new(format!("{flag} does not apply to path")));
+                    }
+                    "--depth" => {
+                        depth = parse_number(flag, value()?, 1, MAX_DEPTH as u64)? as usize
+                    }
+                    "--limit" => {
+                        limit = parse_number(flag, value()?, 1, MAX_LIMIT as u64)? as usize
+                    }
+                    "--offset" => offset = parse_number(flag, value()?, 0, u32::MAX.into())? as u32,
+                    "--root" => root = Some(Path::new(value()?)),
+                    "--json" | "--help" | "-h" => {
+                        return Err(UsageError::new(format!("{flag} takes no value")));
+                    }
+                    _ => {
+                        return Err(UsageError::new(format!(
+                            "unknown flag {flag:?}; run skim graph --help"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    match op {
+        Operation::Callers => Ok(Action::Callers(CallerFlags {
+            name: first.ok_or_else(|| UsageError::new("callers needs one NAME"))?,
+            depth,
+            limit,
+            offset,
+            root,
+            json,
+        })),
+        Operation::Path => {
+            let (Some(from), Some(to)) = (first, second) else {
+                return Err(UsageError::new("path needs two names: A B"));
+            };
+            if from == to {
+                // A bare identifier can contain $, but cannot contain a quote.
+                let quote = if from.contains('$') { "'" } else { "" };
+                return Err(UsageError::new(format!(
+                    "path needs two different names; run skim graph callers {quote}{from}{quote} --depth {MAX_DEPTH}"
+                )));
+            }
+            Ok(Action::Path(PathFlags {
+                from,
+                to,
+                root,
+                json,
+            }))
+        }
+    }
+}
+
+fn parse_name(name: &str) -> Result<&str, UsageError> {
+    if name.ends_with('!') {
+        return Err(UsageError::new(
+            "drop the ! from NAME; macro calls are listed with namespace macro",
+        ));
+    }
+    if name.len() > MAX_NAME_BYTES || !is_bare_identifier(name) {
+        return Err(UsageError::new(format!(
+            "NAME must be a bare identifier of at most {MAX_NAME_BYTES} bytes"
+        )));
+    }
+    Ok(name)
+}
+
+pub(super) fn help_text() -> String {
+    let max_offset = u32::MAX;
+    format!(
+        "\
+skim graph — Find calls by name
+
+USAGE:
+    skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+    skim graph path A B [--json] [--root DIR]
+    skim graph -h | --help
+
+OPERATIONS:
+    callers NAME  List calls of NAME.
+    path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
+                  Ties go to the first sequence of (path, line) pairs from A. Skim counts up to {MAX_CHAINS_COUNTED} shortest chains in total.
+
+FLAGS (--depth, --limit and --offset apply only to callers):
+    --depth N     Walk 1 to {MAX_DEPTH} hops (default {DEFAULT_DEPTH}).
+    --limit N     List 1 to {MAX_LIMIT} edges (default {DEFAULT_LIMIT}).
+    --offset N    Skip 0 to {max_offset} edges (default 0).
+    --json        Print one JSON object.
+    --root DIR    Set the root. A subfolder covers that subtree only.
+    -h, --help    Show this help.
+    --            End flags.
+
+NAME is a bare identifier of at most {MAX_NAME_BYTES} bytes. Omit ! for macro names.
+Constructor calls (new, object creation) count as calls.
+A call between files is name_only. Skim does not resolve imports or types.
+Skim skips qualified C++ calls such as ns::f() and template calls such as f<int>().
+Skim also skips scoped Java constructors such as new a.B() and C# generic calls such as F<int>().
+These forms are outside complete.
+Skim includes tracked hidden and secret-bearing files. Their lines can print.
+Universe left-out files are counted separately.
+
+Read complete in the JSON; the text view prints it as the last stdout line.
+{COMPLETE_RULE}
+A re-read checks at most {MAX_REREAD_CANDIDATES_PER_FILE} overlap candidates per file.
+Above that bound, Skim counts the file as a match and reports the file count.
+File counts that do not balance also make complete false.
+
+EXIT CODES:
+    0    Found a call or chain, or showed help.
+    1    No call or chain found. Check complete.
+    2    Usage error, invalid root, unreadable repository, or Skim cannot write the result.
+    141  The stdout pipe closed (Unix)."
+    )
+}
+
+#[cfg(test)]
+#[path = "args_tests.rs"]
+#[allow(clippy::unwrap_used)]
+mod tests;

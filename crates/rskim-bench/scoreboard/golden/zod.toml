@@ -405,6 +405,68 @@ calls = [
 split = "exact"
 origin = "curated"
 
+# Callers from whole-word git grep and a hand read at bbc68f99.
+# Class A files hold two matches for the names in G02, three for G03 and four for G04.
+[[graph]]
+id = "zod-G02"
+op = "callers"
+query = "getEnumValues"
+namespace = "fn"
+depth = 2
+complete = false
+exit = 0
+edges = [
+    { key = { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 156, column = 17, callee = "getEnumValues", family = "javascript", namespace = "fn" }, holder = { name = "enumProcessor", first_line = 154, last_line = 161, callable = true } },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 3223, column = 22, callee = "getEnumValues", family = "javascript", namespace = "fn" }, holder = { name = "$ZodEnum", first_line = 3220, last_line = 3248, callable = false } },
+    { key = { hop = 2, path = "packages/zod/src/v4/classic/schemas.ts", line = 1934, column = 66, callee = "enumProcessor", family = "javascript", namespace = "fn" }, holder = { name = "ZodEnum", first_line = 1931, last_line = 1970, callable = false } },
+]
+
+[[graph]]
+id = "zod-G03"
+op = "callers"
+query = "handleIntersectionResults"
+namespace = "fn"
+depth = 2
+complete = false
+exit = 0
+edges = [
+    { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2486, column = 17, callee = "handleIntersectionResults", family = "javascript", namespace = "fn" }, holder = { name = "$ZodIntersection", first_line = 2473, last_line = 2493, callable = false }, def_line = 2553 },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2490, column = 13, callee = "handleIntersectionResults", family = "javascript", namespace = "fn" }, holder = { name = "$ZodIntersection", first_line = 2473, last_line = 2493, callable = false }, def_line = 2553 },
+]
+
+[[graph]]
+id = "zod-G04"
+op = "callers"
+query = "mergeValues"
+namespace = "fn"
+depth = 1
+complete = false
+exit = 0
+edges = [
+    { key = { hop = 1, path = "packages/zod/src/v3/types.ts", line = 3253, column = 26, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "mergeValues", first_line = 3241, last_line = 3285, callable = true }, def_line = 3241 },
+    { key = { hop = 1, path = "packages/zod/src/v3/types.ts", line = 3270, column = 26, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "mergeValues", first_line = 3241, last_line = 3285, callable = true }, def_line = 3241 },
+    { key = { hop = 1, path = "packages/zod/src/v3/types.ts", line = 3302, column = 21, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "_parse", first_line = 3292, last_line = 3345, callable = true }, def_line = 3241 },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2514, column = 26, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "mergeValues", first_line = 2495, last_line = 2551, callable = true }, def_line = 2495 },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2535, column = 26, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "mergeValues", first_line = 2495, last_line = 2551, callable = true }, def_line = 2495 },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2589, column = 17, callee = "mergeValues", family = "javascript", namespace = "fn" }, holder = { name = "handleIntersectionResults", first_line = 2553, last_line = 2597, callable = true }, def_line = 2495 },
+]
+
+# Path from whole-word git grep and a hand read at bbc68f99.
+# G02 supplies the reverse closure. Class A files match both expanded names.
+[[graph]]
+id = "zod-G05"
+op = "path"
+query = "ZodEnum"
+target = "getEnumValues"
+complete = false
+exit = 0
+chains = [
+  [
+    { key = { hop = 2, path = "packages/zod/src/v4/classic/schemas.ts", line = 1934, column = 66, callee = "enumProcessor", family = "javascript", namespace = "fn" }, holder = { name = "ZodEnum", first_line = 1931, last_line = 1970, callable = false } },
+    { key = { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 156, column = 17, callee = "getEnumValues", family = "javascript", namespace = "fn" }, holder = { name = "enumProcessor", first_line = 154, last_line = 161, callable = true } },
+  ],
+]
+
 # Plain-word queries with the files that hold the answer. The relevance regex was
 # written from the source before any skim run.
 [[concept]]

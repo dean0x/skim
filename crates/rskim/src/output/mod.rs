@@ -152,6 +152,24 @@ pub(crate) fn escape_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Select the singular form for a count of one. Use the plural for all other counts.
+pub(crate) fn counted_form<'a>(is_one: bool, one: &'a str, many: &'a str) -> &'a str {
+    if is_one { one } else { many }
+}
+
+/// The text of a stored line as output prints it. A match line drops its
+/// leading blanks; a context line keeps them. A clipped line ends with the
+/// number of bytes cut.
+pub(crate) fn shown_text(text: &str, truncated_bytes: u32, trim: bool) -> String {
+    let body = if trim { text.trim_start() } else { text };
+    let mut shown = escape_text(body).into_owned();
+    if truncated_bytes > 0 {
+        let unit = counted_form(truncated_bytes == 1, "byte", "bytes");
+        shown.push_str(&format!("…[+{truncated_bytes} {unit}]"));
+    }
+    shown
+}
+
 // ============================================================================
 // ParseResult<T> — three-tier parse degradation
 // ============================================================================
@@ -2417,6 +2435,14 @@ impl FilterTransparencyHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_text_preserves_context_indent_and_discloses_clipping() {
+        assert_eq!(shown_text("  match\t ", 0, true), "match\t ");
+        assert_eq!(shown_text("  context\t ", 0, false), "  context\t ");
+        assert_eq!(shown_text("  λ\u{1b}[2J", 1, true), "λ\\x1B[2J…[+1 byte]");
+        assert_eq!(shown_text("  λ\u{1b}[2J", 7, true), "λ\\x1B[2J…[+7 bytes]");
+    }
 
     #[test]
     fn output_limit_is_strict_and_stays_at_29000_characters() {

@@ -21,6 +21,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::scoreboard::MAX_PAGES;
+use crate::scoreboard::graph::{self, GraphEntry};
 use crate::scoreboard::oracle::{
     LangFilter, LexicalQuery, LineMode, LineQuery, PathFilter, ground_truth, is_case_insensitive,
     line_truth,
@@ -565,11 +566,13 @@ pub struct GoldenFile {
     pub stakes: Vec<StakesEntry>,
     #[serde(default, rename = "lookup")]
     pub lookups: Vec<LookupEntry>,
+    #[serde(default, rename = "graph")]
+    pub graphs: Vec<GraphEntry>,
 }
 
 impl GoldenFile {
     /// Every `(id, kind)`, in file order within each kind (ident, concept,
-    /// lexical, pagination, prefix, refs, clash, stakes, lookup).
+    /// lexical, pagination, prefix, refs, clash, stakes, lookup, graph).
     pub fn ids(&self) -> impl Iterator<Item = (&str, EntryKind)> {
         let idents = self
             .idents
@@ -613,6 +616,7 @@ impl GoldenFile {
                     .iter()
                     .map(|e| (e.id.as_str(), EntryKind::Lookup)),
             )
+            .chain(self.graphs.iter().map(|e| (e.id.as_str(), e.kind())))
     }
 
     /// The kind of the entry with `id`.
@@ -826,7 +830,8 @@ impl Violations {
 /// [`STAKES_FLAGS`] and none the runner sets itself, reads as a regex-oracle
 /// query (or, for `exit = 2`, as a query the search rejects), pairs `-l` with
 /// `expect = "files"` and `-c` with `expect = "counts"`, and has `exit`
-/// exactly when `expect = "exit"`, and that `exit` is 0, 1 or 2; every ledger
+/// exactly when `expect = "exit"`, and that `exit` is 0, 1 or 2; a `[[graph]]`
+/// id is `<corpus>-Gnn` and its frozen answer has a valid shape; every ledger
 /// entry names an existing id whose kind its check applies to.
 ///
 /// With the universe: every `[[ident]]` `def.path` is in it and its `def.line`
@@ -837,7 +842,8 @@ impl Violations {
 /// query, and its `def` line is one of them; every `[[clash]]` def and call
 /// line holds the query as a whole word; every `[[stakes]]` `exit = 1` has no
 /// matching line, and every `exit = 0` and every `lines`, `files` or `counts`
-/// entry has at least one (an empty oracle answer would pass any output).
+/// entry has at least one (an empty oracle answer would pass any output);
+/// each frozen graph edge names an oracle call and its innermost holder.
 pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<IntegrityViolation> {
     let mut v = Violations(Vec::new());
 
@@ -882,6 +888,9 @@ pub fn check_integrity(golden: &GoldenFile, ctx: &IntegrityContext<'_>) -> Vec<I
     for e in &golden.lookups {
         v.entry_err(&e.id, check_lookup(e, ctx.universe));
     }
+    for e in &golden.graphs {
+        v.entry_err(&e.id, graph::check_integrity(e, ctx.universe));
+    }
     check_ledger(golden, ctx.ledger, &mut v);
 
     v.0
@@ -896,12 +905,18 @@ fn check_ids(golden: &GoldenFile, corpus: &str, v: &mut Violations) {
             v.entry(id, format!("id must start with {prefix:?}"));
             continue;
         };
-        if kind == EntryKind::Lookup
-            && !matches!(suffix.as_bytes(), [b'U', b'0'..=b'9', b'0'..=b'9'])
-        {
+        let (letter, label) = match kind {
+            EntryKind::Lookup => (b'U', "lookup"),
+            EntryKind::Graph | EntryKind::GraphPath => (b'G', "graph"),
+            _ => continue,
+        };
+        if !matches!(suffix.as_bytes(), [first, b'0'..=b'9', b'0'..=b'9'] if *first == letter) {
             v.entry(
                 id,
-                format!("lookup id must match {prefix}Uxx (two ASCII digits)"),
+                format!(
+                    "{label} id must match {prefix}{}xx (two ASCII digits)",
+                    char::from(letter)
+                ),
             );
         }
     }

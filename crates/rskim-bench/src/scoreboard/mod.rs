@@ -54,6 +54,10 @@ pub mod fmt;
 pub mod gate;
 pub mod golden;
 pub mod golden_gen;
+pub mod graph;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test assertions")]
+mod graph_tests;
 pub mod metrics;
 pub mod oracle;
 pub mod pipeline;

@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "golden_sha256": "4e3e84703fbaa91bcddc5c749d6ad7ae7769f4f193172476b22659531c278a4d",
+  "golden_sha256": "a9ef1b649e6db40ce24d952b9cf819e99514b18ef749bb56a1eff84f659adbc0",
   "corpora": {
     "flask": {
       "commit": "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392",
-      "golden_sha256": "994d6fa105d9848f8a74c4931e98f57fc9b0a7798a38e4ce465dcf2fde7906eb",
+      "golden_sha256": "db81876198088e0f55d1c158c6feb0a12c46e3a4ea5493e08a612521c5086c60",
       "hard": {
         "flask-C01": {
           "lexical.precision": "pass",
@@ -130,6 +130,27 @@
           "lexical.silent_fn": "pass",
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
+        },
+        "flask-G02": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "flask-G03": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "flask-G04": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "flask-G05": {
+          "graph.path_valid": "pass"
         },
         "flask-I01": {
           "ident.def_first": "pass",
@@ -588,7 +609,12 @@
         "cost.bytes_parsed_median": 166616.0,
         "cost.bytes_read_median": 1459139.0,
         "cost.files_parsed_median": 6.0,
+        "cost.graph_bytes_parsed": 589852.0,
+        "cost.graph_files_parsed": 84.0,
         "coverage.tracked_text": 1.0,
+        "graph.assigned_share": 0.1364,
+        "graph.edge_precision.python": 1.0,
+        "graph.true_precision": 1.0,
         "ident.anchor_eq_def": 0.5769,
         "ident.def_line_in_snippet": 1.0,
         "ident.def_top1": 1.0,
@@ -605,7 +631,7 @@
     },
     "ripgrep": {
       "commit": "4519153e5e461527f4bca45b042fff45c4ec6fb9",
-      "golden_sha256": "cff418fde4e783b0cc1ed8a63ebd988a75cf2e3cf26488a6be41e586cb4e379f",
+      "golden_sha256": "10d5eb55fee09994e943d7ff4f09974cdbd908b33875f8da2caaf4b67d22ce7c",
       "hard": {
         "ripgrep-C01": {
           "lexical.precision": "pass",
@@ -738,6 +764,27 @@
           "lexical.silent_fn": "pass",
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
+        },
+        "ripgrep-G02": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "ripgrep-G03": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "ripgrep-G04": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "ripgrep-G05": {
+          "graph.path_valid": "pass"
         },
         "ripgrep-I01": {
           "ident.def_first": "pass",
@@ -1173,7 +1220,12 @@
         "cost.bytes_parsed_median": 356857.0,
         "cost.bytes_read_median": 3110670.0,
         "cost.files_parsed_median": 9.0,
+        "cost.graph_bytes_parsed": 1769140.0,
+        "cost.graph_files_parsed": 103.0,
         "coverage.tracked_text": 1.0,
+        "graph.assigned_share": 0.6364,
+        "graph.edge_precision.rust": 1.0,
+        "graph.true_precision": 1.0,
         "ident.anchor_eq_def": 0.5652,
         "ident.def_line_in_snippet": 1.0,
         "ident.def_top1": 1.0,
@@ -1190,7 +1242,7 @@
     },
     "skim": {
       "commit": "b8a0a79463382347820f1c2572bde37b68e87c76",
-      "golden_sha256": "c30ce8c5d8b71b135e4847b9c446182645eeceead171c37b68df600dec3781e6",
+      "golden_sha256": "e24ec02f2019721733b9f2e9091f71addcea3070fbb8c5d51d8599550968f4cc",
       "hard": {
         "skim-C01": {
           "lexical.precision": "pass",
@@ -1342,6 +1394,27 @@
           "lexical.silent_fn": "pass",
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
+        },
+        "skim-G03": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "skim-G04": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "skim-G05": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "skim-G06": {
+          "graph.path_valid": "pass"
         },
         "skim-I01": {
           "ident.def_first": "pass",
@@ -1840,7 +1913,12 @@
         "cost.bytes_parsed_median": 929183.0,
         "cost.bytes_read_median": 17446132.0,
         "cost.files_parsed_median": 15.0,
+        "cost.graph_bytes_parsed": 13558087.0,
+        "cost.graph_files_parsed": 630.0,
         "coverage.tracked_text": 1.0,
+        "graph.assigned_share": 0.2963,
+        "graph.edge_precision.rust": 1.0,
+        "graph.true_precision": 1.0,
         "ident.anchor_eq_def": 0.4667,
         "ident.def_line_in_snippet": 1.0,
         "ident.def_top1": 1.0,
@@ -1857,7 +1935,7 @@
     },
     "zod": {
       "commit": "bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5",
-      "golden_sha256": "8b658e31e398d92b0e4c9109954101084d40f78aec380e4a9cc53c836752530c",
+      "golden_sha256": "a2976451fdfbe247fc56dc14eebb952941931ca8ebea1f19e09b0f1b03fe7f43",
       "hard": {
         "zod-C01": {
           "lexical.precision": "pass",
@@ -1983,6 +2061,27 @@
           "lexical.silent_fn": "pass",
           "order.score_monotone": "pass",
           "results.unique_paths": "pass"
+        },
+        "zod-G02": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "zod-G03": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "zod-G04": {
+          "graph.accounted": "pass",
+          "graph.callers_recall": "pass",
+          "graph.exit": "pass",
+          "graph.kind_right": "pass"
+        },
+        "zod-G05": {
+          "graph.path_valid": "pass"
         },
         "zod-I01": {
           "ident.def_first": "pass",
@@ -2434,7 +2533,12 @@
         "cost.bytes_parsed_median": 524037.0,
         "cost.bytes_read_median": 4511149.0,
         "cost.files_parsed_median": 17.0,
+        "cost.graph_bytes_parsed": 2419582.0,
+        "cost.graph_files_parsed": 410.0,
         "coverage.tracked_text": 1.0,
+        "graph.assigned_share": 0.7273,
+        "graph.edge_precision.typescript": 1.0,
+        "graph.true_precision": 1.0,
         "ident.anchor_eq_def": 0.48,
         "ident.def_line_in_snippet": 1.0,
         "ident.def_top1": 1.0,
@@ -2468,7 +2572,14 @@
     "cost.bytes_parsed_median": 399340.0,
     "cost.bytes_read_median": 3110670.0,
     "cost.files_parsed_median": 11.0,
+    "cost.graph_bytes_parsed": 1769140.0,
+    "cost.graph_files_parsed": 103.0,
     "coverage.tracked_text": 1.0,
+    "graph.assigned_share": 0.3662,
+    "graph.edge_precision.python": 1.0,
+    "graph.edge_precision.rust": 1.0,
+    "graph.edge_precision.typescript": 1.0,
+    "graph.true_precision": 1.0,
     "ident.anchor_eq_def": 0.5192,
     "ident.def_line_in_snippet": 1.0,
     "ident.def_top1": 1.0,

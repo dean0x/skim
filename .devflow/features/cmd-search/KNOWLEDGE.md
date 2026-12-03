@@ -20,8 +20,8 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-02
-version: 12
+updated: 2026-12-03
+version: 13
 ---
 
 # Search CLI (skim search subcommand, the scan engine)
@@ -72,13 +72,12 @@ version: 12
   only reads the record.
 - **KB-AP-3** Do not treat a name that is missing from the declaration scan as absent when `DeclScan.truncated` is true.
   The file gets the `walk_cap` reason under `unlabelled`.
-- **KB-AP-4** Use only two stderr forms: `skim search: <message>` (always on) and `skim search [debug]: <message>` (only
-  with `SKIM_DEBUG=1`, through `crate::debug_log!`). Add no sub-qualifier. The one exception is the shared elision
-  marker (`[skim] lines elided beyond N of M — ...`) that `output::elision_marker_with_remedy` gives a bound that hides
-  lines.
+- **KB-AP-4** Use `skim search: <message>` for search notices and `skim search [debug]: <message>` for search debug output. Add no sub-qualifier. Keep the shared walk-error prefix and elision marker (see The Universe and Output).
 
 - **KB-AP-5** Do not open, read or write a file in search code with `std::fs` calls of your own. Go through `safe_fs`.
   A private copy drops one of the checks (link, FIFO, size, temp name, mode) and the shared tests do not cover it.
+- **KB-INV-12** Use the shared root and line-text helpers in search and graph. Give each command its own root phrases.
+- **KB-AP-6** Do not let a debug write abort a walk. Use the shared best-effort stderr writer.
 
 ## Overview
 
@@ -102,7 +101,7 @@ of stdout closed the pipe (`pipe_closed_exit`).
 
 | Module | Job |
 |---|---|
-| `mod.rs` | The only module that does I/O. `run`, `resolve_scan_root`, `build_query`, `search`, `emit`. |
+| `mod.rs` | Command entry and output. `run`, `build_query`, `search`, `emit`. |
 | `args.rs` | `parse_flags`, `SearchAction`, `QueryFlags`, `QueryShape`, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`, `is_bare_identifier`. |
 | `filter.rs` | `PathFilter`: the `-g` and `-t` filters, with the rules of `rg` from the `ignore` crate. |
 | `universe.rs` | `list_universe`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
@@ -112,21 +111,22 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: the role of each hit. |
 | `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`: the rank order of both views. |
 | `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. Pure: it reads no file and writes no stream. |
-| `gitdir.rs` | `RootRules`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
+| `gitdir.rs` | `RootRules`, `RootWords`, `resolve_scan_root`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
 | `hooks.rs` | Removal of the search git hooks that skim 2.x wrote. |
 | `legacy_cache.rs` | Removal of the index data that skim 2.x cached. |
 
 `mod.rs` gives `args`, `gitdir`, `matcher`, `roles`, `scan` and `universe` visibility within `crate::cmd`.
 Sibling commands under `crate::cmd` can reuse these `pub(in crate::cmd)` items without a copy:
 
-- `args`: `USAGE_EXIT_CODE`, `UsageError`, `parse_number`, `is_bare_identifier`.
-- `gitdir`: `RootRules`, `RootRules::from_env()`, `Repository` and `Repository::top`, `RepoLookup`, `lookup_repository`.
+- `args`: `USAGE_EXIT_CODE`, `MAX_LIMIT`, `UsageError::{new,message}`, `parse_number`, `is_bare_identifier`, `wants_json`.
+- `gitdir`: `RootRules`, `RootWords`, `ScanRoot`, `resolve_scan_root`, `Repository`, `Repository::top`, `RepoLookup` and `lookup_repository`.
   `RootRules::from_env()` is the only production constructor. `lookup_repository` canonicalizes the root before the
   walk and returns `RepoLookup::Unresolved` if it cannot resolve the path.
 - `matcher`: `PatternKind`, `CaseMode`, `MatcherSpec` and its `pattern`, `kind`, `case` and `word` fields,
   `MatcherError`, `Matcher`, `Matcher::new` and `Matcher::is_match`.
-- `roles`: `Unlabelled` and `CallShape`.
-- `scan`: `MAX_SCAN_THREADS`, `LINE_WIDTH_CAP`, `PER_FILE_PARSE_CAP`, `MAX_NAME_BYTES`, `digest`, `call_fits_definition`.
+- `roles`: `Unlabelled`, `Unlabelled::key`, `CallShape`, `Labels`, `CallSites`, `CallSite`, `GraphDeclaration`, `has_call_grammar` and `unique_callable_declaration`.
+- `scan`: `MAX_SCAN_THREADS`, `LINE_WIDTH_CAP`, `PER_FILE_PARSE_CAP`, `MAX_NAME_BYTES`, `pool_threads`, `digest`, `clip_line` and `call_fits_definition`.
+  Graph uses these shared owners. Its read and output contracts are in [cmd-graph](../cmd-graph/KNOWLEDGE.md).
 - `universe`: `LeftOut` and `LeftOut::key`, `LeftOutCounts` and its `add` and `iter` methods, `Candidate` and
   `Candidate::rel`, `Listing` and its `candidates` and `left_out` fields, `UniverseError`, `list_universe_with`,
   `Read`, `Containment` and its `new` and `read` methods. Use only `Containment::read` to read a candidate.
@@ -163,9 +163,9 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 
 1. `args::parse_flags` gives `Help`, `Removed(message)` or `Query(flags)`. A parse error is `fail`: exit 2, the message on
    stderr, and with `--json` the `{"error": …}` object on stdout.
-2. `resolve_scan_root`: with `--root` the folder must exist. Without it the root is the repository that holds the current
-   folder, found by `gitdir::discover_project_root_with` under `RootRules`; outside a repository it is the current folder
-   alone. A notice on stderr names the root when it is not the current folder. The current folder `/` needs `--root /`.
+2. `gitdir::resolve_scan_root` takes the canonical current folder, optional `--root`, `RootRules` and `SEARCH_ROOT_WORDS`.
+   The explicit folder must exist. Without it, `walk_up` selects the repository root or the current folder alone.
+   A notice on stderr names an implicit repository root when it differs from the current folder. The current folder `/` needs `--root /`.
 3. `search`: `build_query` (compile the matcher, under the regex size limits), `PathFilter::new`, `universe::list_universe`,
    `listing.retain(filter)`, `scan::count` (phase A), then `label()` for the lines view or `into_counts()` for `-l` and
    `-c`, then `render::render`. Per-stage timings go through `crate::debug_log!`.
@@ -194,6 +194,8 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   `UniverseError::Repository` when a repository holds the root but its state cannot be read (a `.git` entry that
   cannot be examined, a pointer or git directory that cannot be read, no readable `HEAD` file): exit 2, with
   `{"error":…}` on stdout under `--json`. A tracked file never leaves the answer with no count.
+  `walk_entries` counts an unreadable entry even if stderr is closed. With debug on, it attempts a write with the exact
+  prefix `skim [debug]: walk error: ` and the quoted error. It uses `write_line_to_stderr`, as do startup and `debug_log!`.
 
 ## Scan (`scan.rs`)
 
@@ -262,14 +264,18 @@ A Rust macro argument is a flat token tree with no call node. There `is_macro_ar
 **Identifier-view call assignment** is narrower than the `call` role. It applies to Rust, TypeScript, JavaScript, Python and Go only.
 The file must have exactly one definition-role line, its retained definition record, and exactly one declaration of the name.
 The callee text must equal that name byte for byte, and the declaration must be callable.
-`roles.rs` uses `decide_call_shape` for the shared shape decision. It returns `Plain`, `OwnMember` or `Other`.
-`scan.rs` uses `call_fits_definition` for both shape fit and the import rule.
-A plain call needs a non-method and no import-role line for the name in the file.
-A `self.`, `this.` or `Self::` call needs a method. An import does not prevent a method assignment.
-Every call match on a line must fit the same definition. `assigned_call_line` checks each match before the final import count.
-`collect_lines` uses the same predicate to check the final count. It uses `None` because the shapes passed the first check.
-Macros, macro arguments, generic calls, `Type::name` and other receivers stay not split.
-Any cut that removes the definition record clears the file's assignments. Counts cover all call lines, past the stored-line cap.
+`roles::unique_callable_declaration` takes all declarations of the name, not just the callable ones. Search and graph both use it.
+`roles::decide_call_shape` returns `Plain`, `OwnMember` or `Other` for both consumers.
+`scan::call_fits_definition(shape: CallShape, is_method: bool, imports_of_name: u64) -> bool` owns the rule in cmd-search KB-INV-5.
+A plain call needs a non-method and no import of that name. A `self.`, `this.` or `Self::` call needs a method.
+An import does not prevent a method assignment. Macros, macro arguments, generic calls, `Type::name` and other receivers do not fit.
+
+Search counts import-role lines. `assigned_call_line` collects a distinct shape mask for all call matches on a line.
+A different callee name rejects the line. `collect_lines` counts each eligible line in `call_shape_counts` before the stored-line quota check.
+After the file scan, `collect_lines` uses the final import count to test the shapes with the shared predicate.
+It counts a mask only if all its shapes fit. Thus the clash note includes lines with no stored record.
+Graph counts import identifier occurrences by name. It tests each site, so a mixed-shape line can give one assigned edge but no search assignment.
+Any cut that removes the definition record clears the file's assignments.
 There is no scope or container check: another class or impl in the file, or an unseen local name, can make the assignment wrong.
 
 **Word-view name links** use `name_holds_word`: whole tokens, compared with `eq_ignore_ascii_case`.
@@ -279,6 +285,27 @@ Callable kinds include Rust functions and signatures; TS/JS functions, generator
 Python functions; Go functions and methods; and function or method kinds in other languages. Fields, variants and type aliases do not count.
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.
+
+### Graph call sites
+
+`has_call_grammar` tests whether `call_kinds` has an entry for the extension-selected language.
+`Labels::for_graph` selects the grammar variant and collects declarations without the search classifier or name index.
+Pass the same source to `Labels::call_sites`. Other label variants return `WalkCap`, not an empty `Complete` result.
+One top-down cursor walk collects calls and import identifiers. It tracks open declarations to find the holder of each call.
+
+A `CallSite` has a callee byte range, a one-based line, a zero-based byte column, and a shape.
+It also has flags for macro namespace, macro argument and import context. Its optional holder indexes the returned declarations.
+`Complete` keeps those sites and declarations. It counts import identifiers by exact name in `import_names`.
+`long_names` and `long_import_names` count separate omissions. `syntax_error` reports a recovered tree without discarding formed calls.
+`CallCap` means the site count would exceed the cap. `WalkCap` means the walk cannot provide complete coverage. Neither returns partial data.
+
+`graph_walk_and_shared_shape_use_no_per_identifier_lookups` checks both marked regions in `roles.rs`.
+Keep per-identifier tree lookups out of the graph cursor and the shared shape decision.
+
+**TP-7 callee field evidence.** The pinned schemas mark the callee fields as required and single in the assignment grammars.
+Rust uses `function` and `macro`. Python and Go use `function`. JavaScript, TypeScript and TSX use `function` and `constructor`.
+The probe tested 59 malformed fragments. In 49 trees with syntax errors, all 30 recovered call nodes had the callee field.
+The probe found no fixture that distinguishes the field check. Keep the check and its recorded equivalence.
 
 ## Rank (`rank.rs`)
 
@@ -322,6 +349,9 @@ A file with no content match is not parsed. A file left unparsed by a bound cann
 - Bounds print notes with the remedy: `CAP_REMEDY` ("use -c or -l for every file, or narrow the pattern") and
   `CONTEXT_REMEDY` ("use a smaller -C, or narrow the pattern").
 - `--limit` and `--offset` page the files in rank order; `has_more` states whether more files follow.
+- `scan::clip_line` removes a final CR and clips at a UTF-8 character boundary. It returns the count of bytes cut.
+  Pass the result to `output::shown_text`. It escapes the text, trims leading blanks only when asked and appends the byte-cut marker.
+  Search preserves context indent. Graph uses the same helpers for its usage lines (see cmd-search KB-INV-7).
 
 ## Root Discovery (`gitdir.rs`)
 
@@ -335,9 +365,12 @@ never excluded and its `.git` entry is not checked for an owner. An ancestor `.g
 user, or to `SUDO_UID`); a `.git` entry that another user owns ends the walk with `NotOwned`. A test puts a stand-in
 in `owns`. With no match the start folder is the root.
 
-`resolve_scan_root` (`mod.rs`) prints one `skim search: …` note, on the implicit and the explicit (`--root`) path, when
-the walk did not go up for a reason the user did not set: the exact count of ceiling entries read and dropped, or the
-folder whose `.git` entry another user owns. No note is printed when the root holds a `.git` entry itself.
+`gitdir::resolve_scan_root` returns `ScanRoot { path, notice }` for search and graph. Keep `walk_notice` private to this owner.
+`RootWords` supplies five phrases: `refusal`, `implicit_lead`, `not_owned`, `ceiling_reads` and `skipped`.
+It also supplies `show_path`: search uses the debug form of a path, and graph uses `quote_path`.
+Search prints the notice with a `skim search: ` prefix. The notice names an implicit repository root, a ceiling overflow or a foreign owner.
+The ceiling notice gives exact counts of entries read and dropped. A root that holds its own `.git` entry has no notice.
+For graph errors, use `UsageError::message()` with the graph prefix. The `Display` form uses the search prefix.
 
 `find_repository(root, rules)` gives the lookup of `universe.rs`: `Within` (the `Repository` top and the root prefix),
 `Outside` (no repository, or the walk stopped) or `Unresolved` (a `.git` entry that cannot be examined, an enclosing
@@ -391,16 +424,17 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
   Removing a row is a behaviour change.
 - The gate for this module is the search scoreboard. A change to a view, a role rule, a bound, the universe or an exit
   code needs the scoreboard to stay green (see `search-scoreboard`).
-- The CI filter that starts the search gate (`SEARCH_PATHS` in `.github/workflows/ci.yml`) lists `cmd/safe_fs.rs`, as do
-  the "CI" path list in the scoreboard README and the search gate paths in `CLAUDE.md`. A change to `safe_fs.rs` runs the
-  scoreboard even when it comes from an init change. Keep the three lists in step. A new shared file that search calls
-  needs a line in each.
+- `SEARCH_PATHS` includes `cmd/safe_fs.rs`, `cmd/graph/` and `cmd/registry.rs`. An init change to `safe_fs.rs` also runs the gate.
+  If search or graph adds a shared `crate::` import, check all three filter copies (see search-scoreboard KB-INV-6).
+- **cmd-search KB-AP-6:** The walk error still contributes to `left_out` if the diagnostic cannot reach stderr.
+  The real-binary test `a_closed_stderr_pipe_does_not_abort_the_debug_walk` compares the JSON result with the open-stderr result.
 - `hooks.rs` and `legacy_cache.rs` keep the old marker text and artifact names on purpose: removal must recognise what
   skim 2.x wrote.
 
 ## Key Files
 
-- `crates/rskim/src/cmd/search/mod.rs`: dispatch, `resolve_scan_root`, `emit`.
+- `crates/rskim/src/cmd/search/mod.rs`: dispatch and `emit`.
+- `crates/rskim/src/cmd/search/gitdir.rs`: `resolve_scan_root`, root notices and repository lookup.
 - `crates/rskim/src/cmd/search/args.rs`: flags, `--def` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
 - `crates/rskim/src/cmd/search/universe.rs`: the file set, `Containment`, `LeftOut`, policy A.
 - `crates/rskim/src/cmd/safe_fs.rs`: the contained read and the atomic write, shared with init guidance.
@@ -409,12 +443,12 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 - `crates/rskim/src/cmd/search/scan.rs`: phase A and phase B, `Limits`, and both bounded views of `DefBody`.
 - `crates/rskim/src/cmd/search/roles.rs`, `classifier.rs`: roles and fields.
 - `crates/rskim/src/cmd/search/rank.rs`, `render.rs`: order and output, with the `definition_answer` gate in `render.rs`.
-- `crates/rskim/src/cmd/search/gitdir.rs`: root discovery.
 - `crates/rskim/src/cmd/search/hooks.rs`, `legacy_cache.rs`: old data removal.
 - `crates/rskim/tests/cli_search.rs`, `cli_search_security.rs`, `cli_search_legacy.rs`: the real-binary tests.
 
 ## Related
 
+- [Code graph](../cmd-graph/KNOWLEDGE.md): the consumer of the root, universe, line-text and call-site rules.
 - Feature knowledge `search-scoreboard`: the gate that judges this module, and its independent oracles.
 - Feature knowledge `symbol-read`: the declaration rule that the `def` role reuses.
 - Feature knowledge `hook-binary-pinning`: the init guidance writes that share `safe_fs`.

@@ -321,6 +321,7 @@ SUBCOMMANDS:\n  \
     gh / aws / curl / wget                   Infrastructure tool compression\n  \
     find / grep / ls / rg / tree             File operation compression\n  \
     git                                      Git output compression (diff, status, log, ...)\n  \
+    graph                                    Find calls by name\n  \
     heatmap                                  Git history risk/coupling analysis\n  \
     log                                      Log output compression\n  \
     agents                                   Show detected AI agents\n  \
@@ -1510,7 +1511,7 @@ fn main() -> ExitCode {
             // Route to hook.log — never stderr in hook mode (GRANITE #361).
             cmd::hook_log::log_hook_warning(&msg);
         } else {
-            eprintln!("{msg}");
+            let _ = cmd::execution::write_line_to_stderr(&msg);
         }
     }
 
@@ -3126,6 +3127,14 @@ mod tests {
             !detect_argv0_for("stats"),
             "'stats' (meta) must not trigger argv0 dispatch"
         );
+    }
+
+    #[test]
+    fn test_detect_argv0_for_graph_meta() {
+        assert!(cmd::is_known_subcommand("graph"));
+        assert!(cmd::is_meta_subcommand("graph"));
+        assert!(!detect_argv0_for("graph"));
+        assert!(!cmd::wrapper_targets().contains(&"graph"));
     }
 
     /// "heatmap": meta subcommand, returns false.

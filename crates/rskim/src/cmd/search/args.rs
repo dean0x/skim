@@ -17,7 +17,7 @@ use super::rank::MAX_WORDS;
 pub(super) const MAX_CONTEXT: usize = 100;
 
 /// Largest `--limit` value.
-pub(super) const MAX_LIMIT: usize = 1_000_000;
+pub(in crate::cmd) const MAX_LIMIT: usize = 1_000_000;
 
 /// Most `-g` and `-t` values together.
 pub(super) const MAX_FILTERS: usize = 64;
@@ -84,12 +84,12 @@ pub(super) fn removed_flag_message(arg: &str) -> Option<String> {
 pub(in crate::cmd) struct UsageError(String);
 
 impl UsageError {
-    pub(super) fn new(message: impl Into<String>) -> Self {
+    pub(in crate::cmd) fn new(message: impl Into<String>) -> Self {
         UsageError(message.into())
     }
 
-    /// The message, without the `skim search: ` prefix.
-    pub(super) fn message(&self) -> &str {
+    /// The message without the command prefix.
+    pub(in crate::cmd) fn message(&self) -> &str {
         &self.0
     }
 }
@@ -161,7 +161,7 @@ pub(super) enum SearchAction {
 
 /// Whether the arguments ask for JSON output, whatever else is wrong with
 /// them. A usage error then prints a JSON error object.
-pub(super) fn wants_json(args: &[String]) -> bool {
+pub(in crate::cmd) fn wants_json(args: &[String]) -> bool {
     args.iter()
         .take_while(|a| a.as_str() != "--")
         .any(|a| a == "--json")

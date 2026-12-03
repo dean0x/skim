@@ -376,6 +376,19 @@ pub(crate) fn write_bytes_to_stdout(bytes: &[u8]) -> anyhow::Result<StdoutStatus
     )?)
 }
 
+/// Stream a generated view without a full copy in memory. Flush once and
+/// report a closed pipe the same way as the other stdout helpers.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn write_generated_stdout(
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<StdoutStatus> {
+    let mut handle = io::BufWriter::new(io::stdout().lock());
+    let result = write(&mut handle).and_then(|()| handle.flush());
+    // On error, do not let BufWriter's Drop try to send a partial view again.
+    let _ = handle.into_parts();
+    classify_write(result)
+}
+
 /// Write a string plus one unconditional newline to stdout — `println!("{s}")`
 /// without the panic.
 ///

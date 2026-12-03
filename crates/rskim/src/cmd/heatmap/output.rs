@@ -16,6 +16,7 @@ use super::view::{
     CARD_HINT, HeatmapView, ListCaps, MoreRemedy, Section, more_and_left_out_line, repo_name,
     text_warnings,
 };
+use crate::output::counted_form;
 
 // ============================================================================
 // JSON output
@@ -360,17 +361,12 @@ fn card_more_line(counts: CardCounts, caps: ListCaps) -> Option<String> {
 
 /// `"N more <noun>"`, with the singular noun for 1.
 fn more_items(n: usize, one: &str, many: &str) -> String {
-    format!("{n} more {}", noun(n, one, many))
+    format!("{n} more {}", counted_form(n == 1, one, many))
 }
 
 /// `"N <noun>"`, with the singular noun for 1.
 fn items(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", noun(n, one, many))
-}
-
-/// `one` for 1, else `many`.
-fn noun<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
-    if n == 1 { one } else { many }
+    format!("{n} {}", counted_form(n == 1, one, many))
 }
 
 // ============================================================================
