@@ -244,21 +244,30 @@ function runLauncher({ dir, launcher }, args = [], extraEnv = {}) {
   return result;
 }
 
-function assertMissingPackage(result) {
+function assertMissingPackage(result, version = FIXTURE_VERSION) {
   const platform = `${process.platform}-${process.arch}`;
   const packageNames = PLATFORM_PACKAGES.filter(pkg => pkg === `cli-${platform}` || pkg === `cli-${platform}-musl`);
-  const lines = result.stderr.trimEnd().split(/\r?\n/);
+  const lines = result.stderr.split(/\r?\n/);
   assert.strictEqual(result.status, 1);
   assert.strictEqual(result.stdout, '');
-  assert.strictEqual(lines.length, 3, result.stderr);
-  assert.ok(packageNames.some(pkg => lines[0] === `skim: the platform package @rskim/${pkg}@${FIXTURE_VERSION} is not installed.`), lines[0]);
+  assert.strictEqual(lines.length, 4, result.stderr);
+  assert.ok(packageNames.some(pkg => lines[0] === `skim: the platform package @rskim/${pkg}@${version} is not installed.`), lines[0]);
   assert.strictEqual(lines[1], 'npm can skip it when the registry does not have it yet (a few minutes after a release) or with --omit=optional.');
-  assert.strictEqual(lines[2], `Fix: npm install -g rskim@${FIXTURE_VERSION} again, or cargo install rskim.`);
+  assert.strictEqual(lines[2], `Fix: npm install -g rskim@${version} again, or cargo install rskim.`);
+  assert.strictEqual(lines[3], '');
 }
 
 function writeStub(native, body, mode = 0o755) {
   fs.writeFileSync(native, `#!/bin/sh\n${body}\n`, { mode });
 }
+
+test('Launcher reports an unknown version when package metadata is missing or invalid', () => withPackageFixture(fixture => {
+  const packageJson = path.join(fixture.dir, 'package.json');
+  fs.unlinkSync(packageJson);
+  assertMissingPackage(runLauncher(fixture), '<unknown>');
+  fs.writeFileSync(packageJson, '{"version":"1.0.0 extra"}');
+  assertMissingPackage(runLauncher(fixture), '<unknown>');
+}));
 
 test('Launcher names the missing platform package and version', () => withPackageFixture(fixture => {
   assertMissingPackage(runLauncher(fixture, ['--version']));
@@ -276,6 +285,16 @@ for (const [name, env, message] of [
     assert.strictEqual(result.stderr.trimEnd(), message);
   }));
 }
+
+test('Launcher refuses malformed depths and treats an empty depth as unset', () => withPackageFixture(fixture => {
+  for (const depth of ['abc', '-1', '1.5']) {
+    const result = runLauncher(fixture, [], { SKIM_NPM_LAUNCHER_DEPTH: depth });
+    assert.strictEqual(result.status, 1, depth);
+    assert.strictEqual(result.stdout, '', depth);
+    assert.strictEqual(result.stderr, 'skim: the npm launcher reached its depth limit of 32.\n', depth);
+  }
+  assertMissingPackage(runLauncher(fixture, [], { SKIM_NPM_LAUNCHER_DEPTH: '' }));
+}));
 
 if (process.platform === 'win32') {
   console.log('Skip Unix fallback link, shell stub, and signal tests on Windows.');
@@ -422,7 +441,17 @@ if (process.platform !== 'win32') {
     assert.strictEqual(result.stdout, '');
     assert.match(result.stderr, /^ERROR: Binary exists but cannot be executed\./);
     assert.ok(result.stderr.includes(`Path: ${fixture.native}`), result.stderr);
-    assert.match(result.stderr, /^Error: .+/m);
+    assert.match(result.stderr, /^Error: .*EACCES/m);
+    assert.match(result.stderr, /^Workaround: Install via Cargo:$/m);
+    assert.doesNotMatch(result.stderr, /C library/);
+  }));
+
+  test('Launcher gives the C library hint when the spawn returns ENOENT', () => withPackageFixture(fixture => {
+    fs.writeFileSync(fixture.native, '#!/nonexistent/interpreter\n', { mode: 0o755 });
+    const result = runLauncher(fixture);
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /^Error: .*ENOENT/m);
+    assert.match(result.stderr, /^This appears to be a C library compatibility issue\.$/m);
   }));
 }
 

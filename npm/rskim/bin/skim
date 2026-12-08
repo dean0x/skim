@@ -226,7 +226,8 @@ if (process.env.SKIM_NPM_LAUNCHER_PID === String(process.ppid)) {
   process.exit(1);
 }
 
-const depth = Number(process.env.SKIM_NPM_LAUNCHER_DEPTH ?? 0);
+const depthValue = process.env.SKIM_NPM_LAUNCHER_DEPTH || '0';
+const depth = /^\d+$/.test(depthValue) ? Number(depthValue) : MAX_LAUNCHER_DEPTH;
 if (depth >= MAX_LAUNCHER_DEPTH) {
   console.error(`skim: the npm launcher reached its depth limit of ${MAX_LAUNCHER_DEPTH}.`);
   process.exit(1);
@@ -237,7 +238,7 @@ const result = spawnSync(binaryPath, process.argv.slice(2), {
   env: {
     ...process.env,
     SKIM_NPM_LAUNCHER_PID: String(process.pid),
-    SKIM_NPM_LAUNCHER_DEPTH: String(Number.isInteger(depth) && depth >= 0 ? depth + 1 : 1),
+    SKIM_NPM_LAUNCHER_DEPTH: String(depth + 1),
   },
   stdio: 'inherit',
 });
