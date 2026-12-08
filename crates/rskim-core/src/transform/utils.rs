@@ -459,6 +459,17 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_or_unknown_source_token_drops_the_whole_export_prefix() {
+        let tree = parse_ts("export default class C {}");
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let decl = stmt.child_by_field_name("declaration").unwrap();
+        // The second token ends past EOF, inside a UTF-8 character, or after an unknown word.
+        for source in ["export", "export defaulé", "export unknown class C {}"] {
+            assert_eq!(export_prefix(decl, source), "", "{source:?}");
+        }
+    }
+
+    #[test]
     fn ambient_class_gets_export_declare() {
         let source = "export declare class K {}";
         let tree = parse_ts(source);
