@@ -347,71 +347,116 @@ pub fn elision_marker_line(
     }
 }
 
-/// Return the export words for a declaration in TypeScript or JavaScript.
-///
-/// Read anonymous source tokens before the declaration field or its ambient declaration child.
-/// Reject an error in the export statement, a missing token, or an invalid source range.
-/// Accept only `export`, `export default`, and `export declare`, in that order within each prefix.
-/// An empty prefix does not prove that the declaration is private.
-/// See `signatures::signature_start` for the view rule.
-///
-/// Make at most two parent calls. Scan each header once. Do not scan the declaration body.
-/// For D declarations or declarators and H header children per call, the scan costs O(D × H) child visits.
-#[must_use]
-pub(crate) fn export_prefix(node: Node, source: &str) -> String {
-    let Some(prefix) = export_words(node, source) else {
-        return String::new();
-    };
-    debug_assert!(!prefix.contains(['\n', '\r']));
-    prefix.to_owned()
+// BEGIN EXPORT CONTEXT
+
+#[cfg(test)]
+thread_local! {
+    static EXPORT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EXPORT_HEADER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn export_words(node: Node, source: &str) -> Option<&'static str> {
-    let parent = node.parent()?;
-    let ambient = parent.kind() == "ambient_declaration";
-    let (stmt, holder) = if ambient {
-        // The ambient wrapper has no declaration field. Its declaration is a named child, not an extra.
-        if !node.is_named() || node.is_extra() {
+/// Route export words to the declaration that owns them. An absent prefix
+/// does not prove that the declaration is private.
+#[derive(Clone, Copy)]
+pub(super) enum ExportContext<'tree> {
+    Disabled,
+    Unprefixed,
+    Declaration(&'static str),
+    Ambient(Node<'tree>, &'static str),
+}
+
+impl<'tree> ExportContext<'tree> {
+    pub(super) fn for_language(language: Language) -> Self {
+        match language {
+            Language::TypeScript | Language::JavaScript => Self::Unprefixed,
+            _ => Self::Disabled,
+        }
+    }
+
+    pub(super) fn is_enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub(super) fn prefix(self) -> &'static str {
+        match self {
+            Self::Declaration(words) => words,
+            _ => "",
+        }
+    }
+
+    /// In TypeScript and JavaScript, scan each export header once, with no
+    /// parent lookup. Route the result only to its declaration. With one
+    /// cursor scan per header and constant work per edge, the total export
+    /// work is linear in the tree size.
+    pub(super) fn for_children(
+        self,
+        node: Node<'tree>,
+        source: &str,
+    ) -> impl Fn(Node<'tree>) -> Self {
+        let fallback = match self {
+            Self::Disabled => Self::Disabled,
+            _ => Self::Unprefixed,
+        };
+        let target = if matches!(self, Self::Disabled) {
+            None
+        } else {
+            #[cfg(test)]
+            EXPORT_CHECKS.set(EXPORT_CHECKS.get() + 1);
+            match self {
+                Self::Ambient(declaration, words) => Some((declaration, Self::Declaration(words))),
+                _ if node.kind() == "export_statement" => Self::export_target(node, source),
+                _ => None,
+            }
+        };
+        move |child| match target {
+            Some((declaration, context)) if child == declaration => context,
+            _ => fallback,
+        }
+    }
+
+    /// Read the anonymous source tokens before the declaration. Reject syntax
+    /// errors, missing tokens, invalid ranges and any other token sequence.
+    fn export_target(statement: Node<'tree>, source: &str) -> Option<(Node<'tree>, Self)> {
+        if statement.has_error() {
             return None;
         }
-        (parent.parent()?, parent)
-    } else {
-        (parent, node)
-    };
-    if stmt.kind() != "export_statement" || stmt.has_error() {
-        return None;
+        let mut tokens = [(false, ""); 4];
+        let (holder, count) = collect_header_tokens(statement, source, true, &mut tokens)?;
+        let context = if holder.kind() == "ambient_declaration" {
+            let (declaration, extra) =
+                collect_header_tokens(holder, source, false, tokens.get_mut(count..)?)?;
+            Self::Ambient(declaration, prefix_words(tokens.get(..count + extra)?)?)
+        } else {
+            Self::Declaration(prefix_words(tokens.get(..count)?)?)
+        };
+        Some((holder, context))
     }
-
-    let mut tokens = [(false, ""); 4];
-    let mut count = collect_header_tokens(stmt, holder, source, true, &mut tokens)?;
-    if ambient {
-        count += collect_header_tokens(parent, node, source, false, tokens.get_mut(count..)?)?;
-    }
-    prefix_words(tokens.get(..count)?)
 }
 
-/// Read the anonymous tokens before `holder`. Use the same cursor to check its field.
-fn collect_header_tokens<'src>(
-    parent: Node,
-    holder: Node,
+/// Read the anonymous tokens up to the declaration and return that child.
+/// The ambient wrapper has no declaration field. Stop at its first named non-extra child.
+fn collect_header_tokens<'tree, 'src>(
+    node: Node<'tree>,
     source: &'src str,
     needs_declaration_field: bool,
     tokens: &mut [(bool, &'src str)],
-) -> Option<usize> {
-    let mut cursor = parent.walk();
+) -> Option<(Node<'tree>, usize)> {
+    let mut cursor = node.walk();
     if !cursor.goto_first_child() {
         return None;
     }
     let mut count = 0;
-    for _ in 0..parent.child_count() {
+    for _ in 0..node.child_count() {
+        #[cfg(test)]
+        EXPORT_HEADER_VISITS.set(EXPORT_HEADER_VISITS.get() + 1);
         let child = cursor.node();
-        if child.id() == holder.id() {
-            if needs_declaration_field && cursor.field_name() != Some("declaration") {
-                return None;
+        if child.is_named() {
+            if !child.is_extra()
+                && (!needs_declaration_field || cursor.field_name() == Some("declaration"))
+            {
+                return Some((child, count));
             }
-            return Some(count);
-        }
-        if !child.is_named() {
+        } else {
             let text = source.get(child.byte_range())?;
             *tokens.get_mut(count)? = (child.is_missing(), text);
             count += 1;
@@ -426,6 +471,14 @@ fn collect_header_tokens<'src>(
     None
 }
 
+pub(super) fn prepend_inline_prefix(prefix: &str, text: &str) -> String {
+    if prefix.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{prefix} {text}")
+    }
+}
+
 fn prefix_words(tokens: &[(bool, &str)]) -> Option<&'static str> {
     match tokens {
         [(false, "export")] => Some("export"),
@@ -434,6 +487,8 @@ fn prefix_words(tokens: &[(bool, &str)]) -> Option<&'static str> {
         _ => None,
     }
 }
+
+// END EXPORT CONTEXT
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -448,6 +503,147 @@ mod tests {
             .unwrap()
     }
 
+    fn export_work(source: &str, language: Language) -> [(usize, usize); 2] {
+        let tree = Parser::new(language).unwrap().parse(source).unwrap();
+        assert!(!tree.root_node().has_error());
+        let config = crate::TransformConfig::default();
+        let views = [
+            crate::transform::signatures::transform_signatures,
+            crate::transform::types::transform_types,
+        ];
+        views.map(|view| {
+            EXPORT_CHECKS.set(0);
+            EXPORT_HEADER_VISITS.set(0);
+            let output = view(source, &tree, language, &config).unwrap();
+            assert!(!output.is_empty());
+            (EXPORT_CHECKS.get(), EXPORT_HEADER_VISITS.get())
+        })
+    }
+
+    #[test]
+    fn export_header_work_is_linear_in_both_views() {
+        use std::fmt::Write;
+
+        const N: usize = 4_000;
+        let mut source = "@d ".repeat(N);
+        source.push_str("export const a0 = () => 1");
+        for i in 1..N {
+            write!(source, ", a{i} = () => 1").unwrap();
+        }
+        source.push_str(";\n");
+        for i in 0..N {
+            writeln!(
+                source,
+                "export function f{i}() {{}}\nexport interface I{i} {{}}"
+            )
+            .unwrap();
+        }
+
+        // N decorators, one export token and its declaration, then two
+        // children per export statement on each of the 2N following lines.
+        let limit = 5 * N + 2;
+        let [signatures, types] = export_work(&source, Language::TypeScript);
+        for (view, (_, visits)) in [("signatures", signatures), ("types", types)] {
+            assert!(
+                (1..=limit).contains(&visits),
+                "{view}: {visits} export header visits; expected 1..={limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_skips_export_work_in_both_views() {
+        let source = "pub fn f() {}\npub struct T;\n".repeat(4_000);
+        assert_eq!(export_work(&source, Language::Rust), [(0, 0); 2]);
+    }
+
+    fn blank_rust_prose(node: Node, bytes: &mut [u8], depth: usize) {
+        assert!(depth <= crate::transform::minimal::MAX_AST_DEPTH);
+        if matches!(
+            node.kind(),
+            "line_comment" | "block_comment" | "string_literal" | "raw_string_literal"
+        ) {
+            bytes[node.byte_range()].fill(b' ');
+        } else {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                blank_rust_prose(child, bytes, depth + 1);
+            }
+        }
+    }
+
+    fn forbidden_export_accessor(source: &str) -> Option<&'static str> {
+        let tree = Parser::new(Language::Rust).unwrap().parse(source).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "invalid Rust source in contract"
+        );
+        let mut bytes = source.as_bytes().to_vec();
+        blank_rust_prose(tree.root_node(), &mut bytes, 0);
+        let code: String = String::from_utf8(bytes)
+            .unwrap()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        [
+            "parent",
+            "prev_sibling",
+            "next_sibling",
+            "prev_named_sibling",
+            "next_named_sibling",
+            "child_with_descendant",
+        ]
+        .into_iter()
+        .find(|name| code.contains(&format!(".{name}(")) || code.contains(&format!("::{name}(")))
+    }
+
+    #[test]
+    fn export_accessor_guard_ignores_prose_and_cursor_moves() {
+        let allowed = r##"fn f() {
+            // node.parent()
+            /* node.prev_sibling() */
+            let _ = "node.next_sibling()";
+            let _ = r#"node.prev_named_sibling()"#;
+            cursor.goto_first_child();
+            cursor.goto_next_sibling();
+        }"##;
+        assert_eq!(forbidden_export_accessor(allowed), None);
+        assert_eq!(
+            forbidden_export_accessor("fn f() { node . /* comment */ parent (); }"),
+            Some("parent")
+        );
+    }
+
+    #[test]
+    fn export_context_uses_no_root_descending_accessors() {
+        for (name, source) in [
+            ("EXPORT", include_str!("utils.rs")),
+            ("SIGNATURE", include_str!("signatures.rs")),
+            ("TYPE", include_str!("types.rs")),
+        ] {
+            let begin = format!("// BEGIN {name} CONTEXT\n");
+            let end = format!("// END {name} CONTEXT\n");
+            let (_, rest) = source.split_once(begin.as_str()).unwrap();
+            let (region, _) = rest.split_once(end.as_str()).unwrap();
+            assert!(!region.trim().is_empty());
+            assert_eq!(
+                forbidden_export_accessor(region),
+                None,
+                "{name} context must use cursors, not root-descending accessors"
+            );
+        }
+    }
+
+    fn export_prefix(stmt: Node<'_>, path: &[Node<'_>], source: &str) -> &'static str {
+        let mut context = ExportContext::for_language(Language::TypeScript);
+        let mut parent = stmt;
+        for &child in path {
+            context = context.for_children(parent, source)(child);
+            parent = child;
+        }
+        context.prefix()
+    }
+
     #[test]
     fn export_default_value_gets_no_prefix() {
         let source = "export default (p) => 1";
@@ -455,7 +651,7 @@ mod tests {
         let stmt = tree.root_node().named_child(0).unwrap();
         let value = stmt.child_by_field_name("value").unwrap();
         assert_eq!(value.kind(), "arrow_function");
-        assert_eq!(export_prefix(value, source), "");
+        assert_eq!(export_prefix(stmt, &[value], source), "");
     }
 
     #[test]
@@ -465,7 +661,7 @@ mod tests {
         let decl = stmt.child_by_field_name("declaration").unwrap();
         // The second token ends past EOF, inside a UTF-8 character, or after an unknown word.
         for source in ["export", "export defaulé", "export unknown class C {}"] {
-            assert_eq!(export_prefix(decl, source), "", "{source:?}");
+            assert_eq!(export_prefix(stmt, &[decl], source), "", "{source:?}");
         }
     }
 
@@ -476,7 +672,10 @@ mod tests {
         let stmt = tree.root_node().named_child(0).unwrap();
         let ambient = stmt.child_by_field_name("declaration").unwrap();
         let class = ambient.named_child(0).unwrap();
-        assert_eq!(export_prefix(class, source), "export declare");
+        assert_eq!(
+            export_prefix(stmt, &[ambient, class], source),
+            "export declare"
+        );
     }
 
     #[test]
@@ -489,11 +688,15 @@ mod tests {
         let class = ambient.named_child(1).unwrap();
         assert!(comment.is_extra());
         assert_eq!(
-            export_prefix(class, source),
+            export_prefix(stmt, &[ambient, class], source),
             "export declare",
             "class prefix"
         );
-        assert_eq!(export_prefix(comment, source), "", "extra child prefix");
+        assert_eq!(
+            export_prefix(stmt, &[ambient, comment], source),
+            "",
+            "extra child prefix"
+        );
     }
 
     #[test]
@@ -504,7 +707,7 @@ mod tests {
         let stmt = tree.root_node().named_child(0).unwrap();
         let ambient = stmt.child_by_field_name("declaration").unwrap();
         let class = ambient.named_child(0).unwrap();
-        assert_eq!(export_prefix(class, source), "");
+        assert_eq!(export_prefix(stmt, &[ambient, class], source), "");
     }
 
     #[test]

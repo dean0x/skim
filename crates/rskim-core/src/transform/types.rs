@@ -7,7 +7,7 @@
 use crate::transform::minimal::MAX_AST_DEPTH;
 use crate::transform::structure::extract_markdown_headers_with_spans;
 use crate::transform::truncate::NodeSpan;
-use crate::transform::utils::{export_prefix, to_static_node_kind};
+use crate::transform::utils::{ExportContext, prepend_inline_prefix, to_static_node_kind};
 use crate::{Language, Result, SkimError, TransformConfig};
 use tree_sitter::{Node, Tree};
 
@@ -97,6 +97,7 @@ pub(crate) fn transform_types_with_spans_and_line_map(
         &node_types,
         &mut type_defs,
         0,
+        ExportContext::for_language(language),
     )?;
 
     // Type-def count over the cap: a legitimate but very large file, not an
@@ -150,15 +151,18 @@ pub(crate) fn transform_types_with_spans_and_line_map(
     Ok((texts.join("\n\n"), spans, source_line_map))
 }
 
+// BEGIN TYPE CONTEXT
+
 /// Recursively collect type definitions with node kind AND source start line.
 ///
 /// The source start line is `node.start_position().row + 1` (1-indexed).
-fn collect_type_definitions_with_kinds_and_lines(
-    node: Node,
+fn collect_type_definitions_with_kinds_and_lines<'tree>(
+    node: Node<'tree>,
     source: &str,
     node_types: &TypeNodeTypes,
     type_defs: &mut Vec<(String, &'static str, usize)>,
     depth: usize,
+    export: ExportContext<'tree>,
 ) -> Result<()> {
     // SECURITY: Prevent stack overflow from deeply nested or malicious input
     if depth > MAX_AST_DEPTH {
@@ -176,7 +180,8 @@ fn collect_type_definitions_with_kinds_and_lines(
         if is_type_reference(kind, &node) {
             return Ok(());
         }
-        if let Some(type_def) = extract_type_definition(node, source, node_types)? {
+        if let Some(text) = extract_type_definition(node, source, node_types)? {
+            let type_def = prepend_inline_prefix(export.prefix(), text);
             let static_kind = to_static_node_kind(kind);
             // 1-indexed source line where this type definition starts
             let source_start_line = node.start_position().row + 1;
@@ -185,6 +190,7 @@ fn collect_type_definitions_with_kinds_and_lines(
         return Ok(());
     }
 
+    let export_for_child = export.for_children(node, source);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_type_definitions_with_kinds_and_lines(
@@ -193,11 +199,14 @@ fn collect_type_definitions_with_kinds_and_lines(
             node_types,
             type_defs,
             depth + 1,
+            export_for_child(child),
         )?;
     }
 
     Ok(())
 }
+
+// END TYPE CONTEXT
 
 /// Check if node is a type definition
 fn is_type_node(kind: &str, node_types: &TypeNodeTypes) -> bool {
@@ -229,11 +238,11 @@ fn is_type_reference(kind: &str, node: &Node) -> bool {
 }
 
 /// Extract type definition text from node
-fn extract_type_definition(
+fn extract_type_definition<'src>(
     node: Node,
-    source: &str,
+    source: &'src str,
     node_types: &TypeNodeTypes,
-) -> Result<Option<String>> {
+) -> Result<Option<&'src str>> {
     let start = node.start_byte();
     let mut end = node.end_byte();
 
@@ -265,12 +274,7 @@ fn extract_type_definition(
         return Ok(None);
     }
 
-    let prefix = export_prefix(node, source);
-    if prefix.is_empty() {
-        Ok(Some(type_def.to_string()))
-    } else {
-        Ok(Some(format!("{prefix} {type_def}")))
-    }
+    Ok(Some(type_def))
 }
 
 /// Find class body node

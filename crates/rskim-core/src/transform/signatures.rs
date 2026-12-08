@@ -7,8 +7,11 @@
 use crate::transform::minimal::MAX_AST_DEPTH;
 use crate::transform::structure::extract_markdown_headers_with_spans;
 use crate::transform::truncate::NodeSpan;
-use crate::transform::utils::{FunctionNodeTypes, export_prefix, to_static_node_kind};
+use crate::transform::utils::{
+    ExportContext, FunctionNodeTypes, prepend_inline_prefix, to_static_node_kind,
+};
 use crate::{Language, Result, SkimError, TransformConfig};
+use std::cell::OnceCell;
 use tree_sitter::{Node, Tree};
 
 /// Maximum number of signatures to prevent memory exhaustion
@@ -97,6 +100,10 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
         &node_types,
         &mut signatures,
         0,
+        SignatureContext {
+            export: ExportContext::for_language(language),
+            declarator: None,
+        },
     )?;
 
     // Signature count over the cap: a legitimate but very large file, not an
@@ -142,16 +149,25 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
     Ok((texts.join("\n"), spans, source_line_map))
 }
 
+// BEGIN SIGNATURE CONTEXT
+
+#[derive(Clone, Copy)]
+struct SignatureContext<'tree, 'walk> {
+    export: ExportContext<'tree>,
+    declarator: Option<(usize, &'walk DeclarationKeyword<'tree>)>,
+}
+
 /// Recursively collect function/method signatures with node kind AND source start line.
 ///
 /// The source start line is the 1-indexed row where the signature text starts:
 /// the node row, or the owner row of a named function value ([`signature_start`]).
-fn collect_signatures_with_kinds_and_lines(
-    node: Node,
+fn collect_signatures_with_kinds_and_lines<'tree>(
+    node: Node<'tree>,
     source: &str,
     node_types: &SignatureNodeTypes,
     signatures: &mut Vec<(String, &'static str, usize)>,
     depth: usize,
+    context: SignatureContext<'tree, '_>,
 ) -> Result<()> {
     // SECURITY: Prevent stack overflow from deeply nested or malicious input
     if depth > MAX_AST_DEPTH {
@@ -164,18 +180,46 @@ fn collect_signatures_with_kinds_and_lines(
     let kind = node.kind();
 
     if is_signature_node(kind, node_types)
-        && let Some(start) = signature_start(node, source)
-        && let Some(sig) = extract_signature(node, source, &start)?
+        && let Some(start) = signature_start(node)
+        && let Some(text) = extract_signature(node, source, start.start_byte())?
     {
+        let prefix = match context.declarator {
+            Some((id, keyword)) if start.id() == id => keyword.text(source),
+            _ if start == node => context.export.prefix(),
+            _ => "",
+        };
+        let sig = prepend_inline_prefix(prefix, text);
         let static_kind = to_static_node_kind(kind);
-        // 1-indexed source line where this signature starts
-        let source_start_line = start.row + 1;
+        let source_start_line = start.start_position().row + 1;
         signatures.push((sig, static_kind, source_start_line));
     }
 
+    let declaration_keyword = (context.export.is_enabled() && DECLARATION_KINDS.contains(&kind))
+        .then(|| DeclarationKeyword {
+            declaration: node,
+            prefix: context.export.prefix(),
+            text: OnceCell::new(),
+        });
+    let export_for_child = context.export.for_children(node, source);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_signatures_with_kinds_and_lines(child, source, node_types, signatures, depth + 1)?;
+        let declarator = match &declaration_keyword {
+            Some(keyword) => {
+                (child.kind() == "variable_declarator").then_some((child.id(), keyword))
+            }
+            None => context.declarator,
+        };
+        collect_signatures_with_kinds_and_lines(
+            child,
+            source,
+            node_types,
+            signatures,
+            depth + 1,
+            SignatureContext {
+                export: export_for_child(child),
+                declarator,
+            },
+        )?;
     }
 
     Ok(())
@@ -209,18 +253,7 @@ const MAX_WRAPPER_CALLS: usize = 4;
 /// The maximum number of dots in a wrapper callee (`a.b.c.d.e` has four).
 const MAX_DOTTED_NAME_PARTS: usize = 4;
 
-/// Where the text of a signature starts.
-struct SignatureStart {
-    /// First source byte of the text.
-    byte: usize,
-    /// 0-indexed source row of `byte`.
-    row: usize,
-    /// Text that goes before the source slice, on the same line. It has no
-    /// newline, so the line count of the signature stays the source row count.
-    prefix: String,
-}
-
-/// The start of the signature text of `node`, or `None` when it prints nothing.
+/// The node where the signature text starts, or `None` when `node` prints nothing.
 ///
 /// # Design Decision (#679)
 /// A TypeScript or JavaScript function value prints with the name from its owner, but without its body.
@@ -258,56 +291,55 @@ struct SignatureStart {
 /// They do not add it for `export import` or CommonJS `module.exports = { h }`.
 /// The pinned grammar treats `export` alone on a line before `function f` or `class C` as a separate statement.
 /// The declaration line has no `export`, as in 3.7.0.
-fn signature_start(node: Node, source: &str) -> Option<SignatureStart> {
+fn signature_start(node: Node) -> Option<Node> {
     if !FUNCTION_VALUE_KINDS.contains(&node.kind()) {
-        return Some(start_at(node, export_prefix(node, source)));
+        return Some(node);
     }
     let owner = function_value_owner(node)?;
     match owner.kind() {
-        "variable_declarator" => Some(start_at(owner, declaration_keyword(owner, source))),
         "public_field_definition" | "field_definition" => {
             let mut cursor = owner.walk();
-            let first = owner
+            owner
                 .children(&mut cursor)
-                .find(|c| c.kind() != "decorator" && c.kind() != "comment")?;
-            Some(start_at(first, String::new()))
+                .find(|c| c.kind() != "decorator" && c.kind() != "comment")
         }
-        _ => Some(start_at(owner, String::new())),
+        _ => Some(owner),
     }
 }
 
-fn start_at(node: Node, prefix: String) -> SignatureStart {
-    SignatureStart {
-        byte: node.start_byte(),
-        row: node.start_position().row,
-        prefix,
+/// Share the export prefix and keyword text across the declaration's declarators.
+/// Scan the keyword tokens once, when the first signature needs them.
+struct DeclarationKeyword<'tree> {
+    declaration: Node<'tree>,
+    prefix: &'static str,
+    text: OnceCell<String>,
+}
+
+impl DeclarationKeyword<'_> {
+    fn text(&self, source: &str) -> &str {
+        self.text.get_or_init(|| {
+            let mut cursor = self.declaration.walk();
+            let tokens = self
+                .declaration
+                .children(&mut cursor)
+                .take_while(|c| c.kind() != "variable_declarator")
+                .filter(|c| !c.is_named())
+                .filter_map(|c| source.get(c.byte_range()));
+            let mut text = self.prefix.to_owned();
+            let mut needs_space = !text.is_empty();
+            for token in tokens {
+                if needs_space {
+                    text.push(' ');
+                }
+                text.push_str(token);
+                needs_space = true;
+            }
+            text
+        })
     }
 }
 
-/// The export prefix, if present, and the keywords of the declaration that holds `declarator`.
-/// Join them with one space. Omit comments before the first declarator.
-/// Return an empty string when there is no declaration.
-fn declaration_keyword(declarator: Node, source: &str) -> String {
-    let Some(decl) = declarator
-        .parent()
-        .filter(|d| DECLARATION_KINDS.contains(&d.kind()))
-    else {
-        return String::new();
-    };
-    let mut cursor = decl.walk();
-    let prefix = export_prefix(decl, source);
-    let tokens = decl
-        .children(&mut cursor)
-        .take_while(|c| c.kind() != "variable_declarator")
-        .filter(|c| !c.is_named())
-        .filter_map(|c| source.get(c.byte_range()));
-    Some(prefix.as_str())
-        .filter(|text| !text.is_empty())
-        .into_iter()
-        .chain(tokens)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+// END SIGNATURE CONTEXT
 
 /// The node that names the function value `node`, through at most
 /// [`MAX_WRAPPER_CALLS`] wrapper calls. See [`signature_start`].
@@ -410,9 +442,12 @@ fn is_module_level(owner: Node) -> bool {
         .is_some_and(|p| p.kind() == "program")
 }
 
-/// Extract the signature text of `node`: `from.prefix`, then the source from
-/// `from.byte` up to the body of `node`.
-fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<Option<String>> {
+/// Extract the source text from `start` up to the body of `node`.
+fn extract_signature<'src>(
+    node: Node,
+    source: &'src str,
+    start: usize,
+) -> Result<Option<&'src str>> {
     // Find the body node
     let body_node = find_body_for_signature(node);
 
@@ -423,8 +458,6 @@ fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<
         // No body found, use entire node
         node.end_byte()
     };
-
-    let start = from.byte;
 
     // Validate byte ranges
     if end_pos < start || end_pos > source.len() {
@@ -446,11 +479,7 @@ fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<
         return Ok(None);
     }
 
-    if from.prefix.is_empty() {
-        Ok(Some(signature.to_string()))
-    } else {
-        Ok(Some(format!("{} {signature}", from.prefix)))
-    }
+    Ok(Some(signature))
 }
 
 /// Find body node for a function/method
