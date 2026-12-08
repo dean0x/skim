@@ -490,6 +490,7 @@ jobs:
           done
 
       - name: Wait for platform packages
+        timeout-minutes: 25
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: bash scripts/ci/wait-npm-platform-packages.sh "$VERSION" 40 30
