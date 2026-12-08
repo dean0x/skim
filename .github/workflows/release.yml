@@ -489,6 +489,11 @@ jobs:
             fi
           done
 
+      - name: Wait for platform packages
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: bash scripts/ci/wait-npm-platform-packages.sh "$VERSION" 40 30
+
       - name: Publish main package
         run: |
           VERSION="${{ steps.version.outputs.VERSION }}"
