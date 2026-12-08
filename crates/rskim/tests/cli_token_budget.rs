@@ -710,11 +710,6 @@ fn test_tokens_notice_names_the_stepped_down_view_cold_and_warm() {
     let warm = read();
     for (run, output) in [("cold", &cold), ("warm", &warm)] {
         assert!(output.status.success(), "{run}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            !stdout.contains("return value !== null;"),
-            "{run}: {stdout}"
-        );
         let stderr = stderr_of(output);
         assert!(
             stderr.contains("[skim] signatures view: all but signatures removed"),

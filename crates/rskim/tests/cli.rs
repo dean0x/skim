@@ -119,8 +119,7 @@ fn test_cli_signatures_names_arrows_and_omits_callbacks() {
              export const Card = memo((p: Props) =>\n\
              run(): void\n\
              stop(): void\n",
-        )
-        .stdout(predicate::str::contains("const step0 =").not());
+        );
 }
 
 #[test]
@@ -139,8 +138,7 @@ fn test_cli_signatures_split_export_maps_to_function_line() {
         .args(["--mode=signatures", "-n", "--no-cache"])
         .assert()
         .success()
-        .stdout("2\texport function split(a: number): number\n")
-        .stdout(predicate::str::contains("const step0 =").not());
+        .stdout("2\texport function split(a: number): number\n");
 }
 
 #[test]
@@ -159,8 +157,7 @@ fn test_cli_types_keeps_export_on_typescript_interface_and_class() {
         .args(["--mode=types", "--no-cache"])
         .assert()
         .success()
-        .stdout("export interface Shape { size: number }\n\nexport class Box\n")
-        .stdout(predicate::str::contains("const step0 =").not());
+        .stdout("export interface Shape { size: number }\n\nexport class Box\n");
 }
 
 #[test]
@@ -179,8 +176,7 @@ fn test_cli_signatures_keeps_export_on_mjs_function_and_arrow() {
         .args(["--mode=signatures", "--no-cache"])
         .assert()
         .success()
-        .stdout("export function measure(x)\nexport const f = (x) =>\n")
-        .stdout(predicate::str::contains("const step0 =").not());
+        .stdout("export function measure(x)\nexport const f = (x) =>\n");
 }
 
 #[test]
@@ -199,8 +195,7 @@ fn test_cli_types_split_export_maps_to_class_line() {
         .args(["--mode=types", "-n", "--no-cache"])
         .assert()
         .success()
-        .stdout("2\texport class CC\n")
-        .stdout(predicate::str::contains("const step0 =").not());
+        .stdout("2\texport class CC\n");
 }
 
 #[test]
