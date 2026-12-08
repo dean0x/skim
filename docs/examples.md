@@ -799,6 +799,8 @@ export interface CreateUserDTO {
     name: string;
     email: string;
 }
+
+export class UserController
 ```
 
 ### Python: Data Processing Pipeline

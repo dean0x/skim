@@ -120,13 +120,10 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
         .map(|(sig, kind, source_start_line)| {
             let line_count = sig.lines().count().max(1);
             // ADR-011 source-space marker counts: the signature text is a
-            // slice of source (after a one-line keyword prefix, #679), so this
-            // span shows `line_count` consecutive source lines starting at
-            // `source_start_line`
-            // (1-indexed here, 0-indexed in the span). This mirrors the
-            // source_line_map built just below. The function BODY is not shown,
-            // so its lines stay outside the span and are correctly counted as
-            // omitted by the surrounding gap/trailing markers.
+            // slice of source after an optional one-line export or keyword prefix.
+            // The prefix adds no line. The span and map cover `line_count`
+            // consecutive lines from `source_start_line` (1-based; the span is 0-based).
+            // The body stays outside the span, so gap and end markers count its lines.
             let source_first_line = source_start_line.saturating_sub(1);
             spans.push(NodeSpan::with_source(
                 current_output_line..current_output_line + line_count,
@@ -226,22 +223,41 @@ struct SignatureStart {
 /// The start of the signature text of `node`, or `None` when it prints nothing.
 ///
 /// # Design Decision (#679)
-/// A TypeScript or JavaScript function value prints with the name that its
-/// owner gives it, and with no body. The owner is a declarator
-/// (`const f = (a) =>`), a class field, an object key, an assignment or
-/// `export default`. Signatures mode drops `export` from declarations, the
-/// same as for `export function`, and prints a class field without its
-/// decorators, the same as for methods. A function value with no owner (a
-/// callback, an IIFE, a returned function) prints nothing. The walk still
-/// visits its body, so the named functions in it print.
+/// A TypeScript or JavaScript function value prints with the name from its owner, but without its body.
+/// The owner can be a declarator (`const f = (a) =>`), a class field, an object key, an assignment or `export default`.
+/// A class field prints without its decorators, like a method.
+/// A function value with no owner (a callback, an IIFE or a returned function) prints nothing.
+/// The walk still visits its body, so the named functions in it print.
 ///
-/// A wrapped value (`const C = memo((p) => …)`) prints when three rules hold:
-/// the function is the first argument of each wrapper call; each callee is a
-/// name or a dotted name (`memo`, `React.memo`), so no code goes into the
-/// line; and the outer call is the value of a declarator at the top level of
-/// the file, or of `export default`. Skim reads syntax, not types, so a
-/// top-level `const ys = xs.map((x) => …)` prints too. Inside a function body,
-/// in a namespace or in a class field, a wrapped value prints nothing.
+/// A wrapped value (`const C = memo((p) => …)`) prints only if all three rules hold:
+///
+/// - The function is the first argument of each wrapper call.
+/// - Each callee is a name or a dotted name (`memo`, `React.memo`).
+/// - The outer call is the value of a top-level declarator or of `export default`.
+///
+/// Skim reads syntax, not types. A top-level `const ys = xs.map((x) => …)` also prints.
+/// Inside a function body, a namespace or a class field, a wrapped value prints nothing.
+///
+/// # Export rule for signatures and types (#693)
+///
+/// | Language | Old rule (3.7.0) | Old reason | New rule |
+/// |---|---|---|---|
+/// | TypeScript and TSX (`.ts`, `.tsx`, `.mts`, `.cts`) | The slice starts at the declaration node, so `export`, `export default` and `declare` stay out. A function value keeps `export default` or `export =` if the slice starts at the export statement. | The old slice start caused this result. The project records no other reason. | If the export statement has the declaration in its `declaration` field, directly or through `declare`, the view keeps the export prefix. |
+/// | JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) | Same rule, without `declare`. | Same reason. | Same rule, without `declare`. Types mode keeps only class declarations in JavaScript. |
+///
+/// The prefix is `export`, `export default` or `export declare`. It goes on the declaration line, with one space between words.
+/// For a named function value, the rule also applies to the declaration that holds its declarator.
+/// Comments in the prefix and decorators before `export` stay out.
+/// Types mode keeps a decorator after `export` in the class node: `export @Mid() class M` keeps `@Mid()`.
+/// `@Pre() export class P` prints `export class P`.
+/// Bare `declare` stays out: types mode prints `class DC` for `declare class DC`.
+/// `export declare class K` keeps both keywords.
+///
+/// In both views, `export` is positive evidence only. A declaration without it can still be exported.
+/// The views do not add `export` to `h` for `export { h }`, `export { h as k }`, `export default h;` or `export = h;`.
+/// They do not add it for `export import` or CommonJS `module.exports = { h }`.
+/// The pinned grammar treats `export` alone on a line before `function f` or `class C` as a separate statement.
+/// The declaration line has no `export`, as in 3.7.0.
 fn signature_start(node: Node, source: &str) -> Option<SignatureStart> {
     if !FUNCTION_VALUE_KINDS.contains(&node.kind()) {
         return Some(start_at(node, export_prefix(node, source)));
