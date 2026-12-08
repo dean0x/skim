@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The npm launcher reports a missing platform package and exits with status 1 (#689).
+- Postinstall checks the downloaded package against registry metadata and follows only HTTPS redirects.
+
 ## [3.7.0] - 2026-12-04
 
 ### Added

@@ -9,10 +9,14 @@
  * IMPORTANT: This script only uses Node.js built-in modules (no dependencies).
  */
 const { execSync, spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const os = require('os');
+
+// This path must match FALLBACK_REL in bin/skim.
+const FALLBACK_REL = ['native', process.platform === 'win32' ? 'skim.exe' : 'skim'];
 
 /**
  * Detect if running on musl-based Linux
@@ -105,15 +109,14 @@ function isPlatformPackageInstalled(packageName) {
  * Check if fallback binary already exists
  */
 function isFallbackInstalled() {
-  const binaryName = process.platform === 'win32' ? 'skim.exe' : 'skim';
-  const fallbackPath = path.join(__dirname, '..', 'bin', binaryName);
-  return fs.existsSync(fallbackPath);
+  return fs.existsSync(fallbackPath());
 }
 
-/**
- * Trusted domains for redirect validation.
- * Only follow redirects to these domains to prevent redirect attacks.
- */
+function fallbackPath() {
+  return path.join(__dirname, '..', ...FALLBACK_REL);
+}
+
+// Follow HTTPS redirects to these hosts and their subdomains.
 const TRUSTED_DOMAINS = [
   'registry.npmjs.org',
   'registry.yarnpkg.com',
@@ -126,7 +129,8 @@ const TRUSTED_DOMAINS = [
 function isUrlTrusted(urlString) {
   try {
     const url = new URL(urlString);
-    return TRUSTED_DOMAINS.some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain));
+    return url.protocol === 'https:' &&
+      TRUSTED_DOMAINS.some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain));
   } catch {
     return false;
   }
@@ -146,16 +150,14 @@ function downloadToFile(url, destPath, maxRedirects = 5) {
 
     https.get(url, (response) => {
       if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        file.close();
-        fs.unlinkSync(destPath);
-
-        // Validate redirect URL stays within trusted domains
         const redirectUrl = response.headers.location;
         if (!isUrlTrusted(redirectUrl)) {
-          reject(new Error(`Redirect to untrusted domain blocked: ${redirectUrl}`));
+          file.close(() => reject(new Error('Redirect URL must use HTTPS and an allowed host')));
           return;
         }
 
+        file.close();
+        fs.unlinkSync(destPath);
         downloadToFile(redirectUrl, destPath, maxRedirects - 1)
           .then(resolve)
           .catch(reject);
@@ -188,7 +190,7 @@ function downloadToFile(url, destPath, maxRedirects = 5) {
 }
 
 /**
- * Get the npm registry tarball URL for a package
+ * Get the tarball URL and integrity from the npm registry.
  * Uses the abbreviated metadata endpoint (/{package}/{version}) for efficiency.
  */
 async function getPackageTarballUrl(packageName, version) {
@@ -211,7 +213,8 @@ async function getPackageTarballUrl(packageName, version) {
             reject(new Error(`Tarball URL not found for ${packageName}@${version}`));
             return;
           }
-          resolve(versionData.dist.tarball);
+          const { tarball, integrity } = versionData.dist;
+          resolve({ tarball, integrity });
         } catch (e) {
           reject(new Error(`Failed to parse package info: ${e.message}`));
         }
@@ -220,10 +223,33 @@ async function getPackageTarballUrl(packageName, version) {
   });
 }
 
+async function verifyTarballIntegrity(tarballPath, integrity) {
+  if (typeof integrity !== 'string' || !integrity.trim()) {
+    return Promise.reject(new Error('Tarball integrity is missing'));
+  }
+
+  const expected = integrity.split(/\s+/)
+    .map(entry => /^sha512-([A-Za-z0-9+/_-]{86}(?:==)?)$/.exec(entry))
+    .filter(Boolean)
+    .map(([, digest]) => Buffer.from(digest, 'base64'));
+  if (expected.length === 0) {
+    return Promise.reject(new Error('Tarball integrity has no SHA-512 digest'));
+  }
+
+  const hash = crypto.createHash('sha512');
+  for await (const chunk of fs.createReadStream(tarballPath)) {
+    hash.update(chunk);
+  }
+  const actual = hash.digest();
+  if (!expected.some(digest => digest.length === actual.length && crypto.timingSafeEqual(digest, actual))) {
+    return Promise.reject(new Error('Tarball integrity does not match'));
+  }
+}
+
 /**
  * Extract binary from npm tarball using system tar command
  */
-async function extractBinaryFromTarball(tarballUrl, destPath) {
+async function extractBinaryFromTarball({ tarball, integrity }, destPath) {
   const binaryName = process.platform === 'win32' ? 'skim.exe' : 'skim';
 
   // Create a temporary directory for extraction
@@ -232,7 +258,8 @@ async function extractBinaryFromTarball(tarballUrl, destPath) {
 
   try {
     // Download the tarball
-    await downloadToFile(tarballUrl, tarballPath);
+    await downloadToFile(tarball, tarballPath);
+    await verifyTarballIntegrity(tarballPath, integrity);
 
     // Extract using system tar command
     // The tarball contains: package/<binaryName>
@@ -285,18 +312,17 @@ async function main() {
   const packageName = getPlatformPackage();
 
   if (!packageName) {
-    // Unsupported platform, wrapper will show error at runtime
+    console.log('rskim: Skip download: the platform is not supported.');
     return;
   }
 
-  // Check if platform package is already installed
   if (isPlatformPackageInstalled(packageName)) {
-    // Already installed via optional dependency
+    console.log(`rskim: Skip download: ${packageName} is present.`);
     return;
   }
 
-  // Check if fallback binary already exists
   if (isFallbackInstalled()) {
+    console.log('rskim: Skip download: the native fallback is present.');
     return;
   }
 
@@ -307,11 +333,8 @@ async function main() {
   console.log(`rskim: Downloading ${packageName}@${version}...`);
 
   try {
-    const tarballUrl = await getPackageTarballUrl(packageName, version);
-    const binaryName = process.platform === 'win32' ? 'skim.exe' : 'skim';
-    const destPath = path.join(__dirname, '..', 'bin', binaryName);
-
-    await extractBinaryFromTarball(tarballUrl, destPath);
+    const tarballInfo = await getPackageTarballUrl(packageName, version);
+    await extractBinaryFromTarball(tarballInfo, fallbackPath());
     console.log('rskim: Binary downloaded successfully');
   } catch (error) {
     // Non-fatal - wrapper will show helpful error at runtime
@@ -320,8 +343,11 @@ async function main() {
   }
 }
 
-// Run main and handle errors gracefully
-main().catch(error => {
-  // Non-fatal - wrapper will handle missing binary
-  console.warn(`rskim postinstall: ${error.message}`);
-});
+if (require.main === module) {
+  main().catch(error => {
+    // Keep install success. The launcher reports a missing binary.
+    console.warn(`rskim postinstall: ${error.message}`);
+  });
+}
+
+module.exports = { isFallbackInstalled, fallbackPath };

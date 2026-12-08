@@ -4,6 +4,10 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
+// This path must match FALLBACK_REL in scripts/postinstall.js.
+const FALLBACK_REL = ['native', process.platform === 'win32' ? 'skim.exe' : 'skim'];
+const MAX_LAUNCHER_DEPTH = 32;
+
 /**
  * Cached result for musl detection (null = not yet computed)
  */
@@ -117,17 +121,31 @@ function findPlatformBinary(packageName) {
 }
 
 /**
- * Find fallback binary in local bin directory (from postinstall)
+ * Find the native binary that postinstall supplies.
  */
 function findFallbackBinary() {
-  const binaryName = process.platform === 'win32' ? 'skim.exe' : 'skim';
-  const fallbackPath = path.join(__dirname, binaryName);
+  const fallbackPath = path.join(__dirname, '..', ...FALLBACK_REL);
+  return fs.existsSync(fallbackPath) ? fallbackPath : null;
+}
 
-  if (fs.existsSync(fallbackPath)) {
-    return fallbackPath;
+function getPackageVersion() {
+  try {
+    const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    if (typeof version === 'string' && /^[0-9A-Za-z.+-]+$/.test(version)) {
+      return version;
+    }
+  } catch {
+    // Keep the missing-package error if the version is not available.
   }
+  return '<unknown>';
+}
 
-  return null;
+// A hard link has a different real path but the same device and file number.
+function isLauncher(realPath) {
+  if (realPath === fs.realpathSync(__filename)) return true;
+  const candidate = fs.statSync(realPath, { bigint: true });
+  const launcher = fs.statSync(__filename, { bigint: true });
+  return candidate.ino !== 0n && candidate.ino === launcher.ino && candidate.dev === launcher.dev;
 }
 
 /**
@@ -136,9 +154,6 @@ function findFallbackBinary() {
 function getBinaryPath() {
   const platform = process.platform;
   const arch = process.arch;
-  const musl = isMusl();
-
-  // Get the platform-specific package
   const packageName = getPlatformPackage();
 
   if (!packageName) {
@@ -160,85 +175,82 @@ function getBinaryPath() {
     process.exit(1);
   }
 
-  // Try to find the platform package binary
-  let binaryPath = findPlatformBinary(packageName);
-
-  // Fallback to local binary (from postinstall)
-  if (!binaryPath) {
-    binaryPath = findFallbackBinary();
-  }
-
-  if (!binaryPath) {
-    console.error(`ERROR: Could not find skim binary.`);
-    console.error('');
-    console.error(`Expected platform package: ${packageName}`);
-    if (musl) {
-      console.error('Detected: musl-based Linux (Alpine, Void, etc.)');
-    }
-    console.error('');
-    console.error('The platform-specific package may have failed to install.');
-    console.error('This can happen with npm\'s optional dependencies.');
-    console.error('');
-    console.error('Try reinstalling:');
-    console.error('  npm uninstall -g rskim && npm install -g rskim');
-    console.error('');
-    console.error('Or install via Cargo:');
-    console.error('  cargo install rskim');
-    console.error('');
-    console.error('Report issues: https://github.com/dean0x/skim/issues');
-    process.exit(1);
-  }
-
-  // Verify binary is executable
-  try {
-    const testResult = spawnSync(binaryPath, ['--version'], {
-      timeout: 5000,
-      stdio: 'pipe',
-    });
-
-    if (testResult.error) {
-      const errorMsg = testResult.error.message || '';
-
-      console.error('ERROR: Binary exists but cannot be executed.');
-      console.error(`Path: ${binaryPath}`);
-      console.error(`Error: ${errorMsg}`);
-      console.error('');
-
-      if (errorMsg.includes('ENOENT') || errorMsg.includes('libc') || errorMsg.includes('GLIBC')) {
-        console.error('This appears to be a C library compatibility issue.');
-        if (musl) {
-          console.error('You are on musl-based Linux but may have a glibc binary.');
-        } else {
-          console.error('You may be on Alpine/musl but have a glibc binary.');
-        }
-        console.error('');
-        console.error('For Alpine Linux:');
-        console.error('  apk add cargo');
-        console.error('  cargo install rskim');
-      } else {
-        console.error('Workaround: Install via Cargo:');
-        console.error('  cargo install rskim');
+  const candidate = findPlatformBinary(packageName) || findFallbackBinary();
+  if (candidate) {
+    try {
+      const binaryPath = fs.realpathSync(candidate);
+      if (!isLauncher(binaryPath)) {
+        return binaryPath;
       }
-      console.error('');
-      console.error('Report issues: https://github.com/dean0x/skim/issues');
+    } catch (error) {
+      reportExecutionError(candidate, error);
       process.exit(1);
     }
-  } catch {
-    // Non-fatal, proceed with execution
   }
 
-  return binaryPath;
+  const version = getPackageVersion();
+  console.error(`skim: the platform package ${packageName}@${version} is not installed.`);
+  console.error('npm can skip it when the registry does not have it yet (a few minutes after a release) or with --omit=optional.');
+  console.error(`Fix: npm install -g rskim@${version} again, or cargo install rskim.`);
+  process.exit(1);
 }
 
-// Main execution
+function reportExecutionError(binaryPath, error) {
+  const message = error.message;
+  console.error('ERROR: Binary exists but cannot be executed.');
+  console.error(`Path: ${binaryPath}`);
+  console.error(`Error: ${message}`);
+  console.error('');
+
+  if (message.includes('ENOENT') || message.includes('libc') || message.includes('GLIBC')) {
+    console.error('This appears to be a C library compatibility issue.');
+    if (isMusl()) {
+      console.error('You are on musl-based Linux but may have a glibc binary.');
+    } else {
+      console.error('You may be on Alpine/musl but have a glibc binary.');
+    }
+    console.error('');
+    console.error('For Alpine Linux:');
+    console.error('  apk add cargo');
+    console.error('  cargo install rskim');
+  } else {
+    console.error('Workaround: Install via Cargo:');
+    console.error('  cargo install rskim');
+  }
+  console.error('');
+  console.error('Report issues: https://github.com/dean0x/skim/issues');
+}
+
+if (process.env.SKIM_NPM_LAUNCHER_PID === String(process.ppid)) {
+  console.error('skim: the npm launcher cannot start itself.');
+  process.exit(1);
+}
+
+const depthValue = process.env.SKIM_NPM_LAUNCHER_DEPTH || '0';
+const depth = /^\d+$/.test(depthValue) ? Number(depthValue) : MAX_LAUNCHER_DEPTH;
+if (depth >= MAX_LAUNCHER_DEPTH) {
+  console.error(`skim: the npm launcher reached its depth limit of ${MAX_LAUNCHER_DEPTH}.`);
+  process.exit(1);
+}
+
 const binaryPath = getBinaryPath();
 const result = spawnSync(binaryPath, process.argv.slice(2), {
+  env: {
+    ...process.env,
+    SKIM_NPM_LAUNCHER_PID: String(process.pid),
+    SKIM_NPM_LAUNCHER_DEPTH: String(depth + 1),
+  },
   stdio: 'inherit',
 });
 
 if (result.error) {
-  console.error(`ERROR: Failed to execute skim: ${result.error.message}`);
+  reportExecutionError(binaryPath, result.error);
   process.exit(1);
 }
 
-process.exit(result.status || 0);
+if (result.signal) {
+  const signalNumber = os.constants.signals[result.signal];
+  process.exit(signalNumber === undefined ? 1 : 128 + signalNumber);
+}
+
+process.exit(result.status ?? 1);
