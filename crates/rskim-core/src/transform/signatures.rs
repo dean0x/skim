@@ -580,7 +580,8 @@ fn get_signature_node_types(language: Language) -> Option<SignatureNodeTypes> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)] // Unwrapping/expect is acceptable in tests
 mod function_value_tests {
-    use super::transform_signatures_with_spans_and_line_map;
+    use super::{transform_signatures, transform_signatures_with_spans_and_line_map};
+    use crate::transform::utils::tests::parse_test_source;
     use crate::{Language, Parser, TransformConfig};
 
     /// The signatures view of `source` in a file with extension `ext`, with
@@ -742,8 +743,7 @@ export class C {
     #[test]
     fn owner_row_starts_the_line_map() {
         let source = "// head\nconst f =\n  (a: number): number => a;\n";
-        let mut parser = Parser::new(Language::TypeScript).unwrap();
-        let tree = parser.parse(source).unwrap();
+        let tree = parse_test_source(Language::TypeScript, source);
         let (text, spans, line_map) = transform_signatures_with_spans_and_line_map(
             source,
             &tree,
@@ -842,10 +842,7 @@ export const Card = memo((p: Props) =>";
     #[test]
     fn split_export_maps_to_function_row() {
         let source = "export /*\n*/ function split(a: number): number { return a; }";
-        let tree = Parser::new(Language::TypeScript)
-            .unwrap()
-            .parse(source)
-            .unwrap();
+        let tree = parse_test_source(Language::TypeScript, source);
         let (text, spans, line_map) = transform_signatures_with_spans_and_line_map(
             source,
             &tree,
@@ -889,12 +886,49 @@ export const Card = memo((p: Props) =>";
     }
 
     #[test]
+    fn separate_export_does_not_prefix_function() {
+        let cases = [
+            (
+                Language::TypeScript,
+                "function h() {}\nexport { h };",
+                "function h()",
+            ),
+            (
+                Language::TypeScript,
+                "function h() {}\nexport { h as k };",
+                "function h()",
+            ),
+            (
+                Language::TypeScript,
+                "function h() {}\nexport default h;",
+                "function h()",
+            ),
+            (
+                Language::TypeScript,
+                "function h() {}\nexport = h;",
+                "function h()",
+            ),
+            (
+                Language::JavaScript,
+                "function h() {}\nmodule.exports = { h };",
+                "function h()",
+            ),
+        ];
+        for (language, source, want) in cases {
+            let tree = parse_test_source(language, source);
+            assert!(!tree.root_node().has_error(), "{source}");
+            assert_eq!(
+                transform_signatures(source, &tree, language, &TransformConfig::default()).unwrap(),
+                want,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn function_body_error_drops_export() {
         let source = "export function g(a: number): number { const x = ; }";
-        let tree = Parser::new(Language::TypeScript)
-            .unwrap()
-            .parse(source)
-            .unwrap();
+        let tree = parse_test_source(Language::TypeScript, source);
         let stmt = tree.root_node().named_child(0).unwrap();
         let decl = stmt.child_by_field_name("declaration").unwrap();
         assert_eq!(

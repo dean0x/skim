@@ -492,19 +492,16 @@ fn prefix_words(tokens: &[(bool, &str)]) -> Option<&'static str> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Parser;
 
-    fn parse_ts(source: &str) -> tree_sitter::Tree {
-        Parser::new(Language::TypeScript)
-            .unwrap()
-            .parse(source)
-            .unwrap()
+    pub(crate) fn parse_test_source(language: Language, source: &str) -> tree_sitter::Tree {
+        Parser::new(language).unwrap().parse(source).unwrap()
     }
 
     fn export_work(source: &str, language: Language) -> [(usize, usize); 2] {
-        let tree = Parser::new(language).unwrap().parse(source).unwrap();
+        let tree = parse_test_source(language, source);
         assert!(!tree.root_node().has_error());
         let config = crate::TransformConfig::default();
         let views = [
@@ -647,7 +644,7 @@ mod tests {
     #[test]
     fn export_default_value_gets_no_prefix() {
         let source = "export default (p) => 1";
-        let tree = parse_ts(source);
+        let tree = parse_test_source(Language::TypeScript, source);
         let stmt = tree.root_node().named_child(0).unwrap();
         let value = stmt.child_by_field_name("value").unwrap();
         assert_eq!(value.kind(), "arrow_function");
@@ -656,7 +653,7 @@ mod tests {
 
     #[test]
     fn unreadable_or_unknown_source_token_drops_the_whole_export_prefix() {
-        let tree = parse_ts("export default class C {}");
+        let tree = parse_test_source(Language::TypeScript, "export default class C {}");
         let stmt = tree.root_node().named_child(0).unwrap();
         let decl = stmt.child_by_field_name("declaration").unwrap();
         // The second token ends past EOF, inside a UTF-8 character, or after an unknown word.
@@ -668,7 +665,7 @@ mod tests {
     #[test]
     fn ambient_class_gets_export_declare() {
         let source = "export declare class K {}";
-        let tree = parse_ts(source);
+        let tree = parse_test_source(Language::TypeScript, source);
         let stmt = tree.root_node().named_child(0).unwrap();
         let ambient = stmt.child_by_field_name("declaration").unwrap();
         let class = ambient.named_child(0).unwrap();
@@ -681,7 +678,7 @@ mod tests {
     #[test]
     fn ambient_class_gets_prefix_but_its_comment_does_not() {
         let source = "export declare /* c */ class K {}";
-        let tree = parse_ts(source);
+        let tree = parse_test_source(Language::TypeScript, source);
         let stmt = tree.root_node().named_child(0).unwrap();
         let ambient = stmt.child_by_field_name("declaration").unwrap();
         let comment = ambient.named_child(0).unwrap();
@@ -702,7 +699,7 @@ mod tests {
     #[test]
     fn clean_default_with_declare_gets_no_prefix() {
         let source = "export default declare class K {}";
-        let tree = parse_ts(source);
+        let tree = parse_test_source(Language::TypeScript, source);
         assert!(!tree.root_node().has_error());
         let stmt = tree.root_node().named_child(0).unwrap();
         let ambient = stmt.child_by_field_name("declaration").unwrap();
@@ -711,40 +708,36 @@ mod tests {
     }
 
     #[test]
-    fn prefix_words_missing_token() {
-        assert_eq!(prefix_words(&[(false, "export")]), Some("export"));
-        assert_eq!(prefix_words(&[(true, "export")]), None);
-    }
-
-    #[test]
-    fn prefix_words_word_outside_set() {
-        assert_eq!(prefix_words(&[(false, "export"), (false, "other")]), None);
-    }
-
-    #[test]
-    fn prefix_words_default_before_export() {
-        assert_eq!(prefix_words(&[(false, "default"), (false, "export")]), None);
-    }
-
-    #[test]
-    fn prefix_words_default_with_declare() {
-        assert_eq!(
-            prefix_words(&[(false, "export"), (false, "default"), (false, "declare")]),
-            None
-        );
-    }
-
-    #[test]
-    fn prefix_words_accepts_three_sequences() {
-        assert_eq!(prefix_words(&[(false, "export")]), Some("export"));
-        assert_eq!(
-            prefix_words(&[(false, "export"), (false, "default")]),
-            Some("export default")
-        );
-        assert_eq!(
-            prefix_words(&[(false, "export"), (false, "declare")]),
-            Some("export declare")
-        );
+    fn prefix_words_accepts_only_three_sequences() {
+        let cases = [
+            (&[(false, "export")][..], Some("export"), "export only"),
+            (
+                &[(false, "export"), (false, "default")],
+                Some("export default"),
+                "default export",
+            ),
+            (
+                &[(false, "export"), (false, "declare")],
+                Some("export declare"),
+                "ambient export",
+            ),
+            (&[(true, "export")], None, "missing token"),
+            (&[(false, "export"), (false, "other")], None, "unknown word"),
+            (
+                &[(false, "default"), (false, "export")],
+                None,
+                "wrong order",
+            ),
+            (
+                &[(false, "export"), (false, "default"), (false, "declare")],
+                None,
+                "default with declare",
+            ),
+            (&[], None, "empty input"),
+        ];
+        for (tokens, want, reason) in cases {
+            assert_eq!(prefix_words(tokens), want, "{reason}: {tokens:?}");
+        }
     }
 
     #[test]

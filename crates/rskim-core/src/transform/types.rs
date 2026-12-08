@@ -444,6 +444,7 @@ fn get_type_node_types(language: Language) -> Option<TypeNodeTypes> {
 mod export_prefix_tests {
     use super::*;
     use crate::Parser;
+    use crate::transform::utils::tests::parse_test_source;
 
     fn view_ext(
         language: Language,
@@ -461,13 +462,6 @@ mod export_prefix_tests {
             &TransformConfig::default(),
         )
         .unwrap()
-    }
-
-    fn parse_ts(source: &str) -> Tree {
-        Parser::new(Language::TypeScript)
-            .unwrap()
-            .parse(source)
-            .unwrap()
     }
 
     fn ts(source: &str) -> String {
@@ -576,9 +570,41 @@ export declare type DT = number;";
     }
 
     #[test]
+    fn separate_export_does_not_prefix_class() {
+        let cases = [
+            (Language::TypeScript, "class H {}\nexport { H };", "class H"),
+            (
+                Language::TypeScript,
+                "class H {}\nexport { H as K };",
+                "class H",
+            ),
+            (
+                Language::TypeScript,
+                "class H {}\nexport default H;",
+                "class H",
+            ),
+            (Language::TypeScript, "class H {}\nexport = H;", "class H"),
+            (
+                Language::JavaScript,
+                "class H {}\nmodule.exports = { H };",
+                "class H",
+            ),
+        ];
+        for (language, source, want) in cases {
+            let tree = parse_test_source(language, source);
+            assert!(!tree.root_node().has_error(), "{source}");
+            assert_eq!(
+                transform_types(source, &tree, language, &TransformConfig::default()).unwrap(),
+                want,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn class_body_error_drops_export() {
         let source = "export class E2 { m() { const a = ; } }";
-        let tree = parse_ts(source);
+        let tree = parse_test_source(Language::TypeScript, source);
         let stmt = tree.root_node().named_child(0).unwrap();
         let decl = stmt.child_by_field_name("declaration").unwrap();
         assert_eq!(
@@ -591,7 +617,7 @@ export declare type DT = number;";
     #[test]
     fn clean_export_statement_keeps_prefix_after_root_error() {
         let source = "export export class B {}";
-        let tree = parse_ts(source);
+        let tree = parse_test_source(Language::TypeScript, source);
         let root = tree.root_node();
         let first = root.named_child(0).unwrap();
         let stmt = root.named_child(1).unwrap();
@@ -607,7 +633,9 @@ export declare type DT = number;";
     fn decorator_with_stray_default_is_not_an_export() {
         let source = "@d default class A {}";
         assert_eq!(
-            parse_ts(source).root_node().to_sexp(),
+            parse_test_source(Language::TypeScript, source)
+                .root_node()
+                .to_sexp(),
             "(program (class_declaration decorator: (decorator (identifier)) (ERROR (identifier)) name: (type_identifier) body: (class_body)))"
         );
         assert_eq!(ts(source), "@d default class A");
@@ -616,14 +644,23 @@ export declare type DT = number;";
     #[test]
     fn unfinished_export_declare_adds_no_line() {
         let source = "export declare";
-        assert_eq!(parse_ts(source).root_node().to_sexp(), "(program (ERROR))");
+        assert_eq!(
+            parse_test_source(Language::TypeScript, source)
+                .root_node()
+                .to_sexp(),
+            "(program (ERROR))"
+        );
         assert_eq!(ts(source), "");
     }
 
     #[test]
     fn clean_default_with_declare_drops_export() {
         let source = "export default declare class K {}";
-        assert!(!parse_ts(source).root_node().has_error());
+        assert!(
+            !parse_test_source(Language::TypeScript, source)
+                .root_node()
+                .has_error()
+        );
         assert_eq!(ts(source), "class K");
     }
 }
