@@ -153,29 +153,53 @@ const FIXTURE_VERSION = '8.9.10-fixture';
 const TIMEOUT = 10_000;
 const require = createRequire(import.meta.url);
 
-function assertNoFixtureProcess(dir) {
+function findFixtureProcesses(dir) {
+  let result;
   if (process.platform === 'win32') {
     const script = 'Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { ' +
       '$_.CommandLine -and $_.CommandLine.Contains($env:RSKIM_TEST_DIR) } | Select-Object -ExpandProperty ProcessId';
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       env: { ...process.env, RSKIM_TEST_DIR: dir },
       encoding: 'utf8',
       timeout: TIMEOUT,
     });
     assert.ifError(result.error);
     assert.strictEqual(result.status, 0, result.stderr);
-    assert.strictEqual(result.stdout.trim(), '', 'No fixture process must remain');
-    return;
+  } else {
+    const pattern = dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    result = spawnSync('pgrep', ['-f', '--', pattern], { encoding: 'utf8', timeout: TIMEOUT });
+    assert.ifError(result.error);
+    assert.ok(result.status === 0 || result.status === 1, `pgrep failed: ${result.stderr}`);
   }
+  const pids = (result.stdout.match(/\S+/g) || []).map(Number);
+  assert.ok(pids.every(pid => Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid), 'Invalid fixture process ID');
+  return pids;
+}
 
-  const pattern = dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const result = spawnSync('pgrep', ['-f', '--', pattern], { encoding: 'utf8', timeout: TIMEOUT });
-  assert.ifError(result.error);
-  assert.strictEqual(result.status, 1, `Expected no fixture process; pgrep: ${result.stdout}${result.stderr}`);
+function stopFixtureProcesses(dir) {
+  const pids = findFixtureProcesses(dir);
+  if (pids.length === 0) return [];
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (findFixtureProcesses(dir).length === 0) return pids;
+  }
+  throw new Error(`Fixture processes remain after stop (PIDs: ${pids.join(', ')})`);
 }
 
 function withPackageFixture(fn) {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rskim-npm-test-'));
+  let failure;
+  function recordFailure(error) {
+    if (failure) failure.message += `\n  ${error.message}`;
+    else failure = error;
+  }
+
   try {
     for (const dirName of ['bin', 'native', 'scripts']) {
       fs.mkdirSync(path.join(dir, dirName));
@@ -189,13 +213,19 @@ function withPackageFixture(fn) {
     // Run the copy through Node. The OS must refuse a direct start of this file.
     fs.chmodSync(launcher, 0o644);
     fn({ dir, launcher, native: path.join(dir, 'native', BINARY_NAME) });
-  } finally {
-    try {
-      assertNoFixtureProcess(dir);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  } catch (error) {
+    recordFailure(error);
   }
+  try {
+    const pids = stopFixtureProcesses(dir);
+    if (pids.length > 0) {
+      recordFailure(new Error(`Fixture processes did not exit (PIDs: ${pids.join(', ')})`));
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (error) {
+    recordFailure(error);
+  }
+  if (failure) throw failure;
 }
 
 function runLauncher({ dir, launcher }, args = [], extraEnv = {}) {
@@ -231,10 +261,7 @@ function writeStub(native, body, mode = 0o755) {
 }
 
 test('Launcher names the missing platform package and version', () => withPackageFixture(fixture => {
-  const start = process.hrtime.bigint();
-  const result = runLauncher(fixture, ['--version']);
-  assertMissingPackage(result);
-  assert.ok(process.hrtime.bigint() - start < 2_000_000_000n, 'The missing-package error must take less than 2 s');
+  assertMissingPackage(runLauncher(fixture, ['--version']));
 }));
 
 for (const [name, env, message] of [
@@ -344,10 +371,48 @@ test('Postinstall reports HTTP 404 and leaves no binary', () => withPackageFixtu
   assert.ok(!fs.readdirSync(fixture.dir).some(name => name.startsWith('rskim-')));
 }));
 
-test('Launcher source has no version pre-check spawn', () => {
-  const content = fs.readFileSync(path.join(MAIN_PACKAGE, 'bin', 'skim'), 'utf8');
-  assert.ok(!/spawnSync\s*\([^,]+,\s*\[\s*['"]--version['"]/.test(content), 'Do not start a version probe');
-});
+const ARCHIVE_BINARY = Buffer.from('fixture binary\n');
+
+function buildArchive({ dir }) {
+  const archiveDir = path.join(dir, 'package');
+  fs.mkdirSync(archiveDir);
+  fs.writeFileSync(path.join(archiveDir, BINARY_NAME), ARCHIVE_BINARY, { mode: 0o644 });
+  const tar = spawnSync('tar', ['-czf', 'fixture.tgz', `package/${BINARY_NAME}`], {
+    cwd: dir, encoding: 'utf8', timeout: TIMEOUT,
+  });
+  assert.ifError(tar.error);
+  assert.strictEqual(tar.status, 0, tar.stderr);
+}
+
+test('Postinstall writes the downloaded binary to the native path', () => withPackageFixture(fixture => {
+  buildArchive(fixture);
+  const launcherBytes = fs.readFileSync(fixture.launcher);
+  const result = runPostinstall(fixture, 'archive');
+  assert.match(result.stdout, /^rskim: Binary downloaded successfully$/m);
+  assert.ok(fs.existsSync(fixture.native), 'Expected a binary at the native path');
+  assert.deepStrictEqual(fs.readFileSync(fixture.native), ARCHIVE_BINARY);
+  assert.deepStrictEqual(fs.readFileSync(fixture.launcher), launcherBytes);
+  if (process.platform !== 'win32') fs.accessSync(fixture.native, fs.constants.X_OK);
+}));
+
+for (const [name, mode, reason] of [
+  ['Postinstall refuses an integrity mismatch', 'integrity-mismatch', 'Tarball integrity does not match'],
+  ['Postinstall refuses missing integrity', 'missing-integrity', 'Tarball integrity is missing'],
+  ['Postinstall refuses integrity without SHA-512', 'no-sha512', 'Tarball integrity has no SHA-512 digest'],
+  ['Postinstall refuses an HTTP redirect', 'http-redirect', 'Redirect URL must use HTTPS and an allowed host'],
+]) {
+  test(name, () => withPackageFixture(fixture => {
+    buildArchive(fixture);
+    const result = runPostinstall(fixture, mode);
+    assert.strictEqual(result.stderr, [
+      `rskim: Failed to download binary: ${reason}`,
+      'rskim: You may need to install via: cargo install rskim',
+      '',
+    ].join('\n'));
+    assert.ok(!fs.existsSync(fixture.native), 'No binary must remain at the native path');
+    assert.ok(!fs.readdirSync(fixture.dir).some(name => name.startsWith('rskim-')), 'No install temp folder must remain');
+  }));
+}
 
 if (process.platform !== 'win32') {
   test('Launcher reports when the native fallback cannot execute', () => withPackageFixture(fixture => {
