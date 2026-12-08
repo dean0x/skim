@@ -7,7 +7,7 @@
 use crate::transform::minimal::MAX_AST_DEPTH;
 use crate::transform::structure::extract_markdown_headers_with_spans;
 use crate::transform::truncate::NodeSpan;
-use crate::transform::utils::{FunctionNodeTypes, to_static_node_kind};
+use crate::transform::utils::{FunctionNodeTypes, export_prefix, to_static_node_kind};
 use crate::{Language, Result, SkimError, TransformConfig};
 use tree_sitter::{Node, Tree};
 
@@ -244,7 +244,7 @@ struct SignatureStart {
 /// in a namespace or in a class field, a wrapped value prints nothing.
 fn signature_start(node: Node, source: &str) -> Option<SignatureStart> {
     if !FUNCTION_VALUE_KINDS.contains(&node.kind()) {
-        return Some(start_at(node, String::new()));
+        return Some(start_at(node, export_prefix(node, source)));
     }
     let owner = function_value_owner(node)?;
     match owner.kind() {
@@ -280,10 +280,16 @@ fn declaration_keyword(declarator: Node, source: &str) -> String {
         return String::new();
     };
     let mut cursor = decl.walk();
-    decl.children(&mut cursor)
+    let prefix = export_prefix(decl, source);
+    let tokens = decl
+        .children(&mut cursor)
         .take_while(|c| c.kind() != "variable_declarator")
         .filter(|c| !c.is_named())
-        .filter_map(|c| source.get(c.start_byte()..c.end_byte()))
+        .filter_map(|c| source.get(c.byte_range()));
+    Some(prefix.as_str())
+        .filter(|text| !text.is_empty())
+        .into_iter()
+        .chain(tokens)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -577,8 +583,8 @@ export class C {
 ";
         assert_eq!(
             ts(source),
-            "const top = (a: number): number =>\n\
-             function outer(xs: number[]): number[]\n\
+            "export const top = (a: number): number =>\n\
+             export function outer(xs: number[]): number[]\n\
              const inner = (x: number): number =>\n\
              run(): void\n\
              stop(): void"
@@ -588,7 +594,7 @@ export class C {
     /// T2: each owner kind gives the name; values with no owner print nothing.
     #[test]
     fn each_owner_kind_names_its_function_value() {
-        let cases: [(&str, &str); 14] = [
+        let cases: [(&str, &str); 13] = [
             (
                 "const a = 1, b = function g(q: number) { return q; };",
                 "const b = function g(q: number)",
@@ -604,10 +610,6 @@ export class C {
             (
                 "exports.h = async function (ev: string) { return ev; };",
                 "exports.h = async function (ev: string)",
-            ),
-            (
-                "export default (p: string): string => \"x\";",
-                "export default (p: string): string =>",
             ),
             (
                 "let v = (n: number) => n;\nvar w = function (n: number) { return n; };",
@@ -647,7 +649,7 @@ export class C {
         let cases: [(&str, &str); 11] = [
             (
                 "export const Card = memo((p: Props) => {\n  return null;\n});",
-                "const Card = memo((p: Props) =>",
+                "export const Card = memo((p: Props) =>",
             ),
             (
                 "const Input = forwardRef<HTMLInputElement, Props>((props, ref) => null);",
@@ -709,6 +711,153 @@ export class C {
         assert_eq!(line_map, vec![2, 3]);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].source_range, Some(1..3));
+    }
+
+    const EXPORTED_FUNCTIONS: &str = "\
+export function f(a: number): number { return a; }
+export async function g(a: number) { return a; }
+export const top = (a: number): number => a;
+export let a = () => 1, b = () => 2;
+export const Card = memo((p: Props) => null);";
+    const EXPORTED_SIGNATURES: &str = "export function f(a: number): number\n\
+export async function g(a: number)\n\
+export const top = (a: number): number =>\n\
+export let a = () =>\n\
+export let b = () =>\n\
+export const Card = memo((p: Props) =>";
+    const DEFAULT_FUNCTION: &str = "export default function dd(x: number): number { return x; }";
+    const DEFAULT_SIGNATURE: &str = "export default function dd(x: number): number";
+
+    #[test]
+    fn typescript_declarations_keep_export() {
+        assert_eq!(ts(EXPORTED_FUNCTIONS), EXPORTED_SIGNATURES);
+    }
+
+    #[test]
+    fn named_default_function_has_one_prefix() {
+        assert_eq!(ts(DEFAULT_FUNCTION), DEFAULT_SIGNATURE);
+    }
+
+    #[test]
+    fn tsx_declarations_keep_export() {
+        let source = format!("{EXPORTED_FUNCTIONS}\n{DEFAULT_FUNCTION}");
+        assert_eq!(
+            view_ext(Language::TypeScript, "tsx", &source).0,
+            format!("{EXPORTED_SIGNATURES}\n{DEFAULT_SIGNATURE}")
+        );
+    }
+
+    #[test]
+    fn javascript_declarations_keep_export() {
+        let source = "export function f(a) { return a; }\nexport const top = (a) => a;";
+        for ext in ["js", "jsx", "mjs", "cjs"] {
+            assert_eq!(
+                view_ext(Language::JavaScript, ext, source).0,
+                "export function f(a)\nexport const top = (a) =>",
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_declarator_does_not_inherit_export() {
+        let source = "export let a = () => { const x = () => 1; }, b = () => 2;";
+        assert_eq!(
+            ts(source),
+            "export let a = () =>\nconst x = () =>\nexport let b = () =>"
+        );
+    }
+
+    #[test]
+    fn methods_and_nested_declarations_do_not_inherit_export() {
+        let source = "export class C { m() { function f() {} const x = () => 1; } }";
+        assert_eq!(ts(source), "m()\nfunction f()\nconst x = () =>");
+    }
+
+    #[test]
+    fn owner_default_arrow_unchanged() {
+        assert_eq!(
+            ts("export default (p: string): string => \"x\";"),
+            "export default (p: string): string =>"
+        );
+    }
+
+    #[test]
+    fn owner_default_anonymous_function_unchanged() {
+        assert_eq!(
+            ts("export default function (a: number): number { return a; }"),
+            "export default function (a: number): number"
+        );
+    }
+
+    #[test]
+    fn comment_after_export_stays_out_of_signature() {
+        assert_eq!(ts("export /* c */ function f() {}"), "export function f()");
+    }
+
+    #[test]
+    fn split_export_maps_to_function_row() {
+        let source = "export /*\n*/ function split(a: number): number { return a; }";
+        let tree = Parser::new(Language::TypeScript)
+            .unwrap()
+            .parse(source)
+            .unwrap();
+        let (text, spans, line_map) = transform_signatures_with_spans_and_line_map(
+            source,
+            &tree,
+            Language::TypeScript,
+            &TransformConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(text, "export function split(a: number): number");
+        assert_eq!(line_map, [2]);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].source_range, Some(1..2));
+    }
+
+    #[test]
+    fn split_export_crlf_keeps_one_signature_line() {
+        assert_eq!(
+            ts("export /*\r\n*/ function split(a: number): number { return a; }"),
+            "export function split(a: number): number"
+        );
+    }
+
+    #[test]
+    fn standalone_export_identifier_does_not_prefix_function() {
+        let source = "export\nfunction split(a: number): number { return a; }";
+        assert_eq!(ts(source), "function split(a: number): number");
+    }
+
+    #[test]
+    fn namespace_member_keeps_export() {
+        assert_eq!(
+            ts("namespace N { export function f() {} }"),
+            "export function f()"
+        );
+    }
+
+    #[test]
+    fn reexports_add_no_signature() {
+        let source = "export { a as b }; export * from \"m\"; export type { T };\n\
+                      export as namespace X; export import X = require(\"x\");";
+        assert_eq!(ts(source), "");
+    }
+
+    #[test]
+    fn function_body_error_drops_export() {
+        let source = "export function g(a: number): number { const x = ; }";
+        let tree = Parser::new(Language::TypeScript)
+            .unwrap()
+            .parse(source)
+            .unwrap();
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let decl = stmt.child_by_field_name("declaration").unwrap();
+        assert_eq!(
+            (stmt.kind(), stmt.has_error(), decl.kind(), decl.has_error()),
+            ("export_statement", true, "function_declaration", true)
+        );
+        assert_eq!(ts(source), "function g(a: number): number");
     }
 
     /// T4: JavaScript takes the same path.

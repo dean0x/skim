@@ -317,7 +317,8 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// callbacks (#679).
 /// v14: a step-down serves types over signatures when types keeps more
 /// declarations (#683).
-const CACHE_SCHEMA_VERSION: u32 = 14;
+/// v15: signatures and types modes keep export on TypeScript and JavaScript declarations (#693).
+const CACHE_SCHEMA_VERSION: u32 = 15;
 
 struct CacheKey {
     hash: String,
@@ -1127,8 +1128,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 14,
-            "The declaration choice of the step-down requires cache schema 14"
+            CACHE_SCHEMA_VERSION, 15,
+            "Signatures and types views that keep export require cache schema 15"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

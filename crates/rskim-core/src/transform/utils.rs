@@ -347,9 +347,191 @@ pub fn elision_marker_line(
     }
 }
 
+/// Return the export words for a declaration in TypeScript or JavaScript.
+///
+/// Read anonymous source tokens before the declaration field or its ambient declaration child.
+/// Reject an error in the export statement, a missing token, or an invalid source range.
+/// Accept only `export`, `export default`, and `export declare`, in that order within each prefix.
+/// An empty prefix does not prove that the declaration is private.
+/// See `signatures::signature_start` for the view rule.
+///
+/// Make at most two parent calls. Scan each header once. Do not scan the declaration body.
+/// For D declarations or declarators and H header children per call, the scan costs O(D × H) child visits.
+#[must_use]
+pub(crate) fn export_prefix(node: Node, source: &str) -> String {
+    let Some(prefix) = export_words(node, source) else {
+        return String::new();
+    };
+    debug_assert!(!prefix.contains(['\n', '\r']));
+    prefix.to_owned()
+}
+
+fn export_words(node: Node, source: &str) -> Option<&'static str> {
+    let parent = node.parent()?;
+    let ambient = parent.kind() == "ambient_declaration";
+    let (stmt, holder) = if ambient {
+        // The ambient wrapper has no declaration field. Its declaration is a named child, not an extra.
+        if !node.is_named() || node.is_extra() {
+            return None;
+        }
+        (parent.parent()?, parent)
+    } else {
+        (parent, node)
+    };
+    if stmt.kind() != "export_statement" || stmt.has_error() {
+        return None;
+    }
+
+    let mut tokens = [(false, ""); 4];
+    let mut count = collect_header_tokens(stmt, holder, source, true, &mut tokens)?;
+    if ambient {
+        count += collect_header_tokens(parent, node, source, false, tokens.get_mut(count..)?)?;
+    }
+    prefix_words(tokens.get(..count)?)
+}
+
+/// Read the anonymous tokens before `holder`. Use the same cursor to check its field.
+fn collect_header_tokens<'src>(
+    parent: Node,
+    holder: Node,
+    source: &'src str,
+    needs_declaration_field: bool,
+    tokens: &mut [(bool, &'src str)],
+) -> Option<usize> {
+    let mut cursor = parent.walk();
+    if !cursor.goto_first_child() {
+        return None;
+    }
+    let mut count = 0;
+    for _ in 0..parent.child_count() {
+        let child = cursor.node();
+        if child.id() == holder.id() {
+            if needs_declaration_field && cursor.field_name() != Some("declaration") {
+                return None;
+            }
+            return Some(count);
+        }
+        if !child.is_named() {
+            let text = source.get(child.byte_range())?;
+            *tokens.get_mut(count)? = (child.is_missing(), text);
+            count += 1;
+            if count == tokens.len() {
+                return None;
+            }
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+    None
+}
+
+fn prefix_words(tokens: &[(bool, &str)]) -> Option<&'static str> {
+    match tokens {
+        [(false, "export")] => Some("export"),
+        [(false, "export"), (false, "default")] => Some("export default"),
+        [(false, "export"), (false, "declare")] => Some("export declare"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::Parser;
+
+    fn parse_ts(source: &str) -> tree_sitter::Tree {
+        Parser::new(Language::TypeScript)
+            .unwrap()
+            .parse(source)
+            .unwrap()
+    }
+
+    #[test]
+    fn export_default_value_gets_no_prefix() {
+        let source = "export default (p) => 1";
+        let tree = parse_ts(source);
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let value = stmt.child_by_field_name("value").unwrap();
+        assert_eq!(value.kind(), "arrow_function");
+        assert_eq!(export_prefix(value, source), "");
+    }
+
+    #[test]
+    fn ambient_class_gets_export_declare() {
+        let source = "export declare class K {}";
+        let tree = parse_ts(source);
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let ambient = stmt.child_by_field_name("declaration").unwrap();
+        let class = ambient.named_child(0).unwrap();
+        assert_eq!(export_prefix(class, source), "export declare");
+    }
+
+    #[test]
+    fn ambient_class_gets_prefix_but_its_comment_does_not() {
+        let source = "export declare /* c */ class K {}";
+        let tree = parse_ts(source);
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let ambient = stmt.child_by_field_name("declaration").unwrap();
+        let comment = ambient.named_child(0).unwrap();
+        let class = ambient.named_child(1).unwrap();
+        assert!(comment.is_extra());
+        assert_eq!(
+            export_prefix(class, source),
+            "export declare",
+            "class prefix"
+        );
+        assert_eq!(export_prefix(comment, source), "", "extra child prefix");
+    }
+
+    #[test]
+    fn clean_default_with_declare_gets_no_prefix() {
+        let source = "export default declare class K {}";
+        let tree = parse_ts(source);
+        assert!(!tree.root_node().has_error());
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let ambient = stmt.child_by_field_name("declaration").unwrap();
+        let class = ambient.named_child(0).unwrap();
+        assert_eq!(export_prefix(class, source), "");
+    }
+
+    #[test]
+    fn prefix_words_missing_token() {
+        assert_eq!(prefix_words(&[(false, "export")]), Some("export"));
+        assert_eq!(prefix_words(&[(true, "export")]), None);
+    }
+
+    #[test]
+    fn prefix_words_word_outside_set() {
+        assert_eq!(prefix_words(&[(false, "export"), (false, "other")]), None);
+    }
+
+    #[test]
+    fn prefix_words_default_before_export() {
+        assert_eq!(prefix_words(&[(false, "default"), (false, "export")]), None);
+    }
+
+    #[test]
+    fn prefix_words_default_with_declare() {
+        assert_eq!(
+            prefix_words(&[(false, "export"), (false, "default"), (false, "declare")]),
+            None
+        );
+    }
+
+    #[test]
+    fn prefix_words_accepts_three_sequences() {
+        assert_eq!(prefix_words(&[(false, "export")]), Some("export"));
+        assert_eq!(
+            prefix_words(&[(false, "export"), (false, "default")]),
+            Some("export default")
+        );
+        assert_eq!(
+            prefix_words(&[(false, "export"), (false, "declare")]),
+            Some("export declare")
+        );
+    }
 
     #[test]
     fn test_score_node_kind_priority_5() {
