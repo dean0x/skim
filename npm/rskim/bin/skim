@@ -140,6 +140,14 @@ function getPackageVersion() {
   return '<unknown>';
 }
 
+// A hard link has a different real path but the same device and file number.
+function isLauncher(realPath) {
+  if (realPath === fs.realpathSync(__filename)) return true;
+  const candidate = fs.statSync(realPath, { bigint: true });
+  const launcher = fs.statSync(__filename, { bigint: true });
+  return candidate.ino !== 0n && candidate.ino === launcher.ino && candidate.dev === launcher.dev;
+}
+
 /**
  * Get the binary path, with helpful error messages
  */
@@ -171,7 +179,7 @@ function getBinaryPath() {
   if (candidate) {
     try {
       const binaryPath = fs.realpathSync(candidate);
-      if (binaryPath !== fs.realpathSync(__filename)) {
+      if (!isLauncher(binaryPath)) {
         return binaryPath;
       }
     } catch (error) {

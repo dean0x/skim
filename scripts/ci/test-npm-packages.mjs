@@ -258,6 +258,11 @@ if (process.platform === 'win32') {
     assertMissingPackage(runLauncher(fixture));
   }));
 
+  test('Launcher treats a hard link to itself as a missing binary', () => withPackageFixture(fixture => {
+    fs.linkSync(fixture.launcher, fixture.native);
+    assertMissingPackage(runLauncher(fixture));
+  }));
+
   test('Launcher runs the native fallback once and keeps its exit code', () => withPackageFixture(fixture => {
     writeStub(fixture.native, [
       'echo call >> calls',
@@ -284,32 +289,175 @@ if (process.platform === 'win32') {
   }));
 }
 
-test('Postinstall import leaves the native fallback absent until it exists', () => withPackageFixture(fixture => {
-  const postinstallPath = path.join(fixture.dir, 'scripts', 'postinstall.js');
-  // Do not import a script that can try a network download on load.
-  assert.ok(/if \(require\.main === module\)/.test(fs.readFileSync(postinstallPath, 'utf8')),
-    'Postinstall must guard its main entry point');
-  const { fallbackPath, isFallbackInstalled } = require(postinstallPath);
-  assert.strictEqual(fallbackPath(), fixture.native);
-  assert.strictEqual(isFallbackInstalled(), false);
-  fs.writeFileSync(fixture.native, 'stub');
-  assert.strictEqual(isFallbackInstalled(), true);
+function runPostinstall({ dir }, mode, script = 'scripts/postinstall.js') {
+  const mock = path.join(__dirname, 'fixtures', 'npm-registry.cjs');
+  const result = spawnSync(process.execPath, ['--require', mock, script], {
+    env: { ...process.env, NODE_OPTIONS: '', RSKIM_TEST_REGISTRY: mode, TMPDIR: dir, TEMP: dir, TMP: dir },
+    cwd: dir, encoding: 'utf8', timeout: TIMEOUT,
+  });
+  assert.ifError(result.error);
+  assert.strictEqual(result.status, 0, result.stderr);
+  return result;
+}
+
+test('Postinstall import reports fallback presence and makes no request', () => withPackageFixture(fixture => {
+  fs.writeFileSync(path.join(fixture.dir, 'import.cjs'), [
+    "const { fallbackPath, isFallbackInstalled } = require('./scripts/postinstall.js');",
+    "const assert = require('assert');",
+    `assert.strictEqual(fallbackPath(), ${JSON.stringify(fixture.native)});`,
+    'assert.strictEqual(isFallbackInstalled(), false);',
+    "require('fs').writeFileSync(fallbackPath(), 'stub');",
+    'assert.strictEqual(isFallbackInstalled(), true);',
+  ].join('\n'));
+  const result = runPostinstall(fixture, 'missing', 'import.cjs');
+  assert.strictEqual(result.stdout + result.stderr, '');
+  assert.ok(!fs.existsSync(path.join(fixture.dir, 'requests')));
 }));
+
+test('Postinstall explains each skipped download without a registry request', () => withPackageFixture(fixture => {
+  fs.writeFileSync(fixture.native, 'stub');
+  assert.strictEqual(runPostinstall(fixture, 'unsupported').stdout.trim(),
+    'rskim: Skip download: the platform is not supported.');
+  assert.strictEqual(runPostinstall(fixture, 'missing').stdout.trim(),
+    'rskim: Skip download: the native fallback is present.');
+  const stem = `cli-${process.platform}-${process.arch}`;
+  const names = PLATFORM_PACKAGES.filter(name => name === stem || name === `${stem}-musl`);
+  for (const name of names) {
+    const dir = path.join(fixture.dir, 'node_modules', '@rskim', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, BINARY_NAME), 'stub');
+  }
+  const output = runPostinstall(fixture, 'missing').stdout.trim();
+  assert.ok(names.some(name => output === `rskim: Skip download: @rskim/${name} is present.`), output);
+  assert.ok(!fs.existsSync(path.join(fixture.dir, 'requests')));
+}));
+
+for (const [mode, expected, requests] of [
+  ['missing', 'HTTP 404', 1],
+  ['invalid', 'Invalid registry metadata.', 1],
+  ['no-url', 'Registry metadata has no tarball URL.', 1],
+  ['large', 'Registry metadata exceeds 1 MiB.', 1],
+  ['foreign', 'Expected an HTTPS URL from an npm registry.', 1],
+  ['redirect', 'Expected an HTTPS URL from an npm registry.', 2],
+  ['partial', 'Incomplete transfer.', 2],
+  ['timeout', 'Registry request timed out.', 1],
+]) {
+  test(`Postinstall reports the ${mode} result and leaves no binary`, () => withPackageFixture(fixture => {
+    const result = runPostinstall(fixture, mode);
+    assert.match(result.stdout, /^rskim: Download @rskim\//);
+    assert.match(result.stderr, /^rskim: Failed to download binary:/);
+    assert.ok(result.stderr.includes(expected), result.stderr);
+    const urls = fs.readFileSync(path.join(fixture.dir, 'requests'), 'utf8').trim().split('\n');
+    assert.strictEqual(urls.length, requests);
+    assert.ok(urls.every(url => new URL(url).hostname === 'registry.npmjs.org'));
+    assert.ok(!fs.existsSync(fixture.native));
+    assert.ok(!fs.readdirSync(fixture.dir).some(name => name.startsWith('rskim-')));
+  }));
+}
+
+for (const kind of ['file', 'directory']) {
+  test(`Postinstall checks the archive binary: ${kind}`, () => withPackageFixture(fixture => {
+    const packed = path.join(fixture.dir, 'package');
+    fs.mkdirSync(packed);
+    if (kind === 'file') fs.writeFileSync(path.join(packed, BINARY_NAME), 'fixture binary');
+    else fs.mkdirSync(path.join(packed, BINARY_NAME));
+    const tar = spawnSync('tar', ['-czf', 'fixture.tgz', `package/${BINARY_NAME}`], {
+      cwd: fixture.dir, encoding: 'utf8', timeout: TIMEOUT,
+    });
+    assert.ifError(tar.error);
+    assert.strictEqual(tar.status, 0, tar.stderr);
+    fs.rmdirSync(path.dirname(fixture.native));
+    const result = runPostinstall(fixture, 'archive');
+    if (kind === 'directory') {
+      assert.match(result.stderr, /Expected a regular file in the tarball/);
+      assert.ok(!fs.existsSync(fixture.native));
+    } else {
+      assert.strictEqual(result.stderr, '');
+      assert.match(result.stdout, /Binary downloaded successfully/);
+      assert.strictEqual(fs.readFileSync(fixture.native, 'utf8'), 'fixture binary');
+      if (process.platform !== 'win32') fs.accessSync(fixture.native, fs.constants.X_OK);
+    }
+  }));
+}
 
 test('Launcher source has no version pre-check spawn', () => {
   const content = fs.readFileSync(path.join(MAIN_PACKAGE, 'bin', 'skim'), 'utf8');
   assert.ok(!/spawnSync\s*\([^,]+,\s*\[\s*['"]--version['"]/.test(content), 'Do not start a version probe');
 });
 
-test('Launcher reports when the native fallback cannot execute', () => withPackageFixture(fixture => {
-  writeStub(fixture.native, 'exit 0', 0o644);
-  const result = runLauncher(fixture);
-  assert.strictEqual(result.status, 1);
-  assert.strictEqual(result.stdout, '');
-  assert.match(result.stderr, /^ERROR: Binary exists but cannot be executed\./);
-  assert.ok(result.stderr.includes(`Path: ${fixture.native}`), result.stderr);
-  assert.match(result.stderr, /^Error: .+/m);
-}));
+if (process.platform !== 'win32') {
+  test('Launcher reports when the native fallback cannot execute', () => withPackageFixture(fixture => {
+    writeStub(fixture.native, 'exit 0', 0o644);
+    const result = runLauncher(fixture);
+    assert.strictEqual(result.status, 1);
+    assert.strictEqual(result.stdout, '');
+    assert.match(result.stderr, /^ERROR: Binary exists but cannot be executed\./);
+    assert.ok(result.stderr.includes(`Path: ${fixture.native}`), result.stderr);
+    assert.match(result.stderr, /^Error: .+/m);
+  }));
+}
+
+const release = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+const configuredPackages = /^  NPM_PLATFORM_PACKAGES: (.+)$/m.exec(release)?.[1];
+test('The release checks the same platform packages that rskim needs', () => {
+  assert.deepStrictEqual(configuredPackages?.split(/\s+/).sort(), [...PLATFORM_PACKAGES].sort());
+});
+
+function waitFixture(dir, lastUrl) {
+  // MOCK: All but the last package are ready on each check.
+  writeStub(path.join(dir, 'curl'), [
+    'for url do :; done',
+    'printf "%s\\n" "$url" >> queries',
+    'if [ "$url" = "$LAST_URL" ]; then',
+    '  case "$MODE" in',
+    '    lag) if [ ! -f seen ]; then touch seen; printf 404; exit 0; fi ;;',
+    '    absent) printf 404; exit 0 ;;',
+    '    error) printf 200; exit 1 ;;',
+    '  esac',
+    'fi',
+    'printf 200',
+  ].join('\n'));
+  return (packages, mode, checks = '1', interval = '0', version = FIXTURE_VERSION) => {
+    fs.writeFileSync(path.join(dir, 'queries'), '');
+    const result = spawnSync('bash', [path.join(__dirname, 'wait-npm-platform-packages.sh'), version, checks, interval], {
+      cwd: dir, encoding: 'utf8', timeout: TIMEOUT,
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, NPM_PLATFORM_PACKAGES: packages, LAST_URL: lastUrl, MODE: mode },
+    });
+    assert.ifError(result.error);
+    const queries = fs.readFileSync(path.join(dir, 'queries'), 'utf8').trim();
+    return { ...result, urls: queries ? queries.split('\n') : [] };
+  };
+}
+
+if (process.platform !== 'win32') {
+  test('The release waits for the last package and stops after the final check', () => withPackageFixture(({ dir }) => {
+    const packages = configuredPackages.split(' ');
+    const last = packages[packages.length - 1];
+    const urls = packages.map(pkg => `https://registry.npmjs.org/@rskim%2f${pkg}/${FIXTURE_VERSION}`);
+    const runWait = waitFixture(dir, urls[urls.length - 1]);
+    const ready = runWait(configuredPackages, 'ready', '2');
+    assert.strictEqual(ready.status, 0, ready.stderr);
+    assert.deepStrictEqual(ready.urls, urls);
+    const lag = runWait(configuredPackages, 'lag', '3');
+    assert.strictEqual(lag.status, 0, lag.stderr);
+    assert.deepStrictEqual(lag.urls, [...urls, ...urls]);
+    for (const mode of ['absent', 'error']) {
+      const failed = runWait(configuredPackages, mode);
+      assert.strictEqual(failed.status, 1);
+      assert.deepStrictEqual(failed.urls, urls);
+      assert.ok(failed.stderr.includes(`@rskim/${last}@${FIXTURE_VERSION}`), failed.stderr);
+    }
+    for (const args of [[last], [Array(7).fill(last).join(' ')], [configuredPackages, '41'],
+      [configuredPackages, '1', '31'], [configuredPackages, '1', '0', 'unknown']]) {
+      const [list, ...bounds] = args;
+      const invalid = runWait(list, 'ready', ...bounds);
+      assert.strictEqual(invalid.status, 1);
+      assert.deepStrictEqual(invalid.urls, []);
+    }
+  }));
+} else {
+  console.log('Skip the Bash release wait test on Windows.');
+}
 
 // Summary
 console.log('\n' + '='.repeat(50));

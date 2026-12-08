@@ -12,6 +12,7 @@ const { execSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const { pipeline } = require('stream/promises');
 const os = require('os');
 
 // This path must match FALLBACK_REL in bin/skim.
@@ -116,8 +117,7 @@ function fallbackPath() {
 }
 
 /**
- * Trusted domains for redirect validation.
- * Only follow redirects to these domains to prevent redirect attacks.
+ * Registry requests must use HTTPS on one of these domains.
  */
 const TRUSTED_DOMAINS = [
   'registry.npmjs.org',
@@ -131,98 +131,70 @@ const TRUSTED_DOMAINS = [
 function isUrlTrusted(urlString) {
   try {
     const url = new URL(urlString);
-    return TRUSTED_DOMAINS.some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain));
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      TRUSTED_DOMAINS.some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain));
   } catch {
     return false;
   }
 }
 
-/**
- * Download file with redirect handling
- */
-function downloadToFile(url, destPath, maxRedirects = 5) {
+const REQUEST_LIMIT_MS = 120_000;
+const METADATA_LIMIT_BYTES = 1024 * 1024;
+
+// Apply the same URL check to metadata, the first tarball URL and each redirect.
+function registryResponse(url) {
   return new Promise((resolve, reject) => {
-    if (maxRedirects <= 0) {
-      reject(new Error('Too many redirects'));
+    if (!isUrlTrusted(url)) {
+      reject(new Error('Expected an HTTPS URL from an npm registry.'));
       return;
     }
-
-    const file = fs.createWriteStream(destPath);
-
-    https.get(url, (response) => {
-      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-        file.close();
-        fs.unlinkSync(destPath);
-
-        // Validate redirect URL stays within trusted domains
-        const redirectUrl = response.headers.location;
-        if (!isUrlTrusted(redirectUrl)) {
-          reject(new Error(`Redirect to untrusted domain blocked: ${redirectUrl}`));
-          return;
-        }
-
-        downloadToFile(redirectUrl, destPath, maxRedirects - 1)
-          .then(resolve)
-          .catch(reject);
-        return;
-      }
-
-      if (response.statusCode !== 200) {
-        file.close();
-        fs.unlinkSync(destPath);
-        reject(new Error(`HTTP ${response.statusCode}: ${url}`));
-        return;
-      }
-
-      response.pipe(file);
-      file.on('finish', () => {
-        file.close();
-        resolve();
-      });
-      file.on('error', (err) => {
-        file.close();
-        fs.unlinkSync(destPath);
-        reject(err);
-      });
-    }).on('error', (err) => {
-      file.close();
-      try { fs.unlinkSync(destPath); } catch {}
-      reject(err);
-    });
+    const request = https.get(url, resolve);
+    const timer = setTimeout(() => request.destroy(new Error('Registry request timed out.')), REQUEST_LIMIT_MS);
+    request.once('close', () => clearTimeout(timer));
+    request.once('error', reject);
   });
 }
 
-/**
- * Get the npm registry tarball URL for a package
- * Uses the abbreviated metadata endpoint (/{package}/{version}) for efficiency.
- */
+async function downloadToFile(url, destPath, maxRequests = 5) {
+  let nextUrl = url;
+  for (let i = 0; i < maxRequests; i++) {
+    const response = await registryResponse(nextUrl);
+    if (response.statusCode === 200) {
+      // The caller removes the temp directory, also after a partial transfer.
+      await pipeline(response, fs.createWriteStream(destPath, { flags: 'wx' }));
+      return;
+    }
+    response.destroy();
+    if (response.statusCode < 300 || response.statusCode >= 400 || !response.headers.location) {
+      throw new Error(`Tarball request failed: HTTP ${response.statusCode}`);
+    }
+    nextUrl = response.headers.location;
+  }
+  throw new Error('Too many redirects');
+}
+
 async function getPackageTarballUrl(packageName, version) {
-  return new Promise((resolve, reject) => {
-    // Use abbreviated metadata endpoint - returns only the specific version data
-    const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}`;
-
-    https.get(url, (response) => {
-      if (response.statusCode !== 200) {
-        reject(new Error(`Failed to fetch package info: HTTP ${response.statusCode}`));
-        return;
-      }
-
-      let data = '';
-      response.on('data', chunk => data += chunk);
-      response.on('end', () => {
-        try {
-          const versionData = JSON.parse(data);
-          if (!versionData.dist || !versionData.dist.tarball) {
-            reject(new Error(`Tarball URL not found for ${packageName}@${version}`));
-            return;
-          }
-          resolve(versionData.dist.tarball);
-        } catch (e) {
-          reject(new Error(`Failed to parse package info: ${e.message}`));
-        }
-      });
-    }).on('error', reject);
-  });
+  const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}`;
+  const response = await registryResponse(url);
+  if (response.statusCode !== 200) {
+    response.destroy();
+    throw new Error(`Failed to fetch package info: HTTP ${response.statusCode}`);
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response) {
+    bytes += chunk.length;
+    if (bytes > METADATA_LIMIT_BYTES) throw new Error('Registry metadata exceeds 1 MiB.');
+    chunks.push(chunk);
+  }
+  let metadata;
+  try {
+    metadata = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new Error('Invalid registry metadata.');
+  }
+  if (typeof metadata?.dist?.tarball !== 'string') throw new Error('Registry metadata has no tarball URL.');
+  return metadata.dist.tarball;
 }
 
 /**
@@ -242,7 +214,7 @@ async function extractBinaryFromTarball(tarballUrl, destPath) {
     // Extract using system tar command
     // The tarball contains: package/<binaryName>
     await new Promise((resolve, reject) => {
-      const tarArgs = ['-xzf', tarballPath, '-C', tempDir];
+      const tarArgs = ['-xzf', tarballPath, '-C', tempDir, `package/${binaryName}`];
       const tar = spawn('tar', tarArgs, { stdio: 'inherit' });
       tar.on('close', (code) => {
         if (code === 0) {
@@ -256,18 +228,14 @@ async function extractBinaryFromTarball(tarballUrl, destPath) {
 
     // Find the extracted binary (it will be in package/<binaryName>)
     const extractedBinary = path.join(tempDir, 'package', binaryName);
-    if (!fs.existsSync(extractedBinary)) {
-      throw new Error(`Binary not found in tarball: ${binaryName}`);
+    if (!fs.lstatSync(extractedBinary).isFile()) {
+      throw new Error(`Expected a regular file in the tarball: ${binaryName}`);
     }
 
-    // Ensure destination directory exists
-    const destDir = path.dirname(destPath);
-    if (!fs.existsSync(destDir)) {
-      fs.mkdirSync(destDir, { recursive: true });
-    }
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
 
     // Copy to destination
-    fs.copyFileSync(extractedBinary, destPath);
+    fs.copyFileSync(extractedBinary, destPath, fs.constants.COPYFILE_EXCL);
 
     // Make executable (Unix only)
     if (process.platform !== 'win32') {

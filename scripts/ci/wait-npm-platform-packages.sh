@@ -12,12 +12,20 @@ if [[ $# -ne 3 || ! $version =~ $version_pattern ||
 fi
 
 package_list=${NPM_PLATFORM_PACKAGES:-}
-package_list_pattern='^cli-[a-z0-9-]+([[:blank:]]+cli-[a-z0-9-]+){0,6}$'
+package_list_pattern='^cli-[a-z0-9-]+([[:blank:]]+cli-[a-z0-9-]+){6}$'
 if [[ ! $package_list =~ $package_list_pattern ]]; then
-  echo 'Set NPM_PLATFORM_PACKAGES to a list of at most seven platform packages.' >&2
+  echo 'Set NPM_PLATFORM_PACKAGES to a list of seven platform packages.' >&2
   exit 1
 fi
 IFS=$' \t' read -r -a packages <<< "$package_list"
+seen=' '
+for package in "${packages[@]}"; do
+  if [[ $seen == *" $package "* ]]; then
+    printf 'Duplicate npm platform package: %s.\n' "$package" >&2
+    exit 1
+  fi
+  seen+="$package "
+done
 
 for ((check = 1; check <= checks; check++)); do
   start=$SECONDS
