@@ -254,6 +254,10 @@ export class UserService
 ### How to read `export`
 
 In signatures and types, `export` is positive evidence only. A declaration without it can still be exported.
+Inside a namespace or ambient module, the prefix refers to that block. The views do not show the block name.
+
+If the parser finds an error in the export statement, even in the declaration body, the views add no prefix.
+They also add no prefix for `export default declare class K {}`. Types mode shows `class K`.
 
 The views do not add `export` to a declaration for these forms:
 

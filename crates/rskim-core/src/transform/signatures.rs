@@ -284,10 +284,9 @@ fn start_at(node: Node, prefix: String) -> SignatureStart {
     }
 }
 
-/// The keyword of the declaration that holds `declarator` (`const`, `let`,
-/// `var`, `using`): the keyword tokens before the first declarator, joined by
-/// one space. A comment there is a named node, so it stays out. Empty when
-/// there is no declaration.
+/// The export prefix, if present, and the keywords of the declaration that holds `declarator`.
+/// Join them with one space. Omit comments before the first declarator.
+/// Return an empty string when there is no declaration.
 fn declaration_keyword(declarator: Node, source: &str) -> String {
     let Some(decl) = declarator
         .parent()
