@@ -317,7 +317,8 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// callbacks (#679).
 /// v14: a step-down serves types over signatures when types keeps more
 /// declarations (#683).
-const CACHE_SCHEMA_VERSION: u32 = 14;
+/// v15: signatures and types modes keep export on TypeScript and JavaScript declarations (#693).
+const CACHE_SCHEMA_VERSION: u32 = 15;
 
 struct CacheKey {
     hash: String,
@@ -563,6 +564,38 @@ pub(crate) fn clear_cache() -> Result<()> {
 mod tests {
     use super::*;
     use tempfile::NamedTempFile;
+
+    /// Isolate cache writes and restore the prior directory even if a test panics.
+    /// Use only in tests with `#[serial_test::serial]`.
+    struct TestCacheDir {
+        previous: Option<std::ffi::OsString>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl TestCacheDir {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let previous = std::env::var_os("SKIM_CACHE_DIR");
+            // SAFETY: the caller holds the shared serial lock for cache overrides.
+            unsafe { std::env::set_var("SKIM_CACHE_DIR", dir.path()) };
+            Self {
+                previous,
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for TestCacheDir {
+        fn drop(&mut self) {
+            // SAFETY: the shared serial lock is still held when the guard drops.
+            unsafe {
+                match &self.previous {
+                    Some(value) => std::env::set_var("SKIM_CACHE_DIR", value),
+                    None => std::env::remove_var("SKIM_CACHE_DIR"),
+                }
+            }
+        }
+    }
 
     /// The common cache identity in these tests: no line numbers, no
     /// disclosure. Tests that vary one of those build on it with `..`, so the
@@ -831,7 +864,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_cache_read_write() {
+        let _cache_dir = TestCacheDir::new();
         let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path().to_path_buf();
         let default_trunc = TruncationOptions::default();
@@ -886,7 +921,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_cache_read_write_with_token_budget() {
+        let _cache_dir = TestCacheDir::new();
         let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path().to_path_buf();
 
@@ -1000,7 +1037,9 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_cache_stores_effective_mode() {
+        let _cache_dir = TestCacheDir::new();
         let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path().to_path_buf();
 
@@ -1045,9 +1084,11 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn test_cache_invalidation_on_content_change() {
         use filetime::{FileTime, set_file_mtime};
 
+        let _cache_dir = TestCacheDir::new();
         let temp_file = NamedTempFile::new().unwrap();
         let path = temp_file.path();
         fn key<'a>(path: &'a Path, source: &'a str) -> CacheKeyParams<'a> {
@@ -1127,8 +1168,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 14,
-            "The declaration choice of the step-down requires cache schema 14"
+            CACHE_SCHEMA_VERSION, 15,
+            "Signatures and types views that keep export require cache schema 15"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

@@ -7,7 +7,7 @@
 use crate::transform::minimal::MAX_AST_DEPTH;
 use crate::transform::structure::extract_markdown_headers_with_spans;
 use crate::transform::truncate::NodeSpan;
-use crate::transform::utils::to_static_node_kind;
+use crate::transform::utils::{ExportContext, prepend_inline_prefix, to_static_node_kind};
 use crate::{Language, Result, SkimError, TransformConfig};
 use tree_sitter::{Node, Tree};
 
@@ -97,6 +97,7 @@ pub(crate) fn transform_types_with_spans_and_line_map(
         &node_types,
         &mut type_defs,
         0,
+        ExportContext::for_language(language),
     )?;
 
     // Type-def count over the cap: a legitimate but very large file, not an
@@ -123,13 +124,10 @@ pub(crate) fn transform_types_with_spans_and_line_map(
         .map(|(idx, (def, kind, source_start_line))| {
             let line_count = def.lines().count().max(1);
             // ADR-011 source-space marker counts: the type-def text is a
-            // verbatim slice of source, so this span shows `line_count`
-            // consecutive source lines starting at `source_start_line`
-            // (1-indexed here, 0-indexed in the span). This mirrors the
-            // source_line_map built just below. The blank `\n\n` separator added
-            // after each def is synthetic -- it belongs to output space only and
-            // deliberately has no source line, which is precisely why the marker
-            // counts must not be derived from output lines.
+            // slice of source after an optional one-line export or keyword prefix.
+            // The prefix adds no line. The span and map cover `line_count`
+            // consecutive lines from `source_start_line` (1-based; the span is 0-based).
+            // The blank separator has no source line. Use source lines for marker counts.
             let source_first_line = source_start_line.saturating_sub(1);
             spans.push(NodeSpan::with_source(
                 current_output_line..current_output_line + line_count,
@@ -153,15 +151,18 @@ pub(crate) fn transform_types_with_spans_and_line_map(
     Ok((texts.join("\n\n"), spans, source_line_map))
 }
 
+// BEGIN TYPE CONTEXT
+
 /// Recursively collect type definitions with node kind AND source start line.
 ///
 /// The source start line is `node.start_position().row + 1` (1-indexed).
-fn collect_type_definitions_with_kinds_and_lines(
-    node: Node,
+fn collect_type_definitions_with_kinds_and_lines<'tree>(
+    node: Node<'tree>,
     source: &str,
     node_types: &TypeNodeTypes,
     type_defs: &mut Vec<(String, &'static str, usize)>,
     depth: usize,
+    export: ExportContext<'tree>,
 ) -> Result<()> {
     // SECURITY: Prevent stack overflow from deeply nested or malicious input
     if depth > MAX_AST_DEPTH {
@@ -179,7 +180,8 @@ fn collect_type_definitions_with_kinds_and_lines(
         if is_type_reference(kind, &node) {
             return Ok(());
         }
-        if let Some(type_def) = extract_type_definition(node, source, node_types)? {
+        if let Some(text) = extract_type_definition(node, source, node_types)? {
+            let type_def = prepend_inline_prefix(export.prefix(), text);
             let static_kind = to_static_node_kind(kind);
             // 1-indexed source line where this type definition starts
             let source_start_line = node.start_position().row + 1;
@@ -188,6 +190,7 @@ fn collect_type_definitions_with_kinds_and_lines(
         return Ok(());
     }
 
+    let export_for_child = export.for_children(node, source);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_type_definitions_with_kinds_and_lines(
@@ -196,11 +199,14 @@ fn collect_type_definitions_with_kinds_and_lines(
             node_types,
             type_defs,
             depth + 1,
+            export_for_child(child),
         )?;
     }
 
     Ok(())
 }
+
+// END TYPE CONTEXT
 
 /// Check if node is a type definition
 fn is_type_node(kind: &str, node_types: &TypeNodeTypes) -> bool {
@@ -232,11 +238,11 @@ fn is_type_reference(kind: &str, node: &Node) -> bool {
 }
 
 /// Extract type definition text from node
-fn extract_type_definition(
+fn extract_type_definition<'src>(
     node: Node,
-    source: &str,
+    source: &'src str,
     node_types: &TypeNodeTypes,
-) -> Result<Option<String>> {
+) -> Result<Option<&'src str>> {
     let start = node.start_byte();
     let mut end = node.end_byte();
 
@@ -268,7 +274,7 @@ fn extract_type_definition(
         return Ok(None);
     }
 
-    Ok(Some(type_def.to_string()))
+    Ok(Some(type_def))
 }
 
 /// Find class body node
@@ -430,5 +436,231 @@ fn get_type_node_types(language: Language) -> Option<TypeNodeTypes> {
             struct_def: "",
         }),
         Language::Json | Language::Yaml | Language::Toml => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod export_prefix_tests {
+    use super::*;
+    use crate::Parser;
+    use crate::transform::utils::tests::parse_test_source;
+
+    fn view_ext(
+        language: Language,
+        ext: &str,
+        source: &str,
+    ) -> (String, Vec<NodeSpan>, Vec<usize>) {
+        let tree = Parser::new_for_extension(language, ext)
+            .unwrap()
+            .parse(source)
+            .unwrap();
+        transform_types_with_spans_and_line_map(
+            source,
+            &tree,
+            language,
+            &TransformConfig::default(),
+        )
+        .unwrap()
+    }
+
+    fn ts(source: &str) -> String {
+        view_ext(Language::TypeScript, "ts", source).0
+    }
+
+    const EXPORTED_TYPES: &str = "\
+export interface I { n: number }
+export type T = number;
+export enum E { A }
+export const enum CE { A }
+export class C {}
+export default class Def {}
+export default interface DI { n: number }
+export declare class K {}
+export declare enum DE { A }
+export declare interface DI2 { n: number }
+export declare type DT = number;";
+    const TYPES_VIEW: &str = "export interface I { n: number }\n\n\
+export type T = number;\n\n\
+export enum E { A }\n\n\
+export const enum CE { A }\n\n\
+export class C\n\n\
+export default class Def\n\n\
+export default interface DI { n: number }\n\n\
+export declare class K\n\n\
+export declare enum DE { A }\n\n\
+export declare interface DI2 { n: number }\n\n\
+export declare type DT = number;";
+
+    #[test]
+    fn typescript_types_keep_export() {
+        assert_eq!(ts(EXPORTED_TYPES), TYPES_VIEW);
+    }
+
+    #[test]
+    fn tsx_types_keep_export() {
+        assert_eq!(
+            view_ext(Language::TypeScript, "tsx", EXPORTED_TYPES).0,
+            TYPES_VIEW
+        );
+    }
+
+    #[test]
+    fn javascript_classes_keep_export() {
+        let source = "export class C {}\nexport default class Def {}";
+        for ext in ["js", "jsx", "mjs", "cjs"] {
+            assert_eq!(
+                view_ext(Language::JavaScript, ext, source).0,
+                "export class C\n\nexport default class Def",
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_declare_and_decorated_class_stay_unchanged() {
+        let source = "declare class DC {}\n@Dec()\nclass Plain {}";
+        assert_eq!(ts(source), "class DC\n\n@Dec()\nclass Plain");
+    }
+
+    #[test]
+    fn only_decorator_after_export_stays_in_type() {
+        let source = "@Pre() export class P {}\nexport @Mid() class M {}";
+        assert_eq!(ts(source), "export class P\n\nexport @Mid() class M");
+    }
+
+    #[test]
+    fn comment_after_export_stays_out_of_type() {
+        assert_eq!(ts("export /* c */ class Cm {}"), "export class Cm");
+    }
+
+    #[test]
+    fn split_export_maps_to_class_row() {
+        let (text, spans, line_map) =
+            view_ext(Language::TypeScript, "ts", "export /*\n*/ class CC {}");
+        assert_eq!(text, "export class CC");
+        assert_eq!(line_map, [2]);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].source_range, Some(1..2));
+    }
+
+    #[test]
+    fn split_export_crlf_keeps_one_type_line() {
+        assert_eq!(ts("export /*\r\n*/ class CC {}"), "export class CC");
+    }
+
+    #[test]
+    fn standalone_export_identifier_does_not_prefix_class() {
+        assert_eq!(ts("export\nclass CC {}"), "class CC");
+    }
+
+    #[test]
+    fn ambient_module_member_keeps_export() {
+        assert_eq!(
+            ts("declare module \"m\" { export interface MI { n: number } }"),
+            "export interface MI { n: number }"
+        );
+    }
+
+    #[test]
+    fn reexports_add_no_type() {
+        let source = "export { a as b }; export * from \"m\"; export type { T };\n\
+                      export as namespace X; export import X = require(\"x\");";
+        assert_eq!(ts(source), "");
+    }
+
+    #[test]
+    fn separate_export_does_not_prefix_class() {
+        let cases = [
+            (Language::TypeScript, "class H {}\nexport { H };", "class H"),
+            (
+                Language::TypeScript,
+                "class H {}\nexport { H as K };",
+                "class H",
+            ),
+            (
+                Language::TypeScript,
+                "class H {}\nexport default H;",
+                "class H",
+            ),
+            (Language::TypeScript, "class H {}\nexport = H;", "class H"),
+            (
+                Language::JavaScript,
+                "class H {}\nmodule.exports = { H };",
+                "class H",
+            ),
+        ];
+        for (language, source, want) in cases {
+            let tree = parse_test_source(language, source);
+            assert!(!tree.root_node().has_error(), "{source}");
+            assert_eq!(
+                transform_types(source, &tree, language, &TransformConfig::default()).unwrap(),
+                want,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_body_error_drops_export() {
+        let source = "export class E2 { m() { const a = ; } }";
+        let tree = parse_test_source(Language::TypeScript, source);
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let decl = stmt.child_by_field_name("declaration").unwrap();
+        assert_eq!(
+            (stmt.kind(), stmt.has_error(), decl.kind(), decl.has_error()),
+            ("export_statement", true, "class_declaration", true)
+        );
+        assert_eq!(ts(source), "class E2");
+    }
+
+    #[test]
+    fn clean_export_statement_keeps_prefix_after_root_error() {
+        let source = "export export class B {}";
+        let tree = parse_test_source(Language::TypeScript, source);
+        let root = tree.root_node();
+        let first = root.named_child(0).unwrap();
+        let stmt = root.named_child(1).unwrap();
+        let decl = stmt.child_by_field_name("declaration").unwrap();
+        assert_eq!(
+            (first.kind(), stmt.kind(), stmt.has_error(), decl.kind()),
+            ("ERROR", "export_statement", false, "class_declaration")
+        );
+        assert_eq!(ts(source), "export class B");
+    }
+
+    #[test]
+    fn decorator_with_stray_default_is_not_an_export() {
+        let source = "@d default class A {}";
+        assert_eq!(
+            parse_test_source(Language::TypeScript, source)
+                .root_node()
+                .to_sexp(),
+            "(program (class_declaration decorator: (decorator (identifier)) (ERROR (identifier)) name: (type_identifier) body: (class_body)))"
+        );
+        assert_eq!(ts(source), "@d default class A");
+    }
+
+    #[test]
+    fn unfinished_export_declare_adds_no_line() {
+        let source = "export declare";
+        assert_eq!(
+            parse_test_source(Language::TypeScript, source)
+                .root_node()
+                .to_sexp(),
+            "(program (ERROR))"
+        );
+        assert_eq!(ts(source), "");
+    }
+
+    #[test]
+    fn clean_default_with_declare_drops_export() {
+        let source = "export default declare class K {}";
+        assert!(
+            !parse_test_source(Language::TypeScript, source)
+                .root_node()
+                .has_error()
+        );
+        assert_eq!(ts(source), "class K");
     }
 }

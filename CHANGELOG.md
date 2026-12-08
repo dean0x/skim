@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The npm launcher reports a missing platform package and exits with status 1 (#689).
 - Postinstall checks the downloaded package against registry metadata and follows only HTTPS redirects.
+- Signatures and types keep the `export` prefix on the TypeScript and JavaScript declarations that each view shows (#693).
+  For example, signatures now prints `export function add(a: number, b: number): number` instead of `function add(a: number, b: number): number`.
+  In both views, `export` is positive evidence only. A declaration without it can still be exported.
+  The views do not add the prefix for `export { h }`, `export { h as k }`, `export default h;` or `export = h;`.
+  They do not add it for `export import` or CommonJS `module.exports = { h }`.
+  The pinned grammar treats `export` alone on a line before `function f` or `class C` as a separate statement.
+  The declaration line has no `export`, as in 3.7.0.
+  After an upgrade, cached views from 3.7.0 miss once.
 
 ## [3.7.0] - 2026-12-04
 

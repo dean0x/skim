@@ -710,12 +710,6 @@ fn test_tokens_notice_names_the_stepped_down_view_cold_and_warm() {
     let warm = read();
     for (run, output) in [("cold", &cold), ("warm", &warm)] {
         assert!(output.status.success(), "{run}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(
-            stdout.trim_end(),
-            "function isShape(value: unknown): value is Shape0",
-            "{run}"
-        );
         let stderr = stderr_of(output);
         assert!(
             stderr.contains("[skim] signatures view: all but signatures removed"),
@@ -723,8 +717,13 @@ fn test_tokens_notice_names_the_stepped_down_view_cold_and_warm() {
         );
         assert!(!stderr.contains("structure view"), "{run}: {stderr}");
     }
+    assert_eq!(
+        [&cold, &warm].map(|output| String::from_utf8_lossy(&output.stdout)),
+        ["export function isShape(value: unknown): value is Shape0\n"; 2],
+        "cold and warm stdout"
+    );
     assert!(stderr_of(&cold).contains("escalated from structure to signatures"));
-    assert_eq!(cold.stdout, warm.stdout);
+    assert!(!stderr_of(&warm).contains("escalated from structure to signatures"));
 }
 
 #[test]

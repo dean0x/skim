@@ -84,16 +84,19 @@ function multiply(a: number, b: number): number {
         .stdout(predicate::str::contains("return a + b").not());
 }
 
+// The long body lets the view save more than its notice costs.
+fn export_test_work() -> String {
+    (0..12)
+        .map(|i| format!("    const step{i} = Math.round(x * {i} + 0.5) / 3;\n"))
+        .collect()
+}
+
 /// #679: signatures mode names TypeScript arrow functions and omits callbacks.
-/// The bodies are long, so the view saves more than its notice costs and is
-/// served.
 #[test]
 fn test_cli_signatures_names_arrows_and_omits_callbacks() {
     let temp_dir = TempDir::new().unwrap();
     let file_path = temp_dir.path().join("m.ts");
-    let work: String = (0..12)
-        .map(|i| format!("    const step{i} = Math.round(x * {i} + 0.5) / 3;\n"))
-        .collect();
+    let work = export_test_work();
     let source = format!(
         "export const top = (a: number): number => a + 1;\n\
          export function outer(xs: number[]): number[] {{\n\
@@ -110,13 +113,89 @@ fn test_cli_signatures_names_arrows_and_omits_callbacks() {
         .assert()
         .success()
         .stdout(
-            "const top = (a: number): number =>\n\
-             function outer(xs: number[]): number[]\n\
+            "export const top = (a: number): number =>\n\
+             export function outer(xs: number[]): number[]\n\
              const inner = (x: number): number =>\n\
-             const Card = memo((p: Props) =>\n\
+             export const Card = memo((p: Props) =>\n\
              run(): void\n\
              stop(): void\n",
         );
+}
+
+#[test]
+fn test_cli_signatures_split_export_maps_to_function_line() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("split.ts");
+    let work = export_test_work();
+    // The pinned grammar needs the block comment to keep one export statement.
+    let source = format!(
+        "export /*\n*/ function split(a: number): number {{\n    const x = a;\n{work}    return step0;\n}}\n"
+    );
+    fs::write(&file, source).unwrap();
+
+    common::skim()
+        .arg(&file)
+        .args(["--mode=signatures", "-n", "--no-cache"])
+        .assert()
+        .success()
+        .stdout("2\texport function split(a: number): number\n");
+}
+
+#[test]
+fn test_cli_types_keeps_export_on_typescript_interface_and_class() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("types.ts");
+    let work = export_test_work();
+    let source = format!(
+        "export interface Shape {{ size: number }}\n\
+         export class Box {{\n  measure(x: number): number {{\n{work}    return step0;\n  }}\n}}\n"
+    );
+    fs::write(&file, source).unwrap();
+
+    common::skim()
+        .arg(&file)
+        .args(["--mode=types", "--no-cache"])
+        .assert()
+        .success()
+        .stdout("export interface Shape { size: number }\n\nexport class Box\n");
+}
+
+#[test]
+fn test_cli_signatures_keeps_export_on_mjs_function_and_arrow() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("exports.mjs");
+    let work = export_test_work();
+    let source = format!(
+        "export function measure(x) {{\n{work}    return step0;\n}}\n\
+         export const f = (x) => {{\n{work}    return step0;\n}};\n"
+    );
+    fs::write(&file, source).unwrap();
+
+    common::skim()
+        .arg(&file)
+        .args(["--mode=signatures", "--no-cache"])
+        .assert()
+        .success()
+        .stdout("export function measure(x)\nexport const f = (x) =>\n");
+}
+
+#[test]
+fn test_cli_types_split_export_maps_to_class_line() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("split.ts");
+    let work = export_test_work();
+    // The pinned grammar needs the block comment to keep one export statement.
+    let source = format!(
+        "export /*\n*/ class CC {{\n  measure(x: number): number {{\n{work}    return step0;\n  }}\n}}\n"
+    );
+    fs::write(&file, source).unwrap();
+
+    common::skim()
+        .arg(&file)
+        .args(["--mode=types", "-n", "--no-cache"])
+        .assert()
+        .success()
+        .stdout("2\texport class CC\n");
 }
 
 #[test]

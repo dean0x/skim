@@ -7,8 +7,11 @@
 use crate::transform::minimal::MAX_AST_DEPTH;
 use crate::transform::structure::extract_markdown_headers_with_spans;
 use crate::transform::truncate::NodeSpan;
-use crate::transform::utils::{FunctionNodeTypes, to_static_node_kind};
+use crate::transform::utils::{
+    ExportContext, FunctionNodeTypes, prepend_inline_prefix, to_static_node_kind,
+};
 use crate::{Language, Result, SkimError, TransformConfig};
+use std::cell::OnceCell;
 use tree_sitter::{Node, Tree};
 
 /// Maximum number of signatures to prevent memory exhaustion
@@ -97,6 +100,10 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
         &node_types,
         &mut signatures,
         0,
+        SignatureContext {
+            export: ExportContext::for_language(language),
+            declarator: None,
+        },
     )?;
 
     // Signature count over the cap: a legitimate but very large file, not an
@@ -120,13 +127,10 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
         .map(|(sig, kind, source_start_line)| {
             let line_count = sig.lines().count().max(1);
             // ADR-011 source-space marker counts: the signature text is a
-            // slice of source (after a one-line keyword prefix, #679), so this
-            // span shows `line_count` consecutive source lines starting at
-            // `source_start_line`
-            // (1-indexed here, 0-indexed in the span). This mirrors the
-            // source_line_map built just below. The function BODY is not shown,
-            // so its lines stay outside the span and are correctly counted as
-            // omitted by the surrounding gap/trailing markers.
+            // slice of source after an optional one-line export or keyword prefix.
+            // The prefix adds no line. The span and map cover `line_count`
+            // consecutive lines from `source_start_line` (1-based; the span is 0-based).
+            // The body stays outside the span, so gap and end markers count its lines.
             let source_first_line = source_start_line.saturating_sub(1);
             spans.push(NodeSpan::with_source(
                 current_output_line..current_output_line + line_count,
@@ -145,16 +149,25 @@ pub(crate) fn transform_signatures_with_spans_and_line_map(
     Ok((texts.join("\n"), spans, source_line_map))
 }
 
+// BEGIN SIGNATURE CONTEXT
+
+#[derive(Clone, Copy)]
+struct SignatureContext<'tree, 'walk> {
+    export: ExportContext<'tree>,
+    declarator: Option<(usize, &'walk DeclarationKeyword<'tree>)>,
+}
+
 /// Recursively collect function/method signatures with node kind AND source start line.
 ///
 /// The source start line is the 1-indexed row where the signature text starts:
 /// the node row, or the owner row of a named function value ([`signature_start`]).
-fn collect_signatures_with_kinds_and_lines(
-    node: Node,
+fn collect_signatures_with_kinds_and_lines<'tree>(
+    node: Node<'tree>,
     source: &str,
     node_types: &SignatureNodeTypes,
     signatures: &mut Vec<(String, &'static str, usize)>,
     depth: usize,
+    context: SignatureContext<'tree, '_>,
 ) -> Result<()> {
     // SECURITY: Prevent stack overflow from deeply nested or malicious input
     if depth > MAX_AST_DEPTH {
@@ -167,18 +180,46 @@ fn collect_signatures_with_kinds_and_lines(
     let kind = node.kind();
 
     if is_signature_node(kind, node_types)
-        && let Some(start) = signature_start(node, source)
-        && let Some(sig) = extract_signature(node, source, &start)?
+        && let Some(start) = signature_start(node)
+        && let Some(text) = extract_signature(node, source, start.start_byte())?
     {
+        let prefix = match context.declarator {
+            Some((id, keyword)) if start.id() == id => keyword.text(source),
+            _ if start == node => context.export.prefix(),
+            _ => "",
+        };
+        let sig = prepend_inline_prefix(prefix, text);
         let static_kind = to_static_node_kind(kind);
-        // 1-indexed source line where this signature starts
-        let source_start_line = start.row + 1;
+        let source_start_line = start.start_position().row + 1;
         signatures.push((sig, static_kind, source_start_line));
     }
 
+    let declaration_keyword = (context.export.is_enabled() && DECLARATION_KINDS.contains(&kind))
+        .then(|| DeclarationKeyword {
+            declaration: node,
+            prefix: context.export.prefix(),
+            text: OnceCell::new(),
+        });
+    let export_for_child = context.export.for_children(node, source);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_signatures_with_kinds_and_lines(child, source, node_types, signatures, depth + 1)?;
+        let declarator = match &declaration_keyword {
+            Some(keyword) => {
+                (child.kind() == "variable_declarator").then_some((child.id(), keyword))
+            }
+            None => context.declarator,
+        };
+        collect_signatures_with_kinds_and_lines(
+            child,
+            source,
+            node_types,
+            signatures,
+            depth + 1,
+            SignatureContext {
+                export: export_for_child(child),
+                declarator,
+            },
+        )?;
     }
 
     Ok(())
@@ -212,81 +253,93 @@ const MAX_WRAPPER_CALLS: usize = 4;
 /// The maximum number of dots in a wrapper callee (`a.b.c.d.e` has four).
 const MAX_DOTTED_NAME_PARTS: usize = 4;
 
-/// Where the text of a signature starts.
-struct SignatureStart {
-    /// First source byte of the text.
-    byte: usize,
-    /// 0-indexed source row of `byte`.
-    row: usize,
-    /// Text that goes before the source slice, on the same line. It has no
-    /// newline, so the line count of the signature stays the source row count.
-    prefix: String,
-}
-
-/// The start of the signature text of `node`, or `None` when it prints nothing.
+/// The node where the signature text starts, or `None` when `node` prints nothing.
 ///
 /// # Design Decision (#679)
-/// A TypeScript or JavaScript function value prints with the name that its
-/// owner gives it, and with no body. The owner is a declarator
-/// (`const f = (a) =>`), a class field, an object key, an assignment or
-/// `export default`. Signatures mode drops `export` from declarations, the
-/// same as for `export function`, and prints a class field without its
-/// decorators, the same as for methods. A function value with no owner (a
-/// callback, an IIFE, a returned function) prints nothing. The walk still
-/// visits its body, so the named functions in it print.
+/// A TypeScript or JavaScript function value prints with the name from its owner, but without its body.
+/// The owner can be a declarator (`const f = (a) =>`), a class field, an object key, an assignment or `export default`.
+/// A class field prints without its decorators, like a method.
+/// A function value with no owner (a callback, an IIFE or a returned function) prints nothing.
+/// The walk still visits its body, so the named functions in it print.
 ///
-/// A wrapped value (`const C = memo((p) => …)`) prints when three rules hold:
-/// the function is the first argument of each wrapper call; each callee is a
-/// name or a dotted name (`memo`, `React.memo`), so no code goes into the
-/// line; and the outer call is the value of a declarator at the top level of
-/// the file, or of `export default`. Skim reads syntax, not types, so a
-/// top-level `const ys = xs.map((x) => …)` prints too. Inside a function body,
-/// in a namespace or in a class field, a wrapped value prints nothing.
-fn signature_start(node: Node, source: &str) -> Option<SignatureStart> {
+/// A wrapped value (`const C = memo((p) => …)`) prints only if all three rules hold:
+///
+/// - The function is the first argument of each wrapper call.
+/// - Each callee is a name or a dotted name (`memo`, `React.memo`).
+/// - The outer call is the value of a top-level declarator or of `export default`.
+///
+/// Skim reads syntax, not types. A top-level `const ys = xs.map((x) => …)` also prints.
+/// Inside a function body, a namespace or a class field, a wrapped value prints nothing.
+///
+/// # Export rule for signatures and types (#693)
+///
+/// | Language | Old rule (3.7.0) | Old reason | New rule |
+/// |---|---|---|---|
+/// | TypeScript and TSX (`.ts`, `.tsx`, `.mts`, `.cts`) | The slice starts at the declaration node, so `export`, `export default` and `declare` stay out. A function value keeps `export default` or `export =` if the slice starts at the export statement. | The old slice start caused this result. The project records no other reason. | If the export statement has the declaration in its `declaration` field, directly or through `declare`, the view keeps the export prefix. |
+/// | JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`) | Same rule, without `declare`. | Same reason. | Same rule, without `declare`. Types mode keeps only class declarations in JavaScript. |
+///
+/// The prefix is `export`, `export default` or `export declare`. It goes on the declaration line, with one space between words.
+/// For a named function value, the rule also applies to the declaration that holds its declarator.
+/// Comments in the prefix and decorators before `export` stay out.
+/// Types mode keeps a decorator after `export` in the class node: `export @Mid() class M` keeps `@Mid()`.
+/// `@Pre() export class P` prints `export class P`.
+/// Bare `declare` stays out: types mode prints `class DC` for `declare class DC`.
+/// `export declare class K` keeps both keywords.
+///
+/// In both views, `export` is positive evidence only. A declaration without it can still be exported.
+/// The views do not add `export` to `h` for `export { h }`, `export { h as k }`, `export default h;` or `export = h;`.
+/// They do not add it for `export import` or CommonJS `module.exports = { h }`.
+/// The pinned grammar treats `export` alone on a line before `function f` or `class C` as a separate statement.
+/// The declaration line has no `export`, as in 3.7.0.
+fn signature_start(node: Node) -> Option<Node> {
     if !FUNCTION_VALUE_KINDS.contains(&node.kind()) {
-        return Some(start_at(node, String::new()));
+        return Some(node);
     }
     let owner = function_value_owner(node)?;
     match owner.kind() {
-        "variable_declarator" => Some(start_at(owner, declaration_keyword(owner, source))),
         "public_field_definition" | "field_definition" => {
             let mut cursor = owner.walk();
-            let first = owner
+            owner
                 .children(&mut cursor)
-                .find(|c| c.kind() != "decorator" && c.kind() != "comment")?;
-            Some(start_at(first, String::new()))
+                .find(|c| c.kind() != "decorator" && c.kind() != "comment")
         }
-        _ => Some(start_at(owner, String::new())),
+        _ => Some(owner),
     }
 }
 
-fn start_at(node: Node, prefix: String) -> SignatureStart {
-    SignatureStart {
-        byte: node.start_byte(),
-        row: node.start_position().row,
-        prefix,
+/// Share the export prefix and keyword text across the declaration's declarators.
+/// Scan the keyword tokens once, when the first signature needs them.
+struct DeclarationKeyword<'tree> {
+    declaration: Node<'tree>,
+    prefix: &'static str,
+    text: OnceCell<String>,
+}
+
+impl DeclarationKeyword<'_> {
+    fn text(&self, source: &str) -> &str {
+        self.text.get_or_init(|| {
+            let mut cursor = self.declaration.walk();
+            let tokens = self
+                .declaration
+                .children(&mut cursor)
+                .take_while(|c| c.kind() != "variable_declarator")
+                .filter(|c| !c.is_named())
+                .filter_map(|c| source.get(c.byte_range()));
+            let mut text = self.prefix.to_owned();
+            let mut needs_space = !text.is_empty();
+            for token in tokens {
+                if needs_space {
+                    text.push(' ');
+                }
+                text.push_str(token);
+                needs_space = true;
+            }
+            text
+        })
     }
 }
 
-/// The keyword of the declaration that holds `declarator` (`const`, `let`,
-/// `var`, `using`): the keyword tokens before the first declarator, joined by
-/// one space. A comment there is a named node, so it stays out. Empty when
-/// there is no declaration.
-fn declaration_keyword(declarator: Node, source: &str) -> String {
-    let Some(decl) = declarator
-        .parent()
-        .filter(|d| DECLARATION_KINDS.contains(&d.kind()))
-    else {
-        return String::new();
-    };
-    let mut cursor = decl.walk();
-    decl.children(&mut cursor)
-        .take_while(|c| c.kind() != "variable_declarator")
-        .filter(|c| !c.is_named())
-        .filter_map(|c| source.get(c.start_byte()..c.end_byte()))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+// END SIGNATURE CONTEXT
 
 /// The node that names the function value `node`, through at most
 /// [`MAX_WRAPPER_CALLS`] wrapper calls. See [`signature_start`].
@@ -389,9 +442,12 @@ fn is_module_level(owner: Node) -> bool {
         .is_some_and(|p| p.kind() == "program")
 }
 
-/// Extract the signature text of `node`: `from.prefix`, then the source from
-/// `from.byte` up to the body of `node`.
-fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<Option<String>> {
+/// Extract the source text from `start` up to the body of `node`.
+fn extract_signature<'src>(
+    node: Node,
+    source: &'src str,
+    start: usize,
+) -> Result<Option<&'src str>> {
     // Find the body node
     let body_node = find_body_for_signature(node);
 
@@ -402,8 +458,6 @@ fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<
         // No body found, use entire node
         node.end_byte()
     };
-
-    let start = from.byte;
 
     // Validate byte ranges
     if end_pos < start || end_pos > source.len() {
@@ -425,11 +479,7 @@ fn extract_signature(node: Node, source: &str, from: &SignatureStart) -> Result<
         return Ok(None);
     }
 
-    if from.prefix.is_empty() {
-        Ok(Some(signature.to_string()))
-    } else {
-        Ok(Some(format!("{} {signature}", from.prefix)))
-    }
+    Ok(Some(signature))
 }
 
 /// Find body node for a function/method
@@ -530,7 +580,8 @@ fn get_signature_node_types(language: Language) -> Option<SignatureNodeTypes> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)] // Unwrapping/expect is acceptable in tests
 mod function_value_tests {
-    use super::transform_signatures_with_spans_and_line_map;
+    use super::{transform_signatures, transform_signatures_with_spans_and_line_map};
+    use crate::transform::utils::tests::parse_test_source;
     use crate::{Language, Parser, TransformConfig};
 
     /// The signatures view of `source` in a file with extension `ext`, with
@@ -577,8 +628,8 @@ export class C {
 ";
         assert_eq!(
             ts(source),
-            "const top = (a: number): number =>\n\
-             function outer(xs: number[]): number[]\n\
+            "export const top = (a: number): number =>\n\
+             export function outer(xs: number[]): number[]\n\
              const inner = (x: number): number =>\n\
              run(): void\n\
              stop(): void"
@@ -588,7 +639,7 @@ export class C {
     /// T2: each owner kind gives the name; values with no owner print nothing.
     #[test]
     fn each_owner_kind_names_its_function_value() {
-        let cases: [(&str, &str); 14] = [
+        let cases: [(&str, &str); 13] = [
             (
                 "const a = 1, b = function g(q: number) { return q; };",
                 "const b = function g(q: number)",
@@ -604,10 +655,6 @@ export class C {
             (
                 "exports.h = async function (ev: string) { return ev; };",
                 "exports.h = async function (ev: string)",
-            ),
-            (
-                "export default (p: string): string => \"x\";",
-                "export default (p: string): string =>",
             ),
             (
                 "let v = (n: number) => n;\nvar w = function (n: number) { return n; };",
@@ -647,7 +694,7 @@ export class C {
         let cases: [(&str, &str); 11] = [
             (
                 "export const Card = memo((p: Props) => {\n  return null;\n});",
-                "const Card = memo((p: Props) =>",
+                "export const Card = memo((p: Props) =>",
             ),
             (
                 "const Input = forwardRef<HTMLInputElement, Props>((props, ref) => null);",
@@ -696,8 +743,7 @@ export class C {
     #[test]
     fn owner_row_starts_the_line_map() {
         let source = "// head\nconst f =\n  (a: number): number => a;\n";
-        let mut parser = Parser::new(Language::TypeScript).unwrap();
-        let tree = parser.parse(source).unwrap();
+        let tree = parse_test_source(Language::TypeScript, source);
         let (text, spans, line_map) = transform_signatures_with_spans_and_line_map(
             source,
             &tree,
@@ -709,6 +755,187 @@ export class C {
         assert_eq!(line_map, vec![2, 3]);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].source_range, Some(1..3));
+    }
+
+    const EXPORTED_FUNCTIONS: &str = "\
+export function f(a: number): number { return a; }
+export async function g(a: number) { return a; }
+export const top = (a: number): number => a;
+export let a = () => 1, b = () => 2;
+export const Card = memo((p: Props) => null);";
+    const EXPORTED_SIGNATURES: &str = "export function f(a: number): number\n\
+export async function g(a: number)\n\
+export const top = (a: number): number =>\n\
+export let a = () =>\n\
+export let b = () =>\n\
+export const Card = memo((p: Props) =>";
+    const DEFAULT_FUNCTION: &str = "export default function dd(x: number): number { return x; }";
+    const DEFAULT_SIGNATURE: &str = "export default function dd(x: number): number";
+
+    #[test]
+    fn typescript_declarations_keep_export() {
+        assert_eq!(ts(EXPORTED_FUNCTIONS), EXPORTED_SIGNATURES);
+    }
+
+    #[test]
+    fn named_default_function_has_one_prefix() {
+        assert_eq!(ts(DEFAULT_FUNCTION), DEFAULT_SIGNATURE);
+    }
+
+    #[test]
+    fn tsx_declarations_keep_export() {
+        let source = format!("{EXPORTED_FUNCTIONS}\n{DEFAULT_FUNCTION}");
+        assert_eq!(
+            view_ext(Language::TypeScript, "tsx", &source).0,
+            format!("{EXPORTED_SIGNATURES}\n{DEFAULT_SIGNATURE}")
+        );
+    }
+
+    #[test]
+    fn javascript_declarations_keep_export() {
+        let source = "export function f(a) { return a; }\nexport const top = (a) => a;";
+        for ext in ["js", "jsx", "mjs", "cjs"] {
+            assert_eq!(
+                view_ext(Language::JavaScript, ext, source).0,
+                "export function f(a)\nexport const top = (a) =>",
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_declarator_does_not_inherit_export() {
+        let source = "export let a = () => { const x = () => 1; }, b = () => 2;";
+        assert_eq!(
+            ts(source),
+            "export let a = () =>\nconst x = () =>\nexport let b = () =>"
+        );
+    }
+
+    #[test]
+    fn methods_and_nested_declarations_do_not_inherit_export() {
+        let source = "export class C { m() { function f() {} const x = () => 1; } }";
+        assert_eq!(ts(source), "m()\nfunction f()\nconst x = () =>");
+    }
+
+    #[test]
+    fn owner_default_arrow_unchanged() {
+        assert_eq!(
+            ts("export default (p: string): string => \"x\";"),
+            "export default (p: string): string =>"
+        );
+    }
+
+    #[test]
+    fn owner_default_anonymous_function_unchanged() {
+        assert_eq!(
+            ts("export default function (a: number): number { return a; }"),
+            "export default function (a: number): number"
+        );
+    }
+
+    #[test]
+    fn comment_after_export_stays_out_of_signature() {
+        assert_eq!(ts("export /* c */ function f() {}"), "export function f()");
+    }
+
+    #[test]
+    fn split_export_maps_to_function_row() {
+        let source = "export /*\n*/ function split(a: number): number { return a; }";
+        let tree = parse_test_source(Language::TypeScript, source);
+        let (text, spans, line_map) = transform_signatures_with_spans_and_line_map(
+            source,
+            &tree,
+            Language::TypeScript,
+            &TransformConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(text, "export function split(a: number): number");
+        assert_eq!(line_map, [2]);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].source_range, Some(1..2));
+    }
+
+    #[test]
+    fn split_export_crlf_keeps_one_signature_line() {
+        assert_eq!(
+            ts("export /*\r\n*/ function split(a: number): number { return a; }"),
+            "export function split(a: number): number"
+        );
+    }
+
+    #[test]
+    fn standalone_export_identifier_does_not_prefix_function() {
+        let source = "export\nfunction split(a: number): number { return a; }";
+        assert_eq!(ts(source), "function split(a: number): number");
+    }
+
+    #[test]
+    fn namespace_member_keeps_export() {
+        assert_eq!(
+            ts("namespace N { export function f() {} }"),
+            "export function f()"
+        );
+    }
+
+    #[test]
+    fn reexports_add_no_signature() {
+        let source = "export { a as b }; export * from \"m\"; export type { T };\n\
+                      export as namespace X; export import X = require(\"x\");";
+        assert_eq!(ts(source), "");
+    }
+
+    #[test]
+    fn separate_export_does_not_prefix_function() {
+        let cases = [
+            (
+                Language::TypeScript,
+                "function h() {}\nexport { h };",
+                "function h()",
+            ),
+            (
+                Language::TypeScript,
+                "function h() {}\nexport { h as k };",
+                "function h()",
+            ),
+            (
+                Language::TypeScript,
+                "function h() {}\nexport default h;",
+                "function h()",
+            ),
+            (
+                Language::TypeScript,
+                "function h() {}\nexport = h;",
+                "function h()",
+            ),
+            (
+                Language::JavaScript,
+                "function h() {}\nmodule.exports = { h };",
+                "function h()",
+            ),
+        ];
+        for (language, source, want) in cases {
+            let tree = parse_test_source(language, source);
+            assert!(!tree.root_node().has_error(), "{source}");
+            assert_eq!(
+                transform_signatures(source, &tree, language, &TransformConfig::default()).unwrap(),
+                want,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn function_body_error_drops_export() {
+        let source = "export function g(a: number): number { const x = ; }";
+        let tree = parse_test_source(Language::TypeScript, source);
+        let stmt = tree.root_node().named_child(0).unwrap();
+        let decl = stmt.child_by_field_name("declaration").unwrap();
+        assert_eq!(
+            (stmt.kind(), stmt.has_error(), decl.kind(), decl.has_error()),
+            ("export_statement", true, "function_declaration", true)
+        );
+        assert_eq!(ts(source), "function g(a: number): number");
     }
 
     /// T4: JavaScript takes the same path.

@@ -57,7 +57,7 @@ Skim reuses the first rung when its mode matches the requested mode and the guar
 
 ## Cache
 
-`BoundState::Fired` stores the served mode name, the original view size and `cut`. A read parses the mode with `Mode::parse` and requires it to match the stored effective mode. The cache shape is always `File`; stdin does not use the cache. A default read and an explicit `--mode structure` read use different keys. Schema 8 accounts for the CR cut changes. Schema 9 accounts for the final LF and is the current schema.
+`BoundState::Fired` stores the served mode name, the original view size and `cut`. A read parses the mode with `Mode::parse` and requires it to match the stored effective mode. The cache shape is always `File`; stdin does not use the cache. A default read and an explicit `--mode structure` read use different keys. Each schema bump makes all older entries miss.
 
 ## Anti-Patterns
 

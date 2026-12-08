@@ -124,14 +124,23 @@ Signatures mode is more aggressive - it keeps ONLY callable signatures and remov
 - Function declarations (name, parameters, return type)
 - Method signatures
 - Function names and their types
-- TypeScript and JavaScript arrow functions and function expressions, with the name they get from `const`/`let`/`var`, a class field, an object key, an assignment or `export default`, and without their body (`const top = (a: number): number =>`). A wrapped value prints when the function is the first argument of each call, each callee is a name or a dotted name (`memo`, `React.memo`), and the outer call is the value of a declaration at the top level of the file or of `export default` (`const Card = memo((p: Props) =>`). Skim reads syntax, not types, so a top-level `const ys = xs.map((x) =>` prints too. A function value with no name (a callback in a function body, an IIFE, a returned function) prints nothing.
+- TypeScript and JavaScript arrow functions and function expressions. The view shows the name from `const`, `let`, `var`, a class field, an object key, an assignment or `export default`. It omits the body.
+- The `export` prefix on TypeScript and JavaScript declarations that the view shows, for example `export const top = (a: number): number =>`. See [How to read `export`](#how-to-read-export) for the limits.
+
+A wrapped value such as `const Card = memo((p: Props) =>` prints if all three rules hold:
+
+- The function is the first argument of each call.
+- Each callee is a name or a dotted name (`memo`, `React.memo`).
+- The outer call is the value of a top-level declaration or of `export default`.
+
+Skim reads syntax, not types. A top-level `const ys = xs.map((x) =>` also prints. A function value with no name prints nothing. Examples include a callback in a function body, an IIFE or a returned function.
 
 ### What's Removed
 
 - Function bodies
 - Type definitions
 - Interface declarations
-- Imports/exports
+- Imports and re-exports (`export { a }`, `export * from`)
 - Class member variables
 - Everything except callable functions
 
@@ -168,7 +177,7 @@ async findUser(id: string): Promise<User>
 
 ### Use Cases
 
-- **API documentation generation** - Extract all public APIs
+- **API reference** - Find callable declarations with an explicit `export` prefix
 - **Type stub generation** - Create `.d.ts` files
 - **Function catalog** - List all available functions
 - **Extreme context compression** - Maximum token reduction
@@ -192,8 +201,10 @@ Types mode is the most aggressive transformation - it keeps ONLY type definition
 - Type aliases
 - Interface declarations
 - Enum definitions
+- Class declarations (the head, without the body)
 - Type parameters
 - Generic constraints
+- The `export` prefix on TypeScript and JavaScript declarations that the view shows. In JavaScript, types mode shows only class declarations.
 
 ### What's Removed
 
@@ -236,7 +247,25 @@ export interface User {
 }
 
 export type UserRole = 'admin' | 'user';
+
+export class UserService
 ```
+
+### How to read `export`
+
+In signatures and types, `export` is positive evidence only. A declaration without it can still be exported.
+Inside a namespace or ambient module, the prefix refers to that block. The views do not show the block name.
+
+If the parser finds an error in the export statement, even in the declaration body, the views add no prefix.
+They also add no prefix for `export default declare class K {}`. Types mode shows `class K`.
+
+The views do not add `export` to a declaration for these forms:
+
+- Export lists: `export { h }` and `export { h as k }`
+- Exports of a name: `export default h;` and `export = h;`
+- TypeScript import alias: `export import`
+- CommonJS: `module.exports = { h }`
+- `export` alone on a line before `function f` or `class C` on the next line. The pinned grammar treats the two lines as separate statements. The declaration line has no `export`, as in 3.7.0.
 
 ### Use Cases
 
