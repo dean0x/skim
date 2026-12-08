@@ -6,7 +6,10 @@
  * Run with: node scripts/ci/test-npm-packages.mjs
  */
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import { spawnSync } from 'child_process';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import assert from 'assert';
 
@@ -143,6 +146,170 @@ test('Wrapper has helpful error messages', () => {
   assert.ok(wrapperContent.includes('https://github.com/dean0x/skim/issues'), 'Should link to issues');
   assert.ok(wrapperContent.includes('Supported platforms'), 'Should list supported platforms');
 });
+
+const MAIN_PACKAGE = path.join(ROOT, 'npm', 'rskim');
+const BINARY_NAME = process.platform === 'win32' ? 'skim.exe' : 'skim';
+const FIXTURE_VERSION = '8.9.10-fixture';
+const TIMEOUT = 10_000;
+const require = createRequire(import.meta.url);
+
+function assertNoFixtureProcess(dir) {
+  if (process.platform === 'win32') {
+    const script = 'Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { ' +
+      '$_.CommandLine -and $_.CommandLine.Contains($env:RSKIM_TEST_DIR) } | Select-Object -ExpandProperty ProcessId';
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, RSKIM_TEST_DIR: dir },
+      encoding: 'utf8',
+      timeout: TIMEOUT,
+    });
+    assert.ifError(result.error);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(result.stdout.trim(), '', 'No fixture process must remain');
+    return;
+  }
+
+  const pattern = dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const result = spawnSync('pgrep', ['-f', '--', pattern], { encoding: 'utf8', timeout: TIMEOUT });
+  assert.ifError(result.error);
+  assert.strictEqual(result.status, 1, `Expected no fixture process; pgrep: ${result.stdout}${result.stderr}`);
+}
+
+function withPackageFixture(fn) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rskim-npm-test-'));
+  try {
+    for (const dirName of ['bin', 'native', 'scripts']) {
+      fs.mkdirSync(path.join(dir, dirName));
+    }
+    for (const file of ['bin/skim', 'scripts/postinstall.js']) {
+      fs.copyFileSync(path.join(MAIN_PACKAGE, file), path.join(dir, file));
+    }
+    const pkg = require(path.join(MAIN_PACKAGE, 'package.json'));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ ...pkg, version: FIXTURE_VERSION }));
+    const launcher = path.join(dir, 'bin', 'skim');
+    // Run the copy through Node. The OS must refuse a direct start of this file.
+    fs.chmodSync(launcher, 0o644);
+    fn({ dir, launcher, native: path.join(dir, 'native', BINARY_NAME) });
+  } finally {
+    try {
+      assertNoFixtureProcess(dir);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+function runLauncher({ dir, launcher }, args = [], extraEnv = {}) {
+  const env = { ...process.env };
+  delete env.SKIM_NPM_LAUNCHER_PID;
+  delete env.SKIM_NPM_LAUNCHER_DEPTH;
+  delete env.NODE_OPTIONS;
+  const result = spawnSync(process.execPath, [launcher, ...args], {
+    cwd: dir,
+    env: { ...env, ...extraEnv },
+    encoding: 'utf8',
+    timeout: TIMEOUT,
+  });
+  assert.ifError(result.error);
+  assert.strictEqual(result.signal, null);
+  return result;
+}
+
+function assertMissingPackage(result) {
+  const platform = `${process.platform}-${process.arch}`;
+  const packageNames = PLATFORM_PACKAGES.filter(pkg => pkg === `cli-${platform}` || pkg === `cli-${platform}-musl`);
+  const lines = result.stderr.trimEnd().split(/\r?\n/);
+  assert.strictEqual(result.status, 1);
+  assert.strictEqual(result.stdout, '');
+  assert.strictEqual(lines.length, 3, result.stderr);
+  assert.ok(packageNames.some(pkg => lines[0] === `skim: the platform package @rskim/${pkg}@${FIXTURE_VERSION} is not installed.`), lines[0]);
+  assert.strictEqual(lines[1], 'npm can skip it when the registry does not have it yet (a few minutes after a release) or with --omit=optional.');
+  assert.strictEqual(lines[2], `Fix: npm install -g rskim@${FIXTURE_VERSION} again, or cargo install rskim.`);
+}
+
+function writeStub(native, body, mode = 0o755) {
+  fs.writeFileSync(native, `#!/bin/sh\n${body}\n`, { mode });
+}
+
+test('Launcher names the missing platform package and version', () => withPackageFixture(fixture => {
+  const start = process.hrtime.bigint();
+  const result = runLauncher(fixture, ['--version']);
+  assertMissingPackage(result);
+  assert.ok(process.hrtime.bigint() - start < 2_000_000_000n, 'The missing-package error must take less than 2 s');
+}));
+
+for (const [name, env, message] of [
+  ['Launcher refuses a direct launcher child', { SKIM_NPM_LAUNCHER_PID: String(process.pid) }, 'skim: the npm launcher cannot start itself.'],
+  ['Launcher refuses depth 32', { SKIM_NPM_LAUNCHER_DEPTH: '32' }, 'skim: the npm launcher reached its depth limit of 32.'],
+]) {
+  test(name, () => withPackageFixture(fixture => {
+    if (process.platform !== 'win32') writeStub(fixture.native, 'echo child; exit 0');
+    const result = runLauncher(fixture, [], env);
+    assert.strictEqual(result.stdout, '');
+    assert.strictEqual(result.status, 1);
+    assert.strictEqual(result.stderr.trimEnd(), message);
+  }));
+}
+
+if (process.platform === 'win32') {
+  console.log('Skip Unix fallback link, shell stub, and signal tests on Windows.');
+} else {
+  test('Launcher treats a link to itself as a missing binary', () => withPackageFixture(fixture => {
+    fs.symlinkSync(fixture.launcher, fixture.native);
+    assertMissingPackage(runLauncher(fixture));
+  }));
+
+  test('Launcher runs the native fallback once and keeps its exit code', () => withPackageFixture(fixture => {
+    writeStub(fixture.native, [
+      'echo call >> calls',
+      'test "$SKIM_NPM_LAUNCHER_PID" = "$PPID" || exit 91',
+      'test "$SKIM_NPM_LAUNCHER_DEPTH" = 32 || exit 92',
+      'test "$1" = --version || exit 93',
+      'echo "skim 0.0.0"',
+      'exit 3',
+    ].join('\n'));
+    const result = runLauncher(fixture, ['--version'], {
+      SKIM_NPM_LAUNCHER_PID: String(process.pid + 1),
+      SKIM_NPM_LAUNCHER_DEPTH: '31',
+    });
+    assert.strictEqual(result.stdout, 'skim 0.0.0\n');
+    assert.strictEqual(result.stderr, '');
+    assert.strictEqual(result.status, 3);
+    assert.strictEqual(fs.readFileSync(path.join(fixture.dir, 'calls'), 'utf8'), 'call\n');
+  }));
+
+  test('Launcher returns exit 143 when the binary gets SIGTERM', () => withPackageFixture(fixture => {
+    writeStub(fixture.native, 'kill -TERM $$');
+    const result = runLauncher(fixture);
+    assert.strictEqual(result.status, 143);
+  }));
+}
+
+test('Postinstall import leaves the native fallback absent until it exists', () => withPackageFixture(fixture => {
+  const postinstallPath = path.join(fixture.dir, 'scripts', 'postinstall.js');
+  // Do not import a script that can try a network download on load.
+  assert.ok(/if \(require\.main === module\)/.test(fs.readFileSync(postinstallPath, 'utf8')),
+    'Postinstall must guard its main entry point');
+  const { fallbackPath, isFallbackInstalled } = require(postinstallPath);
+  assert.strictEqual(fallbackPath(), fixture.native);
+  assert.strictEqual(isFallbackInstalled(), false);
+  fs.writeFileSync(fixture.native, 'stub');
+  assert.strictEqual(isFallbackInstalled(), true);
+}));
+
+test('Launcher source has no version pre-check spawn', () => {
+  const content = fs.readFileSync(path.join(MAIN_PACKAGE, 'bin', 'skim'), 'utf8');
+  assert.ok(!/spawnSync\s*\([^,]+,\s*\[\s*['"]--version['"]/.test(content), 'Do not start a version probe');
+});
+
+test('Launcher reports when the native fallback cannot execute', () => withPackageFixture(fixture => {
+  writeStub(fixture.native, 'exit 0', 0o644);
+  const result = runLauncher(fixture);
+  assert.strictEqual(result.status, 1);
+  assert.strictEqual(result.stdout, '');
+  assert.match(result.stderr, /^ERROR: Binary exists but cannot be executed\./);
+  assert.ok(result.stderr.includes(`Path: ${fixture.native}`), result.stderr);
+  assert.match(result.stderr, /^Error: .+/m);
+}));
 
 // Summary
 console.log('\n' + '='.repeat(50));

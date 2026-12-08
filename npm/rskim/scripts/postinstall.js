@@ -14,6 +14,9 @@ const path = require('path');
 const https = require('https');
 const os = require('os');
 
+// This path must match FALLBACK_REL in bin/skim.
+const FALLBACK_REL = ['native', process.platform === 'win32' ? 'skim.exe' : 'skim'];
+
 /**
  * Detect if running on musl-based Linux
  *
@@ -105,9 +108,11 @@ function isPlatformPackageInstalled(packageName) {
  * Check if fallback binary already exists
  */
 function isFallbackInstalled() {
-  const binaryName = process.platform === 'win32' ? 'skim.exe' : 'skim';
-  const fallbackPath = path.join(__dirname, '..', 'bin', binaryName);
-  return fs.existsSync(fallbackPath);
+  return fs.existsSync(fallbackPath());
+}
+
+function fallbackPath() {
+  return path.join(__dirname, '..', ...FALLBACK_REL);
 }
 
 /**
@@ -285,18 +290,17 @@ async function main() {
   const packageName = getPlatformPackage();
 
   if (!packageName) {
-    // Unsupported platform, wrapper will show error at runtime
+    console.log('rskim: Skip download: the platform is not supported.');
     return;
   }
 
-  // Check if platform package is already installed
   if (isPlatformPackageInstalled(packageName)) {
-    // Already installed via optional dependency
+    console.log(`rskim: Skip download: ${packageName} is present.`);
     return;
   }
 
-  // Check if fallback binary already exists
   if (isFallbackInstalled()) {
+    console.log('rskim: Skip download: the native fallback is present.');
     return;
   }
 
@@ -304,14 +308,11 @@ async function main() {
   const pkgJson = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   const version = pkgJson.version;
 
-  console.log(`rskim: Downloading ${packageName}@${version}...`);
+  console.log(`rskim: Download ${packageName}@${version}.`);
 
   try {
     const tarballUrl = await getPackageTarballUrl(packageName, version);
-    const binaryName = process.platform === 'win32' ? 'skim.exe' : 'skim';
-    const destPath = path.join(__dirname, '..', 'bin', binaryName);
-
-    await extractBinaryFromTarball(tarballUrl, destPath);
+    await extractBinaryFromTarball(tarballUrl, fallbackPath());
     console.log('rskim: Binary downloaded successfully');
   } catch (error) {
     // Non-fatal - wrapper will show helpful error at runtime
@@ -320,8 +321,11 @@ async function main() {
   }
 }
 
-// Run main and handle errors gracefully
-main().catch(error => {
-  // Non-fatal - wrapper will handle missing binary
-  console.warn(`rskim postinstall: ${error.message}`);
-});
+if (require.main === module) {
+  main().catch(error => {
+    // Keep install success. The launcher reports a missing binary.
+    console.warn(`rskim postinstall: ${error.message}`);
+  });
+}
+
+module.exports = { isFallbackInstalled, fallbackPath };
