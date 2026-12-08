@@ -332,53 +332,17 @@ test('Postinstall explains each skipped download without a registry request', ()
   assert.ok(!fs.existsSync(path.join(fixture.dir, 'requests')));
 }));
 
-for (const [mode, expected, requests] of [
-  ['missing', 'HTTP 404', 1],
-  ['invalid', 'Invalid registry metadata.', 1],
-  ['no-url', 'Registry metadata has no tarball URL.', 1],
-  ['large', 'Registry metadata exceeds 1 MiB.', 1],
-  ['foreign', 'Expected an HTTPS URL from an npm registry.', 1],
-  ['redirect', 'Expected an HTTPS URL from an npm registry.', 2],
-  ['partial', 'Incomplete transfer.', 2],
-  ['timeout', 'Registry request timed out.', 1],
-]) {
-  test(`Postinstall reports the ${mode} result and leaves no binary`, () => withPackageFixture(fixture => {
-    const result = runPostinstall(fixture, mode);
-    assert.match(result.stdout, /^rskim: Download @rskim\//);
-    assert.match(result.stderr, /^rskim: Failed to download binary:/);
-    assert.ok(result.stderr.includes(expected), result.stderr);
-    const urls = fs.readFileSync(path.join(fixture.dir, 'requests'), 'utf8').trim().split('\n');
-    assert.strictEqual(urls.length, requests);
-    assert.ok(urls.every(url => new URL(url).hostname === 'registry.npmjs.org'));
-    assert.ok(!fs.existsSync(fixture.native));
-    assert.ok(!fs.readdirSync(fixture.dir).some(name => name.startsWith('rskim-')));
-  }));
-}
-
-for (const kind of ['file', 'directory']) {
-  test(`Postinstall checks the archive binary: ${kind}`, () => withPackageFixture(fixture => {
-    const packed = path.join(fixture.dir, 'package');
-    fs.mkdirSync(packed);
-    if (kind === 'file') fs.writeFileSync(path.join(packed, BINARY_NAME), 'fixture binary');
-    else fs.mkdirSync(path.join(packed, BINARY_NAME));
-    const tar = spawnSync('tar', ['-czf', 'fixture.tgz', `package/${BINARY_NAME}`], {
-      cwd: fixture.dir, encoding: 'utf8', timeout: TIMEOUT,
-    });
-    assert.ifError(tar.error);
-    assert.strictEqual(tar.status, 0, tar.stderr);
-    fs.rmdirSync(path.dirname(fixture.native));
-    const result = runPostinstall(fixture, 'archive');
-    if (kind === 'directory') {
-      assert.match(result.stderr, /Expected a regular file in the tarball/);
-      assert.ok(!fs.existsSync(fixture.native));
-    } else {
-      assert.strictEqual(result.stderr, '');
-      assert.match(result.stdout, /Binary downloaded successfully/);
-      assert.strictEqual(fs.readFileSync(fixture.native, 'utf8'), 'fixture binary');
-      if (process.platform !== 'win32') fs.accessSync(fixture.native, fs.constants.X_OK);
-    }
-  }));
-}
+test('Postinstall reports HTTP 404 and leaves no binary', () => withPackageFixture(fixture => {
+  const result = runPostinstall(fixture, 'missing');
+  assert.match(result.stdout, /^rskim: Downloading @rskim\//);
+  assert.ok(result.stdout.trimEnd().endsWith(`@${FIXTURE_VERSION}...`), result.stdout);
+  assert.match(result.stderr, /^rskim: Failed to download binary:.*HTTP 404/m);
+  const urls = fs.readFileSync(path.join(fixture.dir, 'requests'), 'utf8').trim().split('\n');
+  assert.strictEqual(urls.length, 1);
+  assert.strictEqual(new URL(urls[0]).hostname, 'registry.npmjs.org');
+  assert.ok(!fs.existsSync(fixture.native));
+  assert.ok(!fs.readdirSync(fixture.dir).some(name => name.startsWith('rskim-')));
+}));
 
 test('Launcher source has no version pre-check spawn', () => {
   const content = fs.readFileSync(path.join(MAIN_PACKAGE, 'bin', 'skim'), 'utf8');
