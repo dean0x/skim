@@ -1183,6 +1183,8 @@ fn stats_preserves_recent_and_old_expansion_rows() {
 
     for flags in READ_VIEWS {
         let stdout = stats_stdout(&home, flags);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{flags:?}");
+        assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
         if flags == ["--ledger"] {
             assert!(
                 stdout.contains("Net: -15 tokens (0 saved, 15 lost)"),
@@ -1190,17 +1192,6 @@ fn stats_preserves_recent_and_old_expansion_rows() {
             );
             assert!(stdout.contains("Rows: 2 (2 expansions"), "{stdout}");
         }
-        let rows: i64 = rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM token_savings WHERE compressed_tokens > raw_tokens",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(rows, 2, "stats must keep both expansion rows: {flags:?}");
-        assert_eq!(std::fs::read(&path).unwrap(), before, "{flags:?}");
-        assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
     }
 }
 
