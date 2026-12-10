@@ -106,6 +106,10 @@ impl CommandRowFold {
             .into_iter()
             .map(|(label, acc)| {
                 // SQLite COUNT(*) is positive for each group and fits in i64 across all groups.
+                debug_assert!(
+                    acc.invocations > 0,
+                    "a command label must have at least one invocation"
+                );
                 let invocations = acc.invocations.max(1) as f64;
                 CommandLabelRow {
                     label,
@@ -231,6 +235,46 @@ mod tests {
     }
 
     #[test]
+    fn command_rows_fold_labels_from_the_recording_formatter() {
+        use crate::cmd::format_analytics_label;
+
+        for (command_type, family, program, expected) in [
+            ("test", "test", "cargo", "skim test cargo"),
+            ("pkg", "pkg", "npm", "skim pkg npm"),
+            ("infra", "infra", "kubectl", "skim infra kubectl"),
+            ("db", "db", "psql", "skim db psql"),
+            ("fileops", "file", "ls", "skim file ls"),
+            ("lint", "lint", "eslint", "skim lint eslint"),
+            ("build", "build", "cargo", "skim build"),
+        ] {
+            let command = format_analytics_label(family, program, "--version");
+            let mut fold = CommandRowFold::default();
+            fold.add(RawCommandGroup {
+                command_type,
+                ..group(&command, 100)
+            })
+            .unwrap();
+
+            let labels: Vec<_> = fold.finish().into_iter().map(|row| row.label).collect();
+            assert_eq!(labels, [expected]);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a command label must have at least one invocation")]
+    fn command_rows_assert_positive_invocations_in_debug_builds() {
+        let mut fold = CommandRowFold::default();
+        fold.add(RawCommandGroup {
+            invocations: 0,
+            ..group("skim test cargo", 0)
+        })
+        .unwrap();
+
+        let _ = fold.finish();
+    }
+
+    #[test]
     fn command_rows_merge_with_call_weighted_averages() {
         let mut fold = CommandRowFold::default();
         fold.add(group("skim test cargo --sample", 70)).unwrap();
@@ -257,14 +301,17 @@ mod tests {
     #[test]
     fn command_rows_break_ties_by_label_before_the_top_15_cut() {
         let mut fold = CommandRowFold::default();
-        for i in (0..20).rev() {
-            fold.add(group(&format!("cmd_{i:02}"), 100)).unwrap();
+        for i in 0..40 {
+            let saved = if i % 3 == 0 { 200 } else { 100 };
+            fold.add(group(&format!("cmd_{i:02}"), saved)).unwrap();
         }
         let labels: Vec<_> = fold.finish().into_iter().map(|row| row.label).collect();
-        assert_eq!(
-            labels,
-            (0..15).map(|i| format!("cmd_{i:02}")).collect::<Vec<_>>()
-        );
+        let expected: Vec<_> = (0..40)
+            .step_by(3)
+            .chain([1])
+            .map(|i| format!("cmd_{i:02}"))
+            .collect();
+        assert_eq!(labels, expected);
     }
 
     #[test]
