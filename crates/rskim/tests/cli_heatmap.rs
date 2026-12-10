@@ -1140,10 +1140,13 @@ fn test_heatmap_card_of_a_typo_names_the_one_near_tracked_path() {
         &heatmap_in(&dir.path().join("src"), &["cor.rs"]),
         "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?",
     );
-    // One bad target ends the run, as a path outside the root does.
-    assert_refused(
-        &heatmap_in(dir.path(), &[CARD_FILE, "src/cor.rs"]),
-        "did you mean 'src/core.rs'?",
+    let output = heatmap_in(dir.path(), &[CARD_FILE, "src/cor.rs"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!card_lines(&stdout, CARD_FILE).is_empty(), "{stdout}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "skim heatmap: 'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?\n"
     );
 }
 
@@ -4667,10 +4670,13 @@ fn test_heatmap_cards_in_one_folder_of_another_repo_ask_git_once_for_the_root() 
         .current_dir(repos.path("b"))
         .output()
         .unwrap();
-    // `gone.rs` exists nowhere, so the run ends after the root lookups.
-    assert_refused(
-        &output,
-        "'src/gone.rs' is not at HEAD or in the history of HEAD",
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!card_lines(&stdout, "src/core.rs").is_empty(), "{stdout}");
+    assert!(!card_lines(&stdout, "src/util.rs").is_empty(), "{stdout}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "skim heatmap: 'src/gone.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?\n"
     );
     let log = std::fs::read_to_string(&trace).expect("git trace");
     // One call for the cwd root, one for the folder `a/src`, and one in the
@@ -4694,16 +4700,10 @@ fn test_heatmap_card_path_through_a_symlinked_folder_stays_refused() {
     let output = repos.heatmap("b", &[arg]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
-    // This error cuts a path longer than 72 chars to 69 chars and "...".
-    let shown = if arg.chars().count() <= 72 {
-        arg.to_string()
-    } else {
-        format!("{}...", arg.chars().take(69).collect::<String>())
-    };
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(&format!("'{shown}' is outside the repository root")),
-        "{stderr}"
+    assert_eq!(
+        stderr,
+        format!("skim heatmap: '{arg}' is outside the repository root\n")
     );
 }
 
