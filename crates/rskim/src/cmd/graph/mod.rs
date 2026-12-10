@@ -26,10 +26,10 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
     Ok(match args::parse_flags(argv) {
         Ok(args::Action::Help) => print_help(),
         Ok(args::Action::Callers(flags)) => run_query(Query::Callers(&flags)),
-        Ok(args::Action::Impact(flags)) => run_query(Query::Impact(
-            &flags,
-            seeds::SeedSet::from_query(flags.name),
-        )),
+        Ok(args::Action::Impact(flags)) => match seeds::SeedSet::from_query(flags.name) {
+            Ok(seeds) => run_query(Query::Impact(&flags, seeds)),
+            Err(error) => fail(error.message(), flags.json),
+        },
         Ok(args::Action::Path(flags)) => run_query(Query::Path(&flags)),
         Err(error) => fail(error.message(), wants_json(argv)),
     })
@@ -108,7 +108,7 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
     let limits = walk::Limits::default();
     let (walk, view) = match query {
         Query::Callers(flags) => (
-            walk::callers(&graph, flags.name, flags.depth, limits),
+            walk::callers(&graph, flags.name, flags.depth, limits)?,
             render::View::Callers(flags),
         ),
         Query::Impact(flags, seeds) => (
@@ -116,7 +116,7 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
             render::View::Impact(flags),
         ),
         Query::Path(flags) => {
-            let result = walk::path(&graph, &paths, flags.from, flags.to, limits);
+            let result = walk::path(&graph, &paths, flags.from, flags.to, limits)?;
             (result.walk, render::View::Path(flags, result.chain))
         }
     };

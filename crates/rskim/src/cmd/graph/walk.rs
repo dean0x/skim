@@ -7,6 +7,7 @@ use std::path::Path;
 use super::args::MAX_DEPTH;
 use super::build::{Edge, Graph, Holder, Key, Name, Namespace};
 use super::seeds::SeedSet;
+use crate::cmd::search::args::UsageError;
 
 const MAX_NAMES_PER_HOP: usize = 8_192;
 const MAX_NODES_VISITED: usize = 16_384;
@@ -105,8 +106,19 @@ struct Visited<'a> {
 
 /// Seed every matching family and namespace. Include keys with only long-holder
 /// edges so an empty visible result does not hide a cut.
-pub(super) fn callers<'a>(graph: &'a Graph, seed: &str, depth: usize, limits: Limits) -> Walk<'a> {
-    walk_layers(graph, SeedSet::from_query(seed), depth, limits, |_| false)
+pub(super) fn callers<'a>(
+    graph: &'a Graph,
+    seed: &str,
+    depth: usize,
+    limits: Limits,
+) -> Result<Walk<'a>, UsageError> {
+    Ok(walk_layers(
+        graph,
+        SeedSet::from_query(seed)?,
+        depth,
+        limits,
+        |_| false,
+    ))
 }
 
 pub(super) fn impact(graph: &Graph, seeds: SeedSet, depth: usize, limits: Limits) -> Walk<'_> {
@@ -209,9 +221,9 @@ pub(super) fn path<'a>(
     graph: &'a Graph,
     paths: &[&Path],
     from: &str,
-    to: &'a str,
+    to: &str,
     limits: Limits,
-) -> PathWalk<'a> {
+) -> Result<PathWalk<'a>, UsageError> {
     path_with_depth(graph, paths, from, to, MAX_DEPTH, limits)
 }
 
@@ -219,15 +231,15 @@ fn path_with_depth<'a>(
     graph: &'a Graph,
     paths: &[&Path],
     from: &str,
-    to: &'a str,
+    to: &str,
     depth: usize,
     limits: Limits,
-) -> PathWalk<'a> {
-    let walk = walk_layers(graph, SeedSet::from_query(to), depth, limits, |hop| {
+) -> Result<PathWalk<'a>, UsageError> {
+    let walk = walk_layers(graph, SeedSet::from_query(to)?, depth, limits, |hop| {
         hop.edges.iter().any(|site| holder_is(site.edge, from))
     });
     let chain = select_chain(&walk.hops, paths, from);
-    PathWalk { walk, chain }
+    Ok(PathWalk { walk, chain })
 }
 
 fn holder_is(edge: &Edge, name: &str) -> bool {

@@ -95,7 +95,7 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
     ] {
         let paths = &paths[..count];
         let graph = build_fixture(paths, &files[..count], build::Limits::default());
-        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -132,7 +132,7 @@ fn assert_accounting_mismatch(admitted: usize, candidates: usize, expected: &str
     let files = ["fn caller() { target(); }\n"];
     let mut graph = build_fixture(&paths, &files, build::Limits::default());
     graph.admitted = admitted;
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let context = context(&paths);
     let check = complete::check(
         &graph,
@@ -156,7 +156,7 @@ fn compact_json_has_the_exact_scan_counters() {
     let files = ["fn target() {}\nfn caller() { target(); target(); }\n"];
     let paths = [Path::new("a.rs")];
     let graph = build_fixture(&paths, &files, build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -200,7 +200,7 @@ fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
     let paths = [Path::new("a.rs"), Path::new("z.rs")];
     let graph = build_fixture(&paths, &files, build::Limits::default());
     let query = |limit, offset| {
-        let walk = walk::callers(&graph, "target", 2, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 2, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -298,7 +298,8 @@ fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
                 edges: edge_cap,
                 ..walk::Limits::default()
             },
-        );
+        )
+        .unwrap();
         let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
             Read::Text(files[i].to_owned())
         });
@@ -335,7 +336,7 @@ fn changed_usage_text_does_not_remove_an_edge_or_change_complete() {
     assert_eq!(original.len(), changed.len());
     let paths = [Path::new("x.rs")];
     let graph = build_fixture(&paths, &[original], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -380,7 +381,7 @@ fn single_line_views(line: &str) -> (String, Value) {
     let paths = [Path::new("a.rs")];
     let graph = build_fixture(&paths, &[line], build::Limits::default());
     let render = |json| {
-        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -436,7 +437,7 @@ fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
     let paths = [Path::new(&primary_path), Path::new("z.rs")];
     let files = [primary.as_str(), "fn z() { target(); }"];
     let graph = build_fixture(&paths, &files, build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -482,7 +483,7 @@ fn default_json_page_bounds_edge_and_node_payloads() {
         })
         .collect();
     let graph = build_fixture(&paths, &[&source], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -517,7 +518,7 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
     let files = ["fn caller() { target(); }"];
     let graph = build_fixture(&paths, &files, build::Limits::default());
     let render = |json| {
-        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -547,7 +548,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
     let source = format!("fn holder() {{\n{line}\n{line}\n}}\n");
     let paths = [Path::new("a.rs")];
     let graph = build_fixture(&paths, &[&source], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -594,7 +595,8 @@ fn with_path_report<T>(
         from,
         flags.to,
         walk::Limits::default(),
-    );
+    )
+    .unwrap();
     let check = complete::check(graph, &result.walk, complete::Limits::default(), |_| {
         unreachable!("these fixtures have no skipped files")
     });
@@ -708,7 +710,7 @@ fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
     let graph = build_fixture(paths, sources, build::Limits::default());
     let walk = walk::impact(
         &graph,
-        crate::cmd::graph::seeds::SeedSet::from_query("target"),
+        crate::cmd::graph::seeds::SeedSet::from_query("target").unwrap(),
         1,
         walk::Limits::default(),
     );
@@ -774,7 +776,7 @@ fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
     let render = |json| {
         let walk = walk::impact(
             &graph,
-            crate::cmd::graph::seeds::SeedSet::from_query("target"),
+            crate::cmd::graph::seeds::SeedSet::from_query("target").unwrap(),
             1,
             walk::Limits::default(),
         );

@@ -1,6 +1,7 @@
 //! Shared names for extraction, the walk and completeness.
 
 use super::build::Name;
+use crate::cmd::search::args::UsageError;
 use crate::cmd::search::scan::MAX_NAME_BYTES;
 
 /// Sorted, distinct, bounded names. The walk takes ownership after the build.
@@ -11,9 +12,12 @@ impl SeedSet {
         Self(vec![name])
     }
 
-    /// The legacy walk entry points take a name that the grammar already checks.
-    pub(super) fn from_query(name: &str) -> Self {
-        Name::new(name, MAX_NAME_BYTES).map_or_else(|| Self(Vec::new()), Self::name)
+    /// A query must keep its seed even when no graph key matches it.
+    #[must_use = "an invalid query must not run without a seed"]
+    pub(super) fn from_query(name: &str) -> Result<Self, UsageError> {
+        Name::new(name, MAX_NAME_BYTES)
+            .map(Self::name)
+            .ok_or_else(|| UsageError::new(format!("NAME exceeds the {MAX_NAME_BYTES}-byte limit")))
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &str> {
@@ -26,3 +30,7 @@ impl SeedSet {
             .is_ok()
     }
 }
+
+#[cfg(test)]
+#[path = "seeds_tests.rs"]
+mod tests;

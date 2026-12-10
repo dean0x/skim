@@ -68,7 +68,8 @@ It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, in
 - The merge puts calls in `Graph.edges` and non-calls in `Graph.uses`. It keeps separate hidden-holder maps for the two sets.
   See cmd-graph KB-INV-10. A callable holder of a ref or import can lead to a call that callers alone cannot find.
 - The build borrows the `SeedSet`. The shared `walk_layers` takes it by move and returns it in `Walk`.
-  Completeness reads the seeds first, even if no key exists. The report reads the same seeds. Callers and path still take a name.
+  The seed constructor returns a usage error if the name exceeds the byte limit. It does not return an empty set.
+  Completeness reads the seeds first, even if no key exists. The report reads the same seeds.
 - `assigned` adds the same-file definition line if the unique declaration and shared shape and import rules permit it (cmd-search KB-INV-5).
   Every other edge is `name_only`. A link between files never resolves an import or a type.
 - Each seed name starts all matching family and namespace keys, even keys with only hidden long-holder edges.

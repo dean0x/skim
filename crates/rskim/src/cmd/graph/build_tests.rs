@@ -237,7 +237,7 @@ fn total_use_cap_charges_raw_rows_and_cuts_the_file_and_all_later_files() {
 
 fn assert_class_a_cut(graph: &Graph, files: &[(&str, &str)], reason: &str, expected: usize) {
     use super::super::{complete, walk};
-    let walk = walk::callers(graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(graph, &walk, complete::Limits::default(), |i| {
         Read::Text(files[i].1.to_owned())
     });

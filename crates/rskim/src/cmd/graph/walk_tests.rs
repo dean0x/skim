@@ -48,7 +48,7 @@ fn impact_keeps_callers_sites_at_each_depth_and_adds_seed_uses() {
         build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
     );
     for depth in 1..=3 {
-        let legacy = callers(&calls, "target", depth, Limits::default());
+        let legacy = callers(&calls, "target", depth, Limits::default()).unwrap();
         let result = impact(
             &uses,
             SeedSet::name(Name::new("target", 6).unwrap()),
@@ -145,7 +145,7 @@ fn holders_in_different_files_or_at_different_lines_are_distinct_nodes() {
         ),
         ("b.rs", "fn same() { target(); }"),
     ]);
-    let result = callers(&graph, "target", 2, Limits::default());
+    let result = callers(&graph, "target", 2, Limits::default()).unwrap();
     assert_eq!(result.nodes_visited, 3);
     assert_eq!(summary(&result.hops[0]), (4, 0, 1, 0));
     assert_eq!(summary(&result.hops[1]), (0, 0, 1, 0));
@@ -161,7 +161,7 @@ fn a_later_hop_assigns_only_to_a_holder_in_its_own_file() {
             "fn bridge() { target(); }\nfn other() { bridge(); }",
         ),
     ]);
-    let result = callers(&graph, "target", 2, Limits::default());
+    let result = callers(&graph, "target", 2, Limits::default()).unwrap();
     let assignments: Vec<_> = result.hops[1]
         .edges
         .iter()
@@ -182,7 +182,7 @@ fn container_and_file_scope_callers_are_listed_but_terminal() {
             "impl Box { const ITEM: u8 = target(); }\nfn wrong() { Box(); }",
         ),
     ]);
-    let result = callers(&graph, "target", 2, Limits::default());
+    let result = callers(&graph, "target", 2, Limits::default()).unwrap();
     let holders: Vec<_> = result.hops[0]
         .edges
         .iter()
@@ -200,7 +200,7 @@ fn self_calls_and_two_step_cycles_list_each_back_edge_once() {
         "a.rs",
         "fn target() { target(); next(); }\nfn next() { target(); }",
     )]);
-    let result = callers(&graph, "target", 3, Limits::default());
+    let result = callers(&graph, "target", 3, Limits::default()).unwrap();
     assert_eq!(result.hops.len(), 2);
     assert_eq!(
         result
@@ -234,7 +234,7 @@ fn hop_one_separates_families_and_namespaces_and_later_hops_keep_the_family() {
         ("c.js", "function script() { bridge(); }"),
         ("d.py", "def wrong():\n    bridge()\n"),
     ]);
-    let result = callers(&graph, "target", 2, Limits::default());
+    let result = callers(&graph, "target", 2, Limits::default()).unwrap();
     let keys = |hop: usize| {
         result.hops[hop]
             .edges
@@ -271,7 +271,7 @@ fn walk_caps_at_the_boundary_cut_only_the_edges_they_hide() {
         nodes: 3,
         edges: 5,
     };
-    let whole = callers(&graph, "target", 2, at);
+    let whole = callers(&graph, "target", 2, at).unwrap();
     assert!(!whole.cut());
     assert_eq!((whole.nodes_visited, whole.edges_walked), (3, 5));
     assert_eq!(summary(&whole.hops[0]), (3, 0, 1, 0));
@@ -285,17 +285,18 @@ fn walk_caps_at_the_boundary_cut_only_the_edges_they_hide() {
             names_per_hop: 1,
             ..at
         },
-    );
+    )
+    .unwrap();
     assert!(names.cut());
     assert_eq!(summary(&names.hops[1]), (1, 1, 1, 1));
     assert_eq!(names.hops[1].hidden_names, 1);
 
-    let nodes = callers(&graph, "target", 2, Limits { nodes: 2, ..at });
+    let nodes = callers(&graph, "target", 2, Limits { nodes: 2, ..at }).unwrap();
     assert!(nodes.cut());
     assert_eq!(summary(&nodes.hops[1]), (0, 2, 2, 0));
     assert_eq!(nodes.hops[1].hidden_nodes, 2);
 
-    let edges = callers(&graph, "target", 2, Limits { edges: 4, ..at });
+    let edges = callers(&graph, "target", 2, Limits { edges: 4, ..at }).unwrap();
     assert!(edges.cut());
     assert_eq!(summary(&edges.hops[1]), (1, 1, 2, 0));
     assert_eq!(edges.hops[1].hidden_edges, 1);
@@ -315,7 +316,8 @@ fn a_key_cut_from_one_hop_does_not_return_in_the_next_hop() {
             names_per_hop: 1,
             ..Limits::default()
         },
-    );
+    )
+    .unwrap();
     assert_eq!(result.hops.len(), 2);
     assert_eq!(summary(&result.hops[1]), (1, 1, 1, 1));
 }
@@ -326,7 +328,7 @@ fn a_container_cannot_prevent_expansion_of_a_callable_at_the_same_node() {
         "a.ts",
         "class Box { static value = target(); } function Box() { target(); }\nfunction outer() { Box(); }",
     )]);
-    let result = callers(&graph, "target", 2, Limits::default());
+    let result = callers(&graph, "target", 2, Limits::default()).unwrap();
     assert_eq!(result.nodes_visited, 2);
     assert_eq!(result.hops[1].edges[0].key.name.as_str(), "Box");
 }
@@ -334,7 +336,7 @@ fn a_container_cannot_prevent_expansion_of_a_callable_at_the_same_node() {
 #[test]
 fn a_long_holder_is_a_hidden_edge_even_when_its_key_has_no_other_edges() {
     let graph = graph(&[("a.rs", &format!("fn {}() {{ target(); }}", "x".repeat(257)))]);
-    let result = callers(&graph, "target", 2, Limits::default());
+    let result = callers(&graph, "target", 2, Limits::default()).unwrap();
     assert!(result.cut());
     assert_eq!(summary(&result.hops[0]), (0, 1, 1, 0));
     assert_eq!(result.hops[0].hidden_long_holders, 1);
@@ -368,6 +370,38 @@ fn deep_graph(nodes: usize) -> Graph {
 }
 
 #[test]
+fn impact_excludes_uses_of_a_key_first_reached_at_hop_two() {
+    let mut graph = deep_graph(2);
+    let key = Key {
+        family: Family::Rust,
+        namespace: Namespace::Function,
+        name: Name::new("n1", 2).unwrap(),
+    };
+    graph.uses.insert(
+        key.clone(),
+        vec![Edge {
+            role: EdgeRole::Ref,
+            file: 0,
+            line: 3,
+            column: 1,
+            definition: None,
+            holder: None,
+        }],
+    );
+    graph.long_use_holders.insert(key, 1);
+    let seeds = SeedSet::name(Name::new("n0", 2).unwrap());
+    let result = impact(&graph, seeds, 2, Limits::default());
+    let hop = &result.hops[1];
+    let rows: Vec<_> = hop
+        .edges
+        .iter()
+        .map(|site| (site.key.name.as_str(), site.edge.role, site.edge.line))
+        .collect();
+    assert_eq!(rows, [("n1", EdgeRole::Call, 2)]);
+    assert_eq!(hop.hidden_long_holders, 0);
+}
+
+#[test]
 fn a_deep_chain_walks_on_a_small_stack() {
     const NODES: usize = 100_001;
     let graph = deep_graph(NODES);
@@ -383,7 +417,8 @@ fn a_deep_chain_walks_on_a_small_stack() {
                     edges: NODES,
                     nodes: NODES,
                 },
-            );
+            )
+            .unwrap();
             assert!(!result.cut());
             assert_eq!(
                 (result.hops.len(), result.nodes_visited, result.edges_walked),
@@ -396,7 +431,7 @@ fn a_deep_chain_walks_on_a_small_stack() {
 }
 
 fn query<'a>(graph: &'a Graph, from: &str, limits: Limits) -> PathWalk<'a> {
-    path(graph, &[Path::new("a.rs")], from, "target", limits)
+    path(graph, &[Path::new("a.rs")], from, "target", limits).unwrap()
 }
 
 #[test]
@@ -416,6 +451,7 @@ fn path_ties_use_path_then_line_from_the_caller_end() {
     let graph = graph(&files);
     let paths = files.map(|(p, _)| Path::new(p));
     let chain = path(&graph, &paths, "start", "target", Limits::default())
+        .unwrap()
         .chain
         .unwrap();
     let sites: Vec<_> = chain
@@ -479,7 +515,7 @@ fn path_uses_all_target_namespaces_and_does_not_cross_families() {
         ("c.ts", "function js() { target(); }"),
     ]);
     let paths = ["a.rs", "b.py", "c.ts"].map(Path::new);
-    let run = |from| path(&graph, &paths, from, "target", Limits::default());
+    let run = |from| path(&graph, &paths, from, "target", Limits::default()).unwrap();
     let rust = run("rust").chain.unwrap();
     assert_eq!(rust.edges.len(), 2);
     assert_eq!(rust.edges[0].key.family, Family::Rust);
@@ -662,7 +698,8 @@ fn path_counts_a_diamond_lattice_without_enumerating_chains() {
         "target",
         LAYERS + 1,
         Limits::default(),
-    );
+    )
+    .unwrap();
     let chain = result.chain.unwrap();
     assert_eq!(chain.edges.len(), LAYERS + 1);
     assert_eq!(chain.other_chains, MAX_CHAINS_COUNTED - 1);
@@ -689,7 +726,8 @@ fn path_walks_and_recovers_a_long_chain_on_a_small_stack() {
                     edges: NODES,
                     nodes: NODES,
                 },
-            );
+            )
+            .unwrap();
             let chain = result.chain.unwrap();
             assert_eq!(chain.edges.len(), NODES);
             assert_eq!(chain.edges[0].edge.line as usize, NODES);
@@ -704,7 +742,7 @@ fn path_walks_and_recovers_a_long_chain_on_a_small_stack() {
 
 #[test]
 fn a_seed_holder_does_not_repeat_seed_uses_at_later_hops() {
-    let seeds = SeedSet::from_query("target");
+    let seeds = SeedSet::from_query("target").unwrap();
     let graph = build_graph(
         &[(
             "a.rs",
