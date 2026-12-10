@@ -347,13 +347,20 @@ Line 2 of each query (`; Grammar: <crate> <version>`) must name the version in t
 `.tsx` is parsed with the TSX grammar.
 `definition_names(lang, source)` lists declared names and lines for `golden-gen` (`golden_gen.rs` `definition_sites`).
 
-- **Role precision.** `role_sites(lang, source, name)` gives the `def`, `call` and `import` lines for that name.
+- **Role precision.** Use only the `def`, `call` and `import` lines from `role_sites(lang, source, name)` for this metric.
   `page_role_tallies` in `metrics.rs` pools labels from `[[refs]]` and `[[clash]]` by language. A label is confirmed
   when `role_sites` lists the same line under the same role for that name. No labels means no value.
+- **Role sites.** `rskim_oracle::roles::role_site_list(lang, source, names) -> anyhow::Result<Vec<RoleSite>>` gives sites for the given names.
+  Each site has a name, role, 1-based line, 0-based byte column and Rust macro-argument flag.
+  The optional holder gives the innermost eligible declaration's name, first line and inclusive last line.
+  The list sorts by line, byte column and role, and keeps separate sites on one line.
+- **Ref role.** `queries/roles/ref.<lang>.scm` supplies identifier candidates for `SiteRole::Ref`.
+  A leaf qualifies only if its byte range has no def, call or import site.
+  A Rust macro-argument callee is a call, not a ref. The legacy `role_sites` projection omits that callee.
 - **Call holders.** `call_sites(lang, source)` gives each callee's line and byte column. Calls on the same line stay separate.
   Each site gives the innermost eligible named declaration and its inclusive line range, or no holder.
   The `holder.*.scm` queries and holder code copy the rule from `crates/rskim-core/src/decl.rs` with citations, not imports.
-  In Rust macro arguments, only `call_sites` reads call-shaped tokens.
+  Both `call_sites` and `role_site_list` keep Rust macro-argument callees.
 - **`structural.rs`** supplies the language table (`OracleLang`, `classify`, `EXT_CLASSES`) and `OracleScratch` (one
   parser and one `QueryCursor` per rayon worker, reused file to file; the cursor holds at most `ORACLE_MATCH_LIMIT` =
   4096 in-progress matches, set once when the scratch is made, because lowering it on a used cursor would not bind).
@@ -488,6 +495,10 @@ leaves an older passing report for `bless --from`.
 - `crates/rskim-bench/tests/independence.rs`: the manifest guard for `rskim-bench` and `rskim-research`.
 - `crates/rskim-bench/scoreboard/{corpora.toml,golden/*.toml,known_failures.toml,baseline.json}`: the data (`baseline.json` only via `bless`).
 - `crates/rskim-bench/tests/scoreboard.rs`: offline stub-skim tests; `crates/rskim-research/src/clone.rs`: pinned clones, process-group timeout.
+- `crates/rskim-bench/tests/impact_census.rs`: ignored local test on the four clean scoreboard pins.
+  It uses `rskim-oracle` and corpus helpers, not skim. It does not clone or fetch.
+  For each code file, it prints top-level declaration counts and distinct names, or an upper bound outside the oracle languages.
+  It prints site counts and use demand per seed set and file, selected site rows, omissions and demand totals.
 - `.github/workflows/ci.yml`, root `Cargo.toml` (`[profile.dev.package.tree-sitter]`), `.gitattributes` (LF for hashed files).
 
 ## Related
