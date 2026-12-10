@@ -439,18 +439,21 @@ NON-CODE PATHS (--include-docs keeps them):
     that is a non-code folder bypass the non-code filter.
 
 FILE CARDS:
-    skim heatmap <FILE>... prints one card per file: commits, owners (only
-    with 2 or more authors), co-change partners with 3 or more shared commits
-    (tests first), and fix commits from history, newest first. A file outside
-    the window prints \"not in history window\". A folder, an untracked file
-    or a path that is not at HEAD or in its history exits 1, with the
-    nearest tracked path when one is near. --insights <FILE> prints the
-    same card. ./x, an absolute path and a path relative to the current
-    folder give the same card. The card comes from the git repository that
-    holds the file, also when the current folder is in another repository
-    or in none; there, --path is relative to the root of that repository.
-    A path in no repository, or files from two repositories, exit 1.
-    Metrics come from the full window; a card only narrows the display.
+    skim heatmap <FILE>... prints one card per valid file, up to the cap.
+    Cards show commits, owners (only with 2 or more authors), co-change
+    partners with 3 or more shared commits (tests first), and fix commits
+    from history, newest first. A file outside the window prints
+    \"not in history window\". --insights <FILE> prints the same card.
+    ./x, an absolute path and a path relative to the current folder give
+    the same card. The card comes from the git repository that holds the
+    file. If the current folder is outside that repository, --path is
+    relative to its root. Metrics come from the full window.
+
+    Skim prints one stderr line with the full path for each distinct failed
+    path. The other cards still print. A path with no history can get a hint
+    for a nearby tracked path. A mixed run exits 1, but multi-file reads
+    exit 0 on partial failure. If the paths select two repositories, skim
+    exits 1 and prints no cards.
 
 FILE TARGETING:
     --path scopes the git log itself (commit-level filter); it composes with
@@ -467,15 +470,19 @@ DEFAULT EXCLUDES (--no-exclude keeps them):
     line gets its card: the default excludes do not apply to it.
 
 JSON (version 2):
-    One compact line. Each array of rows has the cap of its section, and
+    One compact line. The cap for each section limits its rows.
     counts.<section>.{total,shown} gives the full and shown counts.
     files[] holds the hotspot rows. No support minimum applies to it.
     files[].lines is the HEAD text line count, or 0 if there is no count.
     files[].score is the hotspot score.
     left_out.{hotspots,fix_risk,modules} counts non-code paths.
     left_out.not_at_head counts history paths that are not regular files at HEAD.
-    With file arguments, cards[] holds the cards. file_targets[] holds at
-    most 20 targets. counts.file_targets gives their full and shown counts.
+    With file arguments, cards[] holds the cards. card_errors[] comes after
+    cards and has index, arg, kind and message for each distinct failed path.
+    The index starts at 0 and counts only file arguments. Skim omits
+    card_errors if it is empty. A card run with no cards prints no JSON.
+    file_targets[] holds at most 20 targets. counts.file_targets gives their
+    full and shown counts.
     warnings[] has at most one line for each kind of warning.
     excluded_patterns[] lists the default excludes and the --exclude values.
     --insights --json gives insights[], top_files[] and flagged_modules[]

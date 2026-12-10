@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The pinned grammar treats `export` alone on a line before `function f` or `class C` as a separate statement.
   The declaration line has no `export`, as in 3.7.0.
   After an upgrade, cached views from 3.7.0 miss once.
+- `skim heatmap <file>...` keeps the other cards when a path fails (#690).
+  Skim prints one stderr line for each distinct failed path, and the line names the full path.
+  A mixed run exits 1, but multi-file reads exit 0 on partial failure.
+  JSON stays at version 2 and adds `card_errors[]` after `cards` only if paths fail and cards print.
+  Each entry has `index`, `arg`, `kind` and `message`.
 
 ## [3.7.0] - 2026-12-04
 
