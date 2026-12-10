@@ -24,6 +24,14 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
         "Command",
         "WalkBuilder",
         "safe_fs",
+        "exists",
+        "try_exists",
+        "is_file",
+        "is_dir",
+        "is_symlink",
+        "metadata",
+        "symlink_metadata",
+        "read_link",
     ] {
         if source.contains(&word) {
             violations.push(word);
@@ -46,6 +54,20 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
             violations.push(word);
         }
     }
+    for (index, word) in source.iter().enumerate() {
+        if *word != "env" {
+            continue;
+        }
+        let (prefix, from_env) = source.split_at(index);
+        if prefix.ends_with(&["std", "::"]) {
+            // Exempt this occurrence only, not other env paths in read.rs.
+            if !read_owner || !from_env.starts_with(&["env", "::", "current_dir"]) {
+                violations.push("std :: env");
+            }
+        } else if from_env.starts_with(&["env", "::"]) {
+            violations.push("env ::");
+        }
+    }
     if source.split(|token| *token == ";").any(|statement| {
         statement
             .iter()
@@ -54,7 +76,7 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
                 statement[start..].contains(&"{")
                     && statement[start..]
                         .iter()
-                        .any(|word| matches!(*word, "fs" | "process" | "gix"))
+                        .any(|word| matches!(*word, "fs" | "process" | "gix" | "env"))
             })
     }) {
         violations.push("grouped I/O import");
@@ -191,20 +213,106 @@ fn graph_source_enforces_the_read_owner_and_shared_assignment() {
 #[test]
 fn source_contract_ignores_comments_strings_and_look_alike_names() {
     let source = r####"
-        // std::fs; CallShape::Plain
-        /* outer /* std::process */ File OwnMember */
+        // std::fs; CallShape::Plain; use std::{env}; exists; try_exists
+        /* outer /* std::process */ File OwnMember is_file is_dir is_symlink */
         fn prefs(refs: &str) {
-            let text = "use std::fs; File";
-            let raw = br###"std::fs; OpenOptions"###;
+            let text = "use std::fs; File; std::env; metadata; symlink_metadata";
+            let raw = br###"std::fs; OpenOptions; env::args_os(); read_link"###;
             let other = r#"std::process; debug_log!(); CallShape::OwnMember"#;
             let quoted = '\'';
             call_fits_definition(shape, method, imports);
+            path.exists_in(root);
+            std::environment::inspect();
         }
     "####;
     let blanked = blank(source);
     let tokens = tokens(&blanked);
-    assert!(tokens.contains(&"refs") && tokens.contains(&"prefs"));
+    for word in ["refs", "prefs", "exists_in", "environment"] {
+        assert!(tokens.contains(&word), "{word} must survive blanking");
+    }
     assert!(forbidden(&tokens, false).is_empty());
+}
+
+fn assert_forbidden(source: &str, violation: &str) {
+    let blanked = blank(source);
+    let tokens = tokens(&blanked);
+    for read_owner in [false, true] {
+        assert_eq!(
+            forbidden(&tokens, read_owner),
+            [violation],
+            "{source} (read owner: {read_owner})"
+        );
+    }
+}
+
+#[test]
+fn source_contract_rejects_exists() {
+    assert_forbidden("fn probe() { path.r#exists(); }", "exists");
+}
+
+#[test]
+fn source_contract_rejects_try_exists() {
+    assert_forbidden("fn probe() { path.try_exists(); }", "try_exists");
+}
+
+#[test]
+fn source_contract_rejects_is_file() {
+    assert_forbidden("fn probe() { path.is_file(); }", "is_file");
+}
+
+#[test]
+fn source_contract_rejects_is_dir() {
+    assert_forbidden("fn probe() { path.is_dir(); }", "is_dir");
+}
+
+#[test]
+fn source_contract_rejects_is_symlink() {
+    assert_forbidden("fn probe() { path.is_symlink(); }", "is_symlink");
+}
+
+#[test]
+fn source_contract_rejects_metadata() {
+    assert_forbidden("fn probe() { path.metadata(); }", "metadata");
+}
+
+#[test]
+fn source_contract_rejects_symlink_metadata() {
+    assert_forbidden(
+        "fn probe() { path.symlink_metadata(); }",
+        "symlink_metadata",
+    );
+}
+
+#[test]
+fn source_contract_rejects_read_link() {
+    assert_forbidden("fn probe() { path.read_link(); }", "read_link");
+}
+
+#[test]
+fn source_contract_rejects_env_path() {
+    assert_forbidden("fn probe() { env /* path */ :: args_os(); }", "env ::");
+}
+
+#[test]
+fn source_contract_rejects_std_env_import() {
+    assert_forbidden("use std :: env as local_env;", "std :: env");
+}
+
+#[test]
+fn source_contract_rejects_grouped_env_import() {
+    assert_forbidden("use std::{io, env as local_env};", "grouped I/O import");
+}
+
+#[test]
+fn source_contract_allows_current_dir_only_with_std_env_in_read_owner() {
+    let qualified = blank("fn root() { std::env::current_dir(); }");
+    let qualified = tokens(&qualified);
+    assert!(forbidden(&qualified, true).is_empty());
+    assert_eq!(forbidden(&qualified, false), ["current_dir", "std :: env"]);
+
+    let mixed =
+        blank("fn root() { std::env::current_dir(); env::current_dir(); std::env::args_os(); }");
+    assert_eq!(forbidden(&tokens(&mixed), true), ["env ::", "std :: env"]);
 }
 
 #[test]
