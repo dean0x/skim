@@ -20,7 +20,7 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-03
+updated: 2026-12-10
 version: 13
 ---
 
@@ -77,6 +77,8 @@ version: 13
 - **KB-AP-5** Do not open, read or write a file in search code with `std::fs` calls of your own. Go through `safe_fs`.
   A private copy drops one of the checks (link, FIFO, size, temp name, mode) and the shared tests do not cover it.
 - **KB-INV-12** Use the shared root and line-text helpers in search and graph. Give each command its own root phrases.
+- **KB-INV-13** Give each graph identifier site one final role in the cursor walk. Defer a Rust macro token until its next sibling decides the role.
+- **KB-INV-14** Use `file_prior` for search ranks and impact file marks. Impact passes empty text to keep the rule path-only.
 - **KB-AP-6** Do not let a debug write abort a walk. Use the shared best-effort stderr writer.
 
 ## Overview
@@ -286,18 +288,24 @@ Python functions; Go functions and methods; and function or method kinds in othe
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.
 
-### Graph call sites
+### Graph call and use sites
 
 `has_call_grammar` tests whether `call_kinds` has an entry for the extension-selected language.
 `Labels::for_graph` selects the grammar variant and collects declarations without the search classifier or name index.
 Pass the same source to `Labels::call_sites`. Other label variants return `WalkCap`, not an empty `Complete` result.
-One top-down cursor walk collects calls and import identifiers. It tracks open declarations to find the holder of each call.
+One top-down cursor walk collects calls and import identifiers. The optional seed predicate selects ref and import rows in that same walk.
+The cursor tracks open declarations to find each holder. Declaration name ranges do not become use sites.
 
 A `CallSite` has a callee byte range, a one-based line, a zero-based byte column, and a shape.
 It also has flags for macro namespace, macro argument and import context. Its optional holder indexes the returned declarations.
-`Complete` keeps those sites and declarations. It counts import identifiers by exact name in `import_names`.
-`long_names` and `long_import_names` count separate omissions. `syntax_error` reports a recovered tree without discarding formed calls.
-`CallCap` means the site count would exceed the cap. `WalkCap` means the walk cannot provide complete coverage. Neither returns partial data.
+A `UseSite` has a byte range, line, column, optional holder and a `UseRole` of `Ref` or `Import`.
+`Complete` keeps the sites and declarations. It counts import identifiers by exact name in `import_names`.
+`long_names` and `long_import_names` count separate omissions. `syntax_error` reports a recovered tree without discarding formed rows.
+`CallCap`, `UseCap` and `WalkCap` return no partial data.
+
+For cmd-search KB-INV-13, `MacroTokens` holds a pending use. Drop it if the next sibling makes the token a call.
+If the next sibling does not make a call, record the use. Also record it when the cursor leaves the token list without a sibling.
+The parity test compares graph and search roles for identifier leaves. Its exceptions are `self`, `this`, `crate` and predefined types.
 
 `graph_walk_and_shared_shape_use_no_per_identifier_lookups` checks both marked regions in `roles.rs`.
 Keep per-identifier tree lookups out of the graph cursor and the shared shape decision.
@@ -316,9 +324,11 @@ The probe found no fixture that distinguishes the field check. Keep the check an
   The candidate set, word counts and fallback do not change; a file-name match alone cannot admit a file.
   Phase B parses in the same rank order. Non-UTF-8 stems use `to_string_lossy`.
   The default is `WORD_VIEW_DEFAULT_LIMIT` = 10 files, `WORD_VIEW_BEST_LINES` = 2 lines each.
-- `FilePrior` (source, test, docs, changelog, generated) is decided by the first rule that fits: generated markers
-  (the first `GENERATED_PROBE_LINES` lines or file names), changelog names, docs folders and extensions, test folders,
-  then source.
+- `file_prior` gives the first rule that fits: generated markers (the first `GENERATED_PROBE_LINES` lines or file names),
+  changelog names, docs folders and extensions, test folders or names, then source.
+  Test names include `_test.go`, `_test.py`, `test_*.py`, `_tests.rs`, and names with a full `.test.` or `.spec.` part.
+  Impact text and JSON use this shared function with empty content (cmd-search KB-INV-14).
+  A Rust inline test module in a source file does not make the path a test path.
 - One function per view computes the key and the score together, so the score never increases down the ranked list.
 
 ## Output (`render.rs`)

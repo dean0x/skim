@@ -1,7 +1,7 @@
 ---
 feature: search-scoreboard
 name: Search scoreboard (quality gate) and the role oracle
-description: "Use when you run the search gate or rivals report, freeze search or graph answers, change an oracle or pin, or bless results. Keywords: scoreboard, graph.path_valid, lookup.def_text, HARD, RATCHET, SEARCH_PATHS."
+description: "Use when you run the search gate or rivals report, freeze search or graph answers, change an oracle or pin, or bless results. Keywords: scoreboard, impact NAME, graph.path_valid, lookup.def_text, HARD, RATCHET."
 category: domain-knowledge
 directories: [crates/rskim-bench/src/scoreboard/, crates/rskim-bench/src/bin/scoreboard.rs, crates/rskim-bench/src/rivals/, crates/rskim-bench/src/bin/rivals.rs, crates/rskim-bench/scoreboard/, crates/rskim-bench/tests/scoreboard.rs, crates/rskim-oracle/, crates/rskim-research/src/clone.rs, .github/workflows/ci.yml, .github/workflows/rivals.yml]
 referencedFiles:
@@ -28,7 +28,7 @@ referencedFiles:
   - .github/workflows/ci.yml
   - .github/workflows/rivals.yml
 created: 2026-09-25
-updated: 2026-12-03
+updated: 2026-12-10
 ---
 
 # Search scoreboard (quality gate) and the role oracle
@@ -74,8 +74,9 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
 - **KB-INV-5** A check whose data the page does not state fails. It never passes by default.
 - **KB-INV-6** Keep `SEARCH_PATHS` identical in `ci.yml`, the scoreboard README "CI" section and `CLAUDE.md`. The filter includes search and graph.
 - **KB-INV-7** Rivals never writes golden files, the known-failures ledger or the baseline. It uses a separate clone folder, `.bench-corpus/rivals`.
-- **KB-INV-8** Freeze `complete` for each graph entry. Reject a missing or non-boolean value, not a valid `false`.
-- **KB-INV-9** Keep graph samples out of search ratchets. Path contributes only graph parse costs, not callers precision or assigned share.
+- **KB-INV-8** Keep frozen `complete` and `exit` on `GraphEntry`, not on its answer. Reject a missing or non-boolean `complete`, not a valid `false`.
+- **KB-INV-9** Keep graph samples out of search ratchets. Path contributes only graph parse costs. Impact contributes only its own precision and parse cost samples.
+- **KB-INV-10** Freeze impact by site, not by line. Confirm the site role and holder with the independent oracle.
 - **KB-AP-1** Do not bless without reading the failure. "Bless required" means look. A vague `--accept-regression`
   leaves a permanent, unhelpful `accepted_regressions[]` record.
 - **KB-AP-2** Do not ledger a failure without a filed ticket or with guessed ids. Copy the exact ids from `report.json`.
@@ -142,8 +143,10 @@ from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of 
 | `[[lookup]]` | `lookup.def_text` (one complete definition site has the exact pinned source text) | HARD |
 | `[[graph]]`, `op = "callers"` | `graph.callers_recall`, `graph.kind_right`, `graph.accounted`, `graph.exit` | HARD |
 | `[[graph]]`, `op = "path"` | `graph.path_valid` | HARD |
+| `[[graph]]`, `op = "impact"` | `graph.impact_recall`, `graph.impact_role_right`, `graph.impact_files`, `graph.impact_contains_callers`, `graph.accounted`, `graph.exit` | HARD |
 | `[[graph]]`, callers only | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | RATCHET |
-| `[[graph]]`, both operations | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` (medians) | RATCHET |
+| `[[graph]]`, callers and path | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` (medians) | RATCHET |
+| `[[graph]]`, impact NAME only | `graph.impact_ref_precision.<lang>`, `cost.impact_files_parsed`, `cost.impact_bytes_parsed` (cost medians) | RATCHET |
 | role oracle, cost counters | `roles.precision.<lang>`, `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET (no value until the output states the data; an absent row fails nothing and is not blessed) |
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
@@ -267,13 +270,19 @@ The baseline stores only `pass` / `xfail` per `(id, check)`; any change, `new ->
 ### Frozen graph answers (`graph.rs`)
 
 `GraphEntry` freezes `id`, `op`, `query`, `exit` and the expected `complete`. A callers entry adds `namespace`, `depth` and `edges`.
-A path entry adds `target` and `chains`, with one row per shortest chain in A-to-B order. Derive both answer sets from pinned source (search-scoreboard KB-INV-2).
+A path entry adds `target` and `chains`, with one row per shortest chain in A-to-B order.
 The frozen path schema accepts two or three hops per chain, even though the CLI can find a one-hop path.
-Use an empty edge or chain list for a no-result case. Its frozen exit must be 1. A non-empty answer needs exit 0.
+An impact NAME entry adds `depth`, `sites`, `files` and `callers`. See search-scoreboard KB-INV-8 for the common fields.
+An empty answer needs exit 1. A non-empty answer needs exit 0. Derive all answers from pinned source (search-scoreboard KB-INV-2).
 
-`golden::check_integrity` routes the entries to `graph::check_integrity`. It checks coordinates and rejects duplicate sites or chains.
+`golden::check_integrity` routes the entries to `graph::check_integrity`. Callers and path reject duplicate edges or chains.
 For path, it also checks endpoint names, hop order, equal chain lengths and same-family joins through callable holders.
 `PinnedCalls` verifies the call and holder span with `rskim_oracle::roles::call_sites` on the text universe. Never open a path from an entry or page.
+
+For impact, freeze all hop-1 sites, any later-hop witnesses, file paths with kinds, and the callers comparator keys.
+Record `(hop, path, line, byte column, name)`, the role, holder span and callable flag, and the macro-argument flag per site.
+`check_integrity` uses `role_site_list` to confirm the site facts at the pin. Apply search-scoreboard KB-INV-10.
+A depth above one needs a witness for a call that a ref or import holder adds. Keep it separate from the comparator keys.
 
 - `graph.callers_recall` checks frozen edge keys and holders. `graph.kind_right` checks the reported kind, `name_only` and same-file definition line.
 - `graph.accounted` checks the planned callers query, frozen completeness, hop counts and parse and universe accounting. `graph.exit` checks the child exit.
@@ -282,7 +291,13 @@ For path, it also checks endpoint names, hop order, equal chain lengths and same
   This check does not grade the path edge kinds or `chain_name_only`.
 - `graph.edge_precision.<lang>` confirms callers sites with the independent oracle. It classifies by the path's language, not the claimed family.
   `graph.true_precision` checks callers keys and holders against the frozen set. `graph.assigned_share` counts callers edges of kind `assigned`.
-  Graph parse costs use both operations. An empty sample set gives no ratchet value (search-scoreboard KB-INV-9).
+  Graph parse costs use callers and path. An empty sample set gives no ratchet value (search-scoreboard KB-INV-9).
+- `graph.impact_recall` requires the full hop-1 count and every frozen site with its multiplicity and holder.
+  Later hops can give more calls than the frozen witnesses and comparator. `graph.impact_role_right` checks roles and assignment fields.
+- `graph.impact_files` checks file paths and kinds. `graph.impact_contains_callers` checks the call subset.
+  `graph.accounted` checks the plan, completeness and counters. `graph.exit` checks the child exit.
+- `graph.impact_ref_precision.<lang>` confirms ref sites with the oracle. `cost.impact_files_parsed` and `cost.impact_bytes_parsed` use the impact parse medians.
+  Keep these samples separate from all older graph and search samples (search-scoreboard KB-INV-9).
 
 ### Per-corpus pipeline (`pipeline::run_corpus`, in order)
 
@@ -308,7 +323,7 @@ The scan engine reads the files on every call, so a run has no build step, no st
   `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
-- `graph_args` and `observe_graph` request one JSON result per graph entry. Only callers receives depth and a full-list limit.
+- `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and impact NAME use the frozen depth and a full-list limit.
   The runner keeps the real exit in `GraphObservation`, separate from search pages. `GraphEnvelope::parse` requires version 1 and the planned `op`.
   It rejects usage errors and missing or malformed graded fields. For `complete`, both boolean values are valid (search-scoreboard KB-INV-8).
   The checks compare the boolean with the frozen value. Missing graph data cannot pass on the placeholder search page.
@@ -505,5 +520,5 @@ leaves an older passing report for `bless --from`.
 ## Related
 
 - Feature knowledge `cmd-search`: the scan engine, its views, `left_out` reasons and exit codes.
-- [Code graph](../cmd-graph/KNOWLEDGE.md): the callers and path contracts, completeness rules and measured bounds.
+- [Code graph](../cmd-graph/KNOWLEDGE.md): the callers, impact NAME and path contracts, completeness rules and measured bounds.
 - Feature knowledge `symbol-read`: the declaration rule that the engine's `def` role reuses.
