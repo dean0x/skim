@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A mixed run exits 1, but multi-file reads exit 0 on partial failure.
   JSON stays at version 2 and adds `card_errors[]` after `cards` only if paths fail and cards print.
   Each entry has `index`, `arg`, `kind` and `message`.
+  When Git fails to find the repository root, the path prefix or the history, the Git error text in that line is now one short line.
 
 ## [3.7.0] - 2026-12-04
 
