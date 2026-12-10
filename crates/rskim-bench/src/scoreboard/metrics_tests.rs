@@ -2438,7 +2438,8 @@ fn tally(labelled: u64, confirmed: u64) -> RoleTally {
     }
 }
 
-/// `launch` is defined at line 1 of `src/lib.rs` and called at line 2.
+/// Line 1 of `src/lib.rs` defines `launch`. Line 2 calls it.
+/// Line 4 takes `launch` as a value.
 const RUST_LAUNCH: &str =
     "fn launch() {}\nfn start() { launch(); }\n// launch\nfn hold() { let _value = launch; }\n";
 /// `launch` is imported at line 1 of `app.py` and called at line 2.
