@@ -350,6 +350,43 @@ fn impact_samples_only_feed_their_own_ratchets() {
 }
 
 #[test]
+fn impact_ref_precision_counts_wrong_columns_and_lossy_paths_as_misses() {
+    use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use crate::scoreboard::graph_tests::{IMPACT_ENTRY, IMPACT_SOURCE, impact_envelope, path_text};
+    use serde_json::json;
+
+    let text = path_text(IMPACT_SOURCE);
+    let golden = golden_with(IMPACT_ENTRY);
+    let entry = &golden.graphs[0];
+    let actual: Vec<_> = [
+        ("/edges/2/column", json!(20)),
+        ("/edges/2/path_lossy", json!(true)),
+    ]
+    .into_iter()
+    .map(|(key, value)| {
+        let mut page = impact_envelope();
+        *page.pointer_mut(key).unwrap() = value;
+        let observed = GraphObservation {
+            page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Impact).unwrap(),
+            exit_code: 0,
+        };
+        let sample = graph::measure(entry, &observed, &text).unwrap();
+        let mut rows = BTreeMap::new();
+        graph::add_ratchets(&mut rows, [&sample].into_iter());
+        (key, rows.get("graph.impact_ref_precision.rust").copied())
+    })
+    .collect();
+    // A lossy path still counts in the denominator when its extension identifies Rust.
+    assert_eq!(
+        actual,
+        [
+            ("/edges/2/column", Some(0.5)),
+            ("/edges/2/path_lossy", Some(0.5))
+        ],
+    );
+}
+
+#[test]
 fn a_planned_graph_entry_without_a_graph_observation_fails() {
     use crate::scoreboard::graph_tests::GRAPH_ENTRY;
 
