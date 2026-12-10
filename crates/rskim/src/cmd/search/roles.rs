@@ -289,9 +289,26 @@ pub(in crate::cmd) struct GraphDeclaration<'a> {
     holds_sites: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cmd) enum UseRole {
+    Ref,
+    Import,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::cmd) struct UseSite {
+    pub(in crate::cmd) name: Range<usize>,
+    pub(in crate::cmd) line: u32,
+    pub(in crate::cmd) column: usize,
+    pub(in crate::cmd) role: UseRole,
+    /// Index in `CallSites::Complete::declarations`.
+    pub(in crate::cmd) holder: Option<usize>,
+}
+
 pub(in crate::cmd) enum CallSites<'a> {
     Complete {
         sites: Vec<CallSite>,
+        uses: Vec<UseSite>,
         declarations: Vec<GraphDeclaration<'a>>,
         long_names: u64,
         /// Identifier occurrences under import nodes. The node cap bounds this map.
@@ -303,6 +320,8 @@ pub(in crate::cmd) enum CallSites<'a> {
     },
     /// The file exceeded its call-site cap. Do not use a partial result.
     CallCap,
+    /// The file exceeded its use-site cap. Do not use a partial result.
+    UseCap,
     /// No complete graph walk is available. Do not treat the file as empty.
     WalkCap,
 }
@@ -362,6 +381,8 @@ impl Labels {
         &'a self,
         source: &'a str,
         max_calls: usize,
+        use_names: Option<&dyn Fn(&str) -> bool>,
+        max_uses: usize,
     ) -> CallSites<'a> {
         let Parts::Graph { lang, tree, decls } = &self.parts else {
             return CallSites::WalkCap;
@@ -381,7 +402,15 @@ impl Labels {
                 .is_some(),
             })
             .collect();
-        walk_call_sites(tree, source, *lang, declarations, max_calls)
+        walk_call_sites(
+            tree,
+            source,
+            *lang,
+            declarations,
+            max_calls,
+            use_names,
+            max_uses,
+        )
     }
 
     /// Labels for a file with no grammar: every hit is `text`.
@@ -701,6 +730,7 @@ pub(in crate::cmd) fn unique_callable_declaration<T>(
 struct MacroTokens<'tree> {
     previous: Option<Node<'tree>>,
     before_previous: Option<&'static str>,
+    pending_use: Option<UseSite>,
 }
 
 impl<'tree> MacroTokens<'tree> {
@@ -719,6 +749,44 @@ struct CallFrame<'tree> {
     macro_tokens: Option<MacroTokens<'tree>>,
 }
 
+struct UseLimit;
+
+struct UseRows<'a> {
+    selected: Option<&'a dyn Fn(&str) -> bool>,
+    definitions: HashSet<(usize, usize)>,
+    limit: usize,
+    rows: Vec<UseSite>,
+}
+
+impl UseRows<'_> {
+    fn is_definition(&self, node: Node<'_>) -> bool {
+        self.definitions
+            .contains(&(node.start_byte(), node.end_byte()))
+    }
+
+    fn selects(&self, node: Node<'_>, source: &str) -> bool {
+        self.selected.is_some_and(|selected| {
+            node.child_count() == 0
+                && !node.is_missing()
+                && is_identifier(node)
+                && !self.is_definition(node)
+                && source.get(node.byte_range()).is_some_and(|text| {
+                    !text.is_empty() && text.len() <= MAX_NAME_BYTES && selected(text)
+                })
+        })
+    }
+
+    fn record(&mut self, site: Option<UseSite>) -> Result<(), UseLimit> {
+        if let Some(site) = site {
+            if self.rows.len() == self.limit {
+                return Err(UseLimit);
+            }
+            self.rows.push(site);
+        }
+        Ok(())
+    }
+}
+
 struct PendingCall<'tree> {
     token: Node<'tree>,
     shape: CallShape,
@@ -731,7 +799,23 @@ fn walk_call_sites<'a>(
     lang: Language,
     declarations: Vec<GraphDeclaration<'a>>,
     max_calls: usize,
+    use_names: Option<&dyn Fn(&str) -> bool>,
+    max_uses: usize,
 ) -> CallSites<'a> {
+    let mut uses = UseRows {
+        selected: use_names,
+        definitions: use_names.map_or_else(HashSet::new, |_| {
+            declarations
+                .iter()
+                .map(|decl| {
+                    let name = &decl.declaration.name_bytes;
+                    (name.start, name.end)
+                })
+                .collect()
+        }),
+        limit: max_uses,
+        rows: Vec::new(),
+    };
     let cap = AstWalkConfig::default();
     let mut cursor = tree.walk();
     let mut frames: Vec<CallFrame<'_>> = Vec::with_capacity(cap.max_depth as usize);
@@ -772,10 +856,19 @@ fn walk_call_sites<'a>(
         // A Rust token_tree stores a macro argument call as adjacent siblings.
         // When the cursor enters the argument list, the previous two tokens
         // identify the call without a second cursor or a reverse sibling scan.
-        let macro_token = frames
+        let macro_tokens = frames
             .last_mut()
-            .and_then(|frame| frame.macro_tokens.as_mut())
-            .and_then(|tokens| tokens.advance(node));
+            .and_then(|frame| frame.macro_tokens.as_mut());
+        let macro_token = if let Some(tokens) = macro_tokens {
+            let call = tokens.advance(node);
+            let previous_use = tokens.pending_use.take();
+            if call.is_none() && uses.record(previous_use).is_err() {
+                return CallSites::UseCap;
+            }
+            call
+        } else {
+            None
+        };
         let macro_call = macro_token.map(|token| PendingCall {
             token,
             shape: CallShape::Other,
@@ -793,8 +886,12 @@ fn walk_call_sites<'a>(
         } else {
             None
         };
+        let has_tree_call = tree_call.is_some();
         for (call, macro_argument) in [(macro_call, true), (tree_call, false)] {
             let Some(call) = call else { continue };
+            if uses.is_definition(call.token) {
+                continue;
+            }
             let name = call.token.byte_range();
             let Some(text) = source.get(name.clone()).filter(|text| !text.is_empty()) else {
                 continue;
@@ -818,20 +915,48 @@ fn walk_call_sites<'a>(
                 below_import: in_import,
             });
         }
+        if !has_tree_call && uses.selects(node, source) {
+            let name = node.byte_range();
+            let point = node.start_position();
+            let site = UseSite {
+                holder: holders.at(&declarations, name.start),
+                name,
+                line: row_to_line(point.row),
+                column: point.column,
+                role: if in_import {
+                    UseRole::Import
+                } else {
+                    UseRole::Ref
+                },
+            };
+            if let Some(tokens) = frames
+                .last_mut()
+                .and_then(|frame| frame.macro_tokens.as_mut())
+            {
+                tokens.pending_use = Some(site);
+            } else if uses.record(Some(site)).is_err() {
+                return CallSites::UseCap;
+            }
+        }
         let frame = CallFrame {
             import_depth,
             macro_tokens: (lang == Language::Rust && node.kind() == "token_tree")
                 .then(MacroTokens::default),
         };
-        if !advance_call_cursor(&mut cursor, &mut frames, frame) {
-            return CallSites::Complete {
-                sites,
-                declarations,
-                long_names,
-                import_names,
-                long_import_names,
-                syntax_error: tree.root_node().has_error(),
-            };
+        match advance_call_cursor(&mut cursor, &mut frames, frame, &mut uses) {
+            Ok(true) => {}
+            Ok(false) => {
+                return CallSites::Complete {
+                    sites,
+                    uses: uses.rows,
+                    declarations,
+                    long_names,
+                    import_names,
+                    long_import_names,
+                    syntax_error: tree.root_node().has_error(),
+                };
+            }
+            Err(UseLimit) => return CallSites::UseCap,
         }
     }
     // A complete declaration scan must have admitted this same bounded tree.
@@ -842,21 +967,27 @@ fn advance_call_cursor<'tree>(
     cursor: &mut TreeCursor<'tree>,
     frames: &mut Vec<CallFrame<'tree>>,
     frame: CallFrame<'tree>,
-) -> bool {
+    uses: &mut UseRows<'_>,
+) -> Result<bool, UseLimit> {
     if cursor.goto_first_child() {
         frames.push(frame);
-        return true;
+        return Ok(true);
     }
     for _ in 0..=frames.len() {
         if cursor.goto_next_sibling() {
-            return true;
+            return Ok(true);
         }
         if !cursor.goto_parent() {
-            return false;
+            return Ok(false);
         }
-        frames.pop();
+        uses.record(
+            frames
+                .pop()
+                .and_then(|frame| frame.macro_tokens)
+                .and_then(|tokens| tokens.pending_use),
+        )?;
     }
-    false
+    Ok(false)
 }
 
 fn pending_call<'tree>(

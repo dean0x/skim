@@ -144,6 +144,7 @@ pub(super) struct Edge {
 pub(super) enum Reason {
     Search(Unlabelled),
     CallCap,
+    UseCap,
     EdgeCap,
 }
 
@@ -152,6 +153,7 @@ impl Reason {
         match self {
             Self::Search(reason) => reason.key(),
             Self::CallCap => "call_cap",
+            Self::UseCap => "use_cap",
             Self::EdgeCap => "edge_cap",
         }
     }
@@ -486,10 +488,11 @@ fn extract(
     limits: Limits,
 ) -> Result<TaskResult, Reason> {
     let labels = Labels::for_graph(source, lang, ext)?;
-    let (sites, declarations, import_names, long_names, long_import_names, syntax_error) =
-        match labels.call_sites(source, limits.calls_per_file) {
+    let (sites, uses, declarations, import_names, long_names, long_import_names, syntax_error) =
+        match labels.call_sites(source, limits.calls_per_file, None, 0) {
             CallSites::Complete {
                 sites,
+                uses,
                 declarations,
                 import_names,
                 long_names,
@@ -497,6 +500,7 @@ fn extract(
                 syntax_error,
             } => (
                 sites,
+                uses,
                 declarations,
                 import_names,
                 long_names,
@@ -504,8 +508,10 @@ fn extract(
                 syntax_error,
             ),
             CallSites::CallCap => return Err(Reason::CallCap),
+            CallSites::UseCap => return Err(Reason::UseCap),
             CallSites::WalkCap => return Err(Unlabelled::WalkCap.into()),
         };
+    debug_assert!(uses.is_empty());
     let index = index_definitions(source, lang, &declarations, names);
     let mut result = TaskResult {
         definitions: index.target_count,
