@@ -485,6 +485,114 @@ fn refs_exclude_definitions_callees_and_imports_in_every_language() {
     }
 }
 
+/// Compare every role at each hand-read site, including roles other than Ref.
+fn assert_site_rows(lang: OracleLang, source: &str, expected: &[(&str, u32, usize, SiteRole)]) {
+    assert!(parses_cleanly(lang, source), "{lang}");
+    let names: Vec<_> = expected.iter().map(|&(name, ..)| name).collect();
+    let sites = role_site_list(lang, source, &names).unwrap();
+    let found: Vec<_> = sites
+        .iter()
+        .map(|site| (site.name.as_str(), site.line, site.column, site.role))
+        .collect();
+    assert_eq!(found, expected, "{lang}");
+}
+
+#[test]
+fn rust_ref_candidates_include_types_fields_and_shorthand_fields() {
+    let source = concat!(
+        "struct Panel { width: u32 }\n",
+        "impl Panel {\n",
+        "    fn run(&self) {\n",
+        "        let Panel { width } = self;\n",
+        "        let _ = self.width;\n",
+        "        self.ping();\n",
+        "    }\n",
+        "    fn ping(&self) {}\n",
+        "}\n",
+    );
+    assert_site_rows(
+        OracleLang::Rust,
+        source,
+        &[
+            ("Panel", 1, 7, SiteRole::Def),
+            ("width", 1, 15, SiteRole::Def),
+            ("Panel", 2, 5, SiteRole::Ref), // type_identifier
+            ("Panel", 4, 12, SiteRole::Ref),
+            ("width", 4, 20, SiteRole::Ref), // shorthand_field_identifier
+            ("width", 5, 21, SiteRole::Ref), // field_identifier
+            ("ping", 6, 13, SiteRole::Call),
+            ("ping", 8, 7, SiteRole::Def),
+        ],
+    );
+}
+
+#[test]
+fn go_ref_candidates_include_types_fields_and_qualified_packages() {
+    let source = concat!(
+        "package main\n",
+        "import (\n",
+        "    _ \"pkg\"\n",
+        "    shapes \"example.com/shapes\"\n",
+        ")\n",
+        "func run(x shapes.Panel) int {\n",
+        "    x.ping()\n",
+        "    return x.width\n",
+        "}\n",
+    );
+    assert_site_rows(
+        OracleLang::Go,
+        source,
+        &[
+            // The pinned grammar only uses blank_identifier as an import name.
+            ("_", 3, 4, SiteRole::Import),
+            ("shapes", 4, 4, SiteRole::Import),
+            ("shapes", 6, 11, SiteRole::Ref), // package_identifier
+            ("Panel", 6, 18, SiteRole::Ref),  // type_identifier
+            ("ping", 7, 6, SiteRole::Call),
+            ("width", 8, 13, SiteRole::Ref), // field_identifier
+        ],
+    );
+}
+
+#[test]
+fn js_family_ref_candidates_include_properties_and_labels() {
+    let source = concat!(
+        "class Widget {\n",
+        "    #hidden = 1;\n",
+        "    run(obj, short) {\n",
+        "        done: { break done; }\n",
+        "        obj.ping();\n",
+        "        const pick = obj.ping;\n",
+        "        return { short, secret: this.#hidden };\n",
+        "    }\n",
+        "}\n",
+    );
+    for lang in JS_FAMILY {
+        assert_site_rows(
+            lang,
+            source,
+            &[
+                ("#hidden", 2, 4, SiteRole::Ref), // private_property_identifier
+                ("short", 3, 13, SiteRole::Ref),
+                ("done", 4, 8, SiteRole::Ref), // statement_identifier
+                ("done", 4, 22, SiteRole::Ref),
+                ("ping", 5, 12, SiteRole::Call),
+                ("ping", 6, 25, SiteRole::Ref),  // property_identifier
+                ("short", 7, 17, SiteRole::Ref), // shorthand_property_identifier
+                ("#hidden", 7, 37, SiteRole::Ref),
+            ],
+        );
+    }
+}
+
+#[test]
+fn typescript_and_tsx_ref_candidates_include_type_identifiers() {
+    let source = "function size(panel: Panel) {}\n";
+    for lang in [OracleLang::TypeScript, OracleLang::Tsx] {
+        assert_site_rows(lang, source, &[("Panel", 1, 21, SiteRole::Ref)]);
+    }
+}
+
 #[test]
 fn site_list_keeps_byte_positions_multiplicity_and_innermost_holders() {
     let source = concat!(
