@@ -1250,6 +1250,8 @@ fn render_by_original_cmd(
             "  {:<DISPLAY_CMD_LEN$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {}  {:>COL_DUR$}  {}",
             display,
             tokens::format_number(cmd.invocations as usize),
+            // The dashboard calls query_summary first for the same since scope.
+            // SQLite rejects a savings total above i64::MAX there.
             format_tokens(u64::try_from(cmd.tokens_saved).unwrap_or(u64::MAX)),
             color_pct(cmd.avg_savings_pct),
             format_duration_ms(cmd.avg_duration_ms),
