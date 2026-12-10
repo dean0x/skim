@@ -162,31 +162,40 @@ fn task_fields(source: &str) -> Vec<String> {
     fields
 }
 
-#[test]
-fn graph_source_enforces_the_read_owner_and_shared_assignment() {
-    let graph = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cmd/graph");
+/// Check every production module, even when a new module sits in a subfolder.
+/// Only the read owner at the root has the current-directory exception.
+fn production_modules(graph: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    ignore::WalkBuilder::new(graph)
+        .standard_filters(false)
+        .follow_links(false)
+        .build()
+        .map(Result::unwrap)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "rs"))
+        .filter(|entry| !entry.file_name().as_encoded_bytes().ends_with(b"_tests.rs"))
+        .map(|entry| {
+            assert!(
+                entry.file_type().unwrap().is_file(),
+                "expected a source file: {:?}",
+                entry.path()
+            );
+            entry.into_path()
+        })
+}
+
+fn check_graph_source(graph: &Path) {
     let mut has_build = false;
     let mut has_read = false;
     let mut has_complete = false;
-    for entry in fs::read_dir(graph).unwrap() {
-        let path = entry.unwrap().path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
-            continue;
-        }
+    for path in production_modules(graph) {
+        let name = path.strip_prefix(graph).unwrap();
         let source = blank(&fs::read_to_string(&path).unwrap());
         let tokens = tokens(&source);
-        let violations = forbidden(&tokens, name == "read.rs");
-        assert!(violations.is_empty(), "{name}: {violations:?}");
-        if name == "read.rs" {
-            has_read = true;
-        }
-        if name == "complete.rs" {
-            has_complete = true;
-        }
-        if name == "build.rs" {
+        let read_owner = name == Path::new("read.rs");
+        let violations = forbidden(&tokens, read_owner);
+        assert!(violations.is_empty(), "{name:?}: {violations:?}");
+        has_read |= read_owner;
+        has_complete |= name == Path::new("complete.rs");
+        if name == Path::new("build.rs") {
             has_build = true;
             assert!(
                 has(&tokens, &["call_fits_definition", "("]),
@@ -208,6 +217,25 @@ fn graph_source_enforces_the_read_owner_and_shared_assignment() {
         has_build && has_read && has_complete,
         "read.rs, build.rs and complete.rs must be checked"
     );
+}
+
+#[test]
+fn graph_source_enforces_the_read_owner_and_shared_assignment() {
+    check_graph_source(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cmd/graph"));
+}
+
+#[test]
+#[should_panic(expected = "std :: env")]
+fn a_nested_module_named_read_is_not_the_read_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let module = root.path().join("nested");
+    fs::create_dir(&module).unwrap();
+    fs::write(
+        module.join("read.rs"),
+        "fn check() { std::env::current_dir(); }",
+    )
+    .unwrap();
+    check_graph_source(root.path());
 }
 
 #[test]

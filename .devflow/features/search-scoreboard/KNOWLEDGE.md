@@ -499,6 +499,7 @@ leaves an older passing report for `bless --from`.
   It uses `rskim-oracle` and corpus helpers, not skim. It does not clone or fetch.
   For each code file, it prints top-level declaration counts and distinct names, or an upper bound outside the oracle languages.
   It prints site counts and use demand per seed set and file, selected site rows, omissions and demand totals.
+  It checks the path and observed reason of each code omission. A matching total does not prove that the paths match.
 - `.github/workflows/ci.yml`, root `Cargo.toml` (`[profile.dev.package.tree-sitter]`), `.gitattributes` (LF for hashed files).
 
 ## Related

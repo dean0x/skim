@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use rskim_bench::scoreboard::corpus::{CorpusSpec, DEFAULT_CORPUS_DIR, load_corpora};
-use rskim_bench::scoreboard::universe::{GitIsolation, MAX_FILE_BYTES, text_universe};
+use rskim_bench::scoreboard::universe::{GitIsolation, TextUniverse, text_universe_with_omissions};
 use rskim_oracle::roles::{RoleSite, SiteRole, definition_names, role_site_list};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
 use rskim_research::clone::output_with_timeout_capped;
@@ -59,11 +59,10 @@ fn git(root: &Path, isolation: &GitIsolation, args: &[&str]) -> Result<String> {
         .stderr(Stdio::piped());
     let output = output_with_timeout_capped(cmd, "census git", 120, MAX_BLOB)?;
     ensure!(
-        output.cap_hit.is_none() && output.status.success(),
-        "git {:?}: {}",
-        args,
-        output.status
+        output.cap_hit.is_none(),
+        "git {args:?}: output exceeded {MAX_BLOB} bytes"
     );
+    ensure!(output.status.success(), "git {args:?}: {}", output.status);
     Ok(String::from_utf8(output.stdout)?)
 }
 
@@ -227,6 +226,61 @@ struct SeedSet<'a> {
     names: BTreeSet<&'a str>,
 }
 
+/// Count overlapping literal starts. A whole word has no word character on
+/// either side. Check only the adjacent characters, not the rest of the file.
+fn lexical_counts(source: &str, name: &str, word_char: &Regex) -> (usize, usize) {
+    let mut whole = 0;
+    let mut literal = 0;
+    let mut from = 0;
+    let Some(first) = name.chars().next() else {
+        return (0, 0);
+    };
+    let is_word = |c: char| word_char.is_match(c.encode_utf8(&mut [0; 4]));
+    for _ in 0..source.len() {
+        let Some(offset) = source[from..].find(name) else {
+            break;
+        };
+        let i = from + offset;
+        literal += 1;
+        let before = source[..i].chars().next_back();
+        let after = source[i + name.len()..].chars().next();
+        whole += usize::from(!before.is_some_and(is_word) && !after.is_some_and(is_word));
+        from = i + first.len_utf8();
+    }
+    (whole, literal)
+}
+
+fn role_counts(
+    file: &CodeFile<'_>,
+    set: &SeedSet<'_>,
+    sites: &[RoleSite],
+    show: bool,
+) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for site in sites.iter().filter(|s| set.names.contains(s.name.as_str())) {
+        counts[match site.role {
+            SiteRole::Def => 0,
+            SiteRole::Call => 1,
+            SiteRole::Import => 2,
+            SiteRole::Ref => 3,
+        }] += 1;
+        if show && site.role != SiteRole::Def {
+            println!(
+                "SITE\t{}\t{}\t{}\t{:?}\t{}\t{}\t{:?}\t{}",
+                set.label,
+                file.path,
+                site.name,
+                site.role,
+                site.line,
+                site.column,
+                site.holder,
+                site.macro_argument
+            );
+        }
+    }
+    counts
+}
+
 fn count_sets(
     files: &[CodeFile<'_>],
     sets: &[SeedSet<'_>],
@@ -238,18 +292,7 @@ fn count_sets(
         .iter()
         .flat_map(|set| set.names.iter().copied())
         .collect();
-    let words: BTreeMap<_, _> = names
-        .iter()
-        .map(|&name| {
-            Ok((
-                name,
-                Regex::new(&format!(
-                    r"\b{{start-half}}{}\b{{end-half}}",
-                    regex::escape(name)
-                ))?,
-            ))
-        })
-        .collect::<Result<_>>()?;
+    let word_char = Regex::new(r"\w")?;
     let names: Vec<_> = names.into_iter().collect();
     let mut totals = vec![[0; 3]; sets.len()];
     let mut maxima = vec![(0, ""); sets.len()];
@@ -259,60 +302,16 @@ fn count_sets(
             .map(|lang| role_site_list(lang, file.source, &names))
             .transpose()?
             .unwrap_or_default();
-        let lexical: BTreeMap<_, _> = words
+        let lexical: BTreeMap<_, _> = names
             .iter()
-            .map(|(&name, word)| {
-                // Check each literal start, including overlapping hits. The
-                // matcher reads both boundaries in the original source.
-                let mut whole = 0;
-                let mut literal = 0;
-                let mut from = 0;
-                let stride = name.chars().next().map_or(1, char::len_utf8);
-                for _ in 0..file.source.len() {
-                    let Some(offset) = file.source[from..].find(name) else {
-                        break;
-                    };
-                    let i = from + offset;
-                    literal += 1;
-                    whole +=
-                        usize::from(word.find_at(file.source, i).is_some_and(|m| m.start() == i));
-                    from = i + stride;
-                }
-                (name, (whole, literal))
-            })
+            .map(|&name| (name, lexical_counts(file.source, name, &word_char)))
             .collect();
         for (index, set) in sets.iter().enumerate() {
-            let mut counts = [0; 4];
             let eligible = set.target.is_none_or(|(target, family)| {
                 file.path != target && file.lang.is_some_and(|lang| oracle_family(lang) == family)
             });
-            for site in sites
-                .iter()
-                .filter(|site| set.names.contains(site.name.as_str()))
-            {
-                counts[match site.role {
-                    SiteRole::Def => 0,
-                    SiteRole::Call => 1,
-                    SiteRole::Import => 2,
-                    SiteRole::Ref => 3,
-                }] += 1;
-                if eligible
-                    && site.role != SiteRole::Def
-                    && [comparator, clash, small].contains(&set.label)
-                {
-                    println!(
-                        "SITE\t{}\t{}\t{}\t{:?}\t{}\t{}\t{:?}\t{}",
-                        set.label,
-                        file.path,
-                        site.name,
-                        site.role,
-                        site.line,
-                        site.column,
-                        site.holder,
-                        site.macro_argument
-                    );
-                }
-            }
+            let show = eligible && [comparator, clash, small].contains(&set.label);
+            let counts = role_counts(file, set, &sites, show);
             let (whole, literal) = set
                 .names
                 .iter()
@@ -350,48 +349,57 @@ fn count_sets(
     Ok(())
 }
 
+/// Check the actual reason for each code path. A count cannot associate a
+/// reason with its path. A blob size cannot tell why a worktree read failed.
+fn verified_universe(
+    root: &Path,
+    isolation: &GitIsolation,
+    tracked: &BTreeMap<&str, (usize, &str)>,
+    expected: &BTreeMap<&str, &str>,
+) -> Result<TextUniverse> {
+    let mut measured = BTreeMap::new();
+    let universe = text_universe_with_omissions(root, isolation, |path, reason| {
+        if code(path) {
+            measured.insert(path.to_owned(), reason);
+        }
+    })?;
+    for (path, text) in universe.files().filter(|(path, _)| code(path)) {
+        ensure!(tracked.contains_key(path), "untracked code path {path:?}");
+        if text.len() > PARSE_CAP {
+            measured.insert(path.to_owned(), "parse_cap");
+        }
+    }
+    for &path in tracked.keys() {
+        ensure!(
+            universe.contains(path) || measured.contains_key(path),
+            "no read outcome for tracked code path {path:?}"
+        );
+    }
+    ensure!(
+        measured.len() == expected.len()
+            && expected
+                .iter()
+                .all(|(&path, reason)| measured.get(path) == Some(reason)),
+        "omissions {measured:?}, expected {expected:?}"
+    );
+    Ok(universe)
+}
+
 fn census(root: &Path, isolation: &GitIsolation, spec: &CorpusSpec) -> Result<()> {
     let (comparator, clash, small) = inputs(&spec.name)?;
     println!("CORPUS\t{}\t{}", spec.name, spec.commit);
     let tree = git(root, isolation, &["ls-tree", "-rlz", &spec.commit])?;
     let tracked = tracked_code(&tree)?;
-    let universe = text_universe(root, isolation)?;
-    let missing = tracked
-        .iter()
-        .filter(|(path, _)| !universe.contains(path))
-        .map(|(&path, &(bytes, _))| {
-            (
-                path,
-                if bytes as u64 > MAX_FILE_BYTES {
-                    "too_large"
-                } else {
-                    "unexpected"
-                },
-            )
-        });
-    let cut = universe
-        .files()
-        .filter(|(path, text)| code(path) && text.len() > PARSE_CAP)
-        .map(|(path, _)| (path, "parse_cap"));
-    let measured: BTreeMap<_, _> = missing.chain(cut).collect();
-    let expected: BTreeMap<_, _> = if spec.name == "skim" {
+    let expected = if spec.name == "skim" {
         OMITTED.into_iter().collect()
     } else {
         BTreeMap::new()
     };
-    ensure!(
-        measured == expected,
-        "{}: omissions {measured:?}, expected {expected:?}",
-        spec.name
-    );
-    ensure!(
-        universe.left_out_count("too_large") == u64::from(spec.name == "skim"),
-        "unexpected too_large count"
-    );
+    let universe = verified_universe(root, isolation, &tracked, &expected)?;
     let shell_heads =
         Regex::new(r"(?m)^[\t ]*(?:function[\t ]+[^\s(]+|[a-zA-Z_][a-zA-Z_0-9]*[\t ]*\([\t ]*\))")?;
     let mut omitted_text = BTreeMap::new();
-    for (&path, &reason) in &measured {
+    for (&path, &reason) in &expected {
         let (size, id) = tracked[path];
         if reason == "too_large" {
             let text = git(root, isolation, &["cat-file", "blob", id])?;
@@ -427,7 +435,7 @@ fn census(root: &Path, isolation: &GitIsolation, spec: &CorpusSpec) -> Result<()
             lang,
             declarations,
             declaration_upper,
-            omission: measured.get(path).copied(),
+            omission: expected.get(path).copied(),
         };
         println!(
             "FILE\t{path}\t{size}\t{:?}\t{}\t{}\t{:?}",
@@ -493,6 +501,40 @@ fn census(root: &Path, isolation: &GitIsolation, spec: &CorpusSpec) -> Result<()
         });
     }
     count_sets(&files, &sets, comparator, clash, small)
+}
+
+#[test]
+fn lexical_counts_preserve_overlaps_and_unicode_boundaries() -> Result<()> {
+    let word_char = Regex::new(r"\w")?;
+    assert_eq!(lexical_counts("$$$", "$$", &word_char), (2, 2));
+    assert_eq!(lexical_counts("éget get_ get", "get", &word_char), (1, 3));
+    Ok(())
+}
+
+#[test]
+fn omission_evidence_requires_the_observed_reason_at_the_pinned_path() -> Result<()> {
+    use rskim_bench::scoreboard::test_support::FixtureRepo;
+    use rskim_bench::scoreboard::universe::MAX_FILE_BYTES;
+
+    let repo = FixtureRepo::new();
+    let size = usize::try_from(MAX_FILE_BYTES)? + 1;
+    let big = vec![b'x'; size];
+    repo.write("expected.rs", &big);
+    repo.write("other.txt", &big);
+    repo.commit_all("pin");
+    repo.write("expected.rs", b"\0");
+
+    let git = GitIsolation::new(repo.home());
+    let tracked = [("expected.rs", (size, ""))].into();
+    let expected = [("expected.rs", "too_large")].into();
+    let error = verified_universe(repo.root(), &git, &tracked, &expected)
+        .err()
+        .context("the large file count comes from a different path")?;
+    assert!(error.to_string().contains("binary"), "{error}");
+    let actual = [("expected.rs", "binary")].into();
+    let universe = verified_universe(repo.root(), &git, &tracked, &actual)?;
+    assert_eq!(universe.left_out_count("too_large"), 1);
+    Ok(())
 }
 
 #[test]
