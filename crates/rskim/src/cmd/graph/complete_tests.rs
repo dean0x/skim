@@ -245,7 +245,7 @@ fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
 fn a_pattern_at_the_cap_matches_whole_words_but_not_substrings() {
     let planted = format!("n{:04x}_{:057x}", 1, 1);
     let walk = Walk {
-        seed: &"s".repeat(64),
+        seeds: crate::cmd::graph::seeds::SeedSet::from_query(&"s".repeat(64)),
         expanded_names: (1..MAX_PATTERN_BYTES / 64)
             .map(|i| build::Name::new(&format!("n{i:04x}_{i:057x}"), 63).unwrap())
             .collect(),
@@ -545,4 +545,90 @@ fn rust_syntax_error_keeps_edges_and_matches() {
 #[test]
 fn rust_syntax_error_keeps_edges_without_a_match() {
     syntax_fixture("a.rs", "fn holder() { formed(); other( }", false);
+}
+
+#[test]
+fn impact_includes_the_seed_first_even_without_a_matching_key() {
+    let graph = omitted(&[4]);
+    let mut walk = walk::impact(
+        &graph,
+        super::super::seeds::SeedSet::from_query("zest"),
+        1,
+        walk::Limits::default(),
+    );
+    for name in ["a$b", "zest"] {
+        walk.expanded_names
+            .insert(build::Name::new(name, 4).unwrap());
+    }
+    assert_eq!(pattern(&walk, 9), (vec!["zest", "a$b"], 9));
+    assert_eq!(pattern(&walk, 4), (vec!["zest"], 9));
+    let result = check(&graph, &walk, Limits::default(), |_| {
+        Read::Text("zest".into())
+    });
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+}
+
+#[test]
+fn impact_counts_hidden_use_holders_without_a_reread() {
+    let seeds = super::super::seeds::SeedSet::from_query("target");
+    let path = Path::new("a.rs");
+    let source = format!("fn {}() {{ let _ = target; }}", "h".repeat(257));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let graph = build::build(
+        &[path],
+        &|_| Read::Text(source.clone()),
+        build::Extract::CallsAndUses(build::UseQuery { seeds: &seeds }),
+        build::Limits::default(),
+        &pool,
+    );
+    let walk = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    assert_eq!(walk.hops[0].hidden_long_holders, 1);
+    assert!(walk.hops[0].edges.is_empty());
+    assert!(
+        !check(&graph, &walk, Limits::default(), |_| panic!(
+            "no class A files"
+        ))
+        .complete
+    );
+}
+
+#[test]
+fn impact_counts_matcher_failure_and_overlap_cut_as_matches() {
+    let text = "_target _target _target";
+    let graph = omitted(&[text.len()]);
+    let walk = walk::impact(
+        &graph,
+        super::super::seeds::SeedSet::from_query("target"),
+        1,
+        walk::Limits::default(),
+    );
+    let limits = Limits {
+        candidates_per_file: 2,
+        ..Limits::default()
+    };
+    let cut = check(&graph, &walk, limits, |_| Read::Text(text.into()));
+    assert!(!cut.complete);
+    assert_eq!(cut.max_candidates_per_file(), 3);
+    assert_eq!(cut.rows["budget"].matched, 1);
+    assert_eq!(
+        cut.notice().as_deref(),
+        Some("class A overlap candidate cap: 1 file counts as a match")
+    );
+    let failed = check_with(
+        &graph,
+        &walk,
+        limits,
+        |_| panic!("must not read"),
+        |_| Err(()),
+    );
+    assert!(!failed.complete);
+    assert_eq!(failed.rows["budget"].matched, 1);
+    assert_eq!(
+        failed.notice().as_deref(),
+        Some("class A matcher did not compile: 1 file counts as a match")
+    );
 }

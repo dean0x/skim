@@ -23,6 +23,7 @@ pub(super) const MAX_REREAD_CANDIDATES_PER_FILE: usize = 8_192;
 pub(super) struct Limits {
     pub(super) pattern_bytes: usize,
     pub(super) reread_bytes: usize,
+    candidates_per_file: usize,
 }
 
 impl Default for Limits {
@@ -30,6 +31,7 @@ impl Default for Limits {
         Self {
             pattern_bytes: MAX_PATTERN_BYTES,
             reread_bytes: MAX_COMPLETENESS_REREAD_BYTES,
+            candidates_per_file: MAX_REREAD_CANDIDATES_PER_FILE,
         }
     }
 }
@@ -66,12 +68,17 @@ pub(super) struct Check {
     pub(super) reread_bytes: usize,
     stop: Option<(Stop, usize)>,
     candidate_cap_files: usize,
+    max_candidates_per_file: usize,
     pub(super) read_failed: usize,
     pub(super) now_left_out: usize,
     pub(super) accounting_notice: Option<String>,
 }
 
 impl Check {
+    pub(super) fn max_candidates_per_file(&self) -> usize {
+        self.max_candidates_per_file
+    }
+
     /// If either count does not balance, mark coverage incomplete but keep the walk.
     pub(super) fn with_accounting(
         mut self,
@@ -156,8 +163,8 @@ fn pattern<'a>(walk: &'a Walk<'_>, limit: usize) -> (Vec<&'a str>, usize) {
         .expanded_names
         .iter()
         .map(|name| name.as_str())
-        .filter(|name| *name != walk.seed);
-    for (index, name) in std::iter::once(walk.seed).chain(names).enumerate() {
+        .filter(|name| !walk.seeds.contains(name));
+    for (index, name) in walk.seeds.iter().chain(names).enumerate() {
         let escapes = name.chars().filter(|&c| is_meta_character(c)).count();
         bytes += name.len() + escapes + usize::from(index > 0);
         if bytes <= limit {
@@ -196,10 +203,13 @@ fn whole_word(
     Ok(false)
 }
 
-fn file_matches(matcher: &AhoCorasick, text: &str) -> Result<bool, CandidateCap> {
-    let mut remaining = MAX_REREAD_CANDIDATES_PER_FILE;
+fn file_matches(
+    matcher: &AhoCorasick,
+    text: &str,
+    remaining: &mut usize,
+) -> Result<bool, CandidateCap> {
     for line in text.lines() {
-        if whole_word(matcher, line, &mut remaining)? {
+        if whole_word(matcher, line, remaining)? {
             return Ok(true);
         }
     }
@@ -237,6 +247,7 @@ fn check_with<E>(
         reread_bytes: 0,
         stop: None,
         candidate_cap_files: 0,
+        max_candidates_per_file: 0,
         read_failed: 0,
         now_left_out: 0,
         accounting_notice: None,
@@ -264,13 +275,13 @@ fn check_with<E>(
         result.count_all(Stop::MatcherFailed);
         return result;
     };
-    reread(graph, limits.reread_bytes, read, &matcher, &mut result);
+    reread(graph, limits, read, &matcher, &mut result);
     result
 }
 
 fn reread(
     graph: &Graph,
-    limit: usize,
+    limits: Limits,
     mut read: impl FnMut(usize) -> Read,
     matcher: &AhoCorasick,
     result: &mut Check,
@@ -285,11 +296,16 @@ fn reread(
         let matched = match read(file.index) {
             Read::Text(text) => {
                 result.reread_bytes = result.reread_bytes.saturating_add(text.len());
-                if result.reread_bytes > limit {
+                if result.reread_bytes > limits.reread_bytes {
                     over_cap = 1;
                     true
                 } else {
-                    match file_matches(matcher, &text) {
+                    let mut remaining = limits.candidates_per_file;
+                    let matched = file_matches(matcher, &text, &mut remaining);
+                    let seen =
+                        limits.candidates_per_file - remaining + usize::from(matched.is_err());
+                    result.max_candidates_per_file = result.max_candidates_per_file.max(seen);
+                    match matched {
                         Ok(matched) => matched,
                         Err(CandidateCap) => {
                             result.candidate_cap_files += 1;

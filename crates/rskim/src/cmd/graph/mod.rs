@@ -127,7 +127,7 @@ fn execute(
     debug_stage("completeness", timer.map(|start| start.elapsed()));
     debug_line(|| {
         format!(
-            "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} class_a={:?}",
+            "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} max_candidates_per_file={} class_a={:?}",
             check.complete,
             walk.nodes_visited,
             walk.edges_walked,
@@ -136,6 +136,7 @@ fn execute(
             check.reread_bytes,
             check.read_failed,
             check.now_left_out,
+            check.max_candidates_per_file(),
             check.rows,
         )
     });

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::args::MAX_DEPTH;
 use super::build::{Edge, Graph, Holder, Key, Name, Namespace};
+use super::seeds::SeedSet;
 
 const MAX_NAMES_PER_HOP: usize = 8_192;
 const MAX_NODES_VISITED: usize = 16_384;
@@ -59,7 +60,7 @@ pub(super) struct Walk<'a> {
     pub(super) hops: Vec<Hop<'a>>,
     pub(super) nodes_visited: usize,
     pub(super) edges_walked: usize,
-    pub(super) seed: &'a str,
+    pub(super) seeds: SeedSet,
     pub(super) expanded_names: BTreeSet<Name>,
 }
 
@@ -104,18 +105,18 @@ struct Visited<'a> {
 
 /// Seed every matching family and namespace. Include keys with only long-holder
 /// edges so an empty visible result does not hide a cut.
-pub(super) fn callers<'a>(
-    graph: &'a Graph,
-    seed: &'a str,
-    depth: usize,
-    limits: Limits,
-) -> Walk<'a> {
-    walk_layers(graph, seed, depth, limits, |_| false)
+pub(super) fn callers<'a>(graph: &'a Graph, seed: &str, depth: usize, limits: Limits) -> Walk<'a> {
+    walk_layers(graph, SeedSet::from_query(seed), depth, limits, |_| false)
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "read in C7"))]
+pub(super) fn impact(graph: &Graph, seeds: SeedSet, depth: usize, limits: Limits) -> Walk<'_> {
+    walk_layers(graph, seeds, depth, limits, |_| false)
 }
 
 fn walk_layers<'a>(
     graph: &'a Graph,
-    seed: &'a str,
+    seeds: SeedSet,
     depth: usize,
     limits: Limits,
     stop: impl Fn(&Hop<'_>) -> bool,
@@ -124,7 +125,9 @@ fn walk_layers<'a>(
         .edges
         .keys()
         .chain(graph.long_holders.keys())
-        .filter(|key| key.name.as_str() == seed)
+        .chain(graph.uses.keys())
+        .chain(graph.long_use_holders.keys())
+        .filter(|key| seeds.contains(key.name.as_str()))
         .cloned()
         .collect();
     let mut visited = Visited::default();
@@ -133,7 +136,14 @@ fn walk_layers<'a>(
         if frontier.is_empty() {
             break;
         }
-        let (mut hop, next) = walk_hop(graph, frontier, &mut visited, limits, layer + 1 < depth);
+        let (mut hop, next) = walk_hop(
+            graph,
+            frontier,
+            &mut visited,
+            limits,
+            layer == 0,
+            layer + 1 < depth,
+        );
         if let Some(previous) = hops.last() {
             keep_local_joins(&mut hop, previous);
         }
@@ -148,7 +158,7 @@ fn walk_layers<'a>(
         hops,
         nodes_visited: visited.nodes.len(),
         edges_walked: visited.edges,
-        seed,
+        seeds,
         expanded_names: visited
             .keys
             .into_iter()
@@ -214,7 +224,7 @@ fn path_with_depth<'a>(
     depth: usize,
     limits: Limits,
 ) -> PathWalk<'a> {
-    let walk = walk_layers(graph, to, depth, limits, |hop| {
+    let walk = walk_layers(graph, SeedSet::from_query(to), depth, limits, |hop| {
         hop.edges.iter().any(|site| holder_is(site.edge, from))
     });
     let chain = select_chain(&walk.hops, paths, from);
@@ -355,6 +365,7 @@ fn walk_hop<'a>(
     frontier: BTreeSet<Key>,
     visited: &mut Visited<'a>,
     limits: Limits,
+    first: bool,
     can_expand: bool,
 ) -> (Hop<'a>, BTreeSet<Key>) {
     let mut hop = Hop::default();
@@ -370,28 +381,36 @@ fn walk_hop<'a>(
             (key, state)
         }));
     for (n, key) in frontier.into_iter().enumerate() {
-        let sites = graph.edges.get_key_value(&key);
+        let calls = graph.edges.get_key_value(&key);
+        let uses = if first {
+            hop.hidden_long_holders += graph.long_use_holders.get(&key).copied().unwrap_or(0);
+            graph.uses.get_key_value(&key)
+        } else {
+            None
+        };
+        let sites = calls.into_iter().chain(uses);
         hop.hidden_long_holders += graph.long_holders.get(&key).copied().unwrap_or(0);
         if n >= limits.names_per_hop {
             hop.names_not_expanded += 1;
-            hop.hidden_names += sites.map_or(0, |(_, edges)| edges.len());
+            hop.hidden_names += sites.map(|(_, edges)| edges.len()).sum::<usize>();
             continue;
         }
         hop.names_expanded += 1;
-        let Some((key, edges)) = sites else { continue };
-        let take = edges.len().min(limits.edges - visited.edges);
-        hop.hidden_edges += edges.len() - take;
-        visited.edges += take;
-        for edge in &edges[..take] {
-            visit_edge(
-                &mut hop,
-                &mut next,
-                visited,
-                limits.nodes,
-                can_expand,
-                key,
-                edge,
-            );
+        for (key, edges) in sites {
+            let take = edges.len().min(limits.edges - visited.edges);
+            hop.hidden_edges += edges.len() - take;
+            visited.edges += take;
+            for edge in &edges[..take] {
+                visit_edge(
+                    &mut hop,
+                    &mut next,
+                    visited,
+                    limits.nodes,
+                    can_expand,
+                    key,
+                    edge,
+                );
+            }
         }
     }
     (hop, next)

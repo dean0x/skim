@@ -1,10 +1,18 @@
 use std::path::Path;
 
 use super::*;
-use crate::cmd::graph::build::{self, Family, Limits as BuildLimits};
+use crate::cmd::graph::build::{self, EdgeRole, Family, Limits as BuildLimits, UseQuery};
+use crate::cmd::graph::seeds::SeedSet;
 use crate::cmd::search::universe::Read;
 
 fn graph(files: &[(&str, &str)]) -> Graph {
+    build_graph(
+        files,
+        build::Extract::Calls(build::QueryNames::callers("target")),
+    )
+}
+
+fn build_graph(files: &[(&str, &str)], extract: build::Extract<'_>) -> Graph {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -13,10 +21,110 @@ fn graph(files: &[(&str, &str)]) -> Graph {
     build::build(
         &paths,
         &|i| Read::Text(files[i].1.to_owned()),
-        build::Extract::Calls(build::QueryNames::callers("target")),
+        extract,
         BuildLimits::default(),
         &pool,
     )
+}
+
+const IMPACT_FILES: &[(&str, &str)] = &[
+    (
+        "a.rs",
+        "fn call() { target(); }\nfn refer() { let _ = target; }\nfn outer() { call(); refer(); }\nfn start() { outer(); }\nfn target() {}",
+    ),
+    (
+        "b.ts",
+        "import { target } from './pkg';\nconst value = target;\nclass C { field = target; }\nfunction refer() {}\nfunction outer() { refer(); }",
+    ),
+    ("c.py", "def use():\n    target()\n"),
+];
+
+#[test]
+fn impact_keeps_callers_sites_at_each_depth_and_adds_seed_uses() {
+    let calls = graph(IMPACT_FILES);
+    let seeds = SeedSet::name(Name::new("target", 6).unwrap());
+    let uses = build_graph(
+        IMPACT_FILES,
+        build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+    );
+    for depth in 1..=3 {
+        let legacy = callers(&calls, "target", depth, Limits::default());
+        let result = impact(
+            &uses,
+            SeedSet::name(Name::new("target", 6).unwrap()),
+            depth,
+            Limits::default(),
+        );
+        assert!(!legacy.cut() && !result.cut());
+        let site = |row: &WalkedEdge<'_>| (row.edge.file, row.edge.line, row.edge.column);
+        let call_sites = |walk: &Walk<'_>| {
+            walk.hops[0]
+                .edges
+                .iter()
+                .filter(|row| row.edge.role == EdgeRole::Call)
+                .map(site)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(call_sites(&result), call_sites(&legacy));
+        let all_sites: BTreeSet<_> = result
+            .hops
+            .iter()
+            .flat_map(|hop| hop.edges.iter().map(site))
+            .collect();
+        assert!(
+            legacy
+                .hops
+                .iter()
+                .flat_map(|hop| hop.edges.iter().map(site))
+                .all(|row| all_sites.contains(&row))
+        );
+        assert_eq!(
+            result.hops[0]
+                .edges
+                .iter()
+                .filter(|row| row.edge.role != EdgeRole::Call)
+                .count(),
+            4
+        );
+    }
+}
+
+#[test]
+fn impact_follows_only_callable_holders_in_the_same_family() {
+    let seeds = SeedSet::name(Name::new("target", 6).unwrap());
+    let graph = build_graph(
+        IMPACT_FILES,
+        build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+    );
+    let result = impact(&graph, seeds, 2, Limits::default());
+    let first: BTreeSet<_> = result.hops[0]
+        .edges
+        .iter()
+        .map(|site| site.key.family)
+        .collect();
+    assert_eq!(
+        first,
+        BTreeSet::from([Family::Rust, Family::JavaScript, Family::Python])
+    );
+    let second: Vec<_> = result.hops[1]
+        .edges
+        .iter()
+        .map(|site| {
+            (
+                site.edge.role,
+                site.key.family,
+                site.key.namespace,
+                site.key.name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        second,
+        [
+            (EdgeRole::Call, Family::Rust, Namespace::Function, "call"),
+            (EdgeRole::Call, Family::Rust, Namespace::Function, "refer"),
+        ]
+    );
 }
 
 fn summary(hop: &Hop<'_>) -> (usize, usize, usize, usize) {
@@ -592,4 +700,38 @@ fn path_walks_and_recovers_a_long_chain_on_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_seed_holder_does_not_repeat_seed_uses_at_later_hops() {
+    let seeds = SeedSet::from_query("target");
+    let graph = build_graph(
+        &[(
+            "a.rs",
+            "fn target() { let _ = target; }\nfn bridge() { target(); }\nfn outer() { bridge(); }",
+        )],
+        build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+    );
+    let result = impact(&graph, seeds, 3, Limits::default());
+    let rows: Vec<Vec<_>> = result
+        .hops
+        .iter()
+        .map(|hop| {
+            hop.edges
+                .iter()
+                .map(|site| (site.key.name.as_str(), site.edge.role, site.back_edge))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            vec![
+                ("target", EdgeRole::Call, false),
+                ("target", EdgeRole::Ref, true)
+            ],
+            vec![("bridge", EdgeRole::Call, false)],
+            vec![],
+        ]
+    );
 }
