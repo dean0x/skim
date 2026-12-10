@@ -52,7 +52,8 @@ The graph merges its 32-file parse window in path order. The scoreboard does not
 
 For impact NAME, freeze sites from pinned source before you read the product output. Record the hop, path, line, byte column, name, role and holder per site.
 The independent role oracle checks the site facts against the pin before the harness runs the product. The harness grades exact coordinates and multiplicity.
-Freeze the comparator keys in `callers` for the same name and depth. Above depth 1, also freeze a call that only a reference or import holder adds.
+Freeze the comparator keys in `callers` for the same name and depth. Across the entries, freeze at least one later-hop call that only a reference or import holder adds.
+The file check compares the frozen paths with both the edge rows and the file summary.
 Impact entries do not change the sample sets of the older graph or search ratchets.
 
 A changed golden file, corpus pin, or HARD outcome (for example `xfail -> pass`) also means "bless required". A HARD

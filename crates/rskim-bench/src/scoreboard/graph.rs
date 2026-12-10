@@ -482,7 +482,13 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                 (1..=MAX_DEPTH).contains(depth),
                 "graph depth must be 1 to 3"
             );
+            let mut site_coords = BTreeSet::new();
             for site in sites {
+                anyhow::ensure!(
+                    site_coords.insert(site.coord()),
+                    "duplicate frozen impact site: {:?}",
+                    site.coord()
+                );
                 anyhow::ensure!(
                     (1..=*depth).contains(&site.hop)
                         && site.line > 0
@@ -908,13 +914,24 @@ impl ImpactPage {
             .filter(|f| !f.path_lossy)
             .map(|file| (file.path.as_str(), file.file_kind))
             .collect();
+        // The scoreboard requests the full walk. The edges and the summary
+        // must each name the frozen files, even for unpinned later-hop edges.
+        let edge_paths: BTreeSet<_> = self
+            .layers
+            .edges
+            .iter()
+            .map(|edge| (edge.key.path.as_str(), edge.path_lossy))
+            .collect();
         outcome(
             self.files.len() == expected.len()
                 && files.len() == expected.len()
+                && edge_paths
+                    .into_iter()
+                    .eq(expected.keys().map(|path| (path.as_str(), false)))
                 && expected
                     .iter()
                     .all(|(path, kind)| files.get(path.as_str()) == Some(kind)),
-            || "impact summary does not match the frozen paths and file kinds".into(),
+            || "impact edges or summary do not match the frozen paths and file kinds".into(),
         )
     }
 

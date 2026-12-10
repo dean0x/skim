@@ -280,9 +280,9 @@ For path, it also checks endpoint names, hop order, equal chain lengths and same
 `PinnedCalls` verifies the call and holder span with `rskim_oracle::roles::call_sites` on the text universe. Never open a path from an entry or page.
 
 For impact, freeze all hop-1 sites, any later-hop witnesses, file paths with kinds, and the callers comparator keys.
-Record `(hop, path, line, byte column, name)`, the role, holder span and callable flag, and the macro-argument flag per site.
+Record `(hop, path, line, byte column, name)` once per site. Include the role, holder name and span, and macro-argument flag.
 `check_integrity` uses `role_site_list` to confirm the site facts at the pin. Apply search-scoreboard KB-INV-10.
-A depth above one needs a witness for a call that a ref or import holder adds. Keep it separate from the comparator keys.
+The frozen set needs at least one later-hop call that a ref or import holder adds. Keep that witness separate from the comparator keys.
 
 - `graph.callers_recall` checks frozen edge keys and holders. `graph.kind_right` checks the reported kind, `name_only` and same-file definition line.
 - `graph.accounted` checks the planned callers query, frozen completeness, hop counts and parse and universe accounting. `graph.exit` checks the child exit.
@@ -294,7 +294,7 @@ A depth above one needs a witness for a call that a ref or import holder adds. K
   Graph parse costs use callers and path. An empty sample set gives no ratchet value (search-scoreboard KB-INV-9).
 - `graph.impact_recall` requires the full hop-1 count and every frozen site with its multiplicity and holder.
   Later hops can give more calls than the frozen witnesses and comparator. `graph.impact_role_right` checks roles and assignment fields.
-- `graph.impact_files` checks file paths and kinds. `graph.impact_contains_callers` checks the call subset.
+- `graph.impact_files` checks the paths in the full edge list and the paths and kinds in the summary. `graph.impact_contains_callers` checks the call subset.
   `graph.accounted` checks the plan, completeness and counters. `graph.exit` checks the child exit.
 - `graph.impact_ref_precision.<lang>` confirms ref sites with the oracle. `cost.impact_files_parsed` and `cost.impact_bytes_parsed` use the impact parse medians.
   Keep these samples separate from all older graph and search samples (search-scoreboard KB-INV-9).

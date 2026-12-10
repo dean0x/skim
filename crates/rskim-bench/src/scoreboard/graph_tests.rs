@@ -526,6 +526,8 @@ fn impact_frozen_sites_must_match_the_oracle() {
     for bad in [
         IMPACT_ENTRY.replace("line = 3, column = 21", "line = 2, column = 21"),
         IMPACT_ENTRY.replace("column = 21", "column = 20"),
+        // Both columns exist. One oracle site cannot support two frozen rows.
+        IMPACT_ENTRY.replace("column = 21", "column = 13"),
         IMPACT_ENTRY.replace(
             "name = \"refer\", role = \"call\"",
             "name = \"outer\", role = \"call\"",
@@ -576,6 +578,14 @@ fn impact_hard_checks_reject_wrong_roles_sites_files_and_comparator_calls() {
         *page.pointer_mut(key).unwrap() = replacement;
         assert!(failures(page, 0).contains(&expected), "{key}");
     }
+    // The summary alone cannot vouch for a later-hop edge in another file.
+    let mut extra = impact_envelope();
+    let mut extra_edge = extra["edges"][3].clone();
+    extra_edge["path"] = json!("unlisted.rs");
+    extra["edges"].as_array_mut().unwrap().push(extra_edge);
+    extra["hops"][1] = json!({"hop":2,"listed":3,"total":3,"hidden":0});
+    assert_eq!(failures(extra, 0), ["graph.impact_files"]);
+
     // Remove only the extra ref-holder witness. Keep the comparator and accounting valid.
     let mut missing = impact_envelope();
     missing["edges"].as_array_mut().unwrap().pop();
