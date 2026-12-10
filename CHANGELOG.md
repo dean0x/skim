@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `skim graph impact NAME` lists calls, references and imports by name (#659). Two symbols with the same name both count. Only callable holders start the next hop.
+
 ### Changed
 
 - `skim stats` shows the dashboard by default. By Command merges rows with the same label. Use `--ledger` for the net token ledger (#692).

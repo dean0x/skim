@@ -225,6 +225,21 @@ fn help_states_both_operations_and_the_exact_complete_rule() {
 }
 
 #[test]
+fn graph_docs_keep_the_exact_complete_rule() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for path in [
+        "README.md",
+        "CLAUDE.md",
+        ".devflow/features/cmd-graph/KNOWLEDGE.md",
+    ] {
+        let doc = std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|err| panic!("cannot read {path}: {err}"));
+        let text = doc.lines().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(COMPLETE_RULE), "{path} changed COMPLETE_RULE");
+    }
+}
+
+#[test]
 fn impact_help_states_its_name_and_walk_limits() {
     let help = help_text();
     for text in [

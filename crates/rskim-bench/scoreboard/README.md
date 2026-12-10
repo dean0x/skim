@@ -35,15 +35,25 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
-The harness also reads one JSON object per `skim graph callers` or `skim graph path` query. Each `[[graph]]` entry states the expected `complete` value. The harness requires a boolean value and accepts `false` when it matches the frozen answer.
-The graph merges its 32-file parse window in path order. The peak bound is 786,432 edge and task records. The scoreboard does not gate this peak or parse time.
+The harness also reads one JSON object per `skim graph callers`, `skim graph path` or `skim graph impact NAME` query.
+Each `[[graph]]` entry states the expected `complete` value and exit code. Keep those fields on the entry, not the answer.
+The harness requires a boolean `complete` value. It accepts `false` when it matches the frozen answer.
+The graph merges its 32-file parse window in path order. The scoreboard does not gate peak records or parse time.
 
 | Class | Graph checks | Rule |
 |---|---|---|
-| **HARD** | `graph.callers_recall`, `graph.kind_right`, `graph.accounted`, `graph.exit` | Check the frozen calls, edge kinds, coverage counts, completeness and exit code for `callers`. |
+| **HARD** | `graph.callers_recall`, `graph.kind_right` | Check the frozen calls and edge kinds for `callers`. |
+| **HARD** | `graph.accounted`, `graph.exit` | Check coverage counts, completeness and exit code for `callers` and `impact`. |
 | **HARD** | `graph.path_valid` | Check the first frozen shortest chain in `(path, line)` order from A, the exact count of other chains, completeness and exit code. The independent role oracle checks each call and its holder against the pinned source. |
-| **RATCHET** | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | Check the precision and assigned share of the `callers` samples. The path chain is not part of these samples. |
-| **RATCHET** | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` | Use the median parse counts from both operations. |
+| **HARD** | `graph.impact_recall`, `graph.impact_role_right`, `graph.impact_files`, `graph.impact_contains_callers` | Check exact sites and their counts, roles and holders, and the paths and kinds in the file summary. Also check that impact contains the frozen caller keys. |
+| **RATCHET** | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | Use callers samples only. |
+| **RATCHET** | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` | Use the median parse counts from callers and path. |
+| **RATCHET** | `graph.impact_ref_precision.<lang>`, `cost.impact_files_parsed`, `cost.impact_bytes_parsed` | Use impact NAME samples only. Check reference precision by language and median parse counts. |
+
+For impact NAME, freeze sites from pinned source before you read the product output. Record the hop, path, line, byte column, name, role and holder per site.
+The independent role oracle checks the site facts against the pin before the harness runs the product. The harness grades exact coordinates and multiplicity.
+Freeze the comparator keys in `callers` for the same name and depth. Above depth 1, also freeze a call that only a reference or import holder adds.
+Impact entries do not change the sample sets of the older graph or search ratchets.
 
 A changed golden file, corpus pin, or HARD outcome (for example `xfail -> pass`) also means "bless required". A HARD
 downgrade (`pass -> xfail`, or a blessed check, entry or corpus that no longer runs) is blessed like a RATCHET
