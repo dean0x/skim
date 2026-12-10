@@ -785,7 +785,7 @@ Uses OpenAI's tiktoken (cl100k_base for GPT-3.5/GPT-4). Output to stderr for cle
 
 ## Analytics
 
-Skim records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard with a summary, breakdowns by category, language, mode and command, and cost estimates. By Command merges rows with the same label.
+Skim records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard with a summary, breakdowns by category, language, mode and command, and cost estimates. By Command merges rows with the same label and shows the top 15 by tokens saved. If more than 10,000 labels match, use `--ledger` or `--format json` instead.
 
 ```bash
 skim stats                       # Show the all-time dashboard
@@ -801,7 +801,7 @@ Do not use `--clear` with `--since`, `--detail`, `--format` or `--ledger`.
 
 Use `--ledger` to show the net token ledger of 30 lines or fewer. It shows tokens saved and lost, expansions, and passthrough rows. Use `--detail command`, `--detail project` or `--detail session` to show the ledger with up to 25 rows in that section. The JSON output adds `ledger` and `counts` and omits `by_original_cmd`. The ledger also shows the token size of the built-in guidance and an estimate across recorded sessions.
 
-The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. `--show-stats` still uses the whole input.
+The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. The dashboard and `--show-stats` use the whole input.
 
 Only `skim stats --clear` writes to the database; other views open it read-only, create no file and delete no row. Stats shows no data if it finds no database, a zero-byte file with no sidecars, or a WAL file without an SHM file. If a closed WAL snapshot changes, stats retries the read. If all attempts fail or the database stays locked, stats exits 1 with one error line. If a text view reads an invalid row type or token value, stats exits 1 with one error line and no report. An unknown flag or invalid value exits 1 with a usage line on stderr.
 

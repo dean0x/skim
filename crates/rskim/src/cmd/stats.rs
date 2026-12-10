@@ -217,7 +217,7 @@ fn print_help() {
     println!("  Stats does not run a one-time cleanup. Only --clear writes.");
     println!("  Unknown flags and invalid values exit 1 with a usage line.");
     println!(
-        "  Without --tokens, full mode with a line limit uses the requested lines as its baseline."
+        "  The dashboard uses the whole input. For full mode with a line limit and no --tokens,\n  the ledger uses the requested lines."
     );
     println!("  {USAGE}");
     println!();
