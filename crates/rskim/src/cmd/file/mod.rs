@@ -49,7 +49,7 @@ use std::process::ExitCode;
 use super::extract_show_stats;
 
 /// Known file tools that the file handler can dispatch to.
-const KNOWN_TOOLS: &[&str] = &[
+pub(crate) const KNOWN_TOOLS: &[&str] = &[
     "df", "diff", "du", "env", "find", "grep", "ls", "printenv", "ps", "rg", "tree", "wc",
 ];
 

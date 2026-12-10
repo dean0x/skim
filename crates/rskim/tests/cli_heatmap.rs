@@ -1450,6 +1450,46 @@ fn test_insights_text_no_metric_sections() {
 }
 
 #[test]
+fn test_record_heatmap_analytics_insights_label() {
+    let repo = tempfile::tempdir().unwrap();
+    create_test_repo(repo.path());
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("analytics.db");
+    common::skim_with_analytics(&db)
+        .env("SKIM_CACHE_DIR", home.path())
+        .env("HOME", home.path())
+        .current_dir(repo.path())
+        .args(["heatmap", "--insights"])
+        .assert()
+        .success();
+
+    let conn =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let stored: String = conn
+        .query_row(
+            "SELECT original_cmd FROM token_savings WHERE command_type = 'heatmap'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "skim heatmap --insights");
+
+    let report = common::skim_sandboxed(home.path())
+        .env("SKIM_ANALYTICS_DB", &db)
+        .arg("stats")
+        .assert()
+        .success();
+    let text = std::str::from_utf8(&report.get_output().stdout).unwrap();
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("skim heatmap "))
+        .collect();
+    assert_eq!(rows.len(), 1, "{text}");
+    assert_eq!(rows[0].split_whitespace().nth(2), Some("1"));
+}
+
+#[test]
 fn test_insights_json_output() {
     let dir = tempfile::tempdir().expect("tempdir");
     create_test_repo(dir.path());

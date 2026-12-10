@@ -2477,49 +2477,4 @@ mod tests {
             Some("[skim] 1 of 1 files; read error: 1 — adjust the map budget with --tokens")
         );
     }
-
-    // -----------------------------------------------------------------------
-    // Analytics recording
-    // -----------------------------------------------------------------------
-
-    #[test]
-    #[serial_test::serial]
-    fn test_record_heatmap_analytics_insights_label() {
-        use std::time::Duration;
-        use tempfile::NamedTempFile;
-
-        let tmp = NamedTempFile::new().unwrap();
-        let db_path = tmp.path().to_str().unwrap().to_string();
-
-        let _ = crate::analytics::AnalyticsDb::open(tmp.path()).unwrap();
-
-        // SAFETY: test is single-threaded; no concurrent env reads.
-        unsafe { std::env::set_var("SKIM_ANALYTICS_DB", &db_path) };
-
-        let analytics = crate::analytics::AnalyticsConfig {
-            enabled: true,
-            input_cost_per_mtok: None,
-            session_id: None,
-        };
-
-        record_heatmap_analytics(
-            &analytics,
-            "skim heatmap --insights",
-            Duration::from_millis(42),
-        );
-        crate::analytics::flush_pending();
-
-        let db = crate::analytics::AnalyticsDb::open(tmp.path()).unwrap();
-        let cmds = db.query_by_original_cmd(None).unwrap();
-        let expected =
-            crate::analytics::OriginalCommandLabel::Command("skim heatmap --insights".to_owned());
-        assert!(
-            cmds.iter().any(|c| c.label == expected),
-            "expected 'skim heatmap --insights' in recorded commands, got: {:?}",
-            cmds.iter().map(|c| &c.label).collect::<Vec<_>>()
-        );
-
-        // SAFETY: test is single-threaded; no concurrent env reads.
-        unsafe { std::env::remove_var("SKIM_ANALYTICS_DB") };
-    }
 }

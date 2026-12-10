@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use super::{extract_json_flag, extract_show_stats};
 
 /// Known DB tools that the db handler can dispatch to.
-const KNOWN_TOOLS: &[&str] = &["mysql", "psql", "sqlite3"];
+pub(crate) const KNOWN_TOOLS: &[&str] = &["mysql", "psql", "sqlite3"];
 
 /// Entry point for `skim <tool> [args...]` (db handler).
 ///

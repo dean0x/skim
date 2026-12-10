@@ -17,7 +17,7 @@ pub(crate) mod vitest;
 use std::process::ExitCode;
 
 /// Known test runners that the test handler can dispatch to.
-const KNOWN_RUNNERS: &[&str] = &[
+pub(crate) const KNOWN_RUNNERS: &[&str] = &[
     "cargo",
     "cypress",
     "dotnet",
