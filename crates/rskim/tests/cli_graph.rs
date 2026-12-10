@@ -864,3 +864,177 @@ fn a_closed_stderr_pipe_preserves_the_exit_and_the_incomplete_answer() {
         assert_eq!(closed.stdout, open.stdout.as_bytes());
     }
 }
+
+#[test]
+fn impact_name_lists_uses_and_keeps_unpaged_file_counts() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "import { target } from './pkg';\nconst alias = target;\nfunction run() { target(); }\n",
+    );
+    repo.write("tests/b.rs", "fn target() {}\nfn refer() { let _ = target; }\nfn run() { target(); }\nfn outer() { refer(); }\n");
+    repo.write(
+        "z.rs",
+        "fn target() {}\n#[cfg(test)] mod tests { fn check() { target(); } }\n",
+    );
+    let run = repo.graph(&["impact", "target", "--depth", "2"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        concat!(
+            "hop 1:\n",
+            "a.ts:1: [file scope] (import) import { target } from './pkg';\n",
+            "a.ts:2: [alias] (ref) const alias = target;\n",
+            "a.ts:3: [run] (call) function run() { target(); }\n",
+            "tests/b.rs:3: [run] (call) fn run() { target(); }\n",
+            "tests/b.rs:2: [refer] (ref) fn refer() { let _ = target; }\n",
+            "z.rs:2: [check] (call) #[cfg(test)] mod tests { fn check() { target(); } }\n",
+            "hop 2:\n",
+            "tests/b.rs:4: [outer] (call) fn outer() { refer(); }\n",
+            "files:\n",
+            "a.ts: call 1, ref 1, import 1; holders 2\n",
+            "tests/b.rs [test]: call 2, ref 1, import 0; holders 3\n",
+            "z.rs: call 1, ref 0, import 0; holders 1\n",
+            "complete: true\n",
+        )
+    );
+    let full = repo
+        .graph(&["impact", "target", "--depth=2", "--json"])
+        .json(0);
+    let page = repo
+        .graph(&[
+            "impact",
+            "target",
+            "--depth=2",
+            "--limit=1",
+            "--offset=3",
+            "--json",
+        ])
+        .json(0);
+    assert_eq!(page["version"], 1);
+    assert_eq!(page["op"], "impact");
+    assert_eq!(
+        page["query"],
+        json!({"name":"target","depth":2,"limit":1,"offset":3,"definitions":2})
+    );
+    assert_eq!(page["seeds"], json!(["target"]));
+    assert_eq!(
+        page["edges"],
+        json!([{
+            "hop":1,"path":"tests/b.rs","path_lossy":false,"line":3,"column":11,
+            "holder":{"name":"run","first_line":3,"callable":true},"callee":"target",
+            "family":"rust","namespace":"fn","kind":"assigned","definition":1,
+            "name_only":false,"back_edge":false,"role":"call",
+            "text":"fn run() { target(); }","truncated_bytes":0,"text_reason":null
+        }])
+    );
+    assert_eq!(full["edges"][0]["holder"], Value::Null);
+    assert_eq!(full["edges"][0]["role"], "import");
+    assert_eq!(full["edges"][1]["holder"]["callable"], false);
+    assert_eq!(full["edges"][4]["role"], "ref");
+    for i in [0, 1, 4] {
+        let edge = full["edges"][i].as_object().unwrap();
+        assert_eq!(edge.get("definition"), Some(&Value::Null));
+        assert!(!edge.contains_key("def_line"));
+    }
+    assert_eq!(page["files"], full["files"]);
+    assert_eq!(
+        page["files"],
+        json!([
+            {"path":"a.ts","path_lossy":false,"file_kind":"source","call":1,"ref":1,"import":1,"holders":2},
+            {"path":"tests/b.rs","path_lossy":false,"file_kind":"test","call":2,"ref":1,"import":0,"holders":3},
+            {"path":"z.rs","path_lossy":false,"file_kind":"source","call":1,"ref":0,"import":0,"holders":1}
+        ])
+    );
+    for key in ["hops", "bounds", "parse", "cost", "left_out", "notices"] {
+        assert!(page.get(key).is_some(), "{key}");
+    }
+    let text_page = repo.graph(&["impact", "target", "--depth=2", "--limit=1"]);
+    assert_eq!(text_page.code, 0);
+    assert_eq!(
+        text_page.stdout.split_once("files:\n").unwrap().1,
+        run.stdout.split_once("files:\n").unwrap().1
+    );
+}
+
+#[test]
+fn impact_name_reports_complete_misses_and_incomplete_hits_or_misses() {
+    let repo = parse_cap_repo();
+    let zero = repo.graph(&["impact", "absent", "--json"]);
+    let envelope = zero.json(1);
+    assert_eq!(envelope["op"], "impact");
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["complete"], true);
+    assert_eq!(
+        envelope["query"],
+        json!({"name":"absent","depth":1,"limit":100,"offset":0,"definitions":0})
+    );
+    assert_eq!(envelope["seeds"], json!(["absent"]));
+    for key in ["edges", "files", "hops", "nodes"] {
+        assert_eq!(envelope[key], json!([]), "{key}");
+    }
+    assert!(envelope.get("chain").is_none());
+    assert!(zero.stderr.contains("no use of \"absent\""));
+    for (code, count) in [(1, 0), (0, 1)] {
+        if count > 0 {
+            repo.write("ok.rs", "fn refer() { let _ = target; }");
+        }
+        let run = repo.graph(&["impact", "target", "--json"]);
+        let value = run.json(code);
+        assert_eq!(value["complete"], false);
+        assert_eq!(value["edges"].as_array().unwrap().len(), count);
+        assert_eq!(run.stderr, COVERAGE);
+    }
+}
+
+#[test]
+fn impact_usage_errors_keep_the_graph_prefix_and_json_shape() {
+    let repo = SearchRepo::new();
+    for (args, expected) in [
+        (&["impact", "--json"][..], "impact needs one NAME"),
+        (
+            &["impact", "--json", "one", "two"][..],
+            "impact takes one NAME",
+        ),
+        (
+            &["impact", "one", "--wat", "--json"][..],
+            "unknown flag \"--wat\"; run skim graph --help",
+        ),
+    ] {
+        let run = repo.graph(args);
+        assert_eq!(run.json(2), json!({"error":expected}));
+        assert_eq!(run.stderr, format!("skim graph: {expected}\n"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn impact_pipe_exits_only_change_for_closed_stdout() {
+    use std::process::Stdio;
+
+    let repo = parse_cap_repo();
+    let args = ["impact", "target", "--json"];
+    let open = repo.graph(&args);
+    assert_eq!(open.json(1)["complete"], false);
+    for stdout in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = repo.std_graph_command(&args);
+        if stdout {
+            command.stdout(Stdio::from(writer));
+        } else {
+            command.stderr(Stdio::from(writer));
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(if stdout { 141 } else { 1 }));
+        if stdout {
+            assert_eq!(output.stderr, open.stderr.as_bytes());
+        } else {
+            let mut json: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let mut expected = open.json(1);
+            json.as_object_mut().unwrap().remove("duration_ms");
+            expected.as_object_mut().unwrap().remove("duration_ms");
+            assert_eq!(json, expected);
+        }
+    }
+}

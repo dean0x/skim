@@ -82,7 +82,7 @@ const TEST_FOLDERS: [&str; 7] = [
 
 /// How much a file is the place to look first. A lower value ranks first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum FilePrior {
+pub(in crate::cmd) enum FilePrior {
     Source,
     Test,
     Docs,
@@ -92,7 +92,7 @@ pub(super) enum FilePrior {
 
 impl FilePrior {
     /// The name in the output.
-    pub(super) fn key(self) -> &'static str {
+    pub(in crate::cmd) fn key(self) -> &'static str {
         match self {
             FilePrior::Source => "source",
             FilePrior::Test => "test",
@@ -109,7 +109,7 @@ impl FilePrior {
 
 /// The prior of the file at `rel`, whose text is `content`. The first rule
 /// that fits wins: generated, changelog, docs, test, source.
-pub(super) fn file_prior(rel: &Path, content: &str) -> FilePrior {
+pub(in crate::cmd) fn file_prior(rel: &Path, content: &str) -> FilePrior {
     let name = rel
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

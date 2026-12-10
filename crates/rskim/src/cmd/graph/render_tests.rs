@@ -703,3 +703,105 @@ fn path_discloses_a_capped_count_with_the_exact_lower_bound() {
         assert_eq!(notices, [notice]);
     });
 }
+
+fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
+    let graph = build_fixture(paths, sources, build::Limits::default());
+    let walk = walk::impact(
+        &graph,
+        crate::cmd::graph::seeds::SeedSet::from_query("target"),
+        1,
+        walk::Limits::default(),
+    );
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let flags = ImpactFlags {
+        name: "target",
+        depth: 1,
+        limit,
+        offset: 0,
+        root: None,
+        json: false,
+    };
+    let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(paths));
+    collect(&report, |i| Read::Text(sources[i].into())).0
+}
+
+#[test]
+fn impact_text_cuts_whole_rows_and_keeps_the_summary_and_footer() {
+    let row = format!("    target(); // {}\n", "😀".repeat(68));
+    let source = format!("fn caller() {{\n{}}}\n", row.repeat(500));
+    let text = with_impact_text(&[Path::new("a.rs")], &[&source], 500);
+    let kept = text
+        .lines()
+        .filter(|line| line.contains("[caller] (call)"))
+        .count();
+    assert!((1..500).contains(&kept));
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains(&format!("({} hidden by the text limit)\n", 500 - kept)));
+    assert!(text.ends_with("files:\na.rs: call 500, ref 0, import 0; holders 1\ncomplete: true\n"));
+}
+
+#[test]
+fn impact_text_counts_omitted_file_summaries_with_a_short_page() {
+    let names: Vec<_> = (0..150)
+        .map(|i| format!("{i:03}-{}.rs", "x".repeat(235)))
+        .collect();
+    let paths: Vec<_> = names.iter().map(Path::new).collect();
+    let text = with_impact_text(&paths, &["fn caller() { target(); }"; 150], 1);
+    let kept = text
+        .lines()
+        .filter(|line| line.ends_with("; holders 1"))
+        .count();
+    assert!((1..150).contains(&kept));
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains(&format!("({} hidden by the text limit)\n", 150 - kept)));
+    assert!(text.ends_with("complete: true\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let paths = [Path::new(OsStr::from_bytes(b"src/a\x1b\xff.rs"))];
+    let source = "// @generated\n#[cfg(test)] mod tests { fn caller() { target(); } }";
+    let graph = build_fixture(&paths, &[source], build::Limits::default());
+    let render = |json| {
+        let walk = walk::impact(
+            &graph,
+            crate::cmd::graph::seeds::SeedSet::from_query("target"),
+            1,
+            walk::Limits::default(),
+        );
+        let check = complete::check(
+            &graph,
+            &walk,
+            complete::Limits::default(),
+            |_| unreachable!(),
+        );
+        let flags = ImpactFlags {
+            name: "target",
+            depth: 1,
+            limit: 1,
+            offset: 0,
+            root: None,
+            json,
+        };
+        let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(&paths));
+        collect(&report, |_| Read::Text(source.into())).0
+    };
+    let quoted = r#""src/a\033\377.rs""#;
+    assert!(render(false).contains(&format!("\n{quoted}: call 1, ref 0, import 0; holders 1\n")));
+    let text = render(true);
+    assert_eq!(text.lines().count(), 1);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value["files"],
+        json!([{"path":quoted,"path_lossy":true,"file_kind":"source","call":1,"ref":0,"import":0,"holders":1}])
+    );
+}

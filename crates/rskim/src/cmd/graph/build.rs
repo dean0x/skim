@@ -151,7 +151,6 @@ pub(super) enum EdgeRole {
 
 #[derive(Debug)]
 pub(super) struct Edge {
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in C7"))]
     pub(super) role: EdgeRole,
     pub(super) file: usize,
     pub(super) line: u32,
@@ -231,7 +230,6 @@ impl<'a> QueryNames<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum Extract<'a> {
     Calls(QueryNames<'a>),
-    #[cfg_attr(not(test), expect(dead_code, reason = "read in C7"))]
     CallsAndUses(UseQuery<'a>),
 }
 

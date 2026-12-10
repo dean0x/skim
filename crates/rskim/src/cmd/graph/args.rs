@@ -23,11 +23,22 @@ pub(super) const COMPLETE_RULE: &str = concat!(
 pub(super) enum Action<'a> {
     Help,
     Callers(CallerFlags<'a>),
+    Impact(ImpactFlags<'a>),
     Path(PathFlags<'a>),
 }
 
 #[derive(Debug)]
 pub(super) struct CallerFlags<'a> {
+    pub(super) name: &'a str,
+    pub(super) depth: usize,
+    pub(super) limit: usize,
+    pub(super) offset: u32,
+    pub(super) root: Option<&'a Path>,
+    pub(super) json: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct ImpactFlags<'a> {
     pub(super) name: &'a str,
     pub(super) depth: usize,
     pub(super) limit: usize,
@@ -47,6 +58,7 @@ pub(super) struct PathFlags<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Callers,
+    Impact,
     Path,
 }
 
@@ -57,6 +69,7 @@ pub(super) fn parse_flags(args: &[String]) -> Result<Action<'_>, UsageError> {
     match op.as_str() {
         "-h" | "--help" => Ok(Action::Help),
         "callers" => parse_query(Operation::Callers, rest),
+        "impact" => parse_query(Operation::Impact, rest),
         "path" => parse_query(Operation::Path, rest),
         _ => Err(UsageError::new("unknown operation; run skim graph --help")),
     }
@@ -76,9 +89,13 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
     while let Some(arg) = args.next() {
         if !flags_open || !arg.starts_with('-') {
             match (op, first, second) {
+                (Operation::Impact, None, _) => first = Some(parse_impact_name(arg)?),
                 (_, None, _) => first = Some(parse_name(arg)?),
                 (Operation::Callers, _, _) => {
                     return Err(UsageError::new("callers takes one NAME"));
+                }
+                (Operation::Impact, _, _) => {
+                    return Err(UsageError::new("impact takes one NAME"));
                 }
                 (Operation::Path, _, None) => second = Some(parse_name(arg)?),
                 (Operation::Path, _, Some(_)) => {
@@ -135,6 +152,14 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
             root,
             json,
         })),
+        Operation::Impact => Ok(Action::Impact(ImpactFlags {
+            name: first.ok_or_else(|| UsageError::new("impact needs one NAME"))?,
+            depth,
+            limit,
+            offset,
+            root,
+            json,
+        })),
         Operation::Path => {
             let (Some(from), Some(to)) = (first, second) else {
                 return Err(UsageError::new("path needs two names: A B"));
@@ -170,23 +195,37 @@ fn parse_name(name: &str) -> Result<&str, UsageError> {
     Ok(name)
 }
 
+fn parse_impact_name(name: &str) -> Result<&str, UsageError> {
+    if !is_bare_identifier(name) {
+        return parse_name(name);
+    }
+    if name.len() > MAX_NAME_BYTES {
+        return Err(UsageError::new(format!(
+            "NAME exceeds the {MAX_NAME_BYTES}-byte limit"
+        )));
+    }
+    Ok(name)
+}
+
 pub(super) fn help_text() -> String {
     let max_offset = u32::MAX;
     format!(
         "\
-skim graph — Find calls by name
+skim graph — Find calls and uses by name
 
 USAGE:
     skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+    skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
     skim graph path A B [--json] [--root DIR]
     skim graph -h | --help
 
 OPERATIONS:
     callers NAME  List calls of NAME.
+    impact NAME   List calls, references and imports of NAME.
     path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
                   Ties go to the first sequence of (path, line) pairs from A. Skim counts up to {MAX_CHAINS_COUNTED} shortest chains in total.
 
-FLAGS (--depth, --limit and --offset apply only to callers):
+FLAGS (--depth, --limit and --offset apply only to callers and impact):
     --depth N     Walk 1 to {MAX_DEPTH} hops (default {DEFAULT_DEPTH}).
     --limit N     List 1 to {MAX_LIMIT} edges (default {DEFAULT_LIMIT}).
     --offset N    Skip 0 to {max_offset} edges (default 0).
@@ -204,6 +243,15 @@ These forms are outside complete.
 Skim includes tracked hidden and secret-bearing files. Their lines can print.
 Universe left-out files are counted separately.
 
+IMPACT:
+    skim graph impact target --depth 2
+    Two symbols with the same name both count.
+    Only callable holders start the next hop.
+    The walk stops at file scope, variable initializers and class or struct bodies.
+    Use rows omit self, this, crate and predefined types.
+    Test marks use only file paths.
+    An overlap candidate cap in the re-read also counts as a match.
+
 Read complete in the JSON; the text view prints it as the last stdout line.
 {COMPLETE_RULE}
 A re-read checks at most {MAX_REREAD_CANDIDATES_PER_FILE} overlap candidates per file.
@@ -211,8 +259,8 @@ Above that bound, Skim counts the file as a match and reports the file count.
 File counts that do not balance also make complete false.
 
 EXIT CODES:
-    0    Found a call or chain, or showed help.
-    1    No call or chain found. Check complete.
+    0    Found a call, chain or use, or showed help.
+    1    No call, chain or use found. Check complete.
     2    Usage error, invalid root, unreadable repository, or Skim cannot write the result.
     141  The stdout pipe closed (Unix)."
     )

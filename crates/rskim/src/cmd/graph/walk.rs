@@ -109,7 +109,6 @@ pub(super) fn callers<'a>(graph: &'a Graph, seed: &str, depth: usize, limits: Li
     walk_layers(graph, SeedSet::from_query(seed), depth, limits, |_| false)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "read in C7"))]
 pub(super) fn impact(graph: &Graph, seeds: SeedSet, depth: usize, limits: Limits) -> Walk<'_> {
     walk_layers(graph, seeds, depth, limits, |_| false)
 }

@@ -223,3 +223,61 @@ fn help_states_both_operations_and_the_exact_complete_rule() {
         assert!(help.contains(text), "help did not state {text:?}");
     }
 }
+
+#[test]
+fn impact_help_states_its_name_and_walk_limits() {
+    let help = help_text();
+    for text in [
+        "skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]",
+        "skim graph impact target --depth 2",
+        "Two symbols with the same name both count.",
+        "Only callable holders start the next hop.",
+        "self, this, crate and predefined types",
+        "Test marks use only file paths.",
+        "An overlap candidate cap in the re-read also counts as a match.",
+        "Skim includes tracked hidden and secret-bearing files. Their lines can print.",
+    ] {
+        assert!(help.contains(text), "missing {text:?}");
+    }
+}
+
+#[test]
+fn impact_uses_callers_page_bounds_and_checks_name_class_first() {
+    for depth in ["1", "2", "3"] {
+        assert!(
+            parse(&[
+                "impact",
+                "target",
+                "--depth",
+                depth,
+                "--limit=1000000",
+                "--offset=4294967295",
+                "--json"
+            ])
+            .is_ok()
+        );
+    }
+    for flag in [
+        "--depth=0",
+        "--depth=4",
+        "--limit=0",
+        "--limit=1000001",
+        "--offset=4294967296",
+    ] {
+        let err = parse(&["impact", "target", flag]).unwrap_err();
+        assert!(err.message().contains(flag.split_once('=').unwrap().0));
+    }
+    let at = "é".repeat(128);
+    let over = format!("{at}x");
+    assert!(parse(&["impact", &at]).is_ok());
+    assert_eq!(
+        parse(&["impact", &over]).unwrap_err().message(),
+        "NAME exceeds the 256-byte limit"
+    );
+    assert_eq!(
+        parse(&["impact", &format!("./{over}")])
+            .unwrap_err()
+            .message(),
+        parse(&["callers", "./name.rs"]).unwrap_err().message()
+    );
+}
