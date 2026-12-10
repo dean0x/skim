@@ -1,7 +1,12 @@
-//! Source contracts for the graph I/O boundary and the pool result.
+//! Source contracts for graph modules, the I/O boundary and the pool result.
+//! Production code must not redirect modules, include source, probe paths or
+//! use `dirs`, `libc`, `ignore` or `tempfile` paths or imports.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+
+use tree_sitter::Node;
 
 use rskim_core::{Language, Parser};
 
@@ -13,6 +18,28 @@ fn has(tokens: &[&str], pattern: &[&str]) -> bool {
     tokens
         .windows(pattern.len())
         .any(|window| window == pattern)
+}
+
+const IO_CRATES: &[&str] = &["dirs", "libc", "ignore", "tempfile"];
+
+fn has_path_attribute(source: &[&str]) -> bool {
+    let mut brackets = 0;
+    for (index, &token) in source.iter().enumerate() {
+        if brackets == 0 {
+            let before = &source[..index];
+            if token == "[" && (before.ends_with(&["#"]) || before.ends_with(&["#", "!"])) {
+                brackets = 1;
+            }
+            continue;
+        }
+        match token {
+            "[" => brackets += 1,
+            "]" => brackets -= 1,
+            "path" if source.get(index + 1) == Some(&"=") => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
@@ -32,6 +59,7 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
         "metadata",
         "symlink_metadata",
         "read_link",
+        "absolute",
     ] {
         if source.contains(&word) {
             violations.push(word);
@@ -54,6 +82,15 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
             violations.push(word);
         }
     }
+    for &name in IO_CRATES {
+        if has(source, &[name, "::"])
+            || has(source, &["use", name])
+            || has(source, &["use", "::", name])
+            || has(source, &["extern", "crate", name])
+        {
+            violations.push(name);
+        }
+    }
     for (index, word) in source.iter().enumerate() {
         if *word != "env" {
             continue;
@@ -74,9 +111,10 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
             .position(|token| *token == "use")
             .is_some_and(|start| {
                 statement[start..].contains(&"{")
-                    && statement[start..]
-                        .iter()
-                        .any(|word| matches!(*word, "fs" | "process" | "gix" | "env"))
+                    && statement[start..].iter().any(|word| {
+                        matches!(*word, "fs" | "process" | "gix" | "env")
+                            || IO_CRATES.contains(word)
+                    })
             })
     }) {
         violations.push("grouped I/O import");
@@ -88,12 +126,22 @@ fn forbidden(source: &[&str], read_owner: bool) -> Vec<&'static str> {
         "println",
         "dbg",
         "debug_log",
+        "include",
         "include_str",
         "include_bytes",
     ] {
         if has(source, &[name, "!"]) {
             violations.push(name);
         }
+    }
+    if has_path_attribute(source) {
+        violations.push("path attribute outside a verified local test module");
+    }
+    if source
+        .windows(3)
+        .any(|window| matches!(window, ["mod", name, ";"] if name.ends_with("_tests")))
+    {
+        violations.push("test target in production");
     }
     if names_assignment_variant(source) {
         violations.push("duplicate assignment rule");
@@ -162,34 +210,145 @@ fn task_fields(source: &str) -> Vec<String> {
     fields
 }
 
-/// Check every production module, even when a new module sits in a subfolder.
-/// Only the read owner at the root has the current-directory exception.
-fn production_modules(graph: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+fn rust_files(graph: &Path) -> BTreeSet<PathBuf> {
+    const MAX_ENTRIES: usize = 4096;
     ignore::WalkBuilder::new(graph)
         .standard_filters(false)
         .follow_links(false)
         .build()
-        .map(Result::unwrap)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "rs"))
-        .filter(|entry| !entry.file_name().as_encoded_bytes().ends_with(b"_tests.rs"))
-        .map(|entry| {
+        .take(MAX_ENTRIES + 1)
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            assert!(index < MAX_ENTRIES, "too many graph source entries");
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
             assert!(
-                entry.file_type().unwrap().is_file(),
-                "expected a source file: {:?}",
+                kind.is_file() || kind.is_dir(),
+                "expected a regular file or folder: {:?}",
                 entry.path()
             );
-            entry.into_path()
+            (kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "rs"))
+                .then(|| entry.into_path())
         })
+        .collect()
+}
+
+fn test_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b"_tests.rs"))
+}
+
+/// Resolve only top-level external modules with their own exact `cfg(test)`.
+/// A literal redirect is relative to the declaring file's folder. An implicit
+/// target of `mod.rs` is a sibling; other files own a folder named for their stem.
+fn test_module_target<'tree>(
+    file: &Path,
+    source: &str,
+    blanked: &str,
+    module: Node<'tree>,
+) -> Option<(PathBuf, Option<Node<'tree>>)> {
+    if module.kind() != "mod_item" || module.child_by_field_name("body").is_some() {
+        return None;
+    }
+    let mut test_only = false;
+    let mut redirect = None;
+    for sibling in std::iter::successors(module.prev_named_sibling(), Node::prev_named_sibling)
+        .take(module.start_byte())
+    {
+        match sibling.kind() {
+            "line_comment" | "block_comment" => continue,
+            "attribute_item" => match tokens(&blanked[sibling.byte_range()]).as_slice() {
+                ["#", "[", "cfg", "(", "test", ")", "]"] => test_only = true,
+                ["#", "[", "path", "=", "]"] if redirect.is_none() => redirect = Some(sibling),
+                _ => {}
+            },
+            _ => break,
+        }
+    }
+    if !test_only {
+        return None;
+    }
+    let folder = file.parent()?;
+    let target = if let Some(redirect) = redirect {
+        let literal = redirect.named_child(0)?.child_by_field_name("value")?;
+        let name = source[literal.byte_range()]
+            .strip_prefix('"')?
+            .strip_suffix('"')?;
+        let relative = Path::new(name);
+        if name.contains('\\')
+            || !relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return None;
+        }
+        folder.join(relative)
+    } else {
+        let dir = if file.file_name()? == "mod.rs" {
+            folder.to_path_buf()
+        } else {
+            folder.join(file.file_stem()?)
+        };
+        let name = module.child_by_field_name("name")?;
+        let name = &source[name.byte_range()];
+        dir.join(format!("{}.rs", name.strip_prefix("r#").unwrap_or(name)))
+    };
+    Some((target, redirect))
+}
+
+/// Remove only verified test declarations from the token check. Keep their
+/// other attributes visible, including any `cfg_attr` with a second redirect.
+fn blank_test_modules(
+    file: &Path,
+    source: &str,
+    blanked: String,
+    files: &BTreeSet<PathBuf>,
+    test_targets: &mut BTreeSet<PathBuf>,
+) -> String {
+    let tree = Parser::new(Language::Rust).unwrap().parse(source).unwrap();
+    let root = tree.root_node();
+    let mut checked = blanked.as_bytes().to_vec();
+    for module in root.named_children(&mut root.walk()) {
+        let Some((target, redirect)) = test_module_target(file, source, &blanked, module) else {
+            continue;
+        };
+        if test_file(&target) && files.contains(&target) {
+            test_targets.insert(target);
+            checked[module.byte_range()].fill(b' ');
+            if let Some(redirect) = redirect {
+                checked[redirect.byte_range()].fill(b' ');
+            }
+        }
+    }
+    String::from_utf8(checked).unwrap()
+}
+
+/// The suffix permits a file to be a test target; only a verified declaration
+/// excludes it from the scan. Check source in subfolders as well as at the root.
+fn check_production_modules(graph: &Path, mut check: impl FnMut(&Path, &str)) {
+    let files = rust_files(graph);
+    let mut test_targets = BTreeSet::new();
+    for test_files in [false, true] {
+        for file in &files {
+            if test_file(file) != test_files || test_targets.contains(file) {
+                continue;
+            }
+            let source = fs::read_to_string(file).unwrap();
+            let mut blanked = blank(&source);
+            if !test_files {
+                blanked = blank_test_modules(file, &source, blanked, &files, &mut test_targets);
+            }
+            check(file.strip_prefix(graph).unwrap(), &blanked);
+        }
+    }
 }
 
 fn check_graph_source(graph: &Path) {
     let mut has_build = false;
     let mut has_read = false;
     let mut has_complete = false;
-    for path in production_modules(graph) {
-        let name = path.strip_prefix(graph).unwrap();
-        let source = blank(&fs::read_to_string(&path).unwrap());
-        let tokens = tokens(&source);
+    check_production_modules(graph, |name, source| {
+        let tokens = tokens(source);
         let read_owner = name == Path::new("read.rs");
         let violations = forbidden(&tokens, read_owner);
         assert!(violations.is_empty(), "{name:?}: {violations:?}");
@@ -205,14 +364,14 @@ fn check_graph_source(graph: &Path) {
                 !has(&tokens, &["fn", "call_fits_definition"]),
                 "build.rs must not own a second predicate"
             );
-            for field in task_fields(&source) {
+            for field in task_fields(source) {
                 assert!(
                     valid_field_type(&self::tokens(&field)),
                     "TaskResult field has forbidden type {field}"
                 );
             }
         }
-    }
+    });
     assert!(
         has_build && has_read && has_complete,
         "read.rs, build.rs and complete.rs must be checked"
@@ -238,6 +397,152 @@ fn a_nested_module_named_read_is_not_the_read_owner() {
     check_graph_source(root.path());
 }
 
+fn graph_fixture() -> (tempfile::TempDir, PathBuf) {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("graph");
+    fs::create_dir(&root).unwrap();
+    for (name, source) in [
+        (
+            "build.rs",
+            "struct TaskResult { n: u64 } fn check() { call_fits_definition(); }",
+        ),
+        ("complete.rs", ""),
+        ("read.rs", ""),
+    ] {
+        fs::write(root.join(name), source).unwrap();
+    }
+    (parent, root)
+}
+
+#[test]
+#[should_panic(expected = "path attribute")]
+fn production_module_cannot_redirect_to_a_file_outside_graph() {
+    let (parent, graph) = graph_fixture();
+    fs::write(
+        parent.path().join("outside.rs"),
+        "fn check() { path.exists(); }",
+    )
+    .unwrap();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[path = \"../outside.rs\"] mod outside;",
+    )
+    .unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "path attribute")]
+fn a_test_module_cannot_redirect_outside_graph() {
+    let (parent, graph) = graph_fixture();
+    fs::write(
+        parent.path().join("outside_tests.rs"),
+        "fn check() { path.exists(); }",
+    )
+    .unwrap();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[cfg(test)] #[path = \"../outside_tests.rs\"] mod tests;",
+    )
+    .unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "path attribute")]
+fn a_production_redirect_cannot_load_a_local_test_file() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[path = \"read_tests.rs\"] mod tests;",
+    )
+    .unwrap();
+    fs::write(graph.join("read_tests.rs"), "").unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "path attribute")]
+fn a_test_redirect_must_have_a_verified_target() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[cfg(test)] #[path = \"missing_tests.rs\"] mod tests;",
+    )
+    .unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "path attribute")]
+fn a_conditional_path_attribute_cannot_redirect_production_source() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[cfg_attr(not(test), path = \"../outside.rs\")] mod outside;",
+    )
+    .unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "[\"include\"]")]
+fn a_production_module_cannot_include_source() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(graph.join("mod.rs"), "include!(\"../outside.rs\");").unwrap();
+    check_graph_source(&graph);
+}
+
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "expected a regular file or folder")]
+fn a_symlinked_subfolder_is_not_graph_source() {
+    let (parent, graph) = graph_fixture();
+    let outside = parent.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(outside, graph.join("nested")).unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "test target in production")]
+fn an_unguarded_module_cannot_load_a_verified_test_file() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[cfg(test)] #[path = \"read_tests.rs\"] mod tests; mod read_tests;",
+    )
+    .unwrap();
+    fs::write(graph.join("read_tests.rs"), "fn check() { path.exists(); }").unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+#[should_panic(expected = "[\"exists\"]")]
+fn a_test_suffix_without_a_verified_declaration_does_not_skip_the_scan() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(
+        graph.join("unused_tests.rs"),
+        "fn check() { path.exists(); }",
+    )
+    .unwrap();
+    check_graph_source(&graph);
+}
+
+#[test]
+fn graph_scan_permits_verified_local_test_modules() {
+    let (_parent, graph) = graph_fixture();
+    fs::write(
+        graph.join("mod.rs"),
+        "#[path = \"read_tests.rs\"] #[cfg(/* test only */ test)] mod tests; #[cfg(test)] mod other_tests;",
+    )
+    .unwrap();
+    for name in ["read_tests.rs", "other_tests.rs"] {
+        fs::write(graph.join(name), "fn check() { path.exists(); }").unwrap();
+    }
+    check_graph_source(&graph);
+}
+
 #[test]
 fn source_contract_ignores_comments_strings_and_look_alike_names() {
     let source = r####"
@@ -251,11 +556,22 @@ fn source_contract_ignores_comments_strings_and_look_alike_names() {
             call_fits_definition(shape, method, imports);
             path.exists_in(root);
             std::environment::inspect();
+            let build = env!("BUILD_ID");
+            let optional = option_env!("BUILD_ID");
+            let traversal = Walk::new();
         }
     "####;
     let blanked = blank(source);
     let tokens = tokens(&blanked);
-    for word in ["refs", "prefs", "exists_in", "environment"] {
+    for word in [
+        "refs",
+        "prefs",
+        "exists_in",
+        "environment",
+        "env",
+        "option_env",
+        "Walk",
+    ] {
         assert!(tokens.contains(&word), "{word} must survive blanking");
     }
     assert!(forbidden(&tokens, false).is_empty());
@@ -314,6 +630,49 @@ fn source_contract_rejects_symlink_metadata() {
 #[test]
 fn source_contract_rejects_read_link() {
     assert_forbidden("fn probe() { path.read_link(); }", "read_link");
+}
+
+#[test]
+fn source_contract_rejects_absolute() {
+    for source in [
+        "fn probe() { std::path::absolute(input); }",
+        "use std::path::absolute as full;",
+        "use std::{io, path::{absolute as full}};",
+    ] {
+        assert_forbidden(source, "absolute");
+    }
+}
+
+#[test]
+fn source_contract_rejects_dirs() {
+    assert_forbidden("fn probe() { dirs /* path */ :: home_dir(); }", "dirs");
+    assert_forbidden("use dirs as local_dirs;", "dirs");
+    assert_forbidden("use ::{dirs as local_dirs};", "grouped I/O import");
+}
+
+#[test]
+fn source_contract_rejects_libc() {
+    assert_forbidden(
+        "fn probe() { unsafe { libc :: open(input, flags); } }",
+        "libc",
+    );
+    assert_forbidden("use ::libc as ffi;", "libc");
+    assert_forbidden("use {libc as ffi};", "grouped I/O import");
+}
+
+#[test]
+fn source_contract_rejects_ignore() {
+    assert_forbidden("fn probe() { ignore :: Walk :: new(root); }", "ignore");
+    assert_forbidden("use ignore::Walk;", "ignore");
+    assert_forbidden("use {ignore as walk};", "grouped I/O import");
+    assert_forbidden("extern crate ignore as walk;", "ignore");
+}
+
+#[test]
+fn source_contract_rejects_tempfile() {
+    assert_forbidden("fn probe() { tempfile :: tempfile(); }", "tempfile");
+    assert_forbidden("use tempfile as scratch;", "tempfile");
+    assert_forbidden("use {tempfile as scratch};", "grouped I/O import");
 }
 
 #[test]

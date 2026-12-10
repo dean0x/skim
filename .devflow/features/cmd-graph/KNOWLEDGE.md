@@ -47,7 +47,10 @@ Use the same candidate index for the build, coverage re-read and usage re-read. 
 A task drops its source and tree before it returns. It does not keep a source slice, path string or usage line.
 `graph_source_enforces_the_read_owner_and_shared_assignment` in `contract_tests.rs` checks production modules throughout `cmd/graph`, including subfolders.
 The guard requires the shared predicate call and rejects direct I/O, subprocesses, and print and debug macros.
-It bans `exists`, `try_exists`, `is_file`, `is_dir`, `is_symlink`, `metadata`, `symlink_metadata`, `read_link`, `env ::` and `std :: env`. Only `read.rs` may use `std :: env :: current_dir`. The grouped `use` check rejects `fs`, `process`, `gix` and `env` in all graph production files, with no `read.rs` exception.
+The guard rejects file and folder symlinks, production `#[path]` redirects and `include!`. It skips a `*_tests.rs` file only when a top-level declaration has `#[cfg(test)]` and resolves to that file in `cmd/graph`.
+It bans `exists`, `try_exists`, `is_file`, `is_dir`, `is_symlink`, `metadata`, `symlink_metadata`, `read_link` and `absolute`.
+It bans `dirs`, `libc`, `ignore` and `tempfile` paths and imports. The grouped `use` check also rejects `fs`, `process`, `gix` and `env`.
+Only `read.rs` may use `std::env::current_dir`. The guard permits `env!` and `option_env!`.
 It rejects `Plain` and `OwnMember` tokens in graph production code. The shared predicate owns that rule.
 It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, integers, integer ranges and vectors of permitted types.
 
