@@ -185,6 +185,21 @@ Record peak memory when the bounds change. The measured RSS is not a memory limi
 
 The spike measured about 16 ms per MB for parse and extract on one machine. At that rate, 48 MiB takes about 0.8 s. These are bounded defaults, not empirical thresholds or timing guarantees.
 
+### NAME use bounds
+
+C8 counted 72 NAME cells at the same pins. It used raw ref and import rows before dedupe, not rows in the served page.
+The two allowed skim omissions add zero use rows. No other code file was omitted. No relevant cut occurred.
+The lane record `impact-name-count-2026-12-10.md` gives the exact omissions, census demand and counts.
+
+| Counter | skim | ripgrep | Flask | Zod | Chosen bound |
+|---|---:|---:|---:|---:|---:|
+| Raw use rows per file → `MAX_USES_PER_FILE` | 60 | 10 | 1 | 49 | 128 |
+| Raw use rows over kept files plus omitted demand → `MAX_USES_TOTAL` | 146 | 87 | 2 | 89 | 512 |
+
+The peak record rule for impact is `524,288 + 512 + 32 × (8,192 + 128) = 791,040` records.
+At the chosen bounds, `skim/new/depth 3` had the largest debug RSS at 85,508,096 bytes.
+At the provisional bounds, the same cell had the largest debug RSS at 87,801,856 bytes.
+
 ## Path count run
 
 P2a used the same pins and the debug binary at `9598dc23`. All 12 pairs use B5a seed names. The lane record `graph-bounds-2026-12-03.md` shows their whole-word counts and the raw data location.
