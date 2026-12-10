@@ -1065,6 +1065,35 @@ fn graph_ids_use_two_digits_and_share_the_id_set() {
 }
 
 #[test]
+fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
+    use graph::GraphAnswer;
+
+    type EntryStatus = (&'static str, bool, i32);
+    let tables: &[(&str, &[EntryStatus])] = &[(
+        include_str!("../../scoreboard/golden/skim.toml"),
+        &[
+            ("skim-G11", true, 0),
+            ("skim-G12", true, 0),
+            ("skim-G13", false, 0),
+        ],
+    )];
+    for (raw, expected) in tables {
+        let table = golden(raw);
+        let impact: Vec<_> = table
+            .graphs
+            .iter()
+            .filter(|entry| matches!(entry.answer, GraphAnswer::Impact { .. }))
+            .map(|entry| {
+                assert_eq!(entry.kind(), EntryKind::GraphImpact);
+                graph::validate_entry(entry).unwrap();
+                (entry.id.as_str(), entry.complete, entry.exit)
+            })
+            .collect();
+        assert_eq!(&impact, expected, "{}", table.corpus);
+    }
+}
+
+#[test]
 fn graph_integrity_checks_entry_shape_without_a_universe() {
     let wrong_exit = GRAPH_ANSWER.replace("exit = 0", "exit = 1");
     let v = violations_for(&format!("{}{wrong_exit}", header()));
