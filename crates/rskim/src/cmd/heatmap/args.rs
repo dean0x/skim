@@ -2,7 +2,7 @@
 //!
 //! Provides [`parse_args`] (table-driven flag dispatch) and [`print_help`].
 
-use super::types::{DetailSection, HeatmapArgs};
+use super::types::{CardArg, DetailSection, HeatmapArgs};
 use std::time::UNIX_EPOCH;
 
 const MAX_MAP_TOKENS: usize = 10_000_000;
@@ -200,6 +200,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
         debug: crate::debug::is_debug_enabled(),
         ..HeatmapArgs::default()
     };
+    let mut files = Vec::new();
     let mut i = 0;
 
     while i < raw.len() {
@@ -235,8 +236,11 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
             anyhow::bail!("unknown flag: {arg}");
         }
         // Positional (non-flag) argument — file target.
-        args.files.push(arg.to_string());
+        files.push(arg.to_owned());
         i += 1;
+    }
+    if !files.is_empty() {
+        args.files = Some(CardArg::list(files));
     }
 
     // Post-parse validation
@@ -246,7 +250,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
             (args.detail.is_some(), "--detail"),
             (args.insights, "--insights"),
             (args.diff_base.is_some(), "--diff"),
-            (!args.files.is_empty(), "explicit file arguments"),
+            (args.files.is_some(), "explicit file arguments"),
             (args.top_explicit, "--top"),
         ];
         if let Some((_, name)) = conflicts.into_iter().find(|(used, _)| *used) {
@@ -255,7 +259,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
     } else if args.tokens.is_some() {
         anyhow::bail!("--tokens requires --map");
     }
-    if args.diff_base.is_some() && !args.files.is_empty() {
+    if args.diff_base.is_some() && args.files.is_some() {
         anyhow::bail!("cannot combine --diff with explicit file arguments");
     }
     // `--detail` with `--diff` is allowed: the diff only scopes the files.
@@ -263,13 +267,11 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
         if args.insights {
             anyhow::bail!("cannot combine --detail with --insights");
         }
-        if !args.files.is_empty() {
+        if args.files.is_some() {
             anyhow::bail!("cannot combine --detail with explicit file arguments");
         }
     }
 
-    // File arguments stay as typed: `prepare_commits` normalises them
-    // against the repository root.
     Ok(args)
 }
 
@@ -437,18 +439,21 @@ NON-CODE PATHS (--include-docs keeps them):
     that is a non-code folder bypass the non-code filter.
 
 FILE CARDS:
-    skim heatmap <FILE>... prints one card per file: commits, owners (only
-    with 2 or more authors), co-change partners with 3 or more shared commits
-    (tests first), and fix commits from history, newest first. A file outside
-    the window prints \"not in history window\". A folder, an untracked file
-    or a path that is not at HEAD or in its history exits 1, with the
-    nearest tracked path when one is near. --insights <FILE> prints the
-    same card. ./x, an absolute path and a path relative to the current
-    folder give the same card. The card comes from the git repository that
-    holds the file, also when the current folder is in another repository
-    or in none; there, --path is relative to the root of that repository.
-    A path in no repository, or files from two repositories, exit 1.
-    Metrics come from the full window; a card only narrows the display.
+    skim heatmap <FILE>... prints one card per valid file, up to the cap.
+    Cards show commits, owners (only with 2 or more authors), co-change
+    partners with 3 or more shared commits (tests first), and fix commits
+    from history, newest first. A file outside the window prints
+    \"not in history window\". --insights <FILE> prints the same card.
+    ./x, an absolute path and a path relative to the current folder give
+    the same card. The card comes from the git repository that holds the
+    file. If the current folder is outside that repository, --path is
+    relative to its root. Metrics come from the full window.
+
+    Skim prints one stderr line with the full path for each distinct failed
+    path. The other cards still print. A path with no history can get a hint
+    for a nearby tracked path. A mixed run exits 1, but multi-file reads
+    exit 0 on partial failure. If the paths select two repositories, skim
+    exits 1 and prints no cards.
 
 FILE TARGETING:
     --path scopes the git log itself (commit-level filter); it composes with
@@ -465,15 +470,19 @@ DEFAULT EXCLUDES (--no-exclude keeps them):
     line gets its card: the default excludes do not apply to it.
 
 JSON (version 2):
-    One compact line. Each array of rows has the cap of its section, and
+    One compact line. The cap for each section limits its rows.
     counts.<section>.{total,shown} gives the full and shown counts.
     files[] holds the hotspot rows. No support minimum applies to it.
     files[].lines is the HEAD text line count, or 0 if there is no count.
     files[].score is the hotspot score.
     left_out.{hotspots,fix_risk,modules} counts non-code paths.
     left_out.not_at_head counts history paths that are not regular files at HEAD.
-    With file arguments, cards[] holds the cards. file_targets[] holds at
-    most 20 targets. counts.file_targets gives their full and shown counts.
+    With file arguments, cards[] holds the cards. card_errors[] comes after
+    cards and has index, arg, kind and message for each distinct failed path.
+    The index starts at 0 and counts only file arguments. Skim omits
+    card_errors if it is empty. A card run with no cards prints no JSON.
+    file_targets[] holds at most 20 targets. counts.file_targets gives their
+    full and shown counts.
     warnings[] has at most one line for each kind of warning.
     excluded_patterns[] lists the default excludes and the --exclude values.
     --insights --json gives insights[], top_files[] and flagged_modules[]
@@ -607,6 +616,7 @@ mod tests {
         assert_eq!(args.fix_window, 5);
         assert!(!args.format_json);
         assert!(!args.no_exclude);
+        assert!(args.files.is_none());
     }
 
     #[test]
@@ -740,7 +750,14 @@ mod tests {
     #[test]
     fn test_parse_args_positional_files() {
         let args = parse_args(&["src/main.rs".to_string(), "src/lib.rs".to_string()]).unwrap();
-        assert_eq!(args.files, vec!["src/main.rs", "src/lib.rs"]);
+        let files = args.files.unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|arg| arg.path.as_str())
+                .collect::<Vec<_>>(),
+            ["src/main.rs", "src/lib.rs"]
+        );
     }
 
     #[test]
@@ -791,7 +808,14 @@ mod tests {
     fn test_parse_args_keeps_file_arguments_as_typed() {
         // The card normalises paths against the repository root later.
         let args = parse_args(&["./src/main.rs".to_string()]).unwrap();
-        assert_eq!(args.files, vec!["./src/main.rs"]);
+        assert_eq!(
+            args.files,
+            Some(vec![CardArg {
+                index: 0,
+                typed: "./src/main.rs".into(),
+                path: "./src/main.rs".into(),
+            }])
+        );
     }
 
     #[test]
@@ -821,9 +845,17 @@ mod tests {
             "30d".to_string(),
             "src/main.rs".to_string(),
             "--json".to_string(),
+            "src/lib.rs".to_string(),
         ])
         .unwrap();
-        assert_eq!(args.files, vec!["src/main.rs"]);
+        let files = args.files.unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|arg| (arg.index, arg.typed.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "src/main.rs"), (1, "src/lib.rs")]
+        );
         assert!(args.format_json);
         assert!(args.since.is_some());
     }

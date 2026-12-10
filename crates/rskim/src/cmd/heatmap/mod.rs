@@ -22,7 +22,7 @@ mod types;
 mod view;
 mod window;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -30,6 +30,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::analytics::{CommandType, RecordingContext};
 
 use args::{parse_args, print_help};
+use card::{CardFailure, DisplayText, TargetError};
 use excludes::{ExcludeReason, Excludes};
 use git_source::{
     CliGitSource, GitDataSource, HeadEntry, HeadTree, NoToplevel, ParsedLog, disk_path,
@@ -44,7 +45,8 @@ use output::{
     render_cards_text, render_insights_json, render_insights_text, render_json, render_text,
 };
 use types::{
-    CommitInfo, FileMetrics, FileTargets, HeatmapArgs, HeatmapConfig, HeatmapResult, ResolvedWindow,
+    CardArg, CommitInfo, FileMetrics, FileTargets, HeatmapArgs, HeatmapConfig, HeatmapResult,
+    ResolvedWindow,
 };
 use window::{build_window_info, format_epoch, resolve_config};
 
@@ -83,27 +85,61 @@ pub(crate) fn run(
         }
     };
 
-    let git_source = match card_source(&raw_args.files) {
-        Ok((source, files)) => {
-            raw_args.files = files;
-            source.with_original_head_objects(raw_args.map)
-        }
+    let Located {
+        source,
+        files,
+        failures,
+    } = match card_source(raw_args.files.take()) {
+        Ok(located) => located,
         Err(e) => {
             note(format_args!("skim heatmap: {e}"));
             return Ok(ExitCode::FAILURE);
         }
     };
+    raw_args.files = files;
+    let git_source = source.with_original_head_objects(raw_args.map);
 
-    // Resolve --diff to concrete file list (borrows raw_args mutably)
+    debug_assert!(
+        raw_args.diff_base.is_none() || failures.is_empty(),
+        "a diff run cannot have card failures"
+    );
     if let Some(exit) = resolve_diff_files(&git_source, &mut raw_args)? {
         return Ok(exit);
     }
 
-    // Move raw_args into run_with_source for resolution and execution
-    run_with_source(&git_source, raw_args, analytics, &mut io::stdout().lock())
+    run_with_source(
+        &git_source,
+        raw_args,
+        failures,
+        analytics,
+        &mut io::stdout().lock(),
+    )
 }
 
-/// The git source for the file cards, and the file arguments to use with it.
+/// All three card checks share the same absolute lexical keys. A later check
+/// can discover the first argument for a path already refused at an earlier check.
+type FailedPaths = HashMap<String, CardFailure>;
+
+fn record_failure(failures: &mut FailedPaths, key: String, arg: &CardArg, error: TargetError) {
+    let slot = failures.entry(key);
+    if matches!(&slot, std::collections::hash_map::Entry::Occupied(old) if old.get().index <= arg.index)
+    {
+        return;
+    }
+    slot.insert_entry(CardFailure {
+        index: arg.index,
+        arg: DisplayText::whole(&arg.typed),
+        error,
+    });
+}
+
+struct Located {
+    source: CliGitSource,
+    files: Option<Vec<CardArg>>,
+    failures: FailedPaths,
+}
+
+/// The git source for the file cards, the surviving arguments and the failures.
 ///
 /// A path below the cwd repository by text keeps that repository and the
 /// text rules of [`card::normalise_target`], as before. Only a path outside
@@ -117,39 +153,89 @@ pub(crate) fn run(
 /// repository above a folder. On a platform other than unix, the text rules
 /// expect `/`. In these cases, and with a cwd that is not a UTF-8 path, the
 /// cwd repository stays the only one, as before.
-fn card_source(files: &[String]) -> anyhow::Result<(CliGitSource, Vec<String>)> {
-    let here = CliGitSource::new();
+fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
+    let mut located = Located {
+        source: CliGitSource::new(),
+        files,
+        failures: FailedPaths::new(),
+    };
+    let Some(files) = &mut located.files else {
+        return Ok(located);
+    };
     if files.is_empty() || !cfg!(unix) || git_repo_env_set() {
-        return Ok((here, files.to_vec()));
+        return Ok(located);
     }
     let cwd = std::env::current_dir().ok();
     let Some(cwd) = cwd.as_deref().and_then(std::path::Path::to_str) else {
-        return Ok((here, files.to_vec()));
+        return Ok(located);
     };
+    let here = &located.source;
     let cwd_repo = here.get_repo_root().ok().zip(here.show_prefix().ok());
 
-    let mut folders = std::collections::HashMap::new();
-    let mut first: Option<(&str, String)> = None;
-    let mut args = Vec::with_capacity(files.len());
-    for arg in files {
-        let (root, pass) = locate_card(&here, cwd, cwd_repo.as_ref(), &mut folders, arg)?;
+    let mut folders = HashMap::new();
+    let mut first: Option<(String, String)> = None;
+    let mut survivors = Vec::with_capacity(files.len());
+    for arg in std::mem::take(files) {
+        let typed = &arg.typed;
+        let (root, path) = match locate_card(here, cwd, cwd_repo.as_ref(), &mut folders, typed) {
+            Ok(found) => found,
+            Err(error) => {
+                record_failure(
+                    &mut located.failures,
+                    card::absolute_arg(typed, cwd),
+                    &arg,
+                    error,
+                );
+                continue;
+            }
+        };
         match &first {
             Some((first_arg, first_root)) if *first_root != root => anyhow::bail!(
                 "'{}' and '{}' are in different repositories. Give the files of one repository in each call.",
                 card::shown_path(first_arg),
-                card::shown_path(arg)
+                card::shown_path(typed)
             ),
             Some(_) => {}
-            None => first = Some((arg, root)),
+            None => first = Some((arg.typed.clone(), root)),
         }
-        args.push(pass);
+        survivors.push(CardArg { path, ..arg });
     }
 
-    match first {
-        Some((_, root)) if cwd_repo.is_none_or(|(cwd_root, _)| cwd_root != root) => {
-            Ok((CliGitSource::in_dir(root), args))
+    if let Some((_, root)) = first
+        && cwd_repo.is_none_or(|(cwd_root, _)| cwd_root != root)
+    {
+        located.source = CliGitSource::in_dir(root);
+    }
+    *files = survivors;
+    Ok(located)
+}
+
+/// Cache a folder's refusal without any argument text or raw Git diagnostic.
+enum FolderMiss {
+    NoRepository,
+    Git(DisplayText),
+}
+
+impl From<NoToplevel> for FolderMiss {
+    fn from(error: NoToplevel) -> Self {
+        match error {
+            NoToplevel::NoRepository => Self::NoRepository,
+            NoToplevel::Git(stderr) => Self::Git(DisplayText::git_toplevel_error(&stderr)),
+            NoToplevel::Runner(message) => Self::Git(DisplayText::whole(&message)),
         }
-        _ => Ok((here, args)),
+    }
+}
+
+impl FolderMiss {
+    fn for_arg(&self, arg: &str) -> TargetError {
+        let path = DisplayText::whole(arg);
+        match self {
+            Self::NoRepository => TargetError::NoRepository(path),
+            Self::Git(message) => TargetError::Git {
+                path,
+                message: message.clone(),
+            },
+        }
     }
 }
 
@@ -158,40 +244,34 @@ fn card_source(files: &[String]) -> anyhow::Result<(CliGitSource, Vec<String>)> 
 /// A path below the cwd repository by text passes on as typed. Else git
 /// runs in the nearest folder on disk at or above the absolute path (no
 /// file is opened), and the absolute path passes on: it maps to the same
-/// repo-relative path from any folder. `folders` keeps the root of each
-/// folder, so files in one folder start one git process. Each error names
-/// the argument as typed.
+/// repo-relative path from any folder. `folders` keeps the root or refusal
+/// of each folder, so files in one folder start one Git process. Each error
+/// names the argument as typed.
 fn locate_card(
     here: &CliGitSource,
     cwd: &str,
     cwd_repo: Option<&(String, String)>,
-    folders: &mut std::collections::HashMap<String, String>,
+    folders: &mut HashMap<String, Result<String, FolderMiss>>,
     arg: &str,
-) -> anyhow::Result<(String, String)> {
+) -> Result<(String, String), TargetError> {
     if let Some((root, prefix)) = cwd_repo {
         match card::normalise_target(arg, root, prefix) {
             Ok(_) => return Ok((root.clone(), arg.to_owned())),
-            Err(card::TargetError::Outside(_)) => {}
-            Err(e) => return Err(e.into()),
+            Err(TargetError::Outside(_)) => {}
+            Err(error) => return Err(error),
         }
     }
     let path = card::absolute_arg(arg, cwd);
-    let shown = card::shown_path(arg);
     let Some(folder) = git_source::nearest_folder(&path) else {
-        anyhow::bail!("'{shown}' is in no git repository");
+        return Err(FolderMiss::NoRepository.for_arg(arg));
     };
-    let root = if let Some(root) = folders.get(folder) {
-        root.clone()
-    } else {
-        let root = here.toplevel_in(folder).map_err(|e| match e {
-            NoToplevel::NoRepository => anyhow::anyhow!("'{shown}' is in no git repository"),
-            NoToplevel::Git(message) => anyhow::anyhow!("'{shown}': {message}"),
-        })?;
-        folders.insert(folder.to_owned(), root.clone());
-        root
-    };
-    card::target_below(&path, &root, arg)?;
-    Ok((root, path))
+    let root = folders
+        .entry(folder.to_owned())
+        .or_insert_with(|| here.toplevel_in(folder).map_err(FolderMiss::from))
+        .as_ref()
+        .map_err(|miss| miss.for_arg(arg))?;
+    card::target_below(&path, root, arg)?;
+    Ok((root.clone(), path))
 }
 
 /// True when `GIT_DIR` or `GIT_WORK_TREE` is set and not empty. Git hooks
@@ -328,17 +408,33 @@ fn skipped_log_warning(parsed: &ParsedLog) -> Option<String> {
     (!counts.is_empty()).then(|| format!("Skipped {}.", counts.join(", ")))
 }
 
-/// On an early exit there is no result view to carry this warning.
-fn emit_skipped_log_warning(warning: Option<&str>) {
-    if let Some(warning) = warning {
-        note(format_args!("skim heatmap: {warning}"));
+enum Prepared {
+    Ready(Box<PreparedCommits>),
+    Refused(Refusal),
+}
+
+impl Prepared {
+    fn stop(reason: impl Into<String>) -> Self {
+        Self::Refused(Refusal::Stop {
+            skipped: None,
+            reason: reason.into(),
+        })
     }
+}
+
+/// A run-level stop, or a gate with no line of its own.
+enum Refusal {
+    Stop {
+        skipped: Option<String>,
+        reason: String,
+    },
+    Gate,
 }
 
 /// Bundled output of [`prepare_commits`] — everything needed to call [`compute_heatmap`].
 struct PreparedCommits {
     commits: Vec<CommitInfo>,
-    /// Resolved, immutable configuration produced by [`resolve_config`].
+    /// Resolved configuration with only the card targets that passed.
     config: HeatmapConfig,
     window: ResolvedWindow,
     now_epoch: u64,
@@ -350,6 +446,8 @@ struct PreparedCommits {
     excludes: Excludes,
     /// The commits that keep each named target of the default excludes (#671).
     named: Option<card::NamedExcluded>,
+    /// One failure per distinct path, in file argument order.
+    card_failures: Vec<CardFailure>,
 }
 
 /// Pair the HEAD tree with the fetch rule for later reads of its blobs.
@@ -358,44 +456,75 @@ struct HeadData {
     no_lazy_fetch: bool,
 }
 
-/// Execute Steps 1–4 of the heatmap pipeline (git I/O + exclusions).
-///
-/// Consumes `args` by value — after this call `HeatmapArgs` is replaced by the
-/// resolved `HeatmapConfig` stored in `PreparedCommits`.
-///
-/// Returns `Ok(None)` for early exits (not a git repo, no commits, or all
-/// commits excluded in a ranked view). Callers treat `None` as failure.
-/// Returns `Ok(Some(PreparedCommits))` when the pipeline should proceed to
-/// metric computation.
+/// Write the card failures in argument order before any result or stop line.
+/// A refusal gives `Ok(None)`. A propagated error keeps its original value.
 fn prepare_commits(
     source: &dyn GitDataSource,
-    mut args: HeatmapArgs,
+    args: HeatmapArgs,
+    mut failures: FailedPaths,
+    write: &mut dyn FnMut(&str),
 ) -> anyhow::Result<Option<PreparedCommits>> {
+    let prepared = if args.files.as_ref().is_some_and(Vec::is_empty) {
+        // Locate found no target. Do not probe the cwd repository.
+        Ok(Prepared::Refused(Refusal::Gate))
+    } else {
+        prepare_steps(source, args, &mut failures)
+    };
+    let mut failures: Vec<_> = failures.into_values().collect();
+    failures.sort_by_key(|failure| failure.index);
+    for failure in &failures {
+        write(&format!("skim heatmap: {}", failure.error));
+    }
+    match prepared? {
+        Prepared::Ready(mut p) => {
+            p.card_failures = failures;
+            Ok(Some(*p))
+        }
+        Prepared::Refused(Refusal::Stop { skipped, reason }) => {
+            if let Some(skipped) = skipped {
+                write(&format!("skim heatmap: {skipped}"));
+            }
+            write(&format!("skim heatmap: {reason}"));
+            Ok(None)
+        }
+        Prepared::Refused(Refusal::Gate) => {
+            debug_assert!(
+                !failures.is_empty(),
+                "a card gate must report at least one failure"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Resolve the config, read history and HEAD data, and apply the filters.
+fn prepare_steps(
+    source: &dyn GitDataSource,
+    mut args: HeatmapArgs,
+    failures: &mut FailedPaths,
+) -> anyhow::Result<Prepared> {
     // Step 1: Validate git environment
     if !source.is_git_repo() {
-        note(format_args!("skim heatmap: Not a git repository"));
-        return Ok(None);
+        return Ok(Prepared::stop("Not a git repository"));
     }
 
     let repo_root = match source.get_repo_root() {
         Ok(r) => r,
-        Err(e) => {
-            note(format_args!("skim heatmap: {e}"));
-            return Ok(None);
-        }
+        Err(e) => return Ok(Prepared::stop(e.to_string())),
     };
 
-    // Step 1b: file arguments become repo-relative card targets, before any
-    // history is read. A path outside the root ends the run with no card.
-    if !args.files.is_empty() {
-        match card_targets(source, &repo_root, &args.files) {
-            Ok(targets) => args.files = targets,
-            Err(e) => {
-                note(format_args!("skim heatmap: {e}"));
-                return Ok(None);
-            }
+    // Step 1b: Keep only repo-relative card targets before any history read.
+    if let Some(files) = &args.files {
+        let targets = match card_targets(source, &repo_root, files, failures) {
+            Ok(checked) => checked,
+            Err(e) => return Ok(Prepared::stop(e.to_string())),
+        };
+        if targets.is_empty() {
+            return Ok(Prepared::Refused(Refusal::Gate));
         }
+        args.files = Some(targets);
     }
+    let card_args = args.files.clone();
 
     let mut warnings: Vec<String> = Vec::new();
 
@@ -424,7 +553,7 @@ fn prepare_commits(
         .as_secs();
 
     // Step 2: Resolve effective config (presets and --last). Consumes `args`.
-    let (config, window) = resolve_config(args, source, &mut warnings, now_epoch)?;
+    let (mut config, window) = resolve_config(args, source, &mut warnings, now_epoch)?;
 
     if debug {
         let mode = if window.dual_mode {
@@ -448,12 +577,12 @@ fn prepare_commits(
         Ok(p) => p,
         Err(e) => {
             let msg = e.to_string();
-            if msg.contains("not installed") || msg.contains("not in PATH") {
-                note(format_args!("skim heatmap: {msg}"));
+            let reason = if msg.contains("not installed") || msg.contains("not in PATH") {
+                msg
             } else {
-                note(format_args!("skim heatmap: failed to fetch git log: {msg}"));
-            }
-            return Ok(None);
+                format!("failed to fetch git log: {msg}")
+            };
+            return Ok(Prepared::stop(reason));
         }
     };
 
@@ -476,9 +605,10 @@ fn prepare_commits(
     }
 
     if raw_commits.is_empty() {
-        emit_skipped_log_warning(skipped_warning.as_deref());
-        note(format_args!("skim heatmap: No commits found in repository"));
-        return Ok(None);
+        return Ok(Prepared::Refused(Refusal::Stop {
+            skipped: skipped_warning,
+            reason: "No commits found in repository".into(),
+        }));
     }
 
     // Step 4: Apply exclusions. Every view reads the commits with all
@@ -486,6 +616,41 @@ fn prepare_commits(
     // the reader (#671): its card reads a second set that keeps it, so no
     // other number changes. `--exclude` still wins.
     let excludes = Excludes::new(config.no_exclude, &config.extra_excludes)?;
+
+    // A card run checks targets before it gives named files a separate
+    // history. Keep the complete HEAD result, even when the tree is absent.
+    let early_head = card_args.as_ref().map(|_| {
+        let mut head_warnings = Vec::new();
+        let (roots, head) = load_head_data(
+            source,
+            &repo_root,
+            config.path.as_deref(),
+            &mut head_warnings,
+        );
+        (roots, head, head_warnings)
+    });
+    if let (Some(card_args), Some((_, Some(head), _))) = (&card_args, &early_head) {
+        let (passed, failed) = card::check_targets(card_args, &head.tree, |path| {
+            match source.off_tree_target(&repo_root, path, head.no_lazy_fetch) {
+                git_source::OffTreeTarget::Folder => git_source::OffTreeTarget::Folder,
+                _ if shallow => git_source::OffTreeTarget::InHistory,
+                other => other,
+            }
+        });
+        for (arg, error) in failed {
+            record_failure(
+                failures,
+                card::target_key(&arg.path, &repo_root, ""),
+                arg,
+                error,
+            );
+        }
+        if passed.is_empty() {
+            return Ok(Prepared::Refused(Refusal::Gate));
+        }
+        config.targets = FileTargets::Cards(passed);
+    }
+
     let raw_commit_count = raw_commits.len();
     let named = named_excluded(&config.targets, &raw_commits, &excludes);
     let mut commits = raw_commits;
@@ -501,35 +666,21 @@ fn prepare_commits(
 
     // A card can report its filter even when no commits remain.
     if commits.is_empty() && !matches!(config.targets, FileTargets::Cards(_)) {
-        emit_skipped_log_warning(skipped_warning.as_deref());
-        note(format_args!(
-            "skim heatmap: No analyzable files after exclusions"
-        ));
-        return Ok(None);
+        return Ok(Prepared::Refused(Refusal::Stop {
+            skipped: skipped_warning,
+            reason: "No analyzable files after exclusions".into(),
+        }));
     }
     warnings.extend(skipped_warning);
 
-    let (module_roots, head) =
-        load_head_data(source, &repo_root, config.path.as_deref(), &mut warnings);
+    let (module_roots, head) = if let Some((roots, head, head_warnings)) = early_head {
+        warnings.extend(head_warnings);
+        (roots, head)
+    } else {
+        load_head_data(source, &repo_root, config.path.as_deref(), &mut warnings)
+    };
 
-    // Step 5 (#664): each card target names a file. Without HEAD data the
-    // check cannot tell a typo from a file, so the cards keep their history
-    // view, as before. A shallow clone has an incomplete history, so only a
-    // folder is refused there; the shallow warning prints with the card.
-    if let (FileTargets::Cards(targets), Some(head)) = (&config.targets, &head)
-        && let Err(e) = card::check_targets(targets, &head.tree, |path| {
-            match source.off_tree_target(&repo_root, path, head.no_lazy_fetch) {
-                git_source::OffTreeTarget::Folder => git_source::OffTreeTarget::Folder,
-                _ if shallow => git_source::OffTreeTarget::InHistory,
-                other => other,
-            }
-        })
-    {
-        note(format_args!("skim heatmap: {e}"));
-        return Ok(None);
-    }
-
-    Ok(Some(PreparedCommits {
+    Ok(Prepared::Ready(Box::new(PreparedCommits {
         commits,
         config,
         window,
@@ -540,7 +691,8 @@ fn prepare_commits(
         head,
         excludes,
         named,
-    }))
+        card_failures: Vec::new(),
+    })))
 }
 
 /// Keep the changed files for which `keep` holds, then drop each commit that
@@ -631,21 +783,33 @@ fn compute_with_named(
     result
 }
 
-/// Normalise the file arguments against the repository root, by text only,
-/// in argument order and each path once. The cwd prefix comes from git; the
-/// files themselves are never opened.
+/// Normalize file arguments against the repository root without a file read.
+/// Keep the first spelling of each target or failure in argument order.
 fn card_targets(
     source: &dyn GitDataSource,
     repo_root: &str,
-    files: &[String],
-) -> anyhow::Result<Vec<String>> {
+    files: &[CardArg],
+    failures: &mut FailedPaths,
+) -> anyhow::Result<Vec<CardArg>> {
     let prefix = source.show_prefix()?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut targets = Vec::with_capacity(files.len());
     for arg in files {
-        let target = card::normalise_target(arg, repo_root, &prefix)?;
-        if seen.insert(target.clone()) {
-            targets.push(target);
+        match card::normalise_target(&arg.path, repo_root, &prefix) {
+            Ok(path) if seen.insert(path.clone()) => targets.push(CardArg {
+                index: arg.index,
+                typed: arg.typed.clone(),
+                path,
+            }),
+            Err(error) => {
+                record_failure(
+                    failures,
+                    card::target_key(&arg.path, repo_root, &prefix),
+                    arg,
+                    error,
+                );
+            }
+            Ok(_) => {}
         }
     }
     Ok(targets)
@@ -724,6 +888,7 @@ fn trace_head_data(head_tree: Option<&HeadTree>) {
 fn run_with_source(
     source: &dyn GitDataSource,
     args: HeatmapArgs,
+    failures: FailedPaths,
     analytics: &crate::analytics::AnalyticsConfig,
     out: &mut impl Write,
 ) -> anyhow::Result<ExitCode> {
@@ -738,7 +903,10 @@ fn run_with_source(
         head,
         excludes,
         named,
-    } = match prepare_commits(source, args)? {
+        card_failures,
+    } = match prepare_commits(source, args, failures, &mut |line| {
+        note(format_args!("{line}"))
+    })? {
         Some(p) => p,
         None => return Ok(ExitCode::FAILURE),
     };
@@ -800,14 +968,22 @@ fn run_with_source(
     let mut symbols = symbols::Reader::new(head_tree, |oid, size| {
         source.read_blob(oid, size, head.as_ref()?.no_lazy_fetch)
     });
-    let label = write_output(out, &result, &config, &spec, cards.as_ref(), |path| {
+    let card_output = cards.as_ref().map(|cards| view::CardOutput {
+        cards,
+        errors: &card_failures,
+    });
+    let label = write_output(out, &result, &config, &spec, card_output, |path| {
         symbols.read(path)
     })?;
 
     // Step 11: Fire-and-forget analytics
     record_heatmap_analytics(analytics, label, elapsed);
 
-    Ok(ExitCode::SUCCESS)
+    Ok(if card_failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// Write the output of one run to `out` and return its analytics label.
@@ -821,7 +997,7 @@ fn write_output(
     result: &HeatmapResult,
     config: &HeatmapConfig,
     spec: &view::ViewSpec,
-    cards: Option<&view::Section<card::Card>>,
+    cards: Option<view::CardOutput<'_>>,
     read_symbols: impl FnMut(&str) -> symbols::FileSymbols,
 ) -> anyhow::Result<&'static str> {
     if let Some(budget) = config.map {
@@ -842,7 +1018,11 @@ fn write_output(
             let view = view::build_view(result, spec);
             writeln!(out, "{}", render_json(result, &view, Some(cards))?)?;
         } else {
-            write!(out, "{}", render_cards_text(result, cards, spec.lists()))?;
+            write!(
+                out,
+                "{}",
+                render_cards_text(result, cards.cards, spec.lists())
+            )?;
         }
         return Ok("skim heatmap");
     }
@@ -1692,6 +1872,15 @@ mod tests {
         Unavailable,
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StubStop {
+        NotRepository,
+        Root,
+        Prefix,
+        Fetch,
+        GitMissing,
+    }
+
     /// Stub `GitDataSource`: `fetch_commits` returns `commits`, the
     /// configured count of malformed records and `cut_oldest`;
     /// `list_tracked_files` follows `tracked`; `detect_shallow_clone`
@@ -1704,6 +1893,9 @@ mod tests {
         counts: Option<git_source::HeadCounts>,
         count_calls: std::cell::RefCell<Vec<(String, Option<String>)>>,
         blob_calls: std::cell::Cell<usize>,
+        fetch_calls: std::cell::Cell<usize>,
+        history_count_calls: std::cell::Cell<usize>,
+        stop: Option<StubStop>,
         shallow: bool,
     }
 
@@ -1718,6 +1910,9 @@ mod tests {
                 counts: Some(Vec::new()),
                 count_calls: Default::default(),
                 blob_calls: Default::default(),
+                fetch_calls: Default::default(),
+                history_count_calls: Default::default(),
+                stop: None,
                 shallow: false,
             }
         }
@@ -1742,18 +1937,30 @@ mod tests {
 
     impl GitDataSource for StubSource {
         fn is_git_repo(&self) -> bool {
-            true
+            self.stop != Some(StubStop::NotRepository)
         }
         fn get_repo_root(&self) -> anyhow::Result<String> {
+            anyhow::ensure!(self.stop != Some(StubStop::Root), "simulated root failure");
             Ok("/stub/repo".to_string())
         }
         fn detect_shallow_clone(&self) -> bool {
             self.shallow
         }
         fn fetch_commit_count_since(&self, _n: usize) -> anyhow::Result<Option<u64>> {
+            self.history_count_calls
+                .set(self.history_count_calls.get() + 1);
             Ok(None)
         }
         fn fetch_commits(&self, _config: &HeatmapConfig) -> anyhow::Result<git_source::ParsedLog> {
+            self.fetch_calls.set(self.fetch_calls.get() + 1);
+            anyhow::ensure!(
+                self.stop != Some(StubStop::Fetch),
+                "simulated fetch failure"
+            );
+            anyhow::ensure!(
+                self.stop != Some(StubStop::GitMissing),
+                "git is not in PATH"
+            );
             Ok(git_source::ParsedLog {
                 commits: self.commits.clone(),
                 malformed: self.malformed,
@@ -1792,6 +1999,10 @@ mod tests {
             None
         }
         fn show_prefix(&self) -> anyhow::Result<String> {
+            anyhow::ensure!(
+                self.stop != Some(StubStop::Prefix),
+                "simulated prefix failure"
+            );
             Ok(String::new())
         }
         fn off_tree_target(
@@ -1802,6 +2013,376 @@ mod tests {
         ) -> git_source::OffTreeTarget {
             git_source::OffTreeTarget::InHistory
         }
+    }
+
+    fn prepare(source: &StubSource, args: HeatmapArgs) -> anyhow::Result<Option<PreparedCommits>> {
+        prepare_commits(source, args, FailedPaths::new(), &mut |_| {})
+    }
+
+    fn card_args(files: &[&str]) -> HeatmapArgs {
+        HeatmapArgs {
+            files: Some(CardArg::list(files.iter().map(|path| (*path).to_owned()))),
+            ..HeatmapArgs::default()
+        }
+    }
+
+    fn no_repo_failure(index: usize, path: &str) -> (String, CardFailure) {
+        (
+            path.into(),
+            CardFailure {
+                index,
+                arg: DisplayText::whole(path),
+                error: TargetError::NoRepository(DisplayText::whole(path)),
+            },
+        )
+    }
+
+    #[test]
+    fn test_folder_git_failure_is_bounded_once_for_each_argument() {
+        let input = format!("\u{1b}{}\nsecond line", "a".repeat(90));
+        let miss = FolderMiss::from(NoToplevel::Git(input));
+        let expected_detail = format!("\u{fffd}{}...", "a".repeat(68));
+        let expected_message = format!("git rev-parse --show-toplevel failed: {expected_detail}");
+        for arg in ["some/first", "some/second"] {
+            assert_eq!(
+                miss.for_arg(arg).to_string(),
+                format!("'{arg}': {expected_message}")
+            );
+        }
+    }
+
+    #[test]
+    fn test_runner_error_keeps_whole_filtered_text_without_a_git_prefix() {
+        let body = "message ".repeat(12);
+        let miss = FolderMiss::from(NoToplevel::Runner(format!("{body}\nsecond line")));
+        let mut failures = FailedPaths::new();
+        record_failure(
+            &mut failures,
+            "path".into(),
+            &CardArg::list(["path".into()])[0],
+            miss.for_arg("path"),
+        );
+        let mut stderr = Vec::new();
+        let prepared = prepare_commits(
+            &StubSource::with_malformed(0),
+            card_args(&["src/main.rs"]),
+            failures,
+            &mut |line| stderr.push(line.to_owned()),
+        )
+        .unwrap()
+        .unwrap();
+
+        let message = format!("'path': {body}\u{fffd}second line");
+        assert_eq!(stderr, [format!("skim heatmap: {message}")]);
+        let value = serde_json::to_value(&prepared.card_failures).unwrap();
+        assert_eq!(value[0]["message"], message);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a card gate must report at least one failure")]
+    fn test_empty_card_gate_requires_a_failure() {
+        let _ = prepare(&StubSource::with_malformed(0), card_args(&[]));
+    }
+
+    #[test]
+    fn test_head_rejection_keeps_the_failed_card_argument() {
+        let source = StubSource::with_malformed(0);
+        let p = prepare(
+            &source,
+            card_args(&["../outside.rs", "./src", "src/main.rs"]),
+        )
+        .unwrap()
+        .expect("one card passed");
+        let failures = serde_json::to_value(&p.card_failures).unwrap();
+        assert_eq!(
+            failures[1],
+            serde_json::json!({
+                "index": 1,
+                "arg": "./src",
+                "kind": "folder",
+                "message": "'src' is a folder; a card takes one file"
+            })
+        );
+        assert!(matches!(p.config.targets, FileTargets::Cards(paths) if paths == ["src/main.rs"]));
+    }
+
+    #[test]
+    fn test_ready_card_run_writes_pending_failures_in_argument_order() {
+        let mut pending =
+            FailedPaths::from([no_repo_failure(2, "other"), no_repo_failure(0, "first")]);
+        // Assign indices in map order so this input always needs a sort.
+        let args: Vec<_> = pending
+            .values_mut()
+            .zip([2, 0])
+            .map(|(failure, index)| {
+                failure.index = index;
+                failure.arg.to_string()
+            })
+            .collect();
+        let mut lines = Vec::new();
+        let p = prepare_commits(
+            &StubSource::with_malformed(0),
+            card_args(&["src/main.rs"]),
+            pending,
+            &mut |line| lines.push(line.to_owned()),
+        )
+        .unwrap()
+        .expect("one card passed");
+
+        assert_eq!(
+            lines,
+            [
+                format!("skim heatmap: '{}' is in no git repository", args[1]),
+                format!("skim heatmap: '{}' is in no git repository", args[0]),
+            ]
+        );
+        let indices: Vec<_> = p
+            .card_failures
+            .iter()
+            .map(|failure| failure.index)
+            .collect();
+        assert_eq!(indices, [0, 2]);
+    }
+
+    #[test]
+    fn test_card_failures_print_before_each_stop() {
+        for (stop, reason) in [
+            (Some(StubStop::NotRepository), "Not a git repository"),
+            (Some(StubStop::Root), "simulated root failure"),
+            (Some(StubStop::Prefix), "simulated prefix failure"),
+            (
+                Some(StubStop::Fetch),
+                "failed to fetch git log: simulated fetch failure",
+            ),
+            (Some(StubStop::GitMissing), "git is not in PATH"),
+            (None, "No commits found in repository"),
+        ] {
+            let mut source = StubSource {
+                stop,
+                ..StubSource::with_malformed(1)
+            };
+            if stop.is_none() {
+                source.commits.clear();
+            }
+            let pending =
+                FailedPaths::from([no_repo_failure(2, "other"), no_repo_failure(0, "first")]);
+            let mut lines = Vec::new();
+            let result =
+                prepare_commits(&source, card_args(&["src/main.rs"]), pending, &mut |line| {
+                    lines.push(line.to_owned())
+                });
+            let mut expected = vec![
+                "skim heatmap: 'first' is in no git repository".to_owned(),
+                "skim heatmap: 'other' is in no git repository".to_owned(),
+            ];
+            if stop.is_none() {
+                expected.push("skim heatmap: Skipped 1 malformed git log record.".into());
+            }
+            expected.push(format!("skim heatmap: {reason}"));
+            assert_eq!(lines, expected, "{reason}");
+            assert!(result.unwrap().is_none(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn test_card_failures_print_before_a_propagated_error() {
+        let args = HeatmapArgs {
+            window_preset: Some("invalid".into()),
+            ..card_args(&["src/main.rs"])
+        };
+        let mut lines = Vec::new();
+        let result = prepare_commits(
+            &StubSource::with_malformed(0),
+            args,
+            FailedPaths::from([no_repo_failure(0, "first")]),
+            &mut |line| lines.push(line.to_owned()),
+        );
+
+        assert_eq!(lines, ["skim heatmap: 'first' is in no git repository"]);
+        let error = result.err().expect("the config error propagates");
+        assert_eq!(
+            error.to_string(),
+            "--window must be one of sprint, month, quarter, half, year, all; got: invalid"
+        );
+    }
+
+    fn run_stub_cards(
+        source: &StubSource,
+        files: &[&str],
+        analytics: &crate::analytics::AnalyticsConfig,
+    ) -> (ExitCode, String) {
+        let mut out = Vec::new();
+        let exit = run_with_source(
+            source,
+            card_args(files),
+            FailedPaths::new(),
+            analytics,
+            &mut out,
+        )
+        .unwrap();
+        (exit, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn test_card_run_failing_in_step_1b_reads_no_history() {
+        let source = StubSource::with_malformed(0);
+        let (exit, text) = run_stub_cards(
+            &source,
+            &["../outside.rs"],
+            &crate::analytics::AnalyticsConfig::from_process(true, None),
+        );
+
+        assert_eq!(source.fetch_calls.get(), 0, "commit fetch calls");
+        assert_eq!(source.history_count_calls.get(), 0, "commit count calls");
+        assert!(source.count_calls.borrow().is_empty(), "HEAD count calls");
+        assert_eq!(exit, ExitCode::FAILURE);
+        assert!(text.is_empty(), "{text:?}");
+    }
+
+    #[test]
+    fn test_card_run_keeps_one_failed_head_read_and_warning_order() {
+        let source = StubSource {
+            counts: None,
+            ..StubSource::with_malformed(1)
+        };
+        let p = prepare(&source, card_args(&["src/main.rs"]))
+            .unwrap()
+            .expect("card view");
+
+        assert_eq!(source.count_calls.borrow().len(), 1);
+        assert!(p.head.is_none());
+        assert_eq!(
+            p.warnings,
+            ["Skipped 1 malformed git log record.", HEAD_UNAVAILABLE]
+        );
+        assert!(
+            matches!(&p.config.targets, FileTargets::Cards(paths) if paths == &["src/main.rs"])
+        );
+        assert_eq!(p.commits.len(), 1);
+    }
+
+    #[test]
+    fn test_mixed_card_run_exits_1_and_writes_the_card() {
+        let (exit, text) = run_stub_cards(
+            &StubSource::with_malformed(0),
+            &["src/main.rs", "../outside.rs"],
+            &crate::analytics::AnalyticsConfig::from_process(true, None),
+        );
+
+        assert_eq!(exit, ExitCode::FAILURE);
+        assert!(text.contains("src/main.rs: 1 commit"), "{text:?}");
+    }
+
+    fn wait_for_analytics_child(
+        child: &mut std::process::Child,
+        polls: u32,
+    ) -> io::Result<std::process::ExitStatus> {
+        fn poll(
+            child: &mut std::process::Child,
+            polls: u32,
+        ) -> io::Result<Option<std::process::ExitStatus>> {
+            for _ in 0..polls {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(Some(status));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            child.try_wait()
+        }
+
+        if let Some(status) = poll(child, polls)? {
+            return Ok(status);
+        }
+        child.kill()?;
+        let message = if poll(child, 100)?.is_some() {
+            "heatmap analytics child did not exit before the deadline; stopped it"
+        } else {
+            "heatmap analytics child did not exit before the deadline or after kill"
+        };
+        Err(io::Error::new(io::ErrorKind::TimedOut, message))
+    }
+
+    #[test]
+    fn test_analytics_child_timeout_stops_the_child() {
+        const CHILD: &str = "SKIM_TEST_HEATMAP_WAIT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cmd::heatmap::tests::test_analytics_child_timeout_stops_the_child",
+            ])
+            .env(CHILD, "1")
+            .spawn()
+            .unwrap();
+
+        let result = wait_for_analytics_child(&mut child, 0);
+        let status = child.try_wait().unwrap();
+        if status.is_none() {
+            child.kill().unwrap();
+            wait_for_analytics_child(&mut child, 100).expect("reap the test child");
+        }
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            status.is_some_and(|status| !status.success()),
+            "the child must stop on timeout"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_card_analytics_records_only_runs_with_output() {
+        // Set the database path in a child process, not in the shared test environment.
+        const CHILD_DB: &str = "SKIM_TEST_HEATMAP_ANALYTICS_DB";
+        if let Some(path) = std::env::var_os(CHILD_DB) {
+            let source = StubSource::with_malformed(0);
+            let analytics = crate::analytics::AnalyticsConfig::from_process(false, None);
+            let (exit, _) = run_stub_cards(&source, &["src/main.rs", "../outside.rs"], &analytics);
+            assert_eq!(exit, ExitCode::FAILURE);
+            crate::analytics::flush_pending();
+
+            let db = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let recorded = || -> (usize, String) {
+                db.query_row(
+                    "SELECT COUNT(*), MIN(original_cmd) FROM token_savings",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+            };
+            assert_eq!(recorded(), (1, "skim heatmap".into()));
+            let (exit, _) = run_stub_cards(&source, &["../outside.rs"], &analytics);
+            assert_eq!(exit, ExitCode::FAILURE);
+            crate::analytics::flush_pending();
+            assert_eq!(recorded(), (1, "skim heatmap".into()));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("analytics.db");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cmd::heatmap::tests::test_card_analytics_records_only_runs_with_output",
+            ])
+            .env(CHILD_DB, &db)
+            .env("SKIM_ANALYTICS_DB", &db)
+            .env_remove("SKIM_DISABLE_ANALYTICS")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("start the heatmap analytics child");
+        // Allow up to 3000 polls at 10 ms each on a slow test runner.
+        let status = wait_for_analytics_child(&mut child, 3000)
+            .expect("wait for the heatmap analytics child");
+        assert!(status.success(), "heatmap analytics child: {status}");
+        assert!(db.is_file(), "the child must run the named test");
     }
 
     #[test]
@@ -1820,7 +2401,7 @@ mod tests {
             ]),
             ..StubSource::with_malformed(0)
         };
-        let prepared = prepare_commits(
+        let prepared = prepare(
             &source,
             HeatmapArgs {
                 path: Some("src".into()),
@@ -1852,7 +2433,7 @@ mod tests {
                 counts: None,
                 ..StubSource::with_malformed(0)
             };
-            let prepared = prepare_commits(&source, HeatmapArgs::default())
+            let prepared = prepare(&source, HeatmapArgs::default())
                 .unwrap()
                 .expect("the run continues");
             assert_eq!(source.count_calls.borrow().len(), count_calls);
@@ -1873,7 +2454,7 @@ mod tests {
     #[test]
     fn test_prepare_commits_adds_one_warning_with_malformed_count() {
         let source = StubSource::with_malformed(3);
-        let prepared = prepare_commits(&source, HeatmapArgs::default())
+        let prepared = prepare(&source, HeatmapArgs::default())
             .unwrap()
             .expect("one good commit remains");
         assert_eq!(
@@ -1886,7 +2467,7 @@ mod tests {
     #[test]
     fn test_prepare_commits_uses_the_singular_noun_for_one_malformed_record() {
         let source = StubSource::with_malformed(1);
-        let prepared = prepare_commits(&source, HeatmapArgs::default())
+        let prepared = prepare(&source, HeatmapArgs::default())
             .unwrap()
             .expect("one good commit remains");
         assert_eq!(
@@ -1912,7 +2493,7 @@ mod tests {
     #[test]
     fn test_prepare_commits_no_malformed_warning_when_count_is_zero() {
         let source = StubSource::with_malformed(0);
-        let prepared = prepare_commits(&source, HeatmapArgs::default())
+        let prepared = prepare(&source, HeatmapArgs::default())
             .unwrap()
             .expect("one good commit remains");
         assert!(malformed_warnings(&prepared).is_empty());
@@ -1932,7 +2513,7 @@ mod tests {
             cut_oldest: Some(1_700_000_000),
             ..StubSource::with_malformed(0)
         };
-        let prepared = prepare_commits(&source, HeatmapArgs::default())
+        let prepared = prepare(&source, HeatmapArgs::default())
             .unwrap()
             .expect("one good commit remains");
         assert_eq!(
@@ -1946,7 +2527,7 @@ mod tests {
 
     #[test]
     fn test_prepare_commits_no_output_limit_warning_for_full_output() {
-        let prepared = prepare_commits(&StubSource::with_malformed(0), HeatmapArgs::default())
+        let prepared = prepare(&StubSource::with_malformed(0), HeatmapArgs::default())
             .unwrap()
             .expect("one good commit remains");
         assert!(cut_warnings(&prepared).is_empty());
@@ -1974,9 +2555,7 @@ mod tests {
             window_preset: Some("all".to_string()),
             ..HeatmapArgs::default()
         };
-        let p = prepare_commits(&source, args)
-            .unwrap()
-            .expect("the run continues");
+        let p = prepare(&source, args).unwrap().expect("the run continues");
         let mut result = compute_heatmap(
             &p.commits,
             &p.config,
@@ -2034,7 +2613,7 @@ mod tests {
             tracked,
             ..StubSource::with_malformed(0)
         };
-        let p = prepare_commits(&source, HeatmapArgs::default())
+        let p = prepare(&source, HeatmapArgs::default())
             .unwrap()
             .expect("the run continues");
         let result = compute_heatmap(
@@ -2112,7 +2691,7 @@ mod tests {
             commits,
             ..StubSource::with_malformed(0)
         };
-        let p = prepare_commits(&source, HeatmapArgs::default())
+        let p = prepare(&source, HeatmapArgs::default())
             .unwrap()
             .expect("the run continues");
         compute_heatmap(
@@ -2175,7 +2754,7 @@ mod tests {
             commits,
             ..StubSource::with_malformed(0)
         };
-        let p = prepare_commits(&source, args).unwrap().expect("card view");
+        let p = prepare(&source, args).unwrap().expect("card view");
         let caps = view::ViewSpec::from_config(&p.config).lists();
         let FileTargets::Cards(paths) = &p.config.targets else {
             panic!("expected file targets");
@@ -2209,9 +2788,9 @@ mod tests {
         let (result, _, _) = card_view(
             vec![stub_commit(0, &files), stub_commit(1, &files)],
             HeatmapArgs {
-                files: ["src/f4.rs", "src/f2.rs", "src/f1.rs", "src/f3.rs"]
-                    .map(String::from)
-                    .into(),
+                files: Some(CardArg::list(
+                    ["src/f4.rs", "src/f2.rs", "src/f1.rs", "src/f3.rs"].map(String::from),
+                )),
                 ..HeatmapArgs::default()
             },
         );
@@ -2250,9 +2829,9 @@ mod tests {
         let (result, _, _) = card_view(
             vec![stub_commit(0, &files), stub_commit(1, &["src/solo.rs"])],
             HeatmapArgs {
-                files: ["src/solo.rs", "a.rs", "b.rs", "c.rs", "d.rs", "src/f0.rs"]
-                    .map(String::from)
-                    .into(),
+                files: Some(CardArg::list(
+                    ["src/solo.rs", "a.rs", "b.rs", "c.rs", "d.rs", "src/f0.rs"].map(String::from),
+                )),
                 ..HeatmapArgs::default()
             },
         );
@@ -2269,7 +2848,7 @@ mod tests {
                 stub_commit(1, &["package-lock.json"]),
             ],
             HeatmapArgs {
-                files: vec!["package-lock.json".into()],
+                files: Some(CardArg::list(["package-lock.json".into()])),
                 ..HeatmapArgs::default()
             },
         );
@@ -2296,7 +2875,7 @@ mod tests {
         let (result, cards, caps) = card_view(
             commits,
             HeatmapArgs {
-                files: vec!["src/core.rs".into()],
+                files: Some(CardArg::list(["src/core.rs".into()])),
                 ..HeatmapArgs::default()
             },
         );
@@ -2319,7 +2898,7 @@ mod tests {
             card_view(
                 commits.clone(),
                 HeatmapArgs {
-                    files: files.iter().map(|f| f.to_string()).collect(),
+                    files: Some(CardArg::list(files.iter().copied().map(String::from))),
                     ..HeatmapArgs::default()
                 },
             )
@@ -2342,7 +2921,7 @@ mod tests {
         let (result, cards, caps) = card_view(
             vec![stub_commit(0, &["package-lock.json"])],
             HeatmapArgs {
-                files: vec!["package-lock.json".into()],
+                files: Some(CardArg::list(["package-lock.json".into()])),
                 no_exclude: true,
                 ..HeatmapArgs::default()
             },
@@ -2363,7 +2942,7 @@ mod tests {
         let (result, cards, caps) = card_view(
             vec![stub_commit(0, &["src/core.rs", "src/extra.rs"])],
             HeatmapArgs {
-                files: vec!["src/extra.rs".into()],
+                files: Some(CardArg::list(["src/extra.rs".into()])),
                 extra_excludes: vec![globset::Glob::new("src/extra.rs").unwrap()],
                 ..HeatmapArgs::default()
             },
@@ -2380,7 +2959,7 @@ mod tests {
     #[test]
     fn test_view_spec_reads_top_only_when_it_was_given() {
         let spec_of = |args: HeatmapArgs| {
-            let p = prepare_commits(&StubSource::with_malformed(0), args)
+            let p = prepare(&StubSource::with_malformed(0), args)
                 .unwrap()
                 .expect("the run continues");
             view::ViewSpec::from_config(&p.config)
@@ -2417,7 +2996,7 @@ mod tests {
                 path: Some(path.to_string()),
                 ..HeatmapArgs::default()
             };
-            let p = prepare_commits(&StubSource::with_malformed(0), args)
+            let p = prepare(&StubSource::with_malformed(0), args)
                 .unwrap()
                 .expect("the run continues");
             view::ViewSpec::from_config(&p.config).include_docs
@@ -2463,6 +3042,7 @@ mod tests {
         let exit = run_with_source(
             &source,
             args,
+            FailedPaths::new(),
             &crate::analytics::AnalyticsConfig::from_process(true, None),
             &mut out,
         )
