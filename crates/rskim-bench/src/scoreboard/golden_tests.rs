@@ -1069,14 +1069,41 @@ fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
     use graph::GraphAnswer;
 
     type EntryStatus = (&'static str, bool, i32);
-    let tables: &[(&str, &[EntryStatus])] = &[(
-        include_str!("../../scoreboard/golden/skim.toml"),
-        &[
-            ("skim-G11", true, 0),
-            ("skim-G12", true, 0),
-            ("skim-G13", false, 0),
-        ],
-    )];
+    let tables: &[(&str, &[EntryStatus])] = &[
+        (
+            include_str!("../../scoreboard/golden/skim.toml"),
+            &[
+                ("skim-G11", true, 0),
+                ("skim-G12", true, 0),
+                ("skim-G13", false, 0),
+            ],
+        ),
+        (
+            include_str!("../../scoreboard/golden/ripgrep.toml"),
+            &[
+                ("ripgrep-G11", true, 0),
+                ("ripgrep-G12", true, 0),
+                ("ripgrep-G13", true, 0),
+            ],
+        ),
+        (
+            include_str!("../../scoreboard/golden/flask.toml"),
+            &[
+                ("flask-G11", true, 0),
+                ("flask-G12", true, 0),
+                ("flask-G13", true, 0),
+                ("flask-G15", true, 0),
+            ],
+        ),
+        (
+            include_str!("../../scoreboard/golden/zod.toml"),
+            &[
+                ("zod-G11", false, 0),
+                ("zod-G12", false, 0),
+                ("zod-G13", false, 0),
+            ],
+        ),
+    ];
     for (raw, expected) in tables {
         let table = golden(raw);
         let impact: Vec<_> = table
