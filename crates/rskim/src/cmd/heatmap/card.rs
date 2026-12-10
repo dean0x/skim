@@ -17,7 +17,7 @@ use super::excludes::{ExcludeReason, Excludes};
 use super::git_source::{HeadTree, OffTreeTarget};
 use super::metrics::{is_large_commit, without_quotes};
 use super::noise;
-use super::types::{CommitInfo, Count, CouplingEntry, FileMetrics, HeatmapResult};
+use super::types::{CardArg, CommitInfo, Count, CouplingEntry, FileMetrics, HeatmapResult};
 use super::view::{ListCaps, Section};
 use super::window::format_epoch;
 
@@ -131,28 +131,50 @@ impl Card {
 // Path arguments
 // ============================================================================
 
+/// Text that is safe to show on one diagnostic line or in decoded JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct DisplayText(String);
+
+impl DisplayText {
+    /// Replace unsafe characters without removing any text.
+    #[must_use]
+    pub(super) fn whole(text: &str) -> Self {
+        Self(shown_path(text))
+    }
+}
+
+impl std::fmt::Display for DisplayText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Why a file argument gives no card. `Outside`, `Root`, `NoRepository` and
 /// `Git` hold the argument as typed. The other kinds hold the repo-relative
 /// path. Each path is filtered for the terminal before it is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TargetError {
     /// The path is not below the repository root, by text.
-    Outside(String),
+    Outside(DisplayText),
     /// The path is the repository root itself.
-    Root(String),
+    Root(DisplayText),
     /// No repository holds the path.
-    NoRepository(String),
+    NoRepository(DisplayText),
     /// Git could not report the root for the folder of this path.
-    Git { path: String, message: String },
+    Git {
+        path: DisplayText,
+        message: DisplayText,
+    },
     /// The path is a folder: at HEAD, or on disk.
-    Folder(String),
+    Folder(DisplayText),
     /// The path is in no commit of HEAD or its history. `on_disk` is true
     /// when the disk has an entry at the path. `hint` is the one tracked
     /// path that is nearest by spelling, if any.
     NotCommitted {
-        path: String,
+        path: DisplayText,
         on_disk: bool,
-        hint: Option<String>,
+        hint: Option<DisplayText>,
     },
 }
 
@@ -205,46 +227,47 @@ impl std::error::Error for TargetError {}
 #[derive(Debug)]
 pub(crate) struct CardFailure {
     pub(crate) index: usize,
-    pub(crate) arg: String,
+    pub(crate) arg: DisplayText,
     pub(crate) error: TargetError,
 }
 
 impl Serialize for CardFailure {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let message = self.error.to_string();
-        debug_assert!(!message.chars().any(is_unsafe_char));
         let mut entry = serializer.serialize_struct("CardFailure", 4)?;
         entry.serialize_field("index", &self.index)?;
-        entry.serialize_field("arg", &shown_path(&self.arg))?;
+        entry.serialize_field("arg", &self.arg)?;
         entry.serialize_field("kind", self.error.kind())?;
-        entry.serialize_field("message", &message)?;
+        entry.serialize_field("message", &self.error.to_string())?;
         entry.end()
     }
 }
 
-/// Filter and cut the first line of the diagnostic, before adding any Skim prefix.
-pub(crate) fn git_detail(message: &str) -> String {
-    sanitize(
-        message.lines().next().unwrap_or_default(),
+/// Filter and cut the first line of Git stderr. Keep the prefix whole.
+#[must_use]
+pub(super) fn git_detail(stderr: &str) -> DisplayText {
+    let detail = sanitize(
+        stderr.lines().next().unwrap_or_default(),
         CARD_TEXT_MAX_CHARS,
-    )
+    );
+    DisplayText(format!("git rev-parse --show-toplevel failed: {detail}"))
 }
 
 /// The largest spelling distance for a "did you mean" hint.
 const HINT_MAX_EDITS: usize = 2;
 
-/// Keep file targets at HEAD or in its history. Record all other targets by
-/// their input position, so a typo cannot read as "not in history window".
+/// Keep file targets at HEAD or in its history. Pair each refusal with the
+/// original argument, so a typo cannot read as "not in history window".
 /// For a shallow clone, the caller lets uncertain paths pass because it
 /// cannot see the full history. It still refuses a folder.
-pub(crate) fn check_targets(
-    targets: &[String],
+pub(crate) fn check_targets<'a>(
+    args: &'a [CardArg],
     tree: &HeadTree,
     off_tree: impl Fn(&str) -> OffTreeTarget,
-) -> (Vec<String>, Vec<(usize, TargetError)>) {
-    let mut passed = Vec::with_capacity(targets.len());
+) -> (Vec<String>, Vec<(&'a CardArg, TargetError)>) {
+    let mut passed = Vec::with_capacity(args.len());
     let mut failed = Vec::new();
-    for (pos, target) in targets.iter().enumerate() {
+    for arg in args {
+        let target = &arg.path;
         let forms = [git_quoted(target, true), git_quoted(target, false)];
         if forms.iter().any(|form| tree.contains_key(form)) {
             passed.push(target.clone());
@@ -256,7 +279,7 @@ pub(crate) fn check_targets(
         } else {
             off_tree(target)
         };
-        let shown = || shown_path(target);
+        let shown = || DisplayText::whole(target);
         let error = match status {
             OffTreeTarget::InHistory => {
                 passed.push(target.clone());
@@ -266,10 +289,10 @@ pub(crate) fn check_targets(
             OffTreeTarget::OnDisk | OffTreeTarget::Missing => TargetError::NotCommitted {
                 path: shown(),
                 on_disk: matches!(status, OffTreeTarget::OnDisk),
-                hint: nearest_path(target, tree).map(|hint| shown_path(&hint)),
+                hint: nearest_path(target, tree).map(DisplayText::whole),
             },
         };
-        failed.push((pos, error));
+        failed.push((arg, error));
     }
     (passed, failed)
 }
@@ -277,7 +300,7 @@ pub(crate) fn check_targets(
 /// The one tracked path within [`HINT_MAX_EDITS`] of `target`, or `None`
 /// when no path or several paths are that near. A quoted key (a name with
 /// bytes that git quotes) is never a hint.
-fn nearest_path(target: &str, tree: &HeadTree) -> Option<String> {
+fn nearest_path<'a>(target: &str, tree: &'a HeadTree) -> Option<&'a str> {
     let target_len = target.chars().count();
     let mut best: Option<(usize, &str)> = None;
     let mut tied = false;
@@ -298,7 +321,7 @@ fn nearest_path(target: &str, tree: &HeadTree) -> Option<String> {
             }
         }
     }
-    best.filter(|_| !tied).map(|(_, key)| key.to_string())
+    best.filter(|_| !tied).map(|(_, key)| key)
 }
 
 /// Map the file argument `arg` to a repo-relative path, by text only.
@@ -350,7 +373,7 @@ pub(crate) fn target_key(arg: &str, base: &str, prefix: &str) -> String {
 /// argument as the user typed it.
 pub(crate) fn target_below(path: &str, repo_root: &str, arg: &str) -> Result<String, TargetError> {
     let relative = root_relative(path, repo_root);
-    let shown = || shown_path(arg);
+    let shown = || DisplayText::whole(arg);
     if !crate::cmd::is_repo_relative_safe(Path::new(&relative)) {
         return Err(TargetError::Outside(shown()));
     }
@@ -844,11 +867,13 @@ mod tests {
         );
         assert_eq!(
             target_below("/elsewhere/x.rs", ROOT, "../../elsewhere/x.rs"),
-            Err(TargetError::Outside("../../elsewhere/x.rs".to_string()))
+            Err(TargetError::Outside(DisplayText::whole(
+                "../../elsewhere/x.rs"
+            )))
         );
         assert_eq!(
             target_below("/work/repo", ROOT, "../repo"),
-            Err(TargetError::Root("../repo".to_string()))
+            Err(TargetError::Root(DisplayText::whole("../repo")))
         );
     }
 
@@ -872,7 +897,8 @@ mod tests {
             "src/b.rs",
             "\"caf\\303\\251.rs\"",
         ]);
-        let (_, failed) = check_targets(&[target.to_string()], &tree, |_| off_tree);
+        let args = CardArg::list([target.to_owned()]);
+        let (_, failed) = check_targets(&args, &tree, |_| off_tree);
         failed
             .into_iter()
             .next()
@@ -881,9 +907,9 @@ mod tests {
 
     fn not_committed(path: &str, on_disk: bool, hint: Option<&str>) -> Result<(), TargetError> {
         Err(TargetError::NotCommitted {
-            path: path.to_string(),
+            path: DisplayText::whole(path),
             on_disk,
-            hint: hint.map(str::to_string),
+            hint: hint.map(DisplayText::whole),
         })
     }
 
@@ -907,11 +933,11 @@ mod tests {
         // A folder at HEAD is found from the tree, before any disk check.
         assert_eq!(
             check("scripts", OffTreeTarget::InHistory),
-            Err(TargetError::Folder("scripts".to_string()))
+            Err(TargetError::Folder(DisplayText::whole("scripts")))
         );
         assert_eq!(
             check("build", OffTreeTarget::Folder),
-            Err(TargetError::Folder("build".to_string()))
+            Err(TargetError::Folder(DisplayText::whole("build")))
         );
         assert_eq!(
             check("notes.txt", OffTreeTarget::OnDisk)
@@ -970,9 +996,9 @@ mod tests {
     #[test]
     fn test_check_targets_keeps_all_passes_and_failures_in_order() {
         let tree = head_tree(&["src/a.rs"]);
-        let targets = ["x.rs", "src/a.rs", "y", "old.rs"].map(str::to_owned);
+        let args = CardArg::list(["x.rs", "src/a.rs", "y", "old.rs"].map(str::to_owned));
         let probes = std::cell::RefCell::new(Vec::new());
-        let (passed, failed) = check_targets(&targets, &tree, |path| {
+        let (passed, failed) = check_targets(&args, &tree, |path| {
             probes.borrow_mut().push(path.to_owned());
             match path {
                 "x.rs" => OffTreeTarget::OnDisk,
@@ -986,27 +1012,29 @@ mod tests {
             failed,
             [
                 (
-                    0,
+                    &args[0],
                     TargetError::NotCommitted {
-                        path: "x.rs".into(),
+                        path: DisplayText::whole("x.rs"),
                         on_disk: true,
                         hint: None
                     }
                 ),
-                (2, TargetError::Folder("y".into())),
+                (&args[2], TargetError::Folder(DisplayText::whole("y"))),
             ]
         );
     }
 
     #[test]
     fn test_git_detail_is_filtered_cut_and_one_line() {
+        let prefix = "git rev-parse --show-toplevel failed: ";
         assert_eq!(
-            git_detail("\u{1b}\u{202e}first line\nsecond line"),
-            "\u{fffd}\u{fffd}first line"
+            git_detail("\u{1b}\u{202e}first line\nsecond line").to_string(),
+            format!("{prefix}\u{fffd}\u{fffd}first line")
         );
         let first = "é".repeat(67);
         let input = format!("\u{1b}\u{202e}{first}long\nsecond line");
-        let detail = git_detail(&input);
+        let message = git_detail(&input).to_string();
+        let detail = message.strip_prefix(prefix).unwrap();
         assert_eq!(detail, format!("\u{fffd}\u{fffd}{first}..."));
         assert_eq!(detail.chars().count(), 72);
     }
@@ -1044,11 +1072,20 @@ mod tests {
                 "is on disk but in no commit of HEAD or its history",
             ),
         ] {
-            let err = first_target_error(&path, &tree, off_tree);
-            assert_eq!(
-                err,
-                format!("'{shown}' {text}; did you mean '{shown_hint}'?")
-            );
+            let args = CardArg::list([path.clone()]);
+            let (_, mut failed) = check_targets(&args, &tree, |_| off_tree);
+            let (arg, error) = failed.pop().expect("one error");
+            let failure = CardFailure {
+                index: arg.index,
+                arg: DisplayText::whole(&arg.typed),
+                error,
+            };
+            let message = format!("'{shown}' {text}; did you mean '{shown_hint}'?");
+            assert_eq!(failure.error.to_string(), message);
+            let json: serde_json::Value =
+                serde_json::from_str(&serde_json::to_string(&failure).unwrap()).unwrap();
+            assert_eq!(json["arg"], shown);
+            assert_eq!(json["message"], message);
         }
         assert_eq!(
             first_target_error(&path, &tree, OffTreeTarget::Folder),
@@ -1067,7 +1104,8 @@ mod tests {
     }
 
     fn first_target_error(path: &str, tree: &HeadTree, off_tree: OffTreeTarget) -> String {
-        let (_, failed) = check_targets(&[path.into()], tree, |_| off_tree);
+        let args = CardArg::list([path.into()]);
+        let (_, failed) = check_targets(&args, tree, |_| off_tree);
         let [(_, error)] = &failed[..] else {
             panic!("expected one error, got {failed:?}");
         };

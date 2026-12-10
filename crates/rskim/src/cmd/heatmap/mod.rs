@@ -30,7 +30,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::analytics::{CommandType, RecordingContext};
 
 use args::{parse_args, print_help};
-use card::{CardFailure, TargetError};
+use card::{CardFailure, DisplayText, TargetError};
 use excludes::{ExcludeReason, Excludes};
 use git_source::{
     CliGitSource, GitDataSource, HeadEntry, HeadTree, NoToplevel, ParsedLog, disk_path,
@@ -99,7 +99,10 @@ pub(crate) fn run(
     raw_args.files = files;
     let git_source = source.with_original_head_objects(raw_args.map);
 
-    // Parse-time conflicts keep card failures out of the diff path.
+    debug_assert!(
+        raw_args.diff_base.is_none() || failures.is_empty(),
+        "a diff run cannot have card failures"
+    );
     if let Some(exit) = resolve_diff_files(&git_source, &mut raw_args)? {
         return Ok(exit);
     }
@@ -125,7 +128,7 @@ fn record_failure(failures: &mut FailedPaths, key: String, arg: &CardArg, error:
     }
     slot.insert_entry(CardFailure {
         index: arg.index,
-        arg: arg.typed.clone(),
+        arg: DisplayText::whole(&arg.typed),
         error,
     });
 }
@@ -210,25 +213,22 @@ fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
 /// Cache a folder's refusal without any argument text or raw Git diagnostic.
 enum FolderMiss {
     NoRepository,
-    Git(String),
+    Git(DisplayText),
 }
 
 impl From<NoToplevel> for FolderMiss {
     fn from(error: NoToplevel) -> Self {
         match error {
             NoToplevel::NoRepository => Self::NoRepository,
-            NoToplevel::Git(stderr) => Self::Git(format!(
-                "git rev-parse --show-toplevel failed: {}",
-                card::git_detail(&stderr)
-            )),
-            NoToplevel::Runner(message) => Self::Git(card::git_detail(&message)),
+            NoToplevel::Git(stderr) => Self::Git(card::git_detail(&stderr)),
+            NoToplevel::Runner(message) => Self::Git(DisplayText::whole(&message)),
         }
     }
 }
 
 impl FolderMiss {
     fn for_arg(&self, arg: &str) -> TargetError {
-        let path = card::shown_path(arg);
+        let path = DisplayText::whole(arg);
         match self {
             Self::NoRepository => TargetError::NoRepository(path),
             Self::Git(message) => TargetError::Git {
@@ -487,7 +487,13 @@ fn prepare_commits(
             write(&format!("skim heatmap: {reason}"));
             Ok(None)
         }
-        Prepared::Refused(Refusal::Gate) => Ok(None),
+        Prepared::Refused(Refusal::Gate) => {
+            debug_assert!(
+                !failures.is_empty(),
+                "a card gate must report at least one failure"
+            );
+            Ok(None)
+        }
     }
 }
 
@@ -623,18 +629,15 @@ fn prepare_steps(
         );
         (roots, head, head_warnings)
     });
-    if let (Some(card_args), FileTargets::Cards(targets), Some((_, Some(head), _))) =
-        (&card_args, &config.targets, &early_head)
-    {
-        let (passed, failed) = card::check_targets(targets, &head.tree, |path| {
+    if let (Some(card_args), Some((_, Some(head), _))) = (&card_args, &early_head) {
+        let (passed, failed) = card::check_targets(card_args, &head.tree, |path| {
             match source.off_tree_target(&repo_root, path, head.no_lazy_fetch) {
                 git_source::OffTreeTarget::Folder => git_source::OffTreeTarget::Folder,
                 _ if shallow => git_source::OffTreeTarget::InHistory,
                 other => other,
             }
         });
-        for (pos, error) in failed {
-            let arg = &card_args[pos];
+        for (arg, error) in failed {
             record_failure(
                 failures,
                 card::target_key(&arg.path, &repo_root, ""),
@@ -2028,8 +2031,8 @@ mod tests {
             path.into(),
             CardFailure {
                 index,
-                arg: path.into(),
-                error: TargetError::NoRepository(path.into()),
+                arg: DisplayText::whole(path),
+                error: TargetError::NoRepository(DisplayText::whole(path)),
             },
         )
     }
@@ -2042,19 +2045,66 @@ mod tests {
         let expected_message = format!("git rev-parse --show-toplevel failed: {expected_detail}");
         for arg in ["some/first", "some/second"] {
             assert_eq!(
-                miss.for_arg(arg),
-                TargetError::Git {
-                    path: arg.into(),
-                    message: expected_message.clone()
-                }
+                miss.for_arg(arg).to_string(),
+                format!("'{arg}': {expected_message}")
             );
         }
     }
 
     #[test]
-    fn test_runner_error_keeps_one_filtered_line_without_a_git_prefix() {
-        let miss = FolderMiss::from(NoToplevel::Runner("failed\u{1b}\nsecond line".into()));
-        assert_eq!(miss.for_arg("path").to_string(), "'path': failed\u{fffd}");
+    fn test_runner_error_keeps_whole_filtered_text_without_a_git_prefix() {
+        let body = "message ".repeat(12);
+        let miss = FolderMiss::from(NoToplevel::Runner(format!("{body}\nsecond line")));
+        let mut failures = FailedPaths::new();
+        record_failure(
+            &mut failures,
+            "path".into(),
+            &CardArg::list(["path".into()])[0],
+            miss.for_arg("path"),
+        );
+        let mut stderr = Vec::new();
+        let prepared = prepare_commits(
+            &StubSource::with_malformed(0),
+            card_args(&["src/main.rs"]),
+            failures,
+            &mut |line| stderr.push(line.to_owned()),
+        )
+        .unwrap()
+        .unwrap();
+
+        let message = format!("'path': {body}\u{fffd}second line");
+        assert_eq!(stderr, [format!("skim heatmap: {message}")]);
+        let value = serde_json::to_value(&prepared.card_failures).unwrap();
+        assert_eq!(value[0]["message"], message);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a card gate must report at least one failure")]
+    fn test_empty_card_gate_requires_a_failure() {
+        let _ = prepare(&StubSource::with_malformed(0), card_args(&[]));
+    }
+
+    #[test]
+    fn test_head_rejection_keeps_the_failed_card_argument() {
+        let source = StubSource::with_malformed(0);
+        let p = prepare(
+            &source,
+            card_args(&["../outside.rs", "./src", "src/main.rs"]),
+        )
+        .unwrap()
+        .expect("one card passed");
+        let failures = serde_json::to_value(&p.card_failures).unwrap();
+        assert_eq!(
+            failures[1],
+            serde_json::json!({
+                "index": 1,
+                "arg": "./src",
+                "kind": "folder",
+                "message": "'src' is a folder; a card takes one file"
+            })
+        );
+        assert!(matches!(p.config.targets, FileTargets::Cards(paths) if paths == ["src/main.rs"]));
     }
 
     #[test]
@@ -2186,6 +2236,64 @@ mod tests {
         assert!(text.contains("src/main.rs: 1 commit"), "{text:?}");
     }
 
+    fn wait_for_analytics_child(
+        child: &mut std::process::Child,
+        polls: u32,
+    ) -> io::Result<std::process::ExitStatus> {
+        fn poll(
+            child: &mut std::process::Child,
+            polls: u32,
+        ) -> io::Result<Option<std::process::ExitStatus>> {
+            for _ in 0..polls {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(Some(status));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            child.try_wait()
+        }
+
+        if let Some(status) = poll(child, polls)? {
+            return Ok(status);
+        }
+        child.kill()?;
+        let message = if poll(child, 100)?.is_some() {
+            "heatmap analytics child did not exit before the deadline; stopped it"
+        } else {
+            "heatmap analytics child did not exit before the deadline or after kill"
+        };
+        Err(io::Error::new(io::ErrorKind::TimedOut, message))
+    }
+
+    #[test]
+    fn test_analytics_child_timeout_stops_the_child() {
+        const CHILD: &str = "SKIM_TEST_HEATMAP_WAIT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cmd::heatmap::tests::test_analytics_child_timeout_stops_the_child",
+            ])
+            .env(CHILD, "1")
+            .spawn()
+            .unwrap();
+
+        let result = wait_for_analytics_child(&mut child, 0);
+        let status = child.try_wait().unwrap();
+        if status.is_none() {
+            child.kill().unwrap();
+            wait_for_analytics_child(&mut child, 100).expect("reap the test child");
+        }
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(
+            status.is_some_and(|status| !status.success()),
+            "the child must stop on timeout"
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn test_card_analytics_records_only_runs_with_output() {
@@ -2221,7 +2329,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("analytics.db");
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "cmd::heatmap::tests::test_card_analytics_records_only_runs_with_output",
@@ -2229,13 +2337,13 @@ mod tests {
             .env(CHILD_DB, &db)
             .env("SKIM_ANALYTICS_DB", &db)
             .env_remove("SKIM_DISABLE_ANALYTICS")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stdout)
-        );
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("start the heatmap analytics child");
+        // Allow up to 3000 polls at 10 ms each on a slow test runner.
+        let status = wait_for_analytics_child(&mut child, 3000)
+            .expect("wait for the heatmap analytics child");
+        assert!(status.success(), "heatmap analytics child: {status}");
         assert!(db.is_file(), "the child must run the named test");
     }
 

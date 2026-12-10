@@ -1400,7 +1400,7 @@ mod tests {
 
     #[test]
     fn test_json_v2_card_errors_are_last_and_absent_when_empty() {
-        use super::super::card::{CardCounts, TargetError};
+        use super::super::card::{CardCounts, DisplayText, TargetError};
 
         let result = empty_result();
         let view = build_view(&result, &DEFAULT_VIEW);
@@ -1424,8 +1424,8 @@ mod tests {
         );
         let failure = CardFailure {
             index: 1,
-            arg: "./missing.rs".into(),
-            error: TargetError::NoRepository("./missing.rs".into()),
+            arg: DisplayText::whole("./missing.rs"),
+            error: TargetError::NoRepository(DisplayText::whole("./missing.rs")),
         };
         let render = |errors| {
             serde_json::to_string(&view.to_json(
