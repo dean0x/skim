@@ -309,6 +309,8 @@ pub(in crate::cmd) enum CallSites<'a> {
     Complete {
         sites: Vec<CallSite>,
         uses: Vec<UseSite>,
+        /// Raw use count if the file exceeded its cap. In this case `uses` is empty.
+        capped_uses: Option<usize>,
         declarations: Vec<GraphDeclaration<'a>>,
         long_names: u64,
         /// Identifier occurrences under import nodes. The node cap bounds this map.
@@ -320,8 +322,6 @@ pub(in crate::cmd) enum CallSites<'a> {
     },
     /// The file exceeded its call-site cap. Do not use a partial result.
     CallCap,
-    /// The file exceeded its use-site cap. Do not use a partial result.
-    UseCap,
     /// No complete graph walk is available. Do not treat the file as empty.
     WalkCap,
 }
@@ -749,12 +749,11 @@ struct CallFrame<'tree> {
     macro_tokens: Option<MacroTokens<'tree>>,
 }
 
-struct UseLimit;
-
 struct UseRows<'a> {
     selected: Option<&'a dyn Fn(&str) -> bool>,
     definitions: HashSet<(usize, usize)>,
     limit: usize,
+    count: usize,
     rows: Vec<UseSite>,
 }
 
@@ -776,14 +775,15 @@ impl UseRows<'_> {
         })
     }
 
-    fn record(&mut self, site: Option<UseSite>) -> Result<(), UseLimit> {
-        if let Some(site) = site {
-            if self.rows.len() == self.limit {
-                return Err(UseLimit);
-            }
+    /// Count every raw site, but keep no rows after the first overflow.
+    fn record(&mut self, site: Option<UseSite>) {
+        let Some(site) = site else { return };
+        self.count += 1;
+        if self.count <= self.limit {
             self.rows.push(site);
+        } else if self.count == self.limit + 1 {
+            self.rows.clear();
         }
-        Ok(())
     }
 }
 
@@ -814,6 +814,7 @@ fn walk_call_sites<'a>(
                 .collect()
         }),
         limit: max_uses,
+        count: 0,
         rows: Vec::new(),
     };
     let cap = AstWalkConfig::default();
@@ -862,8 +863,8 @@ fn walk_call_sites<'a>(
         let macro_token = if let Some(tokens) = macro_tokens {
             let call = tokens.advance(node);
             let previous_use = tokens.pending_use.take();
-            if call.is_none() && uses.record(previous_use).is_err() {
-                return CallSites::UseCap;
+            if call.is_none() {
+                uses.record(previous_use);
             }
             call
         } else {
@@ -934,8 +935,8 @@ fn walk_call_sites<'a>(
                 .and_then(|frame| frame.macro_tokens.as_mut())
             {
                 tokens.pending_use = Some(site);
-            } else if uses.record(Some(site)).is_err() {
-                return CallSites::UseCap;
+            } else {
+                uses.record(Some(site));
             }
         }
         let frame = CallFrame {
@@ -943,20 +944,17 @@ fn walk_call_sites<'a>(
             macro_tokens: (lang == Language::Rust && node.kind() == "token_tree")
                 .then(MacroTokens::default),
         };
-        match advance_call_cursor(&mut cursor, &mut frames, frame, &mut uses) {
-            Ok(true) => {}
-            Ok(false) => {
-                return CallSites::Complete {
-                    sites,
-                    uses: uses.rows,
-                    declarations,
-                    long_names,
-                    import_names,
-                    long_import_names,
-                    syntax_error: tree.root_node().has_error(),
-                };
-            }
-            Err(UseLimit) => return CallSites::UseCap,
+        if !advance_call_cursor(&mut cursor, &mut frames, frame, &mut uses) {
+            return CallSites::Complete {
+                sites,
+                capped_uses: (uses.count > uses.limit).then_some(uses.count),
+                uses: uses.rows,
+                declarations,
+                long_names,
+                import_names,
+                long_import_names,
+                syntax_error: tree.root_node().has_error(),
+            };
         }
     }
     // A complete declaration scan must have admitted this same bounded tree.
@@ -968,26 +966,26 @@ fn advance_call_cursor<'tree>(
     frames: &mut Vec<CallFrame<'tree>>,
     frame: CallFrame<'tree>,
     uses: &mut UseRows<'_>,
-) -> Result<bool, UseLimit> {
+) -> bool {
     if cursor.goto_first_child() {
         frames.push(frame);
-        return Ok(true);
+        return true;
     }
     for _ in 0..=frames.len() {
         if cursor.goto_next_sibling() {
-            return Ok(true);
+            return true;
         }
         if !cursor.goto_parent() {
-            return Ok(false);
+            return false;
         }
         uses.record(
             frames
                 .pop()
                 .and_then(|frame| frame.macro_tokens)
                 .and_then(|tokens| tokens.pending_use),
-        )?;
+        );
     }
-    Ok(false)
+    false
 }
 
 fn pending_call<'tree>(

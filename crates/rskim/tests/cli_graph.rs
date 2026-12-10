@@ -958,6 +958,73 @@ fn impact_name_lists_uses_and_keeps_unpaged_file_counts() {
 }
 
 #[test]
+fn impact_keeps_every_hop_one_call_when_both_use_caps_drop_rows() {
+    // The CLI crate cannot import the private build limits.
+    const MAX_USES_PER_FILE: usize = 128;
+    const MAX_USES_TOTAL: usize = 512;
+    let repo = SearchRepo::new();
+    let write = |path: &str, uses: usize| {
+        repo.write(
+            path,
+            format!("fn run() {{\n{}target();\n}}\n", "target;\n".repeat(uses)),
+        );
+    };
+    write("a.rs", MAX_USES_PER_FILE + 1);
+    for i in 0..MAX_USES_TOTAL.div_ceil(MAX_USES_PER_FILE) {
+        let uses = (MAX_USES_TOTAL - i * MAX_USES_PER_FILE).min(MAX_USES_PER_FILE);
+        write(&format!("b{i:03}.rs"), uses);
+    }
+    write("c.rs", 1);
+    write("d.rs", 0);
+
+    let callers = repo
+        .graph(&["callers", "target", "--limit=1000", "--json"])
+        .json(0);
+    let run = repo.graph(&["impact", "target", "--limit=1000", "--json"]);
+    let impact = run.json(0);
+    let calls = |result: &Value| {
+        result["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| edge["hop"] == 1 && (edge["role"].is_null() || edge["role"] == "call"))
+            .map(|edge| {
+                (
+                    edge["path"].as_str().unwrap().to_owned(),
+                    edge["line"].as_u64().unwrap(),
+                    edge["column"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let files = MAX_USES_TOTAL.div_ceil(MAX_USES_PER_FILE) + 3;
+    let expected = calls(&callers);
+    assert_eq!(expected.len(), files);
+    assert_eq!(calls(&impact), expected);
+    assert_eq!(impact["parse"]["files"], files);
+    assert_eq!(impact["parse"]["admitted"], files);
+    assert_eq!(impact["parse"]["unparsed"], json!({}));
+    assert_eq!(impact["files"].as_array().unwrap().len(), files);
+    for file in impact["files"].as_array().unwrap() {
+        assert_eq!(file["call"], 1);
+        if !file["path"].as_str().unwrap().starts_with('b') {
+            assert_eq!(file["ref"], 0);
+        }
+    }
+    assert_eq!(impact["complete"], false);
+    assert_eq!(
+        impact["bounds"]["class_a"],
+        json!({
+            "use_cap": {"files":1,"matched":1},
+            "use_edge_cap": {"files":1,"matched":1}
+        })
+    );
+    let notice = "coverage: complete false; use_cap: 1 file, 1 matched; use_edge_cap: 1 file, 1 matched — use --root to narrow the graph";
+    assert_eq!(run.stderr, format!("skim graph: {notice}\n"));
+    assert_eq!(impact["notices"], json!([notice]));
+}
+
+#[test]
 fn impact_expands_only_callable_holders_in_their_own_family() {
     let repo = SearchRepo::new();
     repo.write(

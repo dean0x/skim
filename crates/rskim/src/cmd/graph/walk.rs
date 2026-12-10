@@ -391,23 +391,24 @@ fn walk_hop<'a>(
             };
             (key, state)
         }));
-    for (n, key) in frontier.into_iter().enumerate() {
-        let calls = graph.edges.get_key_value(&key);
-        let uses = if first {
-            hop.hidden_long_holders += graph.long_use_holders.get(&key).copied().unwrap_or(0);
-            graph.uses.get_key_value(&key)
-        } else {
-            None
-        };
-        let sites = calls.into_iter().chain(uses);
-        hop.hidden_long_holders += graph.long_holders.get(&key).copied().unwrap_or(0);
-        if n >= limits.names_per_hop {
-            hop.names_not_expanded += 1;
-            hop.hidden_names += sites.map(|(_, edges)| edges.len()).sum::<usize>();
-            continue;
-        }
-        hop.names_expanded += 1;
-        for (key, edges) in sites {
+    hop.names_expanded = frontier.len().min(limits.names_per_hop);
+    hop.names_not_expanded = frontier.len() - hop.names_expanded;
+    // Spend the hop-one budget on calls first, across all families and namespaces.
+    // A reference or import must not hide a call that callers would keep.
+    let roles = [
+        (&graph.edges, &graph.long_holders),
+        (&graph.uses, &graph.long_use_holders),
+    ];
+    for (sites, long_holders) in roles.into_iter().take(1 + usize::from(first)) {
+        for (n, key) in frontier.iter().enumerate() {
+            hop.hidden_long_holders += long_holders.get(key).copied().unwrap_or(0);
+            let Some((key, edges)) = sites.get_key_value(key) else {
+                continue;
+            };
+            if n >= limits.names_per_hop {
+                hop.hidden_names += edges.len();
+                continue;
+            }
             let take = edges.len().min(limits.edges - visited.edges);
             hop.hidden_edges += edges.len() - take;
             visited.edges += take;

@@ -118,11 +118,9 @@ impl Check {
         self.complete = false;
     }
 
-    fn count_all(&mut self, stop: Stop) {
-        let mut files = 0;
+    fn count_all(&mut self, stop: Stop, files: usize) {
         for row in self.rows.values_mut() {
             row.matched = row.files;
-            files += row.files;
         }
         self.stop = Some((stop, files));
         self.complete = false;
@@ -138,19 +136,46 @@ fn match_notice(reason: &str, files: usize) -> String {
     format!("class A {reason}: {files} {phrase}")
 }
 
-/// Use the same admitted indices as the build. A parsed file with a syntax
-/// error retains its edges. Only the incomplete coverage joins the re-read set.
-fn class_a(graph: &Graph) -> impl Iterator<Item = (FileStamp, &'static str)> {
+#[derive(Clone, Copy)]
+struct ClassAFile {
+    file: FileStamp,
+    reason: &'static str,
+    also_syntax_error: bool,
+}
+
+impl ClassAFile {
+    fn reasons(self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.reason).chain(self.also_syntax_error.then_some("syntax_error"))
+    }
+}
+
+/// Re-read parsed files with coverage gaps alongside unparsed files. A file
+/// with both a use cut and a syntax error needs only one re-read.
+fn class_a(graph: &Graph) -> impl Iterator<Item = ClassAFile> {
     graph
         .unparsed
         .iter()
-        .map(|(file, reason)| (*file, reason.key()))
+        .map(|(file, reason)| ClassAFile {
+            file: *file,
+            reason: reason.key(),
+            also_syntax_error: false,
+        })
         .chain(
             graph
                 .syntax_errors
                 .iter()
-                .map(|file| (*file, "syntax_error")),
+                .filter(|file| !graph.use_cuts.contains_key(&file.index))
+                .map(|file| ClassAFile {
+                    file: *file,
+                    reason: "syntax_error",
+                    also_syntax_error: false,
+                }),
         )
+        .chain(graph.use_cuts.values().map(|cut| ClassAFile {
+            file: cut.file,
+            reason: cut.reason.key(),
+            also_syntax_error: cut.syntax_error,
+        }))
 }
 
 /// Include the requested name even when the parsed graph has no seed key.
@@ -241,7 +266,8 @@ fn check_with<E>(
     compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
 ) -> Check {
     let mut result = Check {
-        complete: !walk.cut(),
+        // A use cut is known loss even if the seed is absent on the re-read.
+        complete: !walk.cut() && graph.use_cuts.is_empty(),
         rows: BTreeMap::new(),
         pattern_bytes: 0,
         reread_bytes: 0,
@@ -253,26 +279,30 @@ fn check_with<E>(
         accounting_notice: None,
     };
     let mut planned = 0usize;
-    for (file, reason) in class_a(graph) {
-        planned = planned.saturating_add(file.stamp.len);
-        result.rows.entry(reason).or_default().files += 1;
+    let mut planned_files = 0;
+    for entry in class_a(graph) {
+        planned_files += 1;
+        planned = planned.saturating_add(entry.file.stamp.len);
+        for reason in entry.reasons() {
+            result.rows.entry(reason).or_default().files += 1;
+        }
     }
     if result.rows.is_empty() {
         return result;
     }
     if planned > limits.reread_bytes {
-        result.count_all(Stop::PlannedByteCap);
+        result.count_all(Stop::PlannedByteCap, planned_files);
         return result;
     }
     let (literals, bytes) = pattern(walk, limits.pattern_bytes);
     result.pattern_bytes = bytes;
     if bytes > limits.pattern_bytes {
-        result.count_all(Stop::PatternCap);
+        result.count_all(Stop::PatternCap, planned_files);
         return result;
     }
     let Ok(matcher) = compile(literals) else {
         // Never expose the names or the compile error in a notice.
-        result.count_all(Stop::MatcherFailed);
+        result.count_all(Stop::MatcherFailed, planned_files);
         return result;
     };
     reread(graph, limits, read, &matcher, &mut result);
@@ -287,13 +317,15 @@ fn reread(
     result: &mut Check,
 ) {
     let mut over_cap = 0;
-    for (file, reason) in class_a(graph) {
+    for entry in class_a(graph) {
         if over_cap > 0 {
-            result.count_match(reason);
+            for reason in entry.reasons() {
+                result.count_match(reason);
+            }
             over_cap += 1;
             continue;
         }
-        let matched = match read(file.index) {
+        let matched = match read(entry.file.index) {
             Read::Text(text) => {
                 result.reread_bytes = result.reread_bytes.saturating_add(text.len());
                 if result.reread_bytes > limits.reread_bytes {
@@ -324,7 +356,9 @@ fn reread(
             }
         };
         if matched {
-            result.count_match(reason);
+            for reason in entry.reasons() {
+                result.count_match(reason);
+            }
         }
     }
     if over_cap > 0 {

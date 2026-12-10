@@ -155,48 +155,66 @@ fn a_bad_row_tag_refuses_the_whole_task() {
 }
 
 #[test]
-fn per_file_use_cap_discards_the_whole_file_and_joins_class_a() {
-    let files = [("a.rs", "fn run() { target(); target; target; }")];
+fn per_file_use_cap_preserves_calls_and_joins_class_a() {
+    let files = [
+        (
+            "a.rs",
+            "fn target() {}\nfn run() { target; target; target(); }\nfn broken(",
+        ),
+        ("b.rs", "fn outer() { run(); target; }"),
+    ];
     let limit = Limits {
         uses_per_file: 1,
+        uses_total: 1,
         ..limits()
     };
     let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
-    let graph = with_extract(
-        &files,
-        Extract::CallsAndUses(UseQuery { seeds: &seeds }),
-        limit,
-    );
-    assert_eq!(reasons(&graph), [(0, "use_cap")]);
-    assert!(graph.files.is_empty() && graph.edges.is_empty() && graph.uses.is_empty());
+    let spec = Extract::CallsAndUses(UseQuery { seeds: &seeds });
+    let graph = with_extract(&files, spec, limit);
+    assert_eq!(graph.files.len(), 2);
+    assert!(graph.unparsed.is_empty());
+    let calls = edges(&graph);
+    assert_eq!(calls.len(), 2);
+    assert_eq!((calls[1].file, calls[1].definition), (0, Some(1)));
+    assert_eq!(graph.uses.values().next().unwrap()[0].file, 1);
+    assert_eq!(graph.use_rows_retained, 1);
     assert_class_a_cut(&graph, &files, "use_cap", 1);
-    let calls = fixture(&files, limit);
-    assert!(calls.unparsed.is_empty());
-    assert_eq!(calls.edge_count, 1);
+    use super::super::{complete, walk};
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
+    let mut reads = Vec::new();
+    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+        reads.push(i);
+        Read::Text("fn replacement() {}".to_owned())
+    });
+    assert_eq!(reads, [0]);
+    assert_eq!(check.rows["use_cap"].matched, 0);
+    assert_eq!(check.rows["syntax_error"].files, 1);
+    assert!(!check.complete);
     assert_eq!(
-        reasons(&fixture(
+        reasons(&with_extract(
             &files,
+            spec,
             Limits {
                 calls_per_file: 0,
                 ..limit
             }
         )),
-        [(0, "call_cap")]
+        [(0, "call_cap"), (1, "call_cap")]
     );
 }
 
 #[test]
-fn total_use_cap_charges_raw_rows_and_cuts_the_file_and_all_later_files() {
+fn total_use_cap_preserves_calls_and_lets_later_uses_fit() {
     let files = [
         ("a.rs", "fn long_holder() { target; }"),
         ("b.rs", "fn run() { target; target; target(); }"),
-        ("c.rs", "fn run() { target(); }"),
+        ("c.rs", "fn next() { target(); target; }"),
         ("d.rs", "fn run() { target(); }"),
         ("e.rs", "fn run() { target(); }"),
         ("f.rs", "fn run() { target(); }"),
         ("g.rs", "fn run() { target(); }"),
         ("h.rs", "fn run() { target(); }"),
-        ("i.rs", "fn run() { target(); }"),
+        ("i.rs", "fn run() { target!(); }"),
     ];
     let limit = Limits {
         name_bytes: 6,
@@ -210,18 +228,16 @@ fn total_use_cap_charges_raw_rows_and_cuts_the_file_and_all_later_files() {
         Extract::CallsAndUses(UseQuery { seeds: &seeds }),
         limit,
     );
+    assert!(graph.unparsed.is_empty());
+    assert_eq!(graph.files.len(), files.len());
     assert_eq!(
-        reasons(&graph),
-        (1..files.len())
-            .map(|i| (i, "use_edge_cap"))
-            .collect::<Vec<_>>()
+        edges(&graph)
+            .iter()
+            .map(|edge| edge.file)
+            .collect::<Vec<_>>(),
+        (1..files.len()).collect::<Vec<_>>()
     );
-    assert_eq!(graph.files.len(), 1);
-    assert_eq!(
-        graph.peak_records,
-        files.len() * (limit.calls_per_file + limit.uses_per_file)
-    );
-    assert!(graph.edges.is_empty() && graph.uses.is_empty());
+    assert_eq!(graph.uses.values().next().unwrap()[0].file, 2);
     assert_eq!(graph.long_use_holders.values().sum::<usize>(), 1);
     assert!(graph.long_holders.is_empty());
     assert_eq!(
@@ -230,9 +246,23 @@ fn total_use_cap_charges_raw_rows_and_cuts_the_file_and_all_later_files() {
             graph.use_rows_extracted_total,
             graph.use_rows_retained
         ),
-        (2, 1, 0)
+        (2, 4, 1)
     );
-    assert_class_a_cut(&graph, &files, "use_edge_cap", files.len() - 1);
+    assert_class_a_cut(&graph, &files, "use_edge_cap", 1);
+
+    use super::super::walk;
+    let walk_limit = walk::Limits {
+        edges: files.len() - 1,
+        ..walk::Limits::default()
+    };
+    let impact = walk::impact(&graph, seeds, 1, walk_limit);
+    let called: Vec<_> = impact.hops[0]
+        .edges
+        .iter()
+        .filter(|site| site.edge.role == EdgeRole::Call)
+        .map(|site| site.edge.file)
+        .collect();
+    assert_eq!(called, (1..files.len()).collect::<Vec<_>>());
 }
 
 fn assert_class_a_cut(graph: &Graph, files: &[(&str, &str)], reason: &str, expected: usize) {
@@ -621,7 +651,7 @@ fn sequential_build(
             _ if cut => graph.unparsed.push((job.file, Reason::EdgeCap)),
             Ok(task) if kept + task.calls() <= limit.edges_total => {
                 kept += task.calls();
-                keep(&mut graph, job, task, &mut interned).unwrap();
+                keep(&mut graph, job, task, None, &mut interned).unwrap();
             }
             Ok(_) => {
                 cut = true;

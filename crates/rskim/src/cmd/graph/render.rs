@@ -485,12 +485,7 @@ impl<'a> Report<'a> {
             .zip(self.context.listing_left_out.iter())
             .map(|((reason, count), (_, listing))| (reason.key(), count + listing))
             .collect::<BTreeMap<_, _>>();
-        let unparsed: BTreeMap<_, _> = check
-            .rows
-            .iter()
-            .filter(|(reason, _)| **reason != "syntax_error")
-            .map(|(reason, counts)| (*reason, counts.files))
-            .collect();
+        let unparsed = graph.unparsed_by_reason();
         let (op, query) = match &self.view {
             View::Callers(flags) => (
                 "callers",

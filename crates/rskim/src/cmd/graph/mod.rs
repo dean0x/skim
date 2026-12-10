@@ -80,7 +80,7 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
         .sum::<usize>();
     debug_line(|| {
         format!(
-            "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={} use_rows_extracted_max_file={} use_rows_extracted_total={} use_rows_retained={}",
+            "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} unparsed_by_reason={:?} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={} use_rows_extracted_max_file={} use_rows_extracted_total={} use_rows_retained={}",
             source.candidates,
             source.not_code,
             code_left_out,
@@ -90,6 +90,7 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
             graph.parsed_bytes,
             graph.syntax_errors.len(),
             graph.unparsed.len(),
+            graph.unparsed_by_reason(),
             graph.edge_count,
             graph.long_names,
             graph.long_import_names,

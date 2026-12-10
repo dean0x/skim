@@ -281,13 +281,19 @@ Skim counts the other shortest chains but does not list them. The count cap is 3
 
 The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call and use lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
-Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 791,040 records, with an extra allowance for references and imports. A per-file bound leaves that file unparsed. A total edge or use bound cuts the whole file that exceeds the bound and all later parse jobs.
+Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 791,040 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
+
+The per-file and total use bounds drop only references and imports. Skim keeps the file's calls. A later file can use any allowance that remains.
+The impact walk gives hop-one calls priority over references and imports. Page order does not change.
+Files that lose use rows count in `parse.files`, not `parse.unparsed`. The notice and `bounds.class_a` give their counts under `use_cap` or `use_edge_cap`.
 
 Read `complete` in JSON or on the last line of the text result. It refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
 
 Skim skips qualified C++ calls such as `ns::f()` and template calls such as `f<int>()`. Skim also skips scoped Java constructors such as `new a.B()` and C# generic calls such as `F<int>()`. These forms are outside `complete`.
 
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
+
+A use cut also makes `complete` false. Skim re-reads the affected file for the coverage report. If the file also has a syntax error, Skim reads it once and reports both reasons.
 
 A re-read checks at most 8,192 overlap candidates per file. Above that bound, Skim counts the file as a match. The notice gives the number of files that exceed the bound.
 

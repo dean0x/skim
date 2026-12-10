@@ -38,11 +38,11 @@ Graph starts no program, writes no file and records no analytics row. `graph` is
 3. The build first reads code candidates through `GraphSource::read`. Only `Read::Text` contributes to `parse.admitted`.
 4. The planner uses path order and charges the parse budget from the first read's lengths. It uses search's `PER_FILE_PARSE_CAP` (1 MiB).
 5. Each parse task re-reads with the same owner. It checks length and digest before extraction. `Extract::Calls` leaves use extraction off. `Extract::CallsAndUses` borrows the seed set and requests seed-name use rows from the same cursor walk as calls.
-6. `parse_window` gives the scan pool up to 32 jobs. Each queued, active or completed job holds one slot. The caller merges the oldest slot in path order, then submits a new job. A total cut gives `edge_cap` or `use_edge_cap` to that file and all later jobs. At a total cut, the read and per-file counters include the rest of the counter group. This group controls counters only, not task starts.
+6. `parse_window` gives the scan pool up to 32 jobs. Each queued, active or completed job holds one slot. The caller merges the oldest slot in path order, then submits a new job. The total call cut gives `edge_cap` to that file and all later jobs. At that cut, the read and per-file counters include the rest of the counter group. This group controls counters only, not task starts.
 
 Use the same candidate index for the build, coverage re-read and usage re-read. See cmd-search KB-INV-6 and KB-INV-12.
 `not_code + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
-`files + sum(unparsed) = admitted`. A recovered syntax tree counts in `files` and `parse.syntax_error`, not `parse.unparsed`.
+`files + sum(unparsed) = admitted`. A recovered syntax tree counts in `files` and `parse.syntax_error`. A file that loses use rows counts in `files`. Neither belongs in `parse.unparsed`.
 
 `TaskResult` uses a name table of `Name` values and numeric rows. `Name::new` enforces `MAX_NAME_BYTES` (256 bytes).
 A task drops its source and tree before it returns. It does not keep a source slice, path string or usage line.
@@ -140,13 +140,15 @@ A closed stderr pipe does not change the exit code. A successful result can stil
 
 ## Completeness
 
-The text result ends with `complete`. The help, README, CLAUDE.md and this section use `args::COMPLETE_RULE` verbatim:
+The text result ends with `complete`. See `args::COMPLETE_RULE` for the help text.
 
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
 
+A use cut also makes `complete` false. Skim re-reads the affected file for the coverage report. If the file also has a syntax error, Skim reads it once and reports both reasons.
+
 | Coverage class | Inputs | Effect |
 |---|---|---|
-| A: check by file | `budget`, `parse_cap`, `parse_failed`, `walk_cap`, `call_cap`, `use_cap`, `changed`, `edge_cap`, `use_edge_cap`, and `syntax_error` | An unparsed file adds no edges. A file with a recovered tree keeps its edges. Re-read both sets through `GraphSource::read`. |
+| A: check by file | `budget`, `parse_cap`, `parse_failed`, `walk_cap`, `call_cap`, `use_cap`, `changed`, `edge_cap`, `use_edge_cap`, and `syntax_error` | An unparsed file adds no edges. A recovered tree keeps its edges. A use cut keeps call rows and makes the result incomplete even if the re-read does not match. Re-read these files through `GraphSource::read`. |
 | B: cut in the walk | Names not expanded, node or edge cuts, or hidden long holders on a visited hop | Mark the answer incomplete without a match test. Count hidden edges by reason and hop. |
 | Outside coverage | Initial `left_out`, `not_code`, page cuts, text cuts, path chain count cap, and usage text that fails verification | Count or mark the omission, but do not change `complete`. |
 
@@ -211,7 +213,10 @@ The spike measured about 16 ms per MB for parse and extract on one machine. At t
 ### NAME use bounds
 
 C8 counted 72 NAME cells at the same pins. Use `use_rows_extracted_max_file` and `use_rows_extracted_total`, not retained or served rows.
-Charge raw ref and import rows from kept files before dedupe in the total. `use_cap` drops one file. `use_edge_cap` drops that file and all later jobs.
+The extracted counters include all raw use sites in accounted parse tasks, before either use cap.
+Charge raw ref and import rows from files whose uses fit. Do not charge use rows that a cap drops.
+Both `use_cap` and `use_edge_cap` drop only use rows from the affected file. A later file can use the remaining allowance.
+The seed hop gives calls priority over use rows across all keys. The page order does not change.
 Apply cmd-graph KB-INV-2 to the uncapped counts. Accept an omission only if the count spec lists the exact pin, path and reason and an independent census gives its demand.
 The only omissions at the skim pin were `crates/rskim-search/src/ast_weights.rs` (`too_large`) and `crates/rskim-search/src/weights.rs` (`parse_cap`).
 Both add zero use rows. No other code file was omitted. No relevant cut occurred. A recovered syntax tree is not an omission.

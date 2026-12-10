@@ -1081,18 +1081,33 @@ fn graph_calls_discard_all_sites_when_the_call_cap_is_exceeded() {
 }
 
 #[test]
-fn graph_uses_discard_all_sites_when_the_use_cap_is_exceeded() {
-    let source = "fn run() { ping(); wrap!(ping, ping); }";
-    let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+fn graph_use_cap_preserves_calls_and_discards_all_uses() {
     let names = |name: &str| name == "ping";
-    let CallSites::Complete { uses, .. } = graph.call_sites(source, 2, Some(&names), 2) else {
-        panic!("two use sites fit in two slots");
-    };
-    assert_eq!(uses.len(), 2);
-    assert!(matches!(
-        graph.call_sites(source, 2, Some(&names), 1),
-        CallSites::UseCap
-    ));
+    for source in [
+        "fn run() { ping(); ping; ping; pong(); }",
+        "fn run() { ping(); wrap!(ping, ping, 0); pong(); }",
+        "fn run() { ping(); wrap!(ping, ping); pong(); }",
+    ] {
+        let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+        let CallSites::Complete { sites, uses, .. } = graph.call_sites(source, 3, Some(&names), 2)
+        else {
+            panic!("two use sites fit in two slots: {source}");
+        };
+        assert_eq!(uses.len(), 2);
+        assert_eq!(&source[sites.last().unwrap().name.clone()], "pong");
+        let CallSites::Complete {
+            sites: capped_sites,
+            uses,
+            capped_uses,
+            ..
+        } = graph.call_sites(source, 3, Some(&names), 1)
+        else {
+            panic!("the use cap must keep calls: {source}");
+        };
+        assert_eq!(capped_sites, sites);
+        assert_eq!(capped_uses, Some(2));
+        assert!(uses.is_empty());
+    }
 }
 
 #[test]

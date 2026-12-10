@@ -249,11 +249,15 @@ IMPACT:
     Only callable holders start the next hop.
     The walk stops at file scope, variable initializers and class or struct bodies.
     Use rows omit self, this, crate and predefined types.
+    Use caps drop references and imports, not calls. Later files can use any allowance that remains.
+    At walk bounds, hop-one calls take priority over references and imports. Page order does not change.
+    JSON counts use-cut files in parse.files, not parse.unparsed. See bounds.class_a for counts by reason.
     Test marks use only file paths.
     An overlap candidate cap in the re-read also counts as a match.
 
 Read complete in the JSON; the text view prints it as the last stdout line.
 {COMPLETE_RULE}
+A use cut also makes complete false. Skim re-reads the affected file for the coverage report. If the file also has a syntax error, Skim reads it once and reports both reasons.
 A re-read checks at most {MAX_REREAD_CANDIDATES_PER_FILE} overlap candidates per file.
 Above that bound, Skim counts the file as a match and reports the file count.
 File counts that do not balance also make complete false.

@@ -39,6 +39,8 @@ The harness also reads one JSON object per `skim graph callers`, `skim graph pat
 Each `[[graph]]` entry states the expected `complete` value and exit code. Keep those fields on the entry, not the answer.
 The harness requires a boolean `complete` value. It accepts `false` when it matches the frozen answer.
 The graph merges its 32-file parse window in path order. The scoreboard does not gate peak records or parse time.
+Impact use caps do not discard calls. Use-cut files count in `parse.files`, not `parse.unparsed`.
+The coverage counts for `use_cap` and `use_edge_cap` are in `bounds.class_a`.
 
 | Class | Graph checks | Rule |
 |---|---|---|
