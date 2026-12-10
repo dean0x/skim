@@ -601,9 +601,8 @@ impl AnalyticsConfig {
 /// `AnalyticsDb` implements this trait directly. Test code can provide a
 /// `MockStore` without requiring a real SQLite database.
 ///
-/// All query methods have default implementations returning empty/zero values
-/// so test mocks only need to override the methods relevant to the behaviour
-/// under test.
+/// Query methods default to empty or zero values for test mocks. Each store must
+/// state its own result for the typed ledger row check.
 pub(crate) trait AnalyticsStore {
     fn query_summary(&self, _since: Option<i64>) -> anyhow::Result<AnalyticsSummary> {
         // All-zero with an empty delivered window — the honest shape for
@@ -640,6 +639,8 @@ pub(crate) trait AnalyticsStore {
             untagged_invocations: 0,
         })
     }
+    /// Check the same fields and date scope as the ledger without building totals.
+    fn check_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<()>;
     fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
         Ok(Ledger::default())
     }
@@ -1679,6 +1680,17 @@ impl AnalyticsStore for AnalyticsDb {
     fn query_session_stats(&self, since: Option<i64>) -> anyhow::Result<SessionStats> {
         self.query_session_stats(since)
     }
+    fn check_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<()> {
+        let (clause, params) = since_clause(since);
+        let mut stmt = self.conn.prepare(&ledger_select(&self.conn, &clause)?)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        // The query bounds the scan to the rows in scope. Read only borrowed fields.
+        while let Some(row) = rows.next()? {
+            LedgerRow::read(row)?;
+        }
+        self.validate_read_snapshot()
+    }
+
     fn query_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<Ledger> {
         let (clause, params) = since_clause(since);
         let mut stmt = self.conn.prepare(&ledger_select(&self.conn, &clause)?)?;

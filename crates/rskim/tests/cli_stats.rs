@@ -92,12 +92,391 @@ fn seed_ledger(home: &tempfile::TempDir) -> rusqlite::Connection {
     conn
 }
 
+fn stats_stdout(home: &tempfile::TempDir, args: &[&str]) -> String {
+    let result = sandbox_stats(home).args(args).assert().success();
+    String::from_utf8(result.get_output().stdout.clone()).unwrap()
+}
+
+fn dashboard_headings(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("── "))
+        .map(|line| line.split_once(" ─").unwrap().0)
+        .collect()
+}
+
+#[test]
+fn stats_default_prints_the_dashboard_in_order() {
+    let home = tempfile::tempdir().unwrap();
+    seed_ledger(&home)
+        .execute(
+            "UPDATE token_savings SET language = 'rust' WHERE command_type = 'file'",
+            [],
+        )
+        .unwrap();
+
+    let stdout = stats_stdout(&home, &[]);
+    let border = "═".repeat(78);
+    assert_eq!(
+        stdout.lines().take(3).collect::<Vec<_>>(),
+        [&border, "  skim Token Analytics (all time)", &border],
+        "{stdout}"
+    );
+    assert_eq!(
+        dashboard_headings(&stdout),
+        [
+            "Summary",
+            "By Category",
+            "By Language",
+            "By Mode",
+            "By Command",
+            "Cost Estimates"
+        ]
+    );
+    assert!(!stdout.contains("Token Ledger"), "{stdout}");
+    assert!(!stdout.contains("Net:"), "{stdout}");
+}
+
+const EMPTY_DASHBOARD: &str = "No analytics data found.\n\n\
+    Run skim commands to start collecting token savings data.\n\
+    Example: skim src/main.rs\n";
+
+fn dashboard_section<'a>(stdout: &'a str, title: &str) -> Vec<&'a str> {
+    let heading = format!("── {title} ─");
+    let mut lines = stdout.lines();
+    assert!(lines.any(|line| line.starts_with(&heading)), "{stdout}");
+    lines.take_while(|line| !line.starts_with("──")).collect()
+}
+
+const INSERT_COMMAND: &str = "INSERT INTO token_savings
+    (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
+     savings_pct, duration_ms, project_path)
+    VALUES (unixepoch(), ?1, ?2, ?3, 5, 0, 0, 'src/project')";
+
+#[test]
+fn stats_verbose_puts_the_dashboard_before_the_exact_ledger() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+    conn.execute(
+        "UPDATE token_savings SET language = 'rust' WHERE command_type = 'file'",
+        [],
+    )
+    .unwrap();
+    for i in 0..26 {
+        // The ledger uses the program word as a key for this stored family.
+        conn.execute(
+            INSERT_COMMAND,
+            ("build", format!("skim build task{i:02}"), 15),
+        )
+        .unwrap();
+    }
+
+    let verbose = stats_stdout(&home, &["--verbose"]);
+    let ledger = stats_stdout(&home, &["--ledger"]);
+    let dashboard = verbose.strip_suffix(&ledger).expect("exact ledger suffix");
+    assert_eq!(
+        dashboard
+            .matches("  skim Token Analytics (all time)\n")
+            .count(),
+        1
+    );
+    assert_eq!(
+        dashboard_headings(dashboard),
+        [
+            "Summary",
+            "By Category",
+            "By Language",
+            "By Mode",
+            "By Command",
+            "Per Session",
+            "Parse Quality",
+            "Cost Estimates"
+        ]
+    );
+    assert!(dashboard.ends_with("\n\n") && !dashboard.ends_with("\n\n\n"));
+    for flags in [&["-v"][..], &["--ledger", "--verbose"]] {
+        assert_eq!(stats_stdout(&home, flags), verbose);
+    }
+    let detailed = stats_stdout(&home, &["--detail", "command"]);
+    assert_eq!(
+        stats_stdout(&home, &["--verbose", "--detail", "command"]),
+        format!("{dashboard}{detailed}")
+    );
+    let command_rows = detailed.split_once("By command:\n").unwrap().1;
+    let command_rows = command_rows.split_once("By project:\n").unwrap().0;
+    assert_eq!(
+        command_rows
+            .lines()
+            .filter(|line| line.contains(": "))
+            .count(),
+        25
+    );
+    assert!(
+        command_rows.contains("5 more (--detail command)"),
+        "{command_rows}"
+    );
+}
+
+#[test]
+fn stats_details_select_the_same_ledger_with_or_without_the_flag() {
+    let home = tempfile::tempdir().unwrap();
+    drop(seed_ledger(&home));
+    for detail in ["command", "project", "session"] {
+        let stdout = stats_stdout(&home, &["--detail", detail]);
+        assert!(stdout.starts_with("skim Token Ledger (all time)\n"));
+        assert_eq!(
+            stdout,
+            stats_stdout(&home, &["--ledger", "--detail", detail])
+        );
+    }
+}
+
+#[test]
+fn stats_verbose_appends_the_empty_ledger_after_one_empty_line() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = stats_stdout(&home, &["--ledger"]);
+    assert!(ledger.starts_with("skim Token Ledger (all time)\n"));
+    assert_eq!(
+        stats_stdout(&home, &["--verbose"]),
+        format!("{EMPTY_DASHBOARD}\n{ledger}")
+    );
+}
+
+#[test]
+fn stats_since_excludes_rows_outside_the_scope() {
+    let home = tempfile::tempdir().unwrap();
+    seed_ledger(&home)
+        .execute(
+            "DELETE FROM token_savings WHERE original_cmd <> 'old.rs'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(stats_stdout(&home, &["--since=7d"]), EMPTY_DASHBOARD);
+}
+
+#[test]
+fn stats_uses_the_parsed_period_in_both_titles() {
+    let home = tempfile::tempdir().unwrap();
+    drop(seed_ledger(&home));
+    assert_eq!(
+        stats_stdout(&home, &["--since= 7d"]).lines().nth(1),
+        Some("  skim Token Analytics (last 7d)")
+    );
+    assert_eq!(
+        stats_stdout(&home, &["--ledger", "--since", " 7d"])
+            .lines()
+            .next(),
+        Some("skim Token Ledger (last 7d)")
+    );
+}
+
+#[test]
+fn stats_json_ignores_text_view_flags() {
+    let home = tempfile::tempdir().unwrap();
+    drop(seed_ledger(&home));
+    let expected = stats_stdout(&home, &["--format", "json"]);
+    let json: serde_json::Value = serde_json::from_str(&expected).unwrap();
+    assert_eq!(json["version"], 1);
+    assert!(json.get("by_original_cmd").is_none());
+    assert_eq!(json["ledger"]["headline"]["net_tokens"], 12);
+    for flags in [
+        &["--ledger"][..],
+        &["--verbose"],
+        &["--ledger", "--verbose"],
+    ] {
+        assert_eq!(
+            stats_stdout(&home, &[&["--format", "json"], flags].concat()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn stats_dashboard_merges_before_ranking_commands() {
+    let home = tempfile::tempdir().unwrap();
+    sandbox_stats(&home).arg("--clear").assert().success();
+    let mut conn = rusqlite::Connection::open(home.path().join("analytics.db")).unwrap();
+    let txn = conn.transaction().unwrap();
+    for i in 0..16 {
+        txn.execute(
+            INSERT_COMMAND,
+            ("test", format!("skim test cargo test arg{i}"), 15),
+        )
+        .unwrap();
+    }
+    for i in 0..15 {
+        txn.execute(INSERT_COMMAND, ("test", format!("tool{i:02}"), 105))
+            .unwrap();
+    }
+    txn.commit().unwrap();
+
+    let stdout = stats_stdout(&home, &[]);
+    let rows = dashboard_section(&stdout, "By Command");
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|line| !line.is_empty() && !line.contains("AVG TIME"))
+        .collect();
+    assert_eq!(rows.len(), 15, "{rows:?}");
+    assert_eq!(
+        rows[0].split_ascii_whitespace().take(5).collect::<Vec<_>>(),
+        ["skim", "test", "cargo", "16", "160"]
+    );
+    for i in 0..14 {
+        assert_eq!(
+            rows[i + 1].split_ascii_whitespace().next(),
+            Some(format!("tool{i:02}").as_str())
+        );
+    }
+}
+
+#[test]
+fn stats_dashboard_does_not_print_unsafe_command_text() {
+    let home = tempfile::tempdir().unwrap();
+    sandbox_stats(&home).arg("--clear").assert().success();
+    let conn = rusqlite::Connection::open(home.path().join("analytics.db")).unwrap();
+    for command in [
+        "/usr/bin/cargo build --token=s3cr3t",
+        "API_TOKEN=s3cr3t cargo test",
+        "cargo\u{1b}[31m build",
+        "skim \u{202e}git log",
+    ] {
+        conn.execute(INSERT_COMMAND, ("test", command, 15)).unwrap();
+    }
+    for flags in [&[][..], &["--verbose"]] {
+        let stdout = stats_stdout(&home, flags);
+        let rows = dashboard_section(&stdout, "By Command");
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|line| !line.is_empty() && !line.contains("AVG TIME"))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            rows[0].split_ascii_whitespace().take(2).collect::<Vec<_>>(),
+            ["(other)", "3"]
+        );
+        assert_eq!(
+            rows[1].split_ascii_whitespace().take(2).collect::<Vec<_>>(),
+            ["skim", "1"]
+        );
+        for private in ["s3cr3t", "/usr/bin", "API_TOKEN", "\u{1b}", "\u{202e}"] {
+            assert!(!stdout.contains(private), "{stdout}");
+        }
+    }
+}
+
+#[test]
+fn stats_use_the_correct_token_baseline_for_each_view() {
+    let home = tempfile::tempdir().unwrap();
+    seed_ledger(&home)
+        .execute(
+            "DELETE FROM token_savings WHERE original_cmd <> 'cut.rs'",
+            [],
+        )
+        .unwrap();
+    let dashboard = stats_stdout(&home, &[]);
+    assert!(
+        dashboard_section(&dashboard, "Summary").contains(&"  Tokens saved: 87"),
+        "{dashboard}"
+    );
+    let ledger = stats_stdout(&home, &["--ledger"]);
+    assert!(
+        ledger
+            .lines()
+            .any(|line| line == "Net: -3 tokens (0 saved, 3 lost)"),
+        "{ledger}"
+    );
+}
+
+const READ_VIEWS: [&[&str]; 3] = [&[], &["--ledger"], &["--verbose"]];
+
+#[test]
+fn stats_rejects_invalid_ledger_values_in_all_text_views() {
+    for sql in [
+        "UPDATE token_savings SET project_path = x'61' WHERE original_cmd = 'old.rs'",
+        "UPDATE token_savings SET raw_tokens = -1 WHERE original_cmd = 'old.rs'",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        seed_ledger(&home).execute(sql, []).unwrap();
+        let path = home.path().join("analytics.db");
+        let before = std::fs::read(&path).unwrap();
+        for flags in READ_VIEWS {
+            let result = sandbox_stats(&home)
+                .args(flags)
+                .assert()
+                .code(1)
+                .stdout(predicate::str::is_empty());
+            let stderr = std::str::from_utf8(&result.get_output().stderr).unwrap();
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert!(
+                stderr.contains("Cannot read analytics database."),
+                "{stderr}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{flags:?}");
+            assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
+        }
+        // The invalid row is outside the scope of this report.
+        assert!(stats_stdout(&home, &["--since=7d"]).contains("last 7d"));
+    }
+}
+
+#[test]
+fn stats_rejects_a_dashboard_above_the_label_limit_without_writes() {
+    let home = tempfile::tempdir().unwrap();
+    sandbox_stats(&home).arg("--clear").assert().success();
+    let path = home.path().join("analytics.db");
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    let txn = conn.transaction().unwrap();
+    {
+        let mut insert = txn.prepare(INSERT_COMMAND).unwrap();
+        for i in 0..10_001 {
+            insert.execute(("test", format!("tool{i:05}"), 15)).unwrap();
+        }
+    }
+    txn.commit().unwrap();
+    drop(conn);
+    let before = std::fs::read(&path).unwrap();
+
+    for flags in [&[][..], &["--verbose"]] {
+        let result = sandbox_stats(&home)
+            .args(flags)
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty());
+        let stderr = std::str::from_utf8(&result.get_output().stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains("By Command has more than 10000 labels; use skim stats --ledger or skim stats --format json"), "{stderr}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    assert!(stats_stdout(&home, &["--ledger"]).contains("Net: 100010 tokens"));
+    let json: serde_json::Value =
+        serde_json::from_str(&stats_stdout(&home, &["--format=json"])).unwrap();
+    assert_eq!(json["ledger"]["headline"]["net_tokens"], 100_010);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(home.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn stats_clear_accepts_verbose() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = seed_ledger(&home);
+    sandbox_stats(&home)
+        .args(["--clear", "--verbose"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Analytics data cleared"));
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM token_savings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
 #[test]
 fn stats_ledger_and_json_show_net_and_keep_labels_short() {
     let home = tempfile::tempdir().unwrap();
     let _conn = seed_ledger(&home);
-    let text = sandbox_stats(&home).assert().success();
-    let text = std::str::from_utf8(&text.get_output().stdout).unwrap();
+    let text = stats_stdout(&home, &["--ledger"]);
+    assert_eq!(text.lines().next(), Some("skim Token Ledger (all time)"));
+    assert!(dashboard_headings(&text).is_empty(), "{text}");
     assert!(text.contains("Net: 12 tokens (20 saved, 8 lost)"), "{text}");
     assert!(
         text.contains("Unknown basis: 1 full row excluded"),
@@ -107,6 +486,8 @@ fn stats_ledger_and_json_show_net_and_keep_labels_short() {
 
     for args in [
         &[][..],
+        &["--ledger"],
+        &["--ledger", "--verbose"],
         &["--format=json"],
         &["--detail=command"],
         &["--detail=project"],
@@ -118,10 +499,16 @@ fn stats_ledger_and_json_show_net_and_keep_labels_short() {
         for filename in ["old.rs", "cut.rs", "old-full.rs"] {
             assert!(!stdout.contains(filename), "{args:?} shows {filename}");
         }
-        if args == ["--verbose"] {
-            let (_, table) = stdout.split_once("AVG TIME").unwrap();
-            assert!(table.contains("file/structure"), "{table}");
-            assert!(table.contains("file/full"), "{table}");
+        if args.is_empty() || args == ["--verbose"] {
+            let table = dashboard_section(stdout, "By Command");
+            for label in ["file/structure", "file/full"] {
+                assert!(
+                    table
+                        .iter()
+                        .any(|line| line.split_ascii_whitespace().next() == Some(label)),
+                    "{table:?}"
+                );
+            }
         }
         assert!(!stdout.contains("/discard-this-parent"), "{stdout}");
         assert!(!stdout.contains("--sample-argument"), "{stdout}");
@@ -274,6 +661,7 @@ fn stats_uses_built_in_guidance_sizes() {
     assert_eq!(guidance["estimated_hook_tokens"], hook * 2);
     assert_eq!(guidance["estimated_no_hook_tokens"], no_hook * 2);
     sandbox_stats(&home)
+        .arg("--ledger")
         .assert()
         .success()
         .stdout(predicate::str::contains("estimate"));
@@ -329,18 +717,27 @@ fn stats_reads_an_old_database_without_basis_columns() {
     let path = home.path().join("analytics.db");
     let before = std::fs::read(&path).unwrap();
 
-    sandbox_stats(&home)
-        .assert()
-        .success()
-        .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains(
-            "Net: 15 tokens (20 saved, 5 lost)",
-        ))
-        .stdout(predicate::str::contains(
-            "Unknown basis: 2 full rows excluded",
-        ));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(home.path().read_dir().unwrap().count(), 1);
+    for flags in READ_VIEWS {
+        let result = sandbox_stats(&home)
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(predicate::str::is_empty());
+        if flags == ["--ledger"] {
+            result
+                .stdout(predicate::str::contains(
+                    "Net: 15 tokens (20 saved, 5 lost)",
+                ))
+                .stdout(predicate::str::contains(
+                    "Unknown basis: 2 full rows excluded",
+                ));
+        }
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "database bytes changed: {flags:?}"
+        );
+        assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
+    }
 }
 
 #[test]
@@ -448,8 +845,10 @@ fn test_stats_help() {
         .stdout(predicate::str::contains("--format"))
         .stdout(predicate::str::contains("--verbose"))
         .stdout(predicate::str::contains("--clear"))
+        .stdout(predicate::str::contains("--ledger"))
+        .stdout(predicate::str::contains("The dashboard is the default."))
         .stdout(predicate::str::contains(
-            "Do not use with --since, --detail or --format.",
+            "Do not use with --since, --detail, --format or --ledger.",
         ));
 }
 
@@ -464,6 +863,7 @@ fn stats_rejects_unknown_flags_formats_and_positional_args() {
         &["--since"],
         &["--since=invalid"],
         &["--detail=bogus"],
+        &["--ledger=x"],
         &["--", "--help"],
         &["--", "--session-id=after-separator"],
         &["--", "--session-id", "after-separator"],
@@ -518,7 +918,7 @@ fn stats_on_a_zero_byte_database_file() {
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("\nNo analytics data found.\n"));
+        .stdout(predicate::eq(EMPTY_DASHBOARD));
     assert_eq!(db.metadata().unwrap().len(), 0);
     assert_eq!(home.path().read_dir().unwrap().count(), 1);
 }
@@ -530,16 +930,15 @@ fn stats_does_not_create_a_missing_database_or_cache_folder() {
     let db = home.path().join("missing-db").join("analytics.db");
 
     for override_path in [None, Some(db.as_path())] {
-        let mut cmd = common::skim_sandboxed(home.path());
-        cmd.arg("stats")
-            .env("SKIM_CACHE_DIR", &cache)
+        let mut cmd = sandbox_stats(&home);
+        cmd.env("SKIM_CACHE_DIR", &cache)
             .env_remove("SKIM_ANALYTICS_DB");
         if let Some(path) = override_path {
             cmd.env("SKIM_ANALYTICS_DB", path);
         }
         cmd.assert()
             .success()
-            .stdout(predicate::str::contains("No analytics data found"));
+            .stdout(predicate::eq(EMPTY_DASHBOARD));
         assert!(!cache.exists());
         assert!(!db.parent().unwrap().exists());
     }
@@ -555,15 +954,19 @@ fn stats_leaves_a_closed_wal_database_unchanged() {
     assert!(!home.path().join("analytics.db-shm").exists());
     assert!(!home.path().join("analytics.db-wal").exists());
 
-    sandbox_stats(&home)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "\nNet: 12 tokens (20 saved, 8 lost)\n",
-        ));
-    assert_eq!(std::fs::read(&db).unwrap(), before);
-    assert!(!home.path().join("analytics.db-shm").exists());
-    assert!(!home.path().join("analytics.db-wal").exists());
+    for flags in READ_VIEWS {
+        let stdout = stats_stdout(&home, flags);
+        if flags == ["--ledger"] {
+            assert!(
+                stdout.contains("\nNet: 12 tokens (20 saved, 8 lost)\n"),
+                "{stdout}"
+            );
+        }
+        assert_eq!(std::fs::read(&db).unwrap(), before, "{flags:?}");
+        assert!(!home.path().join("analytics.db-shm").exists(), "{flags:?}");
+        assert!(!home.path().join("analytics.db-wal").exists(), "{flags:?}");
+        assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
+    }
 }
 
 #[test]
@@ -607,18 +1010,32 @@ fn stats_leaves_wal_without_shm_unchanged() {
     assert_eq!(&before[0][18..20], &[2, 2], "fixture must use WAL");
     assert!(before[1].len() > 32, "fixture must have WAL frames");
 
-    sandbox_stats(&home)
-        .assert()
-        .success()
-        .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("\nNo analytics data found.\n"))
-        .stdout(predicate::str::contains(
-            "\nNet: 0 tokens (0 saved, 0 lost)\n",
-        ));
-    for (name, bytes) in files.into_iter().zip(before) {
-        assert_eq!(std::fs::read(home.path().join(name)).unwrap(), bytes);
+    for flags in READ_VIEWS {
+        let output = sandbox_stats(&home)
+            .args(flags)
+            .assert()
+            .success()
+            .stderr(predicate::str::is_empty());
+        if flags.is_empty() {
+            output.stdout(predicate::eq(EMPTY_DASHBOARD));
+        } else if flags == ["--ledger"] {
+            output.stdout(predicate::str::contains(
+                "\nNet: 0 tokens (0 saved, 0 lost)\n",
+            ));
+        }
+        for (name, bytes) in files.into_iter().zip(&before) {
+            assert_eq!(
+                &std::fs::read(home.path().join(name)).unwrap(),
+                bytes,
+                "{flags:?}"
+            );
+        }
+        assert_eq!(
+            home.path().read_dir().unwrap().count(),
+            files.len(),
+            "{flags:?}"
+        );
     }
-    assert_eq!(home.path().read_dir().unwrap().count(), files.len());
 }
 
 // ============================================================================
@@ -701,6 +1118,7 @@ fn stats_rejects_clear_with_filter_flags_without_writes() {
         &["--detail=session"],
         &["--format", "json"],
         &["--format=json"],
+        &["--ledger"],
     ] {
         for args in [
             [&["--clear"][..], filter].concat(),
@@ -712,7 +1130,7 @@ fn stats_rejects_clear_with_filter_flags_without_writes() {
                 .code(1)
                 .stdout(predicate::str::is_empty())
                 .stderr(predicate::str::contains(
-                    "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--verbose] [--clear]",
+                    "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--ledger] [--verbose] [--clear]",
                 ));
             assert_eq!(std::fs::read(&path).unwrap(), before, "{args:?}");
         }
@@ -748,34 +1166,42 @@ fn stats_clear_accepts_global_flags() {
 
 #[test]
 fn stats_preserves_recent_and_old_expansion_rows() {
-    let db = NamedTempFile::new().unwrap();
-    skim_stats_cmd(&db).arg("--clear").assert().success();
-    let conn = rusqlite::Connection::open(db.path()).unwrap();
-    conn.execute_batch(
-        "INSERT INTO token_savings
+    let home = tempfile::tempdir().unwrap();
+    sandbox_stats(&home).arg("--clear").assert().success();
+    let path = home.path().join("analytics.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO token_savings
            (timestamp, command_type, original_cmd, raw_tokens, compressed_tokens,
             savings_pct, duration_ms, project_path)
          VALUES (unixepoch(), 'file', 'skim recent.ts', 10, 15, 0, 0, '/p'),
                 (1704067200, 'file', 'skim old.ts', 20, 30, 0, 0, '/p');",
-    )
-    .unwrap();
-
-    skim_stats_cmd(&db)
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "Net: -15 tokens (0 saved, 15 lost)",
-        ))
-        .stdout(predicate::str::contains("Rows: 2 (2 expansions"));
-
-    let rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM token_savings WHERE compressed_tokens > raw_tokens",
-            [],
-            |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(rows, 2, "stats must keep both expansion rows");
+    let before = std::fs::read(&path).unwrap();
+
+    for flags in READ_VIEWS {
+        let stdout = stats_stdout(&home, flags);
+        if flags == ["--ledger"] {
+            assert!(
+                stdout.contains("Net: -15 tokens (0 saved, 15 lost)"),
+                "{stdout}"
+            );
+            assert!(stdout.contains("Rows: 2 (2 expansions"), "{stdout}");
+        }
+        let rows: i64 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM token_savings WHERE compressed_tokens > raw_tokens",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2, "stats must keep both expansion rows: {flags:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{flags:?}");
+        assert_eq!(home.path().read_dir().unwrap().count(), 1, "{flags:?}");
+    }
 }
 
 // ============================================================================

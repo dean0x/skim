@@ -1,7 +1,8 @@
-//! Stats subcommand — net token ledger
+//! Stats subcommand — token analytics dashboard
 //!
-//! Reads the analytics database to report tokens saved and lost. Use
-//! `--verbose` for the dashboard sections or `--format json` for JSON v1.
+//! The dashboard is the default. Use `--ledger` for the net token ledger,
+//! `--verbose` for the extended dashboard and ledger, or `--format json` for JSON v1.
+//! By Command merges rows by display label and reports an error above 10,000 labels.
 //! Only `--clear` writes to the database.
 
 use std::collections::BTreeMap;
@@ -88,13 +89,17 @@ fn read_report(
 }
 
 struct EmptyStore;
-impl AnalyticsStore for EmptyStore {}
+impl AnalyticsStore for EmptyStore {
+    fn check_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
 
 // ============================================================================
 // Flag parsing
 // ============================================================================
 
-const USAGE: &str = "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--verbose] [--clear]";
+const USAGE: &str = "Usage: skim stats [--since <duration>] [--format json] [--detail <command|project|session>] [--ledger] [--verbose] [--clear]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Detail {
@@ -103,18 +108,27 @@ enum Detail {
     Session,
 }
 
+#[derive(Clone, Copy, Default)]
+enum View {
+    #[default]
+    Dashboard,
+    Ledger,
+    Both,
+    Json,
+}
+
 #[derive(Default)]
 struct StatsArgs<'a> {
     since: Option<(i64, &'a str)>,
-    json: bool,
+    view: View,
     detail: Option<Detail>,
-    verbose: bool,
     clear: bool,
     cost: bool,
 }
 
 fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
     let mut parsed = StatsArgs::default();
+    let (mut json, mut verbose, mut ledger) = (false, false, false);
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -144,7 +158,7 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
                             })?;
                         parsed.since = Some((ts, value.trim()));
                     }
-                    "--format" if value == "json" => parsed.json = true,
+                    "--format" if value == "json" => json = true,
                     "--format" => anyhow::bail!("--format only supports json\n\n{USAGE}"),
                     _ => {
                         parsed.detail = Some(match value {
@@ -162,7 +176,8 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
                 "--" if i + 1 == args.len() => break,
                 "--" => anyhow::bail!("stats takes no positional arguments\n\n{USAGE}"),
                 "--debug" | "--disable-analytics" | "--help" | "-h" => {}
-                "--verbose" | "-v" => parsed.verbose = true,
+                "--ledger" => ledger = true,
+                "--verbose" | "-v" => verbose = true,
                 "--clear" => parsed.clear = true,
                 "--cost" => parsed.cost = true,
                 other => {
@@ -174,9 +189,18 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
         i += 1;
     }
     anyhow::ensure!(
-        !parsed.clear || (parsed.since.is_none() && parsed.detail.is_none() && !parsed.json),
-        "--clear cannot be used with --since, --detail or --format\n\n{USAGE}"
+        !parsed.clear || (parsed.since.is_none() && parsed.detail.is_none() && !json && !ledger),
+        "--clear cannot be used with --since, --detail, --format or --ledger\n\n{USAGE}"
     );
+    parsed.view = if json {
+        View::Json
+    } else if verbose {
+        View::Both
+    } else if ledger || parsed.detail.is_some() {
+        View::Ledger
+    } else {
+        View::Dashboard
+    };
     Ok(parsed)
 }
 
@@ -187,11 +211,9 @@ fn parse_args(args: &[String]) -> anyhow::Result<StatsArgs<'_>> {
 fn print_help() {
     println!("skim stats");
     println!();
-    println!("  The default net token ledger replaces the dashboard. It has at most 30 lines.");
+    println!("  The dashboard is the default.");
     println!("  Stats opens the database read-only and creates no database file.");
-    println!(
-        "  Stats shows the empty ledger if the database is absent or the WAL file has no SHM file."
-    );
+    println!("  Stats shows no data if the database is absent or the WAL file has no SHM file.");
     println!("  Stats does not run a one-time cleanup. Only --clear writes.");
     println!("  Unknown flags and invalid values exit 1 with a usage line.");
     println!(
@@ -203,16 +225,22 @@ fn print_help() {
     println!("  --since <DURATION>    Filter to recent data (e.g., 7d, 24h, 4w)");
     println!("  --format json         Print one line with version: 1, ledger and counts");
     println!("                        The JSON has no by_original_cmd field.");
-    println!("  --detail <SECTION>    Show up to 25 command, project or session rows");
-    println!("  --verbose, -v         Add the category, command and parse quality sections");
+    println!(
+        "  --detail <SECTION>    Show the ledger with up to 25 command, project or session rows"
+    );
+    println!("  --ledger              Show the net token ledger");
+    println!(
+        "  --verbose, -v         Show the dashboard plus Per Session and Parse Quality, then the ledger"
+    );
     println!("  --clear               Delete all analytics data");
-    println!("                        Do not use with --since, --detail or --format.");
+    println!("                        Do not use with --since, --detail, --format or --ledger.");
     println!();
     println!("EXAMPLES:");
-    println!("  skim stats                   Show the all-time net ledger");
+    println!("  skim stats                   Show the all-time dashboard");
     println!("  skim stats --since 7d        Last 7 days");
     println!("  skim stats --format json     Machine-readable output");
-    println!("  skim stats --verbose         Include parse quality details");
+    println!("  skim stats --ledger          Show the all-time net token ledger");
+    println!("  skim stats --verbose         Show the extended dashboard, then the ledger");
     println!("  skim stats --clear           Reset analytics data");
     println!();
     println!("ENVIRONMENT:");
@@ -421,9 +449,45 @@ fn run_report(
     cost_override: Option<f64>,
 ) -> anyhow::Result<()> {
     let since = options.since.map(|(timestamp, _)| timestamp);
+    let period = options.since.map(|(_, period)| period);
+    match options.view {
+        View::Dashboard => {
+            db.check_ledger_rows(since)?;
+            let session_stats = db.query_session_stats(since)?;
+            render_dashboard(w, db, options, &session_stats, cost_override)
+        }
+        View::Ledger => {
+            let session_stats = db.query_session_stats(since)?;
+            with_ledger_report(db, options, session_stats, cost_override, |report| {
+                Ok(report.write(w, period)?)
+            })
+        }
+        View::Both => {
+            let session_stats = db.query_session_stats(since)?;
+            render_dashboard(w, db, options, &session_stats, cost_override)?;
+            with_ledger_report(db, options, session_stats, cost_override, |report| {
+                Ok(report.write(w, period)?)
+            })
+        }
+        View::Json => {
+            let session_stats = db.query_session_stats(since)?;
+            with_ledger_report(db, options, session_stats, cost_override, |report| {
+                render_json(w, db, since, report)
+            })
+        }
+    }
+}
+
+fn with_ledger_report(
+    db: &dyn AnalyticsStore,
+    options: &StatsArgs<'_>,
+    session_stats: SessionStats,
+    cost_override: Option<f64>,
+    f: impl FnOnce(&Report<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let since = options.since.map(|(timestamp, _)| timestamp);
     let ledger = db.query_ledger_rows(since)?;
     let sessions = db.query_session_ledgers(since, None)?;
-    let session_stats = db.query_session_stats(since)?;
     let cap = |section, default| {
         if options.detail == Some(section) {
             DETAIL_ROWS
@@ -440,14 +504,7 @@ fn run_report(
         session_stats,
         pricing: PricingModel::from_cost_override(cost_override),
     };
-    if options.json {
-        return render_json(w, db, since, &report);
-    }
-    report.write(w, options.since.map(|(_, period)| period))?;
-    if options.verbose && (ledger.headline.rows > 0 || ledger.unknown_basis_full_rows > 0) {
-        render_verbose(w, db, since, &report.session_stats, cost_override)?;
-    }
-    Ok(())
+    f(&report)
 }
 
 // The versioned ledger uses bounded lists. Keep the earlier aggregates as
@@ -1292,22 +1349,53 @@ fn render_cost_section(
 // Terminal dashboard — orchestrator
 // ============================================================================
 
-fn render_verbose(
+fn render_header(w: &mut dyn Write, period: &str) -> anyhow::Result<()> {
+    let border = "═".repeat(78);
+    writeln!(w, "{}", border.bold())?;
+    writeln!(w, "{}", format!("  skim Token Analytics ({period})").bold())?;
+    writeln!(w, "{}", border.bold())?;
+    writeln!(w)?;
+    Ok(())
+}
+
+fn render_dashboard(
     w: &mut dyn Write,
     db: &dyn AnalyticsStore,
-    since: Option<i64>,
+    options: &StatsArgs<'_>,
     session_stats: &SessionStats,
     cost_override: Option<f64>,
 ) -> anyhow::Result<()> {
+    let since = options.since.map(|(timestamp, _)| timestamp);
     let summary = db.query_summary(since)?;
-    writeln!(w)?;
+    let verbose = matches!(options.view, View::Both);
+    if summary.invocations == 0 {
+        writeln!(w, "{}", "No analytics data found.".dimmed())?;
+        writeln!(w)?;
+        writeln!(
+            w,
+            "Run skim commands to start collecting token savings data."
+        )?;
+        writeln!(w, "Example: skim src/main.rs")?;
+        // The populated dashboard already ends with a blank line after Cost Estimates.
+        if verbose {
+            writeln!(w)?;
+        }
+        return Ok(());
+    }
+
+    let period = options
+        .since
+        .map_or_else(|| "all time".to_owned(), |(_, p)| format!("last {p}"));
+    render_header(w, &period)?;
     render_summary(w, &summary, session_stats)?;
     render_by_category(w, &db.query_by_command(since)?)?;
     render_by_language(w, &db.query_by_language(since)?)?;
     render_by_mode(w, &db.query_by_mode(since)?)?;
     render_by_original_cmd(w, &db.query_by_original_cmd(since)?)?;
-    render_session_stats(w, session_stats)?;
-    render_parse_quality(w, &db.query_tier_distribution(since)?)?;
+    if verbose {
+        render_session_stats(w, session_stats)?;
+        render_parse_quality(w, &db.query_tier_distribution(since)?)?;
+    }
     render_cost_section(w, summary.tokens_saved, cost_override)
 }
 
@@ -1322,11 +1410,20 @@ mod tests {
 
     #[test]
     fn read_report_reopens_a_changed_snapshot_or_returns_an_error() {
-        for invalidated_attempts in [1, 3] {
+        for (view, invalidated_attempts) in [
+            (View::Ledger, 1),
+            (View::Dashboard, 1),
+            (View::Ledger, 3),
+            (View::Dashboard, 3),
+        ] {
             let file = tempfile::NamedTempFile::new().unwrap();
             drop(AnalyticsDb::open(file.path()).unwrap());
             let mut attempts = 0;
-            let output = read_report(&StatsArgs::default(), None, || {
+            let options = StatsArgs {
+                view,
+                ..Default::default()
+            };
+            let output = read_report(&options, None, || {
                 attempts += 1;
                 let reader = open_report_db(file.path())?;
                 if attempts <= invalidated_attempts {
@@ -1343,14 +1440,25 @@ mod tests {
 
             if invalidated_attempts == 1 {
                 let text = String::from_utf8(output.unwrap()).unwrap();
-                assert!(
-                    text.contains("\nNet: 20 tokens (20 saved, 0 lost)\n"),
+                let line = match view {
+                    View::Ledger => "Net: 20 tokens (20 saved, 0 lost)",
+                    View::Dashboard => "  Tokens saved: 20",
+                    _ => unreachable!("only the tested views are in the fixture"),
+                };
+                assert_eq!(
+                    text.lines().filter(|actual| *actual == line).count(),
+                    1,
                     "{text}"
                 );
-                assert_eq!(
-                    text.lines().filter(|line| line.starts_with("Net:")).count(),
-                    1
-                );
+                if matches!(view, View::Dashboard) {
+                    assert_eq!(
+                        text.lines()
+                            .filter(|line| *line == "  skim Token Analytics (all time)")
+                            .count(),
+                        1,
+                        "{text}"
+                    );
+                }
                 assert_eq!(attempts, 2);
             } else {
                 assert!(output.is_err());
@@ -1422,6 +1530,8 @@ mod tests {
 
     /// In-memory mock store for testing dashboard rendering without a real DB.
     struct MockStore {
+        ledger_queries_fail: bool,
+        row_check_fails: bool,
         ledger: Ledger,
         sessions: BTreeMap<String, LedgerTotals>,
         summary: AnalyticsSummary,
@@ -1437,6 +1547,8 @@ mod tests {
     impl MockStore {
         fn empty() -> Self {
             Self {
+                ledger_queries_fail: false,
+                row_check_fails: false,
                 ledger: Ledger::default(),
                 sessions: BTreeMap::new(),
                 summary: AnalyticsSummary::default(),
@@ -1468,6 +1580,8 @@ mod tests {
                 ..Default::default()
             };
             Self {
+                ledger_queries_fail: false,
+                row_check_fails: false,
                 ledger: Ledger {
                     headline,
                     by_command: BTreeMap::from([("file/structure".to_owned(), headline)]),
@@ -1603,7 +1717,12 @@ mod tests {
     }
 
     impl AnalyticsStore for MockStore {
+        fn check_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.row_check_fails, "fixture row check error");
+            Ok(())
+        }
         fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
+            anyhow::ensure!(!self.ledger_queries_fail, "fixture ledger error");
             Ok(self.ledger.clone())
         }
         fn query_session_ledgers(
@@ -1611,6 +1730,7 @@ mod tests {
             _since: Option<i64>,
             _ids: Option<&[&str]>,
         ) -> anyhow::Result<BTreeMap<String, LedgerTotals>> {
+            anyhow::ensure!(!self.ledger_queries_fail, "fixture session ledger error");
             Ok(self.sessions.clone())
         }
         fn query_summary(&self, _since: Option<i64>) -> anyhow::Result<AnalyticsSummary> {
@@ -1655,7 +1775,7 @@ mod tests {
             w,
             db,
             &StatsArgs {
-                json: true,
+                view: View::Json,
                 since: since.map(|ts| (ts, "")),
                 ..Default::default()
             },
@@ -1663,11 +1783,11 @@ mod tests {
         )
     }
 
-    fn run_dashboard(
+    fn run_view(
         w: &mut dyn Write,
         db: &dyn AnalyticsStore,
         since: Option<i64>,
-        verbose: bool,
+        view: View,
         period: Option<&str>,
         cost: Option<f64>,
     ) -> anyhow::Result<()> {
@@ -1675,7 +1795,7 @@ mod tests {
             w,
             db,
             &StatsArgs {
-                verbose,
+                view,
                 since: period.map(|period| (since.unwrap_or(0), period)),
                 ..Default::default()
             },
@@ -1690,7 +1810,69 @@ mod tests {
     }
 
     #[test]
-    fn default_view_limits_rows_and_detail_reports_exact_counts() {
+    fn default_view_does_not_need_ledger_queries() {
+        let store = MockStore {
+            ledger_queries_fail: true,
+            ..MockStore::with_data()
+        };
+        let output = capture(|w| run_report(w, &store, &StatsArgs::default(), None));
+        assert!(output.contains("── Summary"), "{output}");
+    }
+
+    #[test]
+    fn default_view_has_dashboard_banner_and_sections() {
+        let store = MockStore::with_sessions();
+        let output = capture(|w| run_report(w, &store, &StatsArgs::default(), None));
+        let border = "═".repeat(78);
+        assert_eq!(
+            output.lines().take(3).collect::<Vec<_>>(),
+            [&border, "  skim Token Analytics (all time)", &border]
+        );
+        let headings: Vec<_> = output
+            .lines()
+            .filter_map(|line| line.strip_prefix("── "))
+            .map(|line| line.split_once(" ─").unwrap().0)
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                "Summary",
+                "By Category",
+                "By Language",
+                "By Mode",
+                "By Command",
+                "Cost Estimates"
+            ]
+        );
+        assert!(!output.contains("Price:"), "{output}");
+    }
+
+    #[test]
+    fn text_and_json_ledger_views_return_ledger_query_errors() {
+        let store = MockStore {
+            ledger_queries_fail: true,
+            ..MockStore::with_data()
+        };
+        for view in [View::Ledger, View::Both, View::Json] {
+            let error = run_view(&mut Vec::new(), &store, None, view, None, None).unwrap_err();
+            assert_eq!(error.to_string(), "fixture ledger error");
+        }
+    }
+
+    #[test]
+    fn default_view_stops_before_output_if_the_row_check_fails() {
+        let store = MockStore {
+            row_check_fails: true,
+            ..MockStore::with_data()
+        };
+        let mut output = Vec::new();
+        let error = run_report(&mut output, &store, &StatsArgs::default(), None).unwrap_err();
+        assert_eq!(error.to_string(), "fixture row check error");
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn ledger_view_limits_rows_and_detail_reports_exact_counts() {
         let mut store = MockStore::with_data();
         let rows = |name, count| {
             (0..count)
@@ -1703,7 +1885,7 @@ mod tests {
         store.ledger.by_project = rows("proj", 20);
         store.sessions = rows("sess", 40);
         store.session_stats.distinct_sessions = 40;
-        let text = capture(|w| run_report(w, &store, &StatsArgs::default(), None));
+        let text = capture(|w| run_view(w, &store, None, View::Ledger, None, None));
         assert!(text.lines().count() <= 30, "{text}");
         for expected in [
             "42 more (--detail command)",
@@ -1733,6 +1915,7 @@ mod tests {
                     &store,
                     &StatsArgs {
                         detail: Some(detail),
+                        view: View::Ledger,
                         ..Default::default()
                     },
                     None,
@@ -1774,18 +1957,26 @@ mod tests {
                 avg_duration_ms: 10.0,
             }),
         );
-        let text = capture(|w| run_dashboard(w, &store, None, true, None, None));
-        assert!(text.contains(r"dir/proj\x1B\u{202e}"), "{text}");
-        let (_, by_command) = text.split_once("By Command").unwrap();
-        let rows: Vec<_> = by_command
-            .lines()
-            .filter(|line| line.trim_start().starts_with("(other)"))
-            .collect();
-        assert_eq!(rows.len(), 1, "{by_command}");
-        assert_eq!(rows[0].split_ascii_whitespace().nth(1), Some("3"));
-        assert!(!text.contains(['\u{1b}', '\u{202e}']));
-        for private in ["extra", "--sample-argument", "/usr/bin/cargo"] {
-            assert!(!text.contains(private), "{text}");
+        for view in [View::Dashboard, View::Both, View::Ledger] {
+            let text = capture(|w| run_view(w, &store, None, view, None, None));
+            if matches!(view, View::Both | View::Ledger) {
+                assert!(text.contains(r"dir/proj\x1B\u{202e}"), "{text}");
+            }
+            if matches!(view, View::Both | View::Dashboard) {
+                let (_, by_command) = text.split_once("── By Command").unwrap();
+                let rows: Vec<_> = by_command
+                    .lines()
+                    .skip(1)
+                    .take_while(|line| !line.starts_with("──"))
+                    .filter(|line| line.trim_start().starts_with("(other)"))
+                    .collect();
+                assert_eq!(rows.len(), 1, "{by_command}");
+                assert_eq!(rows[0].split_ascii_whitespace().nth(1), Some("3"));
+            }
+            assert!(!text.contains(['\u{1b}', '\u{202e}']));
+            for private in ["extra", "--sample-argument", "/usr/bin/cargo"] {
+                assert!(!text.contains(private), "{text}");
+            }
         }
     }
 
@@ -1850,17 +2041,19 @@ mod tests {
     #[test]
     fn test_run_dashboard_empty_store() {
         let store = MockStore::empty();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
-        assert!(
-            output.contains("No analytics data found"),
-            "empty dashboard should show empty message"
+        let output = capture(|w| run_view(w, &store, None, View::Dashboard, None, None));
+        assert_eq!(
+            output,
+            "No analytics data found.\n\n\
+            Run skim commands to start collecting token savings data.\n\
+            Example: skim src/main.rs\n"
         );
     }
 
     #[test]
     fn test_run_dashboard_with_data() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             output.contains("42"),
             "dashboard should show invocation count"
@@ -1888,21 +2081,22 @@ mod tests {
     }
 
     #[test]
-    fn test_run_dashboard_always_shows_cost() {
-        // Cost section is always shown — no flag needed
+    fn stats_text_views_show_cost_in_their_own_sections() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
-        assert!(
-            output.contains("Price: $3.00/MTok (default); cache reads not modelled"),
-            "dashboard should always show the rate and source"
+        let ledger = capture(|w| run_view(w, &store, None, View::Ledger, None, None));
+        assert_eq!(
+            ledger.lines().last(),
+            Some("Price: $3.00/MTok (default); cache reads not modelled")
         );
-        assert!(output.contains("/MTok"), "cost section should show rate");
+        let dashboard = capture(|w| run_view(w, &store, None, View::Dashboard, None, None));
+        let (_, cost) = dashboard.split_once("── Cost Estimates").unwrap();
+        assert!(cost.contains("/MTok"), "{cost}");
     }
 
     #[test]
     fn test_run_dashboard_with_since_label() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, Some("7d"), None));
+        let output = capture(|w| run_view(w, &store, None, View::Dashboard, Some("7d"), None));
         assert!(
             output.contains("last 7d"),
             "dashboard should show since period"
@@ -2054,7 +2248,7 @@ mod tests {
     fn test_dashboard_shows_command_labels() {
         let store = MockStore::with_data();
         // MockStore::with_data() has command_type: "file" → "Source files" label in By Category
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             output.contains("By Category"),
             "dashboard should show 'By Category' section header"
@@ -2068,7 +2262,7 @@ mod tests {
     #[test]
     fn test_dashboard_column_headers() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         // By Category section headers
         assert!(
             output.contains("CATEGORY"),
@@ -2098,7 +2292,7 @@ mod tests {
     #[test]
     fn test_dashboard_multi_tier_cost() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             output.contains("Economy"),
             "cost section should show Economy tier"
@@ -2641,7 +2835,7 @@ mod tests {
     fn test_weighted_savings_pct_calculation() {
         // raw=100_000, saved=70_000 → weighted = 70.0%
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         // Summary should show the weighted % (70.0%) on the bar line below "Tokens saved"
         assert!(
             output.contains("70.0%"),
@@ -2675,7 +2869,7 @@ mod tests {
     #[test]
     fn test_verbose_shows_parse_quality() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             output.contains("Parse Quality"),
             "verbose mode should show Parse Quality section"
@@ -2685,7 +2879,8 @@ mod tests {
     #[test]
     fn test_non_verbose_hides_parse_quality() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Dashboard, None, None));
+        assert!(output.contains("── Summary"), "{output}");
         assert!(
             !output.contains("Parse Quality"),
             "non-verbose mode should NOT show Parse Quality section"
@@ -2839,7 +3034,7 @@ mod tests {
     #[test]
     fn test_dashboard_shows_by_command_section() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         // "By Command" section header (the new original-cmd section)
         assert!(
             output.contains("By Command"),
@@ -2870,7 +3065,7 @@ mod tests {
     #[test]
     fn test_by_category_includes_duration() {
         let store = MockStore::with_data();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         // The By Category section should include duration for the file command
         assert!(
             output.contains("125ms") || output.contains("AVG TIME"),
@@ -2970,7 +3165,8 @@ mod tests {
     #[test]
     fn test_dashboard_hides_per_session_in_default_mode() {
         let store = MockStore::with_sessions();
-        let output = capture(|w| run_dashboard(w, &store, None, false, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Dashboard, None, None));
+        assert!(output.contains("── Summary"), "{output}");
         assert!(
             !output.contains("Per Session"),
             "Per Session section should be hidden in default mode"
@@ -2981,7 +3177,7 @@ mod tests {
     #[test]
     fn test_dashboard_shows_per_session_in_verbose_mode() {
         let store = MockStore::with_sessions();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             output.contains("Per Session"),
             "verbose mode should show Per Session section when session data is present"
@@ -3000,7 +3196,7 @@ mod tests {
     #[test]
     fn test_dashboard_hides_per_session_in_verbose_when_empty() {
         let store = MockStore::with_data(); // session_stats all zeros
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             !output.contains("Per Session"),
             "verbose mode should NOT show Per Session section when session data is all zeros"
@@ -3011,7 +3207,7 @@ mod tests {
     #[test]
     fn test_summary_shows_avg_per_session() {
         let store = MockStore::with_sessions();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             output.contains("Avg/session"),
             "Summary should show Avg/session when session data is present"
@@ -3026,7 +3222,7 @@ mod tests {
     #[test]
     fn test_summary_hides_avg_per_session_when_no_sessions() {
         let store = MockStore::with_data(); // session_stats all zeros
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         assert!(
             !output.contains("Avg/session"),
             "Summary should NOT show Avg/session when no sessions tracked"
@@ -3037,7 +3233,7 @@ mod tests {
     #[test]
     fn test_verbose_per_session_excludes_avg() {
         let store = MockStore::with_sessions();
-        let output = capture(|w| run_dashboard(w, &store, None, true, None, None));
+        let output = capture(|w| run_view(w, &store, None, View::Both, None, None));
         // Find the Per Session section and check it doesn't contain "Avg per session"
         let per_session_start = output.find("Per Session").expect("should have Per Session");
         let after_per_session = &output[per_session_start..];
