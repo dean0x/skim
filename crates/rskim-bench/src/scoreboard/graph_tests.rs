@@ -135,11 +135,17 @@ fn graph_path_gate_rejects_a_frozen_hop_that_is_not_a_real_call() {
     assert!(!path_passes(&text, &path_envelope(), 0));
 }
 
-fn path_text(source: &str) -> super::universe::TextUniverse {
+pub(super) fn path_text(source: &str) -> super::universe::TextUniverse {
+    graph_text(&[("lib.rs", source)])
+}
+
+fn graph_text(files: &[(&str, &str)]) -> super::universe::TextUniverse {
     use super::test_support::FixtureRepo;
     use super::universe::{GitIsolation, text_universe};
     let repo = FixtureRepo::new();
-    repo.write("lib.rs", source);
+    for (path, source) in files {
+        repo.write(path, source);
+    }
     repo.commit_all("init");
     text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap()
 }
@@ -517,49 +523,198 @@ fn impact_argv_and_hard_check_dispatch_match_the_entry() {
     );
 }
 
+fn impact_integrity_diagnostics<'a>(
+    text: Option<&super::universe::TextUniverse>,
+    cases: impl IntoIterator<Item = (&'a str, String, &'a str)>,
+) {
+    use super::graph::check_integrity;
+
+    let mismatches: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(case, source, expected)| {
+            let golden = golden(&source).unwrap();
+            let diagnostic = check_integrity(&golden.graphs[0], text)
+                .err()
+                .map(|err| err.to_string());
+            (diagnostic.as_deref() != Some(expected)).then_some((case, expected, diagnostic))
+        })
+        .collect();
+    assert!(
+        mismatches.is_empty(),
+        "(case, expected, actual): {mismatches:#?}"
+    );
+}
+
 #[test]
 fn impact_frozen_sites_must_match_the_oracle() {
     use super::graph::check_integrity;
+
     let text = path_text(IMPACT_SOURCE);
-    let check = |entry: &str| check_integrity(&golden(entry).unwrap().graphs[0], Some(&text));
-    assert!(check(IMPACT_ENTRY).is_ok());
-    for bad in [
-        IMPACT_ENTRY.replace("line = 3, column = 21", "line = 2, column = 21"),
-        IMPACT_ENTRY.replace("column = 21", "column = 20"),
-        // Both columns exist. One oracle site cannot support two frozen rows.
-        IMPACT_ENTRY.replace("column = 21", "column = 13"),
-        IMPACT_ENTRY.replace(
-            "name = \"refer\", role = \"call\"",
-            "name = \"outer\", role = \"call\"",
-        ),
-        IMPACT_ENTRY.replace("role = \"ref\"", "role = \"import\""),
-        IMPACT_ENTRY.replace("holder = { name = \"refer\"", "holder = { name = \"other\""),
-        IMPACT_ENTRY.replace("last_line = 3", "last_line = 4"),
-    ] {
-        assert!(check(&bad).is_err(), "{bad}");
-    }
+    let entry = golden(IMPACT_ENTRY).unwrap();
+    check_integrity(&entry.graphs[0], Some(&text)).unwrap();
+    impact_integrity_diagnostics(
+        Some(&text),
+        [
+            (
+                "unconfirmed column",
+                IMPACT_ENTRY.replacen("column = 21", "column = 20", 1),
+                "lib.rs:3:20 does not match frozen impact site \"target\"",
+            ),
+            (
+                "unconfirmed name",
+                IMPACT_ENTRY.replacen(
+                    "name = \"refer\", role = \"call\"",
+                    "name = \"outer\", role = \"call\"",
+                    1,
+                ),
+                "lib.rs:4:23 does not match frozen impact site \"outer\"",
+            ),
+            (
+                "unconfirmed role",
+                IMPACT_ENTRY.replacen("role = \"ref\"", "role = \"import\"", 1),
+                "lib.rs:3:13 does not match frozen impact site \"target\"",
+            ),
+            (
+                "unconfirmed holder name",
+                IMPACT_ENTRY.replacen(
+                    "holder = { name = \"refer\"",
+                    "holder = { name = \"other\"",
+                    1,
+                ),
+                "lib.rs:3:13 does not match frozen impact site \"target\"",
+            ),
+            (
+                "unconfirmed holder span",
+                IMPACT_ENTRY.replacen("last_line = 3", "last_line = 4", 1),
+                "lib.rs:3:13 does not match frozen impact site \"target\"",
+            ),
+            (
+                "wrong macro flag",
+                IMPACT_ENTRY.replacen("macro_argument = false", "macro_argument = true", 1),
+                "lib.rs:2:14 does not match frozen impact site \"target\"",
+            ),
+            (
+                "file outside the pinned text",
+                IMPACT_ENTRY.replace(
+                    "files = { \"lib.rs\" = \"source\" }",
+                    "files = { \"lib.rs\" = \"source\", \"absent.rs\" = \"source\" }",
+                ),
+                "absent.rs is not in the pinned text universe",
+            ),
+            (
+                "unconfirmed comparator call",
+                IMPACT_ENTRY.replace(
+                    "column = 13, callee = \"caller\"",
+                    "column = 14, callee = \"caller\"",
+                ),
+                "lib.rs:4:14 is not a pinned call to \"caller\"",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn impact_frozen_sites_and_comparator_calls_require_valid_relations() {
+    impact_integrity_diagnostics(
+        None,
+        [
+            ("depth zero", IMPACT_ENTRY.replace("depth = 2", "depth = 0"), "graph depth must be 1 to 3"),
+            ("depth above three", IMPACT_ENTRY.replace("depth = 2", "depth = 4"), "graph depth must be 1 to 3"),
+            ("site hop beyond depth", IMPACT_ENTRY.replacen("hop = 2", "hop = 3", 1),
+             "invalid frozen impact site: (3, \"lib.rs\", 4, 23, \"refer\")"),
+            ("first-hop site with another name", IMPACT_ENTRY.replacen("name = \"target\"", "name = \"other\"", 1),
+             "invalid frozen impact site: (1, \"lib.rs\", 2, 14, \"other\")"),
+            ("later-hop site that is not a call", IMPACT_ENTRY.replace("name = \"refer\", role = \"call\"", "name = \"refer\", role = \"ref\""),
+             "invalid frozen impact site: (2, \"lib.rs\", 4, 23, \"refer\")"),
+            ("site path absent from files", IMPACT_ENTRY.replacen("path = \"lib.rs\"", "path = \"other.rs\"", 1),
+             "invalid frozen impact site: (1, \"other.rs\", 2, 14, \"target\")"),
+            ("duplicate site", IMPACT_ENTRY.replacen("column = 21", "column = 13", 1),
+             "duplicate frozen impact site: (1, \"lib.rs\", 3, 13, \"target\")"),
+            ("holder outside site line", IMPACT_ENTRY.replace("line = 3, column = 21", "line = 2, column = 21"),
+             "invalid frozen impact holder"),
+            ("duplicate comparator call", IMPACT_ENTRY.replace("callers = [", "callers = [\n  { hop = 1, path = \"lib.rs\", line = 2, column = 14, callee = \"target\", family = \"rust\", namespace = \"fn\" },"),
+             "invalid or duplicate frozen impact caller: (1, \"lib.rs\", 2, 14, \"target\")"),
+            ("first-hop comparator call to another name", IMPACT_ENTRY.replace("callee = \"target\"", "callee = \"other\""),
+             "invalid or duplicate frozen impact caller: (1, \"lib.rs\", 2, 14, \"other\")"),
+            ("comparator path absent from files", IMPACT_ENTRY.replace("path = \"lib.rs\", line = 4, column = 13, callee", "path = \"other.rs\", line = 4, column = 13, callee"),
+             "invalid or duplicate frozen impact caller: (2, \"other.rs\", 4, 13, \"caller\")"),
+        ],
+    );
+}
+
+#[test]
+fn impact_frozen_first_hop_requires_a_matching_exit() {
+    use super::graph::check_integrity;
+
+    let empty = r#"
+[[graph]]
+id = "skim-G97"
+op = "impact"
+query = "target"
+depth = 2
+complete = false
+exit = 1
+sites = []
+files = {}
+callers = []
+"#;
+    let entry = golden(empty).unwrap();
+    check_integrity(&entry.graphs[0], None).unwrap();
+    let no_first_hop = IMPACT_ENTRY.replace("exit = 0", "exit = 1");
+    let (before, sites) = no_first_hop.split_once("sites = [\n").unwrap();
+    let (_, later) = sites.split_once("  { hop = 2").unwrap();
+    impact_integrity_diagnostics(
+        None,
+        [
+            (
+                "later hops without a first hop",
+                format!("{before}sites = [\n  {{ hop = 2{later}"),
+                "impact cannot have files or later hops without a first hop",
+            ),
+            (
+                "exit zero without a first hop",
+                empty.replace("exit = 1", "exit = 0"),
+                "graph exit does not match its frozen answer",
+            ),
+            (
+                "exit one with a first hop",
+                no_first_hop,
+                "graph exit does not match its frozen answer",
+            ),
+        ],
+    );
+}
+
+fn impact_failures(
+    entry: &str,
+    page: &Value,
+    text: &super::universe::TextUniverse,
+    exit_code: i32,
+) -> Vec<&'static str> {
+    use super::graph::{GraphEnvelope, GraphObservation, GraphOp, check};
+    use super::metrics::plan;
+
+    let golden = golden(entry).unwrap();
+    let observed = GraphObservation {
+        page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Impact).unwrap(),
+        exit_code,
+    };
+    plan(&golden).unwrap()[0]
+        .checks()
+        .into_iter()
+        .filter(|&id| {
+            !check(id, &golden.graphs[0], &observed, text)
+                .unwrap()
+                .is_pass()
+        })
+        .map(|id| id.as_str())
+        .collect()
 }
 
 #[test]
 fn impact_hard_checks_reject_wrong_roles_sites_files_and_comparator_calls() {
-    use super::graph::{GraphEnvelope, GraphObservation, GraphOp, check};
-    use super::metrics::plan;
     let text = path_text(IMPACT_SOURCE);
-    let golden = golden(IMPACT_ENTRY).unwrap();
-    let entry = &golden.graphs[0];
-    let checks = plan(&golden).unwrap()[0].checks();
-    let failures = |page: Value, exit_code| {
-        let observed = GraphObservation {
-            page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Impact).unwrap(),
-            exit_code,
-        };
-        checks
-            .iter()
-            .copied()
-            .filter(|&id| !check(id, entry, &observed, &text).unwrap().is_pass())
-            .map(|id| id.as_str())
-            .collect::<Vec<_>>()
-    };
+    let failures = |page, exit_code| impact_failures(IMPACT_ENTRY, &page, &text, exit_code);
     assert_eq!(failures(impact_envelope(), 0), Vec::<&str>::new());
     for (key, replacement, expected) in [
         ("/edges/1/role", json!("import"), "graph.impact_role_right"),
@@ -592,4 +747,119 @@ fn impact_hard_checks_reject_wrong_roles_sites_files_and_comparator_calls() {
     missing["hops"][1] = json!({"hop":2,"listed":1,"total":1,"hidden":0});
     assert_eq!(failures(missing, 0), ["graph.impact_recall"]);
     assert_eq!(failures(impact_envelope(), 1), ["graph.exit"]);
+}
+
+#[test]
+fn impact_recall_rejects_extra_first_hop_ref_with_all_frozen_sites_present() {
+    let text = path_text(IMPACT_SOURCE);
+    let mut page = impact_envelope();
+    let mut extra = page["edges"][2].clone();
+    extra["column"] = json!(22);
+    page["edges"].as_array_mut().unwrap().insert(3, extra);
+    page["hops"][0] = json!({"hop":1,"listed":4,"total":4,"hidden":0});
+    assert_eq!(
+        impact_failures(IMPACT_ENTRY, &page, &text, 0),
+        ["graph.impact_recall"]
+    );
+}
+
+#[test]
+fn impact_role_check_rejects_inconsistent_assignments_without_role_mismatches() {
+    let text = path_text(IMPACT_SOURCE);
+    // Leave edges[3] unfrozen so a role change cannot fail the comparator check.
+    let entry = IMPACT_ENTRY.replace(
+        "  { hop = 2, path = \"lib.rs\", line = 4, column = 13, callee = \"caller\", family = \"rust\", namespace = \"fn\" },\n",
+        "",
+    );
+    let page = impact_envelope();
+    assert!(impact_failures(&entry, &page, &text, 0).is_empty());
+    let mismatches: Vec<_> = [
+        ("later-hop ref", "/edges/3/role", json!("ref")),
+        ("later-hop import", "/edges/3/role", json!("import")),
+        ("ref with a definition", "/edges/1/definition", json!(1)),
+        ("ref without name_only", "/edges/1/name_only", json!(false)),
+        ("ref with assigned kind", "/edges/1/kind", json!("assigned")),
+        (
+            "assigned call without a definition",
+            "/edges/0/definition",
+            Value::Null,
+        ),
+        (
+            "assigned call with name_only",
+            "/edges/0/name_only",
+            json!(true),
+        ),
+        (
+            "assigned call with name_only kind",
+            "/edges/0/kind",
+            json!("name_only"),
+        ),
+        ("call with definition zero", "/edges/3/definition", json!(0)),
+    ]
+    .into_iter()
+    .filter_map(|(case, key, value)| {
+        let mut bad = page.clone();
+        *bad.pointer_mut(key).unwrap() = value;
+        let failures = impact_failures(&entry, &bad, &text, 0);
+        (failures != ["graph.impact_role_right"]).then_some((case, failures))
+    })
+    .collect();
+    assert!(
+        mismatches.is_empty(),
+        "(case, failed checks): {mismatches:#?}"
+    );
+}
+
+#[test]
+fn impact_files_check_requires_an_edge_for_each_summary_path() {
+    let text = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("other.rs", "fn more() { caller(); }\n"),
+    ]);
+    let entry = IMPACT_ENTRY.replace(
+        "files = { \"lib.rs\" = \"source\" }",
+        "files = { \"lib.rs\" = \"source\", \"other.rs\" = \"source\" }",
+    );
+    let mut page = impact_envelope();
+    page["parse"]["admitted"] = json!(2);
+    page["parse"]["files"] = json!(2);
+    page["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":"other.rs","path_lossy":false,"file_kind":"source"}));
+    assert_eq!(
+        impact_failures(&entry, &page, &text, 0),
+        ["graph.impact_files"]
+    );
+}
+
+#[test]
+fn impact_files_check_rejects_a_lossy_summary_path() {
+    let text = path_text(IMPACT_SOURCE);
+    let mut page = impact_envelope();
+    page["files"][0]["path_lossy"] = json!(true);
+    assert_eq!(
+        impact_failures(IMPACT_ENTRY, &page, &text, 0),
+        ["graph.impact_files"]
+    );
+}
+
+#[test]
+fn impact_contains_callers_requires_first_hop_calls_not_in_the_comparator() {
+    let text = path_text(IMPACT_SOURCE);
+    let entry = IMPACT_ENTRY.replace(
+        "  { hop = 1, path = \"lib.rs\", line = 2, column = 14, callee = \"target\", family = \"rust\", namespace = \"fn\" },\n",
+        "",
+    );
+    let mut page = impact_envelope();
+    assert!(impact_failures(&entry, &page, &text, 0).is_empty());
+    // Retain the coordinate and holder, but report a ref instead of the call.
+    page["edges"][0]["role"] = json!("ref");
+    page["edges"][0]["definition"] = Value::Null;
+    page["edges"][0]["kind"] = json!("name_only");
+    page["edges"][0]["name_only"] = json!(true);
+    assert_eq!(
+        impact_failures(&entry, &page, &text, 0),
+        ["graph.impact_role_right", "graph.impact_contains_callers"],
+    );
 }
