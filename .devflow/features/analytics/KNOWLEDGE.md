@@ -25,7 +25,7 @@ updated: 2026-11-30
 
 ## Overview
 
-This subsystem records token counts in a local SQLite database. `skim stats` uses those counts to show a net token ledger. The recorder counts tokens after stdout flushes. Short-lived processes must wait for their background writes before exit. The database path follows the same cache root as other cache state, unless `SKIM_ANALYTICS_DB` sets the path.
+This subsystem records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard. Use `skim stats --ledger` to show the net token ledger. The recorder counts tokens after stdout flushes. Short-lived processes must wait for their background writes before exit. The database uses the same cache root as other cache state unless `SKIM_ANALYTICS_DB` sets the path.
 
 Two recording paths exist and must not be conflated: the **file-op path** (`record_file_ops`) for `skim <file>` invocations, and the **subcommand path** (`record_fire_and_forget` / `try_record_command` / `try_record_command_with_counts`) for wrapped tool output (cargo, git, etc.).
 
@@ -131,7 +131,7 @@ Stats shows the empty view at exit 0 if the database is absent, has zero bytes a
 
 `query_ledger_rows` totals saved and lost tokens by command and project. `query_session_ledgers` totals them by session. It skips unsafe IDs and binds each requested ID as a SQL value. Both queries use `window_raw_tokens` for `raw_basis = 'window'` and `raw_tokens` otherwise. The read-only open uses the writer's type check for each basis column that exists. If either basis column is absent, both queries treat both columns as NULL. They exclude full-mode rows with a NULL basis. The headline reports how many such rows it excludes.
 
-JSON v1 prints one line. `ledger.by_command` includes `tokens_lost`, `expansions` and `passthrough_rows`. `counts` gives `total` and `shown` for each of `command`, `project` and `session`. The earlier JSON aggregates keep their whole-input basis.
+JSON v1 prints one line and has no `by_original_cmd` field. `ledger.by_command` includes `tokens_lost`, `expansions` and `passthrough_rows`. `counts` gives `total` and `shown` for each of `command`, `project` and `session`. The JSON aggregates outside `ledger` use the whole-input basis. The ledger uses `file/<mode>` for file reads and a safe program word or `(other)` for other rows. The text ledger uses `escape_text` on its labels.
 
 ### Retention and database size
 
@@ -160,7 +160,7 @@ The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 
 
 **Known limitations, documented in code:** both `scrub_db_args` and `scrub_infra_args` join argv then `split_whitespace()` again, so a secret containing a space (`-Dsonar.password=my pass`) leaves its tail (`pass`) in the label; and `scrub_infra_args`'s `-H`/`--header` branch (`RedactAuthHeader`) unconditionally consumes the next token for any literal `-H`, which can over-redact a benign argument on `build`/`test`/`pkg` where `-H` means something else. Both failure directions are the safe one — over-redaction, not leakage.
 
-`token_savings.original_cmd` stores at most 500 bytes. The ledger uses a safe program word, or `(other)`, for the command key. File reads use `file/<mode>`. The text view escapes stored labels with `escape_text`. JSON has no `by_original_cmd` field. The `--verbose` table keeps the 15-group SQL limit. It groups file reads by mode and prints `file/<mode>`. For other rows, it prints only a safe command prefix.
+By Command merges rows by the printed label. The SQL query has no row limit; after the merge, the table shows the top 15 by tokens saved, then by label. File reads use `file/<mode>`, and the dashboard uses only spaces and tabs to split command words. For a known stored family, By Command prints `skim <family> <program>` only if the family word matches and the program is in that family's list. Otherwise a matched family prints `skim <family>`; build, git, log and heatmap have no program list and print only those two words. Above 10,000 distinct labels, the dashboard exits 1 with no report and one error line: `By Command has more than 10000 labels; use skim stats --ledger or skim stats --format json`.
 
 ### Read-only session join
 
@@ -199,7 +199,7 @@ The record paths call `AnalyticsDb::maybe_prune()` to delete rows older than 90 
 
 - `crates/rskim/src/analytics/mod.rs` — all recording logic: `record_file_ops`, `record_fire_and_forget`, `register_thread`, `flush_pending`, `AnalyticsDb`, `AnalyticsConfig`, `FileCounts`, `FileOpRow`, `FileOpCommon`, `RawSource`
 - `crates/rskim/src/analytics/schema.rs` — SQLite migrations (v1–v3), column checks and marks
-- `crates/rskim/src/cmd/stats.rs` — stats flags, net ledger views and JSON v1
+- `crates/rskim/src/cmd/stats.rs` — stats flags, default dashboard, `--ledger` view and JSON v1
 - `crates/rskim/src/cmd/execution.rs` — `format_analytics_label()` (the family-keyed scrub gate: `db` / `infra`+`build`+`test`+`pkg` / unscrubbed `lint`)
 - `crates/rskim/src/cmd/security.rs` — `scrub_db_args`, `scrub_infra_args`, `classify_infra_token`, `INFRA_SENSITIVE_FLAGS`, `SENSITIVE_PROPERTY_FRAGMENTS`, `SENSITIVE_PROPERTY_NAME_SUFFIXES`, `NPM_CONFIG_SECRET_SUFFIXES`, `is_sensitive_bare_assignment`
 - `crates/rskim/src/cmd/file/env.rs` — `is_sensitive_key()` (`pub(crate)`; canonical secret-name list shared with `cmd::security` and cross-checked against `rskim_contract::log` by `tests/contract_secret_list_sync.rs`)
