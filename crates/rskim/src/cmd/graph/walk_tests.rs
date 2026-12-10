@@ -13,7 +13,7 @@ fn graph(files: &[(&str, &str)]) -> Graph {
     build::build(
         &paths,
         &|i| Read::Text(files[i].1.to_owned()),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         BuildLimits::default(),
         &pool,
     )
@@ -243,6 +243,7 @@ fn deep_graph(nodes: usize) -> Graph {
                 name: name(i),
             },
             vec![Edge {
+                role: build::EdgeRole::Call,
                 file: 0,
                 line: i as u32 + 1,
                 column: 1,
@@ -493,6 +494,7 @@ fn add_sites(graph: &mut Graph, caller: &str, callee: &str, count: usize) {
         .or_default();
     let holder = name(caller);
     sites.extend((0..count).map(|i| Edge {
+        role: build::EdgeRole::Call,
         file: 0,
         line: 1,
         column: (i + 1) as u32,

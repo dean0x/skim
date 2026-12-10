@@ -56,7 +56,7 @@ fn build_fixture(paths: &[&Path], files: &[&str], limits: build::Limits) -> Grap
     build::build(
         paths,
         &|i| Read::Text(files[i].to_owned()),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         limits,
         &pool,
     )

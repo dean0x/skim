@@ -41,7 +41,7 @@ fn graph(files: &[(&str, &str)], limits: build::Limits) -> Graph {
     build::build(
         &paths,
         &|i| Read::Text(files[i].1.to_owned()),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         limits,
         &pool,
     )
@@ -495,7 +495,7 @@ fn left_out_and_long_callees_do_not_affect_the_verdict() {
                 Read::Text(format!("fn f() {{ {}(); }}", "x".repeat(257)))
             }
         },
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         build::Limits::default(),
         &pool,
     );

@@ -5,6 +5,7 @@ mod build;
 mod complete;
 mod read;
 mod render;
+mod seeds;
 mod walk;
 
 use std::time::{Duration, Instant};
@@ -70,7 +71,7 @@ fn execute(
     let graph = build::build(
         &paths,
         &|i| source.read(i),
-        names,
+        build::Extract::Calls(names),
         build::Limits::default(),
         &pool,
     );
@@ -81,7 +82,7 @@ fn execute(
         .sum::<usize>();
     debug_line(|| {
         format!(
-            "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={}",
+            "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={} use_rows_extracted_max_file={} use_rows_extracted_total={} use_rows_retained={}",
             source.candidates,
             source.not_code,
             code_left_out,
@@ -100,6 +101,9 @@ fn execute(
             graph.bytes_read_2,
             graph.peak_records,
             graph.max_calls,
+            graph.use_rows_extracted_max_file,
+            graph.use_rows_extracted_total,
+            graph.use_rows_retained,
         )
     });
     let timer = debug_times();
