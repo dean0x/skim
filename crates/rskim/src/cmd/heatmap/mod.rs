@@ -2194,7 +2194,8 @@ mod tests {
         if let Some(path) = std::env::var_os(CHILD_DB) {
             let source = StubSource::with_malformed(0);
             let analytics = crate::analytics::AnalyticsConfig::from_process(false, None);
-            run_stub_cards(&source, &["src/main.rs", "../outside.rs"], &analytics);
+            let (exit, _) = run_stub_cards(&source, &["src/main.rs", "../outside.rs"], &analytics);
+            assert_eq!(exit, ExitCode::FAILURE);
             crate::analytics::flush_pending();
 
             let db = rusqlite::Connection::open_with_flags(
@@ -2211,7 +2212,8 @@ mod tests {
                 .unwrap()
             };
             assert_eq!(recorded(), (1, "skim heatmap".into()));
-            run_stub_cards(&source, &["../outside.rs"], &analytics);
+            let (exit, _) = run_stub_cards(&source, &["../outside.rs"], &analytics);
+            assert_eq!(exit, ExitCode::FAILURE);
             crate::analytics::flush_pending();
             assert_eq!(recorded(), (1, "skim heatmap".into()));
             return;
