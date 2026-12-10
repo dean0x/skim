@@ -958,6 +958,87 @@ fn impact_name_lists_uses_and_keeps_unpaged_file_counts() {
 }
 
 #[test]
+fn impact_expands_only_callable_holders_in_their_own_family() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "uses.ts",
+        concat!(
+            "function target() {}\n",
+            "target;\n",
+            "const alias = target;\n",
+            "class Box { value = target; }\n",
+            "function refer() { return target; }\n",
+            "function outer() { refer(); alias(); new Box(); }\n",
+        ),
+    );
+    repo.write(
+        "uses.rs",
+        "fn target() {}\nfn refer() {}\nfn other() { target(); refer(); }\n",
+    );
+    let run = repo.graph(&["impact", "target", "--depth", "2", "--json"]);
+    let value = run.json(0);
+    let edges = value["edges"].as_array().unwrap();
+    let sites: Vec<_> = edges
+        .iter()
+        .map(|edge| {
+            json!([
+                edge["hop"],
+                edge["path"],
+                edge["line"],
+                edge["role"],
+                edge["callee"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            json!([1, "uses.rs", 3, "call", "target"]),
+            json!([1, "uses.ts", 2, "ref", "target"]),
+            json!([1, "uses.ts", 3, "ref", "target"]),
+            json!([1, "uses.ts", 4, "ref", "target"]),
+            json!([1, "uses.ts", 5, "ref", "target"]),
+            json!([2, "uses.ts", 6, "call", "refer"]),
+        ]
+    );
+    assert_eq!(edges[1]["holder"], Value::Null);
+    for (edge, name) in [(&edges[2], "alias"), (&edges[3], "Box")] {
+        assert_eq!(edge["holder"]["name"], name);
+        assert_eq!(edge["holder"]["callable"], false);
+    }
+    assert_eq!(edges[4]["holder"]["callable"], true);
+    assert_eq!(value["complete"], true);
+}
+
+#[test]
+fn impact_subfolder_root_limits_uses_and_later_hops() {
+    let repo = SearchRepo::new();
+    repo.write("sub/use.py", "def refer():\n    return target\n");
+    repo.write("outside.py", "def outer():\n    target()\n    refer()\n");
+    repo.track_all();
+    let unscoped = repo
+        .graph(&["impact", "target", "--depth=2", "--json"])
+        .json(0);
+    assert_eq!(unscoped["edges"].as_array().unwrap().len(), 3);
+    assert_eq!(unscoped["edges"][2]["path"], "outside.py");
+    assert_eq!(unscoped["edges"][2]["hop"], 2);
+    let scoped = repo
+        .graph(&["impact", "target", "--depth=2", "--json", "--root", "sub"])
+        .json(0);
+    let edges = scoped["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["path"], "use.py");
+    assert_eq!(edges[0]["role"], "ref");
+    assert_eq!(scoped["complete"], true);
+    let help = repo.graph(&["--help"]);
+    assert_eq!(help.code, 0);
+    assert!(
+        help.stdout
+            .contains("A subfolder covers that subtree only.")
+    );
+}
+
+#[test]
 fn impact_name_reports_complete_misses_and_incomplete_hits_or_misses() {
     let repo = parse_cap_repo();
     let zero = repo.graph(&["impact", "absent", "--json"]);
