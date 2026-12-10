@@ -113,10 +113,27 @@ pub(crate) fn run(
     )
 }
 
+/// All three card checks share the same absolute lexical keys. A later check
+/// can discover the first argument for a path already refused at an earlier check.
+type FailedPaths = HashMap<String, CardFailure>;
+
+fn record_failure(failures: &mut FailedPaths, key: String, arg: &CardArg, error: TargetError) {
+    let slot = failures.entry(key);
+    if matches!(&slot, std::collections::hash_map::Entry::Occupied(old) if old.get().index <= arg.index)
+    {
+        return;
+    }
+    slot.insert_entry(CardFailure {
+        index: arg.index,
+        arg: arg.typed.clone(),
+        error,
+    });
+}
+
 struct Located {
     source: CliGitSource,
     files: Option<Vec<CardArg>>,
-    failures: Vec<CardFailure>,
+    failures: FailedPaths,
 }
 
 /// The git source for the file cards, the surviving arguments and the failures.
@@ -137,7 +154,7 @@ fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
     let mut located = Located {
         source: CliGitSource::new(),
         files,
-        failures: Vec::new(),
+        failures: FailedPaths::new(),
     };
     let Some(files) = &mut located.files else {
         return Ok(located);
@@ -153,7 +170,6 @@ fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
     let cwd_repo = here.get_repo_root().ok().zip(here.show_prefix().ok());
 
     let mut folders = HashMap::new();
-    let mut failed_paths = HashSet::new();
     let mut first: Option<(String, String)> = None;
     let mut survivors = Vec::with_capacity(files.len());
     for arg in std::mem::take(files) {
@@ -161,13 +177,12 @@ fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
         let (root, path) = match locate_card(here, cwd, cwd_repo.as_ref(), &mut folders, typed) {
             Ok(found) => found,
             Err(error) => {
-                if failed_paths.insert(card::absolute_arg(typed, cwd)) {
-                    located.failures.push(CardFailure {
-                        index: arg.index,
-                        arg: arg.typed,
-                        error,
-                    });
-                }
+                record_failure(
+                    &mut located.failures,
+                    card::absolute_arg(typed, cwd),
+                    &arg,
+                    error,
+                );
                 continue;
             }
         };
@@ -446,7 +461,7 @@ struct HeadData {
 fn prepare_commits(
     source: &dyn GitDataSource,
     args: HeatmapArgs,
-    mut failures: Vec<CardFailure>,
+    mut failures: FailedPaths,
     write: &mut dyn FnMut(&str),
 ) -> anyhow::Result<Option<PreparedCommits>> {
     let prepared = if args.files.as_ref().is_some_and(Vec::is_empty) {
@@ -455,6 +470,7 @@ fn prepare_commits(
     } else {
         prepare_steps(source, args, &mut failures)
     };
+    let mut failures: Vec<_> = failures.into_values().collect();
     failures.sort_by_key(|failure| failure.index);
     for failure in &failures {
         write(&format!("skim heatmap: {}", failure.error));
@@ -479,7 +495,7 @@ fn prepare_commits(
 fn prepare_steps(
     source: &dyn GitDataSource,
     mut args: HeatmapArgs,
-    failures: &mut Vec<CardFailure>,
+    failures: &mut FailedPaths,
 ) -> anyhow::Result<Prepared> {
     // Step 1: Validate git environment
     if !source.is_git_repo() {
@@ -493,15 +509,14 @@ fn prepare_steps(
 
     // Step 1b: Keep only repo-relative card targets before any history read.
     if let Some(files) = &args.files {
-        let (targets, miss) = match card_targets(source, &repo_root, files) {
+        let targets = match card_targets(source, &repo_root, files, failures) {
             Ok(checked) => checked,
             Err(e) => return Ok(Prepared::stop(e.to_string())),
         };
-        failures.extend(miss);
-        args.files = Some(targets);
-        if args.files.as_ref().is_some_and(Vec::is_empty) {
+        if targets.is_empty() {
             return Ok(Prepared::Refused(Refusal::Gate));
         }
+        args.files = Some(targets);
     }
     let card_args = args.files.clone();
 
@@ -618,11 +633,15 @@ fn prepare_steps(
                 other => other,
             }
         });
-        failures.extend(failed.into_iter().map(|(pos, error)| CardFailure {
-            index: card_args[pos].index,
-            arg: card_args[pos].typed.clone(),
-            error,
-        }));
+        for (pos, error) in failed {
+            let arg = &card_args[pos];
+            record_failure(
+                failures,
+                card::target_key(&arg.path, &repo_root, ""),
+                arg,
+                error,
+            );
+        }
         if passed.is_empty() {
             return Ok(Prepared::Refused(Refusal::Gate));
         }
@@ -767,12 +786,11 @@ fn card_targets(
     source: &dyn GitDataSource,
     repo_root: &str,
     files: &[CardArg],
-) -> anyhow::Result<(Vec<CardArg>, Vec<CardFailure>)> {
+    failures: &mut FailedPaths,
+) -> anyhow::Result<Vec<CardArg>> {
     let prefix = source.show_prefix()?;
     let mut seen = HashSet::new();
-    let mut failed_paths = HashSet::new();
     let mut targets = Vec::with_capacity(files.len());
-    let mut failures = Vec::new();
     for arg in files {
         match card::normalise_target(&arg.path, repo_root, &prefix) {
             Ok(path) if seen.insert(path.clone()) => targets.push(CardArg {
@@ -780,17 +798,18 @@ fn card_targets(
                 typed: arg.typed.clone(),
                 path,
             }),
-            Err(error) if failed_paths.insert(card::target_key(&arg.path, repo_root, &prefix)) => {
-                failures.push(CardFailure {
-                    index: arg.index,
-                    arg: arg.typed.clone(),
+            Err(error) => {
+                record_failure(
+                    failures,
+                    card::target_key(&arg.path, repo_root, &prefix),
+                    arg,
                     error,
-                });
+                );
             }
-            _ => {}
+            Ok(_) => {}
         }
     }
-    Ok((targets, failures))
+    Ok(targets)
 }
 
 const HEAD_UNAVAILABLE: &str = "HEAD data is not available. Hotspots rank by commits only.";
@@ -866,7 +885,7 @@ fn trace_head_data(head_tree: Option<&HeadTree>) {
 fn run_with_source(
     source: &dyn GitDataSource,
     args: HeatmapArgs,
-    failures: Vec<CardFailure>,
+    failures: FailedPaths,
     analytics: &crate::analytics::AnalyticsConfig,
     out: &mut impl Write,
 ) -> anyhow::Result<ExitCode> {
@@ -1994,7 +2013,7 @@ mod tests {
     }
 
     fn prepare(source: &StubSource, args: HeatmapArgs) -> anyhow::Result<Option<PreparedCommits>> {
-        prepare_commits(source, args, Vec::new(), &mut |_| {})
+        prepare_commits(source, args, FailedPaths::new(), &mut |_| {})
     }
 
     fn card_args(files: &[&str]) -> HeatmapArgs {
@@ -2004,12 +2023,15 @@ mod tests {
         }
     }
 
-    fn no_repo_failure(index: usize, path: &str) -> CardFailure {
-        CardFailure {
-            index,
-            arg: path.into(),
-            error: TargetError::NoRepository(path.into()),
-        }
+    fn no_repo_failure(index: usize, path: &str) -> (String, CardFailure) {
+        (
+            path.into(),
+            CardFailure {
+                index,
+                arg: path.into(),
+                error: TargetError::NoRepository(path.into()),
+            },
+        )
     }
 
     #[test]
@@ -2027,6 +2049,12 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn test_runner_error_keeps_one_filtered_line_without_a_git_prefix() {
+        let miss = FolderMiss::from(NoToplevel::Runner("failed\u{1b}\nsecond line".into()));
+        assert_eq!(miss.for_arg("path").to_string(), "'path': failed\u{fffd}");
     }
 
     #[test]
@@ -2049,7 +2077,8 @@ mod tests {
             if stop.is_none() {
                 source.commits.clear();
             }
-            let pending = vec![no_repo_failure(2, "other"), no_repo_failure(0, "first")];
+            let pending =
+                FailedPaths::from([no_repo_failure(2, "other"), no_repo_failure(0, "first")]);
             let mut lines = Vec::new();
             let result =
                 prepare_commits(&source, card_args(&["src/main.rs"]), pending, &mut |line| {
@@ -2078,7 +2107,7 @@ mod tests {
         let result = prepare_commits(
             &StubSource::with_malformed(0),
             args,
-            vec![no_repo_failure(0, "first")],
+            FailedPaths::from([no_repo_failure(0, "first")]),
             &mut |line| lines.push(line.to_owned()),
         );
 
@@ -2096,8 +2125,14 @@ mod tests {
         analytics: &crate::analytics::AnalyticsConfig,
     ) -> (ExitCode, String) {
         let mut out = Vec::new();
-        let exit =
-            run_with_source(source, card_args(files), Vec::new(), analytics, &mut out).unwrap();
+        let exit = run_with_source(
+            source,
+            card_args(files),
+            FailedPaths::new(),
+            analytics,
+            &mut out,
+        )
+        .unwrap();
         (exit, String::from_utf8(out).unwrap())
     }
 
@@ -2159,9 +2194,6 @@ mod tests {
         if let Some(path) = std::env::var_os(CHILD_DB) {
             let source = StubSource::with_malformed(0);
             let analytics = crate::analytics::AnalyticsConfig::from_process(false, None);
-            run_stub_cards(&source, &["../outside.rs"], &analytics);
-            // Join each write before the next run, so two writes cannot race to create the schema.
-            crate::analytics::flush_pending();
             run_stub_cards(&source, &["src/main.rs", "../outside.rs"], &analytics);
             crate::analytics::flush_pending();
 
@@ -2170,14 +2202,18 @@ mod tests {
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
             .unwrap();
-            let recorded: (usize, String) = db
-                .query_row(
+            let recorded = || -> (usize, String) {
+                db.query_row(
                     "SELECT COUNT(*), MIN(original_cmd) FROM token_savings",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .unwrap();
-            assert_eq!(recorded, (1, "skim heatmap".into()));
+                .unwrap()
+            };
+            assert_eq!(recorded(), (1, "skim heatmap".into()));
+            run_stub_cards(&source, &["../outside.rs"], &analytics);
+            crate::analytics::flush_pending();
+            assert_eq!(recorded(), (1, "skim heatmap".into()));
             return;
         }
 
@@ -2858,7 +2894,7 @@ mod tests {
         let exit = run_with_source(
             &source,
             args,
-            Vec::new(),
+            FailedPaths::new(),
             &crate::analytics::AnalyticsConfig::from_process(true, None),
             &mut out,
         )

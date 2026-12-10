@@ -454,7 +454,7 @@ skim heatmap --insights --top 50 --json  # Top 50 findings as JSON
 - `card_errors[]` comes after `cards`. It has one entry per distinct failed path, in argument order. Skim omits `card_errors` if it is empty. A card run with no cards prints no JSON. Each entry has these fields:
   - `index`: First position among file arguments, from 0.
   - `arg`: Path as typed, with unsafe characters shown as U+FFFD.
-  - `kind`: Error type.
+  - `kind`: `outside`, `root`, `no_repository`, `folder`, `not_committed` or `git_error`.
   - `message`: Stderr line without the `skim heatmap: ` prefix.
 - `--insights --json` gives `insights[]`, `top_files[]` and `flagged_modules[]` for the shown findings only, with `counts.insights`. Its `warnings[]` is the same list as in `--json`.
 - `repository` gives the repository name, the same name as the text header, never the absolute path. This is the same in `--insights --json` and with file arguments.

@@ -4743,11 +4743,17 @@ fn test_heatmap_card_of_a_fifo_path_returns_without_blocking() {
 const TYPO: &str = "src/cor.rs";
 const TYPO_MESSAGE: &str =
     "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?";
+#[cfg(unix)]
 const NO_REPO_MESSAGE: &str = "'../plain/missing.rs' is in no git repository";
+#[cfg(unix)]
 const FOLDER_MESSAGE: &str = "'src' is a folder; a card takes one file";
+#[cfg(unix)]
 const ROOT_MESSAGE: &str = "'.' names the repository root, not a file";
+#[cfg(unix)]
 const NOTES_MESSAGE: &str = "'notes.txt' is on disk but in no commit of HEAD or its history";
+#[cfg(unix)]
 const GIT_ERROR_MESSAGE: &str = "'../a/.git/config': git rev-parse --show-toplevel failed: fatal: this operation must be run in a work tree";
+#[cfg(unix)]
 const OTHER_CARD: &str = "../a/src/core.rs";
 
 fn heatmap_parts(output: std::process::Output) -> (Option<i32>, String, Vec<String>) {
@@ -4781,6 +4787,7 @@ fn assert_mixed_core(output: std::process::Output, expected: &[&str]) -> String 
     text
 }
 
+#[cfg(unix)]
 fn assert_card_errors_only(output: std::process::Output, expected: &[&str]) {
     let (code, text, lines) = heatmap_parts(output);
     assert!(text.is_empty(), "expected empty stdout, got {text:?}");
@@ -4918,6 +4925,52 @@ fn test_heatmap_mixed_git_dir_root_spellings_give_one_line() {
             ])
         );
         assert_eq!(code, Some(1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_one_error_when_two_checks_refuse_the_same_path() {
+    let repos = RepoPair::new();
+    for (git_dir, early, late) in [
+        (
+            Some(".git"),
+            (
+                "../a/src/cor.rs",
+                "outside",
+                "'../a/src/cor.rs' is outside the repository root",
+            ),
+            (TYPO, "not_committed", TYPO_MESSAGE),
+        ),
+        (
+            None,
+            ("../a/.git/config", "git_error", GIT_ERROR_MESSAGE),
+            (
+                ".git/config",
+                "not_committed",
+                "'.git/config' is on disk but in no commit of HEAD or its history",
+            ),
+        ),
+    ] {
+        for (first, second) in [(early, late), (late, early)] {
+            let (arg, kind, message) = first;
+            let mut cmd = repos.command("a", &["--json", CARD_FILE, arg, second.0]);
+            cmd.env("LC_ALL", "C");
+            if let Some(git_dir) = git_dir {
+                cmd.env("GIT_DIR", git_dir);
+            }
+            let (code, text, lines) = heatmap_parts(cmd.output().unwrap());
+            assert_eq!(lines, card_error_lines(&[message]));
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(json["cards"][0]["path"], CARD_FILE);
+            assert_eq!(
+                json["card_errors"],
+                serde_json::json!([
+                    {"index": 1, "arg": arg, "kind": kind, "message": message}
+                ])
+            );
+            assert_eq!(code, Some(1));
+        }
     }
 }
 
@@ -5198,9 +5251,13 @@ fn test_heatmap_mixed_rejected_folder_adds_no_history() {
     );
     assert_eq!(got["path"], "package-lock.json");
     assert_eq!(got, want);
+    let message = "'yarn.lock' is a folder; a card takes one file";
+    assert_eq!(lines, card_error_lines(&[message]));
     assert_eq!(
-        lines,
-        card_error_lines(&["'yarn.lock' is a folder; a card takes one file"])
+        mixed["card_errors"],
+        serde_json::json!([
+            {"index": 1, "arg": "yarn.lock", "kind": "folder", "message": message}
+        ])
     );
     assert_eq!(code, Some(1));
 }

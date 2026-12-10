@@ -335,14 +335,13 @@ fn root_relative(path: &str, repo_root: &str) -> String {
     }
 }
 
-/// The lexical key for a failed target. Anchor relative spellings at the
-/// repository root before folding, so outside spellings agree too.
-pub(crate) fn target_key(arg: &str, repo_root: &str, prefix: &str) -> String {
-    let path = joined(arg, prefix);
-    if Path::new(&path).is_absolute() {
-        root_relative(&path, repo_root)
+/// The absolute lexical key shared by all card checks. The base and prefix
+/// identify the folder from which the argument was resolved.
+pub(crate) fn target_key(arg: &str, base: &str, prefix: &str) -> String {
+    if Path::new(arg).is_absolute() {
+        fold_dots(arg)
     } else {
-        root_relative(&format!("{repo_root}/{path}"), repo_root)
+        fold_dots(&format!("{base}/{prefix}{arg}"))
     }
 }
 
@@ -367,11 +366,7 @@ pub(crate) fn target_below(path: &str, repo_root: &str, arg: &str) -> Result<Str
 #[must_use]
 pub(crate) fn absolute_arg(arg: &str, cwd: &str) -> String {
     debug_assert!(Path::new(cwd).is_absolute(), "the cwd is absolute");
-    if Path::new(arg).is_absolute() {
-        fold_dots(arg)
-    } else {
-        fold_dots(&format!("{cwd}/{arg}"))
-    }
+    target_key(arg, cwd, "")
 }
 
 /// Fold the `.` and `..` components and the repeated `/` of `path`, by
@@ -1019,11 +1014,11 @@ mod tests {
     #[test]
     fn test_target_key_matches_relative_and_absolute_paths() {
         for (arg, root, prefix, expected) in [
-            (".", ROOT, "", ""),
-            ("./", ROOT, "", ""),
-            (ROOT, ROOT, "", ""),
-            ("a/../b", ROOT, "src/", "src/b"),
-            ("/work/repo/src/b", ROOT, "src/", "src/b"),
+            (".", ROOT, "", ROOT),
+            ("./", ROOT, "", ROOT),
+            (ROOT, ROOT, "", ROOT),
+            ("a/../b", ROOT, "src/", "/work/repo/src/b"),
+            ("/work/repo/src/b", ROOT, "src/", "/work/repo/src/b"),
             ("../b/x", "/work/a", "", "/work/b/x"),
             ("/work/b/x", "/work/a", "", "/work/b/x"),
         ] {
