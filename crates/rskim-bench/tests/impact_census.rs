@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use rskim_bench::scoreboard::corpus::{CorpusSpec, DEFAULT_CORPUS_DIR, load_corpora};
+use rskim_bench::scoreboard::test_support::FixtureRepo;
 use rskim_bench::scoreboard::universe::{GitIsolation, TextUniverse, text_universe_with_omissions};
 use rskim_oracle::roles::{RoleSite, SiteRole, definition_names, role_site_list};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
@@ -15,6 +16,7 @@ use tree_sitter::{Node, Parser, Point};
 
 const PARSE_CAP: usize = 1024 * 1024; // Graph per-file parse cap.
 const MAX_BLOB: usize = 16 * 1024 * 1024; // Allows evidence for the two excluded blobs.
+const MAX_ANCESTOR_DEPTH: usize = 256;
 const OMITTED: [(&str, &str); 2] = [
     ("crates/rskim-search/src/ast_weights.rs", "too_large"),
     ("crates/rskim-search/src/weights.rs", "parse_cap"),
@@ -111,17 +113,27 @@ fn tracked_code(tree: &str) -> Result<BTreeMap<&str, (usize, &str)>> {
 /// The site API owns the names and locations. Check byte containment in the
 /// oracle grammar because the public site exposes only the innermost holder's
 /// line range. A Rust impl and a Go receiver exclude methods as PATH seeds.
-fn is_top_level(node: Node<'_>, lang: OracleLang) -> bool {
-    let mut ancestors = std::iter::successors(node.parent(), |n| n.parent());
+fn is_top_level(node: Node<'_>, lang: OracleLang) -> Result<bool> {
+    let mut ancestors = std::iter::successors(node.parent(), Node::parent);
     let Some(declaration) = ancestors.next() else {
-        return false;
+        return Ok(false);
     };
     if lang == OracleLang::Go && declaration.kind() == "method_declaration" {
-        return false;
+        return Ok(false);
     }
-    ancestors.take(MAX_BLOB).all(|parent| {
-        !matches!(
-            parent.kind(),
+    for _ in 1..MAX_ANCESTOR_DEPTH {
+        let Some(parent) = ancestors.next() else {
+            return Ok(true);
+        };
+        let kind = parent.kind();
+        // In Python, `module` is the file root, not a nested scope.
+        if matches!(lang, OracleLang::TypeScript | OracleLang::Tsx)
+            && matches!(kind, "internal_module" | "module")
+        {
+            return Ok(false);
+        }
+        if matches!(
+            kind,
             "impl_item"
                 | "trait_item"
                 | "mod_item"
@@ -145,11 +157,14 @@ fn is_top_level(node: Node<'_>, lang: OracleLang) -> bool {
                 | "generator_function_declaration"
                 | "arrow_function"
                 | "method_definition"
-                | "function_literal"
+                | "object"
                 | "func_literal"
                 | "method_declaration"
-        )
-    })
+        ) {
+            return Ok(false);
+        }
+    }
+    anyhow::bail!("declaration ancestor depth reaches the limit of {MAX_ANCESTOR_DEPTH}")
 }
 
 fn top_level(lang: OracleLang, source: &str) -> Result<Vec<RoleSite>> {
@@ -172,7 +187,7 @@ fn top_level(lang: OracleLang, source: &str) -> Result<Vec<RoleSite>> {
             .root_node()
             .descendant_for_point_range(start, end)
             .context("declaration site range")?;
-        if is_top_level(node, lang) {
+        if is_top_level(node, lang)? {
             top.push(site);
         }
     }
@@ -512,8 +527,51 @@ fn lexical_counts_preserve_overlaps_and_unicode_boundaries() -> Result<()> {
 }
 
 #[test]
+fn file_seeds_exclude_members_in_all_six_grammars() -> Result<()> {
+    let rust = "struct Root; impl Root { fn method() {} }\n\
+                fn outer() { fn nested() {} }\n\
+                mod inner { fn member() {} }";
+    let go = "package sample\ntype Root struct{}\nfunc (r Root) Method() {}\nfunc Top() {}\n";
+    let python = "class Root:\n    def method(self): pass\ndef top(): pass\n";
+    let js = "class Root { method() {} }\n\
+              const bag = { member() {} };\n\
+              const arrow = () => 1;";
+    let ts = "export namespace scope { export function scoped() {} }\n\
+              declare module 'ambient' { export function ambientMember(): void; }\n\
+              const bag = { member() {} };\n\
+              const arrow = () => 1;";
+    let tsx = "export namespace scope { export function scoped() {} }\n\
+               declare module 'ambient' { export function ambientMember(): void; }\n\
+               const bag = { member() {} };\n\
+               const arrow = () => <div />;";
+    let cases: [(OracleLang, &str, &[&str]); 6] = [
+        (OracleLang::Rust, rust, &["Root", "outer", "inner"]),
+        (OracleLang::Go, go, &["Root", "Top"]),
+        (OracleLang::Python, python, &["Root", "top"]),
+        (OracleLang::JavaScript, js, &["Root", "bag", "arrow"]),
+        (OracleLang::TypeScript, ts, &["bag", "arrow"]),
+        (OracleLang::Tsx, tsx, &["bag", "arrow"]),
+    ];
+    for (lang, source, expected) in cases {
+        let sites = top_level(lang, source)?;
+        let names: Vec<_> = sites.iter().map(|site| site.name.as_str()).collect();
+        assert_eq!(names, expected, "{lang:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn file_seeds_fail_when_ancestor_depth_cannot_be_verified() {
+    let source = format!("{}function deep() {{}}{}", "{".repeat(300), "}".repeat(300));
+    let result = top_level(OracleLang::JavaScript, &source);
+    assert!(
+        matches!(&result, Err(error) if error.to_string().contains("ancestor depth")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn omission_evidence_requires_the_observed_reason_at_the_pinned_path() -> Result<()> {
-    use rskim_bench::scoreboard::test_support::FixtureRepo;
     use rskim_bench::scoreboard::universe::MAX_FILE_BYTES;
 
     let repo = FixtureRepo::new();
@@ -534,6 +592,79 @@ fn omission_evidence_requires_the_observed_reason_at_the_pinned_path() -> Result
     let actual = [("expected.rs", "binary")].into();
     let universe = verified_universe(repo.root(), &git, &tracked, &actual)?;
     assert_eq!(universe.left_out_count("too_large"), 1);
+    Ok(())
+}
+
+#[test]
+fn parse_cap_omits_only_the_path_above_the_limit() {
+    let repo = FixtureRepo::new();
+    let big = vec![b'x'; PARSE_CAP + 1];
+    repo.write("at.rs", &big[..PARSE_CAP]);
+    repo.write("over.rs", &big);
+    repo.commit_all("pin");
+
+    let git = GitIsolation::new(repo.home());
+    let tracked = [("at.rs", (PARSE_CAP, "")), ("over.rs", (big.len(), ""))].into();
+    let error = verified_universe(repo.root(), &git, &tracked, &BTreeMap::new())
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some(r#"omissions {"over.rs": "parse_cap"}, expected {}"#)
+    );
+}
+
+#[test]
+fn universe_rejects_an_admitted_code_path_outside_the_pin() {
+    let repo = FixtureRepo::new();
+    repo.commit_all("pin");
+    repo.write("extra.rs", b"fn extra() {}\n");
+    let git = GitIsolation::new(repo.home());
+
+    let error = verified_universe(repo.root(), &git, &BTreeMap::new(), &BTreeMap::new())
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(error.as_deref(), Some(r#"untracked code path "extra.rs""#));
+}
+
+#[test]
+fn universe_rejects_a_pinned_code_path_without_a_read_outcome() {
+    let repo = FixtureRepo::new();
+    repo.commit_all("pin");
+    let git = GitIsolation::new(repo.home());
+    let tracked = [("missing.rs", (0, ""))].into();
+
+    let error = verified_universe(repo.root(), &git, &tracked, &BTreeMap::new())
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some(r#"no read outcome for tracked code path "missing.rs""#)
+    );
+}
+
+#[test]
+fn census_reports_both_failures_and_tells_the_operator_to_discard_the_run() -> Result<()> {
+    let error = finish_census(
+        Err(anyhow::anyhow!("blob size changed").context("census evidence")),
+        Err(anyhow::anyhow!("skim changed")),
+    )
+    .err()
+    .context("the run must fail")?;
+    let report = format!("{error:#}");
+    assert!(report.contains("blob size changed"), "{report}");
+    assert!(report.contains("census evidence"), "{report}");
+    assert!(report.contains("skim changed"), "{report}");
+    assert!(report.contains("discard this run"), "{report}");
+    Ok(())
+}
+
+#[test]
+fn census_reports_its_failure_when_the_post_check_passes() -> Result<()> {
+    let error = finish_census(Err(anyhow::anyhow!("blob size changed")), Ok(()))
+        .err()
+        .context("the census error must fail the run")?;
+    assert_eq!(error.to_string(), "blob size changed");
     Ok(())
 }
 
@@ -564,13 +695,18 @@ fn impact_census() -> Result<()> {
         .iter()
         .zip(&roots)
         .try_for_each(|(spec, root)| census(root, &isolation, spec));
-    for (spec, root) in corpora.iter().zip(&roots) {
-        ensure!(
-            clean(root, &isolation, spec)?,
-            "post-check: {} changed; discard this run",
-            spec.name
-        );
+    let post_check = corpora.iter().zip(&roots).try_for_each(|(spec, root)| {
+        ensure!(clean(root, &isolation, spec)?, "{} changed", spec.name);
         println!("PIN_AFTER\t{}\t{}\tclean", spec.name, spec.commit);
+        Ok(())
+    });
+    finish_census(result, post_check)
+}
+
+fn finish_census(result: Result<()>, post_check: Result<()>) -> Result<()> {
+    let post_check = post_check.context("post-check failed; discard this run");
+    match (result, post_check) {
+        (Err(census), Err(post)) => Err(post.context(format!("census failed: {census:#}"))),
+        (result, post_check) => post_check.and(result),
     }
-    result
 }
