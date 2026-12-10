@@ -137,8 +137,10 @@ pub(crate) struct CliGitSource {
 pub(crate) enum NoToplevel {
     /// No repository holds the path.
     NoRepository,
-    /// Git failed for another reason. The text is git's message.
+    /// Git ran but did not give a root. The text is Git's stderr.
     Git(String),
+    /// The runner could not start or capture Git.
+    Runner(String),
 }
 
 /// Build the `git log` arg list for a window start and an optional `--path`.
@@ -249,7 +251,7 @@ impl CliGitSource {
     pub(crate) fn toplevel_in(&self, folder: &str) -> Result<String, NoToplevel> {
         let (out, _) = self
             .run_git(&["-C", folder, "rev-parse", "--show-toplevel"])
-            .map_err(|e| NoToplevel::Git(git_not_found(e).to_string()))?;
+            .map_err(|e| NoToplevel::Runner(git_not_found(e).to_string()))?;
         toplevel_from(&out)
     }
 
@@ -755,9 +757,7 @@ fn toplevel_from(out: &CommandOutput) -> Result<String, NoToplevel> {
     if stderr.contains("not a git repository") {
         Err(NoToplevel::NoRepository)
     } else {
-        Err(NoToplevel::Git(format!(
-            "git rev-parse --show-toplevel failed: {stderr}"
-        )))
+        Err(NoToplevel::Git(stderr.to_owned()))
     }
 }
 
@@ -1932,10 +1932,10 @@ mod tests {
         none.stderr =
             "fatal: not a git repository (or any of the parent directories): .git\n".into();
         assert_eq!(toplevel_from(&none), Err(NoToplevel::NoRepository));
-        let Err(NoToplevel::Git(message)) = toplevel_from(&output("", Some(128))) else {
-            panic!("another git failure keeps git's message");
-        };
-        assert!(message.contains("fatal: test"), "{message}");
+        assert_eq!(
+            toplevel_from(&output("", Some(128))),
+            Err(NoToplevel::Git("fatal: test".into()))
+        );
         assert!(matches!(
             toplevel_from(&output("", Some(0))),
             Err(NoToplevel::Git(_))

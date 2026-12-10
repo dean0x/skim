@@ -222,7 +222,7 @@ impl Serialize for CardFailure {
     }
 }
 
-/// The first line of Git's diagnostic, filtered and cut for display.
+/// Filter and cut the first line of the diagnostic, before adding any Skim prefix.
 pub(crate) fn git_detail(message: &str) -> String {
     sanitize(
         message.lines().next().unwrap_or_default(),
@@ -1011,7 +1011,9 @@ mod tests {
         );
         let first = "é".repeat(67);
         let input = format!("\u{1b}\u{202e}{first}long\nsecond line");
-        assert_eq!(git_detail(&input), format!("\u{fffd}\u{fffd}{first}..."));
+        let detail = git_detail(&input);
+        assert_eq!(detail, format!("\u{fffd}\u{fffd}{first}..."));
+        assert_eq!(detail.chars().count(), 72);
     }
 
     #[test]

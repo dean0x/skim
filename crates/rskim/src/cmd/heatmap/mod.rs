@@ -202,7 +202,11 @@ impl From<NoToplevel> for FolderMiss {
     fn from(error: NoToplevel) -> Self {
         match error {
             NoToplevel::NoRepository => Self::NoRepository,
-            NoToplevel::Git(message) => Self::Git(card::git_detail(&message)),
+            NoToplevel::Git(stderr) => Self::Git(format!(
+                "git rev-parse --show-toplevel failed: {}",
+                card::git_detail(&stderr)
+            )),
+            NoToplevel::Runner(message) => Self::Git(card::git_detail(&message)),
         }
     }
 }
@@ -2002,15 +2006,16 @@ mod tests {
 
     #[test]
     fn test_folder_git_failure_is_bounded_once_for_each_argument() {
-        let input = format!("{}\nsecond line", "a".repeat(90));
+        let input = format!("\u{1b}{}\nsecond line", "a".repeat(90));
         let miss = FolderMiss::from(NoToplevel::Git(input));
-        let expected_detail = format!("{}...", "a".repeat(69));
+        let expected_detail = format!("\u{fffd}{}...", "a".repeat(68));
+        let expected_message = format!("git rev-parse --show-toplevel failed: {expected_detail}");
         for arg in ["some/first", "some/second"] {
             assert_eq!(
                 miss.for_arg(arg),
                 TargetError::Git {
                     path: arg.into(),
-                    message: expected_detail.clone()
+                    message: expected_message.clone()
                 }
             );
         }
