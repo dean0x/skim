@@ -15,8 +15,8 @@ use std::time::UNIX_EPOCH;
 use colored::{ColoredString, Colorize};
 
 use crate::analytics::{
-    AnalyticsDb, AnalyticsStore, Ledger, LedgerTotals, OriginalCommandLabel, OriginalCommandStats,
-    PricingModel, SessionStats, SnapshotRead, file_command_key, open_report_db, read_snapshot,
+    AnalyticsDb, AnalyticsStore, CommandLabelRow, Ledger, LedgerTotals, PricingModel, SessionStats,
+    SnapshotRead, TooManyCommandLabels, open_report_db, read_snapshot,
 };
 use crate::cmd::report_view::{Count, DETAIL_ROWS, more_line, safe_label};
 use crate::cmd::session::types::parse_duration_ago;
@@ -50,7 +50,13 @@ pub(crate) fn run(
             None => Ok(None),
         }
     })
-    .map_err(|_| anyhow::anyhow!("Cannot read analytics database."))?;
+    .map_err(|error| {
+        if error.is::<TooManyCommandLabels>() {
+            error
+        } else {
+            anyhow::anyhow!("Cannot read analytics database.")
+        }
+    })?;
     cost_notice(options.cost);
     io::stdout().lock().write_all(&output)?;
     Ok(ExitCode::SUCCESS)
@@ -1168,7 +1174,7 @@ fn truncate_cmd_display(cmd: &str, max_chars: usize) -> String {
 
 fn render_by_original_cmd(
     w: &mut dyn Write,
-    by_original_cmd: &[OriginalCommandStats],
+    by_original_cmd: &[CommandLabelRow],
 ) -> anyhow::Result<()> {
     if by_original_cmd.is_empty() {
         return Ok(());
@@ -1181,27 +1187,13 @@ fn render_by_original_cmd(
         "COMMAND", "CALLS", "SAVED", "REDUCTION", "AVG TIME"
     )?;
     for cmd in by_original_cmd {
-        let prefix = match &cmd.label {
-            OriginalCommandLabel::FileMode(mode) => file_command_key(mode),
-            OriginalCommandLabel::Command(command) => {
-                let escaped = escape_text(command);
-                let mut words = escaped.split_ascii_whitespace();
-                let program = safe_label(words.next().unwrap_or_default());
-                match (program, words.next()) {
-                    ("skim", Some(family)) if super::is_known_subcommand(family) => {
-                        format!("skim {family}")
-                    }
-                    _ => program.to_owned(),
-                }
-            }
-        };
-        let display = truncate_cmd_display(&prefix, DISPLAY_CMD_LEN);
+        let display = truncate_cmd_display(&cmd.label, DISPLAY_CMD_LEN);
         writeln!(
             w,
             "  {:<DISPLAY_CMD_LEN$}  {:>COL_COUNT$}  {:>COL_SAVED$}  {}  {:>COL_DUR$}  {}",
             display,
             tokens::format_number(cmd.invocations as usize),
-            format_tokens(cmd.tokens_saved),
+            format_tokens(u64::try_from(cmd.tokens_saved).unwrap_or(u64::MAX)),
             color_pct(cmd.avg_savings_pct),
             format_duration_ms(cmd.avg_duration_ms),
             render_bar(cmd.avg_savings_pct, BAR_WIDTH),
@@ -1418,6 +1410,16 @@ mod tests {
         assert!(hdr.contains("Summary"), "header must contain title");
     }
 
+    fn fold_command_groups<'a>(
+        groups: impl IntoIterator<Item = RawCommandGroup<'a>>,
+    ) -> Vec<CommandLabelRow> {
+        let mut fold = CommandRowFold::default();
+        for group in groups {
+            fold.add(group).unwrap();
+        }
+        fold.finish()
+    }
+
     /// In-memory mock store for testing dashboard rendering without a real DB.
     struct MockStore {
         ledger: Ledger,
@@ -1428,7 +1430,7 @@ mod tests {
         by_language: Vec<LanguageStats>,
         by_mode: Vec<ModeStats>,
         tier_dist: TierDistribution,
-        by_original_cmd: Vec<OriginalCommandStats>,
+        by_original_cmd: Vec<CommandLabelRow>,
         session_stats: SessionStats,
     }
 
@@ -1569,13 +1571,15 @@ mod tests {
                     degraded_pct: 8.0,
                     passthrough_pct: 2.0,
                 },
-                by_original_cmd: vec![OriginalCommandStats {
-                    label: OriginalCommandLabel::Command("cargo build 2>&1".to_string()),
+                by_original_cmd: fold_command_groups([RawCommandGroup {
+                    command_type: "build",
+                    original_cmd: "cargo build 2>&1",
+                    mode: "",
                     invocations: 42,
                     tokens_saved: 55_000,
                     avg_savings_pct: 72.0,
                     avg_duration_ms: 891.0,
-                }],
+                }]),
                 session_stats: SessionStats {
                     distinct_sessions: 0,
                     total_tokens_saved: 0,
@@ -1630,7 +1634,7 @@ mod tests {
         fn query_by_original_cmd(
             &self,
             _since: Option<i64>,
-        ) -> anyhow::Result<Vec<OriginalCommandStats>> {
+        ) -> anyhow::Result<Vec<CommandLabelRow>> {
             Ok(self.by_original_cmd.clone())
         }
         fn query_session_stats(&self, _since: Option<i64>) -> anyhow::Result<SessionStats> {
@@ -1754,14 +1758,35 @@ mod tests {
             .ledger
             .by_project
             .insert("dir/proj\u{1b}\u{202e}".to_owned(), LedgerTotals::default());
-        store.by_original_cmd[0].label =
-            OriginalCommandLabel::Command("bad\u{1b}\u{202e}extra --sample-argument".to_owned());
+        store.by_original_cmd = fold_command_groups(
+            [
+                "bad\u{1b}extra --sample-argument",
+                "bad\u{202e}extra",
+                "/usr/bin/cargo",
+            ]
+            .map(|original_cmd| RawCommandGroup {
+                command_type: "test",
+                original_cmd,
+                mode: "",
+                invocations: 1,
+                tokens_saved: 10,
+                avg_savings_pct: 50.0,
+                avg_duration_ms: 10.0,
+            }),
+        );
         let text = capture(|w| run_dashboard(w, &store, None, true, None, None));
         assert!(text.contains(r"dir/proj\x1B\u{202e}"), "{text}");
-        assert!(text.contains("(other)"), "{text}");
+        let (_, by_command) = text.split_once("By Command").unwrap();
+        let rows: Vec<_> = by_command
+            .lines()
+            .filter(|line| line.trim_start().starts_with("(other)"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{by_command}");
+        assert_eq!(rows[0].split_ascii_whitespace().nth(1), Some("3"));
         assert!(!text.contains(['\u{1b}', '\u{202e}']));
-        assert!(!text.contains("extra"));
-        assert!(!text.contains("--sample-argument"));
+        for private in ["extra", "--sample-argument", "/usr/bin/cargo"] {
+            assert!(!text.contains(private), "{text}");
+        }
     }
 
     #[test]
@@ -2675,13 +2700,15 @@ mod tests {
     fn test_render_by_original_cmd_truncation() {
         // A command longer than DISPLAY_CMD_LEN should be truncated with "..."
         let long_cmd = "a".repeat(50);
-        let cmds = vec![OriginalCommandStats {
-            label: OriginalCommandLabel::Command(long_cmd),
+        let cmds = fold_command_groups([RawCommandGroup {
+            command_type: "test",
+            original_cmd: &long_cmd,
+            mode: "",
             invocations: 1,
             tokens_saved: 100,
             avg_savings_pct: 80.0,
             avg_duration_ms: 100.0,
-        }];
+        }]);
         let mut buf = Vec::new();
         render_by_original_cmd(&mut buf, &cmds).expect("render should not fail");
         let output = String::from_utf8(buf).unwrap();
@@ -2694,6 +2721,26 @@ mod tests {
         assert!(
             !output.contains(&"a".repeat(50)),
             "full long command should not appear verbatim"
+        );
+    }
+
+    #[test]
+    fn test_render_by_original_cmd_clamps_wide_saved_totals() {
+        let cmds = [CommandLabelRow {
+            label: "cargo".into(),
+            invocations: 3,
+            tokens_saved: 3 * i64::MAX as u128,
+            avg_savings_pct: 80.0,
+            avg_duration_ms: 100.0,
+        }];
+        let text = capture(|w| render_by_original_cmd(w, &cmds));
+        let row = text
+            .lines()
+            .find(|line| line.trim_start().starts_with("cargo "))
+            .unwrap();
+        assert_eq!(
+            row.split_ascii_whitespace().nth(2),
+            Some(format_tokens(u64::MAX).as_str())
         );
     }
 

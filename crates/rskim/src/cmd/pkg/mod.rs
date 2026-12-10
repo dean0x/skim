@@ -15,7 +15,7 @@ use crate::output::ParseResult;
 use crate::runner::CommandOutput;
 
 /// Known package manager tools that the pkg handler can dispatch to.
-const KNOWN_TOOLS: &[&str] = &["cargo", "npm", "pip", "pnpm", "yarn"];
+pub(crate) const KNOWN_TOOLS: &[&str] = &["cargo", "npm", "pip", "pnpm", "yarn"];
 
 /// Entry point for `skim <tool> [subcmd] [args...]` (pkg handler).
 ///

@@ -2511,11 +2511,9 @@ mod tests {
 
         let db = crate::analytics::AnalyticsDb::open(tmp.path()).unwrap();
         let cmds = db.query_by_original_cmd(None).unwrap();
-        let expected =
-            crate::analytics::OriginalCommandLabel::Command("skim heatmap --insights".to_owned());
         assert!(
-            cmds.iter().any(|c| c.label == expected),
-            "expected 'skim heatmap --insights' in recorded commands, got: {:?}",
+            cmds.iter().any(|c| c.label == "skim heatmap"),
+            "expected 'skim heatmap' in recorded command labels, got: {:?}",
             cmds.iter().map(|c| &c.label).collect::<Vec<_>>()
         );
 

@@ -25,7 +25,7 @@ use super::extract_show_stats;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity};
 
 /// Known linters that the lint handler can dispatch to.
-const KNOWN_LINTERS: &[&str] = &[
+pub(crate) const KNOWN_LINTERS: &[&str] = &[
     "biome",
     "black",
     "dprint",
