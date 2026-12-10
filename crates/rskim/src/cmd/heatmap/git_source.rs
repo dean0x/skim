@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::cmd::is_repo_relative_safe;
 use crate::runner::{CommandOutput, CommandRunner, MAX_OUTPUT_BYTES, is_spawn_error};
 
+use super::card::git_detail;
 use super::metrics::without_quotes;
 use super::note;
 use super::types::{CommitInfo, FileChangeInfo, HeatmapConfig};
@@ -580,11 +581,10 @@ fn parsed_log_from(
         Some(code) => format!("exit status {code}"),
         None => "a signal".to_string(),
     };
-    let stderr = out.stderr.trim();
-    if stderr.is_empty() {
+    if out.stderr.trim().is_empty() {
         anyhow::bail!("git log ended with {status}");
     }
-    anyhow::bail!("git log ended with {status}: {stderr}")
+    anyhow::bail!("git log ended with {status}: {}", git_detail(&out.stderr))
 }
 
 /// The text before the last line that starts a record, so that a record
@@ -764,7 +764,7 @@ fn toplevel_from(out: &CommandOutput) -> Result<String, NoToplevel> {
 /// Keep each path byte except Git's line terminator.
 fn rev_parse_path(out: &CommandOutput, flag: &str) -> anyhow::Result<String> {
     if out.exit_code != Some(0) {
-        anyhow::bail!("git rev-parse {flag} failed: {}", out.stderr.trim());
+        anyhow::bail!("git rev-parse {flag} failed: {}", git_detail(&out.stderr));
     }
     Ok(out
         .stdout
@@ -1648,12 +1648,13 @@ mod tests {
     }
 
     #[test]
-    fn test_log_nonzero_exit_is_error_with_git_stderr() {
-        let out = output(&two_records(), Some(128));
+    fn test_log_nonzero_exit_reports_one_filtered_git_line() {
+        let mut out = output(&two_records(), Some(128));
+        out.stderr = "fatal: bad \u{1b} log\nsecond line\n".into();
         let msg = parsed_log_from(&out, false, || false)
             .unwrap_err()
             .to_string();
-        assert_eq!(msg, "git log ended with exit status 128: fatal: test");
+        assert_eq!(msg, "git log ended with exit status 128: fatal: bad � log");
     }
 
     #[test]
@@ -1926,11 +1927,32 @@ mod tests {
     }
 
     #[test]
-    fn test_show_prefix_nonzero_exit_is_error() {
-        let msg = rev_parse_path(&output("", Some(128)), "--show-prefix")
+    fn test_show_prefix_nonzero_exit_reports_one_filtered_git_line() {
+        let mut out = output("", Some(128));
+        out.stderr = "fatal: bad \u{1b} prefix\nsecond line\n".into();
+        let msg = rev_parse_path(&out, "--show-prefix")
             .unwrap_err()
             .to_string();
-        assert!(msg.contains("--show-prefix failed"), "got: {msg}");
+        assert_eq!(
+            msg,
+            "git rev-parse --show-prefix failed: fatal: bad � prefix"
+        );
+    }
+
+    #[test]
+    fn test_show_toplevel_nonzero_exit_reports_one_filtered_git_line() {
+        let mut out = output("", Some(128));
+        out.stderr = format!("\u{1b}{}\nsecond line\n", "a".repeat(90));
+        let msg = rev_parse_path(&out, "--show-toplevel")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            msg,
+            format!(
+                "git rev-parse --show-toplevel failed: �{}...",
+                "a".repeat(68)
+            )
+        );
     }
 
     #[test]

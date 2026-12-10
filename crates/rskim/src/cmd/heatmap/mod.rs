@@ -220,7 +220,7 @@ impl From<NoToplevel> for FolderMiss {
     fn from(error: NoToplevel) -> Self {
         match error {
             NoToplevel::NoRepository => Self::NoRepository,
-            NoToplevel::Git(stderr) => Self::Git(card::git_detail(&stderr)),
+            NoToplevel::Git(stderr) => Self::Git(DisplayText::git_toplevel_error(&stderr)),
             NoToplevel::Runner(message) => Self::Git(DisplayText::whole(&message)),
         }
     }
@@ -2105,6 +2105,44 @@ mod tests {
             })
         );
         assert!(matches!(p.config.targets, FileTargets::Cards(paths) if paths == ["src/main.rs"]));
+    }
+
+    #[test]
+    fn test_ready_card_run_writes_pending_failures_in_argument_order() {
+        let mut pending =
+            FailedPaths::from([no_repo_failure(2, "other"), no_repo_failure(0, "first")]);
+        // Assign indices in map order so this input always needs a sort.
+        let args: Vec<_> = pending
+            .values_mut()
+            .zip([2, 0])
+            .map(|(failure, index)| {
+                failure.index = index;
+                failure.arg.to_string()
+            })
+            .collect();
+        let mut lines = Vec::new();
+        let p = prepare_commits(
+            &StubSource::with_malformed(0),
+            card_args(&["src/main.rs"]),
+            pending,
+            &mut |line| lines.push(line.to_owned()),
+        )
+        .unwrap()
+        .expect("one card passed");
+
+        assert_eq!(
+            lines,
+            [
+                format!("skim heatmap: '{}' is in no git repository", args[1]),
+                format!("skim heatmap: '{}' is in no git repository", args[0]),
+            ]
+        );
+        let indices: Vec<_> = p
+            .card_failures
+            .iter()
+            .map(|failure| failure.index)
+            .collect();
+        assert_eq!(indices, [0, 2]);
     }
 
     #[test]

@@ -142,6 +142,15 @@ impl DisplayText {
     pub(super) fn whole(text: &str) -> Self {
         Self(shown_path(text))
     }
+
+    /// Keep the lookup message whole and limit only the Git detail.
+    #[must_use]
+    pub(super) fn git_toplevel_error(stderr: &str) -> Self {
+        Self(format!(
+            "git rev-parse --show-toplevel failed: {}",
+            git_detail(stderr)
+        ))
+    }
 }
 
 impl std::fmt::Display for DisplayText {
@@ -242,14 +251,13 @@ impl Serialize for CardFailure {
     }
 }
 
-/// Filter and cut the first line of Git stderr. Keep the prefix whole.
+/// Filter and cut only the first line of Git stderr.
 #[must_use]
 pub(super) fn git_detail(stderr: &str) -> DisplayText {
-    let detail = sanitize(
+    DisplayText(sanitize(
         stderr.lines().next().unwrap_or_default(),
         CARD_TEXT_MAX_CHARS,
-    );
-    DisplayText(format!("git rev-parse --show-toplevel failed: {detail}"))
+    ))
 }
 
 /// The largest spelling distance for a "did you mean" hint.
@@ -1026,15 +1034,13 @@ mod tests {
 
     #[test]
     fn test_git_detail_is_filtered_cut_and_one_line() {
-        let prefix = "git rev-parse --show-toplevel failed: ";
         assert_eq!(
             git_detail("\u{1b}\u{202e}first line\nsecond line").to_string(),
-            format!("{prefix}\u{fffd}\u{fffd}first line")
+            "\u{fffd}\u{fffd}first line"
         );
         let first = "é".repeat(67);
         let input = format!("\u{1b}\u{202e}{first}long\nsecond line");
-        let message = git_detail(&input).to_string();
-        let detail = message.strip_prefix(prefix).unwrap();
+        let detail = git_detail(&input).to_string();
         assert_eq!(detail, format!("\u{fffd}\u{fffd}{first}..."));
         assert_eq!(detail.chars().count(), 72);
     }

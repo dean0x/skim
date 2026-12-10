@@ -4448,6 +4448,7 @@ impl RepoPair {
         let mut cmd = common::skim();
         cmd.arg("heatmap")
             .args(args)
+            .env("LC_ALL", "C")
             .env("GIT_CEILING_DIRECTORIES", &self.root)
             .current_dir(self.path(cwd));
         cmd
@@ -4788,7 +4789,7 @@ fn assert_mixed_core(output: std::process::Output, expected: &[&str]) -> String 
 }
 
 #[cfg(unix)]
-fn assert_card_errors_only(output: std::process::Output, expected: &[&str]) {
+fn assert_heatmap_failure_without_stdout(output: std::process::Output, expected: &[&str]) {
     let (code, text, lines) = heatmap_parts(output);
     assert!(text.is_empty(), "expected empty stdout, got {text:?}");
     assert_eq!(lines, card_error_lines(expected));
@@ -4801,6 +4802,34 @@ fn test_heatmap_mixed_card_and_typo() {
     create_card_repo(dir.path());
     let mixed = assert_mixed_core(heatmap_in(dir.path(), &[CARD_FILE, TYPO]), &[TYPO_MESSAGE]);
     assert_eq!(mixed, heatmap_stdout(dir.path(), &[CARD_FILE]));
+}
+
+#[test]
+fn test_heatmap_mixed_run_writes_card_error_before_stdout() {
+    use std::io::{Read, Seek};
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    create_card_repo(dir.path());
+    let card = heatmap_stdout(dir.path(), &[CARD_FILE]);
+    assert!(!card.is_empty());
+    let mut merged = tempfile::tempfile().unwrap();
+    let status = StdCommand::new(assert_cmd::cargo::cargo_bin!("skim"))
+        .env("SKIM_DISABLE_ANALYTICS", "1")
+        .env("NO_COLOR", "1")
+        .env_remove("SKIM_REWRITTEN_FROM")
+        .env_remove("SKIM_DEBUG")
+        .args(["heatmap", CARD_FILE, TYPO])
+        .current_dir(dir.path())
+        .stdout(Stdio::from(merged.try_clone().unwrap()))
+        .stderr(Stdio::from(merged.try_clone().unwrap()))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    merged.rewind().unwrap();
+    let mut text = String::new();
+    merged.read_to_string(&mut text).unwrap();
+    assert_eq!(text, format!("skim heatmap: {TYPO_MESSAGE}\n{card}"));
 }
 
 #[cfg(unix)]
@@ -4842,12 +4871,21 @@ fn test_heatmap_mixed_run_of_each_kind() {
             &[GIT_ERROR_MESSAGE],
         ),
     ] {
-        let mut cmd = repos.command(cwd, args);
-        cmd.env("LC_ALL", "C");
+        let card = if cwd == "a" { CARD_FILE } else { OTHER_CARD };
+        let mut single = repos.command(cwd, &[card]);
+        let mut mixed = repos.command(cwd, args);
         if let Some(git_dir) = git_dir {
-            cmd.env("GIT_DIR", git_dir);
+            single.env("GIT_DIR", git_dir);
+            mixed.env("GIT_DIR", git_dir);
         }
-        assert_mixed_core(cmd.output().unwrap(), expected);
+        let single = single.output().unwrap();
+        assert!(single.status.success(), "{cwd} {card}: {single:?}");
+        let mixed = assert_mixed_core(mixed.output().unwrap(), expected);
+        assert_eq!(
+            mixed,
+            String::from_utf8(single.stdout).unwrap(),
+            "{cwd} {args:?}"
+        );
     }
 }
 
@@ -4955,7 +4993,6 @@ fn test_heatmap_one_error_when_two_checks_refuse_the_same_path() {
         for (first, second) in [(early, late), (late, early)] {
             let (arg, kind, message) = first;
             let mut cmd = repos.command("a", &["--json", CARD_FILE, arg, second.0]);
-            cmd.env("LC_ALL", "C");
             if let Some(git_dir) = git_dir {
                 cmd.env("GIT_DIR", git_dir);
             }
@@ -4990,7 +5027,7 @@ fn test_heatmap_mixed_path_error_precedes_no_commits_stop() {
         .parse::<u64>()
         .unwrap();
     let since = (epoch + 1).to_string();
-    assert_card_errors_only(
+    assert_heatmap_failure_without_stdout(
         repos.heatmap("a", &["--since", &since, CARD_FILE, "../plain/missing.rs"]),
         &[NO_REPO_MESSAGE, "No commits found in repository"],
     );
@@ -5041,7 +5078,6 @@ fn test_heatmap_each_single_card_error_gives_one_line() {
         ("b", "../a/.git/config", None, GIT_ERROR_MESSAGE),
     ] {
         let mut cmd = repos.command(cwd, &[arg]);
-        cmd.env("LC_ALL", "C");
         if let Some(git_dir) = env {
             cmd.env("GIT_DIR", git_dir);
         }
@@ -5057,7 +5093,7 @@ fn test_heatmap_each_single_card_error_gives_one_line() {
 
 #[cfg(unix)]
 #[test]
-fn test_heatmap_all_failed_gate_a_from_another_repo() {
+fn test_heatmap_every_path_fails_repository_lookup_from_another_repo() {
     let repos = RepoPair::new();
     let trace = repos.path("trace.log");
     for flags in [&[][..], &["--json"], &["--insights"]] {
@@ -5073,7 +5109,7 @@ fn test_heatmap_all_failed_gate_a_from_another_repo() {
             .unwrap();
         let log = std::fs::read_to_string(&trace).unwrap();
         assert!(!log.contains("rev-parse --is-inside-work-tree"), "{log}");
-        assert_card_errors_only(
+        assert_heatmap_failure_without_stdout(
             output,
             &[
                 NO_REPO_MESSAGE,
@@ -5085,9 +5121,9 @@ fn test_heatmap_all_failed_gate_a_from_another_repo() {
 
 #[cfg(unix)]
 #[test]
-fn test_heatmap_all_failed_gate_a_in_no_repo() {
+fn test_heatmap_every_path_fails_repository_lookup_from_no_repo() {
     let repos = RepoPair::new();
-    assert_card_errors_only(
+    assert_heatmap_failure_without_stdout(
         repos.heatmap("plain", &["missing.rs", "gone.rs"]),
         &[
             "'missing.rs' is in no git repository",
@@ -5098,7 +5134,7 @@ fn test_heatmap_all_failed_gate_a_in_no_repo() {
 
 #[cfg(unix)]
 #[test]
-fn test_heatmap_all_failed_gate_b_with_git_dir() {
+fn test_heatmap_every_path_fails_root_check_with_git_dir() {
     let repos = RepoPair::new();
     for flags in [&[][..], &["--json"]] {
         let args: Vec<_> = flags
@@ -5111,7 +5147,7 @@ fn test_heatmap_all_failed_gate_b_with_git_dir() {
             .env("GIT_DIR", ".git")
             .output()
             .unwrap();
-        assert_card_errors_only(
+        assert_heatmap_failure_without_stdout(
             output,
             &[
                 "'../b/main.rs' is outside the repository root",
@@ -5123,12 +5159,15 @@ fn test_heatmap_all_failed_gate_b_with_git_dir() {
 
 #[cfg(unix)]
 #[test]
-fn test_heatmap_all_failed_gate_c() {
+fn test_heatmap_no_output_when_every_path_fails_card_checks() {
     let repos = RepoPair::new();
     for (cwd, paths) in [("a", [TYPO, "src"]), ("b", ["../a/src/cor.rs", "../a/src"])] {
         for flags in [&[][..], &["--json"], &["--insights"]] {
             let args: Vec<_> = flags.iter().copied().chain(paths).collect();
-            assert_card_errors_only(repos.heatmap(cwd, &args), &[TYPO_MESSAGE, FOLDER_MESSAGE]);
+            assert_heatmap_failure_without_stdout(
+                repos.heatmap(cwd, &args),
+                &[TYPO_MESSAGE, FOLDER_MESSAGE],
+            );
         }
     }
 }
