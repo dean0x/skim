@@ -724,6 +724,51 @@ fn graph_call_sites_match_hand_read_names_and_positions() {
 }
 
 #[test]
+fn impact_omits_a_call_at_a_declaration_name_range() {
+    let source = "target();\ntarget();\ntarget;\n";
+    let mut graph = Labels::for_graph(source, Language::JavaScript, "js").unwrap();
+    let Parts::Graph { decls, .. } = &mut graph.parts else {
+        panic!("expected a graph fixture");
+    };
+    // Supply a declaration range that overlaps a callee to test role precedence.
+    decls.push(rskim_core::Declaration {
+        name: "target".into(),
+        name_bytes: 0..6,
+        byte_range: 0..9,
+        kind: "function_declaration",
+        first_row: 0,
+        last_row: 0,
+        container: None,
+    });
+    let CallSites::Complete {
+        sites,
+        uses,
+        syntax_error: false,
+        ..
+    } = graph.call_sites(source, 10, Some(&|name| name == "target"), 10)
+    else {
+        panic!("expected a complete fixture");
+    };
+    let calls: Vec<_> = sites
+        .iter()
+        .map(|site| (&source[site.name.clone()], site.line, site.column))
+        .collect();
+    let uses: Vec<_> = uses
+        .iter()
+        .map(|site| {
+            (
+                &source[site.name.clone()],
+                site.line,
+                site.column,
+                site.role,
+            )
+        })
+        .collect();
+    assert_eq!(calls, [("target", 2, 0)]);
+    assert_eq!(uses, [("target", 3, 0, super::UseRole::Ref)]);
+}
+
+#[test]
 fn graph_call_sites_match_per_identifier_search_rules() {
     let mut saw_import_call = false;
     let mut saw_macro_argument = false;
