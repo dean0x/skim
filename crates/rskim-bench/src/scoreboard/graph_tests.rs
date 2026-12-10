@@ -378,3 +378,208 @@ fn graph_hard_checks_fail_on_bad_calls_and_counts() {
         assert_eq!(failures, expected.into_iter().collect::<Vec<_>>(), "{key}");
     }
 }
+
+pub(super) const IMPACT_SOURCE: &str = concat!(
+    "fn target() {}\n",
+    "fn caller() { target(); }\n",
+    "fn refer() { target; target; }\n",
+    "fn outer() { caller(); refer(); }\n",
+);
+
+pub(super) const IMPACT_ENTRY: &str = r#"
+[[graph]]
+id = "skim-G97"
+op = "impact"
+query = "target"
+depth = 2
+complete = false
+exit = 0
+sites = [
+  { hop = 1, path = "lib.rs", line = 2, column = 14, name = "target", role = "call", macro_argument = false, holder = { name = "caller", first_line = 2, last_line = 2 } },
+  { hop = 1, path = "lib.rs", line = 3, column = 13, name = "target", role = "ref", macro_argument = false, holder = { name = "refer", first_line = 3, last_line = 3 } },
+  { hop = 1, path = "lib.rs", line = 3, column = 21, name = "target", role = "ref", macro_argument = false, holder = { name = "refer", first_line = 3, last_line = 3 } },
+  { hop = 2, path = "lib.rs", line = 4, column = 23, name = "refer", role = "call", macro_argument = false, holder = { name = "outer", first_line = 4, last_line = 4 } },
+]
+files = { "lib.rs" = "source" }
+callers = [
+  { hop = 1, path = "lib.rs", line = 2, column = 14, callee = "target", family = "rust", namespace = "fn" },
+  { hop = 2, path = "lib.rs", line = 4, column = 13, callee = "caller", family = "rust", namespace = "fn" },
+]
+"#;
+
+pub(super) fn impact_envelope() -> Value {
+    let mut page = envelope();
+    page["op"] = json!("impact");
+    page["query"]["depth"] = json!(2);
+    page["parse"]["bytes"] = json!(100);
+    page["files"] = json!([{"path":"lib.rs","path_lossy":false,"file_kind":"source"}]);
+    let mut edge = page["edges"][0].clone();
+    edge.as_object_mut().unwrap().remove("def_line");
+    edge["definition"] = json!(1);
+    edge["role"] = json!("call");
+    let use_site = |hop, line, column, callee, role, holder| {
+        let mut edge = edge.clone();
+        edge["hop"] = json!(hop);
+        edge["line"] = json!(line);
+        edge["column"] = json!(column);
+        edge["callee"] = json!(callee);
+        edge["role"] = json!(role);
+        edge["holder"] = json!({"name":holder,"first_line":line,"callable":true});
+        edge["definition"] = Value::Null;
+        edge["kind"] = json!("name_only");
+        edge["name_only"] = json!(true);
+        edge
+    };
+    page["edges"] = json!([
+        edge.clone(),
+        use_site(1, 3, 13, "target", "ref", "refer"),
+        use_site(1, 3, 21, "target", "ref", "refer"),
+        use_site(2, 4, 13, "caller", "call", "outer"),
+        use_site(2, 4, 23, "refer", "call", "outer"),
+    ]);
+    page["hops"] = json!([
+        {"hop":1,"listed":3,"total":3,"hidden":0},
+        {"hop":2,"listed":2,"total":2,"hidden":0},
+    ]);
+    page
+}
+
+#[test]
+fn impact_parser_requires_entry_status_and_all_graded_fields() {
+    use super::graph::{GraphEnvelope, GraphOp};
+    let entry = &golden(IMPACT_ENTRY).unwrap().graphs[0];
+    assert!(!entry.complete);
+    assert_eq!(entry.exit, 0);
+    for bad in [
+        IMPACT_ENTRY.replace("complete = false\n", ""),
+        IMPACT_ENTRY.replace("complete = false", "complete = 'false'"),
+        IMPACT_ENTRY.replace("exit = 0\n", ""),
+        IMPACT_ENTRY.replace("depth = 2", "depth = 2\nmode = 'name'"),
+        IMPACT_ENTRY.replace(
+            "depth = 2",
+            "depth = 2\nanswer = { complete = true, exit = 1 }",
+        ),
+    ] {
+        assert!(golden(&bad).is_err(), "{bad}");
+    }
+    let page = impact_envelope();
+    let parse = |value: &Value| GraphEnvelope::parse(value.to_string().as_bytes(), GraphOp::Impact);
+    assert!(!parse(&page).unwrap().complete);
+    for (pointer, field) in [
+        ("", "complete"),
+        ("", "files"),
+        ("/edges/1", "role"),
+        ("/edges/1", "holder"),
+        ("/edges/1", "definition"),
+        ("/files/0", "file_kind"),
+    ] {
+        let mut missing = page.clone();
+        missing
+            .pointer_mut(pointer)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(parse(&missing).is_err(), "{field}");
+    }
+    let mut bad = page;
+    bad["complete"] = json!("false");
+    assert!(parse(&bad).is_err());
+}
+
+#[test]
+fn impact_argv_and_hard_check_dispatch_match_the_entry() {
+    use super::{metrics::plan, runner::graph_args};
+    let golden = golden(IMPACT_ENTRY).unwrap();
+    let entry = &golden.graphs[0];
+    let plan = plan(&golden).unwrap();
+    assert_eq!(
+        graph_args(std::path::Path::new("/c"), entry),
+        [
+            "graph", "impact", "--root", "/c", "--json", "--depth", "2", "--limit", "1000000",
+            "--", "target",
+        ]
+    );
+    assert_eq!(
+        plan[0]
+            .checks()
+            .into_iter()
+            .map(|check| check.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "graph.accounted",
+            "graph.exit",
+            "graph.impact_recall",
+            "graph.impact_role_right",
+            "graph.impact_files",
+            "graph.impact_contains_callers",
+        ]
+    );
+}
+
+#[test]
+fn impact_frozen_sites_must_match_the_oracle() {
+    use super::graph::check_integrity;
+    let text = path_text(IMPACT_SOURCE);
+    let check = |entry: &str| check_integrity(&golden(entry).unwrap().graphs[0], Some(&text));
+    assert!(check(IMPACT_ENTRY).is_ok());
+    for bad in [
+        IMPACT_ENTRY.replace("line = 3, column = 21", "line = 2, column = 21"),
+        IMPACT_ENTRY.replace("column = 21", "column = 20"),
+        IMPACT_ENTRY.replace(
+            "name = \"refer\", role = \"call\"",
+            "name = \"outer\", role = \"call\"",
+        ),
+        IMPACT_ENTRY.replace("role = \"ref\"", "role = \"import\""),
+        IMPACT_ENTRY.replace("holder = { name = \"refer\"", "holder = { name = \"other\""),
+        IMPACT_ENTRY.replace("last_line = 3", "last_line = 4"),
+    ] {
+        assert!(check(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn impact_hard_checks_reject_wrong_roles_sites_files_and_comparator_calls() {
+    use super::graph::{GraphEnvelope, GraphObservation, GraphOp, check};
+    use super::metrics::plan;
+    let text = path_text(IMPACT_SOURCE);
+    let golden = golden(IMPACT_ENTRY).unwrap();
+    let entry = &golden.graphs[0];
+    let checks = plan(&golden).unwrap()[0].checks();
+    let failures = |page: Value, exit_code| {
+        let observed = GraphObservation {
+            page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Impact).unwrap(),
+            exit_code,
+        };
+        checks
+            .iter()
+            .copied()
+            .filter(|&id| !check(id, entry, &observed, &text).unwrap().is_pass())
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(failures(impact_envelope(), 0), Vec::<&str>::new());
+    for (key, replacement, expected) in [
+        ("/edges/1/role", json!("import"), "graph.impact_role_right"),
+        ("/edges/2/column", json!(20), "graph.impact_recall"),
+        ("/edges/2/column", json!(13), "graph.impact_recall"),
+        ("/edges/4/hop", json!(1), "graph.impact_recall"),
+        (
+            "/edges/3/callee",
+            json!("other"),
+            "graph.impact_contains_callers",
+        ),
+        ("/files/0/file_kind", json!("test"), "graph.impact_files"),
+        ("/complete", json!(true), "graph.accounted"),
+    ] {
+        let mut page = impact_envelope();
+        *page.pointer_mut(key).unwrap() = replacement;
+        assert!(failures(page, 0).contains(&expected), "{key}");
+    }
+    // Remove only the extra ref-holder witness. Keep the comparator and accounting valid.
+    let mut missing = impact_envelope();
+    missing["edges"].as_array_mut().unwrap().pop();
+    missing["hops"][1] = json!({"hop":2,"listed":1,"total":1,"hidden":0});
+    assert_eq!(failures(missing, 0), ["graph.impact_recall"]);
+    assert_eq!(failures(impact_envelope(), 1), ["graph.exit"]);
+}

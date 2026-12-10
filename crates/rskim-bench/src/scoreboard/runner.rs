@@ -138,7 +138,7 @@ pub fn search_args(
     args
 }
 
-/// Fetch one graph page. Only callers takes a depth and the full-list limit.
+/// Fetch one graph page. Callers and impact take a depth and the full-list limit.
 pub fn graph_args(root: &Path, entry: &GraphEntry) -> Vec<OsString> {
     let mut args = vec![
         "graph".into(),
@@ -147,7 +147,7 @@ pub fn graph_args(root: &Path, entry: &GraphEntry) -> Vec<OsString> {
         root.as_os_str().to_owned(),
         "--json".into(),
     ];
-    if let GraphAnswer::Callers { depth, .. } = &entry.answer {
+    if let GraphAnswer::Callers { depth, .. } | GraphAnswer::Impact { depth, .. } = &entry.answer {
         args.extend([
             "--depth".into(),
             OsString::from(depth.to_string()),
