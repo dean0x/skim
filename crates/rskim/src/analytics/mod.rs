@@ -32,7 +32,12 @@
 //!   not survive a foreign table REBUILD, in either direction, and both
 //!   directions fail silently.
 
+mod command_rows;
 mod schema;
+
+pub(crate) use command_rows::{
+    CommandLabelRow, CommandRowFold, RawCommandGroup, TooManyCommandLabels,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -74,36 +79,55 @@ const TOKEN_RUN_CAP: usize = 4 * 1024;
 // Types
 // ============================================================================
 
-/// Type of skim command that produced the savings.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum CommandType {
-    File,
-    Test,
-    Build,
-    Git,
-    Lint,
-    Pkg,
-    Infra,
-    FileOps,
-    Log,
-    Heatmap,
-    Db,
+macro_rules! command_types {
+    ($($variant:ident => $stored:literal),+ $(,)?) => {
+        /// Type of skim command that produced the savings.
+        #[derive(Debug, Clone, Copy)]
+        pub(crate) enum CommandType {
+            $($variant),+
+        }
+
+        impl CommandType {
+            const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            fn as_str(&self) -> &'static str {
+                match self {
+                    $(Self::$variant => $stored),+
+                }
+            }
+        }
+    };
+}
+
+command_types! {
+    File => "file",
+    Test => "test",
+    Build => "build",
+    Git => "git",
+    Lint => "lint",
+    Pkg => "pkg",
+    Infra => "infra",
+    FileOps => "fileops",
+    Log => "log",
+    Heatmap => "heatmap",
+    Db => "db",
 }
 
 impl CommandType {
-    fn as_str(&self) -> &'static str {
+    fn from_stored(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == name)
+    }
+
+    fn recorded_programs(self) -> &'static [&'static str] {
+        use crate::cmd;
         match self {
-            CommandType::File => "file",
-            CommandType::Test => "test",
-            CommandType::Build => "build",
-            CommandType::Git => "git",
-            CommandType::Lint => "lint",
-            CommandType::Pkg => "pkg",
-            CommandType::Infra => "infra",
-            CommandType::FileOps => "fileops",
-            CommandType::Log => "log",
-            CommandType::Heatmap => "heatmap",
-            CommandType::Db => "db",
+            Self::Test => cmd::test::KNOWN_RUNNERS,
+            Self::Pkg => cmd::PKG_TOOLS,
+            Self::Infra => cmd::INFRA_TOOLS,
+            Self::Db => cmd::DB_TOOLS,
+            Self::FileOps => cmd::FILE_TOOLS,
+            Self::Lint => cmd::lint::KNOWN_LINTERS,
+            Self::File | Self::Build | Self::Git | Self::Log | Self::Heatmap => &[],
         }
     }
 }
@@ -433,23 +457,6 @@ pub(crate) struct TierDistribution {
     pub(crate) passthrough_pct: f64,
 }
 
-/// File reads carry only a mode into the verbose command table.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) enum OriginalCommandLabel {
-    FileMode(String),
-    Command(String),
-}
-
-/// Breakdown by original command or file mode.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct OriginalCommandStats {
-    pub(crate) label: OriginalCommandLabel,
-    pub(crate) invocations: u64,
-    pub(crate) tokens_saved: u64,
-    pub(crate) avg_savings_pct: f64,
-    pub(crate) avg_duration_ms: f64,
-}
-
 /// Per-session aggregate statistics derived from the `session_id` column.
 ///
 /// AD-AN-2: Only invocations with a non-NULL `session_id` are counted.
@@ -594,9 +601,8 @@ impl AnalyticsConfig {
 /// `AnalyticsDb` implements this trait directly. Test code can provide a
 /// `MockStore` without requiring a real SQLite database.
 ///
-/// All query methods have default implementations returning empty/zero values
-/// so test mocks only need to override the methods relevant to the behaviour
-/// under test.
+/// Query methods default to empty or zero values for test mocks. Each store must
+/// state its own result for the typed ledger row check.
 pub(crate) trait AnalyticsStore {
     fn query_summary(&self, _since: Option<i64>) -> anyhow::Result<AnalyticsSummary> {
         // All-zero with an empty delivered window — the honest shape for
@@ -622,10 +628,7 @@ pub(crate) trait AnalyticsStore {
             passthrough_pct: 0.0,
         })
     }
-    fn query_by_original_cmd(
-        &self,
-        _since: Option<i64>,
-    ) -> anyhow::Result<Vec<OriginalCommandStats>> {
+    fn query_by_original_cmd(&self, _since: Option<i64>) -> anyhow::Result<Vec<CommandLabelRow>> {
         Ok(vec![])
     }
     fn query_session_stats(&self, _since: Option<i64>) -> anyhow::Result<SessionStats> {
@@ -636,6 +639,8 @@ pub(crate) trait AnalyticsStore {
             untagged_invocations: 0,
         })
     }
+    /// Check the same fields and date scope as the ledger without building totals.
+    fn check_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<()>;
     fn query_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<Ledger> {
         Ok(Ledger::default())
     }
@@ -727,11 +732,7 @@ impl<'a> LedgerRow<'a> {
     }
 
     fn program(&self) -> Option<&'a str> {
-        let family = match self.command_type {
-            "file" => return None,
-            "fileops" => "file",
-            family => family,
-        };
+        let family = family_word(self.command_type)?;
         let mut words = self.original_cmd.split_ascii_whitespace();
         match (words.next(), words.next(), words.next()) {
             (Some("skim"), Some(actual), Some(program)) if actual == family => {
@@ -755,8 +756,17 @@ impl<'a> LedgerRow<'a> {
     }
 }
 
+/// Map a stored type to its family word without changing legacy ledger keys.
+fn family_word(command_type: &str) -> Option<&str> {
+    match command_type {
+        "file" => None,
+        "fileops" => Some("file"),
+        family => Some(family),
+    }
+}
+
 /// Use a canonical mode name, never a stored path or a custom mode label.
-pub(crate) fn file_command_key(mode: &str) -> String {
+fn file_command_key(mode: &str) -> String {
     let mode = rskim_core::Mode::parse(mode)
         .map(rskim_core::Mode::name)
         .unwrap_or("(other)");
@@ -1521,38 +1531,44 @@ impl AnalyticsDb {
         Ok(row)
     }
 
-    /// Query the top 15 groups by tokens saved. Group file reads by mode, not path.
+    /// Merge all SQL groups by safe label before the display limit applies.
     pub(crate) fn query_by_original_cmd(
         &self,
         since: Option<i64>,
-    ) -> anyhow::Result<Vec<OriginalCommandStats>> {
+    ) -> anyhow::Result<Vec<CommandLabelRow>> {
         let (where_clause, params) = since_clause(since);
         let sql = format!(
-            "SELECT CASE WHEN command_type = 'file' THEN NULL ELSE original_cmd END, \
+            "SELECT command_type, \
+             CASE WHEN command_type = 'file' THEN NULL ELSE original_cmd END, \
              CASE WHEN command_type = 'file' THEN COALESCE(mode, '') END, \
-             COUNT(*) as cnt, \
-             SUM(CASE WHEN raw_tokens > compressed_tokens THEN raw_tokens - compressed_tokens ELSE 0 END) as saved, \
-             AVG(savings_pct) as avg_pct, AVG(duration_ms) as avg_dur \
+             COUNT(*), \
+             SUM(CASE WHEN raw_tokens > compressed_tokens THEN raw_tokens - compressed_tokens ELSE 0 END), \
+             AVG(savings_pct), AVG(duration_ms) \
              FROM token_savings {where_clause} \
-             GROUP BY 1, 2 \
-             ORDER BY saved DESC \
-             LIMIT 15"
+             GROUP BY 1, 2, 3"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
-            let label = match row.get(1)? {
-                Some(mode) => OriginalCommandLabel::FileMode(mode),
-                None => OriginalCommandLabel::Command(row.get(0)?),
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        let mut fold = CommandRowFold::default();
+        // The SQL result set bounds the walk. An integer SUM can fail in next().
+        while let Some(row) = rows.next()? {
+            let command_type = row.get_ref(0)?.as_str()?;
+            let original_cmd = if command_type == "file" {
+                ""
+            } else {
+                row.get_ref(1)?.as_str()?
             };
-            Ok(OriginalCommandStats {
-                label,
-                invocations: row.get::<_, i64>(2)? as u64,
-                tokens_saved: row.get::<_, i64>(3)?.max(0) as u64,
-                avg_savings_pct: row.get(4)?,
-                avg_duration_ms: row.get(5)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            fold.add(RawCommandGroup {
+                command_type,
+                original_cmd,
+                mode: row.get_ref(2)?.as_str_or_null()?.unwrap_or_default(),
+                invocations: row.get(3)?,
+                tokens_saved: row.get::<_, i64>(4)?.max(0) as u64,
+                avg_savings_pct: row.get(5)?,
+                avg_duration_ms: row.get(6)?,
+            })?;
+        }
+        Ok(fold.finish())
     }
 
     /// Prune records older than N days.
@@ -1658,15 +1674,23 @@ impl AnalyticsStore for AnalyticsDb {
     fn query_tier_distribution(&self, since: Option<i64>) -> anyhow::Result<TierDistribution> {
         self.query_tier_distribution(since)
     }
-    fn query_by_original_cmd(
-        &self,
-        since: Option<i64>,
-    ) -> anyhow::Result<Vec<OriginalCommandStats>> {
+    fn query_by_original_cmd(&self, since: Option<i64>) -> anyhow::Result<Vec<CommandLabelRow>> {
         self.query_by_original_cmd(since)
     }
     fn query_session_stats(&self, since: Option<i64>) -> anyhow::Result<SessionStats> {
         self.query_session_stats(since)
     }
+    fn check_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<()> {
+        let (clause, params) = since_clause(since);
+        let mut stmt = self.conn.prepare(&ledger_select(&self.conn, &clause)?)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+        // The query bounds the scan to the rows in scope. Read only borrowed fields.
+        while let Some(row) = rows.next()? {
+            LedgerRow::read(row)?;
+        }
+        self.validate_read_snapshot()
+    }
+
     fn query_ledger_rows(&self, since: Option<i64>) -> anyhow::Result<Ledger> {
         let (clause, params) = since_clause(since);
         let mut stmt = self.conn.prepare(&ledger_select(&self.conn, &clause)?)?;
@@ -3599,14 +3623,28 @@ mod tests {
     // ========================================================================
 
     #[test]
+    fn command_type_stored_names_round_trip() {
+        let names: BTreeSet<_> = CommandType::ALL.iter().map(CommandType::as_str).collect();
+        assert_eq!(names.len(), CommandType::ALL.len());
+        for name in names {
+            assert_eq!(CommandType::from_stored(name).unwrap().as_str(), name);
+        }
+        assert!(CommandType::from_stored("deploy").is_none());
+    }
+
+    #[test]
     fn test_query_by_original_cmd_grouping() {
         let (db, _tmp) = test_db();
 
-        // Record 3 invocations of "cargo build", 1 of "go test"
-        for _ in 0..3 {
+        // Merge distinct commands. Also test repeated invocations in one SQL group.
+        for command in [
+            "cargo build sample-a",
+            "cargo build sample-a",
+            "cargo build sample-b",
+        ] {
             let mut r = sample_record();
             r.command_type = CommandType::Build;
-            r.original_cmd = "cargo build".to_string();
+            r.original_cmd = command.into();
             r.raw_tokens = 1000;
             r.compressed_tokens = 100;
             db.record(&r).unwrap();
@@ -3621,36 +3659,95 @@ mod tests {
         let results = db.query_by_original_cmd(None).unwrap();
         assert_eq!(results.len(), 2, "should have 2 distinct commands");
         // "cargo build" has more tokens saved, should be first
-        assert_eq!(
-            results[0].label,
-            OriginalCommandLabel::Command("cargo build".to_owned())
-        );
+        assert_eq!(results[0].label, "cargo");
         assert_eq!(results[0].invocations, 3);
         assert_eq!(results[0].tokens_saved, 2700); // 3 * (1000 - 100)
-        assert_eq!(
-            results[1].label,
-            OriginalCommandLabel::Command("go test".to_owned())
-        );
+        assert_eq!(results[1].label, "go");
         assert_eq!(results[1].invocations, 1);
         assert_eq!(results[1].tokens_saved, 450); // 500 - 50
     }
 
     #[test]
-    fn test_query_by_original_cmd_limited_to_15() {
+    fn test_query_by_original_cmd_drops_unlisted_program() {
         let (db, _tmp) = test_db();
-
-        // Insert 20 distinct commands
-        for i in 0..20_u64 {
-            let mut r = sample_record();
-            r.command_type = CommandType::Build;
-            r.original_cmd = format!("cmd_{i:02}");
-            r.raw_tokens = 1000;
-            r.compressed_tokens = 100;
-            db.record(&r).unwrap();
-        }
+        db.record(&TokenSavingsRecord {
+            command_type: CommandType::Test,
+            original_cmd: "skim test private-name".into(),
+            ..sample_record()
+        })
+        .unwrap();
 
         let results = db.query_by_original_cmd(None).unwrap();
-        assert_eq!(results.len(), 15, "should be limited to top 15 results");
+        assert_eq!(results[0].label, "skim test");
+    }
+
+    #[test]
+    fn test_query_by_original_cmd_propagates_sqlite_sum_overflow() {
+        let (db, _tmp) = test_db();
+        db.record(&sample_record()).unwrap();
+        db.record(&sample_record()).unwrap();
+        db.conn
+            .execute(
+                "UPDATE token_savings SET raw_tokens = ?1, compressed_tokens = 0",
+                [i64::MAX],
+            )
+            .unwrap();
+
+        let error = db.query_by_original_cmd(None).unwrap_err();
+        assert!(error.to_string().contains("integer overflow"), "{error}");
+    }
+
+    #[test]
+    fn test_query_by_original_cmd_rejects_non_text() {
+        use rusqlite::types::FromSqlError;
+
+        let (db, _tmp) = test_db();
+        for (kind, update) in [
+            (
+                CommandType::File,
+                "UPDATE token_savings SET command_type = ?1",
+            ),
+            (
+                CommandType::Test,
+                "UPDATE token_savings SET original_cmd = ?1",
+            ),
+            (CommandType::File, "UPDATE token_savings SET mode = ?1"),
+        ] {
+            db.conn.execute("DELETE FROM token_savings", []).unwrap();
+            db.record(&TokenSavingsRecord {
+                command_type: kind,
+                ..sample_record()
+            })
+            .unwrap();
+            db.conn.execute(update, [b"bad".as_slice()]).unwrap();
+
+            let error = db.query_by_original_cmd(None).unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<FromSqlError>(),
+                    Some(FromSqlError::InvalidType)
+                ),
+                "{update}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_query_by_original_cmd_uses_the_stored_raw_total_not_the_window() {
+        let (db, _tmp) = test_db();
+        db.record(&TokenSavingsRecord {
+            raw_tokens: 100,
+            compressed_tokens: 13,
+            mode: Some("full".into()),
+            basis: RawBasis::Window { tokens: 10 },
+            ..sample_record()
+        })
+        .unwrap();
+
+        let rows = db.query_by_original_cmd(None).unwrap();
+        assert_eq!(rows[0].label, "file/full");
+        assert_eq!(rows[0].tokens_saved, 87);
+        assert_eq!(db.query_ledger_rows(None).unwrap().headline.tokens_lost, 3);
     }
 
     // ========================================================================

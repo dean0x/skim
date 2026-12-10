@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `skim stats` shows the dashboard by default. By Command merges rows with the same label. Use `--ledger` for the net token ledger (#692).
+
 ### Fixed
 
 - The npm launcher reports a missing platform package and exits with status 1 (#689).

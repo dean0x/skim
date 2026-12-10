@@ -1942,6 +1942,10 @@ mod tests {
     }
 
     impl AnalyticsStore for RecordingStore {
+        fn check_ledger_rows(&self, _since: Option<i64>) -> anyhow::Result<()> {
+            anyhow::bail!("discover must not check dashboard rows")
+        }
+
         fn query_session_ledgers(
             &self,
             since: Option<i64>,

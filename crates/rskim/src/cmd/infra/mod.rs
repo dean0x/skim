@@ -20,7 +20,7 @@ use crate::output::canonical::InfraResult;
 use crate::runner::CommandOutput;
 
 /// Known infra tools that the infra handler can dispatch to.
-const KNOWN_TOOLS: &[&str] = &[
+pub(crate) const KNOWN_TOOLS: &[&str] = &[
     "aws",
     "curl",
     "dig",

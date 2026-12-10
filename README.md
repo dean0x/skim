@@ -785,24 +785,25 @@ Uses OpenAI's tiktoken (cl100k_base for GPT-3.5/GPT-4). Output to stderr for cle
 
 ## Analytics
 
-Skim records token counts in a local SQLite database. The default `skim stats` view is a net ledger of 30 lines or fewer. It shows tokens saved and lost, expansions, and passthrough rows.
+Skim records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard with a summary, breakdowns by category, language, mode and command, and cost estimates. By Command merges rows with the same label and shows the top 15 by tokens saved. If more than 10,000 labels match, use `--ledger` or `--format json` instead.
 
 ```bash
-skim stats                       # All-time net ledger
+skim stats                       # Show the all-time dashboard
 skim stats --since 7d            # Last 7 days
-skim stats --detail command      # Up to 25 command rows
+skim stats --ledger              # Show the all-time net token ledger
+skim stats --detail command      # Show the ledger with up to 25 command rows
 skim stats --format json         # One line with version: 1
-skim stats --verbose             # Add the earlier dashboard sections
+skim stats --verbose             # Show the extended dashboard, then the ledger
 skim stats --clear               # Delete all analytics data
 ```
 
-Do not use `--clear` with `--since`, `--detail` or `--format`.
+Do not use `--clear` with `--since`, `--detail`, `--format` or `--ledger`.
 
-Use `--detail command`, `--detail project` or `--detail session` to show up to 25 rows in that section. The JSON output adds `ledger` and `counts` and omits `by_original_cmd`. The ledger also shows the token size of the built-in guidance and an estimate across recorded sessions.
+Use `--ledger` to show the net token ledger of 30 lines or fewer. It shows tokens saved and lost, expansions, and passthrough rows. Use `--detail command`, `--detail project` or `--detail session` to show the ledger with up to 25 rows in that section. The JSON output adds `ledger` and `counts` and omits `by_original_cmd`. The ledger also shows the token size of the built-in guidance and an estimate across recorded sessions.
 
-The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. `--show-stats` still uses the whole input.
+The ledger counts a `head`-style or `tail`-style read against the requested lines. This applies to `--mode=full` with `--max-lines` or `--last-lines` and no `--tokens` budget. Older full-mode rows without a known basis do not count toward the net. The dashboard and `--show-stats` use the whole input.
 
-`skim stats` opens the database read-only. It creates no file and deletes no row. Only `skim stats --clear` writes to the database. Stats shows the empty ledger if the database is absent, has zero bytes and no sidecars, or has a WAL file but no SHM file at open time. If a closed WAL snapshot changes, stats retries the read. If all attempts fail, stats exits 1 with one error line, as it does for a database that stays locked. An unknown flag or invalid value exits 1 with a usage line on stderr.
+Only `skim stats --clear` writes to the database; other views open it read-only, create no file and delete no row. Stats shows no data if it finds no database, a zero-byte file with no sidecars, or a WAL file without an SHM file. If a closed WAL snapshot changes, stats retries the read. If all attempts fail or the database stays locked, stats exits 1 with one error line. If a text view reads an invalid row type or token value, stats exits 1 with one error line and no report. An unknown flag or invalid value exits 1 with a usage line on stderr.
 
 **Environment variables:**
 
@@ -932,7 +933,7 @@ cargo bench
 
 ✅ **Analytics & Intelligence:**
 - `skim heatmap` — git history risk analysis: a short ranked view, `--detail` sections, per-file cards and a token-bounded `--map`
-- `skim stats` — net token ledger of 30 lines or fewer, with detail views, JSON and cost estimates
+- `skim stats` — token analytics dashboard with cost estimates, a net token ledger with `--ledger`, detail views and JSON
 - `skim discover` — measured token savings from session results. Only `--detail files` shows Read paths, and only `--debug` shows session paths on stderr.
 - `skim learn` — CLI error pattern detection and correction rules
 
