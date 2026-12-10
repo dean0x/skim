@@ -25,9 +25,11 @@ fn mismatches(lang: OracleLang, source: &str, table: &[Row]) -> Vec<String> {
                 defs: defs.to_vec(),
                 calls: calls.to_vec(),
                 imports: imports.to_vec(),
+                refs: vec![],
             };
-            let found =
+            let mut found =
                 role_sites(lang, source, name).unwrap_or_else(|e| panic!("{lang} {name}: {e:#}"));
+            found.refs.clear(); // The frozen tables cover only the legacy roles.
             (found != expected)
                 .then(|| format!("{lang} {name}: expected {expected:?}, found {found:?}"))
         })
@@ -415,6 +417,157 @@ fn a_name_in_a_file_with_no_site_gives_empty_lists() {
 }
 
 // ============================================================================
+// Site roles and the legacy line projection
+// ============================================================================
+
+#[test]
+fn refs_exclude_definitions_callees_and_imports_in_every_language() {
+    // Hand-read lines: 1 imports ping, 2 defines it, 3 calls it with ping as an argument.
+    let fixtures = [
+        (
+            OracleLang::Rust,
+            "use pkg::ping;\nfn ping() {}\nfn run() { ping(ping); }",
+            11,
+        ),
+        (
+            OracleLang::Python,
+            "from pkg import ping\ndef ping(): pass\nping(ping)",
+            0,
+        ),
+        (
+            OracleLang::JavaScript,
+            "import { ping } from 'pkg';\nfunction ping() {}\nping(ping);",
+            0,
+        ),
+        (
+            OracleLang::TypeScript,
+            "import { ping } from 'pkg';\nfunction ping() {}\nping(ping);",
+            0,
+        ),
+        (
+            OracleLang::Tsx,
+            "import { ping } from 'pkg';\nfunction ping() {}\n<div>{ping(ping)}</div>;",
+            6,
+        ),
+        (
+            OracleLang::Go,
+            "package main\nimport ping \"pkg\"\nfunc ping() {}\nfunc run() { ping(ping) }",
+            13,
+        ),
+    ];
+    for (lang, source, callee_column) in fixtures {
+        assert!(parses_cleanly(lang, source), "{lang}");
+        let line = if lang == OracleLang::Go { 4 } else { 3 };
+        let uses: Vec<_> = role_site_list(lang, source, &["ping"])
+            .unwrap()
+            .into_iter()
+            .filter(|site| matches!(site.role, SiteRole::Call | SiteRole::Ref))
+            .map(|site| (site.line, site.column, site.role))
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                (line, callee_column, SiteRole::Call),
+                (line, callee_column + 5, SiteRole::Ref)
+            ],
+            "{lang}"
+        );
+        assert_eq!(
+            role_sites(lang, source, "ping").unwrap(),
+            RoleSites {
+                defs: vec![line - 1],
+                calls: vec![line],
+                imports: vec![line - 2],
+                refs: vec![line],
+            },
+            "{lang}"
+        );
+    }
+}
+
+#[test]
+fn site_list_keeps_byte_positions_multiplicity_and_innermost_holders() {
+    let source = concat!(
+        "use pkg::ping;\n",
+        "fn ping() {}\n",
+        "fn outer() {\n",
+        "    fn inner() {\n",
+        "        let _ = \"é\"; ping(ping); ping(ping);\n",
+        "    }\n",
+        "}\n",
+        "fn done() { ping(); }\n",
+    );
+    let site = |name: &str, role, line, column, holder: Option<(&str, u32, u32)>| RoleSite {
+        name: name.into(),
+        role,
+        line,
+        column,
+        holder: holder.map(|(name, first_line, last_line)| Holder {
+            name: name.into(),
+            first_line,
+            last_line,
+        }),
+        macro_argument: false,
+    };
+    let inner = Some(("inner", 4, 6));
+    let sites = role_site_list(OracleLang::Rust, source, &["ping", "pkg", "pin", "ping"]).unwrap();
+    assert_eq!(
+        sites,
+        [
+            site("pkg", SiteRole::Import, 1, 4, None),
+            site("ping", SiteRole::Import, 1, 9, None),
+            site("ping", SiteRole::Def, 2, 3, Some(("ping", 2, 2))),
+            site("ping", SiteRole::Call, 5, 22, inner),
+            site("ping", SiteRole::Ref, 5, 27, inner),
+            site("ping", SiteRole::Call, 5, 34, inner),
+            site("ping", SiteRole::Ref, 5, 39, inner),
+            site("ping", SiteRole::Call, 8, 12, Some(("done", 8, 8))),
+        ]
+    );
+    assert_eq!(
+        role_sites(OracleLang::Rust, source, "ping").unwrap(),
+        RoleSites {
+            defs: vec![2],
+            calls: vec![5, 8],
+            imports: vec![1],
+            refs: vec![5]
+        }
+    );
+}
+
+#[test]
+fn rust_macro_argument_call_is_a_site_but_not_a_legacy_call_line_or_ref() {
+    let source = "fn run() { wrap!(ping()); }\n";
+    assert_eq!(
+        role_site_list(OracleLang::Rust, source, &["ping"]).unwrap(),
+        [RoleSite {
+            name: "ping".into(),
+            role: SiteRole::Call,
+            line: 1,
+            column: 17,
+            holder: Some(Holder {
+                name: "run".into(),
+                first_line: 1,
+                last_line: 1
+            }),
+            macro_argument: true,
+        }]
+    );
+    assert_call_sites(
+        OracleLang::Rust,
+        source,
+        &[
+            ("wrap", 1, 11, Some(("run", 1, 1))),
+            ("ping", 1, 17, Some(("run", 1, 1))),
+        ],
+    );
+    assert_eq!(
+        role_sites(OracleLang::Rust, source, "ping").unwrap(),
+        RoleSites::default()
+    );
+}
+
+// ============================================================================
 // All call sites and their holders
 // ============================================================================
 
@@ -600,11 +753,13 @@ fn holder_last_line_respects_the_exclusive_end_point() {
 #[test]
 #[should_panic(expected = "open holder ranges must nest")]
 fn assign_holders_rejects_crossing_ranges() {
-    let call = CallSite {
-        callee: "step".into(),
+    let call = RoleSite {
+        name: "step".into(),
+        role: SiteRole::Call,
         line: 1,
         column: 2,
         holder: None,
+        macro_argument: false,
     };
     let holder = |name: &str| Holder {
         name: name.into(),
@@ -612,7 +767,7 @@ fn assign_holders_rejects_crossing_ranges() {
         last_line: 1,
     };
     assign_holders(
-        vec![(2, call)],
+        &mut [(2..6, call)],
         vec![(0..3, holder("a")), (1..4, holder("b"))],
     );
 }
@@ -717,7 +872,7 @@ fn there_is_one_query_for_each_role_and_language() {
         .map(|q| (q.role.file_stem(), q.lang.as_str()))
         .collect();
     assert_eq!(keys.len(), ROLE_QUERIES.len());
-    for role in ["definition", "call", "holder", "import"] {
+    for role in ["definition", "call", "holder", "import", "ref"] {
         for lang in OracleLang::ALL {
             assert!(keys.contains(&(role, lang.as_str())), "{role}.{lang}");
         }

@@ -1,16 +1,9 @@
-//! Role oracle: where a name is defined, called and imported, from the
-//! grammars alone.
+//! Role oracle for Rust, Python, TypeScript, TSX, JavaScript and Go.
 //!
-//! [`role_sites`] answers three questions about one name in one file, for the
-//! oracle languages (Rust, Python, TypeScript, TSX, JavaScript, Go):
-//!
-//! - `def`: the lines where the name is declared;
-//! - `call`: the lines where the name is in a callee position;
-//! - `import`: the lines where the name is an identifier below an import node.
-//!
-//! [`definition_names`] lists every declared name of a file with its line,
-//! from the same definition queries. [`call_sites`] lists all callee captures
-//! with their enclosing holders where a holder query exists.
+//! [`role_site_list`] lists sites for a set of names: definitions, calls,
+//! imports and other identifier references. [`role_sites`] lists the lines
+//! for each role of one name. [`call_sites`] lists all calls with their holders.
+//! [`definition_names`] lists each declared name with its line.
 //!
 //! The role names are those of the scoreboard's hand classification
 //! (`SiteRole` in `rskim-bench`'s golden module) and of the search engine's
@@ -60,14 +53,15 @@
 //!   identifier leaves under it (a leaf whose kind is `identifier` or ends in
 //!   `_identifier`). The path string of an import is a string, not an
 //!   identifier, so it never counts.
+//! - `ref.<lang>.scm` captures `@ref` for identifier kinds. A leaf counts
+//!   only if its byte range did not yield a definition, call or import site.
 //! - `holder.<lang>.scm` captures `@holder`, the whole declaration of a
 //!   function or container. `@holder.outside_block` also checks whether a
 //!   variable is local before it can hold a call.
 //!
 //! A name counts where the identifier's text equals it exactly: a longer
 //! identifier that contains the name does not, and neither does a comment or a
-//! string. The three lists are independent; one line can be in several (a
-//! method that calls itself on its declaration line).
+//! string. One line can appear in several role lists.
 //!
 //! # Limits
 //!
@@ -77,6 +71,7 @@
 //! shares with indexing).
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -94,28 +89,35 @@ pub struct RoleSites {
     pub calls: Vec<u32>,
     /// Lines where the name is an identifier below an import node.
     pub imports: Vec<u32>,
+    /// Lines where the name is an identifier outside the other roles.
+    pub refs: Vec<u32>,
 }
 
-/// Where `name` is defined, called and imported in `source`, parsed as `lang`.
+/// Lines for each role of `name` in `source`. The call lines exclude Rust
+/// macro-argument callees to preserve the role-precision sample set.
 ///
 /// # Errors
 ///
-/// `name` is empty; the parser returns no tree; a query does not compile, or
-/// needed more in-progress matches than the oracle's limit (tree-sitter then
-/// drops matches, which is a harness error, never a silent miss).
+/// As [`role_site_list`].
+#[must_use = "the oracle can fail to report role lines"]
 pub fn role_sites(lang: OracleLang, source: &str, name: &str) -> anyhow::Result<RoleSites> {
-    anyhow::ensure!(!name.is_empty(), "the role oracle needs a non-empty name");
-    let oracle = ORACLE
-        .as_ref()
-        .map_err(|message| anyhow::anyhow!("the role oracle does not compile: {message}"))?;
-    let mut scratch = OracleScratch::new();
-    let tree = scratch.parse(lang, source)?;
-    let mut lines_of = |role: Role| oracle.lines(role, lang, &mut scratch, &tree, source, name);
-    Ok(RoleSites {
-        defs: lines_of(Role::Definition)?,
-        calls: lines_of(Role::Call)?,
-        imports: lines_of(Role::Import)?,
-    })
+    let names = name_set(&[name])?;
+    let mut lines = RoleSites::default();
+    for site in extract_sites(lang, source, Some(&names), false)? {
+        if site.macro_argument {
+            continue;
+        }
+        let role_lines = match site.role {
+            SiteRole::Def => &mut lines.defs,
+            SiteRole::Call => &mut lines.calls,
+            SiteRole::Import => &mut lines.imports,
+            SiteRole::Ref => &mut lines.refs,
+        };
+        if role_lines.last() != Some(&site.line) {
+            role_lines.push(site.line);
+        }
+    }
+    Ok(lines)
 }
 
 /// Every name declared in `source`, parsed as `lang`, with the 1-based line of
@@ -135,7 +137,7 @@ pub fn definition_names(lang: OracleLang, source: &str) -> anyhow::Result<Vec<(S
     oracle.definitions(lang, &mut scratch, &tree, source)
 }
 
-/// A named declaration that holds a call.
+/// A named declaration that holds a site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holder {
     /// The declared name as it appears in the source.
@@ -144,6 +146,65 @@ pub struct Holder {
     pub first_line: u32,
     /// Last line of the declaration (1-based, inclusive).
     pub last_line: u32,
+}
+
+/// The role of an identifier site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SiteRole {
+    /// A declaration name.
+    Def,
+    /// A callee.
+    Call,
+    /// An identifier below an import node.
+    Import,
+    /// An identifier leaf outside the other roles.
+    Ref,
+}
+
+/// One identifier site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleSite {
+    /// Exact identifier text.
+    pub name: String,
+    /// The role of this site.
+    pub role: SiteRole,
+    /// Line of the identifier (1-based).
+    pub line: u32,
+    /// Byte column of the identifier (0-based).
+    pub column: usize,
+    /// The smallest declaration that holds the site byte, or `None`.
+    pub holder: Option<Holder>,
+    /// True only for callees read from Rust macro-argument tokens.
+    pub macro_argument: bool,
+}
+
+/// Sites for `names` in `source`, sorted by `(line, byte column, role)`.
+/// Match names exactly. Duplicate names do not duplicate sites. Separate
+/// sites on the same line stay separate. An empty name slice gives no sites.
+///
+/// # Errors
+///
+/// A name is empty, the parser returns no tree, a query is absent or invalid,
+/// a position is invalid, or tree-sitter drops matches at the cursor limit.
+#[must_use = "the oracle can fail to report role sites"]
+pub fn role_site_list(
+    lang: OracleLang,
+    source: &str,
+    names: &[&str],
+) -> anyhow::Result<Vec<RoleSite>> {
+    let names = name_set(names)?;
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    extract_sites(lang, source, Some(&names), true)
+}
+
+fn name_set<'a>(names: &[&'a str]) -> anyhow::Result<BTreeSet<&'a str>> {
+    anyhow::ensure!(
+        !names.contains(&""),
+        "the role oracle needs a non-empty name"
+    );
+    Ok(names.iter().copied().collect())
 }
 
 /// One callee capture, with its position and innermost holder.
@@ -168,55 +229,122 @@ pub struct CallSite {
 /// position does not fit, or the query exceeds the cursor's match limit.
 #[must_use = "the oracle can fail to report call sites"]
 pub fn call_sites(lang: OracleLang, source: &str) -> anyhow::Result<Vec<CallSite>> {
+    Ok(extract_sites(lang, source, None, true)?
+        .into_iter()
+        .map(|site| CallSite {
+            callee: site.name,
+            line: site.line,
+            column: site.column,
+            holder: site.holder,
+        })
+        .collect())
+}
+
+/// With a name set, read all site roles. Without one, read all calls only.
+/// The line projection does not need holder queries.
+fn extract_sites(
+    lang: OracleLang,
+    source: &str,
+    names: Option<&BTreeSet<&str>>,
+    with_holders: bool,
+) -> anyhow::Result<Vec<RoleSite>> {
     let oracle = ORACLE
         .as_ref()
         .map_err(|message| anyhow::anyhow!("the role oracle does not compile: {message}"))?;
     let mut scratch = OracleScratch::new();
     let tree = scratch.parse(lang, source)?;
-    let mut calls = Vec::new();
-    let mut collect_call = |node: Node<'_>| {
-        calls.push((
-            node.start_byte(),
-            CallSite {
-                callee: text(node, source)?.to_owned(),
-                line: first_line(node)?,
-                column: node.start_position().column,
-                holder: None,
-            },
-        ));
-        Ok(())
+    let mut sites: Vec<(Range<usize>, RoleSite)> = Vec::new();
+    let roles: &[Role] = if names.is_some() {
+        &[Role::Definition, Role::Call, Role::Import, Role::Ref]
+    } else {
+        &[Role::Call]
     };
-    oracle.visit(Role::Call, lang, &mut scratch, &tree, source, |_, node| {
-        collect_call(node)
-    })?;
-    if lang == OracleLang::Rust {
-        let query = RUST_MACRO_CALLS
-            .as_ref()
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        query.visit(&mut scratch, &tree, source, |_, node| {
-            if rust_macro_argument_callee(node) {
-                collect_call(node)?;
+    for &role in roles {
+        // Refs are the complement of the other site roles at the same byte
+        // range, not on the same line. Include the supplemental Rust calls.
+        let excluded: BTreeSet<_> = if role == Role::Ref {
+            sites
+                .iter()
+                .map(|(bytes, _)| (bytes.start, bytes.end))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut push = |role, node: Node<'_>, macro_argument| {
+            let name = text(node, source)?;
+            if names.is_some_and(|names| !names.contains(name)) {
+                return Ok(());
             }
+            sites.push((
+                node.byte_range(),
+                RoleSite {
+                    name: name.to_owned(),
+                    role,
+                    line: first_line(node)?,
+                    column: node.start_position().column,
+                    holder: None,
+                    macro_argument,
+                },
+            ));
             Ok(())
-        })?;
+        };
+        oracle.visit(
+            role,
+            lang,
+            &mut scratch,
+            &tree,
+            source,
+            |kind, node| match kind {
+                Capture::Name | Capture::NameOutsideBlock if kind.is_definition(node) => {
+                    push(SiteRole::Def, node, false)
+                }
+                Capture::Callee => push(SiteRole::Call, node, false),
+                Capture::ImportNode => {
+                    visit_identifier_leaves(node, |leaf| push(SiteRole::Import, leaf, false))
+                }
+                Capture::Ref
+                    if is_identifier_leaf(node)
+                        && !excluded.contains(&(node.start_byte(), node.end_byte())) =>
+                {
+                    push(SiteRole::Ref, node, false)
+                }
+                _ => Ok(()),
+            },
+        )?;
+        if role == Role::Call && lang == OracleLang::Rust {
+            let query = RUST_MACRO_CALLS
+                .as_ref()
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            query.visit(&mut scratch, &tree, source, |_, node| {
+                if rust_macro_argument_callee(node) {
+                    push(SiteRole::Call, node, true)?;
+                }
+                Ok(())
+            })?;
+        }
     }
-    let mut holders = Vec::new();
-    oracle.visit(
-        Role::Holder,
-        lang,
-        &mut scratch,
-        &tree,
-        source,
-        |kind, node| {
-            if (kind != Capture::HolderOutsideBlock || !holder_in_body(node))
-                && let Some(holder) = read_holder(node, source)?
-            {
-                holders.push((node.byte_range(), holder));
-            }
-            Ok(())
-        },
-    )?;
-    Ok(assign_holders(calls, holders))
+
+    sites.sort_unstable_by_key(|(_, site)| (site.line, site.column, site.role));
+    if with_holders {
+        let mut holders = Vec::new();
+        oracle.visit(
+            Role::Holder,
+            lang,
+            &mut scratch,
+            &tree,
+            source,
+            |kind, node| {
+                if (kind != Capture::HolderOutsideBlock || !holder_in_body(node))
+                    && let Some(holder) = read_holder(node, source)?
+                {
+                    holders.push((node.byte_range(), holder));
+                }
+                Ok(())
+            },
+        )?;
+        assign_holders(&mut sites, holders);
+    }
+    Ok(sites.into_iter().map(|(_, site)| site).collect())
 }
 
 // ============================================================================
@@ -230,6 +358,7 @@ enum Role {
     Call,
     Holder,
     Import,
+    Ref,
 }
 
 impl Role {
@@ -240,6 +369,7 @@ impl Role {
             Role::Call => "call",
             Role::Holder => "holder",
             Role::Import => "import",
+            Role::Ref => "ref",
         }
     }
 
@@ -253,6 +383,7 @@ impl Role {
             (Role::Holder, "holder") => Some(Capture::Holder),
             (Role::Holder, "holder.outside_block") => Some(Capture::HolderOutsideBlock),
             (Role::Import, "import") => Some(Capture::ImportNode),
+            (Role::Ref, "ref") => Some(Capture::Ref),
             _ => None,
         }
     }
@@ -264,6 +395,7 @@ impl Role {
             Role::Call => "callee",
             Role::Holder => "holder",
             Role::Import => "import",
+            Role::Ref => "ref",
         }
     }
 }
@@ -283,6 +415,18 @@ enum Capture {
     HolderOutsideBlock,
     /// An import node; the identifier leaves below it are the sites.
     ImportNode,
+    /// An identifier-kind candidate for a reference site.
+    Ref,
+}
+
+impl Capture {
+    fn is_definition(self, node: Node<'_>) -> bool {
+        match self {
+            Capture::Name => true,
+            Capture::NameOutsideBlock => !inside(node, BLOCK_KIND),
+            _ => false,
+        }
+    }
 }
 
 /// One registered role query.
@@ -340,6 +484,12 @@ const ROLE_QUERIES: &[RoleQuery] = &[
     role_query!(Import, "import", Rust, "rust"),
     role_query!(Import, "import", Tsx, "tsx"),
     role_query!(Import, "import", TypeScript, "typescript"),
+    role_query!(Ref, "ref", Go, "go"),
+    role_query!(Ref, "ref", JavaScript, "javascript"),
+    role_query!(Ref, "ref", Python, "python"),
+    role_query!(Ref, "ref", Rust, "rust"),
+    role_query!(Ref, "ref", Tsx, "tsx"),
+    role_query!(Ref, "ref", TypeScript, "typescript"),
 ];
 
 /// Node kind a `variable_declarator` must not sit inside to be a definition.
@@ -369,7 +519,7 @@ static ORACLE: LazyLock<Result<RoleOracle, String>> =
     LazyLock::new(|| RoleOracle::new().map_err(|e| format!("{e:#}")));
 
 /// The Rust grammar leaves macro arguments as token trees, not call
-/// expressions. Only `call_sites` uses these candidates.
+/// expressions. A match yields a flagged call, not a ref.
 const RUST_MACRO_CALL_QUERY: RoleQuery = RoleQuery {
     role: Role::Call,
     lang: OracleLang::Rust,
@@ -414,36 +564,7 @@ impl RoleOracle {
         Ok(RoleOracle { queries })
     }
 
-    /// The 1-based lines where `name` has `role` in `tree` (parsed from
-    /// `source` as `lang`), sorted and de-duplicated.
-    ///
-    /// # Errors
-    ///
-    /// No query for `(role, lang)`; a line that does not fit a `u32`; the
-    /// query exceeded the cursor's match limit.
-    fn lines(
-        &self,
-        role: Role,
-        lang: OracleLang,
-        scratch: &mut OracleScratch,
-        tree: &Tree,
-        source: &str,
-        name: &str,
-    ) -> anyhow::Result<Vec<u32>> {
-        let mut lines = Vec::new();
-        self.visit(role, lang, scratch, tree, source, |kind, node| {
-            collect(kind, node, source, name, &mut lines)
-        })?;
-        lines.sort_unstable();
-        lines.dedup();
-        Ok(lines)
-    }
-
     /// Every declared name with its 1-based line, sorted and de-duplicated.
-    ///
-    /// # Errors
-    ///
-    /// As [`RoleOracle::lines`].
     fn definitions(
         &self,
         lang: OracleLang,
@@ -459,15 +580,7 @@ impl RoleOracle {
             tree,
             source,
             |kind, node| {
-                let counts = match kind {
-                    Capture::Name => true,
-                    Capture::NameOutsideBlock => !inside(node, BLOCK_KIND),
-                    Capture::Callee
-                    | Capture::Holder
-                    | Capture::HolderOutsideBlock
-                    | Capture::ImportNode => false,
-                };
-                if counts {
+                if kind.is_definition(node) {
                     names.push((text(node, source)?.to_string(), first_line(node)?));
                 }
                 Ok(())
@@ -598,53 +711,30 @@ fn rust_macro_argument_callee(node: Node<'_>) -> bool {
             .is_some_and(|prev| DEFINITION_KEYWORDS.contains(&prev.kind()))
 }
 
-/// Push the line of every site that one captured `node` gives for `name`.
-fn collect(
-    kind: Capture,
-    node: Node<'_>,
-    source: &str,
-    name: &str,
-    lines: &mut Vec<u32>,
-) -> anyhow::Result<()> {
-    match kind {
-        Capture::Name | Capture::Callee => push_if_named(node, source, name, lines),
-        Capture::NameOutsideBlock => {
-            if inside(node, BLOCK_KIND) {
-                Ok(())
-            } else {
-                push_if_named(node, source, name, lines)
-            }
-        }
-        Capture::Holder | Capture::HolderOutsideBlock => Ok(()),
-        Capture::ImportNode => identifier_leaves_named(node, source, name, lines),
-    }
-}
-
 /// Sweep source-ordered captures. Tree nodes have nested or disjoint byte
 /// ranges. Open equal-start holders from outer to inner so the top of the
 /// stack is the smallest live holder. Each holder enters and leaves once.
 fn assign_holders(
-    mut calls: Vec<(usize, CallSite)>,
+    sites: &mut [(Range<usize>, RoleSite)],
     mut holders: Vec<(Range<usize>, Holder)>,
-) -> Vec<CallSite> {
-    // Byte offsets order calls by (line, byte column).
-    calls.sort_unstable_by(|(a, left), (b, right)| a.cmp(b).then(left.callee.cmp(&right.callee)));
+) {
     holders.sort_unstable_by_key(|(bytes, _)| (bytes.start, Reverse(bytes.end)));
     let mut pending = holders.iter().peekable();
     let mut open: Vec<&(Range<usize>, Holder)> = Vec::new();
 
-    for (byte, call) in &mut calls {
+    for (range, site) in sites {
+        let byte = range.start;
         for _ in 0..open.len() {
-            if open.last().is_none_or(|(bytes, _)| bytes.end > *byte) {
+            if open.last().is_none_or(|(bytes, _)| bytes.end > byte) {
                 break;
             }
             open.pop();
         }
         for _ in 0..pending.len() {
-            let Some(holder) = pending.next_if(|(bytes, _)| bytes.start <= *byte) else {
+            let Some(holder) = pending.next_if(|(bytes, _)| bytes.start <= byte) else {
                 break;
             };
-            if holder.0.contains(byte) {
+            if holder.0.contains(&byte) {
                 debug_assert!(
                     open.last().is_none_or(|(bytes, _)| {
                         bytes.start <= holder.0.start && holder.0.end <= bytes.end
@@ -654,9 +744,8 @@ fn assign_holders(
                 open.push(holder);
             }
         }
-        call.holder = open.last().map(|(_, holder)| holder.clone());
+        site.holder = open.last().map(|(_, holder)| holder.clone());
     }
-    calls.into_iter().map(|(_, call)| call).collect()
 }
 
 /// Copy of `usable_name` and the source text check in `push_declarations`
@@ -714,38 +803,26 @@ fn holder_in_body(node: Node<'_>) -> bool {
     false
 }
 
-/// Push the line of `node` when its text is exactly `name`.
-fn push_if_named(
-    node: Node<'_>,
-    source: &str,
-    name: &str,
-    lines: &mut Vec<u32>,
-) -> anyhow::Result<()> {
-    if text(node, source)? == name {
-        lines.push(first_line(node)?);
-    }
-    Ok(())
-}
-
-/// Push the line of every identifier leaf at or below `root` whose text is
-/// exactly `name`, in one pre-order pass bounded by the subtree's node count.
-fn identifier_leaves_named(
+/// Visit identifier leaves in one pre-order pass bounded by the subtree's
+/// node count. Bound each climb by the cursor's depth.
+fn visit_identifier_leaves(
     root: Node<'_>,
-    source: &str,
-    name: &str,
-    lines: &mut Vec<u32>,
+    mut visit: impl FnMut(Node<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let nodes = root.descendant_count();
     let mut cursor = root.walk();
     for _ in 0..nodes {
         let node = cursor.node();
         if is_identifier_leaf(node) {
-            push_if_named(node, source, name, lines)?;
+            visit(node)?;
         }
         if cursor.goto_first_child() {
             continue;
         }
-        while !cursor.goto_next_sibling() {
+        for _ in 0..=cursor.depth() {
+            if cursor.goto_next_sibling() {
+                break;
+            }
             if !cursor.goto_parent() {
                 return Ok(());
             }
