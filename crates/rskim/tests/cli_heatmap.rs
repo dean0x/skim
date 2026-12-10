@@ -4444,12 +4444,17 @@ impl RepoPair {
         self.root.join(rel)
     }
 
-    fn heatmap(&self, cwd: &str, args: &[&str]) -> std::process::Output {
-        common::skim()
-            .arg("heatmap")
+    fn command(&self, cwd: &str, args: &[&str]) -> assert_cmd::Command {
+        let mut cmd = common::skim();
+        cmd.arg("heatmap")
             .args(args)
             .env("GIT_CEILING_DIRECTORIES", &self.root)
-            .current_dir(self.path(cwd))
+            .current_dir(self.path(cwd));
+        cmd
+    }
+
+    fn heatmap(&self, cwd: &str, args: &[&str]) -> std::process::Output {
+        self.command(cwd, args)
             .output()
             .expect("spawn skim heatmap")
     }
@@ -4735,6 +4740,633 @@ fn test_heatmap_card_of_a_fifo_path_returns_without_blocking() {
     );
 }
 
+const TYPO: &str = "src/cor.rs";
+const TYPO_MESSAGE: &str =
+    "'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?";
+const NO_REPO_MESSAGE: &str = "'../plain/missing.rs' is in no git repository";
+const FOLDER_MESSAGE: &str = "'src' is a folder; a card takes one file";
+const ROOT_MESSAGE: &str = "'.' names the repository root, not a file";
+const NOTES_MESSAGE: &str = "'notes.txt' is on disk but in no commit of HEAD or its history";
+const GIT_ERROR_MESSAGE: &str = "'../a/.git/config': git rev-parse --show-toplevel failed: fatal: this operation must be run in a work tree";
+const OTHER_CARD: &str = "../a/src/core.rs";
+
+fn heatmap_parts(output: std::process::Output) -> (Option<i32>, String, Vec<String>) {
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).expect("utf-8 stdout"),
+        String::from_utf8(output.stderr)
+            .expect("utf-8 stderr")
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn card_error_lines(messages: &[&str]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|m| format!("skim heatmap: {m}"))
+        .collect()
+}
+
+fn assert_mixed_core(output: std::process::Output, expected: &[&str]) -> String {
+    let (code, text, lines) = heatmap_parts(output);
+    assert_eq!(
+        card_lines(&text, CARD_FILE).first().copied(),
+        Some("src/core.rs: 9 commits"),
+        "expected core card: {text:?}; stderr: {lines:?}"
+    );
+    assert_eq!(lines, card_error_lines(expected));
+    assert_eq!(code, Some(1));
+    text
+}
+
+fn assert_card_errors_only(output: std::process::Output, expected: &[&str]) {
+    let (code, text, lines) = heatmap_parts(output);
+    assert!(text.is_empty(), "expected empty stdout, got {text:?}");
+    assert_eq!(lines, card_error_lines(expected));
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn test_heatmap_mixed_card_and_typo() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    let mixed = assert_mixed_core(heatmap_in(dir.path(), &[CARD_FILE, TYPO]), &[TYPO_MESSAGE]);
+    assert_eq!(mixed, heatmap_stdout(dir.path(), &[CARD_FILE]));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_run_of_each_kind() {
+    let repos = RepoPair::new();
+    std::fs::write(repos.path("a/notes.txt"), "draft\n").unwrap();
+    std::os::unix::fs::symlink(repos.path("a"), repos.path("link")).unwrap();
+    for (cwd, args, git_dir, expected) in [
+        (
+            "a",
+            &["../plain/missing.rs", CARD_FILE][..],
+            None,
+            &[NO_REPO_MESSAGE][..],
+        ),
+        ("a", &[".", CARD_FILE], None, &[ROOT_MESSAGE]),
+        (
+            "b",
+            &["../link/src/core.rs", OTHER_CARD],
+            None,
+            &["'../link/src/core.rs' is outside the repository root"],
+        ),
+        (
+            "a",
+            &[CARD_FILE, "../b/main.rs"],
+            Some(".git"),
+            &["'../b/main.rs' is outside the repository root"],
+        ),
+        (
+            "a",
+            &["src", "notes.txt", CARD_FILE],
+            None,
+            &[FOLDER_MESSAGE, NOTES_MESSAGE],
+        ),
+        (
+            "b",
+            &["../a/.git/config", OTHER_CARD],
+            None,
+            &[GIT_ERROR_MESSAGE],
+        ),
+    ] {
+        let mut cmd = repos.command(cwd, args);
+        cmd.env("LC_ALL", "C");
+        if let Some(git_dir) = git_dir {
+            cmd.env("GIT_DIR", git_dir);
+        }
+        assert_mixed_core(cmd.output().unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_lines_in_argument_order() {
+    let repos = RepoPair::new();
+    assert_mixed_core(
+        repos.heatmap("a", &[TYPO, "../plain/missing.rs", CARD_FILE]),
+        &[TYPO_MESSAGE, NO_REPO_MESSAGE],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_json_keeps_the_first_failed_path_spelling() {
+    let repos = RepoPair::new();
+    let first = format!("./{TYPO}");
+    let no_repo = "../plain/missing.rs";
+    let (code, text, lines) =
+        heatmap_parts(repos.heatmap("a", &["--json", &first, TYPO, no_repo, no_repo, CARD_FILE]));
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["cards"][0]["path"], CARD_FILE);
+    assert_eq!(lines, card_error_lines(&[TYPO_MESSAGE, NO_REPO_MESSAGE]));
+    assert_eq!(
+        json["card_errors"],
+        serde_json::json!([
+            {"index": 0, "arg": first, "kind": "not_committed", "message": TYPO_MESSAGE},
+            {"index": 2, "arg": no_repo, "kind": "no_repository", "message": NO_REPO_MESSAGE}
+        ])
+    );
+    assert_eq!(code, Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_git_dir_root_spellings_give_one_line() {
+    let repos = RepoPair::new();
+    let root = repos.path("a");
+    let outside = repos.path("b/x");
+    for (spellings, kind, message) in [
+        (
+            &[".", "./", root.to_str().unwrap()][..],
+            "root",
+            ROOT_MESSAGE,
+        ),
+        (
+            &["../b/x", outside.to_str().unwrap()][..],
+            "outside",
+            "'../b/x' is outside the repository root",
+        ),
+    ] {
+        let args: Vec<_> = spellings.iter().copied().chain([CARD_FILE]).collect();
+        let output = repos
+            .command("a", &args)
+            .env("GIT_DIR", ".git")
+            .output()
+            .unwrap();
+        assert_mixed_core(output, &[message]);
+
+        let args: Vec<_> = ["--json"].into_iter().chain(args).collect();
+        let output = repos
+            .command("a", &args)
+            .env("GIT_DIR", ".git")
+            .output()
+            .unwrap();
+        let (code, text, lines) = heatmap_parts(output);
+        assert_eq!(lines, card_error_lines(&[message]));
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["cards"][0]["path"], CARD_FILE);
+        assert_eq!(
+            json["card_errors"],
+            serde_json::json!([
+                {"index": 0, "arg": spellings[0], "kind": kind, "message": message}
+            ])
+        );
+        assert_eq!(code, Some(1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_path_error_precedes_no_commits_stop() {
+    let repos = RepoPair::new();
+    let epoch = StdCommand::new("git")
+        .args(["log", "-1", "--format=%ct"])
+        .current_dir(repos.path("a"))
+        .output()
+        .unwrap();
+    assert!(epoch.status.success(), "{epoch:?}");
+    let epoch = String::from_utf8(epoch.stdout)
+        .unwrap()
+        .trim()
+        .parse::<u64>()
+        .unwrap();
+    let since = (epoch + 1).to_string();
+    assert_card_errors_only(
+        repos.heatmap("a", &["--since", &since, CARD_FILE, "../plain/missing.rs"]),
+        &[NO_REPO_MESSAGE, "No commits found in repository"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_different_repositories_refusal_discards_pending_failures() {
+    let repos = RepoPair::new();
+    for args in [
+        &["../plain/missing.rs", CARD_FILE, "../b/main.rs"][..],
+        &[CARD_FILE, "../b/typo.rs"],
+    ] {
+        let (code, text, lines) = heatmap_parts(repos.heatmap("a", args));
+        assert!(text.is_empty(), "{text}");
+        assert_eq!(
+            lines,
+            [format!(
+                "skim heatmap: '{CARD_FILE}' and '{}' are in different repositories. Give the files of one repository in each call.",
+                args.last().unwrap()
+            )]
+        );
+        assert_eq!(code, Some(1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_each_single_card_error_gives_one_line() {
+    let repos = RepoPair::new();
+    for (cwd, arg, env, message) in [
+        (
+            "a",
+            "../b/main.rs",
+            Some(".git"),
+            "'../b/main.rs' is outside the repository root",
+        ),
+        ("a", ".", None, ROOT_MESSAGE),
+        ("a", "../plain/missing.rs", None, NO_REPO_MESSAGE),
+        ("a", "src", None, FOLDER_MESSAGE),
+        ("a", TYPO, None, TYPO_MESSAGE),
+        (
+            "a",
+            "absent.rs",
+            None,
+            "'absent.rs' is not at HEAD or in the history of HEAD",
+        ),
+        ("b", "../a/.git/config", None, GIT_ERROR_MESSAGE),
+    ] {
+        let mut cmd = repos.command(cwd, &[arg]);
+        cmd.env("LC_ALL", "C");
+        if let Some(git_dir) = env {
+            cmd.env("GIT_DIR", git_dir);
+        }
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("skim heatmap: {message}\n")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_all_failed_gate_a_from_another_repo() {
+    let repos = RepoPair::new();
+    let trace = repos.path("trace.log");
+    for flags in [&[][..], &["--json"], &["--insights"]] {
+        let args: Vec<_> = flags
+            .iter()
+            .copied()
+            .chain(["../plain/missing.rs", "../plain/gone.rs"])
+            .collect();
+        let output = repos
+            .command("b", &args)
+            .env("GIT_TRACE", &trace)
+            .output()
+            .unwrap();
+        let log = std::fs::read_to_string(&trace).unwrap();
+        assert!(!log.contains("rev-parse --is-inside-work-tree"), "{log}");
+        assert_card_errors_only(
+            output,
+            &[
+                NO_REPO_MESSAGE,
+                "'../plain/gone.rs' is in no git repository",
+            ],
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_all_failed_gate_a_in_no_repo() {
+    let repos = RepoPair::new();
+    assert_card_errors_only(
+        repos.heatmap("plain", &["missing.rs", "gone.rs"]),
+        &[
+            "'missing.rs' is in no git repository",
+            "'gone.rs' is in no git repository",
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_all_failed_gate_b_with_git_dir() {
+    let repos = RepoPair::new();
+    for flags in [&[][..], &["--json"]] {
+        let args: Vec<_> = flags
+            .iter()
+            .copied()
+            .chain(["../b/main.rs", "../b/gone.rs"])
+            .collect();
+        let output = repos
+            .command("a", &args)
+            .env("GIT_DIR", ".git")
+            .output()
+            .unwrap();
+        assert_card_errors_only(
+            output,
+            &[
+                "'../b/main.rs' is outside the repository root",
+                "'../b/gone.rs' is outside the repository root",
+            ],
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_all_failed_gate_c() {
+    let repos = RepoPair::new();
+    for (cwd, paths) in [("a", [TYPO, "src"]), ("b", ["../a/src/cor.rs", "../a/src"])] {
+        for flags in [&[][..], &["--json"], &["--insights"]] {
+            let args: Vec<_> = flags.iter().copied().chain(paths).collect();
+            assert_card_errors_only(repos.heatmap(cwd, &args), &[TYPO_MESSAGE, FOLDER_MESSAGE]);
+        }
+    }
+}
+
+#[test]
+fn test_heatmap_mixed_failed_path_has_no_card() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    let text = assert_mixed_core(heatmap_in(dir.path(), &[CARD_FILE, TYPO]), &[TYPO_MESSAGE]);
+    assert!(!text.contains(TYPO), "rejected path on stdout: {text}");
+    assert!(!text.contains("not in history window"), "{text}");
+
+    let (code, text, lines) = heatmap_parts(heatmap_in(dir.path(), &["--json", CARD_FILE, TYPO]));
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let cards = json["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["path"], CARD_FILE);
+    for key in ["cards", "file_targets"] {
+        assert_eq!(
+            json["counts"][key],
+            serde_json::json!({"total": 1, "shown": 1})
+        );
+    }
+    assert_eq!(json["file_targets"], serde_json::json!([CARD_FILE]));
+    assert_eq!(lines, card_error_lines(&[TYPO_MESSAGE]));
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn test_heatmap_mixed_run_counts_six_passing_files_before_the_cap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo_with_quiet_files(dir.path());
+    let good = [
+        CARD_FILE,
+        "src/util.rs",
+        "tests/core_test.rs",
+        "src/rare.rs",
+        "src/none1.rs",
+        "src/none2.rs",
+    ];
+    let args: Vec<_> = good.into_iter().chain([TYPO]).collect();
+    let text = assert_mixed_core(heatmap_in(dir.path(), &args), &[TYPO_MESSAGE]);
+    assert_eq!(text, heatmap_stdout(dir.path(), &good));
+    assert!(
+        text.lines().next().unwrap().ends_with("scoped to 6 files"),
+        "{text}"
+    );
+    let rows = top_level_lines(&text);
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert_eq!(rows[5], "1 more file (raise --top)");
+
+    let args: Vec<_> = ["--json"].into_iter().chain(args).collect();
+    let (code, text, lines) = heatmap_parts(heatmap_in(dir.path(), &args));
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        json["counts"]["cards"],
+        serde_json::json!({"total": 6, "shown": 5})
+    );
+    assert_eq!(
+        json["counts"]["file_targets"],
+        serde_json::json!({"total": 6, "shown": 6})
+    );
+    assert_eq!(json["cards"].as_array().unwrap().len(), 5);
+    assert_eq!(json["file_targets"], serde_json::json!(good));
+    assert_eq!(lines, card_error_lines(&[TYPO_MESSAGE]));
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn test_heatmap_mixed_rejected_folder_adds_no_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git_init(root);
+    let start = recent_ts();
+    for i in 0..4 {
+        let content = format!("{i}\n");
+        git_commit_files(
+            root,
+            &[
+                ("package-lock.json", &content),
+                ("yarn.lock", &content),
+                ("app.rs", &content),
+            ],
+            "shared",
+            start + i,
+        );
+    }
+    git_commit(root, "package-lock.json", "solo\n", "solo", start + 4);
+    git_ok(root, &["rm", "yarn.lock"], start + 5);
+    git_commit(
+        root,
+        "yarn.lock/keep.txt",
+        "keep\n",
+        "make folder",
+        start + 5,
+    );
+
+    let oracle = heatmap_json_with(root, &["package-lock.json"]);
+    let (code, text, lines) = heatmap_parts(heatmap_in(
+        root,
+        &["--json", "package-lock.json", "yarn.lock"],
+    ));
+    let mixed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let want = &oracle["cards"][0];
+    let got = &mixed["cards"][0];
+    fn confidence(card: &serde_json::Value) -> f64 {
+        card["partners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|partner| partner["path"] == "app.rs")
+            .expect("app.rs partner")["confidence"]
+            .as_f64()
+            .unwrap()
+    }
+    assert_eq!(
+        confidence(got),
+        confidence(want),
+        "app.rs partner confidence"
+    );
+    assert_eq!(got["path"], "package-lock.json");
+    assert_eq!(got, want);
+    assert_eq!(
+        lines,
+        card_error_lines(&["'yarn.lock' is a folder; a card takes one file"])
+    );
+    assert_eq!(code, Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_json_filters_unsafe_text() {
+    let repos = RepoPair::new();
+    let raw = "\u{1b}\u{009b}\u{7f}\u{202e}";
+    let safe = "\u{fffd}\u{fffd}\u{fffd}\u{fffd}";
+    let typo = format!("src/missing{raw}.rs");
+    let no_repo = format!("../plain/missing{raw}.rs");
+    let output = repos.heatmap("a", &["--json", &typo, "--top", "5", &no_repo, CARD_FILE]);
+    let (code, text, lines) = heatmap_parts(output);
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["cards"][0]["path"], CARD_FILE);
+    let entries = json["card_errors"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    let safe_typo = format!("src/missing{safe}.rs");
+    let safe_no_repo = format!("../plain/missing{safe}.rs");
+    let messages = [
+        format!("'{safe_typo}' is not at HEAD or in the history of HEAD"),
+        format!("'{safe_no_repo}' is in no git repository"),
+    ];
+    for (index, (entry, arg, kind)) in [
+        (&entries[0], &safe_typo, "not_committed"),
+        (&entries[1], &safe_no_repo, "no_repository"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(entry["arg"], arg.as_str(), "decoded arg at index {index}");
+        assert_eq!(entry["index"], index);
+        assert_eq!(entry["kind"], kind);
+        assert_eq!(entry["message"], messages[index]);
+    }
+    assert_eq!(lines, card_error_lines(&[&messages[0], &messages[1]]));
+    assert_eq!(code, Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_no_repo_folder_asks_git_once() {
+    let repos = RepoPair::new();
+    let trace = repos.path("trace.log");
+    let output = repos
+        .command(
+            "b",
+            &["../plain/missing.rs", "../plain/gone.rs", OTHER_CARD],
+        )
+        .env("GIT_TRACE", &trace)
+        .output()
+        .unwrap();
+    assert_mixed_core(
+        output,
+        &[
+            NO_REPO_MESSAGE,
+            "'../plain/gone.rs' is in no git repository",
+        ],
+    );
+    let log = std::fs::read_to_string(&trace).unwrap();
+    let calls = log
+        .lines()
+        .filter(|line| line.contains("rev-parse --show-toplevel"))
+        .count();
+    assert_eq!(calls, 4, "{log}");
+}
+
+#[test]
+fn test_heatmap_mixed_duplicate_targets_do_not_repeat_history_probes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    let trace = dir.path().join("trace.log");
+    let output = common::skim()
+        .args(["heatmap", "gone.rs", "./gone.rs", "lost.rs", CARD_FILE])
+        .current_dir(dir.path())
+        .env("GIT_TRACE", &trace)
+        .output()
+        .unwrap();
+    assert_mixed_core(
+        output,
+        &[
+            "'gone.rs' is not at HEAD or in the history of HEAD",
+            "'lost.rs' is not at HEAD or in the history of HEAD",
+        ],
+    );
+    let log = std::fs::read_to_string(&trace).unwrap();
+    let probes: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("log -1 --full-history"))
+        .collect();
+    assert_eq!(probes.len(), 2, "{log}");
+    assert!(probes[0].ends_with("HEAD -- gone.rs"), "{log}");
+    assert!(probes[1].ends_with("HEAD -- lost.rs"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_no_repo_path_does_not_choose_the_repository() {
+    let repos = RepoPair::new();
+    assert_mixed_core(
+        repos.heatmap("b", &["../plain/missing.rs", OTHER_CARD]),
+        &[NO_REPO_MESSAGE],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_mixed_fifo_path_returns_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    assert!(
+        StdCommand::new("mkfifo")
+            .arg(dir.path().join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut cmd = StdCommand::new(common::skim_bin());
+    cmd.args(["heatmap", "pipe", CARD_FILE])
+        .env("SKIM_DISABLE_ANALYTICS", "1")
+        .env("NO_COLOR", "1")
+        .env_remove("SKIM_REWRITTEN_FROM")
+        .current_dir(dir.path());
+    assert_mixed_core(
+        common::run_bounded(cmd),
+        &["'pipe' is on disk but in no commit of HEAD or its history"],
+    );
+}
+
+#[test]
+fn test_heatmap_mixed_insights_keeps_the_same_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    let card = assert_mixed_core(heatmap_in(dir.path(), &[CARD_FILE, TYPO]), &[TYPO_MESSAGE]);
+    let insights = assert_mixed_core(
+        heatmap_in(dir.path(), &["--insights", CARD_FILE, TYPO]),
+        &[TYPO_MESSAGE],
+    );
+    assert_eq!(insights, card);
+}
+
+#[test]
+fn test_heatmap_untracked_error_keeps_the_full_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    let file =
+        "prefix/tests/integration/infrastructure/storage/FileDecisionRecordRepository.test.ts";
+    assert_eq!(file.len(), 84);
+    let path = dir.path().join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "draft").unwrap();
+    let message = format!("'{file}' is on disk but in no commit of HEAD or its history");
+    let output = heatmap_in(dir.path(), &["--json", file, CARD_FILE]);
+    let (code, text, lines) = heatmap_parts(output);
+    assert_eq!(
+        lines,
+        card_error_lines(&[&message]),
+        "stderr must name the full path"
+    );
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["cards"][0]["path"], CARD_FILE);
+    assert_eq!(json["card_errors"][0]["message"], message);
+    assert_eq!(code, Some(1));
+}
+
 #[test]
 fn test_heatmap_card_ties_rank_by_path_and_two_runs_agree() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4759,6 +5391,32 @@ fn test_heatmap_card_ties_rank_by_path_and_two_runs_agree() {
         "{text}"
     );
     assert_eq!(heatmap_stdout(dir.path(), &["src/hub/h0.rs"]), text);
+}
+
+#[test]
+fn test_heatmap_mixed_json_has_errors_after_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    create_card_repo(dir.path());
+    let output = heatmap_in(
+        dir.path(),
+        &["--json", CARD_FILE, "--top", "5", "src/cor.rs"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["version"], 2);
+    assert_eq!(json["cards"][0]["path"], CARD_FILE);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let message = stderr.strip_prefix("skim heatmap: ").unwrap().trim_end();
+    assert!(stdout.contains("\"cards\":["));
+    assert!(stdout.ends_with(&format!(
+        "],\"card_errors\":[{{\"index\":1,\"arg\":\"src/cor.rs\",\"kind\":\"not_committed\",\"message\":{}}}]}}\n",
+        serde_json::to_string(message).unwrap()
+    )), "{stdout}");
+    let success = heatmap_stdout(dir.path(), &["--json", CARD_FILE]);
+    let success: serde_json::Value = serde_json::from_str(&success).unwrap();
+    assert_eq!(success["cards"][0]["path"], CARD_FILE);
+    assert!(success.get("card_errors").is_none());
 }
 
 #[test]

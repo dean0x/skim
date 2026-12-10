@@ -1095,6 +1095,27 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    #[test]
+    fn test_path_history_args_add_the_fetch_flag_only_when_asked() {
+        let base = [
+            "-C",
+            "/repo",
+            "--literal-pathspecs",
+            "log",
+            "-1",
+            "--full-history",
+            "--no-show-signature",
+            "--format=%H",
+            "HEAD",
+            "--",
+            "-file.rs",
+        ];
+        assert_eq!(path_history_args("/repo", "-file.rs", false), base);
+        let mut partial = vec!["--no-lazy-fetch"];
+        partial.extend(base);
+        assert_eq!(path_history_args("/repo", "-file.rs", true), partial);
+    }
+
     /// `(add_count, del_count, path)` triplet for a file changed in a commit.
     type FileEntry<'a> = (&'a str, &'a str, &'a str);
     /// `(hash, author, timestamp, subject, files)` row for `make_log`.
