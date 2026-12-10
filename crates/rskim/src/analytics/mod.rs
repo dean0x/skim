@@ -3625,8 +3625,7 @@ mod tests {
     #[test]
     fn command_type_stored_names_round_trip() {
         let names: BTreeSet<_> = CommandType::ALL.iter().map(CommandType::as_str).collect();
-        assert_eq!(CommandType::ALL.len(), 11);
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), CommandType::ALL.len());
         for name in names {
             assert_eq!(CommandType::from_stored(name).unwrap().as_str(), name);
         }
@@ -3700,6 +3699,8 @@ mod tests {
 
     #[test]
     fn test_query_by_original_cmd_rejects_non_text() {
+        use rusqlite::types::FromSqlError;
+
         let (db, _tmp) = test_db();
         for (kind, update) in [
             (
@@ -3720,7 +3721,14 @@ mod tests {
             .unwrap();
             db.conn.execute(update, [b"bad".as_slice()]).unwrap();
 
-            assert!(db.query_by_original_cmd(None).is_err(), "{update}");
+            let error = db.query_by_original_cmd(None).unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<FromSqlError>(),
+                    Some(FromSqlError::InvalidType)
+                ),
+                "{update}: {error:#}"
+            );
         }
     }
 
