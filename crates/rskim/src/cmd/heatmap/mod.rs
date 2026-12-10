@@ -946,7 +946,11 @@ fn run_with_source(
     let mut symbols = symbols::Reader::new(head_tree, |oid, size| {
         source.read_blob(oid, size, head.as_ref()?.no_lazy_fetch)
     });
-    let label = write_output(out, &result, &config, &spec, cards.as_ref(), |path| {
+    let card_output = cards.as_ref().map(|cards| view::CardOutput {
+        cards,
+        errors: &card_failures,
+    });
+    let label = write_output(out, &result, &config, &spec, card_output, |path| {
         symbols.read(path)
     })?;
 
@@ -971,7 +975,7 @@ fn write_output(
     result: &HeatmapResult,
     config: &HeatmapConfig,
     spec: &view::ViewSpec,
-    cards: Option<&view::Section<card::Card>>,
+    cards: Option<view::CardOutput<'_>>,
     read_symbols: impl FnMut(&str) -> symbols::FileSymbols,
 ) -> anyhow::Result<&'static str> {
     if let Some(budget) = config.map {
@@ -992,7 +996,11 @@ fn write_output(
             let view = view::build_view(result, spec);
             writeln!(out, "{}", render_json(result, &view, Some(cards))?)?;
         } else {
-            write!(out, "{}", render_cards_text(result, cards, spec.lists()))?;
+            write!(
+                out,
+                "{}",
+                render_cards_text(result, cards.cards, spec.lists())
+            )?;
         }
         return Ok("skim heatmap");
     }
