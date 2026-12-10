@@ -1198,6 +1198,7 @@ fn compare(fixture: &Fixture) -> (BTreeSet<Mismatch>, usize) {
             defs,
             calls,
             imports,
+            ..
         } = &oracle;
         let seen = &engine[*name];
         let mut check = |missed, extra, oracle_lines: &[u32], engine_lines: &BTreeSet<u32>| {
