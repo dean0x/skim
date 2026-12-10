@@ -8,7 +8,7 @@
 //! `tests/independence.rs` keeps the manifest that way.
 //!
 //! - [`roles`] — the role oracle for names (#540): where a name is defined,
-//!   called and imported, from role queries written from the grammars.
+//!   called, imported or otherwise referenced, from grammar queries.
 //!
 //! - [`structural`] — the oracle language table and parser scratch space that
 //!   [`roles`] uses. It also holds the structural oracle of the removed

@@ -2438,8 +2438,10 @@ fn tally(labelled: u64, confirmed: u64) -> RoleTally {
     }
 }
 
-/// `launch` is defined at line 1 of `src/lib.rs` and called at line 2.
-const RUST_LAUNCH: &str = "fn launch() {}\nfn start() { launch(); }\n// launch\n";
+/// Line 1 of `src/lib.rs` defines `launch`. Line 2 calls it.
+/// Line 4 takes `launch` as a value.
+const RUST_LAUNCH: &str =
+    "fn launch() {}\nfn start() { launch(); }\n// launch\nfn hold() { let _value = launch; }\n";
 /// `launch` is imported at line 1 of `app.py` and called at line 2.
 const PYTHON_LAUNCH: &str = "from m import launch\nlaunch()\n";
 
@@ -2474,7 +2476,7 @@ fn page_role_tallies_skip_other_roles_other_languages_and_count_a_line_once_per_
     let page = with_occurrences(vec![
         occ("src/lib.rs", 1, Some(Role::Def)),
         occ("src/lib.rs", 1, Some(Role::Def)),
-        occ("src/lib.rs", 2, Some(Role::Ref)),
+        occ("src/lib.rs", 4, Some(Role::Ref)), // A real ref must not add a label.
         occ("src/lib.rs", 3, Some(Role::Comment)),
         occ("src/lib.rs", 3, Some(Role::Partial)),
         occ("src/lib.rs", 3, None),

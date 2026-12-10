@@ -221,6 +221,20 @@ enum TextOutcome {
 /// cannot be parsed, or if two non-UTF-8 paths decode to the same lossy
 /// string.
 pub fn text_universe(root: &Path, git: &GitIsolation) -> anyhow::Result<TextUniverse> {
+    text_universe_with_omissions(root, git, |_, _| {})
+}
+
+/// Read the same universe as [`text_universe`]. Report the path and actual reason
+/// for each omission at the point of the read. The census needs both facts.
+///
+/// # Errors
+///
+/// As [`text_universe`].
+pub fn text_universe_with_omissions(
+    root: &Path,
+    git: &GitIsolation,
+    mut on_omission: impl FnMut(&str, &'static str),
+) -> anyhow::Result<TextUniverse> {
     if !root.join(".git").exists() {
         anyhow::bail!("{} is not a git repository root (no .git)", root.display());
     }
@@ -250,7 +264,10 @@ pub fn text_universe(root: &Path, git: &GitIsolation) -> anyhow::Result<TextUniv
                     root.display()
                 );
             }
-            TextOutcome::LeftOut(reason) => universe.count(reason),
+            TextOutcome::LeftOut(reason) => {
+                on_omission(&path, reason);
+                universe.count(reason);
+            }
             TextOutcome::Skipped => {}
         }
     }
