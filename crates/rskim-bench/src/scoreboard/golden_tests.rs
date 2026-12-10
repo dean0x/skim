@@ -1065,6 +1065,18 @@ fn graph_ids_use_two_digits_and_share_the_id_set() {
 }
 
 #[test]
+fn impact_ids_require_two_ascii_digits() {
+    use crate::scoreboard::graph_tests::IMPACT_ENTRY;
+
+    let malformed = IMPACT_ENTRY.replace("skim-G97", "skim-G7");
+    let violations = violations_for(&format!("{}{malformed}", header()));
+    assert_eq!(
+        message_of(&violations, "skim-G7"),
+        "graph id must match skim-Gxx (two ASCII digits)"
+    );
+}
+
+#[test]
 fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
     use graph::GraphAnswer;
 
