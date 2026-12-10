@@ -126,12 +126,12 @@ pub(super) fn resolve_config(
         window.dual_count_since = Some(count_since);
     }
 
-    // `parse_args` refuses `--diff` with file arguments, so at most one list
-    // holds paths.
+    // `parse_args` refuses `--diff` with file arguments. The presence of
+    // `files` selects cards even if the list has no targets.
     let targets = if !args.diff_files.is_empty() {
         FileTargets::Diff(args.diff_files)
-    } else if !args.files.is_empty() {
-        FileTargets::Cards(args.files)
+    } else if let Some(files) = args.files {
+        FileTargets::Cards(files.into_iter().map(|arg| arg.path).collect())
     } else {
         FileTargets::All
     };
@@ -231,7 +231,7 @@ pub(super) fn format_epoch(epoch: u64) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::super::git_source::ParsedLog;
-    use super::super::types::DetailSection;
+    use super::super::types::{CardArg, DetailSection};
     use super::*;
 
     fn base_window() -> ResolvedWindow {
@@ -533,7 +533,7 @@ mod tests {
         args.path = Some("src/".to_string());
         let extra = globset::Glob::new("*.generated.ts").unwrap();
         args.extra_excludes = vec![extra.clone()];
-        args.files = vec!["src/main.rs".to_string()];
+        args.files = Some(CardArg::list(["src/main.rs".into()]));
         let mut warnings = Vec::new();
 
         let (config, _window) = resolve_config(args, &source, &mut warnings, NOW).unwrap();
@@ -571,6 +571,19 @@ mod tests {
 
         let (config, _) = resolve_config(base_args(), &source, &mut warnings, NOW).unwrap();
         assert_eq!(config.targets, FileTargets::All);
+    }
+
+    #[test]
+    fn test_resolve_config_with_an_empty_file_list_gives_cards() {
+        let source = MockGitSource::ok(None);
+        let args = HeatmapArgs {
+            files: Some(Vec::new()),
+            ..base_args()
+        };
+
+        let (config, _) = resolve_config(args, &source, &mut Vec::new(), NOW).unwrap();
+
+        assert_eq!(config.targets, FileTargets::Cards(Vec::new()));
     }
 
     /// When `--since` is set, it wins regardless of preset/last_n.

@@ -2,7 +2,7 @@
 //!
 //! Provides [`parse_args`] (table-driven flag dispatch) and [`print_help`].
 
-use super::types::{DetailSection, HeatmapArgs};
+use super::types::{CardArg, DetailSection, HeatmapArgs};
 use std::time::UNIX_EPOCH;
 
 const MAX_MAP_TOKENS: usize = 10_000_000;
@@ -200,6 +200,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
         debug: crate::debug::is_debug_enabled(),
         ..HeatmapArgs::default()
     };
+    let mut files = Vec::new();
     let mut i = 0;
 
     while i < raw.len() {
@@ -235,8 +236,11 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
             anyhow::bail!("unknown flag: {arg}");
         }
         // Positional (non-flag) argument — file target.
-        args.files.push(arg.to_string());
+        files.push(arg.to_owned());
         i += 1;
+    }
+    if !files.is_empty() {
+        args.files = Some(CardArg::list(files));
     }
 
     // Post-parse validation
@@ -246,7 +250,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
             (args.detail.is_some(), "--detail"),
             (args.insights, "--insights"),
             (args.diff_base.is_some(), "--diff"),
-            (!args.files.is_empty(), "explicit file arguments"),
+            (args.files.is_some(), "explicit file arguments"),
             (args.top_explicit, "--top"),
         ];
         if let Some((_, name)) = conflicts.into_iter().find(|(used, _)| *used) {
@@ -255,7 +259,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
     } else if args.tokens.is_some() {
         anyhow::bail!("--tokens requires --map");
     }
-    if args.diff_base.is_some() && !args.files.is_empty() {
+    if args.diff_base.is_some() && args.files.is_some() {
         anyhow::bail!("cannot combine --diff with explicit file arguments");
     }
     // `--detail` with `--diff` is allowed: the diff only scopes the files.
@@ -263,13 +267,11 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
         if args.insights {
             anyhow::bail!("cannot combine --detail with --insights");
         }
-        if !args.files.is_empty() {
+        if args.files.is_some() {
             anyhow::bail!("cannot combine --detail with explicit file arguments");
         }
     }
 
-    // File arguments stay as typed: `prepare_commits` normalises them
-    // against the repository root.
     Ok(args)
 }
 
@@ -607,6 +609,7 @@ mod tests {
         assert_eq!(args.fix_window, 5);
         assert!(!args.format_json);
         assert!(!args.no_exclude);
+        assert!(args.files.is_none());
     }
 
     #[test]
@@ -740,7 +743,14 @@ mod tests {
     #[test]
     fn test_parse_args_positional_files() {
         let args = parse_args(&["src/main.rs".to_string(), "src/lib.rs".to_string()]).unwrap();
-        assert_eq!(args.files, vec!["src/main.rs", "src/lib.rs"]);
+        let files = args.files.unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|arg| arg.path.as_str())
+                .collect::<Vec<_>>(),
+            ["src/main.rs", "src/lib.rs"]
+        );
     }
 
     #[test]
@@ -791,7 +801,14 @@ mod tests {
     fn test_parse_args_keeps_file_arguments_as_typed() {
         // The card normalises paths against the repository root later.
         let args = parse_args(&["./src/main.rs".to_string()]).unwrap();
-        assert_eq!(args.files, vec!["./src/main.rs"]);
+        assert_eq!(
+            args.files,
+            Some(vec![CardArg {
+                index: 0,
+                typed: "./src/main.rs".into(),
+                path: "./src/main.rs".into(),
+            }])
+        );
     }
 
     #[test]
@@ -821,9 +838,17 @@ mod tests {
             "30d".to_string(),
             "src/main.rs".to_string(),
             "--json".to_string(),
+            "src/lib.rs".to_string(),
         ])
         .unwrap();
-        assert_eq!(args.files, vec!["src/main.rs"]);
+        let files = args.files.unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|arg| (arg.index, arg.typed.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, "src/main.rs"), (1, "src/lib.rs")]
+        );
         assert!(args.format_json);
         assert!(args.since.is_some());
     }

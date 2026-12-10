@@ -44,7 +44,8 @@ use output::{
     render_cards_text, render_insights_json, render_insights_text, render_json, render_text,
 };
 use types::{
-    CommitInfo, FileMetrics, FileTargets, HeatmapArgs, HeatmapConfig, HeatmapResult, ResolvedWindow,
+    CardArg, CommitInfo, FileMetrics, FileTargets, HeatmapArgs, HeatmapConfig, HeatmapResult,
+    ResolvedWindow,
 };
 use window::{build_window_info, format_epoch, resolve_config};
 
@@ -83,7 +84,7 @@ pub(crate) fn run(
         }
     };
 
-    let git_source = match card_source(&raw_args.files) {
+    let git_source = match card_source(raw_args.files.take()) {
         Ok((source, files)) => {
             raw_args.files = files;
             source.with_original_head_objects(raw_args.map)
@@ -117,40 +118,46 @@ pub(crate) fn run(
 /// repository above a folder. On a platform other than unix, the text rules
 /// expect `/`. In these cases, and with a cwd that is not a UTF-8 path, the
 /// cwd repository stays the only one, as before.
-fn card_source(files: &[String]) -> anyhow::Result<(CliGitSource, Vec<String>)> {
+fn card_source(
+    files: Option<Vec<CardArg>>,
+) -> anyhow::Result<(CliGitSource, Option<Vec<CardArg>>)> {
     let here = CliGitSource::new();
+    let Some(mut files) = files else {
+        return Ok((here, None));
+    };
     if files.is_empty() || !cfg!(unix) || git_repo_env_set() {
-        return Ok((here, files.to_vec()));
+        return Ok((here, Some(files)));
     }
     let cwd = std::env::current_dir().ok();
     let Some(cwd) = cwd.as_deref().and_then(std::path::Path::to_str) else {
-        return Ok((here, files.to_vec()));
+        return Ok((here, Some(files)));
     };
     let cwd_repo = here.get_repo_root().ok().zip(here.show_prefix().ok());
 
     let mut folders = std::collections::HashMap::new();
     let mut first: Option<(&str, String)> = None;
-    let mut args = Vec::with_capacity(files.len());
-    for arg in files {
-        let (root, pass) = locate_card(&here, cwd, cwd_repo.as_ref(), &mut folders, arg)?;
+    for arg in &mut files {
+        let typed = arg.typed.as_str();
+        let (root, pass) = locate_card(&here, cwd, cwd_repo.as_ref(), &mut folders, typed)?;
         match &first {
             Some((first_arg, first_root)) if *first_root != root => anyhow::bail!(
                 "'{}' and '{}' are in different repositories. Give the files of one repository in each call.",
                 card::shown_path(first_arg),
-                card::shown_path(arg)
+                card::shown_path(typed)
             ),
             Some(_) => {}
-            None => first = Some((arg, root)),
+            None => first = Some((typed, root)),
         }
-        args.push(pass);
+        arg.path = pass;
     }
 
-    match first {
+    let source = match first {
         Some((_, root)) if cwd_repo.is_none_or(|(cwd_root, _)| cwd_root != root) => {
-            Ok((CliGitSource::in_dir(root), args))
+            CliGitSource::in_dir(root)
         }
-        _ => Ok((here, args)),
-    }
+        _ => here,
+    };
+    Ok((source, Some(files)))
 }
 
 /// The repository root of one file argument, and the argument to pass on.
@@ -387,9 +394,9 @@ fn prepare_commits(
 
     // Step 1b: file arguments become repo-relative card targets, before any
     // history is read. A path outside the root ends the run with no card.
-    if !args.files.is_empty() {
-        match card_targets(source, &repo_root, &args.files) {
-            Ok(targets) => args.files = targets,
+    if let Some(files) = args.files.take() {
+        match card_targets(source, &repo_root, files) {
+            Ok(targets) => args.files = Some(targets),
             Err(e) => {
                 note(format_args!("skim heatmap: {e}"));
                 return Ok(None);
@@ -637,15 +644,15 @@ fn compute_with_named(
 fn card_targets(
     source: &dyn GitDataSource,
     repo_root: &str,
-    files: &[String],
-) -> anyhow::Result<Vec<String>> {
+    files: Vec<CardArg>,
+) -> anyhow::Result<Vec<CardArg>> {
     let prefix = source.show_prefix()?;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut targets = Vec::with_capacity(files.len());
     for arg in files {
-        let target = card::normalise_target(arg, repo_root, &prefix)?;
-        if seen.insert(target.clone()) {
-            targets.push(target);
+        let path = card::normalise_target(&arg.path, repo_root, &prefix)?;
+        if seen.insert(path.clone()) {
+            targets.push(CardArg { path, ..arg });
         }
     }
     Ok(targets)
@@ -2209,9 +2216,9 @@ mod tests {
         let (result, _, _) = card_view(
             vec![stub_commit(0, &files), stub_commit(1, &files)],
             HeatmapArgs {
-                files: ["src/f4.rs", "src/f2.rs", "src/f1.rs", "src/f3.rs"]
-                    .map(String::from)
-                    .into(),
+                files: Some(CardArg::list(
+                    ["src/f4.rs", "src/f2.rs", "src/f1.rs", "src/f3.rs"].map(String::from),
+                )),
                 ..HeatmapArgs::default()
             },
         );
@@ -2250,9 +2257,9 @@ mod tests {
         let (result, _, _) = card_view(
             vec![stub_commit(0, &files), stub_commit(1, &["src/solo.rs"])],
             HeatmapArgs {
-                files: ["src/solo.rs", "a.rs", "b.rs", "c.rs", "d.rs", "src/f0.rs"]
-                    .map(String::from)
-                    .into(),
+                files: Some(CardArg::list(
+                    ["src/solo.rs", "a.rs", "b.rs", "c.rs", "d.rs", "src/f0.rs"].map(String::from),
+                )),
                 ..HeatmapArgs::default()
             },
         );
@@ -2269,7 +2276,7 @@ mod tests {
                 stub_commit(1, &["package-lock.json"]),
             ],
             HeatmapArgs {
-                files: vec!["package-lock.json".into()],
+                files: Some(CardArg::list(["package-lock.json".into()])),
                 ..HeatmapArgs::default()
             },
         );
@@ -2296,7 +2303,7 @@ mod tests {
         let (result, cards, caps) = card_view(
             commits,
             HeatmapArgs {
-                files: vec!["src/core.rs".into()],
+                files: Some(CardArg::list(["src/core.rs".into()])),
                 ..HeatmapArgs::default()
             },
         );
@@ -2319,7 +2326,7 @@ mod tests {
             card_view(
                 commits.clone(),
                 HeatmapArgs {
-                    files: files.iter().map(|f| f.to_string()).collect(),
+                    files: Some(CardArg::list(files.iter().copied().map(String::from))),
                     ..HeatmapArgs::default()
                 },
             )
@@ -2342,7 +2349,7 @@ mod tests {
         let (result, cards, caps) = card_view(
             vec![stub_commit(0, &["package-lock.json"])],
             HeatmapArgs {
-                files: vec!["package-lock.json".into()],
+                files: Some(CardArg::list(["package-lock.json".into()])),
                 no_exclude: true,
                 ..HeatmapArgs::default()
             },
@@ -2363,7 +2370,7 @@ mod tests {
         let (result, cards, caps) = card_view(
             vec![stub_commit(0, &["src/core.rs", "src/extra.rs"])],
             HeatmapArgs {
-                files: vec!["src/extra.rs".into()],
+                files: Some(CardArg::list(["src/extra.rs".into()])),
                 extra_excludes: vec![globset::Glob::new("src/extra.rs").unwrap()],
                 ..HeatmapArgs::default()
             },
