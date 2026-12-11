@@ -397,7 +397,7 @@ Use `--since YYYY-MM-DD` to set the cutoff to 00:00 UTC on that date. Use a vali
 
 ```text
 crates/rskim/src/cmd/heatmap/view.rs: 7 commits
-  partners (confidence, shared commits):
+  partners, tests first (confidence, shared commits):
      69%   5  crates/rskim/tests/cli_heatmap.rs
     100%   7  crates/rskim/src/cmd/heatmap/mod.rs
      66%   5  crates/rskim/src/cmd/heatmap/output.rs
@@ -407,7 +407,8 @@ crates/rskim/src/cmd/heatmap/view.rs: 7 commits
 ```
 
 - **Owners** (`owners: "A" 89%, "B" 11%`) show only when the file has 2 or more distinct authors. Each name is in double quotes.
-- **Partners** are files with 3 or more shared commits and a confidence at or above `--coupling-threshold`. Test files come first.
+- **Partners** are files with 3 or more shared commits and a confidence at or above `--coupling-threshold`. Test files come first, then the other partners by confidence, shared commits and path. The header says `tests first`.
+- **Confidence** of file A with partner B is the weighted share of the commits of A that also touch B. A commit with N files has the weight 1/√N, so a small commit counts more than a large one. Commits with more than 50 files count in neither sum. Shared commits is the plain count of the commits of A that touch B, so 6 shared commits of 10 can give a confidence above 60%.
 - **Fix commits** use the fix-keyword rule: a 7-character SHA, the date and the quoted subject, newest first. In the text view, a `"` or `\` in a subject or an owner name shows as `\"` or `\\`.
 - A file named on the command line gets its card even when the default excludes match it, for example `skim heatmap CHANGELOG.md`. If `--exclude` leaves out a named file, its card says `left out by --exclude; remove the matching patterns to keep it`. Otherwise, a file with no commits in the window prints `<path>: not in history window (N commits since DATE)` (`1 commit` for one). N and DATE describe the window. A file deleted or renamed before HEAD keeps its card from history.
 - Skim prints one stderr line for each distinct failed path, in argument order. Each line names the full path. The other cards still print. A mixed run exits 1, but multi-file reads exit 0 on partial failure. If all paths fail, skim exits 1 and prints nothing on stdout.

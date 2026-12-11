@@ -285,7 +285,7 @@ fn push_card(out: &mut String, card: &Card, window: &WindowInfo, caps: ListCaps)
             .collect();
         push_line(out, &format!("  owners: {}", owners.join(", ")));
     }
-    push_line(out, "  partners (confidence, shared commits):");
+    push_line(out, "  partners, tests first (confidence, shared commits):");
     if card.partners.is_empty() {
         push_line(out, "    (none)");
     }
@@ -943,7 +943,7 @@ mod tests {
             [
                 "src/a.rs: 7 commits",
                 r#"  owners: "Test User" 57%, "Ada" 43%"#,
-                "  partners (confidence, shared commits):",
+                "  partners, tests first (confidence, shared commits):",
                 "    (none)",
                 "  fix commits from history (newest first):",
                 r#"    abc1234 2026-11-01 "fix: a""#,
