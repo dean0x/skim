@@ -527,6 +527,21 @@ fn rust_ref_candidates_include_types_fields_and_shorthand_fields() {
 }
 
 #[test]
+fn go_ref_query_has_no_blank_identifier_pattern() {
+    let query = include_str!("../queries/roles/ref.go.scm");
+    let names = query.lines().flat_map(|line| {
+        line.split(';')
+            .next()
+            .unwrap_or_default()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    });
+    assert!(
+        !names.into_iter().any(|name| name == "blank_identifier"),
+        "the Go ref query must not capture blank_identifier; only imports use that node kind"
+    );
+}
+
+#[test]
 fn go_ref_candidates_include_types_fields_and_qualified_packages() {
     let source = concat!(
         "package main\n",

@@ -231,10 +231,11 @@ skim loses in these cells: lookup right answers in the trial (9 against 10 for a
 
 ### Code Graph (`skim graph`)
 
-Use `skim graph` to trace calls by name. Each query reads the current files. It starts no other program, writes no file and records no analytics row.
+Use `skim graph` to trace calls and uses by name. Each query reads the current files. It starts no other program, writes no file and records no analytics row.
 
 ```text
 skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph path A B [--json] [--root DIR]
 ```
 
@@ -248,23 +249,53 @@ The default depth is 1. Set `--depth N` from 1 to 3. The default page lists up t
 
 An `assigned` edge points to the one same-file definition when the call shape and import rules permit it. Other edges are `name_only`. Every edge between files is `name_only`. Skim does not resolve imports or types.
 
+#### Impact by name
+
+`impact NAME` lists calls, references and imports of `NAME` at hop 1. It lists one use per site, not definitions.
+Two symbols with the same name both count. The query starts in all language families.
+Only callable holders start the next hop. Later hops list calls of those holders in the same language family.
+The walk stops at file scope, variable initializers and class or struct bodies.
+Use rows omit `self`, `this`, `crate` and predefined types. Test marks use only file paths.
+An overlap candidate cap in the re-read also counts as a match.
+
+Impact uses the same depth and page flags as callers. The text lists rows by hop and path, then assigned rows first, then by line and byte column.
+A row has the form `path:line: [holder] (role) text`. The per-file totals cover the walk before page cuts.
+JSON adds `query`, `seeds` and `files`. Each edge includes `role`, `holder` and `definition`.
+The `holder` is null at file scope. A non-callable holder has `callable: false`. References and imports have `definition: null`.
+Each file summary gives the role counts, holder count and `file_kind`.
+
+For example, set `--root` to a clean clone of skim at `b8a0a794`:
+
+```sh
+skim graph impact compute_stability --root /path/to/pinned-skim --limit 2
+```
+
+The page shows two calls in `crates/rskim/src/cmd/heatmap/metrics.rs`. The file totals also show an import in `crates/rskim/src/cmd/heatmap/mod.rs`.
+The result ends with `complete: true` even though the page omits three uses.
+
 #### Path
 
 `path A B` prints one shortest chain from A to B within three hops of the call walk. A and B must differ. The walk starts at calls of B in each family and namespace, and matches A by the holder name in the same family. If two chains have the same length, compare their sequences of `(path, line)` pairs from A. Skim prints the first chain in that order. If any hop is `name_only`, the chain is `name_only`.
 
-Skim counts the other shortest chains but does not list them. The count cap is 32 chains total. Above that cap, the text says `at least 31` other shortest chains. In JSON, `other_chains` is 31 and `other_chains_capped` is `true`. The cap does not change `complete`. The `--depth`, `--limit` and `--offset` flags apply only to `callers`.
+Skim counts the other shortest chains but does not list them. The count cap is 32 chains total. Above that cap, the text says `at least 31` other shortest chains. In JSON, `other_chains` is 31 and `other_chains_capped` is `true`. The cap does not change `complete`. The `--depth`, `--limit` and `--offset` flags apply only to `callers` and `impact`.
 
 #### Scope and completeness
 
-The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
+The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call and use lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
-Skim uses a 32-file parse window and merges results in path order. The graph keeps at most 786,432 edge and task records in total. At the edge limit, it omits the whole file that exceeds the limit and all later parse jobs.
+Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 791,040 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
+
+The per-file and total use bounds drop only references and imports. Skim keeps the file's calls. A later file can use any allowance that remains.
+The impact walk gives hop-one calls priority over references and imports. Page order does not change.
+Files that lose use rows count in `parse.files`, not `parse.unparsed`. The notice and `bounds.class_a` give their counts under `use_cap` or `use_edge_cap`.
 
 Read `complete` in JSON or on the last line of the text result. It refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
 
 Skim skips qualified C++ calls such as `ns::f()` and template calls such as `f<int>()`. Skim also skips scoped Java constructors such as `new a.B()` and C# generic calls such as `F<int>()`. These forms are outside `complete`.
 
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
+
+A use cut also makes `complete` false. Skim re-reads the affected file for the coverage report. If the file also has a syntax error, Skim reads it once and reports both reasons.
 
 A re-read checks at most 8,192 overlap candidates per file. Above that bound, Skim counts the file as a match. The notice gives the number of files that exceed the bound.
 
@@ -278,8 +309,8 @@ For example, on the pinned skim corpus (b8a0a794), 631 code files passed the ini
 
 | Code | Result |
 |---:|---|
-| `0` | Skim found a call or chain, or printed help. Check `complete` even if Skim found a result. |
-| `1` | Skim found no call or chain. If `complete` is true, Skim gives a no-result note. If it is false, Skim gives an unconditional notice. |
+| `0` | Skim found a call, chain or use, or printed help. Check `complete` even if Skim found a result. |
+| `1` | Skim found no call, chain or use. If `complete` is true, Skim gives a no-result note. If it is false, Skim gives an unconditional notice. |
 | `2` | Usage error, invalid root, unreadable repository, or Skim cannot write the result. |
 | `141` | The stdout pipe closed (Unix). |
 

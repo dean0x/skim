@@ -1,10 +1,10 @@
 //! Score frozen graph answers without a dependency on skim's graph or search code.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::LazyLock;
 
 use anyhow::Context;
-use rskim_oracle::roles::{CallSite, call_sites};
+use rskim_oracle::roles::{CallSite, Holder, RoleSite, SiteRole, call_sites, role_site_list};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
 use serde::{Deserialize, Deserializer};
 
@@ -38,6 +38,14 @@ pub enum GraphAnswer {
         target: String,
         chains: Vec<Vec<FrozenEdge>>,
     },
+    /// Every hop-1 use, any explicit later-hop witnesses, and the pinned
+    /// caller coordinates from the comparator, when one exists.
+    Impact {
+        depth: u32,
+        sites: Vec<FrozenImpactSite>,
+        files: BTreeMap<String, FileKind>,
+        callers: Vec<EdgeKey>,
+    },
 }
 
 impl GraphEntry {
@@ -45,6 +53,7 @@ impl GraphEntry {
         match self.answer {
             GraphAnswer::Callers { .. } => GraphOp::Callers,
             GraphAnswer::Path { .. } => GraphOp::Path,
+            GraphAnswer::Impact { .. } => GraphOp::Impact,
         }
     }
 
@@ -52,6 +61,7 @@ impl GraphEntry {
         match self.op() {
             GraphOp::Callers => EntryKind::Graph,
             GraphOp::Path => EntryKind::GraphPath,
+            GraphOp::Impact => EntryKind::GraphImpact,
         }
     }
 }
@@ -61,6 +71,7 @@ impl GraphEntry {
 pub enum GraphOp {
     Callers,
     Path,
+    Impact,
 }
 
 impl GraphOp {
@@ -68,6 +79,7 @@ impl GraphOp {
         match self {
             Self::Callers => "callers",
             Self::Path => "path",
+            Self::Impact => "impact",
         }
     }
 }
@@ -141,6 +153,105 @@ pub struct FrozenHolder {
     /// states only the first line.
     pub last_line: u32,
     pub callable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ImpactRole {
+    Call,
+    Ref,
+    Import,
+}
+
+impl From<ImpactRole> for SiteRole {
+    fn from(role: ImpactRole) -> Self {
+        match role {
+            ImpactRole::Call => Self::Call,
+            ImpactRole::Ref => Self::Ref,
+            ImpactRole::Import => Self::Import,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Source,
+    Test,
+    Docs,
+    Changelog,
+    Generated,
+}
+
+type ImpactCoord<'a> = (u32, &'a str, u32, usize, &'a str);
+
+impl EdgeKey {
+    fn impact_coord(&self) -> ImpactCoord<'_> {
+        (self.hop, &self.path, self.line, self.column, &self.callee)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenImpactSite {
+    hop: u32,
+    path: String,
+    line: u32,
+    column: usize,
+    name: String,
+    role: ImpactRole,
+    holder: Option<ImpactHolder>,
+    macro_argument: bool,
+}
+
+impl FrozenImpactSite {
+    fn coord(&self) -> ImpactCoord<'_> {
+        (self.hop, &self.path, self.line, self.column, &self.name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImpactHolder {
+    name: String,
+    first_line: u32,
+    last_line: u32,
+}
+
+impl ImpactHolder {
+    fn matches(&self, oracle: &Holder) -> bool {
+        self.name == oracle.name
+            && self.first_line == oracle.first_line
+            && self.last_line == oracle.last_line
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ImpactEdge {
+    #[serde(flatten)]
+    key: EdgeKey,
+    role: ImpactRole,
+    #[serde(deserialize_with = "explicit_option")]
+    holder: Option<PageHolder>,
+    #[serde(deserialize_with = "explicit_option")]
+    definition: Option<u32>,
+    kind: Kind,
+    name_only: bool,
+    path_lossy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ImpactFile {
+    path: String,
+    path_lossy: bool,
+    file_kind: FileKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ImpactPage {
+    #[serde(flatten)]
+    layers: LayerPage<ImpactEdge>,
+    files: Vec<ImpactFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -241,9 +352,9 @@ struct CallersQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct CallersPage {
+struct LayerPage<E> {
     query: CallersQuery,
-    edges: Vec<PageEdge>,
+    edges: Vec<E>,
     hops: Vec<Hop>,
     left_out: BTreeMap<String, u64>,
     bounds: Bounds,
@@ -267,7 +378,8 @@ struct PathPage {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum GraphPage {
-    Callers(CallersPage),
+    Callers(LayerPage<PageEdge>),
+    Impact(ImpactPage),
     Path(PathPage),
 }
 
@@ -302,7 +414,9 @@ impl GraphEnvelope {
         anyhow::ensure!(
             matches!(
                 (&page.page, op),
-                (GraphPage::Callers(_), GraphOp::Callers) | (GraphPage::Path(_), GraphOp::Path)
+                (GraphPage::Callers(_), GraphOp::Callers)
+                    | (GraphPage::Path(_), GraphOp::Path)
+                    | (GraphPage::Impact(_), GraphOp::Impact)
             ),
             "graph returned the wrong op"
         );
@@ -357,6 +471,67 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
             );
             validate_chains(chains, &entry.query, target, &valid_name)?;
             chains.is_empty()
+        }
+        GraphAnswer::Impact {
+            depth,
+            sites,
+            files,
+            callers,
+        } => {
+            anyhow::ensure!(
+                (1..=MAX_DEPTH).contains(depth),
+                "graph depth must be 1 to 3"
+            );
+            let mut site_coords = BTreeSet::new();
+            for site in sites {
+                anyhow::ensure!(
+                    site_coords.insert(site.coord()),
+                    "duplicate frozen impact site: {:?}",
+                    site.coord()
+                );
+                anyhow::ensure!(
+                    (1..=*depth).contains(&site.hop)
+                        && site.line > 0
+                        && !site.path.is_empty()
+                        && valid_name(&site.name)
+                        && files.contains_key(&site.path)
+                        && if site.hop == 1 {
+                            site.name == entry.query
+                        } else {
+                            site.role == ImpactRole::Call
+                        },
+                    "invalid frozen impact site: {:?}",
+                    site.coord()
+                );
+                if let Some(holder) = &site.holder {
+                    anyhow::ensure!(
+                        !holder.name.is_empty()
+                            && holder.first_line > 0
+                            && holder.first_line <= site.line
+                            && site.line <= holder.last_line,
+                        "invalid frozen impact holder"
+                    );
+                }
+            }
+            let mut keys = BTreeSet::new();
+            for key in callers {
+                anyhow::ensure!(
+                    (1..=*depth).contains(&key.hop)
+                        && key.line > 0
+                        && valid_name(&key.callee)
+                        && files.contains_key(&key.path)
+                        && (key.hop != 1 || key.callee == entry.query)
+                        && keys.insert(key),
+                    "invalid or duplicate frozen impact caller: {:?}",
+                    key.impact_coord()
+                );
+            }
+            let empty = !sites.iter().any(|site| site.hop == 1);
+            anyhow::ensure!(
+                !empty || (sites.is_empty() && files.is_empty() && callers.is_empty()),
+                "impact cannot have files or later hops without a first hop"
+            );
+            empty
         }
     };
     anyhow::ensure!(
@@ -464,7 +639,88 @@ pub(crate) fn check_integrity(
             .iter()
             .flatten()
             .try_for_each(|edge| oracle.confirm(edge)),
+        GraphAnswer::Impact {
+            sites,
+            callers,
+            files,
+            ..
+        } => {
+            let coords = sites
+                .iter()
+                .map(FrozenImpactSite::coord)
+                .chain(callers.iter().map(EdgeKey::impact_coord));
+            let roles = pinned_roles(text, coords)?;
+            for path in files.keys() {
+                anyhow::ensure!(
+                    text.text(path).is_some(),
+                    "{path} is not in the pinned text universe"
+                );
+            }
+            for site in sites {
+                let (_, path, line, column, name) = site.coord();
+                let confirmed = roles.get(path).is_some_and(|(_, rows)| {
+                    rows.iter().any(|row| {
+                        matches_role_site(row, line, column, name, site.role)
+                            && site.macro_argument == row.macro_argument
+                            && match (&site.holder, &row.holder) {
+                                (None, None) => true,
+                                (Some(want), Some(got)) => want.matches(got),
+                                _ => false,
+                            }
+                    })
+                });
+                anyhow::ensure!(
+                    confirmed,
+                    "{path}:{line}:{column} does not match frozen impact site {name:?}"
+                );
+            }
+            for key in callers {
+                let (_, path, line, column, name) = key.impact_coord();
+                let confirmed = roles.get(path).is_some_and(|(lang, rows)| {
+                    Family::from(*lang) == key.family
+                        && rows
+                            .iter()
+                            .any(|row| matches_role_site(row, line, column, name, ImpactRole::Call))
+                });
+                anyhow::ensure!(
+                    confirmed,
+                    "{path}:{line}:{column} is not a pinned call to {name:?}"
+                );
+            }
+            Ok(())
+        }
     }
+}
+
+fn matches_role_site(
+    row: &RoleSite,
+    line: u32,
+    column: usize,
+    name: &str,
+    role: ImpactRole,
+) -> bool {
+    (row.line, row.column, row.name.as_str(), row.role) == (line, column, name, role.into())
+}
+
+/// Parse each pinned source once for the requested names. Never open a path
+/// supplied by a frozen row or by the product page.
+fn pinned_roles<'a>(
+    text: &TextUniverse,
+    coords: impl Iterator<Item = ImpactCoord<'a>>,
+) -> anyhow::Result<BTreeMap<&'a str, (OracleLang, Vec<RoleSite>)>> {
+    let mut paths: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (_, path, _, _, name) in coords {
+        paths.entry(path).or_default().insert(name);
+    }
+    let mut roles = BTreeMap::new();
+    for (path, names) in paths {
+        if let (LangClass::Oracle(lang), Some(source)) = (classify(path), text.text(path)) {
+            let rows = role_site_list(lang, source, &names.into_iter().collect::<Vec<_>>())
+                .with_context(|| format!("reading oracle use sites in {path}"))?;
+            roles.insert(path, (lang, rows));
+        }
+    }
+    Ok(roles)
 }
 
 struct PinnedCalls<'a> {
@@ -540,7 +796,7 @@ struct GraphOracle<'a> {
 }
 
 impl<'a> GraphOracle<'a> {
-    fn new(edges: &'a [FrozenEdge], page: &'a CallersPage) -> Self {
+    fn new(edges: &'a [FrozenEdge], page: &'a LayerPage<PageEdge>) -> Self {
         Self {
             frozen: edges.iter().map(|e| (&e.key, e)).collect(),
             page: page.edges.iter().map(|e| (&e.key, e)).collect(),
@@ -563,7 +819,7 @@ impl<'a> GraphOracle<'a> {
         })
     }
 
-    fn kind_right(&self, page: &CallersPage) -> CheckOutcome {
+    fn kind_right(&self, page: &LayerPage<PageEdge>) -> CheckOutcome {
         let wrong = page
             .edges
             .iter()
@@ -585,6 +841,124 @@ impl<'a> GraphOracle<'a> {
     }
 }
 
+impl ImpactPage {
+    /// Hop 1 is exhaustive. Later hops may have more than the pinned
+    /// comparator and the independently frozen witnesses.
+    fn recall(&self, sites: &[FrozenImpactSite]) -> CheckOutcome {
+        let files_intact = self.layers.edges.iter().filter(|e| e.key.hop == 1).count()
+            == sites.iter().filter(|s| s.hop == 1).count();
+        let mut reported = BTreeMap::<_, usize>::new();
+        for edge in self.layers.edges.iter().filter(|e| !e.path_lossy) {
+            let holder = edge
+                .holder
+                .as_ref()
+                .map(|h| (h.name.as_str(), h.first_line));
+            *reported
+                .entry((edge.key.impact_coord(), holder))
+                .or_default() += 1;
+        }
+        let mut missing = 0;
+        for site in sites {
+            let holder = site
+                .holder
+                .as_ref()
+                .map(|h| (h.name.as_str(), h.first_line));
+            match reported.get_mut(&(site.coord(), holder)) {
+                Some(count) if *count > 0 => *count -= 1,
+                _ => missing += 1,
+            }
+        }
+        outcome(files_intact && missing == 0, || {
+            format!(
+                "impact first-hop count matches: {files_intact}; missing frozen sites: {missing}"
+            )
+        })
+    }
+
+    fn role_right(&self, sites: &[FrozenImpactSite]) -> CheckOutcome {
+        let frozen: BTreeMap<_, _> = sites.iter().map(|site| (site.coord(), site.role)).collect();
+        let wrong = self
+            .layers
+            .edges
+            .iter()
+            .filter(|edge| {
+                let assignment_right = match edge.role {
+                    ImpactRole::Call => {
+                        let assigned = edge.definition.is_some_and(|line| line > 0);
+                        edge.definition != Some(0)
+                            && edge.name_only != assigned
+                            && (edge.kind == Kind::Assigned) == assigned
+                    }
+                    ImpactRole::Ref | ImpactRole::Import => {
+                        edge.key.hop == 1
+                            && edge.definition.is_none()
+                            && edge.name_only
+                            && edge.kind == Kind::NameOnly
+                    }
+                };
+                !assignment_right
+                    || frozen
+                        .get(&edge.key.impact_coord())
+                        .is_some_and(|role| *role != edge.role)
+            })
+            .count();
+        outcome(wrong == 0, || {
+            format!("{wrong} impact edges have a wrong role or assignment")
+        })
+    }
+
+    fn files_right(&self, expected: &BTreeMap<String, FileKind>) -> CheckOutcome {
+        let files: BTreeMap<_, _> = self
+            .files
+            .iter()
+            .filter(|f| !f.path_lossy)
+            .map(|file| (file.path.as_str(), file.file_kind))
+            .collect();
+        // The scoreboard requests the full walk. The edges and the summary
+        // must each name the frozen files, even for unpinned later-hop edges.
+        let edge_paths: BTreeSet<_> = self
+            .layers
+            .edges
+            .iter()
+            .map(|edge| (edge.key.path.as_str(), edge.path_lossy))
+            .collect();
+        outcome(
+            self.files.len() == expected.len()
+                && files.len() == expected.len()
+                && edge_paths
+                    .into_iter()
+                    .eq(expected.keys().map(|path| (path.as_str(), false)))
+                && expected
+                    .iter()
+                    .all(|(path, kind)| files.get(path.as_str()) == Some(kind)),
+            || "impact edges or summary do not match the frozen paths and file kinds".into(),
+        )
+    }
+
+    fn contains_callers(&self, sites: &[FrozenImpactSite], callers: &[EdgeKey]) -> CheckOutcome {
+        let keys: BTreeSet<_> = self
+            .layers
+            .edges
+            .iter()
+            .filter(|edge| !edge.path_lossy && edge.role == ImpactRole::Call)
+            .map(|edge| &edge.key)
+            .collect();
+        let coords: BTreeSet<_> = keys.iter().map(|key| key.impact_coord()).collect();
+        let missing = callers.iter().filter(|key| !keys.contains(*key)).count()
+            + sites
+                .iter()
+                .filter(|site| {
+                    site.hop == 1
+                        && site.role == ImpactRole::Call
+                        && !coords.contains(&site.coord())
+                })
+                .count();
+        outcome(missing == 0, || {
+            format!("impact does not include {missing} required callers")
+        })
+    }
+}
+
 /// Grade one HARD graph check. Missing graph data is a harness error, never
 /// a green check on the placeholder search page.
 pub(crate) fn check(
@@ -598,12 +972,36 @@ pub(crate) fn check(
         (GraphAnswer::Callers { depth, edges, .. }, GraphPage::Callers(page)) => Ok(match check {
             CheckId::GraphCallersRecall => GraphOracle::new(edges, page).recall(),
             CheckId::GraphKindRight => GraphOracle::new(edges, page).kind_right(page),
-            CheckId::GraphAccounted => accounted(entry, *depth, envelope, page, text),
+            CheckId::GraphAccounted => accounted(entry, *depth, envelope, page, |e| &e.key, text),
             CheckId::GraphExit => outcome(observed.exit_code == entry.exit, || {
                 format!("graph exit {}, expected {}", observed.exit_code, entry.exit)
             }),
             _ => anyhow::bail!("not a graph callers check: {check}"),
         }),
+        (
+            GraphAnswer::Impact {
+                depth,
+                sites,
+                files,
+                callers,
+            },
+            GraphPage::Impact(page),
+        ) => {
+            let layers = &page.layers;
+            Ok(match check {
+                CheckId::GraphImpactRecall => page.recall(sites),
+                CheckId::GraphImpactRoleRight => page.role_right(sites),
+                CheckId::GraphImpactFiles => page.files_right(files),
+                CheckId::GraphImpactContainsCallers => page.contains_callers(sites, callers),
+                CheckId::GraphAccounted => {
+                    accounted(entry, *depth, envelope, layers, |e| &e.key, text)
+                }
+                CheckId::GraphExit => outcome(observed.exit_code == entry.exit, || {
+                    format!("graph exit {}, expected {}", observed.exit_code, entry.exit)
+                }),
+                _ => anyhow::bail!("not a graph impact check: {check}"),
+            })
+        }
         (GraphAnswer::Path { target, chains }, GraphPage::Path(page))
             if check == CheckId::GraphPathValid =>
         {
@@ -678,11 +1076,12 @@ fn sum(values: impl IntoIterator<Item = u64>) -> Option<u64> {
     values.into_iter().try_fold(0u64, u64::checked_add)
 }
 
-fn accounted(
+fn accounted<E>(
     entry: &GraphEntry,
     depth: u32,
     envelope: &GraphEnvelope,
-    page: &CallersPage,
+    page: &LayerPage<E>,
+    key: impl Fn(&E) -> &EdgeKey,
     text: &TextUniverse,
 ) -> CheckOutcome {
     if envelope.complete != entry.complete {
@@ -698,7 +1097,7 @@ fn accounted(
     {
         return CheckOutcome::fail("graph page does not describe the planned query");
     }
-    if !hops_accounted(page) {
+    if !hops_accounted(page, key) {
         return CheckOutcome::fail("graph hop counts do not account for the edge rows");
     }
     let parse = &envelope.parse;
@@ -722,14 +1121,15 @@ fn accounted(
     )
 }
 
-fn hops_accounted(page: &CallersPage) -> bool {
+fn hops_accounted<E>(page: &LayerPage<E>, key: impl Fn(&E) -> &EdgeKey) -> bool {
     let mut listed = BTreeMap::<u32, u64>::new();
-    let mut keys = BTreeMap::new();
+    let mut keys = BTreeSet::new();
     for edge in &page.edges {
-        if keys.insert(&edge.key, ()).is_some() {
+        let key = key(edge);
+        if !keys.insert(key) {
             return false;
         }
-        *listed.entry(edge.key.hop).or_default() += 1;
+        *listed.entry(key.hop).or_default() += 1;
     }
     page.hops.len() <= page.query.depth as usize
         && page.hops.iter().zip(1..=page.query.depth).all(|(hop, n)| {
@@ -777,11 +1177,20 @@ impl Tally {
 /// rounded scores. Graph parse costs never enter the search cost population.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphSample {
-    edge_precision: BTreeMap<OracleLang, Tally>,
-    true_precision: Tally,
-    assigned: Tally,
     files: u64,
     bytes: u64,
+    precision: GraphPrecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GraphPrecision {
+    Callers {
+        edge: BTreeMap<OracleLang, Tally>,
+        truth: Tally,
+        assigned: Tally,
+    },
+    Path,
+    Impact(BTreeMap<OracleLang, Tally>),
 }
 
 pub(crate) fn measure(
@@ -790,31 +1199,43 @@ pub(crate) fn measure(
     text: &TextUniverse,
 ) -> anyhow::Result<GraphSample> {
     let envelope = &observed.page;
-    let mut sample = GraphSample {
-        edge_precision: BTreeMap::new(),
-        true_precision: Tally::default(),
-        assigned: Tally::default(),
+    let precision = match (&entry.answer, &envelope.page) {
+        (GraphAnswer::Callers { edges, .. }, GraphPage::Callers(page)) => {
+            measure_callers(edges, page, text)?
+        }
+        // Path contributes only parse costs to the shared graph ratchets.
+        (GraphAnswer::Path { .. }, GraphPage::Path(_)) => GraphPrecision::Path,
+        (GraphAnswer::Impact { .. }, GraphPage::Impact(page)) => {
+            GraphPrecision::Impact(measure_impact(page, text)?)
+        }
+        _ => anyhow::bail!("graph sample does not match the entry and page"),
+    };
+    Ok(GraphSample {
         files: envelope.parse.files,
         bytes: envelope.parse.bytes,
-    };
-    // Path reports one selected chain, not a page of callers. Only its
-    // parse costs belong in the shared graph ratchets.
-    let (GraphAnswer::Callers { edges, .. }, GraphPage::Callers(page)) =
-        (&entry.answer, &envelope.page)
-    else {
-        return Ok(sample);
-    };
+        precision,
+    })
+}
+
+fn measure_callers(
+    edges: &[FrozenEdge],
+    page: &LayerPage<PageEdge>,
+    text: &TextUniverse,
+) -> anyhow::Result<GraphPrecision> {
+    let mut edge_precision: BTreeMap<OracleLang, Tally> = BTreeMap::new();
+    let mut truth = Tally::default();
+    let mut assigned = Tally::default();
     let oracle = GraphOracle::new(edges, page);
     let mut calls = BTreeMap::new();
     for edge in &page.edges {
-        sample.true_precision.record(
+        truth.record(
             !edge.path_lossy
                 && oracle
                     .frozen
                     .get(&edge.key)
                     .is_some_and(|want| edge.holder_matches(want)),
         );
-        sample.assigned.record(edge.kind == Kind::Assigned);
+        assigned.record(edge.kind == Kind::Assigned);
         let path = edge.key.path.as_str();
         let LangClass::Oracle(lang) = classify(path) else {
             continue;
@@ -833,13 +1254,13 @@ pub(crate) fn measure(
         let confirmed = !edge.path_lossy
             && edge.key.family == Family::from(lang)
             && file_calls.iter().any(|call| edge.matches_call(call));
-        sample
-            .edge_precision
-            .entry(lang)
-            .or_default()
-            .record(confirmed);
+        edge_precision.entry(lang).or_default().record(confirmed);
     }
-    Ok(sample)
+    Ok(GraphPrecision::Callers {
+        edge: edge_precision,
+        truth,
+        assigned,
+    })
 }
 
 const fn metric(name: &'static str, direction: Direction) -> MetricDef {
@@ -878,6 +1299,40 @@ const PRECISION: [(OracleLang, MetricDef); 6] = [
         metric("graph.edge_precision.go", Direction::HigherBetter),
     ),
 ];
+const REF_PRECISION: [(OracleLang, MetricDef); 6] = [
+    (
+        OracleLang::Rust,
+        metric("graph.impact_ref_precision.rust", Direction::HigherBetter),
+    ),
+    (
+        OracleLang::Python,
+        metric("graph.impact_ref_precision.python", Direction::HigherBetter),
+    ),
+    (
+        OracleLang::TypeScript,
+        metric(
+            "graph.impact_ref_precision.typescript",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::Tsx,
+        metric("graph.impact_ref_precision.tsx", Direction::HigherBetter),
+    ),
+    (
+        OracleLang::JavaScript,
+        metric(
+            "graph.impact_ref_precision.javascript",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::Go,
+        metric("graph.impact_ref_precision.go", Direction::HigherBetter),
+    ),
+];
+const IMPACT_FILES: MetricDef = metric("cost.impact_files_parsed", Direction::LowerBetter);
+const IMPACT_BYTES: MetricDef = metric("cost.impact_bytes_parsed", Direction::LowerBetter);
 const TRUE_PRECISION: MetricDef = metric("graph.true_precision", Direction::HigherBetter);
 const ASSIGNED: MetricDef = metric("graph.assigned_share", Direction::HigherBetter);
 const FILES: MetricDef = metric("cost.graph_files_parsed", Direction::LowerBetter);
@@ -886,8 +1341,16 @@ const BYTES: MetricDef = metric("cost.graph_bytes_parsed", Direction::LowerBette
 pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
     PRECISION
         .iter()
+        .chain(REF_PRECISION.iter())
         .map(|(_, def)| def)
-        .chain([&TRUE_PRECISION, &ASSIGNED, &FILES, &BYTES])
+        .chain([
+            &TRUE_PRECISION,
+            &ASSIGNED,
+            &FILES,
+            &BYTES,
+            &IMPACT_FILES,
+            &IMPACT_BYTES,
+        ])
         .find(|def| def.name == name)
 }
 
@@ -900,12 +1363,32 @@ pub(crate) fn add_ratchets<'a>(
     let mut assigned = Tally::default();
     let mut files = Vec::new();
     let mut bytes = Vec::new();
+    let mut ref_precision = BTreeMap::<OracleLang, Tally>::new();
+    let mut impact_files = Vec::new();
+    let mut impact_bytes = Vec::new();
     for sample in samples {
-        for (&lang, &tally) in &sample.edge_precision {
-            precision.entry(lang).or_default().add(tally);
+        match &sample.precision {
+            GraphPrecision::Callers {
+                edge,
+                truth: t,
+                assigned: a,
+            } => {
+                for (&lang, &tally) in edge {
+                    precision.entry(lang).or_default().add(tally);
+                }
+                truth.add(*t);
+                assigned.add(*a);
+            }
+            GraphPrecision::Path => {}
+            GraphPrecision::Impact(refs) => {
+                for (&lang, &tally) in refs {
+                    ref_precision.entry(lang).or_default().add(tally);
+                }
+                impact_files.push(sample.files);
+                impact_bytes.push(sample.bytes);
+                continue;
+            }
         }
-        truth.add(sample.true_precision);
-        assigned.add(sample.assigned);
         files.push(sample.files);
         bytes.push(sample.bytes);
     }
@@ -917,8 +1400,57 @@ pub(crate) fn add_ratchets<'a>(
     for (lang, def) in PRECISION {
         put(def, precision.get(&lang).and_then(|tally| tally.share()));
     }
+    for (lang, def) in REF_PRECISION {
+        put(
+            def,
+            ref_precision.get(&lang).and_then(|tally| tally.share()),
+        );
+    }
+    put(IMPACT_FILES, percentile(&impact_files, 0.5));
+    put(IMPACT_BYTES, percentile(&impact_bytes, 0.5));
     put(TRUE_PRECISION, truth.share());
     put(ASSIGNED, assigned.share());
     put(FILES, percentile(&files, 0.5));
     put(BYTES, percentile(&bytes, 0.5));
+}
+
+fn measure_impact(
+    page: &ImpactPage,
+    text: &TextUniverse,
+) -> anyhow::Result<BTreeMap<OracleLang, Tally>> {
+    let refs = || {
+        page.layers
+            .edges
+            .iter()
+            .filter(|edge| edge.role == ImpactRole::Ref)
+    };
+    let roles = pinned_roles(
+        text,
+        refs()
+            .filter(|edge| !edge.path_lossy)
+            .map(|edge| edge.key.impact_coord()),
+    )?;
+    let mut precision: BTreeMap<OracleLang, Tally> = BTreeMap::new();
+    for edge in refs() {
+        let (_, path, line, column, name) = edge.key.impact_coord();
+        let LangClass::Oracle(lang) = classify(path) else {
+            continue;
+        };
+        let confirmed = !edge.path_lossy
+            && edge.key.family == Family::from(lang)
+            && roles.get(path).is_some_and(|(_, rows)| {
+                rows.iter().any(|row| {
+                    matches_role_site(row, line, column, name, ImpactRole::Ref)
+                        && match (&edge.holder, &row.holder) {
+                            (None, None) => true,
+                            (Some(got), Some(want)) => {
+                                got.name == want.name && got.first_line == want.first_line
+                            }
+                            _ => false,
+                        }
+                })
+            });
+        precision.entry(lang).or_default().record(confirmed);
+    }
+    Ok(precision)
 }

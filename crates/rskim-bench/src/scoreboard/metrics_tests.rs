@@ -283,6 +283,110 @@ fn graph_outcomes_and_costs_do_not_move_search_rows() {
 }
 
 #[test]
+fn impact_samples_only_feed_their_own_ratchets() {
+    use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use crate::scoreboard::graph_tests::{
+        GRAPH_ENTRY, IMPACT_ENTRY, IMPACT_SOURCE, envelope, impact_envelope,
+    };
+
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", IMPACT_SOURCE);
+    repo.write("other.rs", "fn unrelated() {}\n");
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let lexical = LEXICAL_TOML.replace("lookup", "target");
+    let before = format!("{lexical}{GRAPH_ENTRY}");
+    let page = |id: &str, op, value: serde_json::Value| EntryObservation {
+        id: id.into(),
+        graph: Some(GraphObservation {
+            page: GraphEnvelope::parse(value.to_string().as_bytes(), op).unwrap(),
+            exit_code: 0,
+        }),
+        full: ResultPage {
+            cost: Some(cost(100, 200, 300)),
+            ..ResultPage::default()
+        },
+        ..EntryObservation::default()
+    };
+    let mut callers = envelope();
+    callers["parse"]["admitted"] = 2.into();
+    callers["parse"]["files"] = 2.into();
+    let mut observed = vec![
+        lexical_observation(),
+        page("skim-G99", GraphOp::Callers, callers),
+    ];
+    let base = evaluate(&text, &plan(&golden_with(&before)).unwrap(), &observed).unwrap();
+    let mut impact = impact_envelope();
+    impact["parse"]["admitted"] = 2.into();
+    impact["parse"]["unparsed"] = serde_json::json!({"parse_budget":1});
+    // Use a lower cost than callers so an extra sample changes the median.
+    impact["parse"]["bytes"] = 20.into();
+    observed.push(page("skim-G97", GraphOp::Impact, impact));
+    let all = evaluate(
+        &text,
+        &plan(&golden_with(&format!("{before}{IMPACT_ENTRY}"))).unwrap(),
+        &observed,
+    )
+    .unwrap();
+    let (new, old): (Vec<_>, Vec<_>) = all.outcomes.iter().partition(|(id, _, _)| id == "skim-G97");
+    assert_eq!(old, base.outcomes.iter().collect::<Vec<_>>());
+    assert_eq!(new.len(), 6);
+    assert!(new.iter().all(|(_, _, outcome)| outcome.is_pass()));
+    assert_eq!(base.samples.costs, all.samples.costs);
+    assert_eq!(
+        reference_values(&[&base.samples]),
+        reference_values(&[&all.samples])
+    );
+    let mut rows = ratchet_values(&[&all.samples]);
+    for (name, want) in [
+        ("graph.impact_ref_precision.rust", 1.0),
+        ("cost.impact_files_parsed", 1.0),
+        ("cost.impact_bytes_parsed", 20.0),
+    ] {
+        assert_eq!(rows.remove(name), Some(want), "{name}");
+        assert!(metric_def(name).is_some());
+    }
+    assert_eq!(rows, ratchet_values(&[&base.samples]));
+}
+
+#[test]
+fn impact_ref_precision_counts_wrong_columns_and_lossy_paths_as_misses() {
+    use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use crate::scoreboard::graph_tests::{IMPACT_ENTRY, IMPACT_SOURCE, impact_envelope, path_text};
+    use serde_json::json;
+
+    let text = path_text(IMPACT_SOURCE);
+    let golden = golden_with(IMPACT_ENTRY);
+    let entry = &golden.graphs[0];
+    let actual: Vec<_> = [
+        ("/edges/2/column", json!(20)),
+        ("/edges/2/path_lossy", json!(true)),
+    ]
+    .into_iter()
+    .map(|(key, value)| {
+        let mut page = impact_envelope();
+        *page.pointer_mut(key).unwrap() = value;
+        let observed = GraphObservation {
+            page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Impact).unwrap(),
+            exit_code: 0,
+        };
+        let sample = graph::measure(entry, &observed, &text).unwrap();
+        let mut rows = BTreeMap::new();
+        graph::add_ratchets(&mut rows, [&sample].into_iter());
+        (key, rows.get("graph.impact_ref_precision.rust").copied())
+    })
+    .collect();
+    // A lossy path still counts in the denominator when its extension identifies Rust.
+    assert_eq!(
+        actual,
+        [
+            ("/edges/2/column", Some(0.5)),
+            ("/edges/2/path_lossy", Some(0.5))
+        ],
+    );
+}
+
+#[test]
 fn a_planned_graph_entry_without_a_graph_observation_fails() {
     use crate::scoreboard::graph_tests::GRAPH_ENTRY;
 

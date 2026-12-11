@@ -239,6 +239,10 @@ impl PlannedQuery {
             | CheckId::GraphKindRight
             | CheckId::GraphAccounted
             | CheckId::GraphExit
+            | CheckId::GraphImpactRecall
+            | CheckId::GraphImpactRoleRight
+            | CheckId::GraphImpactFiles
+            | CheckId::GraphImpactContainsCallers
             | CheckId::GraphPathValid => true,
         }
     }
@@ -2219,7 +2223,10 @@ pub fn evaluate(
             outcomes.push((q.id.clone(), check, outcome));
         }
 
-        if matches!(q.kind, EntryKind::Graph | EntryKind::GraphPath) {
+        if matches!(
+            q.kind,
+            EntryKind::Graph | EntryKind::GraphPath | EntryKind::GraphImpact
+        ) {
             graphs.push(
                 graph::measure(
                     q.graph_entry().context("no graph oracle")?,
@@ -2232,7 +2239,7 @@ pub fn evaluate(
         // Lookup and graph do not contribute to the search samples.
         if matches!(
             q.kind,
-            EntryKind::Lookup | EntryKind::Graph | EntryKind::GraphPath
+            EntryKind::Lookup | EntryKind::Graph | EntryKind::GraphPath | EntryKind::GraphImpact
         ) {
             continue;
         }
@@ -2427,6 +2434,10 @@ fn run_check(
         | CheckId::GraphKindRight
         | CheckId::GraphAccounted
         | CheckId::GraphExit
+        | CheckId::GraphImpactRecall
+        | CheckId::GraphImpactRoleRight
+        | CheckId::GraphImpactFiles
+        | CheckId::GraphImpactContainsCallers
         | CheckId::GraphPathValid => graph::check(
             check,
             q.graph_entry().context("no graph oracle")?,

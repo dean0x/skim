@@ -797,3 +797,76 @@ id = "skim-U10"
 query = "remove_search_hooks"
 def = { path = "crates/rskim/src/cmd/search/hooks.rs", line = 369, first_line = 369, end_line = 401 }
 origin = "curated"
+
+# Freeze record: skim-I01.
+[[graph]]
+id = "skim-G11"
+op = "impact"
+query = "compute_stability"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 630, column = 21, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "test_stability_empty", first_line = 629, last_line = 632 } },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 646, column = 21, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "test_stability_moderate_for_max_churn_old_file", first_line = 635, last_line = 654 } },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 666, column = 21, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "test_stability_recent_fix_lowers_score", first_line = 657, last_line = 670 } },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 32, column = 29, name = "compute_stability", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 461, column = 19, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "compute_heatmap", first_line = 437, last_line = 541 } },
+]
+files = { "crates/rskim/src/cmd/heatmap/metrics.rs" = "source", "crates/rskim/src/cmd/heatmap/mod.rs" = "source" }
+callers = []
+
+# Freeze record: skim-I02; skim-G03.
+[[graph]]
+id = "skim-G12"
+op = "impact"
+query = "compute_stability"
+depth = 2
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 630, column = 21, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "test_stability_empty", first_line = 629, last_line = 632 } },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 646, column = 21, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "test_stability_moderate_for_max_churn_old_file", first_line = 635, last_line = 654 } },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 666, column = 21, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "test_stability_recent_fix_lowers_score", first_line = 657, last_line = 670 } },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 32, column = 29, name = "compute_stability", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 461, column = 19, name = "compute_stability", role = "call", macro_argument = false, holder = { name = "compute_heatmap", first_line = 437, last_line = 541 } },
+]
+files = { "crates/rskim/src/cmd/heatmap/mod.rs" = "source", "crates/rskim/src/cmd/heatmap/metrics.rs" = "source" }
+callers = [
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 630, column = 21, callee = "compute_stability", family = "rust", namespace = "fn" },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 646, column = 21, callee = "compute_stability", family = "rust", namespace = "fn" },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/metrics.rs", line = 666, column = 21, callee = "compute_stability", family = "rust", namespace = "fn" },
+    { hop = 1, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 461, column = 19, callee = "compute_stability", family = "rust", namespace = "fn" },
+    { hop = 2, path = "crates/rskim/src/cmd/heatmap/mod.rs", line = 301, column = 21, callee = "compute_heatmap", family = "rust", namespace = "fn" },
+]
+
+# Freeze record: skim-I03; skim-G05 (clash).
+[[graph]]
+id = "skim-G13"
+op = "impact"
+query = "run_parsed_command"
+depth = 1
+complete = false
+exit = 0
+sites = [
+    { hop = 1, path = "crates/rskim/src/cmd/build/cargo.rs", line = 22, column = 11, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/build/cargo.rs", line = 101, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run_fmt", first_line = 93, last_line = 110 } },
+    { hop = 1, path = "crates/rskim/src/cmd/build/cargo.rs", line = 141, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run_with_json_format", first_line = 128, last_line = 150 } },
+    { hop = 1, path = "crates/rskim/src/cmd/build/gradle.rs", line = 20, column = 11, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/build/gradle.rs", line = 36, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run", first_line = 30, last_line = 45 } },
+    { hop = 1, path = "crates/rskim/src/cmd/build/make.rs", line = 27, column = 11, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/build/make.rs", line = 45, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run", first_line = 40, last_line = 54 } },
+    { hop = 1, path = "crates/rskim/src/cmd/build/maven.rs", line = 19, column = 11, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/build/maven.rs", line = 35, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run", first_line = 29, last_line = 44 } },
+    { hop = 1, path = "crates/rskim/src/cmd/build/tsc.rs", line = 18, column = 11, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/build/tsc.rs", line = 36, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run", first_line = 31, last_line = 45 } },
+    { hop = 1, path = "crates/rskim/src/cmd/git/commit.rs", line = 34, column = 12, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/git/commit.rs", line = 65, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run_commit", first_line = 47, last_line = 78 } },
+    { hop = 1, path = "crates/rskim/src/cmd/git/fetch.rs", line = 14, column = 12, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/git/fetch.rs", line = 40, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run_fetch", first_line = 22, last_line = 52 } },
+    { hop = 1, path = "crates/rskim/src/cmd/git/push.rs", line = 41, column = 12, name = "run_parsed_command", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/rskim/src/cmd/git/push.rs", line = 83, column = 4, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run_push", first_line = 54, last_line = 95 } },
+    { hop = 1, path = "crates/rskim/src/cmd/git/status.rs", line = 163, column = 11, name = "run_parsed_command", role = "call", macro_argument = false, holder = { name = "run_status", first_line = 94, last_line = 181 } },
+]
+files = { "crates/rskim/src/cmd/build/cargo.rs" = "source", "crates/rskim/src/cmd/build/gradle.rs" = "source", "crates/rskim/src/cmd/build/make.rs" = "source", "crates/rskim/src/cmd/build/maven.rs" = "source", "crates/rskim/src/cmd/build/tsc.rs" = "source", "crates/rskim/src/cmd/git/commit.rs" = "source", "crates/rskim/src/cmd/git/fetch.rs" = "source", "crates/rskim/src/cmd/git/push.rs" = "source", "crates/rskim/src/cmd/git/status.rs" = "source" }
+callers = []

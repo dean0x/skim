@@ -28,7 +28,7 @@ fn omitted(lengths: &[usize]) -> Graph {
 }
 
 fn run(graph: &Graph, limits: Limits, read: impl FnMut(usize) -> Read) -> Check {
-    let walk = walk::callers(graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(graph, "target", 1, walk::Limits::default()).unwrap();
     check(graph, &walk, limits, read)
 }
 
@@ -41,7 +41,7 @@ fn graph(files: &[(&str, &str)], limits: build::Limits) -> Graph {
     build::build(
         &paths,
         &|i| Read::Text(files[i].1.to_owned()),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         limits,
         &pool,
     )
@@ -106,14 +106,14 @@ fn the_pattern_uses_only_expanded_names_and_escapes_regex_characters() {
     );
     let get = |i: usize| Read::Text(files[i].1.into());
     for (depth, expected, pattern_bytes) in [(1, true, 6), (2, false, 15)] {
-        let result = walk::callers(&graph, "target", depth, walk::Limits::default());
+        let result = walk::callers(&graph, "target", depth, walk::Limits::default()).unwrap();
         let verdict = check(&graph, &result, Limits::default(), get);
         assert_eq!(
             (verdict.complete, verdict.pattern_bytes),
             (expected, pattern_bytes)
         );
     }
-    let result = walk::callers(&graph, "target", 2, walk::Limits::default());
+    let result = walk::callers(&graph, "target", 2, walk::Limits::default()).unwrap();
     assert!(
         check(&graph, &result, Limits::default(), |_| Read::Text(
             "outer object".into()
@@ -221,7 +221,7 @@ fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
     };
     let result = run(&graph, at, |_| Read::Text("nothing".into()));
     assert!(result.complete);
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let result = check_with(
         &graph,
         &walk,
@@ -245,7 +245,7 @@ fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
 fn a_pattern_at_the_cap_matches_whole_words_but_not_substrings() {
     let planted = format!("n{:04x}_{:057x}", 1, 1);
     let walk = Walk {
-        seed: &"s".repeat(64),
+        seeds: crate::cmd::graph::seeds::SeedSet::from_query(&"s".repeat(64)).unwrap(),
         expanded_names: (1..MAX_PATTERN_BYTES / 64)
             .map(|i| build::Name::new(&format!("n{i:04x}_{i:057x}"), 63).unwrap())
             .collect(),
@@ -339,7 +339,7 @@ fn whole_word_agrees_with_search_word_boundaries() {
 #[test]
 fn whole_word_matching_checks_unicode_neighbours_and_overlapping_names() {
     let graph = omitted(&[0]);
-    let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     walk.expanded_names
         .insert(build::Name::new("target_suffix", 13).unwrap());
     walk.expanded_names
@@ -359,7 +359,7 @@ fn the_overlap_cap_counts_only_files_over_budget() {
     let over_cap = format!("{at_cap}_target\n");
     let run = |files: [&str; 3]| {
         let graph = omitted(&files.map(str::len));
-        let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         walk.expanded_names
             .insert(build::Name::new("target_suffix", 13).unwrap());
         check(&graph, &walk, Limits::default(), |i| {
@@ -402,7 +402,7 @@ fn the_overlap_cap_and_the_actual_byte_cap_each_report_their_file_count() {
 #[test]
 fn a_matcher_compile_error_counts_every_file_and_only_reports_fixed_text() {
     let graph = omitted(&[1, 1]);
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let result = check_with(
         &graph,
         &walk,
@@ -469,7 +469,7 @@ fn each_class_b_cut_is_incomplete_without_a_class_a_read() {
         ),
         ("long_target", default),
     ] {
-        let walk = walk::callers(&graph, name, 1, limits);
+        let walk = walk::callers(&graph, name, 1, limits).unwrap();
         assert!(
             !check(&graph, &walk, Limits::default(), |_| panic!(
                 "no class A files"
@@ -495,7 +495,7 @@ fn left_out_and_long_callees_do_not_affect_the_verdict() {
                 Read::Text(format!("fn f() {{ {}(); }}", "x".repeat(257)))
             }
         },
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         build::Limits::default(),
         &pool,
     );
@@ -510,7 +510,7 @@ fn left_out_and_long_callees_do_not_affect_the_verdict() {
 
 fn syntax_fixture(path: &str, source: &str, matches: bool) {
     let graph = graph(&[(path, source)], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 2, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 2, walk::Limits::default()).unwrap();
     let result = check(&graph, &walk, Limits::default(), |_| {
         Read::Text(source.into())
     });
@@ -545,4 +545,90 @@ fn rust_syntax_error_keeps_edges_and_matches() {
 #[test]
 fn rust_syntax_error_keeps_edges_without_a_match() {
     syntax_fixture("a.rs", "fn holder() { formed(); other( }", false);
+}
+
+#[test]
+fn impact_includes_the_seed_first_even_without_a_matching_key() {
+    let graph = omitted(&[4]);
+    let mut walk = walk::impact(
+        &graph,
+        super::super::seeds::SeedSet::from_query("zest").unwrap(),
+        1,
+        walk::Limits::default(),
+    );
+    for name in ["a$b", "zest"] {
+        walk.expanded_names
+            .insert(build::Name::new(name, 4).unwrap());
+    }
+    assert_eq!(pattern(&walk, 9), (vec!["zest", "a$b"], 9));
+    assert_eq!(pattern(&walk, 4), (vec!["zest"], 9));
+    let result = check(&graph, &walk, Limits::default(), |_| {
+        Read::Text("zest".into())
+    });
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+}
+
+#[test]
+fn impact_counts_hidden_use_holders_without_a_reread() {
+    let seeds = super::super::seeds::SeedSet::from_query("target").unwrap();
+    let path = Path::new("a.rs");
+    let source = format!("fn {}() {{ let _ = target; }}", "h".repeat(257));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let graph = build::build(
+        &[path],
+        &|_| Read::Text(source.clone()),
+        build::Extract::CallsAndUses(build::UseQuery { seeds: &seeds }),
+        build::Limits::default(),
+        &pool,
+    );
+    let walk = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    assert_eq!(walk.hops[0].hidden_long_holders, 1);
+    assert!(walk.hops[0].edges.is_empty());
+    assert!(
+        !check(&graph, &walk, Limits::default(), |_| panic!(
+            "no class A files"
+        ))
+        .complete
+    );
+}
+
+#[test]
+fn impact_counts_matcher_failure_and_overlap_cut_as_matches() {
+    let text = "_target _target _target";
+    let graph = omitted(&[text.len()]);
+    let walk = walk::impact(
+        &graph,
+        super::super::seeds::SeedSet::from_query("target").unwrap(),
+        1,
+        walk::Limits::default(),
+    );
+    let limits = Limits {
+        candidates_per_file: 2,
+        ..Limits::default()
+    };
+    let cut = check(&graph, &walk, limits, |_| Read::Text(text.into()));
+    assert!(!cut.complete);
+    assert_eq!(cut.max_candidates_per_file(), 3);
+    assert_eq!(cut.rows["budget"].matched, 1);
+    assert_eq!(
+        cut.notice().as_deref(),
+        Some("class A overlap candidate cap: 1 file counts as a match")
+    );
+    let failed = check_with(
+        &graph,
+        &walk,
+        limits,
+        |_| panic!("must not read"),
+        |_| Err(()),
+    );
+    assert!(!failed.complete);
+    assert_eq!(failed.rows["budget"].matched, 1);
+    assert_eq!(
+        failed.notice().as_deref(),
+        Some("class A matcher did not compile: 1 file counts as a match")
+    );
 }

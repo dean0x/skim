@@ -502,6 +502,38 @@ fn path_escapes_controls_in_chain_hops_but_preserves_json_names_and_text() {
     assert_eq!(value["notices"], json!([]));
 }
 
+#[cfg(unix)]
+#[test]
+fn impact_escapes_controls_in_paths_and_holder_names() {
+    let repo = SearchRepo::new();
+    let path = "a\u{1b}\u{202e}.sh";
+    let holder = "alpha_\u{202e}\u{1b}";
+    repo.write(path, format!("{holder}() {{\n  target\n}}\n"));
+    let quoted = r#""a\033\342\200\256.sh""#;
+    let escaped = r"alpha_\u{202e}\x1B";
+    let run = repo.graph(&["impact", "target"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stderr, "");
+    assert_eq!(
+        run.lines(),
+        [
+            "hop 1:",
+            &format!("{quoted}:2: [{escaped}] (call) target"),
+            "files:",
+            &format!("{quoted}: call 1, ref 0, import 0; holders 1"),
+            "complete: true",
+        ]
+    );
+    let run = repo.graph(&["impact", "target", "--json"]);
+    assert!(!run.stdout.contains('\u{1b}'));
+    assert!(run.stdout.contains(r"\u001b"));
+    let value = run.json(0);
+    assert_eq!(paths(&value), [quoted]);
+    assert_eq!(value["edges"][0]["holder"]["name"], holder);
+    assert_eq!(value["edges"][0]["path_lossy"], false);
+    assert_eq!(value["files"][0]["path"], quoted);
+}
+
 #[test]
 fn user_arguments_cannot_add_lines_or_control_bytes_to_diagnostics() {
     let repo = SearchRepo::new();
@@ -599,6 +631,38 @@ fn graph_uses_no_external_git_or_graph_even_with_passthrough() {
         assert!(run.stderr.is_empty(), "{run:?}");
         for name in ["git.ran", "graph.ran"] {
             assert!(!bin.join(name).exists(), "{args:?} ran {name}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn impact_uses_no_external_git_or_graph_even_with_passthrough() {
+    let repo = SearchRepo::new();
+    repo.write("ok.rs", "fn refer() { let _ = target; }\n");
+    repo.track_all();
+    let bin = repo.home().join("stubs");
+    checked_marker_stubs(&bin);
+    let args = ["graph", "impact", "target", "--json"];
+    for (pass, prefix) in [
+        ("0", &[][..]),
+        ("1", &[][..]),
+        ("0", &["--passthrough"][..]),
+    ] {
+        let run = finish(
+            repo.skim()
+                .env("PATH", common::stub_path(&bin))
+                .env("GRAPH_PROBE_DIR", &bin)
+                .env("SKIM_PASSTHROUGH", pass)
+                .args(prefix)
+                .args(args),
+        );
+        assert_eq!(run.stderr, "");
+        let value = run.json(0);
+        assert_eq!(paths(&value), ["ok.rs"]);
+        assert_eq!(value["edges"][0]["role"], "ref");
+        for name in ["git.ran", "graph.ran"] {
+            assert!(!bin.join(name).exists(), "{pass} {prefix:?} ran {name}");
         }
     }
 }
@@ -767,4 +831,17 @@ fn tracked_hidden_and_key_named_code_files_are_listed() {
     assert_eq!(page["chain"][0]["text"], CALL.trim_end());
     assert_eq!(page["other_chains"], 1);
     assert_eq!(page["complete"], true);
+
+    let impact = repo.graph(&["impact", "target", "--json"]).json(0);
+    assert_eq!(paths(&impact), [".hidden.rs", "keys/private_key.py"]);
+    assert_eq!(impact["edges"][0]["text"], CALL.trim_end());
+    assert_eq!(impact["edges"][1]["text"], "    target()");
+    assert_eq!(impact["complete"], true);
+    let help = repo.graph(&["--help"]);
+    assert_eq!(help.code, 0);
+    assert!(
+        help.stdout.contains(
+            "Skim includes tracked hidden and secret-bearing files. Their lines can print."
+        )
+    );
 }

@@ -31,7 +31,7 @@ pub(in crate::cmd) mod gitdir;
 pub(crate) mod hooks;
 pub(crate) mod legacy_cache;
 pub(in crate::cmd) mod matcher;
-mod rank;
+pub(in crate::cmd) mod rank;
 mod render;
 pub(in crate::cmd) mod roles;
 #[cfg(test)]

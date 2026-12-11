@@ -56,7 +56,7 @@ fn build_fixture(paths: &[&Path], files: &[&str], limits: build::Limits) -> Grap
     build::build(
         paths,
         &|i| Read::Text(files[i].to_owned()),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         limits,
         &pool,
     )
@@ -95,7 +95,7 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
     ] {
         let paths = &paths[..count];
         let graph = build_fixture(paths, &files[..count], build::Limits::default());
-        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -132,7 +132,7 @@ fn assert_accounting_mismatch(admitted: usize, candidates: usize, expected: &str
     let files = ["fn caller() { target(); }\n"];
     let mut graph = build_fixture(&paths, &files, build::Limits::default());
     graph.admitted = admitted;
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let context = context(&paths);
     let check = complete::check(
         &graph,
@@ -156,7 +156,7 @@ fn compact_json_has_the_exact_scan_counters() {
     let files = ["fn target() {}\nfn caller() { target(); target(); }\n"];
     let paths = [Path::new("a.rs")];
     let graph = build_fixture(&paths, &files, build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -200,7 +200,7 @@ fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
     let paths = [Path::new("a.rs"), Path::new("z.rs")];
     let graph = build_fixture(&paths, &files, build::Limits::default());
     let query = |limit, offset| {
-        let walk = walk::callers(&graph, "target", 2, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 2, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -298,7 +298,8 @@ fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
                 edges: edge_cap,
                 ..walk::Limits::default()
             },
-        );
+        )
+        .unwrap();
         let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
             Read::Text(files[i].to_owned())
         });
@@ -335,7 +336,7 @@ fn changed_usage_text_does_not_remove_an_edge_or_change_complete() {
     assert_eq!(original.len(), changed.len());
     let paths = [Path::new("x.rs")];
     let graph = build_fixture(&paths, &[original], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -380,7 +381,7 @@ fn single_line_views(line: &str) -> (String, Value) {
     let paths = [Path::new("a.rs")];
     let graph = build_fixture(&paths, &[line], build::Limits::default());
     let render = |json| {
-        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -436,7 +437,7 @@ fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
     let paths = [Path::new(&primary_path), Path::new("z.rs")];
     let files = [primary.as_str(), "fn z() { target(); }"];
     let graph = build_fixture(&paths, &files, build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -482,7 +483,7 @@ fn default_json_page_bounds_edge_and_node_payloads() {
         })
         .collect();
     let graph = build_fixture(&paths, &[&source], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -517,7 +518,7 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
     let files = ["fn caller() { target(); }"];
     let graph = build_fixture(&paths, &files, build::Limits::default());
     let render = |json| {
-        let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+        let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         let check = complete::check(
             &graph,
             &walk,
@@ -547,7 +548,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
     let source = format!("fn holder() {{\n{line}\n{line}\n}}\n");
     let paths = [Path::new("a.rs")];
     let graph = build_fixture(&paths, &[&source], build::Limits::default());
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(
         &graph,
         &walk,
@@ -594,7 +595,8 @@ fn with_path_report<T>(
         from,
         flags.to,
         walk::Limits::default(),
-    );
+    )
+    .unwrap();
     let check = complete::check(graph, &result.walk, complete::Limits::default(), |_| {
         unreachable!("these fixtures have no skipped files")
     });
@@ -702,4 +704,106 @@ fn path_discloses_a_capped_count_with_the_exact_lower_bound() {
         assert_eq!(json["notices"], json!([notice]));
         assert_eq!(notices, [notice]);
     });
+}
+
+fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
+    let graph = build_fixture(paths, sources, build::Limits::default());
+    let walk = walk::impact(
+        &graph,
+        crate::cmd::graph::seeds::SeedSet::from_query("target").unwrap(),
+        1,
+        walk::Limits::default(),
+    );
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        |_| unreachable!(),
+    );
+    let flags = ImpactFlags {
+        name: "target",
+        depth: 1,
+        limit,
+        offset: 0,
+        root: None,
+        json: false,
+    };
+    let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(paths));
+    collect(&report, |i| Read::Text(sources[i].into())).0
+}
+
+#[test]
+fn impact_text_cuts_whole_rows_and_keeps_the_summary_and_footer() {
+    let row = format!("    target(); // {}\n", "😀".repeat(68));
+    let source = format!("fn caller() {{\n{}}}\n", row.repeat(500));
+    let text = with_impact_text(&[Path::new("a.rs")], &[&source], 500);
+    let kept = text
+        .lines()
+        .filter(|line| line.contains("[caller] (call)"))
+        .count();
+    assert!((1..500).contains(&kept));
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains(&format!("({} hidden by the text limit)\n", 500 - kept)));
+    assert!(text.ends_with("files:\na.rs: call 500, ref 0, import 0; holders 1\ncomplete: true\n"));
+}
+
+#[test]
+fn impact_text_counts_omitted_file_summaries_with_a_short_page() {
+    let names: Vec<_> = (0..150)
+        .map(|i| format!("{i:03}-{}.rs", "x".repeat(235)))
+        .collect();
+    let paths: Vec<_> = names.iter().map(Path::new).collect();
+    let text = with_impact_text(&paths, &["fn caller() { target(); }"; 150], 1);
+    let kept = text
+        .lines()
+        .filter(|line| line.ends_with("; holders 1"))
+        .count();
+    assert!((1..150).contains(&kept));
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains(&format!("({} hidden by the text limit)\n", 150 - kept)));
+    assert!(text.ends_with("complete: true\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let paths = [Path::new(OsStr::from_bytes(b"src/a\x1b\xff.rs"))];
+    let source = "// @generated\n#[cfg(test)] mod tests { fn caller() { target(); } }";
+    let graph = build_fixture(&paths, &[source], build::Limits::default());
+    let render = |json| {
+        let walk = walk::impact(
+            &graph,
+            crate::cmd::graph::seeds::SeedSet::from_query("target").unwrap(),
+            1,
+            walk::Limits::default(),
+        );
+        let check = complete::check(
+            &graph,
+            &walk,
+            complete::Limits::default(),
+            |_| unreachable!(),
+        );
+        let flags = ImpactFlags {
+            name: "target",
+            depth: 1,
+            limit: 1,
+            offset: 0,
+            root: None,
+            json,
+        };
+        let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(&paths));
+        collect(&report, |_| Read::Text(source.into())).0
+    };
+    let quoted = r#""src/a\033\377.rs""#;
+    assert!(render(false).contains(&format!("\n{quoted}: call 1, ref 0, import 0; holders 1\n")));
+    let text = render(true);
+    assert_eq!(text.lines().count(), 1);
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value["files"],
+        json!([{"path":quoted,"path_lossy":true,"file_kind":"source","call":1,"ref":0,"import":0,"holders":1}])
+    );
 }

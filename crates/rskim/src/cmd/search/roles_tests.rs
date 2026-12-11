@@ -704,7 +704,7 @@ fn graph_call_sites_match_hand_read_names_and_positions() {
             long_names: 0,
             syntax_error: false,
             ..
-        } = graph.call_sites(fixture.source, usize::MAX)
+        } = graph.call_sites(fixture.source, usize::MAX, None, 0)
         else {
             panic!("fixture parse or walk failed: {}", fixture.ext);
         };
@@ -724,22 +724,69 @@ fn graph_call_sites_match_hand_read_names_and_positions() {
 }
 
 #[test]
+fn impact_omits_a_call_at_a_declaration_name_range() {
+    let source = "target();\ntarget();\ntarget;\n";
+    let mut graph = Labels::for_graph(source, Language::JavaScript, "js").unwrap();
+    let Parts::Graph { decls, .. } = &mut graph.parts else {
+        panic!("expected a graph fixture");
+    };
+    // Supply a declaration range that overlaps a callee to test role precedence.
+    decls.push(rskim_core::Declaration {
+        name: "target".into(),
+        name_bytes: 0..6,
+        byte_range: 0..9,
+        kind: "function_declaration",
+        first_row: 0,
+        last_row: 0,
+        container: None,
+    });
+    let CallSites::Complete {
+        sites,
+        uses,
+        syntax_error: false,
+        ..
+    } = graph.call_sites(source, 10, Some(&|name| name == "target"), 10)
+    else {
+        panic!("expected a complete fixture");
+    };
+    let calls: Vec<_> = sites
+        .iter()
+        .map(|site| (&source[site.name.clone()], site.line, site.column))
+        .collect();
+    let uses: Vec<_> = uses
+        .iter()
+        .map(|site| {
+            (
+                &source[site.name.clone()],
+                site.line,
+                site.column,
+                site.role,
+            )
+        })
+        .collect();
+    assert_eq!(calls, [("target", 2, 0)]);
+    assert_eq!(uses, [("target", 3, 0, super::UseRole::Ref)]);
+}
+
+#[test]
 fn graph_call_sites_match_per_identifier_search_rules() {
     let mut saw_import_call = false;
     let mut saw_macro_argument = false;
+    let mut exceptions = BTreeSet::new();
     let oracle_cases = fixtures().into_iter().map(|fixture| {
         let mut source = fixture.source.to_owned();
         source.push_str(match fixture.lang {
             Language::Rust => {
-                "fn outer() { fn inner() { ping(); self.ping(); Self::ping(); } wrap!(ping(), a::ping(), x.ping(), fn skip(), name!()); }\n"
+                "fn outer() { fn inner() { ping(); self.ping(); Self::ping(); } wrap!(ping(), a::ping(), x.ping(), fn skip(), name!(), ping); crate::ping(); }\n"
             }
             Language::TypeScript => {
-                "const arrow = () => ping();\nfunction outer() { const local = () => ping(); const café = ping(); }\nfactory().load(); this.load();\n"
+                "const arrow = () => ping();\nfunction outer() { const local = () => ping(); const café = ping(); }\nfactory().load(); this.load(); const typed: string = `${ping}`;\n"
             }
-            Language::JavaScript => "import 'mod' with { type: probe() };\nafter();\n",
+            Language::JavaScript => "import 'mod' with { type: probe() };\nafter(); `${after}`;\n",
+            Language::Python => "f'{ping}'\n",
             _ => "",
         });
-        (fixture.label, fixture.lang, fixture.ext, source)
+        (fixture.label, fixture.lang, fixture.ext, source, true)
     });
     let extra_cases = GRAPH_FIXTURES.iter().map(|fixture| {
         (
@@ -747,17 +794,36 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             fixture.lang,
             fixture.ext,
             fixture.source.to_owned(),
+            false,
         )
     });
-    for (label, lang, ext, source) in oracle_cases.chain(extra_cases) {
+    for (label, lang, ext, source, check_uses) in oracle_cases.chain(extra_cases) {
         let labels = Labels::new(&source, lang, ext).unwrap();
         let graph = Labels::for_graph(&source, lang, ext).unwrap();
+        let Parts::Code { tree, decls, .. } = &labels.parts else {
+            panic!("expected a code fixture");
+        };
+        let tokens: Vec<_> = rskim_core::AstWalkIter::new(tree.walk(), Default::default())
+            .map(|item| item.node)
+            .filter(|token| !token.is_missing())
+            .collect();
+        let names: BTreeSet<_> = tokens
+            .iter()
+            .map(|token| &source[token.byte_range()])
+            .collect();
+        let selected = |name: &str| names.contains(name);
         let CallSites::Complete {
             sites,
+            uses,
             declarations,
             long_names,
             ..
-        } = graph.call_sites(&source, usize::MAX)
+        } = graph.call_sites(
+            &source,
+            usize::MAX,
+            check_uses.then_some(&selected as &dyn Fn(&str) -> bool),
+            usize::MAX,
+        )
         else {
             panic!("fixture was cut: {label}");
         };
@@ -801,13 +867,62 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             );
         }
 
-        let Parts::Code { tree, .. } = &labels.parts else {
-            panic!("expected a code fixture");
-        };
-        for item in rskim_core::AstWalkIter::new(tree.walk(), rskim_core::AstWalkConfig::default())
-        {
-            let token = item.node;
+        let mut actual_uses = BTreeMap::new();
+        for site in uses {
+            assert!(
+                !actual.contains_key(&site.name.start),
+                "{label}: call and use share a site"
+            );
+            let holder = site
+                .holder
+                .map(|index| declarations[index].declaration.name_bytes.clone());
+            let role = match site.role {
+                super::UseRole::Ref => Role::Ref,
+                super::UseRole::Import => Role::Import,
+            };
+            assert!(
+                actual_uses
+                    .insert(
+                        (site.name.start, site.name.end),
+                        (role, site.line, site.column, holder)
+                    )
+                    .is_none(),
+                "{label}: duplicate use site"
+            );
+        }
+        for token in tokens {
             let start = token.start_byte();
+            if check_uses {
+                let bytes = token.byte_range();
+                let role = labels.role(&bytes);
+                let point = token.start_position();
+                let expected =
+                    if matches!(token.kind(), "self" | "this" | "crate" | "predefined_type")
+                        && role == Role::Ref
+                    {
+                        exceptions.insert(token.kind());
+                        None
+                    } else if is_identifier(token)
+                        && token.child_count() == 0
+                        && matches!(role, Role::Ref | Role::Import)
+                    {
+                        let holder = rskim_core::enclosing_declaration(decls, start)
+                            .map(|decl| decl.name_bytes.clone());
+                        Some((role, super::row_to_line(point.row), point.column, holder))
+                    } else {
+                        None
+                    };
+                if token.child_count() == 0 || token.kind() == "predefined_type" {
+                    assert_eq!(
+                        actual_uses.remove(&(bytes.start, bytes.end)),
+                        expected,
+                        "{label}: use for {} at {}:{}",
+                        &source[bytes],
+                        point.row + 1,
+                        point.column
+                    );
+                }
+            }
             if !is_identifier(token) || token.is_missing() || node_at(tree, start) != Some(token) {
                 continue;
             }
@@ -840,7 +955,12 @@ fn graph_call_sites_match_per_identifier_search_rules() {
             );
         }
         assert!(actual.is_empty(), "{label}: {actual:?}");
+        assert!(actual_uses.is_empty(), "{label}: {actual_uses:?}");
     }
+    assert_eq!(
+        exceptions,
+        BTreeSet::from(["crate", "predefined_type", "self", "this"])
+    );
     assert!(saw_macro_argument, "fixture has no macro argument call");
     assert!(saw_import_call, "fixture has no call below an import");
 }
@@ -852,7 +972,7 @@ fn graph_calls_count_long_names_without_spending_call_slots() {
     let graph = Labels::for_graph(&source, Language::Rust, "rs").unwrap();
     let CallSites::Complete {
         sites, long_names, ..
-    } = graph.call_sites(&source, 1)
+    } = graph.call_sites(&source, 1, None, 0)
     else {
         panic!("long names must not spend call slots");
     };
@@ -865,7 +985,8 @@ fn graph_calls_count_long_names_without_spending_call_slots() {
 fn graph_and_search_agree_on_which_fixture_names_are_imported() {
     for fixture in fixtures() {
         let graph = Labels::for_graph(fixture.source, fixture.lang, fixture.ext).unwrap();
-        let CallSites::Complete { import_names, .. } = graph.call_sites(fixture.source, usize::MAX)
+        let CallSites::Complete { import_names, .. } =
+            graph.call_sites(fixture.source, usize::MAX, None, 0)
         else {
             panic!("fixture was cut: {}", fixture.label);
         };
@@ -897,7 +1018,7 @@ fn graph_counts_each_import_identifier_but_does_not_store_overlong_names() {
         import_names,
         long_import_names,
         ..
-    } = graph.call_sites(&source, 0)
+    } = graph.call_sites(&source, 0, None, 0)
     else {
         panic!("imports must not spend call slots");
     };
@@ -914,7 +1035,7 @@ fn graph_reports_syntax_errors_and_keeps_formed_calls() {
         syntax_error,
         sites,
         ..
-    } = graph.call_sites(source, usize::MAX)
+    } = graph.call_sites(source, usize::MAX, None, 0)
     else {
         panic!("the syntax error must not discard formed calls");
     };
@@ -931,7 +1052,7 @@ fn graph_does_not_report_a_syntax_error_for_valid_code() {
     let source = "fn main() { ping(); }";
     let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
     assert!(matches!(
-        graph.call_sites(source, 1),
+        graph.call_sites(source, 1, None, 0),
         CallSites::Complete {
             syntax_error: false,
             ..
@@ -943,23 +1064,62 @@ fn graph_does_not_report_a_syntax_error_for_valid_code() {
 fn graph_calls_reject_labels_built_for_search() {
     let source = "fn main() { ping(); }";
     let search = Labels::new(source, Language::Rust, "rs").unwrap();
-    assert!(matches!(search.call_sites(source, 1), CallSites::WalkCap));
+    assert!(matches!(
+        search.call_sites(source, 1, None, 0),
+        CallSites::WalkCap
+    ));
 }
 
 #[test]
 fn graph_calls_discard_all_sites_when_the_call_cap_is_exceeded() {
     let source = "fn main() { ping(); pong(); }";
     let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
-    assert!(matches!(graph.call_sites(source, 1), CallSites::CallCap));
+    assert!(matches!(
+        graph.call_sites(source, 1, None, 0),
+        CallSites::CallCap
+    ));
+}
+
+#[test]
+fn graph_use_cap_preserves_calls_and_discards_all_uses() {
+    let names = |name: &str| name == "ping";
+    for source in [
+        "fn run() { ping(); ping; ping; pong(); }",
+        "fn run() { ping(); wrap!(ping, ping, 0); pong(); }",
+        "fn run() { ping(); wrap!(ping, ping); pong(); }",
+    ] {
+        let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+        let CallSites::Complete { sites, uses, .. } = graph.call_sites(source, 3, Some(&names), 2)
+        else {
+            panic!("two use sites fit in two slots: {source}");
+        };
+        assert_eq!(uses.len(), 2);
+        assert_eq!(&source[sites.last().unwrap().name.clone()], "pong");
+        let CallSites::Complete {
+            sites: capped_sites,
+            uses,
+            capped_uses,
+            ..
+        } = graph.call_sites(source, 3, Some(&names), 1)
+        else {
+            panic!("the use cap must keep calls: {source}");
+        };
+        assert_eq!(capped_sites, sites);
+        assert_eq!(capped_uses, Some(2));
+        assert!(uses.is_empty());
+    }
 }
 
 #[test]
 fn graph_macro_calls_and_calls_inside_macro_arguments_are_distinct() {
     let source = "fn main() { wrap!(ping()); }";
     let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
-    let CallSites::Complete { sites, .. } = graph.call_sites(source, 2) else {
+    let names = |name: &str| name == "ping";
+    let CallSites::Complete { sites, uses, .. } = graph.call_sites(source, 2, Some(&names), 0)
+    else {
         panic!("fixture was cut");
     };
+    assert!(uses.is_empty());
     let actual: Vec<_> = sites
         .iter()
         .map(|site| {
@@ -992,7 +1152,7 @@ fn graph_and_search_require_one_callable_declaration_in_an_assignment_language()
     ];
     for (lang, ext, source, expected) in cases {
         let graph = Labels::for_graph(source, lang, ext).unwrap();
-        let CallSites::Complete { declarations, .. } = graph.call_sites(source, 0) else {
+        let CallSites::Complete { declarations, .. } = graph.call_sites(source, 0, None, 0) else {
             panic!("fixture was cut: {source}");
         };
         let matching = declarations
@@ -1020,6 +1180,14 @@ fn the_contract_flags_a_shape_lookup_not_the_shared_decision() {
 fn the_contract_accepts_whitespace_around_call_tokens() {
     assert!(has_forbidden_call_form("return is_callee (", "is_callee("));
     assert!(has_forbidden_call_form("node .\n parent (", ".parent("));
+}
+
+#[test]
+fn the_contract_flags_a_parent_climb_in_a_use_row_helper() {
+    let helper = "fn use_row(node: Node) { let context = node .\n parent (); }";
+    assert!(has_forbidden_call_form(helper, ".parent("));
+    let cursor_only = "fn use_row(node: Node) { let point = node.start_position(); }";
+    assert!(!has_forbidden_call_form(cursor_only, ".parent("));
 }
 
 fn has_forbidden_call_form(text: &str, forbidden: &str) -> bool {

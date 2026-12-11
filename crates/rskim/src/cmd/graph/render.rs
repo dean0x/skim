@@ -1,4 +1,4 @@
-//! Render callers and paths without changing the walk or its coverage verdict.
+//! Render calls, paths and uses without changing the walk or its coverage verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -6,11 +6,12 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::args::{CallerFlags, MAX_DEPTH, PathFlags};
-use super::build::{Edge, Family, Graph, Key, Namespace, Stamp};
+use super::args::{CallerFlags, ImpactFlags, MAX_DEPTH, PathFlags};
+use super::build::{Edge, EdgeRole, Family, Graph, Key, Namespace, Stamp};
 use super::complete::Check;
 use super::read::UsageRead;
 use super::walk::{Chain, Node, Walk, WalkedEdge};
+use crate::cmd::search::rank::{FilePrior, file_prior};
 use crate::cmd::search::scan::LINE_WIDTH_CAP;
 use crate::cmd::search::universe::{LeftOutCounts, Read};
 use crate::output::{
@@ -33,6 +34,7 @@ pub(super) struct Context<'a> {
 
 pub(super) enum View<'a> {
     Callers(&'a CallerFlags<'a>),
+    Impact(&'a ImpactFlags<'a>),
     Path(&'a PathFlags<'a>, Option<Chain<'a>>),
 }
 
@@ -43,9 +45,31 @@ pub(super) struct Report<'a> {
     check: &'a Check,
     context: Context<'a>,
     stamps: BTreeMap<usize, Stamp>,
+    files: BTreeMap<&'a Path, FileImpact<'a>>,
     total: usize,
     start: usize,
     end: usize,
+}
+
+#[derive(Default)]
+struct FileImpact<'a> {
+    call: usize,
+    reference: usize,
+    import: usize,
+    holders: BTreeSet<Node<'a>>,
+}
+
+impl<'a> FileImpact<'a> {
+    fn count(&mut self, edge: &'a Edge) {
+        match edge.role {
+            EdgeRole::Call => self.call += 1,
+            EdgeRole::Ref => self.reference += 1,
+            EdgeRole::Import => self.import += 1,
+        }
+        if let Some(holder) = &edge.holder {
+            self.holders.insert(Node::of(edge.file, holder));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -63,13 +87,20 @@ impl<'a> Report<'a> {
         check: &'a Check,
         context: Context<'a>,
     ) -> Self {
-        let (total, start, end) = if let View::Callers(flags) = &view {
+        let impact = matches!(view, View::Impact(_));
+        let page = match &view {
+            View::Callers(flags) => Some((flags.limit, flags.offset)),
+            View::Impact(flags) => Some((flags.limit, flags.offset)),
+            View::Path(..) => None,
+        };
+        let (total, start, end) = if let Some((limit, offset)) = page {
             for hop in &mut walk.hops {
                 hop.edges.sort_unstable_by_key(|site| {
                     let edge = site.edge;
                     (
-                        site.definition.is_none(),
+                        !impact && site.definition.is_none(),
                         context.paths[edge.file],
+                        site.definition.is_none(),
                         edge.line,
                         edge.column,
                         site.key,
@@ -77,11 +108,20 @@ impl<'a> Report<'a> {
                 });
             }
             let total = walk.hops.iter().map(|hop| hop.edges.len()).sum::<usize>();
-            let start = (flags.offset as usize).min(total);
-            (total, start, start.saturating_add(flags.limit).min(total))
+            let start = (offset as usize).min(total);
+            (total, start, start.saturating_add(limit).min(total))
         } else {
             (0, 0, 0)
         };
+        let mut files = BTreeMap::<_, FileImpact<'a>>::new();
+        if impact {
+            for site in walk.hops.iter().flat_map(|hop| &hop.edges) {
+                files
+                    .entry(context.paths[site.edge.file])
+                    .or_default()
+                    .count(site.edge);
+            }
+        }
         let stamps = graph
             .files
             .iter()
@@ -94,20 +134,21 @@ impl<'a> Report<'a> {
             check,
             context,
             stamps,
+            files,
             total,
             start,
             end,
         }
     }
 
-    /// A callers page can be empty even if the walk found calls.
+    /// A paged result can be empty even if the walk found calls.
     pub(super) fn found(&self) -> bool {
         self.total > 0 || self.chain().is_some()
     }
 
     fn chain(&self) -> Option<&Chain<'_>> {
         match &self.view {
-            View::Callers(_) => None,
+            View::Callers(_) | View::Impact(_) => None,
             View::Path(_, chain) => chain.as_ref(),
         }
     }
@@ -149,6 +190,7 @@ impl<'a> Report<'a> {
         };
         let json = match &self.view {
             View::Callers(flags) => flags.json,
+            View::Impact(flags) => flags.json,
             View::Path(flags, _) => flags.json,
         };
         if json {
@@ -187,18 +229,26 @@ impl<'a> Report<'a> {
             _ => String::new(),
         };
         let mut chars = output.chars().count();
+        let footer_chars = footer.chars().count();
+        let file_reserve = self.file_cut(0).map_or(0, |marker| {
+            marker.chars().count() + self.files.len().ilog10() as usize
+        });
+        let impact = matches!(self.view, View::Impact(_));
         let mut previous = None;
         let mut shown = 0;
         for (n, site) in self.page() {
             let edge = site.edge;
-            let key = (n, site.key);
+            let key = (n, (!impact).then_some(site.key));
             let mut row = if chain.is_some() || previous == Some(key) {
                 String::new()
             } else {
-                hop_header(n, site.key)
+                match key.1 {
+                    Some(key) => hop_header(n, key),
+                    None => format!("hop {}:\n", n + 1),
+                }
             };
             row.push_str(&self.edge_prefix(site));
-            let fixed = chars + row.chars().count() + 1 + footer.chars().count();
+            let fixed = chars + row.chars().count() + 1 + footer_chars + file_reserve;
             let pending_marker = if shown + 1 == page_count { 0 } else { reserve };
             if !reader.holds(edge.file) && fixed + MAX_USAGE_CHARS + pending_marker >= max {
                 break;
@@ -215,7 +265,7 @@ impl<'a> Report<'a> {
             row.push_str(&usage_text);
             row.push('\n');
             output.push_str(&row);
-            chars = next - footer.chars().count();
+            chars = next - footer_chars - file_reserve;
             previous = Some(key);
             shown += 1;
             served.by_hop[n] += 1;
@@ -223,16 +273,71 @@ impl<'a> Report<'a> {
         }
         served.text_hidden = page_count - shown;
         if let Some(marker) = self.text_cut(shown, page_count) {
+            chars += marker.chars().count();
             output.push_str(&marker);
         }
+        self.write_file_text(&mut output, chars + footer_chars, max, file_reserve);
         output.push_str(&footer);
         debug_assert!(output.chars().count() < max);
         output
     }
 
+    fn file_cut(&self, shown: usize) -> Option<String> {
+        elision_marker_with_remedy(
+            shown,
+            self.files.len(),
+            "file summaries",
+            "use --json for all file summaries",
+        )
+        .map(|marker| {
+            format!(
+                "{marker} ({} hidden by the text limit)\n",
+                self.files.len() - shown
+            )
+        })
+    }
+
+    // File counts come from the full walk, even when every edge is off-page.
+    fn write_file_text(&self, output: &mut String, mut chars: usize, max: usize, reserve: usize) {
+        let mut shown = 0;
+        for (path, file) in &self.files {
+            let prior = file_prior(path, "");
+            let mark = if prior == FilePrior::Source {
+                String::new()
+            } else {
+                format!(" [{}]", prior.key())
+            };
+            let row = format!(
+                "{}{mark}: call {}, ref {}, import {}; holders {}\n",
+                quote_path(path),
+                file.call,
+                file.reference,
+                file.import,
+                file.holders.len()
+            );
+            let header = if shown == 0 { "files:\n" } else { "" };
+            let next = chars + header.len() + row.chars().count();
+            let pending = if shown + 1 == self.files.len() {
+                0
+            } else {
+                reserve
+            };
+            if next + pending >= max {
+                break;
+            }
+            output.push_str(header);
+            output.push_str(&row);
+            shown += 1;
+            chars = next;
+        }
+        if let Some(marker) = self.file_cut(shown) {
+            output.push_str(&marker);
+        }
+    }
+
     fn text_cut(&self, shown: usize, total: usize) -> Option<String> {
         let (unit, remedy) = match self.view {
-            View::Callers(_) => ("edges", PAGE_REMEDY),
+            View::Callers(_) | View::Impact(_) => ("edges", PAGE_REMEDY),
             View::Path(..) => ("chain hops", "use --json for the full chain"),
         };
         elision_marker_with_remedy(shown, total, unit, remedy)
@@ -246,6 +351,14 @@ impl<'a> Report<'a> {
             .holder
             .as_ref()
             .map_or("file scope", |h| h.name.as_str());
+        if matches!(self.view, View::Impact(_)) {
+            return format!(
+                "{path}:{}: [{}] ({}) ",
+                edge.line,
+                escape_text(holder),
+                role(edge.role)
+            );
+        }
         let assignment = site
             .definition
             .map_or_else(|| "(name_only)".to_owned(), |line| format!("(def {line})"));
@@ -265,7 +378,7 @@ impl<'a> Report<'a> {
         served: &mut Served,
     ) -> io::Result<Vec<String>> {
         out.write_all(match self.view {
-            View::Callers(_) => b"{\"edges\":[",
+            View::Callers(_) | View::Impact(_) => b"{\"edges\":[",
             View::Path(..) => b"{\"chain\":[",
         })?;
         let mut nodes = BTreeSet::new();
@@ -295,12 +408,33 @@ impl<'a> Report<'a> {
                 }),
             )?;
         }
+        self.write_file_json(out)?;
         let notices = self.notices(served);
         let suffix = self.envelope(served, &notices).to_string();
         out.write_all(b"],")?;
         out.write_all(&suffix.as_bytes()[1..])?;
         out.write_all(b"\n")?;
         Ok(notices)
+    }
+
+    fn write_file_json(&self, out: &mut dyn Write) -> io::Result<()> {
+        if matches!(self.view, View::Impact(_)) {
+            out.write_all(b"],\"files\":[")?;
+            for (index, (path, file)) in self.files.iter().enumerate() {
+                if index != 0 {
+                    out.write_all(b",")?;
+                }
+                serde_json::to_writer(
+                    &mut *out,
+                    &json!({
+                        "path": quote_path(path), "path_lossy": path.to_str().is_none(),
+                        "file_kind": file_prior(path, "").key(),
+                        "call": file.call, "ref": file.reference, "import": file.import, "holders": file.holders.len(),
+                    }),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn json_edge(&self, n: usize, site: &WalkedEdge<'_>, usage: Option<&(String, u32)>) -> Value {
@@ -311,15 +445,21 @@ impl<'a> Report<'a> {
                 "name": h.name.as_str(), "first_line": h.first_line, "callable": h.callable,
             })
         });
-        json!({
+        let impact = matches!(self.view, View::Impact(_));
+        let definition_key = if impact { "definition" } else { "def_line" };
+        let mut item = json!({
             "hop": n + 1, "path": quote_path(path), "path_lossy": path.to_str().is_none(),
             "line": edge.line, "column": edge.column, "holder": holder, "callee": site.key.name.as_str(),
             "family": family(site.key.family), "namespace": namespace(site.key.namespace),
             "kind": if site.definition.is_some() { "assigned" } else { "name_only" },
-            "def_line": site.definition, "name_only": site.definition.is_none(), "back_edge": site.back_edge,
+            (definition_key): site.definition, "name_only": site.definition.is_none(), "back_edge": site.back_edge,
             "text": usage.map(|(text, _)| text), "truncated_bytes": usage.map_or(0, |(_, cut)| *cut),
             "text_reason": usage.is_none().then_some("changed"),
-        })
+        });
+        if impact {
+            item["role"] = json!(role(edge.role));
+        }
+        item
     }
 
     fn envelope(&self, served: &Served, notices: &[String]) -> Value {
@@ -345,15 +485,17 @@ impl<'a> Report<'a> {
             .zip(self.context.listing_left_out.iter())
             .map(|((reason, count), (_, listing))| (reason.key(), count + listing))
             .collect::<BTreeMap<_, _>>();
-        let unparsed: BTreeMap<_, _> = check
-            .rows
-            .iter()
-            .filter(|(reason, _)| **reason != "syntax_error")
-            .map(|(reason, counts)| (*reason, counts.files))
-            .collect();
+        let unparsed = graph.unparsed_by_reason();
         let (op, query) = match &self.view {
             View::Callers(flags) => (
                 "callers",
+                json!({
+                    "name": flags.name, "depth": flags.depth, "limit": flags.limit,
+                    "offset": flags.offset, "definitions": graph.definitions,
+                }),
+            ),
+            View::Impact(flags) => (
+                "impact",
                 json!({
                     "name": flags.name, "depth": flags.depth, "limit": flags.limit,
                     "offset": flags.offset, "definitions": graph.definitions,
@@ -380,6 +522,9 @@ impl<'a> Report<'a> {
                 "pattern_bytes": check.pattern_bytes, "reread_bytes": check.reread_bytes },
             "notices": notices, "duration_ms": self.context.duration_ms,
         });
+        if matches!(self.view, View::Impact(_)) {
+            envelope["seeds"] = json!(walk.seeds.iter().collect::<Vec<_>>());
+        }
         if matches!(self.view, View::Path(..)) {
             let chain = self.chain();
             envelope["chain_name_only"] = json!(chain.is_some_and(|chain| chain.name_only));
@@ -439,7 +584,9 @@ impl<'a> Report<'a> {
         if served.changed > 0 {
             let changed = served.changed;
             let phrase = match self.view {
-                View::Callers(_) => counted_form(changed == 1, "edge has", "edges have"),
+                View::Callers(_) | View::Impact(_) => {
+                    counted_form(changed == 1, "edge has", "edges have")
+                }
                 View::Path(..) => counted_form(changed == 1, "chain hop has", "chain hops have"),
             };
             notices.push(format!(
@@ -460,6 +607,10 @@ impl<'a> Report<'a> {
             notices.push(match &self.view {
                 View::Callers(flags) => format!(
                     "no call of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
+                    escape_text(flags.name)
+                ),
+                View::Impact(flags) => format!(
+                    "no use of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
                     escape_text(flags.name)
                 ),
                 View::Path(flags, _) => {
@@ -565,6 +716,14 @@ fn hop_header(n: usize, key: &Key) -> String {
         namespace(key.namespace),
         escape_text(key.name.as_str())
     )
+}
+
+fn role(role: EdgeRole) -> &'static str {
+    match role {
+        EdgeRole::Call => "call",
+        EdgeRole::Ref => "ref",
+        EdgeRole::Import => "import",
+    }
 }
 
 fn family(family: Family) -> &'static str {

@@ -5,6 +5,7 @@ mod build;
 mod complete;
 mod read;
 mod render;
+mod seeds;
 mod walk;
 
 use std::time::{Duration, Instant};
@@ -25,38 +26,31 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
     Ok(match args::parse_flags(argv) {
         Ok(args::Action::Help) => print_help(),
         Ok(args::Action::Callers(flags)) => run_query(Query::Callers(&flags)),
+        Ok(args::Action::Impact(flags)) => match seeds::SeedSet::from_query(flags.name) {
+            Ok(seeds) => run_query(Query::Impact(&flags, seeds)),
+            Err(error) => fail(error.message(), flags.json),
+        },
         Ok(args::Action::Path(flags)) => run_query(Query::Path(&flags)),
         Err(error) => fail(error.message(), wants_json(argv)),
     })
 }
 
-#[derive(Clone, Copy)]
 enum Query<'a> {
     Callers(&'a args::CallerFlags<'a>),
+    Impact(&'a args::ImpactFlags<'a>, seeds::SeedSet),
     Path(&'a args::PathFlags<'a>),
 }
 
 fn run_query(query: Query<'_>) -> ExitCode {
-    let (root, names, json) = match query {
-        Query::Callers(flags) => (
-            flags.root,
-            build::QueryNames::callers(flags.name),
-            flags.json,
-        ),
-        Query::Path(flags) => (
-            flags.root,
-            build::QueryNames::path(flags.from, flags.to),
-            flags.json,
-        ),
+    let (root, json) = match &query {
+        Query::Callers(flags) => (flags.root, flags.json),
+        Query::Impact(flags, _) => (flags.root, flags.json),
+        Query::Path(flags) => (flags.root, flags.json),
     };
-    execute(query, root, names).unwrap_or_else(|error| fail(error.message(), json))
+    execute(query, root).unwrap_or_else(|error| fail(error.message(), json))
 }
 
-fn execute(
-    query: Query<'_>,
-    root: Option<&std::path::Path>,
-    names: build::QueryNames<'_>,
-) -> Result<ExitCode, UsageError> {
+fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode, UsageError> {
     let start = Instant::now();
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -67,10 +61,15 @@ fn execute(
     let source = read::GraphSource::open(root, &pool)?;
     debug_stage("root and universe", timer.map(|start| start.elapsed()));
     let paths = source.paths();
+    let extract = match &query {
+        Query::Callers(flags) => build::Extract::Calls(build::QueryNames::callers(flags.name)),
+        Query::Impact(_, seeds) => build::Extract::CallsAndUses(build::UseQuery { seeds }),
+        Query::Path(flags) => build::Extract::Calls(build::QueryNames::path(flags.from, flags.to)),
+    };
     let graph = build::build(
         &paths,
         &|i| source.read(i),
-        names,
+        extract,
         build::Limits::default(),
         &pool,
     );
@@ -81,7 +80,7 @@ fn execute(
         .sum::<usize>();
     debug_line(|| {
         format!(
-            "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={}",
+            "candidates={} not_code={} code_left_out={} listing_left_out={} admitted={} parsed={} parsed_bytes={} syntax_error={} unparsed={} unparsed_by_reason={:?} edges={} long_names={} long_import_names={} long_holder_keys={} definitions={} bytes_read_1={} bytes_read_2={} peak_records={} max_calls={} use_rows_extracted_max_file={} use_rows_extracted_total={} use_rows_retained={}",
             source.candidates,
             source.not_code,
             code_left_out,
@@ -91,6 +90,7 @@ fn execute(
             graph.parsed_bytes,
             graph.syntax_errors.len(),
             graph.unparsed.len(),
+            graph.unparsed_by_reason(),
             graph.edge_count,
             graph.long_names,
             graph.long_import_names,
@@ -100,17 +100,24 @@ fn execute(
             graph.bytes_read_2,
             graph.peak_records,
             graph.max_calls,
+            graph.use_rows_extracted_max_file,
+            graph.use_rows_extracted_total,
+            graph.use_rows_retained,
         )
     });
     let timer = debug_times();
     let limits = walk::Limits::default();
     let (walk, view) = match query {
         Query::Callers(flags) => (
-            walk::callers(&graph, flags.name, flags.depth, limits),
+            walk::callers(&graph, flags.name, flags.depth, limits)?,
             render::View::Callers(flags),
         ),
+        Query::Impact(flags, seeds) => (
+            walk::impact(&graph, seeds, flags.depth, limits),
+            render::View::Impact(flags),
+        ),
         Query::Path(flags) => {
-            let result = walk::path(&graph, &paths, flags.from, flags.to, limits);
+            let result = walk::path(&graph, &paths, flags.from, flags.to, limits)?;
             (result.walk, render::View::Path(flags, result.chain))
         }
     };
@@ -123,7 +130,7 @@ fn execute(
     debug_stage("completeness", timer.map(|start| start.elapsed()));
     debug_line(|| {
         format!(
-            "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} class_a={:?}",
+            "complete={} nodes_visited={} edges_walked={} back_edges={} pattern_bytes={} reread_bytes={} read_failed={} now_left_out={} max_candidates_per_file={} class_a={:?}",
             check.complete,
             walk.nodes_visited,
             walk.edges_walked,
@@ -132,6 +139,7 @@ fn execute(
             check.reread_bytes,
             check.read_failed,
             check.now_left_out,
+            check.max_candidates_per_file(),
             check.rows,
         )
     });

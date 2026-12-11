@@ -676,3 +676,95 @@ id = "flask-U10"
 query = "test_delete"
 def = { path = "examples/tutorial/tests/test_blog.py", line = 75, first_line = 75, end_line = 83 }
 origin = "curated"
+
+# Freeze record: flask-I01.
+[[graph]]
+id = "flask-G11"
+op = "impact"
+query = "has_level_handler"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "src/flask/logging.py", line = 76, column = 11, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "create_logger", first_line = 58, last_line = 79 } },
+    { hop = 1, path = "tests/test_logging.py", line = 8, column = 26, name = "has_level_handler", role = "import", macro_argument = false },
+    { hop = 1, path = "tests/test_logging.py", line = 72, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 76, column = 11, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 79, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 83, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+]
+files = { "src/flask/logging.py" = "source", "tests/test_logging.py" = "test" }
+callers = []
+
+# Freeze record: flask-I02; flask-G02.
+[[graph]]
+id = "flask-G12"
+op = "impact"
+query = "has_level_handler"
+depth = 2
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "src/flask/logging.py", line = 76, column = 11, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "create_logger", first_line = 58, last_line = 79 } },
+    { hop = 1, path = "tests/test_logging.py", line = 8, column = 26, name = "has_level_handler", role = "import", macro_argument = false },
+    { hop = 1, path = "tests/test_logging.py", line = 72, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 76, column = 11, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 79, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 83, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+]
+files = { "src/flask/sansio/app.py" = "source", "src/flask/logging.py" = "source", "tests/test_logging.py" = "test" }
+callers = [
+    { hop = 1, path = "src/flask/logging.py", line = 76, column = 11, callee = "has_level_handler", family = "python", namespace = "fn" },
+    { hop = 1, path = "tests/test_logging.py", line = 72, column = 15, callee = "has_level_handler", family = "python", namespace = "fn" },
+    { hop = 1, path = "tests/test_logging.py", line = 76, column = 11, callee = "has_level_handler", family = "python", namespace = "fn" },
+    { hop = 1, path = "tests/test_logging.py", line = 79, column = 15, callee = "has_level_handler", family = "python", namespace = "fn" },
+    { hop = 1, path = "tests/test_logging.py", line = 83, column = 15, callee = "has_level_handler", family = "python", namespace = "fn" },
+    { hop = 2, path = "src/flask/sansio/app.py", line = 464, column = 15, callee = "create_logger", family = "python", namespace = "fn" },
+]
+
+# Freeze record: flask-I03; flask-G04 (clash).
+[[graph]]
+id = "flask-G13"
+op = "impact"
+query = "send_static_file"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "src/flask/app.py", line = 362, column = 50, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "__init__", first_line = 310, last_line = 363 } },
+    { hop = 1, path = "src/flask/sansio/blueprints.py", line = 326, column = 31, name = "send_static_file", role = "ref", macro_argument = false, holder = { name = "register", first_line = 273, last_line = 377 } },
+    { hop = 1, path = "tests/test_blueprints.py", line = 233, column = 47, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_default_static_max_age", first_line = 223, last_line = 235 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 48, column = 17, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 58, column = 17, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 66, column = 17, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 77, column = 21, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+]
+files = { "src/flask/app.py" = "source", "src/flask/sansio/blueprints.py" = "source", "tests/test_blueprints.py" = "test", "tests/test_helpers.py" = "test" }
+callers = []
+
+# Freeze record: flask-I05; manual control flask-WC02.
+# Hand-read hop-2 lines. The exact ref-holder witness is in sites.
+# __init__: src/flask/app.py:323; src/flask/blueprints.py:32; src/flask/cli.py:587; src/flask/config.py:99;
+# src/flask/debughelpers.py:78; src/flask/sansio/app.py:292; src/flask/sansio/blueprints.py:187;
+# src/flask/sessions.py:80; src/flask/templating.py:45; src/flask/testing.py:86,126,273.
+# register: src/flask/json/tag.py:254; src/flask/sansio/app.py:595; src/flask/sansio/blueprints.py:377;
+# tests/test_json_tag.py:38,62,82,85; tests/test_logging.py:33.
+[[graph]]
+id = "flask-G15"
+op = "impact"
+query = "send_static_file"
+depth = 2
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "src/flask/app.py", line = 362, column = 50, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "__init__", first_line = 310, last_line = 363 } },
+    { hop = 1, path = "src/flask/sansio/blueprints.py", line = 326, column = 31, name = "send_static_file", role = "ref", macro_argument = false, holder = { name = "register", first_line = 273, last_line = 377 } },
+    { hop = 1, path = "tests/test_blueprints.py", line = 233, column = 47, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_default_static_max_age", first_line = 223, last_line = 235 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 48, column = 17, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 58, column = 17, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 66, column = 17, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 1, path = "tests/test_helpers.py", line = 77, column = 21, name = "send_static_file", role = "call", macro_argument = false, holder = { name = "test_static_file", first_line = 44, last_line = 82 } },
+    { hop = 2, path = "src/flask/sansio/app.py", line = 595, column = 18, name = "register", role = "call", macro_argument = false, holder = { name = "register_blueprint", first_line = 570, last_line = 595 } },
+]
+files = { "src/flask/app.py" = "source", "src/flask/blueprints.py" = "source", "src/flask/cli.py" = "source", "src/flask/config.py" = "source", "src/flask/debughelpers.py" = "source", "src/flask/sansio/app.py" = "source", "src/flask/sansio/blueprints.py" = "source", "src/flask/sessions.py" = "source", "src/flask/templating.py" = "source", "src/flask/testing.py" = "source", "src/flask/json/tag.py" = "source", "tests/test_json_tag.py" = "test", "tests/test_logging.py" = "test", "tests/test_blueprints.py" = "test", "tests/test_helpers.py" = "test" }
+callers = []

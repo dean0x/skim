@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `skim graph impact NAME` lists calls, references and imports by name (#659). Two symbols with the same name both count. Only callable holders start the next hop. A reference or import cap does not discard calls.
+
 ## [3.8.0] - 2026-12-11
 
 ### Changed

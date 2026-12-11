@@ -907,7 +907,7 @@ fn check_ids(golden: &GoldenFile, corpus: &str, v: &mut Violations) {
         };
         let (letter, label) = match kind {
             EntryKind::Lookup => (b'U', "lookup"),
-            EntryKind::Graph | EntryKind::GraphPath => (b'G', "graph"),
+            EntryKind::Graph | EntryKind::GraphPath | EntryKind::GraphImpact => (b'G', "graph"),
             _ => continue,
         };
         if !matches!(suffix.as_bytes(), [first, b'0'..=b'9', b'0'..=b'9'] if *first == letter) {

@@ -12,6 +12,8 @@ fn limits() -> Limits {
         per_file_parse_cap: 1024,
         calls_per_file: 8,
         edges_total: 32,
+        uses_per_file: 0,
+        uses_total: 0,
         name_bytes: 256,
     }
 }
@@ -24,11 +26,15 @@ fn pool(threads: usize) -> rayon::ThreadPool {
 }
 
 fn fixture(files: &[(&str, &str)], limits: Limits) -> Graph {
+    with_extract(files, Extract::Calls(QueryNames::callers("target")), limits)
+}
+
+fn with_extract(files: &[(&str, &str)], extract: Extract<'_>, limits: Limits) -> Graph {
     let paths: Vec<_> = files.iter().map(|(path, _)| PathBuf::from(path)).collect();
     build(
         &paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
         &|index| Read::Text(files[index].1.to_owned()),
-        QueryNames::callers("target"),
+        extract,
         limits,
         &pool(2),
     )
@@ -44,6 +50,230 @@ fn reasons(graph: &Graph) -> Vec<(usize, &'static str)> {
 
 fn edges(graph: &Graph) -> Vec<&Edge> {
     graph.edges.values().flatten().collect()
+}
+
+#[test]
+fn only_an_impact_seed_gets_use_edges_and_no_use_gets_an_assignment() {
+    let files = [
+        (
+            "a.rs",
+            "use pkg::target;\nfn target() {}\nfn run() { target; other; target(); }",
+        ),
+        ("b.rs", "struct target;\nfn run() { target; }"),
+        ("c.rs", "fn target() {}\nfn run() { target; target(); }"),
+    ];
+    let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
+    let graph = with_extract(
+        &files,
+        Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        Limits {
+            uses_per_file: 8,
+            uses_total: 32,
+            ..limits()
+        },
+    );
+    assert_eq!(graph.definitions, 3);
+    assert_eq!(graph.edge_count, 2);
+    assert!(edges(&graph).iter().all(|edge| edge.role == EdgeRole::Call));
+    assert_eq!(edges(&graph)[1].definition, Some(1));
+    let (key, uses) = graph.uses.iter().next().unwrap();
+    assert_eq!(graph.uses.len(), 1);
+    assert_eq!(
+        (key.family, key.namespace, key.name.as_str()),
+        (Family::Rust, Namespace::Function, "target")
+    );
+    let rows: Vec<_> = uses
+        .iter()
+        .map(|edge| (edge.file, edge.line, edge.role, edge.definition))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (0, 1, EdgeRole::Import, None),
+            (0, 3, EdgeRole::Ref, None),
+            (1, 2, EdgeRole::Ref, None),
+            (2, 2, EdgeRole::Ref, None)
+        ]
+    );
+    for names in [
+        QueryNames::callers("target"),
+        QueryNames::path("run", "target"),
+    ] {
+        let calls = with_extract(&files, Extract::Calls(names), limits());
+        assert_eq!(calls.definitions, 2);
+        assert_eq!(calls.edge_count, graph.edge_count);
+        assert!(calls.uses.is_empty());
+    }
+}
+
+#[test]
+fn row_constructors_round_trip_and_unknown_tags_are_refused() {
+    let at = RowAt {
+        name: 7,
+        holder: RowHolder::Named {
+            name: 4,
+            first_line: 2,
+            callable: true,
+        },
+        line: 3,
+        column: 5,
+    };
+    let call = Row::call(at, Some(6), Namespace::Macro);
+    assert_eq!(
+        Row::decode(&call.0),
+        Some(RowView::Call {
+            at,
+            definition: Some(6),
+            namespace: Namespace::Macro
+        })
+    );
+    for role in [UseRole::Ref, UseRole::Import] {
+        let row = Row::use_site(role, at);
+        assert_eq!(Row::decode(&row.0), Some(RowView::Use { at, role }));
+    }
+    assert_eq!(Row::decode(&[u32::MAX; ROW_WIDTH]), None);
+}
+
+#[test]
+fn a_bad_row_tag_refuses_the_whole_task() {
+    let source = "fn run() { target(); }";
+    let spec = Extract::Calls(QueryNames::callers("target"));
+    let mut task = extract(source, Language::Rust, "rs", spec, limits()).unwrap();
+    task.rows.extend_from_slice(&[u32::MAX; ROW_WIDTH]);
+    let job = Job {
+        file: FileStamp {
+            index: 0,
+            stamp: Stamp::of(source),
+        },
+        lang: Language::Rust,
+        family: Family::Rust,
+    };
+    let mut graph = Graph::default();
+    Merge::new(&mut graph, limits()).record(job, (Ok(task), source.len()));
+    assert_eq!(reasons(&graph), [(0, "parse_failed")]);
+    assert!(graph.files.is_empty() && graph.edges.is_empty());
+}
+
+#[test]
+fn per_file_use_cap_preserves_calls_and_joins_class_a() {
+    let files = [
+        (
+            "a.rs",
+            "fn target() {}\nfn run() { target; target; target(); }\nfn broken(",
+        ),
+        ("b.rs", "fn outer() { run(); target; }"),
+    ];
+    let limit = Limits {
+        uses_per_file: 1,
+        uses_total: 1,
+        ..limits()
+    };
+    let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
+    let spec = Extract::CallsAndUses(UseQuery { seeds: &seeds });
+    let graph = with_extract(&files, spec, limit);
+    assert_eq!(graph.files.len(), 2);
+    assert!(graph.unparsed.is_empty());
+    let calls = edges(&graph);
+    assert_eq!(calls.len(), 2);
+    assert_eq!((calls[1].file, calls[1].definition), (0, Some(1)));
+    assert_eq!(graph.uses.values().next().unwrap()[0].file, 1);
+    assert_eq!(graph.use_rows_retained, 1);
+    assert_class_a_cut(&graph, &files, "use_cap", 1);
+    use super::super::{complete, walk};
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
+    let mut reads = Vec::new();
+    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+        reads.push(i);
+        Read::Text("fn replacement() {}".to_owned())
+    });
+    assert_eq!(reads, [0]);
+    assert_eq!(check.rows["use_cap"].matched, 0);
+    assert_eq!(check.rows["syntax_error"].files, 1);
+    assert!(!check.complete);
+    assert_eq!(
+        reasons(&with_extract(
+            &files,
+            spec,
+            Limits {
+                calls_per_file: 0,
+                ..limit
+            }
+        )),
+        [(0, "call_cap"), (1, "call_cap")]
+    );
+}
+
+#[test]
+fn total_use_cap_preserves_calls_and_lets_later_uses_fit() {
+    let files = [
+        ("a.rs", "fn long_holder() { target; }"),
+        ("b.rs", "fn run() { target; target; target(); }"),
+        ("c.rs", "fn next() { target(); target; }"),
+        ("d.rs", "fn run() { target(); }"),
+        ("e.rs", "fn run() { target(); }"),
+        ("f.rs", "fn run() { target(); }"),
+        ("g.rs", "fn run() { target(); }"),
+        ("h.rs", "fn run() { target(); }"),
+        ("i.rs", "fn run() { target!(); }"),
+    ];
+    let limit = Limits {
+        name_bytes: 6,
+        uses_per_file: 2,
+        uses_total: 2,
+        ..limits()
+    };
+    let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
+    let graph = with_extract(
+        &files,
+        Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        limit,
+    );
+    assert!(graph.unparsed.is_empty());
+    assert_eq!(graph.files.len(), files.len());
+    assert_eq!(
+        edges(&graph)
+            .iter()
+            .map(|edge| edge.file)
+            .collect::<Vec<_>>(),
+        (1..files.len()).collect::<Vec<_>>()
+    );
+    assert_eq!(graph.uses.values().next().unwrap()[0].file, 2);
+    assert_eq!(graph.long_use_holders.values().sum::<usize>(), 1);
+    assert!(graph.long_holders.is_empty());
+    assert_eq!(
+        (
+            graph.use_rows_extracted_max_file,
+            graph.use_rows_extracted_total,
+            graph.use_rows_retained
+        ),
+        (2, 4, 1)
+    );
+    assert_class_a_cut(&graph, &files, "use_edge_cap", 1);
+
+    use super::super::walk;
+    let walk_limit = walk::Limits {
+        edges: files.len() - 1,
+        ..walk::Limits::default()
+    };
+    let impact = walk::impact(&graph, seeds, 1, walk_limit);
+    let called: Vec<_> = impact.hops[0]
+        .edges
+        .iter()
+        .filter(|site| site.edge.role == EdgeRole::Call)
+        .map(|site| site.edge.file)
+        .collect();
+    assert_eq!(called, (1..files.len()).collect::<Vec<_>>());
+}
+
+fn assert_class_a_cut(graph: &Graph, files: &[(&str, &str)], reason: &str, expected: usize) {
+    use super::super::{complete, walk};
+    let walk = walk::callers(graph, "target", 1, walk::Limits::default()).unwrap();
+    let check = complete::check(graph, &walk, complete::Limits::default(), |i| {
+        Read::Text(files[i].1.to_owned())
+    });
+    assert!(!check.complete);
+    let row = &check.rows[reason];
+    assert_eq!((row.files, row.matched), (expected, expected));
 }
 
 #[test]
@@ -237,7 +467,7 @@ fn phase_b_detects_equal_length_changes_by_digest_and_rejects_failed_reads() {
                 _ => Read::Text("fn f() { target(); }".to_owned()),
             }
         },
-        QueryNames::callers("target"),
+        Extract::Calls(QueryNames::callers("target")),
         limits(),
         &pool(2),
     );
@@ -314,7 +544,7 @@ fn in_flight_and_buffered_files_share_32_record_slots() {
     let graph = build(
         &paths,
         &|_| Read::Text(TWO_CALLS.to_owned()),
-        QueryNames::callers("target"),
+        Extract::Calls(QueryNames::callers("target")),
         limit,
         &pool(2),
     );
@@ -350,7 +580,7 @@ fn a_later_file_can_finish_first_but_edges_merge_in_path_order() {
                 job,
                 paths[job.file.index],
                 &|_| Read::Text(TWO_CALLS.to_owned()),
-                QueryNames::callers("target"),
+                Extract::Calls(QueryNames::callers("target")),
                 limit,
             )
         },
@@ -407,7 +637,7 @@ fn sequential_build(
             job,
             paths[job.file.index],
             &|n| Read::Text(files[n].to_owned()),
-            names,
+            Extract::Calls(names),
             limit,
         );
         graph.bytes_read_2 += bytes;
@@ -421,7 +651,7 @@ fn sequential_build(
             _ if cut => graph.unparsed.push((job.file, Reason::EdgeCap)),
             Ok(task) if kept + task.calls() <= limit.edges_total => {
                 kept += task.calls();
-                keep(&mut graph, job, task, &mut interned);
+                keep(&mut graph, job, task, None, &mut interned).unwrap();
             }
             Ok(_) => {
                 cut = true;
@@ -495,7 +725,7 @@ fn window_graph_bytes_equal_a_sequential_path_order_build_with_and_without_cut()
             let graph = build(
                 &paths,
                 &|i| Read::Text(files[i].to_owned()),
-                names,
+                Extract::Calls(names),
                 limit,
                 &pool(threads),
             );
@@ -535,7 +765,7 @@ fn a_failed_parse_does_not_admit_edges() {
         "{}",
         Language::Json,
         "json",
-        QueryNames::callers("target"),
+        Extract::Calls(QueryNames::callers("target")),
         limits(),
     )
     .err();

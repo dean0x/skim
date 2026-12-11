@@ -96,7 +96,7 @@ fn only_code_candidates_are_read_and_both_count_identities_hold() {
     let graph = build::build(
         &paths,
         &|i| source.read(i),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         Limits {
             calls_per_file: 1,
             parse_files: 4,
@@ -104,6 +104,7 @@ fn only_code_candidates_are_read_and_both_count_identities_hold() {
             per_file_parse_cap: 64,
             edges_total: 4,
             name_bytes: 6,
+            ..Limits::default()
         },
         &pool,
     );
@@ -138,7 +139,7 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     let graph = build::build(
         &source.paths(),
         &|i| source.read(i),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         Limits {
             parse_files: 0,
             ..Limits::default()
@@ -147,7 +148,7 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     );
     fs::remove_file(path).unwrap();
     assert_eq!(source.read(0), Read::LeftOut(LeftOut::Vanished));
-    let walk = walk::callers(&graph, "target", 1, walk::Limits::default());
+    let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
         source.read(i)
     });
@@ -167,7 +168,7 @@ fn usage_read_checks_the_stamp_through_the_real_contained_reader() {
     let graph = build::build(
         &source.paths(),
         &|i| source.read(i),
-        build::QueryNames::callers("target"),
+        build::Extract::Calls(build::QueryNames::callers("target")),
         Limits::default(),
         &pool(),
     );

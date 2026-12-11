@@ -658,3 +658,58 @@ id = "zod-U10"
 query = "ZodEnumDef"
 def = { path = "packages/zod/src/v3/types.ts", line = 4049, first_line = 4049, end_line = 4052 }
 origin = "curated"
+
+# Freeze record: zod-I01.
+[[graph]]
+id = "zod-G11"
+op = "impact"
+query = "getEnumValues"
+depth = 1
+complete = false
+exit = 0
+sites = [
+    { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 15, column = 9, name = "getEnumValues", role = "import", macro_argument = false },
+    { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 156, column = 17, name = "getEnumValues", role = "call", macro_argument = false, holder = { name = "enumProcessor", first_line = 154, last_line = 161 } },
+    { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 3223, column = 22, name = "getEnumValues", role = "call", macro_argument = false, holder = { name = "$ZodEnum", first_line = 3220, last_line = 3248 } },
+]
+files = { "packages/zod/src/v4/core/json-schema-processors.ts" = "source", "packages/zod/src/v4/core/schemas.ts" = "source" }
+callers = []
+
+# Freeze record: zod-I02; zod-G02.
+[[graph]]
+id = "zod-G12"
+op = "impact"
+query = "getEnumValues"
+depth = 2
+complete = false
+exit = 0
+sites = [
+    { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 15, column = 9, name = "getEnumValues", role = "import", macro_argument = false },
+    { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 156, column = 17, name = "getEnumValues", role = "call", macro_argument = false, holder = { name = "enumProcessor", first_line = 154, last_line = 161 } },
+    { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 3223, column = 22, name = "getEnumValues", role = "call", macro_argument = false, holder = { name = "$ZodEnum", first_line = 3220, last_line = 3248 } },
+]
+files = { "packages/zod/src/v4/classic/schemas.ts" = "source", "packages/zod/src/v4/core/json-schema-processors.ts" = "source", "packages/zod/src/v4/core/schemas.ts" = "source" }
+callers = [
+    { hop = 1, path = "packages/zod/src/v4/core/json-schema-processors.ts", line = 156, column = 17, callee = "getEnumValues", family = "javascript", namespace = "fn" },
+    { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 3223, column = 22, callee = "getEnumValues", family = "javascript", namespace = "fn" },
+    { hop = 2, path = "packages/zod/src/v4/classic/schemas.ts", line = 1934, column = 66, callee = "enumProcessor", family = "javascript", namespace = "fn" },
+]
+
+# Freeze record: zod-I03; zod-G04 (clash).
+[[graph]]
+id = "zod-G13"
+op = "impact"
+query = "mergeValues"
+depth = 1
+complete = false
+exit = 0
+sites = [
+    { hop = 1, path = "packages/zod/src/v3/types.ts", line = 3253, column = 26, name = "mergeValues", role = "call", macro_argument = false, holder = { name = "mergeValues", first_line = 3241, last_line = 3285 } },
+    { hop = 1, path = "packages/zod/src/v3/types.ts", line = 3270, column = 26, name = "mergeValues", role = "call", macro_argument = false, holder = { name = "mergeValues", first_line = 3241, last_line = 3285 } },
+    { hop = 1, path = "packages/zod/src/v3/types.ts", line = 3302, column = 21, name = "mergeValues", role = "call", macro_argument = false, holder = { name = "_parse", first_line = 3292, last_line = 3345 } },
+    { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2514, column = 26, name = "mergeValues", role = "call", macro_argument = false, holder = { name = "mergeValues", first_line = 2495, last_line = 2551 } },
+    { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2535, column = 26, name = "mergeValues", role = "call", macro_argument = false, holder = { name = "mergeValues", first_line = 2495, last_line = 2551 } },
+    { hop = 1, path = "packages/zod/src/v4/core/schemas.ts", line = 2589, column = 17, name = "mergeValues", role = "call", macro_argument = false, holder = { name = "handleIntersectionResults", first_line = 2553, last_line = 2597 } },
+]
+files = { "packages/zod/src/v3/types.ts" = "source", "packages/zod/src/v4/core/schemas.ts" = "source" }
+callers = []

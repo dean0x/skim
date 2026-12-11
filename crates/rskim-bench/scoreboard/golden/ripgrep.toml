@@ -652,3 +652,55 @@ id = "ripgrep-U10"
 query = "new_regex"
 def = { path = "crates/globset/src/lib.rs", line = 271, first_line = 271, end_line = 285 }
 origin = "curated"
+
+# Freeze record: ripgrep-I01.
+[[graph]]
+id = "ripgrep-G11"
+op = "impact"
+query = "replace_with_captures_in_context"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "crates/printer/src/util.rs", line = 86, column = 12, name = "replace_with_captures_in_context", role = "call", macro_argument = false, holder = { name = "replace_all", first_line = 51, last_line = 109 } },
+]
+files = { "crates/printer/src/util.rs" = "source" }
+callers = []
+
+# Freeze record: ripgrep-I02; ripgrep-G03.
+[[graph]]
+id = "ripgrep-G12"
+op = "impact"
+query = "replace_with_captures_in_context"
+depth = 2
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "crates/printer/src/util.rs", line = 86, column = 12, name = "replace_with_captures_in_context", role = "call", macro_argument = false, holder = { name = "replace_all", first_line = 51, last_line = 109 } },
+]
+files = { "crates/printer/src/json.rs" = "source", "crates/printer/src/standard.rs" = "source", "crates/printer/src/util.rs" = "source" }
+callers = [
+    { hop = 1, path = "crates/printer/src/util.rs", line = 86, column = 12, callee = "replace_with_captures_in_context", family = "rust", namespace = "fn" },
+    { hop = 2, path = "crates/printer/src/json.rs", line = 696, column = 26, callee = "replace_all", family = "rust", namespace = "fn" },
+    { hop = 2, path = "crates/printer/src/standard.rs", line = 751, column = 26, callee = "replace_all", family = "rust", namespace = "fn" },
+]
+
+# Freeze record: ripgrep-I03; ripgrep-G04 (clash, depth 1 only).
+[[graph]]
+id = "ripgrep-G13"
+op = "impact"
+query = "trim_ascii_prefix"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 26, column = 33, name = "trim_ascii_prefix", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 1053, column = 17, name = "trim_ascii_prefix", role = "call", macro_argument = false, holder = { name = "sink_slow_multi_line", first_line = 1029, last_line = 1062 } },
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 1075, column = 17, name = "trim_ascii_prefix", role = "call", macro_argument = false, holder = { name = "sink_slow_multi_line_only_matching", first_line = 1064, last_line = 1113 } },
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 1137, column = 21, name = "trim_ascii_prefix", role = "call", macro_argument = false, holder = { name = "sink_slow_multi_per_match", first_line = 1115, last_line = 1170 } },
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 1198, column = 24, name = "trim_ascii_prefix", role = "call", macro_argument = false, holder = { name = "write_line", first_line = 1192, last_line = 1217 } },
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 1231, column = 13, name = "trim_ascii_prefix", role = "call", macro_argument = false, holder = { name = "write_colored_line", first_line = 1219, last_line = 1239 } },
+    { hop = 1, path = "crates/printer/src/standard.rs", line = 1587, column = 17, name = "trim_ascii_prefix", role = "call", macro_argument = false, holder = { name = "trim_ascii_prefix", first_line = 1582, last_line = 1588 } },
+]
+files = { "crates/printer/src/standard.rs" = "source" }
+callers = []
