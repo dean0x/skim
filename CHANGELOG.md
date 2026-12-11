@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-11
+
 ### Changed
 
 - `skim stats` shows the dashboard by default. By Command merges rows with the same label. Use `--ledger` for the net token ledger (#692).
