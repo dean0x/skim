@@ -535,6 +535,60 @@ fn impact_escapes_controls_in_paths_and_holder_names() {
 }
 
 #[test]
+fn impact_path_echoes_the_matched_candidate_with_path_quoting() {
+    let repo = SearchRepo::new();
+    let path = "a\u{202e}.rs";
+    repo.write(&format!("sub/{path}"), "fn seed() {}\n");
+    repo.write("sub/use.rs", "fn run() { seed(); }\n");
+    repo.write("outside.rs", "fn outside() { seed(); }\n");
+    let arg = format!("./{path}");
+    let run = repo.graph(&["impact", &arg, "--root=sub", "--json"]);
+    assert_eq!(run.stderr, "");
+    assert!(!run.stdout.contains('\u{202e}'));
+    let value = run.json(0);
+    assert_eq!(value["query"]["path"], r#""a\342\200\256.rs""#);
+    assert_eq!(value["query"]["path_lossy"], false);
+    assert_eq!(paths(&value), ["use.rs"]);
+}
+
+#[test]
+fn impact_path_failures_report_only_a_quoted_error_and_the_read_reason() {
+    let repo = SearchRepo::new();
+    repo.write("sub/ok.rs", "fn seed() {}\n");
+    repo.write("notes.txt", "notes");
+    repo.write("binary.rs", b"\0binary");
+    repo.write("invalid.rs", b"\xff");
+    repo.write("large.rs", vec![b'x'; (5 << 20) + 1]);
+    repo.write("parse.rs", vec![b'x'; (1 << 20) + 1]);
+    let long_path = format!("{}.rs", "p".repeat(4094));
+    for (arg, quoted, reason) in [
+        ("./sub", "./sub", "not in the graph universe"),
+        ("/sub/ok.rs", "/sub/ok.rs", "invalid root-relative PATH"),
+        (
+            "sub/../sub/ok.rs",
+            "sub/../sub/ok.rs",
+            "invalid root-relative PATH",
+        ),
+        (
+            "a\n\u{1b}\u{202e}.rs",
+            r#""a\n\033\342\200\256.rs""#,
+            "invalid root-relative PATH",
+        ),
+        ("./notes.txt", "./notes.txt", "not a code candidate"),
+        ("binary.rs", "binary.rs", "left out: binary"),
+        ("invalid.rs", "invalid.rs", "left out: not_utf8"),
+        ("large.rs", "large.rs", "left out: too_large"),
+        ("parse.rs", "parse.rs", "seed scan failed: parse_cap"),
+        (&long_path, &long_path, "PATH exceeds the 4096-byte limit"),
+    ] {
+        let run = repo.graph(&["impact", "--json", "--", arg]);
+        let error = format!("impact PATH {quoted}: {reason}");
+        assert_eq!(run.json(2), json!({"error":error}), "{reason}");
+        assert_eq!(run.stderr, format!("skim graph: {error}\n"));
+    }
+}
+
+#[test]
 fn user_arguments_cannot_add_lines_or_control_bytes_to_diagnostics() {
     let repo = SearchRepo::new();
     let control = "\n\u{1b}[2J\r\u{202e}\u{7f}";

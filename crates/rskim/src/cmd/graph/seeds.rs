@@ -74,6 +74,15 @@ pub(super) enum SeedScanState {
     Partial,
 }
 
+impl SeedScanState {
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Partial => "partial",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SeedLoss {
     pub(super) demand: usize,
@@ -102,7 +111,6 @@ impl SeedLoss {
 
 impl SeedScan {
     /// Consume the scan to make the one set used for extraction and the walk.
-    #[cfg_attr(not(test), expect(dead_code, reason = "PATH dispatch lands in C21"))]
     #[must_use]
     pub(super) fn select(self) -> (SeedSet, SeedLoss) {
         let (set, counts) = SeedSet::select(self.names, MAX_SEEDS);
@@ -113,10 +121,7 @@ impl SeedScan {
             ..counts
         };
         debug_line(|| {
-            let state = match loss.scan_state() {
-                SeedScanState::Verified => "verified",
-                SeedScanState::Partial => "partial",
-            };
+            let state = loss.scan_state().key();
             format!(
                 "seed_bytes={} seed_demand={} seed_kept={} seed_cut={} seed_long={} seed_scan_state={state}",
                 self.stamp.len, loss.demand, loss.kept, loss.cut, loss.long,
@@ -127,7 +132,6 @@ impl SeedScan {
 }
 
 /// Read a listed code candidate and keep only bounded names and scan evidence.
-#[cfg_attr(not(test), expect(dead_code, reason = "PATH dispatch lands in C21"))]
 pub(super) fn seeds(source: &GraphSource, index: usize) -> Result<SeedScan, TargetMiss> {
     let path = source.path(index).ok_or(TargetMiss::NotInUniverse)?;
     let text = match source.read(index) {

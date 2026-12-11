@@ -19,7 +19,6 @@ pub(super) const COMPLETE_RULE: &str = concat!(
     "Other files and universe left-out files are outside complete."
 );
 
-#[cfg_attr(not(test), expect(dead_code, reason = "PATH help lands in C21"))]
 pub(super) const IMPACT_PATH_RULE: &str = concat!(
     "For impact PATH, complete is also false when the seed set of PATH is not verified: ",
     "the seed bound cuts a seed, a seed name above 256 bytes is dropped, the declaration scan of PATH is truncated or has a syntax error, ",
@@ -44,9 +43,15 @@ pub(super) struct CallerFlags<'a> {
     pub(super) json: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Target<'a> {
+    Name(&'a str),
+    Path(&'a str),
+}
+
 #[derive(Debug)]
 pub(super) struct ImpactFlags<'a> {
-    pub(super) name: &'a str,
+    pub(super) target: Target<'a>,
     pub(super) depth: usize,
     pub(super) limit: usize,
     pub(super) offset: u32,
@@ -96,13 +101,13 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
     while let Some(arg) = args.next() {
         if !flags_open || !arg.starts_with('-') {
             match (op, first, second) {
-                (Operation::Impact, None, _) => first = Some(parse_impact_name(arg)?),
+                (Operation::Impact, None, _) => first = Some(arg),
                 (_, None, _) => first = Some(parse_name(arg)?),
                 (Operation::Callers, _, _) => {
                     return Err(UsageError::new("callers takes one NAME"));
                 }
                 (Operation::Impact, _, _) => {
-                    return Err(UsageError::new("impact takes one NAME"));
+                    return Err(UsageError::new("impact takes one NAME or PATH"));
                 }
                 (Operation::Path, _, None) => second = Some(parse_name(arg)?),
                 (Operation::Path, _, Some(_)) => {
@@ -160,7 +165,9 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
             json,
         })),
         Operation::Impact => Ok(Action::Impact(ImpactFlags {
-            name: first.ok_or_else(|| UsageError::new("impact needs one NAME"))?,
+            target: parse_impact_target(
+                first.ok_or_else(|| UsageError::new("impact needs one NAME or PATH"))?,
+            )?,
             depth,
             limit,
             offset,
@@ -202,16 +209,16 @@ fn parse_name(name: &str) -> Result<&str, UsageError> {
     Ok(name)
 }
 
-fn parse_impact_name(name: &str) -> Result<&str, UsageError> {
-    if !is_bare_identifier(name) {
-        return parse_name(name);
+fn parse_impact_target(arg: &str) -> Result<Target<'_>, UsageError> {
+    if arg.starts_with("./") || !is_bare_identifier(arg) {
+        return Ok(Target::Path(arg));
     }
-    if name.len() > MAX_NAME_BYTES {
+    if arg.len() > MAX_NAME_BYTES {
         return Err(UsageError::new(format!(
             "NAME exceeds the {MAX_NAME_BYTES}-byte limit"
         )));
     }
-    Ok(name)
+    Ok(Target::Name(arg))
 }
 
 pub(super) fn help_text() -> String {
@@ -222,7 +229,7 @@ skim graph — Find calls and uses by name
 
 USAGE:
     skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
-    skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+    skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
     skim graph path A B [--json] [--root DIR]
     skim graph -h | --help
 
@@ -252,6 +259,14 @@ Universe left-out files are counted separately.
 
 IMPACT:
     skim graph impact target --depth 2
+    skim graph impact src/lib.rs --depth 2
+    A bare identifier selects NAME. Other arguments select PATH.
+    PATH is UTF-8 text relative to the graph root. Use ./ to force PATH.
+    Use -- before a PATH that starts with a dash.
+    PATH selects top-level declarations in one listed code file.
+    Barrel re-exports, anonymous default exports and members are not seeds.
+    Run impact NAME for a member.
+    PATH impact does not list the files that import PATH.
     Two symbols with the same name both count.
     Only callable holders start the next hop.
     The walk stops at file scope, variable initializers and class or struct bodies.
@@ -264,6 +279,7 @@ IMPACT:
 
 Read complete in the JSON; the text view prints it as the last stdout line.
 {COMPLETE_RULE}
+{IMPACT_PATH_RULE}
 A use cut also makes complete false. Skim re-reads the affected file for the coverage report. If the file also has a syntax error, Skim reads it once and reports both reasons.
 A re-read checks at most {MAX_REREAD_CANDIDATES_PER_FILE} overlap candidates per file.
 Above that bound, Skim counts the file as a match and reports the file count.

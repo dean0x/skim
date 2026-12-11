@@ -736,14 +736,20 @@ fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
         |_| unreachable!(),
     );
     let flags = ImpactFlags {
-        name: "target",
+        target: super::super::args::Target::Name("target"),
         depth: 1,
         limit,
         offset: 0,
         root: None,
         json: false,
     };
-    let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(paths));
+    let report = Report::new(
+        View::Impact(&flags, ImpactTarget::Name("target")),
+        &graph,
+        walk,
+        &check,
+        context(paths),
+    );
     collect(&report, |i| Read::Text(sources[i].into())).0
 }
 
@@ -803,14 +809,20 @@ fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
             |_| unreachable!(),
         );
         let flags = ImpactFlags {
-            name: "target",
+            target: super::super::args::Target::Name("target"),
             depth: 1,
             limit: 1,
             offset: 0,
             root: None,
             json,
         };
-        let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(&paths));
+        let report = Report::new(
+            View::Impact(&flags, ImpactTarget::Name("target")),
+            &graph,
+            walk,
+            &check,
+            context(&paths),
+        );
         collect(&report, |_| Read::Text(source.into())).0
     };
     let quoted = r#""src/a\033\377.rs""#;

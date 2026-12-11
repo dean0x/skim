@@ -242,7 +242,6 @@ pub(super) struct UseQuery<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum ImpactMode {
     Name,
-    #[cfg_attr(not(test), expect(dead_code, reason = "PATH dispatch lands in C21"))]
     Path(TargetFile),
 }
 

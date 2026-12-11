@@ -51,9 +51,25 @@ pub(super) enum TargetMiss {
 
 const MAX_TARGET_PATH_BYTES: usize = 4_096;
 
+impl TargetMiss {
+    pub(super) fn usage_error(&self, arg: &str) -> UsageError {
+        let reason = match self {
+            Self::PathTooLong => format!("PATH exceeds the {MAX_TARGET_PATH_BYTES}-byte limit"),
+            Self::InvalidPath => "invalid root-relative PATH".into(),
+            Self::NotCode => "not a code candidate".into(),
+            Self::NotInUniverse => "not in the graph universe".into(),
+            Self::Read(reason) => format!("left out: {}", reason.key()),
+            Self::Parse(reason) => format!("seed scan failed: {}", reason.key()),
+        };
+        UsageError::new(format!(
+            "impact PATH {}: {reason}",
+            quote_path(Path::new(arg))
+        ))
+    }
+}
+
 impl GraphSource {
     /// Match one listed spelling, with no filesystem operation on the argument.
-    #[cfg_attr(not(test), expect(dead_code, reason = "PATH dispatch lands in C21"))]
     pub(super) fn target(&self, arg: &str) -> Result<usize, TargetMiss> {
         if arg.len() > MAX_TARGET_PATH_BYTES {
             return Err(TargetMiss::PathTooLong);

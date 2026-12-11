@@ -1136,13 +1136,133 @@ fn impact_name_reports_complete_misses_and_incomplete_hits_or_misses() {
 }
 
 #[test]
+fn impact_path_lists_uses_from_other_files_of_the_same_family() {
+    let repo = SearchRepo::new();
+    let target = "export function seed() { seed(); }\n";
+    repo.write("-target.ts", target);
+    repo.write(
+        "tests/use.js",
+        "import { seed } from './target';\nfunction run() { seed(); }\n",
+    );
+    repo.write("other.py", "seed()\n");
+    let text = repo.graph(&["impact", "--", "-target.ts"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert_eq!(
+        text.lines(),
+        [
+            "hop 1:",
+            "tests/use.js:1: [file scope] (import) import { seed } from './target';",
+            "tests/use.js:2: [run] (call) function run() { seed(); }",
+            "files:",
+            "tests/use.js [test]: call 1, ref 0, import 1; holders 1",
+            "complete: true",
+        ]
+    );
+    let page = repo
+        .graph(&[
+            "impact",
+            "--json",
+            "--limit=1",
+            "--offset=1",
+            "--",
+            "-target.ts",
+        ])
+        .json(0);
+    assert_eq!(
+        (page["version"].as_u64(), page["op"].as_str()),
+        (Some(1), Some("impact"))
+    );
+    assert_eq!(
+        page["query"],
+        json!({
+            "path":"-target.ts", "path_lossy":false,"depth":1,"limit":1,"offset":1,
+            "seed_demand":1,"seed_kept":1,"seed_cut":0,"seed_long":0,"seed_scan":"verified"
+        })
+    );
+    assert_eq!(page["seeds"], json!(["seed"]));
+    assert_eq!(page["parse"]["seed_bytes"], target.len());
+    assert_eq!(
+        page["edges"],
+        json!([{
+            "hop":1,"path":"tests/use.js","path_lossy":false,"line":2,"column":17,
+            "holder":{"name":"run","first_line":2,"callable":true},"callee":"seed",
+            "family":"javascript","namespace":"fn","kind":"name_only","definition":null,
+            "name_only":true,"back_edge":false,"role":"call",
+            "text":"function run() { seed(); }","truncated_bytes":0,"text_reason":null
+        }])
+    );
+    assert_eq!(
+        page["files"],
+        json!([
+            {"path":"tests/use.js","path_lossy":false,"file_kind":"test","call":1,"ref":0,"import":1,"holders":1}
+        ])
+    );
+    assert_eq!(page["complete"], true);
+}
+
+#[test]
+fn impact_path_reports_a_verified_empty_scan_after_the_build() {
+    let repo = SearchRepo::new();
+    let target = "export { seed } from './use';\nexport default function () {}\n";
+    repo.write("empty.ts", target);
+    repo.write("use.ts", "export function seed() {}\n");
+    let run = repo.graph(&["impact", "./empty.ts", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["complete"], true);
+    assert_eq!(
+        value["query"],
+        json!({
+            "path":"empty.ts","path_lossy":false,"depth":1,"limit":100,"offset":0,
+            "seed_demand":0,"seed_kept":0,"seed_cut":0,"seed_long":0,"seed_scan":"verified"
+        })
+    );
+    assert_eq!(value["parse"]["seed_bytes"], target.len());
+    assert_eq!(value["parse"]["files"], 2);
+    for key in ["seeds", "edges", "files"] {
+        assert_eq!(value[key], json!([]), "{key}");
+    }
+    assert_eq!(
+        value["notices"],
+        json!(["0 top-level declarations in empty.ts"])
+    );
+    assert_eq!(
+        run.stderr,
+        "skim graph: 0 top-level declarations in empty.ts\n"
+    );
+}
+
+#[test]
+fn impact_path_reports_a_partial_empty_scan_with_the_coverage_marker() {
+    let repo = SearchRepo::new();
+    repo.write("broken.rs", "}\n");
+    let run = repo.graph(&["impact", "broken.rs", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["complete"], false);
+    assert_eq!(
+        value["query"],
+        json!({
+            "path":"broken.rs","path_lossy":false,"depth":1,"limit":100,"offset":0,
+            "seed_demand":0,"seed_kept":0,"seed_cut":0,"seed_long":0,"seed_scan":"partial"
+        })
+    );
+    assert_eq!(value["parse"]["seed_bytes"], 2);
+    assert_eq!(value["parse"]["syntax_error"], 1);
+    for key in ["seeds", "edges", "files"] {
+        assert_eq!(value[key], json!([]), "{key}");
+    }
+    let notice = "coverage: complete false; syntax_error: 1 file, 0 matched; seed loss: declaration scan has a syntax error — use --root to narrow the graph";
+    assert_eq!(value["notices"], json!([notice]));
+    assert_eq!(run.stderr, format!("skim graph: {notice}\n"));
+}
+
+#[test]
 fn impact_usage_errors_keep_the_graph_prefix_and_json_shape() {
     let repo = SearchRepo::new();
     for (args, expected) in [
-        (&["impact", "--json"][..], "impact needs one NAME"),
+        (&["impact", "--json"][..], "impact needs one NAME or PATH"),
         (
             &["impact", "--json", "one", "two"][..],
-            "impact takes one NAME",
+            "impact takes one NAME or PATH",
         ),
         (
             &["impact", "one", "--wat", "--json"][..],
