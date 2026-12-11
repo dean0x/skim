@@ -451,8 +451,8 @@ FILE CARDS:
     Cards show commits, owners (only with 2 or more authors), co-change
     partners with 3 or more shared commits (tests first, then by
     confidence; see CONFIDENCE), and fix commits from history, newest
-    first. A file outside the window prints
-    \"not in history window\". --insights <FILE> prints the same card.
+    first. A file outside the window prints \"not in history window\".
+    --insights <FILE> prints the same card.
     ./x, an absolute path and a path relative to the current folder give
     the same card. The card comes from the git repository that holds the
     file. If the current folder is outside that repository, --path is
