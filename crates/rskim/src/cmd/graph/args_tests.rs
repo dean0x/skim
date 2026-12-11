@@ -236,6 +236,10 @@ fn graph_docs_keep_the_exact_complete_rule() {
             .unwrap_or_else(|err| panic!("cannot read {path}: {err}"));
         let text = doc.lines().collect::<Vec<_>>().join(" ");
         assert!(text.contains(COMPLETE_RULE), "{path} changed COMPLETE_RULE");
+        assert!(
+            text.contains(IMPACT_PATH_RULE),
+            "{path} changed IMPACT_PATH_RULE"
+        );
     }
 }
 
