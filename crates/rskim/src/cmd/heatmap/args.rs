@@ -409,6 +409,19 @@ SECTIONS (--detail names):
     modules      Encapsulation of each crate, package (Cargo.toml, package.json) or top folder
     bus-factor   Files with one dominant author (more than 80% of commits)
 
+CONFIDENCE:
+    The confidence of file A with file B is the weighted share of the
+    commits of A that also touch B. A commit with N files has the weight
+    1/sqrt(N), so a small commit counts more than a large one.
+    Commits with more than 50 files after excludes count nowhere. They
+    are not in the share and not in the shared commits.
+    Shared commits is the plain count of the other commits of A that
+    touch B. Thus 6 shared commits of 10 can give a confidence above or
+    below 60%.
+    A card shows the confidence from its own file to each partner.
+    A coupling row (A <-> B) shows the higher confidence of the two
+    directions.
+
 CAPS (--top N replaces each of them):
     Default view     hotspots 10, coupling 5, fix risk 5
     --detail X       25 rows of X, then one \"N more (raise --top)\" line
@@ -441,9 +454,11 @@ NON-CODE PATHS (--include-docs keeps them):
 FILE CARDS:
     skim heatmap <FILE>... prints one card per valid file, up to the cap.
     Cards show commits, owners (only with 2 or more authors), co-change
-    partners with 3 or more shared commits (tests first), and fix commits
-    from history, newest first. A file outside the window prints
-    \"not in history window\". --insights <FILE> prints the same card.
+    partners with 3 or more shared commits and a confidence at or above
+    --coupling-threshold (tests first, then by confidence; see
+    CONFIDENCE), and fix commits from history, newest first.
+    A file outside the window prints \"not in history window\".
+    --insights <FILE> prints the same card.
     ./x, an absolute path and a path relative to the current folder give
     the same card. The card comes from the git repository that holds the
     file. If the current folder is outside that repository, --path is
@@ -527,6 +542,14 @@ pub(super) fn print_help() {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn test_help_confidence_names_the_large_commit_cap() {
+        use crate::cmd::heatmap::noise::COUPLING_MAX_FILES;
+        let rule = format!("more than {COUPLING_MAX_FILES} files after excludes count nowhere");
+        assert!(HELP.contains(&rule), "help must state the cap: {rule}");
+        assert!(HELP.contains("1/sqrt(N)"));
+    }
 
     #[test]
     fn test_help_names_map_and_token_budget() {
