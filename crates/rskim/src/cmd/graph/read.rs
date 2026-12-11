@@ -1,13 +1,13 @@
 //! Own the graph universe and all reads of its source files.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rskim_core::Language;
 
 use super::super::search::args::UsageError;
 use super::super::search::gitdir::{RootRules, RootWords, resolve_scan_root};
-use super::super::search::roles::has_call_grammar;
+use super::super::search::roles::{Unlabelled, has_call_grammar};
 use super::super::search::scan::{LINE_WIDTH_CAP, clip_line, digest};
 use super::super::search::universe::{
     Candidate, Containment, LeftOut, LeftOutCounts, Read, list_universe_with,
@@ -29,6 +29,9 @@ const GRAPH_ROOT_WORDS: RootWords = RootWords {
 #[derive(Debug)]
 pub(super) struct GraphSource {
     code: Vec<Candidate>,
+    // Keep only the listed paths so a target can distinguish a non-code file
+    // from a folder or an absent file without probing the path.
+    non_code: Vec<PathBuf>,
     containment: Containment,
     pub(super) notice: Option<String>,
     pub(super) candidates: usize,
@@ -36,7 +39,71 @@ pub(super) struct GraphSource {
     pub(super) left_out: LeftOutCounts,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TargetMiss {
+    PathTooLong,
+    InvalidPath,
+    NotCode,
+    NotInUniverse,
+    Read(LeftOut),
+    Parse(Unlabelled),
+}
+
+const MAX_TARGET_PATH_BYTES: usize = 4_096;
+
+impl TargetMiss {
+    pub(super) fn usage_error(&self, arg: &str) -> UsageError {
+        let reason = match self {
+            Self::PathTooLong => format!("PATH exceeds the {MAX_TARGET_PATH_BYTES}-byte limit"),
+            Self::InvalidPath => "invalid root-relative PATH".into(),
+            Self::NotCode => "not a code candidate".into(),
+            Self::NotInUniverse => "not in the graph universe".into(),
+            Self::Read(reason) => format!("left out: {}", reason.key()),
+            Self::Parse(reason) => format!("seed scan failed: {}", reason.key()),
+        };
+        UsageError::new(format!(
+            "impact PATH {}: {reason}",
+            quote_path(Path::new(arg))
+        ))
+    }
+}
+
 impl GraphSource {
+    /// Match one listed spelling, with no filesystem operation on the argument.
+    pub(super) fn target(&self, arg: &str) -> Result<usize, TargetMiss> {
+        if arg.len() > MAX_TARGET_PATH_BYTES {
+            return Err(TargetMiss::PathTooLong);
+        }
+        let path = Path::new(arg.strip_prefix("./").unwrap_or(arg));
+        if arg.chars().any(char::is_control)
+            || path.components().any(|component| {
+                matches!(
+                    component,
+                    Component::Prefix(_) | Component::RootDir | Component::ParentDir
+                )
+            })
+        {
+            return Err(TargetMiss::InvalidPath);
+        }
+        // Path order ignores redundant separators and dots. Also require the
+        // original bytes to match; the only accepted alias is one leading ./.
+        if let Ok(index) = self
+            .code
+            .binary_search_by(|candidate| candidate.rel.as_path().cmp(path))
+            && self.code[index].rel.as_os_str() == path.as_os_str()
+        {
+            return Ok(index);
+        }
+        if self
+            .non_code
+            .binary_search_by(|candidate| candidate.as_path().cmp(path))
+            .is_ok_and(|index| self.non_code[index].as_os_str() == path.as_os_str())
+        {
+            return Err(TargetMiss::NotCode);
+        }
+        Err(TargetMiss::NotInUniverse)
+    }
+
     pub(super) fn open(
         explicit: Option<&Path>,
         pool: &rayon::ThreadPool,
@@ -54,28 +121,39 @@ impl GraphSource {
         pool: &rayon::ThreadPool,
     ) -> Result<Self, UsageError> {
         let root = resolve_scan_root(explicit, cwd, rules, &GRAPH_ROOT_WORDS)?;
-        let mut listing = list_universe_with(&root.path, rules)
+        let listing = list_universe_with(&root.path, rules)
             .map_err(|error| UsageError::new(error.to_string()))?;
         let candidates = listing.candidates.len();
-        // Use the extension only. A shebang does not admit a file.
-        listing
-            .candidates
-            .retain(|candidate| Language::from_path(&candidate.rel).is_some_and(has_call_grammar));
-        let containment =
-            Containment::new(&root.path, &listing.candidates, pool).map_err(|error| {
-                UsageError::new(format!(
-                    "cannot open root {}: {error}",
-                    quote_path(&root.path)
-                ))
-            })?;
+        // Use the extension only. A shebang does not admit a file. Both
+        // partitions keep the listing's path order.
+        let mut code = listing.candidates;
+        let non_code: Vec<_> = code
+            .extract_if(.., |candidate| {
+                !Language::from_path(&candidate.rel).is_some_and(has_call_grammar)
+            })
+            .map(|candidate| candidate.rel)
+            .collect();
+        let containment = Containment::new(&root.path, &code, pool).map_err(|error| {
+            UsageError::new(format!(
+                "cannot open root {}: {error}",
+                quote_path(&root.path)
+            ))
+        })?;
         Ok(Self {
-            not_code: candidates - listing.candidates.len(),
-            code: listing.candidates,
+            not_code: non_code.len(),
+            code,
+            non_code,
             containment,
             notice: root.notice,
             candidates,
             left_out: listing.left_out,
         })
+    }
+
+    pub(super) fn path(&self, index: usize) -> Option<&Path> {
+        self.code
+            .get(index)
+            .map(|candidate| candidate.rel.as_path())
     }
 
     pub(super) fn paths(&self) -> Vec<&Path> {

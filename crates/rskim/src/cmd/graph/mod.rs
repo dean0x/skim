@@ -26,22 +26,81 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
     Ok(match args::parse_flags(argv) {
         Ok(args::Action::Help) => print_help(),
         Ok(args::Action::Callers(flags)) => run_query(Query::Callers(&flags)),
-        Ok(args::Action::Impact(flags)) => match seeds::SeedSet::from_query(flags.name) {
-            Ok(seeds) => run_query(Query::Impact(&flags, seeds)),
-            Err(error) => fail(error.message(), flags.json),
-        },
+        Ok(args::Action::Impact(flags)) => run_query(Query::Impact(&flags, flags.target)),
         Ok(args::Action::Path(flags)) => run_query(Query::Path(&flags)),
         Err(error) => fail(error.message(), wants_json(argv)),
     })
 }
 
-enum Query<'a> {
+enum Query<'a, I> {
     Callers(&'a args::CallerFlags<'a>),
-    Impact(&'a args::ImpactFlags<'a>, seeds::SeedSet),
+    Impact(&'a args::ImpactFlags<'a>, I),
     Path(&'a args::PathFlags<'a>),
 }
 
-fn run_query(query: Query<'_>) -> ExitCode {
+struct Impact<'a> {
+    seeds: seeds::SeedSet,
+    scope: ImpactScope<'a>,
+}
+
+enum ImpactScope<'a> {
+    Name(&'a str),
+    Path {
+        path: &'a std::path::Path,
+        file: build::TargetFile,
+        loss: seeds::SeedLoss,
+    },
+}
+
+impl<'a> Impact<'a> {
+    fn resolve(
+        target: args::Target<'a>,
+        source: &'a read::GraphSource,
+    ) -> Result<Self, UsageError> {
+        match target {
+            args::Target::Name(name) => Ok(Self {
+                seeds: seeds::SeedSet::from_query(name)?,
+                scope: ImpactScope::Name(name),
+            }),
+            args::Target::Path(arg) => {
+                Self::resolve_path(arg, source).map_err(|miss| miss.usage_error(arg))
+            }
+        }
+    }
+
+    fn resolve_path(arg: &str, source: &'a read::GraphSource) -> Result<Self, read::TargetMiss> {
+        use read::TargetMiss;
+        let index = source.target(arg)?;
+        let path = source.path(index).ok_or(TargetMiss::NotInUniverse)?;
+        let family = rskim_core::Language::from_path(path)
+            .and_then(build::Family::of)
+            .ok_or(TargetMiss::NotCode)?;
+        let scan = seeds::seeds(source, index)?;
+        let file = build::TargetFile {
+            index,
+            stamp: scan.stamp,
+            family,
+        };
+        let (seeds, loss) = scan.select();
+        Ok(Self {
+            seeds,
+            scope: ImpactScope::Path { path, file, loss },
+        })
+    }
+
+    fn extract(&self) -> build::Extract<'_> {
+        let mode = match self.scope {
+            ImpactScope::Name(_) => build::ImpactMode::Name,
+            ImpactScope::Path { file, .. } => build::ImpactMode::Path(file),
+        };
+        build::Extract::CallsAndUses(build::UseQuery {
+            seeds: &self.seeds,
+            mode,
+        })
+    }
+}
+
+fn run_query(query: Query<'_, args::Target<'_>>) -> ExitCode {
     let (root, json) = match &query {
         Query::Callers(flags) => (flags.root, flags.json),
         Query::Impact(flags, _) => (flags.root, flags.json),
@@ -50,7 +109,10 @@ fn run_query(query: Query<'_>) -> ExitCode {
     execute(query, root).unwrap_or_else(|error| fail(error.message(), json))
 }
 
-fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode, UsageError> {
+fn execute(
+    query: Query<'_, args::Target<'_>>,
+    root: Option<&std::path::Path>,
+) -> Result<ExitCode, UsageError> {
     let start = Instant::now();
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -60,10 +122,15 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
     let timer = debug_times();
     let source = read::GraphSource::open(root, &pool)?;
     debug_stage("root and universe", timer.map(|start| start.elapsed()));
+    let query = match query {
+        Query::Callers(flags) => Query::Callers(flags),
+        Query::Impact(flags, target) => Query::Impact(flags, Impact::resolve(target, &source)?),
+        Query::Path(flags) => Query::Path(flags),
+    };
     let paths = source.paths();
     let extract = match &query {
         Query::Callers(flags) => build::Extract::Calls(build::QueryNames::callers(flags.name)),
-        Query::Impact(_, seeds) => build::Extract::CallsAndUses(build::UseQuery { seeds }),
+        Query::Impact(_, impact) => impact.extract(),
         Query::Path(flags) => build::Extract::Calls(build::QueryNames::path(flags.from, flags.to)),
     };
     let graph = build::build(
@@ -107,23 +174,37 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
     });
     let timer = debug_times();
     let limits = walk::Limits::default();
-    let (walk, view) = match query {
+    let (walk, view, seed_loss) = match query {
         Query::Callers(flags) => (
             walk::callers(&graph, flags.name, flags.depth, limits)?,
             render::View::Callers(flags),
+            None,
         ),
-        Query::Impact(flags, seeds) => (
-            walk::impact(&graph, seeds, flags.depth, limits),
-            render::View::Impact(flags),
-        ),
+        Query::Impact(flags, impact) => {
+            let (target, loss) = match impact.scope {
+                ImpactScope::Name(name) => (render::ImpactTarget::Name(name), None),
+                ImpactScope::Path { path, file, loss } => (
+                    render::ImpactTarget::Path {
+                        path,
+                        seed_bytes: file.stamp.len,
+                    },
+                    Some(loss),
+                ),
+            };
+            (
+                walk::impact(&graph, impact.seeds, flags.depth, limits),
+                render::View::Impact(flags, target),
+                loss,
+            )
+        }
         Query::Path(flags) => {
             let result = walk::path(&graph, &paths, flags.from, flags.to, limits)?;
-            (result.walk, render::View::Path(flags, result.chain))
+            (result.walk, render::View::Path(flags, result.chain), None)
         }
     };
     debug_stage("walk", timer.map(|start| start.elapsed()));
     let timer = debug_times();
-    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+    let check = complete::check(&graph, &walk, complete::Limits::default(), seed_loss, |i| {
         source.read(i)
     })
     .with_accounting(&graph, source.not_code, code_left_out, source.candidates);

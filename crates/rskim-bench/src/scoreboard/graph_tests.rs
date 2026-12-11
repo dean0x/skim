@@ -413,6 +413,37 @@ callers = [
 ]
 "#;
 
+pub(super) const IMPACT_PATH_ENTRY: &str = r#"
+[[graph]]
+id = "skim-G98"
+op = "impact"
+mode = "path"
+query = "./-dir/target.rs"
+depth = 1
+complete = false
+exit = 0
+sites = [
+  { hop = 1, path = "lib.rs", line = 3, column = 13, name = "target", role = "ref", macro_argument = false, holder = { name = "refer", first_line = 3, last_line = 3 } },
+]
+files = { "lib.rs" = "source" }
+callers = []
+"#;
+
+pub(super) fn impact_path_envelope() -> Value {
+    let mut page = impact_envelope();
+    page["query"] = json!({
+        "path": "-dir/target.rs", "path_lossy": false, "depth": 1, "limit": 1000000,
+        "offset": 0, "seed_scan": "verified",
+    });
+    page["edges"] = json!([page["edges"][1]]);
+    page["hops"] = json!([{"hop":1,"listed":1,"total":1,"hidden":0}]);
+    page["parse"] = json!({
+        "admitted": 2, "files": 2, "bytes": 120, "not_code": 0, "unparsed": {},
+        "seed_bytes": 15,
+    });
+    page
+}
+
 pub(super) fn impact_envelope() -> Value {
     let mut page = envelope();
     page["op"] = json!("impact");
@@ -460,7 +491,7 @@ fn impact_parser_requires_entry_status_and_all_graded_fields() {
         IMPACT_ENTRY.replace("complete = false\n", ""),
         IMPACT_ENTRY.replace("complete = false", "complete = 'false'"),
         IMPACT_ENTRY.replace("exit = 0\n", ""),
-        IMPACT_ENTRY.replace("depth = 2", "depth = 2\nmode = 'name'"),
+        IMPACT_ENTRY.replace("depth = 2", "depth = 2\nmode = 'unknown'"),
         IMPACT_ENTRY.replace(
             "depth = 2",
             "depth = 2\nanswer = { complete = true, exit = 1 }",
@@ -521,6 +552,119 @@ fn impact_argv_and_hard_check_dispatch_match_the_entry() {
             "graph.impact_contains_callers",
         ]
     );
+}
+
+#[test]
+fn impact_path_validation_accepts_only_root_relative_paths() {
+    use super::graph::validate_entry;
+
+    for (query, valid) in [
+        ("dir/target.rs", true),
+        ("./target", true),
+        ("/dir/target.rs", false),
+        ("dir/../target.rs", false),
+        ("target", false),
+        ("./", false),
+        ("dir//target.rs", false),
+        (r"dir/target\u007f.rs", false),
+    ] {
+        let raw = IMPACT_PATH_ENTRY.replace("./-dir/target.rs", query);
+        let table = golden(&raw).unwrap();
+        assert_eq!(validate_entry(&table.graphs[0]).is_ok(), valid, "{query:?}");
+    }
+}
+
+#[test]
+fn impact_without_mode_reads_as_name() {
+    use super::graph::validate_entry;
+    let implicit = golden(IMPACT_ENTRY).unwrap();
+    let explicit = golden(&IMPACT_ENTRY.replace("depth = 2", "depth = 2\nmode = 'name'")).unwrap();
+    assert_eq!(implicit.graphs, explicit.graphs);
+    let long_name = IMPACT_ENTRY.replace(
+        "query = \"target\"",
+        &format!("query = '{}'", "x".repeat(257)),
+    );
+    assert!(validate_entry(&golden(&long_name).unwrap().graphs[0]).is_err());
+}
+
+#[test]
+fn impact_path_argv_and_hard_checks_use_the_path_entry() {
+    use super::{metrics::plan, runner::graph_args, types::EntryKind};
+    let table = golden(&IMPACT_PATH_ENTRY.replace("./-dir/target.rs", "-dir/target.rs")).unwrap();
+    let entry = &table.graphs[0];
+    let path_plan = plan(&table).unwrap();
+    let name_plan = plan(&golden(IMPACT_ENTRY).unwrap()).unwrap();
+    assert_eq!(
+        graph_args(std::path::Path::new("/c"), entry),
+        [
+            "graph",
+            "impact",
+            "--root",
+            "/c",
+            "--json",
+            "--depth",
+            "1",
+            "--limit",
+            "1000000",
+            "--",
+            "-dir/target.rs",
+        ]
+    );
+    assert_eq!(entry.kind(), EntryKind::GraphImpactPath);
+    assert_eq!(path_plan[0].checks(), name_plan[0].checks());
+}
+
+#[test]
+fn impact_path_accounting_requires_the_matched_path() {
+    use super::graph::{GraphEnvelope, GraphObservation, GraphOp, check};
+    use super::types::CheckId;
+
+    let text = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "fn target() {}\n"),
+    ]);
+    let query = "./-dir/target.rs";
+    for (input, target, pass) in [
+        (
+            query,
+            json!({"path": "-dir/target.rs", "path_lossy": false}),
+            true,
+        ),
+        (
+            query,
+            json!({"path": "-dir/target.rs", "path_lossy": true}),
+            false,
+        ),
+        (
+            query,
+            json!({"path": "dir/target.rs", "path_lossy": false}),
+            false,
+        ),
+        (query, json!({"name": "./-dir/target.rs"}), false),
+        (
+            r#"./\"quoted.rs"#,
+            json!({"path": r#""\"quoted.rs""#, "path_lossy": false}),
+            true,
+        ),
+        (
+            concat!("dir/", "\\", "u202e.rs"),
+            json!({"path": r#""dir/\342\200\256.rs""#, "path_lossy": false}),
+            true,
+        ),
+    ] {
+        let table = golden(&IMPACT_PATH_ENTRY.replace(query, input)).unwrap();
+        let mut page = impact_path_envelope();
+        page["query"] = target;
+        for (key, number) in [("depth", 1), ("limit", 1000000), ("offset", 0)] {
+            page["query"][key] = json!(number);
+        }
+        let observed = GraphObservation {
+            page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Impact).unwrap(),
+            exit_code: 0,
+        };
+        let outcome = check(CheckId::GraphAccounted, &table.graphs[0], &observed, &text).unwrap();
+        assert_eq!(outcome.is_pass(), pass, "{page}");
+    }
 }
 
 fn impact_integrity_diagnostics<'a>(
@@ -608,6 +752,79 @@ fn impact_frozen_sites_must_match_the_oracle() {
                     "column = 14, callee = \"caller\"",
                 ),
                 "lib.rs:4:14 is not a pinned call to \"caller\"",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn impact_path_integrity_requires_top_level_seeds() {
+    use super::graph::check_integrity;
+
+    let table = golden(IMPACT_PATH_ENTRY).unwrap();
+    let top_level = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "fn target() {}"),
+    ]);
+    check_integrity(&table.graphs[0], Some(&top_level)).unwrap();
+    let nested = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "mod inner { fn target() {} }"),
+    ]);
+    impact_integrity_diagnostics(
+        Some(&nested),
+        [(
+            "nested declaration",
+            IMPACT_PATH_ENTRY.to_owned(),
+            "lib.rs:3:13: \"target\" is not a top-level declaration of -dir/target.rs",
+        )],
+    );
+}
+
+#[test]
+fn impact_path_integrity_excludes_the_query_file_at_hop_one() {
+    let text = path_text(IMPACT_SOURCE);
+    impact_integrity_diagnostics(
+        Some(&text),
+        [(
+            "use in the seed file",
+            IMPACT_PATH_ENTRY.replace("./-dir/target.rs", "./lib.rs"),
+            "lib.rs:3:13: first-hop use of \"target\" is in the query file",
+        )],
+    );
+}
+
+#[test]
+fn impact_path_integrity_requires_the_query_language_family() {
+    let text = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "fn target() {}"),
+        ("other.py", "target()\n"),
+    ]);
+    let entry = IMPACT_PATH_ENTRY.replace(
+        r#"files = { "lib.rs" = "source" }"#,
+        r#"files = { "lib.rs" = "source", "other.py" = "source" }"#,
+    );
+    let (head, _) = entry.split_once("sites = [").unwrap();
+    let (_, tail) = entry.split_once("]\nfiles = ").unwrap();
+    let site = r#"{ hop = 1, path = "other.py", line = 1, column = 0, name = "target", role = "call", macro_argument = false }"#;
+    let caller = r#"{ hop = 2, path = "other.py", line = 1, column = 0, callee = "target", family = "python", namespace = "fn" }"#;
+    let diagnostic =
+        "other.py:1:0: use of \"target\" is outside the language family of -dir/target.rs";
+    impact_integrity_diagnostics(
+        Some(&text),
+        [
+            (
+                "site family",
+                format!("{head}sites = [{site}]\nfiles = {tail}"),
+                diagnostic,
+            ),
+            (
+                "later-hop caller family",
+                entry
+                    .replace("depth = 1", "depth = 2")
+                    .replace("callers = []", &format!("callers = [{caller}]")),
+                diagnostic,
             ),
         ],
     );

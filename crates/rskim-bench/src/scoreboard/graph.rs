@@ -1,10 +1,14 @@
 //! Score frozen graph answers without a dependency on skim's graph or search code.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use anyhow::Context;
-use rskim_oracle::roles::{CallSite, Holder, RoleSite, SiteRole, call_sites, role_site_list};
+use rskim_oracle::roles::{
+    CallSite, Holder, RoleSite, SiteRole, call_sites, file_scope_names, role_site_list,
+};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
 use serde::{Deserialize, Deserializer};
 
@@ -41,11 +45,21 @@ pub enum GraphAnswer {
     /// Every hop-1 use, any explicit later-hop witnesses, and the pinned
     /// caller coordinates from the comparator, when one exists.
     Impact {
+        #[serde(default)]
+        mode: ImpactMode,
         depth: u32,
         sites: Vec<FrozenImpactSite>,
         files: BTreeMap<String, FileKind>,
         callers: Vec<EdgeKey>,
     },
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactMode {
+    #[default]
+    Name,
+    Path,
 }
 
 impl GraphEntry {
@@ -58,10 +72,13 @@ impl GraphEntry {
     }
 
     pub(crate) fn kind(&self) -> EntryKind {
-        match self.op() {
-            GraphOp::Callers => EntryKind::Graph,
-            GraphOp::Path => EntryKind::GraphPath,
-            GraphOp::Impact => EntryKind::GraphImpact,
+        match self.answer {
+            GraphAnswer::Callers { .. } => EntryKind::Graph,
+            GraphAnswer::Path { .. } => EntryKind::GraphPath,
+            GraphAnswer::Impact { mode, .. } => match mode {
+                ImpactMode::Name => EntryKind::GraphImpact,
+                ImpactMode::Path => EntryKind::GraphImpactPath,
+            },
         }
     }
 }
@@ -344,16 +361,50 @@ struct Bounds {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct CallersQuery {
-    name: String,
+struct LayerQuery {
+    #[serde(flatten)]
+    target: LayerTarget,
     depth: u32,
     limit: u32,
     offset: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+enum LayerTarget {
+    Path { path: String, path_lossy: bool },
+    Name { name: String },
+}
+
+impl LayerTarget {
+    fn matches(&self, entry: &GraphEntry) -> bool {
+        match (self, &entry.answer) {
+            (
+                Self::Path {
+                    path,
+                    path_lossy: false,
+                },
+                GraphAnswer::Impact {
+                    mode: ImpactMode::Path,
+                    ..
+                },
+            ) => path == &impact_path_echo(impact_path(&entry.query)),
+            (
+                Self::Name { name },
+                GraphAnswer::Callers { .. }
+                | GraphAnswer::Impact {
+                    mode: ImpactMode::Name,
+                    ..
+                },
+            ) => name == &entry.query,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct LayerPage<E> {
-    query: CallersQuery,
+    query: LayerQuery,
     edges: Vec<E>,
     hops: Vec<Hop>,
     left_out: BTreeMap<String, u64>,
@@ -432,6 +483,48 @@ pub struct GraphObservation {
 }
 
 const MAX_DEPTH: u32 = 3;
+// Independent copy of the impact PATH input bound in cmd/graph/read.rs.
+const MAX_IMPACT_PATH_BYTES: usize = 4_096;
+
+fn impact_path(query: &str) -> &str {
+    query.strip_prefix("./").unwrap_or(query)
+}
+
+fn is_root_relative_file(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        && path.split('/').all(|c| !matches!(c, "" | "." | ".."))
+        && !path.chars().any(char::is_control)
+}
+
+/// Match the UTF-8 display spelling in the graph JSON contract. An entry
+/// cannot contain a control character, but can start with a quote or have a
+/// bidi format control. See `quote_path` in the CLI's output module.
+fn impact_path_echo(path: &str) -> Cow<'_, str> {
+    let bidi = |c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if !path.starts_with('"') && !path.chars().any(bidi) {
+        return Cow::Borrowed(path);
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('"');
+    for c in path.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if bidi(c) => {
+                for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                    out.push_str(&format!("\\{b:03o}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Cow::Owned(out)
+}
 
 /// Reject table entries that would make the checks vacuous or ambiguous.
 pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
@@ -439,10 +532,24 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
         LazyLock::new(|| regex::Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$"));
     let name = NAME.as_ref().context("invalid graph identifier rule")?;
     let valid_name = |value: &str| value.len() <= 256 && name.is_match(value);
-    anyhow::ensure!(
-        valid_name(&entry.query),
-        "graph query is not a bounded bare identifier"
-    );
+    if let GraphAnswer::Impact {
+        mode: ImpactMode::Path,
+        ..
+    } = entry.answer
+    {
+        let query = &entry.query;
+        anyhow::ensure!(
+            query.len() <= MAX_IMPACT_PATH_BYTES
+                && (query.starts_with("./") || !name.is_match(query))
+                && is_root_relative_file(impact_path(query)),
+            "impact query is not a bounded root-relative path"
+        );
+    } else {
+        anyhow::ensure!(
+            valid_name(&entry.query),
+            "graph query is not a bounded bare identifier"
+        );
+    }
     let empty = match &entry.answer {
         GraphAnswer::Callers { depth, edges, .. } => {
             anyhow::ensure!(
@@ -473,6 +580,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
             chains.is_empty()
         }
         GraphAnswer::Impact {
+            mode,
             depth,
             sites,
             files,
@@ -496,7 +604,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                         && valid_name(&site.name)
                         && files.contains_key(&site.path)
                         && if site.hop == 1 {
-                            site.name == entry.query
+                            *mode == ImpactMode::Path || site.name == entry.query
                         } else {
                             site.role == ImpactRole::Call
                         },
@@ -520,7 +628,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                         && key.line > 0
                         && valid_name(&key.callee)
                         && files.contains_key(&key.path)
-                        && (key.hop != 1 || key.callee == entry.query)
+                        && (key.hop != 1 || *mode == ImpactMode::Path || key.callee == entry.query)
                         && keys.insert(key),
                     "invalid or duplicate frozen impact caller: {:?}",
                     key.impact_coord()
@@ -640,6 +748,7 @@ pub(crate) fn check_integrity(
             .flatten()
             .try_for_each(|edge| oracle.confirm(edge)),
         GraphAnswer::Impact {
+            mode,
             sites,
             callers,
             files,
@@ -649,6 +758,9 @@ pub(crate) fn check_integrity(
                 .iter()
                 .map(FrozenImpactSite::coord)
                 .chain(callers.iter().map(EdgeKey::impact_coord));
+            if *mode == ImpactMode::Path {
+                check_impact_path(text, impact_path(&entry.query), coords.clone())?;
+            }
             let roles = pinned_roles(text, coords)?;
             for path in files.keys() {
                 anyhow::ensure!(
@@ -690,6 +802,38 @@ pub(crate) fn check_integrity(
             Ok(())
         }
     }
+}
+
+/// Check the PATH rules for both frozen sites and comparator keys. Only the
+/// first hop excludes the target file; its calls can occur on later hops.
+fn check_impact_path<'a>(
+    text: &TextUniverse,
+    query: &str,
+    coords: impl Iterator<Item = ImpactCoord<'a>>,
+) -> anyhow::Result<()> {
+    let (LangClass::Oracle(lang), Some(source)) = (classify(query), text.text(query)) else {
+        anyhow::bail!("{query} is not pinned source with a role oracle");
+    };
+    let family = Family::from(lang);
+    let seeds = file_scope_names(lang, source)
+        .with_context(|| format!("reading oracle file-scope declarations in {query}"))?;
+    for (hop, path, line, column, name) in coords {
+        if hop == 1 {
+            anyhow::ensure!(
+                seeds.contains(name),
+                "{path}:{line}:{column}: {name:?} is not a top-level declaration of {query}"
+            );
+            anyhow::ensure!(
+                path != query,
+                "{path}:{line}:{column}: first-hop use of {name:?} is in the query file"
+            );
+        }
+        anyhow::ensure!(
+            matches!(classify(path), LangClass::Oracle(lang) if Family::from(lang) == family),
+            "{path}:{line}:{column}: use of {name:?} is outside the language family of {query}"
+        );
+    }
+    Ok(())
 }
 
 fn matches_role_site(
@@ -984,6 +1128,7 @@ pub(crate) fn check(
                 sites,
                 files,
                 callers,
+                ..
             },
             GraphPage::Impact(page),
         ) => {
@@ -1090,7 +1235,7 @@ fn accounted<E>(
             envelope.complete, entry.complete
         ));
     }
-    if page.query.name != entry.query
+    if !page.query.target.matches(entry)
         || page.query.depth != depth
         || page.query.offset != 0
         || page.query.limit != super::runner::FULL_LIST_LIMIT
@@ -1190,7 +1335,10 @@ enum GraphPrecision {
         assigned: Tally,
     },
     Path,
-    Impact(BTreeMap<OracleLang, Tally>),
+    Impact {
+        mode: ImpactMode,
+        refs: BTreeMap<OracleLang, Tally>,
+    },
 }
 
 pub(crate) fn measure(
@@ -1205,9 +1353,10 @@ pub(crate) fn measure(
         }
         // Path contributes only parse costs to the shared graph ratchets.
         (GraphAnswer::Path { .. }, GraphPage::Path(_)) => GraphPrecision::Path,
-        (GraphAnswer::Impact { .. }, GraphPage::Impact(page)) => {
-            GraphPrecision::Impact(measure_impact(page, text)?)
-        }
+        (GraphAnswer::Impact { mode, .. }, GraphPage::Impact(page)) => GraphPrecision::Impact {
+            mode: *mode,
+            refs: measure_impact(page, text)?,
+        },
         _ => anyhow::bail!("graph sample does not match the entry and page"),
     };
     Ok(GraphSample {
@@ -1331,8 +1480,56 @@ const REF_PRECISION: [(OracleLang, MetricDef); 6] = [
         metric("graph.impact_ref_precision.go", Direction::HigherBetter),
     ),
 ];
+const PATH_REF_PRECISION: [(OracleLang, MetricDef); 6] = [
+    (
+        OracleLang::Rust,
+        metric(
+            "graph.impact_path_ref_precision.rust",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::Python,
+        metric(
+            "graph.impact_path_ref_precision.python",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::TypeScript,
+        metric(
+            "graph.impact_path_ref_precision.typescript",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::Tsx,
+        metric(
+            "graph.impact_path_ref_precision.tsx",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::JavaScript,
+        metric(
+            "graph.impact_path_ref_precision.javascript",
+            Direction::HigherBetter,
+        ),
+    ),
+    (
+        OracleLang::Go,
+        metric(
+            "graph.impact_path_ref_precision.go",
+            Direction::HigherBetter,
+        ),
+    ),
+];
 const IMPACT_FILES: MetricDef = metric("cost.impact_files_parsed", Direction::LowerBetter);
 const IMPACT_BYTES: MetricDef = metric("cost.impact_bytes_parsed", Direction::LowerBetter);
+const IMPACT_PATH_FILES: MetricDef =
+    metric("cost.impact_path_files_parsed", Direction::LowerBetter);
+const IMPACT_PATH_BYTES: MetricDef =
+    metric("cost.impact_path_bytes_parsed", Direction::LowerBetter);
 const TRUE_PRECISION: MetricDef = metric("graph.true_precision", Direction::HigherBetter);
 const ASSIGNED: MetricDef = metric("graph.assigned_share", Direction::HigherBetter);
 const FILES: MetricDef = metric("cost.graph_files_parsed", Direction::LowerBetter);
@@ -1342,6 +1539,7 @@ pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
     PRECISION
         .iter()
         .chain(REF_PRECISION.iter())
+        .chain(PATH_REF_PRECISION.iter())
         .map(|(_, def)| def)
         .chain([
             &TRUE_PRECISION,
@@ -1350,8 +1548,39 @@ pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
             &BYTES,
             &IMPACT_FILES,
             &IMPACT_BYTES,
+            &IMPACT_PATH_FILES,
+            &IMPACT_PATH_BYTES,
         ])
         .find(|def| def.name == name)
+}
+
+#[derive(Default)]
+struct ImpactSamples {
+    refs: BTreeMap<OracleLang, Tally>,
+    files: Vec<u64>,
+    bytes: Vec<u64>,
+}
+
+impl ImpactSamples {
+    fn add(&mut self, sample: &GraphSample, refs: &BTreeMap<OracleLang, Tally>) {
+        for (&lang, &tally) in refs {
+            self.refs.entry(lang).or_default().add(tally);
+        }
+        self.files.push(sample.files);
+        self.bytes.push(sample.bytes);
+    }
+
+    fn emit(self, mode: ImpactMode, mut put: impl FnMut(MetricDef, Option<f64>)) {
+        let (refs, files, bytes) = match mode {
+            ImpactMode::Name => (REF_PRECISION, IMPACT_FILES, IMPACT_BYTES),
+            ImpactMode::Path => (PATH_REF_PRECISION, IMPACT_PATH_FILES, IMPACT_PATH_BYTES),
+        };
+        for (lang, def) in refs {
+            put(def, self.refs.get(&lang).and_then(|tally| tally.share()));
+        }
+        put(files, percentile(&self.files, 0.5));
+        put(bytes, percentile(&self.bytes, 0.5));
+    }
 }
 
 pub(crate) fn add_ratchets<'a>(
@@ -1363,9 +1592,8 @@ pub(crate) fn add_ratchets<'a>(
     let mut assigned = Tally::default();
     let mut files = Vec::new();
     let mut bytes = Vec::new();
-    let mut ref_precision = BTreeMap::<OracleLang, Tally>::new();
-    let mut impact_files = Vec::new();
-    let mut impact_bytes = Vec::new();
+    let mut impact_name = ImpactSamples::default();
+    let mut impact_path = ImpactSamples::default();
     for sample in samples {
         match &sample.precision {
             GraphPrecision::Callers {
@@ -1380,12 +1608,12 @@ pub(crate) fn add_ratchets<'a>(
                 assigned.add(*a);
             }
             GraphPrecision::Path => {}
-            GraphPrecision::Impact(refs) => {
-                for (&lang, &tally) in refs {
-                    ref_precision.entry(lang).or_default().add(tally);
+            GraphPrecision::Impact { mode, refs } => {
+                match mode {
+                    ImpactMode::Name => &mut impact_name,
+                    ImpactMode::Path => &mut impact_path,
                 }
-                impact_files.push(sample.files);
-                impact_bytes.push(sample.bytes);
+                .add(sample, refs);
                 continue;
             }
         }
@@ -1400,14 +1628,8 @@ pub(crate) fn add_ratchets<'a>(
     for (lang, def) in PRECISION {
         put(def, precision.get(&lang).and_then(|tally| tally.share()));
     }
-    for (lang, def) in REF_PRECISION {
-        put(
-            def,
-            ref_precision.get(&lang).and_then(|tally| tally.share()),
-        );
-    }
-    put(IMPACT_FILES, percentile(&impact_files, 0.5));
-    put(IMPACT_BYTES, percentile(&impact_bytes, 0.5));
+    impact_name.emit(ImpactMode::Name, &mut put);
+    impact_path.emit(ImpactMode::Path, &mut put);
     put(TRUE_PRECISION, truth.share());
     put(ASSIGNED, assigned.share());
     put(FILES, percentile(&files, 0.5));

@@ -742,6 +742,30 @@ sites = [
 files = { "src/flask/app.py" = "source", "src/flask/sansio/blueprints.py" = "source", "tests/test_blueprints.py" = "test", "tests/test_helpers.py" = "test" }
 callers = []
 
+# Freeze record: flask-I04.
+[[graph]]
+id = "flask-G14"
+op = "impact"
+mode = "path"
+query = "src/flask/logging.py"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "src/flask/sansio/app.py", line = 28, column = 22, name = "create_logger", role = "import", macro_argument = false },
+    { hop = 1, path = "src/flask/sansio/app.py", line = 464, column = 15, name = "create_logger", role = "call", macro_argument = false, holder = { name = "logger", first_line = 440, last_line = 464 } },
+    { hop = 1, path = "tests/test_logging.py", line = 8, column = 26, name = "has_level_handler", role = "import", macro_argument = false },
+    { hop = 1, path = "tests/test_logging.py", line = 9, column = 26, name = "wsgi_errors_stream", role = "import", macro_argument = false },
+    { hop = 1, path = "tests/test_logging.py", line = 64, column = 11, name = "wsgi_errors_stream", role = "ref", macro_argument = false, holder = { name = "test_wsgi_errors_stream", first_line = 54, last_line = 67 } },
+    { hop = 1, path = "tests/test_logging.py", line = 67, column = 15, name = "wsgi_errors_stream", role = "ref", macro_argument = false, holder = { name = "test_wsgi_errors_stream", first_line = 54, last_line = 67 } },
+    { hop = 1, path = "tests/test_logging.py", line = 72, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 76, column = 11, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 79, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+    { hop = 1, path = "tests/test_logging.py", line = 83, column = 15, name = "has_level_handler", role = "call", macro_argument = false, holder = { name = "test_has_level_handler", first_line = 70, last_line = 83 } },
+]
+files = { "src/flask/sansio/app.py" = "source", "tests/test_logging.py" = "test" }
+callers = []
+
 # Freeze record: flask-I05; manual control flask-WC02.
 # Hand-read hop-2 lines. The exact ref-holder witness is in sites.
 # __init__: src/flask/app.py:323; src/flask/blueprints.py:32; src/flask/cli.py:587; src/flask/config.py:99;

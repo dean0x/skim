@@ -236,6 +236,10 @@ fn graph_docs_keep_the_exact_complete_rule() {
             .unwrap_or_else(|err| panic!("cannot read {path}: {err}"));
         let text = doc.lines().collect::<Vec<_>>().join(" ");
         assert!(text.contains(COMPLETE_RULE), "{path} changed COMPLETE_RULE");
+        assert!(
+            text.contains(IMPACT_PATH_RULE),
+            "{path} changed IMPACT_PATH_RULE"
+        );
     }
 }
 
@@ -243,7 +247,14 @@ fn graph_docs_keep_the_exact_complete_rule() {
 fn impact_help_states_its_name_and_walk_limits() {
     let help = help_text();
     for text in [
-        "skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]",
+        "skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]",
+        "PATH is UTF-8 text relative to the graph root.",
+        "Use ./ to force PATH.",
+        "Use -- before a PATH that starts with a dash.",
+        "Barrel re-exports, anonymous default exports and members are not seeds.",
+        "Run impact NAME for a member.",
+        "PATH impact does not list the files that import PATH.",
+        IMPACT_PATH_RULE,
         "skim graph impact target --depth 2",
         "Two symbols with the same name both count.",
         "Only callable holders start the next hop.",
@@ -289,10 +300,38 @@ fn impact_uses_callers_page_bounds_and_checks_name_class_first() {
         parse(&["impact", &over]).unwrap_err().message(),
         "NAME exceeds the 256-byte limit"
     );
+    assert!(parse(&["impact", &format!("./{over}")]).is_ok());
+}
+
+#[test]
+fn impact_classifies_paths_before_checking_name_length_and_requires_a_separator_for_dashes() {
+    let long_path = format!("src/{}.rs", "a".repeat(256));
+    for path in ["./target", "src/lib.rs", &long_path] {
+        let args = ["impact", path].map(String::from);
+        assert!(matches!(
+            parse_flags(&args),
+            Ok(Action::Impact(ImpactFlags { target: Target::Path(arg), .. })) if arg == path
+        ));
+    }
+    let args = ["impact", "--json", "--", "-code.rs"].map(String::from);
+    assert!(matches!(
+        parse_flags(&args),
+        Ok(Action::Impact(ImpactFlags {
+            target: Target::Path("-code.rs"),
+            json: true,
+            ..
+        }))
+    ));
     assert_eq!(
-        parse(&["impact", &format!("./{over}")])
-            .unwrap_err()
-            .message(),
-        parse(&["callers", "./name.rs"]).unwrap_err().message()
+        parse(&["impact", "-code.rs"]).unwrap_err().message(),
+        "unknown flag \"-code.rs\"; run skim graph --help"
+    );
+}
+
+#[test]
+fn impact_path_rule_states_each_kind_of_seed_loss() {
+    assert_eq!(
+        IMPACT_PATH_RULE,
+        "For impact PATH, complete is also false when the seed set of PATH is not verified: the seed bound cuts a seed, a seed name above 256 bytes is dropped, the declaration scan of PATH is truncated or has a syntax error, or PATH changes or leaves the universe between the seed read and the graph read."
     );
 }

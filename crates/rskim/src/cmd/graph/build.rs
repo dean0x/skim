@@ -22,9 +22,9 @@ const GRAPH_PARSE_BUDGET_FILES: usize = 2_048;
 pub(super) const GRAPH_PARSE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CALLS_PER_FILE: usize = 8_192;
 const MAX_EDGES_TOTAL: usize = 524_288;
-// The NAME product count sets these bounds. See the cmd-graph bound basis.
-const MAX_USES_PER_FILE: usize = 128;
-const MAX_USES_TOTAL: usize = 512;
+// The NAME and PATH counts set these bounds. See the cmd-graph bound basis.
+const MAX_USES_PER_FILE: usize = 1_024;
+const MAX_USES_TOTAL: usize = 4_096;
 const PARSE_WINDOW: usize = 32;
 // Keep the original accounting group for bytes_read_2 and max_calls. It does
 // not set a scheduling boundary. The whole group fits in the parse window.
@@ -32,7 +32,7 @@ const CUT_ACCOUNTING_GROUP: usize = 8;
 const _: () = assert!(PARSE_WINDOW >= CUT_ACCOUNTING_GROUP);
 const _: () = assert!(
     MAX_EDGES_TOTAL + MAX_USES_TOTAL + PARSE_WINDOW * (MAX_CALLS_PER_FILE + MAX_USES_PER_FILE)
-        == 791_040
+        == 823_296
 );
 
 #[derive(Clone, Copy)]
@@ -99,7 +99,7 @@ pub(super) enum Family {
 }
 
 impl Family {
-    fn of(lang: Language) -> Option<Self> {
+    pub(super) fn of(lang: Language) -> Option<Self> {
         Some(match lang {
             Language::Rust => Self::Rust,
             Language::TypeScript | Language::JavaScript => Self::JavaScript,
@@ -193,7 +193,7 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         Self {
             len: text.len(),
             digest: digest(text),
@@ -236,6 +236,25 @@ pub(super) enum Extract<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct UseQuery<'a> {
     pub(super) seeds: &'a SeedSet,
+    pub(super) mode: ImpactMode,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ImpactMode {
+    Name,
+    Path(TargetFile),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TargetFile {
+    pub(super) index: usize,
+    pub(super) stamp: Stamp,
+    pub(super) family: Family,
+}
+
+pub(super) struct TargetStatus {
+    pub(super) file: TargetFile,
+    pub(super) changed: bool,
 }
 
 pub(super) struct UseCut {
@@ -247,6 +266,7 @@ pub(super) struct UseCut {
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) admitted: usize,
+    pub(super) target: Option<TargetStatus>,
     pub(super) left_out: LeftOutCounts,
     pub(super) files: Vec<FileStamp>,
     pub(super) unparsed: Vec<(FileStamp, Reason)>,
@@ -257,6 +277,8 @@ pub(super) struct Graph {
     /// Hop-one rows only. Later hops must read the call graph.
     pub(super) uses: BTreeMap<Key, Vec<Edge>>,
     pub(super) long_holders: BTreeMap<Key, usize>,
+    /// PATH defers these call counts along with the target's call rows.
+    pub(super) target_long_holders: BTreeMap<Key, usize>,
     pub(super) long_use_holders: BTreeMap<Key, usize>,
     /// Count raw use sites in accounted parse tasks, before either use cap.
     pub(super) use_rows_extracted_max_file: usize,
@@ -277,6 +299,15 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    fn record_parse_read(&mut self, index: usize, result: &Result<TaskResult, Reason>) {
+        if let Some(target) = &mut self.target
+            && target.file.index == index
+            && matches!(result, Err(Reason::Search(Unlabelled::Changed)))
+        {
+            target.changed = true;
+        }
+    }
+
     pub(super) fn unparsed_by_reason(&self) -> BTreeMap<&'static str, usize> {
         let mut counts = BTreeMap::new();
         for (_, reason) in &self.unparsed {
@@ -479,7 +510,22 @@ pub(super) fn build(
             .collect()
     });
     debug_line(|| format!("phase a: {} candidates", first.len()));
-    let mut graph = Graph::default();
+    let target = match extract {
+        Extract::CallsAndUses(UseQuery {
+            mode: ImpactMode::Path(file),
+            ..
+        }) => {
+            // Capture phase A evidence before the planner discards any result.
+            let changed =
+                !matches!(first.get(file.index), Some(Ok(read)) if read.stamp == file.stamp);
+            Some(TargetStatus { file, changed })
+        }
+        _ => None,
+    };
+    let mut graph = Graph {
+        target,
+        ..Graph::default()
+    };
     let jobs = plan(first, paths, limits, &mut graph);
     if let Some(timer) = timer {
         debug_line(|| format!("phase a and plan: {} us", timer.elapsed().as_micros()));
@@ -597,6 +643,16 @@ fn parse_window(
             }
         }
         if let Some(reason) = merge.cut {
+            // A submitted parse can read the target outside the cut accounting
+            // group. Keep its change evidence without charging its work or rows.
+            if let Some(target) = &merge.graph.target
+                && let Some((job, slot)) = pending
+                    .into_iter()
+                    .find(|(job, _)| job.file.index == target.file.index)
+                && let Ok((result, _)) = slot.recv()
+            {
+                merge.graph.record_parse_read(job.file.index, &result);
+            }
             merge
                 .graph
                 .unparsed
@@ -639,6 +695,7 @@ impl<'a> Merge<'a> {
     /// Refused use rows spend none of the allowance. A later file whose uses fit
     /// can still spend it. The parse window merges jobs in path order.
     fn record(&mut self, job: Job, (result, bytes_read): ParsedJob) -> bool {
+        self.graph.record_parse_read(job.file.index, &result);
         self.graph.bytes_read_2 += bytes_read;
         if let Ok(task) = &result {
             if task.calls() > self.graph.max_calls {
@@ -706,7 +763,19 @@ fn parse_job(
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
-    (extract(&text, job.lang, ext, spec, limits), bytes)
+    let seeds = match spec {
+        Extract::CallsAndUses(query) => match query.mode {
+            ImpactMode::Name => Some(query.seeds),
+            ImpactMode::Path(target)
+                if target.index != job.file.index && target.family == job.family =>
+            {
+                Some(query.seeds)
+            }
+            ImpactMode::Path(_) => None,
+        },
+        Extract::Calls(_) => None,
+    };
+    (extract(&text, job.lang, ext, spec, seeds, limits), bytes)
 }
 
 fn extract(
@@ -714,13 +783,10 @@ fn extract(
     lang: Language,
     ext: &str,
     spec: Extract<'_>,
+    seeds: Option<&SeedSet>,
     limits: Limits,
 ) -> Result<TaskResult, Reason> {
     let labels = Labels::for_graph(source, lang, ext)?;
-    let seeds = match spec {
-        Extract::Calls(_) => None,
-        Extract::CallsAndUses(query) => Some(query.seeds),
-    };
     let selected = |name: &str| seeds.is_some_and(|seeds| seeds.contains(name));
     let use_names = seeds.map(|_| &selected as &dyn Fn(&str) -> bool);
     let (
@@ -1004,10 +1070,17 @@ fn keep(
         let holder = match at.holder {
             RowHolder::None => None,
             RowHolder::Long => {
-                let hidden = if role == EdgeRole::Call {
-                    &mut graph.long_holders
-                } else {
-                    &mut graph.long_use_holders
+                let hidden = match role {
+                    EdgeRole::Call
+                        if graph
+                            .target
+                            .as_ref()
+                            .is_some_and(|target| target.file.index == job.file.index) =>
+                    {
+                        &mut graph.target_long_holders
+                    }
+                    EdgeRole::Call => &mut graph.long_holders,
+                    _ => &mut graph.long_use_holders,
                 };
                 *hidden.entry(key).or_default() += 1;
                 continue;

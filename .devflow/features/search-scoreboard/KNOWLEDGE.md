@@ -147,6 +147,7 @@ from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of 
 | `[[graph]]`, callers only | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | RATCHET |
 | `[[graph]]`, callers and path | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` (medians) | RATCHET |
 | `[[graph]]`, impact NAME only | `graph.impact_ref_precision.<lang>`, `cost.impact_files_parsed`, `cost.impact_bytes_parsed` (cost medians) | RATCHET |
+| `[[graph]]`, impact PATH only | `graph.impact_path_ref_precision.<lang>`, `cost.impact_path_files_parsed`, `cost.impact_path_bytes_parsed` (cost medians) | RATCHET |
 | role oracle, cost counters | `roles.precision.<lang>`, `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET (no value until the output states the data; an absent row fails nothing and is not blessed) |
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
@@ -272,17 +273,21 @@ The baseline stores only `pass` / `xfail` per `(id, check)`; any change, `new ->
 `GraphEntry` freezes `id`, `op`, `query`, `exit` and the expected `complete`. A callers entry adds `namespace`, `depth` and `edges`.
 A path entry adds `target` and `chains`, with one row per shortest chain in A-to-B order.
 The frozen path schema accepts two or three hops per chain, even though the CLI can find a one-hop path.
-An impact NAME entry adds `depth`, `sites`, `files` and `callers`. See search-scoreboard KB-INV-8 for the common fields.
+An impact entry adds `mode`, `depth`, `sites`, `files` and `callers`. The serde default for `mode` is `name`.
+`mode = "path"` selects `GraphImpactPath`. It uses the same HARD checks as `GraphImpact`. See search-scoreboard KB-INV-8 for the common fields.
 An empty answer needs exit 1. A non-empty answer needs exit 0. Derive all answers from pinned source (search-scoreboard KB-INV-2).
 
 `golden::check_integrity` routes the entries to `graph::check_integrity`. Callers and path reject duplicate edges or chains.
 For path, it also checks endpoint names, hop order, equal chain lengths and same-family joins through callable holders.
 `PinnedCalls` verifies the call and holder span with `rskim_oracle::roles::call_sites` on the text universe. Never open a path from an entry or page.
 
-For impact, freeze all hop-1 sites, any later-hop witnesses, file paths with kinds, and the callers comparator keys.
+For impact, freeze all hop-1 sites, any later-hop witnesses and file paths with kinds. Freeze callers comparator keys for NAME only.
 Record `(hop, path, line, byte column, name)` once per site. Include the role, holder name and span, and macro-argument flag.
 `check_integrity` uses `role_site_list` to confirm the site facts at the pin. Apply search-scoreboard KB-INV-10.
-The frozen set needs at least one later-hop call that a ref or import holder adds. Keep that witness separate from the comparator keys.
+For PATH, `file_scope_names` reads top-level declaration names from the query file at the pin.
+Every hop-1 site and caller must name one of these declarations and be outside the query file.
+At all hops, the site or caller must be in the query file's language family.
+The NAME set needs at least one later-hop call that a ref or import holder adds. Keep that witness separate from the comparator keys.
 
 - `graph.callers_recall` checks frozen edge keys and holders. `graph.kind_right` checks the reported kind, `name_only` and same-file definition line.
 - `graph.accounted` checks the planned callers query, frozen completeness, hop counts and parse and universe accounting. `graph.exit` checks the child exit.
@@ -296,8 +301,8 @@ The frozen set needs at least one later-hop call that a ref or import holder add
   Later hops can give more calls than the frozen witnesses and comparator. `graph.impact_role_right` checks roles and assignment fields.
 - `graph.impact_files` checks the paths in the full edge list and the paths and kinds in the summary. `graph.impact_contains_callers` checks the call subset.
   `graph.accounted` checks the plan, completeness and counters. `graph.exit` checks the child exit.
-- `graph.impact_ref_precision.<lang>` confirms ref sites with the oracle. `cost.impact_files_parsed` and `cost.impact_bytes_parsed` use the impact parse medians.
-  Keep these samples separate from all older graph and search samples (search-scoreboard KB-INV-9).
+- The impact precision rows confirm ref sites with the oracle. The impact cost rows use parse medians.
+  Keep NAME and PATH samples apart and out of all other graph and search rows (search-scoreboard KB-INV-9).
 
 ### Per-corpus pipeline (`pipeline::run_corpus`, in order)
 
@@ -323,7 +328,8 @@ The scan engine reads the files on every call, so a run has no build step, no st
   `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
-- `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and impact NAME use the frozen depth and a full-list limit.
+- `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and both impact modes use the frozen depth and a full-list limit.
+  PATH argv ends with `-- PATH`.
   The runner keeps the real exit in `GraphObservation`, separate from search pages. `GraphEnvelope::parse` requires version 1 and the planned `op`.
   It rejects usage errors and missing or malformed graded fields. For `complete`, both boolean values are valid (search-scoreboard KB-INV-8).
   The checks compare the boolean with the frozen value. Missing graph data cannot pass on the placeholder search page.
@@ -520,5 +526,5 @@ leaves an older passing report for `bless --from`.
 ## Related
 
 - Feature knowledge `cmd-search`: the scan engine, its views, `left_out` reasons and exit codes.
-- [Code graph](../cmd-graph/KNOWLEDGE.md): the callers, impact NAME and path contracts, completeness rules and measured bounds.
+- [Code graph](../cmd-graph/KNOWLEDGE.md): the callers, impact and path contracts, completeness rules and measured bounds.
 - Feature knowledge `symbol-read`: the declaration rule that the engine's `def` role reuses.

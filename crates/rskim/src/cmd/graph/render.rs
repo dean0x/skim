@@ -34,8 +34,13 @@ pub(super) struct Context<'a> {
 
 pub(super) enum View<'a> {
     Callers(&'a CallerFlags<'a>),
-    Impact(&'a ImpactFlags<'a>),
+    Impact(&'a ImpactFlags<'a>, ImpactTarget<'a>),
     Path(&'a PathFlags<'a>, Option<Chain<'a>>),
+}
+
+pub(super) enum ImpactTarget<'a> {
+    Name(&'a str),
+    Path { path: &'a Path, seed_bytes: usize },
 }
 
 pub(super) struct Report<'a> {
@@ -87,10 +92,10 @@ impl<'a> Report<'a> {
         check: &'a Check,
         context: Context<'a>,
     ) -> Self {
-        let impact = matches!(view, View::Impact(_));
+        let impact = matches!(view, View::Impact(..));
         let page = match &view {
             View::Callers(flags) => Some((flags.limit, flags.offset)),
-            View::Impact(flags) => Some((flags.limit, flags.offset)),
+            View::Impact(flags, _) => Some((flags.limit, flags.offset)),
             View::Path(..) => None,
         };
         let (total, start, end) = if let Some((limit, offset)) = page {
@@ -148,7 +153,7 @@ impl<'a> Report<'a> {
 
     fn chain(&self) -> Option<&Chain<'_>> {
         match &self.view {
-            View::Callers(_) | View::Impact(_) => None,
+            View::Callers(_) | View::Impact(..) => None,
             View::Path(_, chain) => chain.as_ref(),
         }
     }
@@ -190,7 +195,7 @@ impl<'a> Report<'a> {
         };
         let json = match &self.view {
             View::Callers(flags) => flags.json,
-            View::Impact(flags) => flags.json,
+            View::Impact(flags, _) => flags.json,
             View::Path(flags, _) => flags.json,
         };
         if json {
@@ -233,7 +238,7 @@ impl<'a> Report<'a> {
         let file_reserve = self.file_cut(0).map_or(0, |marker| {
             marker.chars().count() + self.files.len().ilog10() as usize
         });
-        let impact = matches!(self.view, View::Impact(_));
+        let impact = matches!(self.view, View::Impact(..));
         let mut previous = None;
         let mut shown = 0;
         for (n, site) in self.page() {
@@ -337,7 +342,7 @@ impl<'a> Report<'a> {
 
     fn text_cut(&self, shown: usize, total: usize) -> Option<String> {
         let (unit, remedy) = match self.view {
-            View::Callers(_) | View::Impact(_) => ("edges", PAGE_REMEDY),
+            View::Callers(_) | View::Impact(..) => ("edges", PAGE_REMEDY),
             View::Path(..) => ("chain hops", "use --json for the full chain"),
         };
         elision_marker_with_remedy(shown, total, unit, remedy)
@@ -351,7 +356,7 @@ impl<'a> Report<'a> {
             .holder
             .as_ref()
             .map_or("file scope", |h| h.name.as_str());
-        if matches!(self.view, View::Impact(_)) {
+        if matches!(self.view, View::Impact(..)) {
             return format!(
                 "{path}:{}: [{}] ({}) ",
                 edge.line,
@@ -378,7 +383,7 @@ impl<'a> Report<'a> {
         served: &mut Served,
     ) -> io::Result<Vec<String>> {
         out.write_all(match self.view {
-            View::Callers(_) | View::Impact(_) => b"{\"edges\":[",
+            View::Callers(_) | View::Impact(..) => b"{\"edges\":[",
             View::Path(..) => b"{\"chain\":[",
         })?;
         let mut nodes = BTreeSet::new();
@@ -418,7 +423,7 @@ impl<'a> Report<'a> {
     }
 
     fn write_file_json(&self, out: &mut dyn Write) -> io::Result<()> {
-        if matches!(self.view, View::Impact(_)) {
+        if matches!(self.view, View::Impact(..)) {
             out.write_all(b"],\"files\":[")?;
             for (index, (path, file)) in self.files.iter().enumerate() {
                 if index != 0 {
@@ -445,7 +450,7 @@ impl<'a> Report<'a> {
                 "name": h.name.as_str(), "first_line": h.first_line, "callable": h.callable,
             })
         });
-        let impact = matches!(self.view, View::Impact(_));
+        let impact = matches!(self.view, View::Impact(..));
         let definition_key = if impact { "definition" } else { "def_line" };
         let mut item = json!({
             "hop": n + 1, "path": quote_path(path), "path_lossy": path.to_str().is_none(),
@@ -494,13 +499,7 @@ impl<'a> Report<'a> {
                     "offset": flags.offset, "definitions": graph.definitions,
                 }),
             ),
-            View::Impact(flags) => (
-                "impact",
-                json!({
-                    "name": flags.name, "depth": flags.depth, "limit": flags.limit,
-                    "offset": flags.offset, "definitions": graph.definitions,
-                }),
-            ),
+            View::Impact(flags, target) => ("impact", self.impact_query(flags, target)),
             View::Path(flags, _) => (
                 "path",
                 json!({
@@ -522,8 +521,11 @@ impl<'a> Report<'a> {
                 "pattern_bytes": check.pattern_bytes, "reread_bytes": check.reread_bytes },
             "notices": notices, "duration_ms": self.context.duration_ms,
         });
-        if matches!(self.view, View::Impact(_)) {
+        if let View::Impact(_, target) = &self.view {
             envelope["seeds"] = json!(walk.seeds.iter().collect::<Vec<_>>());
+            if let ImpactTarget::Path { seed_bytes, .. } = target {
+                envelope["parse"]["seed_bytes"] = json!(seed_bytes);
+            }
         }
         if matches!(self.view, View::Path(..)) {
             let chain = self.chain();
@@ -535,6 +537,24 @@ impl<'a> Report<'a> {
                 json!(chain.map_or(0, |chain| chain.other_chains + 1));
         }
         envelope
+    }
+
+    fn impact_query(&self, flags: &ImpactFlags<'_>, target: &ImpactTarget<'_>) -> Value {
+        match target {
+            ImpactTarget::Name(name) => json!({
+                "name": name, "depth": flags.depth, "limit": flags.limit,
+                "offset": flags.offset, "definitions": self.graph.definitions,
+            }),
+            ImpactTarget::Path { path, .. } => {
+                let loss = &self.check.seed_loss;
+                json!({
+                    "path": quote_path(path), "path_lossy": path.to_str().is_none(),
+                    "depth": flags.depth, "limit": flags.limit, "offset": flags.offset,
+                    "seed_demand": loss.demand, "seed_kept": loss.kept, "seed_cut": loss.cut,
+                    "seed_long": loss.long, "seed_scan": loss.scan_state().key(),
+                })
+            }
+        }
     }
 
     fn bounds(&self, served: &Served) -> Value {
@@ -551,7 +571,7 @@ impl<'a> Report<'a> {
             .collect();
         let hops = &self.walk.hops;
         json!({
-            "class_a": class_a, "class_a_stop": check.notice(),
+            "class_a": class_a, "class_a_stop": check.class_a_notice(),
             "read_failed": check.read_failed, "now_left_out": check.now_left_out,
             "names_not_expanded": hops.iter().map(|hop| hop.names_not_expanded).sum::<usize>(),
             "hidden_names": hops.iter().map(|hop| hop.hidden_names).sum::<usize>(),
@@ -584,7 +604,7 @@ impl<'a> Report<'a> {
         if served.changed > 0 {
             let changed = served.changed;
             let phrase = match self.view {
-                View::Callers(_) | View::Impact(_) => {
+                View::Callers(_) | View::Impact(..) => {
                     counted_form(changed == 1, "edge has", "edges have")
                 }
                 View::Path(..) => counted_form(changed == 1, "chain hop has", "chain hops have"),
@@ -609,10 +629,20 @@ impl<'a> Report<'a> {
                     "no call of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
                     escape_text(flags.name)
                 ),
-                View::Impact(flags) => format!(
+                View::Impact(_, ImpactTarget::Name(name)) => format!(
                     "no use of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
-                    escape_text(flags.name)
+                    escape_text(name)
                 ),
+                View::Impact(_, ImpactTarget::Path { path, .. }) => {
+                    let path = quote_path(path);
+                    let kept = self.check.seed_loss.kept;
+                    if kept == 0 {
+                        format!("0 top-level declarations in {path}")
+                    } else {
+                        let unit = counted_form(kept == 1, "declaration", "declarations");
+                        format!("no use of {kept} top-level {unit} in {path}")
+                    }
+                }
                 View::Path(flags, _) => {
                     let from = self.graph.from_definitions;
                     let from_unit = counted_form(from == 1, "definition", "definitions");

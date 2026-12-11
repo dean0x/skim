@@ -73,6 +73,84 @@ fn graph_root_note_and_explicit_subfolder_use_shared_root_rules() {
     assert!(explicit.notice.is_none());
 }
 
+#[test]
+fn target_matches_only_the_listed_spelling_without_a_read() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    let file = dir.path().join("src/b.rs");
+    fs::write(&file, "fn listed() {}\n").unwrap();
+    fs::write(dir.path().join("a.rs"), "fn first() {}\n").unwrap();
+    let source =
+        GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool()).unwrap();
+    fs::remove_file(file).unwrap();
+    fs::write(dir.path().join("src/new.rs"), "fn unlisted() {}\n").unwrap();
+
+    assert_eq!(source.target("src/b.rs"), Ok(1));
+    assert_eq!(source.target("./src/b.rs"), Ok(1));
+    for alias in [
+        "././src/b.rs",
+        "src//b.rs",
+        "src/./b.rs",
+        "src/b.rs/",
+        "src/new.rs",
+    ] {
+        assert_eq!(
+            source.target(alias),
+            Err(TargetMiss::NotInUniverse),
+            "{alias}"
+        );
+    }
+}
+
+#[test]
+fn target_distinguishes_non_code_files_from_missing_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("folder.txt")).unwrap();
+    fs::write(dir.path().join("notes.txt"), b"\0").unwrap();
+    fs::write(dir.path().join("README"), b"notes").unwrap();
+    let source =
+        GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool()).unwrap();
+
+    for path in ["notes.txt", "README"] {
+        assert_eq!(source.target(path), Err(TargetMiss::NotCode));
+    }
+    for path in ["folder.txt", "absent.rs"] {
+        assert_eq!(source.target(path), Err(TargetMiss::NotInUniverse));
+    }
+}
+
+#[test]
+fn target_rejects_invalid_paths_before_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let source =
+        GraphSource::open_at(Some(dir.path()), dir.path(), &RootRules::default(), &pool()).unwrap();
+
+    for path in [
+        "/file.rs",
+        ".//file.rs",
+        "src/../file.rs",
+        "../file.rs",
+        "a\0.rs",
+        "a\u{0085}.rs",
+    ] {
+        assert_eq!(
+            source.target(path),
+            Err(TargetMiss::InvalidPath),
+            "{path:?}"
+        );
+    }
+    let at_limit = format!("{}ab.rs", "é".repeat(2045));
+    assert_eq!(at_limit.len(), 4095);
+    assert_eq!(
+        source.target(&format!("{at_limit}x")),
+        Err(TargetMiss::NotInUniverse)
+    );
+    assert_eq!(
+        source.target(&format!("{at_limit}\0x")),
+        Err(TargetMiss::PathTooLong)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn only_code_candidates_are_read_and_both_count_identities_hold() {
@@ -149,7 +227,7 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     fs::remove_file(path).unwrap();
     assert_eq!(source.read(0), Read::LeftOut(LeftOut::Vanished));
     let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
-    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+    let check = complete::check(&graph, &walk, complete::Limits::default(), None, |i| {
         source.read(i)
     });
     assert!(!check.complete);

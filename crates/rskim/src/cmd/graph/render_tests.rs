@@ -1,6 +1,6 @@
 use super::*;
 use crate::ExitCode;
-use crate::cmd::graph::{Query, args, build, complete, run_query, walk};
+use crate::cmd::graph::{Query, args, build, complete, run_query, seeds, walk};
 use crate::cmd::search::scan::MAX_NAME_BYTES;
 use crate::cmd::search::universe::LeftOut;
 
@@ -100,6 +100,7 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = flags(false);
@@ -138,6 +139,7 @@ fn assert_accounting_mismatch(admitted: usize, candidates: usize, expected: &str
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     )
     .with_accounting(&graph, context.not_code, 0, candidates);
@@ -161,6 +163,7 @@ fn compact_json_has_the_exact_scan_counters() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = flags(true);
@@ -192,6 +195,53 @@ fn compact_json_has_the_exact_scan_counters() {
 }
 
 #[test]
+fn impact_path_json_keeps_long_and_cut_seed_counts_distinct() {
+    let graph = Graph::default();
+    let path = Path::new("a.rs");
+    let flags = ImpactFlags {
+        target: args::Target::Path("a.rs"),
+        depth: 1,
+        limit: 100,
+        offset: 0,
+        root: None,
+        json: true,
+    };
+    let seed_set = seeds::SeedSet::from_query("target").unwrap();
+    let walk = walk::impact(&graph, seed_set, flags.depth, walk::Limits::default());
+    let loss = seeds::SeedLoss {
+        demand: 3,
+        kept: 1,
+        cut: 2,
+        long: 3,
+        ..seeds::SeedLoss::default()
+    };
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        Some(loss),
+        |_| unreachable!(),
+    );
+    let report = Report::new(
+        View::Impact(
+            &flags,
+            ImpactTarget::Path {
+                path,
+                seed_bytes: 0,
+            },
+        ),
+        &graph,
+        walk,
+        &check,
+        context(&[]),
+    );
+
+    let (page, _) = json_view(&report, |_| unreachable!());
+    assert_eq!(page["query"]["seed_long"], 3);
+    assert_eq!(page["query"]["seed_cut"], 2);
+}
+
+#[test]
 fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
     let files = [
         "fn z() { target(); }\nfn earlier_path() { target(); }\n",
@@ -205,6 +255,7 @@ fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = CallerFlags {
@@ -300,7 +351,7 @@ fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
             },
         )
         .unwrap();
-        let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+        let check = complete::check(&graph, &walk, complete::Limits::default(), None, |i| {
             Read::Text(files[i].to_owned())
         });
         let mut context = context(&paths);
@@ -341,6 +392,7 @@ fn changed_usage_text_does_not_remove_an_edge_or_change_complete() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = flags(true);
@@ -386,6 +438,7 @@ fn single_line_views(line: &str) -> (String, Value) {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = flags(json);
@@ -442,6 +495,7 @@ fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = CallerFlags {
@@ -488,6 +542,7 @@ fn default_json_page_bounds_edge_and_node_payloads() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
@@ -523,6 +578,7 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = flags(json);
@@ -553,6 +609,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = flags(false);
@@ -597,9 +654,13 @@ fn with_path_report<T>(
         walk::Limits::default(),
     )
     .unwrap();
-    let check = complete::check(graph, &result.walk, complete::Limits::default(), |_| {
-        unreachable!("these fixtures have no skipped files")
-    });
+    let check = complete::check(
+        graph,
+        &result.walk,
+        complete::Limits::default(),
+        None,
+        |_| unreachable!("these fixtures have no skipped files"),
+    );
     test(&Report::new(
         View::Path(&flags, result.chain),
         graph,
@@ -718,17 +779,24 @@ fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = ImpactFlags {
-        name: "target",
+        target: super::super::args::Target::Name("target"),
         depth: 1,
         limit,
         offset: 0,
         root: None,
         json: false,
     };
-    let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(paths));
+    let report = Report::new(
+        View::Impact(&flags, ImpactTarget::Name("target")),
+        &graph,
+        walk,
+        &check,
+        context(paths),
+    );
     collect(&report, |i| Read::Text(sources[i].into())).0
 }
 
@@ -784,17 +852,24 @@ fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = ImpactFlags {
-            name: "target",
+            target: super::super::args::Target::Name("target"),
             depth: 1,
             limit: 1,
             offset: 0,
             root: None,
             json,
         };
-        let report = Report::new(View::Impact(&flags), &graph, walk, &check, context(&paths));
+        let report = Report::new(
+            View::Impact(&flags, ImpactTarget::Name("target")),
+            &graph,
+            walk,
+            &check,
+            context(&paths),
+        );
         collect(&report, |_| Read::Text(source.into())).0
     };
     let quoted = r#""src/a\033\377.rs""#;

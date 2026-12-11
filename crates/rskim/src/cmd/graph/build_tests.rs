@@ -65,7 +65,10 @@ fn only_an_impact_seed_gets_use_edges_and_no_use_gets_an_assignment() {
     let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
     let graph = with_extract(
         &files,
-        Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        Extract::CallsAndUses(UseQuery {
+            seeds: &seeds,
+            mode: ImpactMode::Name,
+        }),
         Limits {
             uses_per_file: 8,
             uses_total: 32,
@@ -138,7 +141,7 @@ fn row_constructors_round_trip_and_unknown_tags_are_refused() {
 fn a_bad_row_tag_refuses_the_whole_task() {
     let source = "fn run() { target(); }";
     let spec = Extract::Calls(QueryNames::callers("target"));
-    let mut task = extract(source, Language::Rust, "rs", spec, limits()).unwrap();
+    let mut task = extract(source, Language::Rust, "rs", spec, None, limits()).unwrap();
     task.rows.extend_from_slice(&[u32::MAX; ROW_WIDTH]);
     let job = Job {
         file: FileStamp {
@@ -169,7 +172,10 @@ fn per_file_use_cap_preserves_calls_and_joins_class_a() {
         ..limits()
     };
     let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
-    let spec = Extract::CallsAndUses(UseQuery { seeds: &seeds });
+    let spec = Extract::CallsAndUses(UseQuery {
+        seeds: &seeds,
+        mode: ImpactMode::Name,
+    });
     let graph = with_extract(&files, spec, limit);
     assert_eq!(graph.files.len(), 2);
     assert!(graph.unparsed.is_empty());
@@ -182,7 +188,7 @@ fn per_file_use_cap_preserves_calls_and_joins_class_a() {
     use super::super::{complete, walk};
     let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
     let mut reads = Vec::new();
-    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+    let check = complete::check(&graph, &walk, complete::Limits::default(), None, |i| {
         reads.push(i);
         Read::Text("fn replacement() {}".to_owned())
     });
@@ -225,7 +231,10 @@ fn total_use_cap_preserves_calls_and_lets_later_uses_fit() {
     let seeds = SeedSet::name(Name::new("target", MAX_NAME_BYTES).unwrap());
     let graph = with_extract(
         &files,
-        Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        Extract::CallsAndUses(UseQuery {
+            seeds: &seeds,
+            mode: ImpactMode::Name,
+        }),
         limit,
     );
     assert!(graph.unparsed.is_empty());
@@ -268,7 +277,7 @@ fn total_use_cap_preserves_calls_and_lets_later_uses_fit() {
 fn assert_class_a_cut(graph: &Graph, files: &[(&str, &str)], reason: &str, expected: usize) {
     use super::super::{complete, walk};
     let walk = walk::callers(graph, "target", 1, walk::Limits::default()).unwrap();
-    let check = complete::check(graph, &walk, complete::Limits::default(), |i| {
+    let check = complete::check(graph, &walk, complete::Limits::default(), None, |i| {
         Read::Text(files[i].1.to_owned())
     });
     assert!(!check.complete);
@@ -449,6 +458,123 @@ fn edge_and_call_caps_never_keep_part_of_a_file() {
         [(1, "edge_cap"), (2, "edge_cap"), (3, "edge_cap")]
     );
     assert_eq!(edges(&total).len(), 2);
+}
+
+#[test]
+fn impact_path_keeps_target_calls_without_charging_target_or_other_family_uses() {
+    let files = [
+        (
+            "a.rs",
+            "use pkg::target;\nfn target() { target; target; target(); }",
+        ),
+        ("b.rs", "use pkg::target;"),
+        ("c.py", "from pkg import target\ntarget()"),
+    ];
+    let graph = with_extract(
+        &files,
+        path_query(&SeedSet::from_query("target").unwrap(), 0, files[0].1),
+        Limits {
+            uses_per_file: 1,
+            uses_total: 1,
+            ..limits()
+        },
+    );
+    assert_eq!(
+        (
+            graph.use_rows_extracted_max_file,
+            graph.use_rows_extracted_total
+        ),
+        (1, 1)
+    );
+    assert!(graph.use_cuts.is_empty());
+    assert_eq!(
+        edges(&graph)
+            .iter()
+            .map(|edge| edge.file)
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+    let uses: Vec<_> = graph.uses.values().flatten().collect();
+    assert_eq!(uses.len(), 1);
+    assert_eq!((uses[0].file, uses[0].role), (1, EdgeRole::Import));
+}
+
+fn path_query<'a>(seeds: &'a SeedSet, index: usize, text: &str) -> Extract<'a> {
+    Extract::CallsAndUses(UseQuery {
+        seeds,
+        mode: ImpactMode::Path(TargetFile {
+            index,
+            stamp: Stamp::of(text),
+            family: Family::Rust,
+        }),
+    })
+}
+
+#[test]
+fn impact_path_preserves_first_read_loss_before_planner_cuts() {
+    let seeds = SeedSet::from_query("target").unwrap();
+    let spec = path_query(&seeds, 0, "fn target() {}");
+    for (read, changed) in [
+        (Read::Text("fn target() {}".into()), false),
+        (Read::Text("fn differ() {}".into()), true),
+        (Read::LeftOut(LeftOut::Vanished), true),
+    ] {
+        let graph = build(
+            &[Path::new("a.rs")],
+            &|_| match &read {
+                Read::Text(text) => Read::Text(text.clone()),
+                Read::LeftOut(reason) => Read::LeftOut(*reason),
+            },
+            spec,
+            Limits {
+                parse_files: 0,
+                ..limits()
+            },
+            &pool(1),
+        );
+        assert_eq!(graph.target.unwrap().changed, changed);
+    }
+}
+
+#[test]
+fn impact_path_keeps_parse_read_loss_before_an_edge_cut_discards_it() {
+    for index in [0, 1, CUT_ACCOUNTING_GROUP] {
+        for vanished in [false, true] {
+            let target = "fn target() {}";
+            let paths: Vec<_> = numbered_paths(index + 1).into_iter().rev().collect();
+            let visits = std::sync::atomic::AtomicUsize::new(0);
+            let graph = build(
+                &paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+                &|i| {
+                    if i != index {
+                        return Read::Text(TWO_CALLS.into());
+                    }
+                    match (
+                        visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                        vanished,
+                    ) {
+                        (0, _) => Read::Text(target.into()),
+                        (_, true) => Read::LeftOut(LeftOut::Vanished),
+                        (_, false) => Read::Text("fn differ() {}".into()),
+                    }
+                },
+                path_query(&SeedSet::from_query("target").unwrap(), index, target),
+                Limits {
+                    edges_total: 0,
+                    ..limits()
+                },
+                &pool(2),
+            );
+            assert_eq!(
+                reasons(&graph)[index].1,
+                if index == 0 { "changed" } else { "edge_cap" }
+            );
+            assert!(
+                graph.target.unwrap().changed,
+                "target index {index}, vanished {vanished}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -766,6 +892,7 @@ fn a_failed_parse_does_not_admit_edges() {
         Language::Json,
         "json",
         Extract::Calls(QueryNames::callers("target")),
+        None,
         limits(),
     )
     .err();

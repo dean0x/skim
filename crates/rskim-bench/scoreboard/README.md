@@ -35,7 +35,9 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
-The harness also reads one JSON object per `skim graph callers`, `skim graph path` or `skim graph impact NAME` query.
+The harness also reads one JSON object per `skim graph callers`, `skim graph path` or `skim graph impact NAME|PATH` query.
+For `op = "impact"`, set `mode = "path"` for a root-relative file. This selects the `GraphImpactPath` entry kind.
+The serde default for `mode` is `name`. NAME entries can omit `mode`.
 Each `[[graph]]` entry states the expected `complete` value and exit code. Keep those fields on the entry, not the answer.
 The harness requires a boolean `complete` value. It accepts `false` when it matches the frozen answer.
 The graph merges its 32-file parse window in path order. The scoreboard does not gate peak records or parse time.
@@ -51,12 +53,16 @@ The coverage counts for `use_cap` and `use_edge_cap` are in `bounds.class_a`.
 | **RATCHET** | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | Use callers samples only. |
 | **RATCHET** | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` | Use the median parse counts from callers and path. |
 | **RATCHET** | `graph.impact_ref_precision.<lang>`, `cost.impact_files_parsed`, `cost.impact_bytes_parsed` | Use impact NAME samples only. Check reference precision by language and median parse counts. |
+| **RATCHET** | `graph.impact_path_ref_precision.<lang>`, `cost.impact_path_files_parsed`, `cost.impact_path_bytes_parsed` | Use impact PATH samples only. Check reference precision by language and median parse counts. |
 
-For impact NAME, freeze sites from pinned source before you read the product output. Record the hop, path, line, byte column, name, role and holder per site.
+For both impact modes, freeze sites from pinned source before you read the product output.
+Record the hop, path, line, byte column, name, role and holder per site.
 The independent role oracle checks the site facts against the pin before the harness runs the product. The harness grades exact coordinates and multiplicity.
-Freeze the comparator keys in `callers` for the same name and depth. Across the entries, freeze at least one later-hop call that only a reference or import holder adds.
+For NAME, freeze the comparator keys in `callers` for the same name and depth.
+Across the NAME entries, freeze at least one later-hop call that only a reference or import holder adds.
+PATH has no same-seed `callers` comparator. Use `./` before a PATH that is also a bare identifier.
 The file check compares the frozen paths with both the edge rows and the file summary.
-Impact entries do not change the sample sets of the older graph or search ratchets.
+Keep NAME and PATH samples separate. Neither mode adds samples to the callers, path or search ratchets.
 
 A changed golden file, corpus pin, or HARD outcome (for example `xfail -> pass`) also means "bless required". A HARD
 downgrade (`pass -> xfail`, or a blessed check, entry or corpus that no longer runs) is blessed like a RATCHET
@@ -225,6 +231,9 @@ Golden integrity runs before any query, and a violation is exit 2, never a gate 
   with fewer than 2 definitions or no calls, a `first` path outside the universe, a `[[stakes]]` exit code that
   disagrees with the oracle's hit count and a `[[stakes]]` `lines`, `files` or `counts` entry with no matching line are
   all errors;
+- each impact PATH hop-1 site or caller names a top-level declaration of the query file and is outside that file.
+  At all hops, sites and callers must match the query file's language family.
+  The independent role oracle reads the declarations from pinned source;
 - every ledger entry refers to a real entry and check.
 
 For identifiers, `scoreboard golden-gen --corpus <name>` proposes candidates: definitions from the role oracle with

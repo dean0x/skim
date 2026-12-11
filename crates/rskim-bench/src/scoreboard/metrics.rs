@@ -2223,10 +2223,7 @@ pub fn evaluate(
             outcomes.push((q.id.clone(), check, outcome));
         }
 
-        if matches!(
-            q.kind,
-            EntryKind::Graph | EntryKind::GraphPath | EntryKind::GraphImpact
-        ) {
+        if q.kind.is_graph() {
             graphs.push(
                 graph::measure(
                     q.graph_entry().context("no graph oracle")?,
@@ -2235,12 +2232,10 @@ pub fn evaluate(
                 )
                 .with_context(|| q.id.clone())?,
             );
+            continue;
         }
-        // Lookup and graph do not contribute to the search samples.
-        if matches!(
-            q.kind,
-            EntryKind::Lookup | EntryKind::Graph | EntryKind::GraphPath | EntryKind::GraphImpact
-        ) {
+        // Lookup does not contribute to the search samples.
+        if q.kind == EntryKind::Lookup {
             continue;
         }
         let gt = oracle.ground_truth();

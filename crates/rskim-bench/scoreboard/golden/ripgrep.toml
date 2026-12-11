@@ -704,3 +704,42 @@ sites = [
 ]
 files = { "crates/printer/src/standard.rs" = "source" }
 callers = []
+
+# Freeze record: ripgrep-I04.
+[[graph]]
+id = "ripgrep-G14"
+op = "impact"
+mode = "path"
+query = "crates/globset/src/pathutil.rs"
+depth = 1
+complete = true
+exit = 0
+sites = [
+    { hop = 1, path = "crates/globset/src/lib.rs", line = 133, column = 15, name = "file_name", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/globset/src/lib.rs", line = 133, column = 26, name = "file_name_ext", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/globset/src/lib.rs", line = 133, column = 41, name = "normalize_path", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/globset/src/lib.rs", line = 634, column = 19, name = "normalize_path", role = "call", macro_argument = false, holder = { name = "from_cow", first_line = 633, last_line = 638 } },
+    { hop = 1, path = "crates/globset/src/lib.rs", line = 635, column = 23, name = "file_name", role = "call", macro_argument = false, holder = { name = "from_cow", first_line = 633, last_line = 638 } },
+    { hop = 1, path = "crates/globset/src/lib.rs", line = 636, column = 18, name = "file_name_ext", role = "call", macro_argument = false, holder = { name = "from_cow", first_line = 633, last_line = 638 } },
+    { hop = 1, path = "crates/ignore/src/dir.rs", line = 746, column = 8, name = "file_name", role = "ref", macro_argument = false, holder = { name = "add_custom_ignore_filename", first_line = 744, last_line = 750 } },
+    { hop = 1, path = "crates/ignore/src/dir.rs", line = 748, column = 42, name = "file_name", role = "ref", macro_argument = false, holder = { name = "add_custom_ignore_filename", first_line = 744, last_line = 750 } },
+    { hop = 1, path = "crates/ignore/src/dir.rs", line = 952, column = 57, name = "tests", role = "import", macro_argument = false, holder = { name = "tests", first_line = 948, last_line = 1305 } },
+    { hop = 1, path = "crates/ignore/src/pathutil.rs", line = 14, column = 24, name = "file_name", role = "call", macro_argument = false, holder = { name = "is_hidden", first_line = 11, last_line = 19 } },
+    { hop = 1, path = "crates/ignore/src/pathutil.rs", line = 40, column = 24, name = "file_name", role = "call", macro_argument = false, holder = { name = "is_hidden", first_line = 28, last_line = 45 } },
+    { hop = 1, path = "crates/ignore/src/pathutil.rs", line = 52, column = 24, name = "file_name", role = "call", macro_argument = false, holder = { name = "is_hidden", first_line = 51, last_line = 57 } },
+    { hop = 1, path = "crates/ignore/src/pathutil.rs", line = 141, column = 18, name = "file_name", role = "call", macro_argument = false, holder = { name = "file_name", first_line = 138, last_line = 142 } },
+    { hop = 1, path = "crates/ignore/src/types.rs", line = 94, column = 66, name = "file_name", role = "import", macro_argument = false },
+    { hop = 1, path = "crates/ignore/src/types.rs", line = 273, column = 25, name = "file_name", role = "call", macro_argument = false, holder = { name = "matched", first_line = 261, last_line = 300 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 76, column = 18, name = "file_name", role = "call", macro_argument = false, holder = { name = "file_name", first_line = 75, last_line = 77 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 201, column = 32, name = "file_name", role = "call", macro_argument = false, holder = { name = "file_name", first_line = 197, last_line = 204 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 202, column = 28, name = "file_name", role = "call", macro_argument = false, holder = { name = "file_name", first_line = 197, last_line = 204 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 310, column = 18, name = "file_name", role = "call", macro_argument = false, holder = { name = "file_name", first_line = 309, last_line = 311 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 590, column = 42, name = "file_name", role = "call", macro_argument = false, holder = { name = "build", first_line = 565, last_line = 618 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 590, column = 57, name = "file_name", role = "call", macro_argument = false, holder = { name = "build", first_line = 565, last_line = 618 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 749, column = 8, name = "file_name", role = "ref", macro_argument = false, holder = { name = "add_custom_ignore_filename", first_line = 747, last_line = 753 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 751, column = 51, name = "file_name", role = "ref", macro_argument = false, holder = { name = "add_custom_ignore_filename", first_line = 747, last_line = 753 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 2056, column = 15, name = "tests", role = "import", macro_argument = false, holder = { name = "tests", first_line = 2048, last_line = 2494 } },
+    { hop = 1, path = "crates/ignore/src/walk.rs", line = 2490, column = 44, name = "file_name", role = "call", macro_argument = false, holder = { name = "filter", first_line = 2474, last_line = 2493 } },
+]
+files = { "crates/globset/src/lib.rs" = "source", "crates/ignore/src/dir.rs" = "source", "crates/ignore/src/pathutil.rs" = "source", "crates/ignore/src/types.rs" = "source", "crates/ignore/src/walk.rs" = "source" }
+callers = []

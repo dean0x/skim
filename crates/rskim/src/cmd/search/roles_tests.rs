@@ -218,6 +218,33 @@ fn an_arrow_function_const_is_callable_and_a_plain_const_is_not() {
 }
 
 #[test]
+fn seed_scan_keeps_names_when_a_capped_walk_refuses_graph_labels() {
+    let source = format!(
+        "fn run() {{ {}work();{} }}",
+        "{".repeat(510),
+        "}".repeat(510)
+    );
+
+    assert!(matches!(
+        Labels::for_graph(&source, Language::Rust, "rs"),
+        Err(Unlabelled::WalkCap)
+    ));
+    let scan = Labels::seed_scan(&source, Language::Rust, "rs").unwrap();
+    assert!(scan.truncated);
+    assert!(!scan.syntax_error);
+    assert_eq!(scan.names, ["run"]);
+}
+
+#[test]
+fn seed_scan_keeps_the_parser_input_guard() {
+    let source = format!("{}text\n", "> ".repeat(1024));
+    assert!(matches!(
+        Labels::seed_scan(&source, Language::Markdown, "md"),
+        Err(Unlabelled::ParseFailed)
+    ));
+}
+
+#[test]
 fn a_capped_declaration_walk_refuses_labels_before_name_links() {
     let source = format!(
         "fn run() {{ {}readLock();{} }}",

@@ -180,7 +180,7 @@ fn valid_field_type(source: &[&str]) -> bool {
     false
 }
 
-fn task_fields(source: &str) -> Vec<String> {
+fn struct_fields(source: &str, name: &str) -> Vec<String> {
     let tree = Parser::new(Language::Rust).unwrap().parse(source).unwrap();
     let root = tree.root_node();
     let mut cursor = root.walk();
@@ -190,13 +190,13 @@ fn task_fields(source: &str) -> Vec<String> {
             node.kind() == "struct_item"
                 && node
                     .child_by_field_name("name")
-                    .is_some_and(|name| &source[name.byte_range()] == "TaskResult")
+                    .is_some_and(|id| &source[id.byte_range()] == name)
         })
         .collect();
-    assert_eq!(result.len(), 1, "one task result struct");
+    assert_eq!(result.len(), 1, "one {name} struct");
     let body = result[0]
         .child_by_field_name("body")
-        .expect("task result fields");
+        .expect("result fields");
     assert_eq!(body.kind(), "field_declaration_list");
     let fields: Vec<_> = body
         .named_children(&mut body.walk())
@@ -364,7 +364,7 @@ fn check_graph_source(graph: &Path) {
                 !has(&tokens, &["fn", "call_fits_definition"]),
                 "build.rs must not own a second predicate"
             );
-            for field in task_fields(source) {
+            for field in struct_fields(source, "TaskResult") {
                 assert!(
                     valid_field_type(&self::tokens(&field)),
                     "TaskResult field has forbidden type {field}"
@@ -376,6 +376,47 @@ fn check_graph_source(graph: &Path) {
         has_build && has_read && has_complete,
         "read.rs, build.rs and complete.rs must be checked"
     );
+}
+
+#[test]
+fn seed_results_cannot_carry_source_text_paths_or_trees() {
+    let graph = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cmd/graph");
+    let mut checked = false;
+    check_production_modules(&graph, |path, source| {
+        if path != Path::new("seeds.rs") {
+            return;
+        }
+        checked = true;
+        for name in ["SeedScan", "SeedLoss"] {
+            for field in struct_fields(source, name) {
+                assert!(
+                    valid_seed_field_type(&tokens(&field)),
+                    "{name} field has forbidden type {field}"
+                );
+            }
+        }
+    });
+    assert!(checked, "seeds.rs must be checked");
+}
+
+#[test]
+fn seed_field_contract_rejects_text_and_tree_fields() {
+    let source = "struct SeedScan { text: Vec<String>, path: PathBuf, tree: Tree, slice: &'a str }";
+    for field in struct_fields(source, "SeedScan") {
+        assert!(!valid_seed_field_type(&tokens(&field)), "{field}");
+    }
+    let source = "struct SeedScan { names: Vec<Name>, stamp: Stamp, bytes: usize, cut: bool }";
+    for field in struct_fields(source, "SeedScan") {
+        assert!(valid_seed_field_type(&tokens(&field)), "{field}");
+    }
+}
+
+fn valid_seed_field_type(source: &[&str]) -> bool {
+    match source {
+        ["Vec", "<", "Name", ">"] | ["Stamp" | "bool" | "Name"] => true,
+        [_] if source != ["Reason"] => valid_field_type(source),
+        _ => false,
+    }
 }
 
 #[test]

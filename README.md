@@ -235,11 +235,11 @@ Use `skim graph` to trace calls and uses by name. Each query reads the current f
 
 ```text
 skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
-skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph path A B [--json] [--root DIR]
 ```
 
-Use bare identifiers of at most 256 bytes. Omit `!` from macro names. Use `--` to end flags.
+For names, use bare identifiers of at most 256 bytes. Omit `!` from macro names. Use `--` to end flags.
 
 #### Callers
 
@@ -273,6 +273,34 @@ skim graph impact compute_stability --root /path/to/pinned-skim --limit 2
 The page shows two calls in `crates/rskim/src/cmd/heatmap/metrics.rs`. The file totals also show an import in `crates/rskim/src/cmd/heatmap/mod.rs`.
 The result ends with `complete: true` even though the page omits three uses.
 
+#### Impact by file
+
+Use `skim graph impact PATH` to list uses by name for the top-level declarations in one listed code file.
+A bare identifier selects NAME. Other arguments select PATH. Use `./` to force PATH.
+PATH is UTF-8 text relative to the graph root. Skim strips one initial `./` and refuses absolute paths and `..` components.
+Use `--` before a PATH that starts with a dash. A subfolder `--root` limits the answer to that subtree.
+
+```sh
+skim graph impact --depth 2 -- src/lib.rs
+```
+
+Barrel re-exports, anonymous default exports and members do not supply seeds. Use `impact NAME` for a member.
+The shared declaration rule does not extract C or C++ function names from declarators. Use `impact NAME` for those functions.
+PATH impact does not list the files that import PATH.
+Hop 1 lists calls, references and imports of the seed names outside the target file, in its language family only.
+Two symbols with the same name both count. Skim does not resolve imports or types.
+Later hops list calls of callable holders in the same family. These calls can come from the target file.
+Skim shows no references or imports from the target file. The walk stops at file scope, variable initializers and class or struct bodies.
+
+Skim exits 2 if it cannot find, read or parse the target for the seed scan.
+If the file has no seeds and the result is complete, Skim exits 1 and reports no top-level declarations.
+If the result is incomplete, Skim gives a coverage notice even when it finds no uses.
+JSON gives the matched path in `query.path` and the separate seed parse cost in `parse.seed_bytes`.
+
+For impact PATH, complete is also false when the seed set of PATH is not verified:
+the seed bound cuts a seed, a seed name above 256 bytes is dropped, the declaration scan of PATH is truncated or has a syntax error,
+or PATH changes or leaves the universe between the seed read and the graph read.
+
 #### Path
 
 `path A B` prints one shortest chain from A to B within three hops of the call walk. A and B must differ. The walk starts at calls of B in each family and namespace, and matches A by the holder name in the same family. If two chains have the same length, compare their sequences of `(path, line)` pairs from A. Skim prints the first chain in that order. If any hop is `name_only`, the chain is `name_only`.
@@ -283,7 +311,7 @@ Skim counts the other shortest chains but does not list them. The count cap is 3
 
 The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call and use lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
-Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 791,040 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
+Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 823,296 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
 
 The per-file and total use bounds drop only references and imports. Skim keeps the file's calls. A later file can use any allowance that remains.
 The impact walk gives hop-one calls priority over references and imports. Page order does not change.

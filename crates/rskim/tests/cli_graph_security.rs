@@ -79,6 +79,13 @@ fn a_tracked_path_with_an_external_parent_or_final_link_is_not_read() {
     symlink(outside.path(), repo.root().join("parent")).unwrap();
     symlink(&held, repo.root().join("last.rs")).unwrap();
 
+    // The index lists last.rs as a regular file. The contained read must still
+    // refuse the final link before the PATH seed scan can see the linked text.
+    let target = repo.graph(&["impact", "last.rs", "--json"]);
+    let error = "impact PATH last.rs: left out: symlink";
+    assert_eq!(target.json(2), json!({"error":error}));
+    assert_eq!(target.stderr, format!("skim graph: {error}\n"));
+
     let note = "coverage: complete true; outside_root: 1 file left out; symlink: 2 files left out — use --root to narrow the graph";
     for args in [QUERY, PATH_QUERY] {
         let run = repo.graph(args);
@@ -535,6 +542,60 @@ fn impact_escapes_controls_in_paths_and_holder_names() {
 }
 
 #[test]
+fn impact_path_echoes_the_matched_candidate_with_path_quoting() {
+    let repo = SearchRepo::new();
+    let path = "a\u{202e}.rs";
+    repo.write(&format!("sub/{path}"), "fn seed() {}\n");
+    repo.write("sub/use.rs", "fn run() { seed(); }\n");
+    repo.write("outside.rs", "fn outside() { seed(); }\n");
+    let arg = format!("./{path}");
+    let run = repo.graph(&["impact", &arg, "--root=sub", "--json"]);
+    assert_eq!(run.stderr, "");
+    assert!(!run.stdout.contains('\u{202e}'));
+    let value = run.json(0);
+    assert_eq!(value["query"]["path"], r#""a\342\200\256.rs""#);
+    assert_eq!(value["query"]["path_lossy"], false);
+    assert_eq!(paths(&value), ["use.rs"]);
+}
+
+#[test]
+fn impact_path_failures_report_only_a_quoted_error_and_the_read_reason() {
+    let repo = SearchRepo::new();
+    repo.write("sub/ok.rs", "fn seed() {}\n");
+    repo.write("notes.txt", "notes");
+    repo.write("binary.rs", b"\0binary");
+    repo.write("invalid.rs", b"\xff");
+    repo.write("large.rs", vec![b'x'; (5 << 20) + 1]);
+    repo.write("parse.rs", vec![b'x'; (1 << 20) + 1]);
+    let long_path = format!("{}.rs", "p".repeat(4094));
+    for (arg, quoted, reason) in [
+        ("./sub", "./sub", "not in the graph universe"),
+        ("/sub/ok.rs", "/sub/ok.rs", "invalid root-relative PATH"),
+        (
+            "sub/../sub/ok.rs",
+            "sub/../sub/ok.rs",
+            "invalid root-relative PATH",
+        ),
+        (
+            "a\n\u{1b}\u{202e}.rs",
+            r#""a\n\033\342\200\256.rs""#,
+            "invalid root-relative PATH",
+        ),
+        ("./notes.txt", "./notes.txt", "not a code candidate"),
+        ("binary.rs", "binary.rs", "left out: binary"),
+        ("invalid.rs", "invalid.rs", "left out: not_utf8"),
+        ("large.rs", "large.rs", "left out: too_large"),
+        ("parse.rs", "parse.rs", "seed scan failed: parse_cap"),
+        (&long_path, &long_path, "PATH exceeds the 4096-byte limit"),
+    ] {
+        let run = repo.graph(&["impact", "--json", "--", arg]);
+        let error = format!("impact PATH {quoted}: {reason}");
+        assert_eq!(run.json(2), json!({"error":error}), "{reason}");
+        assert_eq!(run.stderr, format!("skim graph: {error}\n"));
+    }
+}
+
+#[test]
 fn user_arguments_cannot_add_lines_or_control_bytes_to_diagnostics() {
     let repo = SearchRepo::new();
     let control = "\n\u{1b}[2J\r\u{202e}\u{7f}";
@@ -640,29 +701,34 @@ fn graph_uses_no_external_git_or_graph_even_with_passthrough() {
 fn impact_uses_no_external_git_or_graph_even_with_passthrough() {
     let repo = SearchRepo::new();
     repo.write("ok.rs", "fn refer() { let _ = target; }\n");
+    repo.write("stub-target.rs", "fn target() {}\n");
     repo.track_all();
     let bin = repo.home().join("stubs");
     checked_marker_stubs(&bin);
-    let args = ["graph", "impact", "target", "--json"];
-    for (pass, prefix) in [
-        ("0", &[][..]),
-        ("1", &[][..]),
-        ("0", &["--passthrough"][..]),
-    ] {
-        let run = finish(
-            repo.skim()
-                .env("PATH", common::stub_path(&bin))
-                .env("GRAPH_PROBE_DIR", &bin)
-                .env("SKIM_PASSTHROUGH", pass)
-                .args(prefix)
-                .args(args),
-        );
-        assert_eq!(run.stderr, "");
-        let value = run.json(0);
-        assert_eq!(paths(&value), ["ok.rs"]);
-        assert_eq!(value["edges"][0]["role"], "ref");
-        for name in ["git.ran", "graph.ran"] {
-            assert!(!bin.join(name).exists(), "{pass} {prefix:?} ran {name}");
+    for seed in ["target", "stub-target.rs"] {
+        for (pass, prefix) in [
+            ("0", &[][..]),
+            ("1", &[][..]),
+            ("0", &["--passthrough"][..]),
+        ] {
+            let run = finish(
+                repo.skim()
+                    .env("PATH", common::stub_path(&bin))
+                    .env("GRAPH_PROBE_DIR", &bin)
+                    .env("SKIM_PASSTHROUGH", pass)
+                    .args(prefix)
+                    .args(["graph", "impact", seed, "--json"]),
+            );
+            for name in ["git.ran", "graph.ran"] {
+                assert!(
+                    !bin.join(name).exists(),
+                    "{seed} {pass} {prefix:?} ran {name}"
+                );
+            }
+            assert_eq!(run.stderr, "");
+            let value = run.json(0);
+            assert_eq!(paths(&value), ["ok.rs"]);
+            assert_eq!(value["edges"][0]["role"], "ref");
         }
     }
 }

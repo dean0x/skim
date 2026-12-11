@@ -87,6 +87,38 @@ mod both_surfaces {
         )
     }
 
+    fn assert_grep_matches_commit_pattern(mut command: std::process::Command) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data.txt");
+        let matched = "match --commit here\n";
+        fs::write(&file, format!("other line\n{matched}")).unwrap();
+
+        let out = command
+            .args(["-e", "--commit"])
+            .arg(file)
+            .env("SKIM_DISABLE_ANALYTICS", "1")
+            .env("SKIM_CACHE_DIR", CACHE_SANDBOX.path())
+            .env_remove("SKIM_PASSTHROUGH")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), matched);
+    }
+
+    #[test]
+    fn explicit_grep_keeps_commit_as_a_pattern() {
+        let mut command = std::process::Command::new(skim_bin());
+        command.arg("grep");
+        assert_grep_matches_commit_pattern(command);
+    }
+
+    #[test]
+    fn argv0_grep_keeps_commit_as_a_pattern() {
+        let mut command = std::process::Command::new(skim_bin());
+        command.arg0("grep");
+        assert_grep_matches_commit_pattern(command);
+    }
+
     // ========================================================================
     // F3: sectioned ls -la d1 d2 output
     // ========================================================================

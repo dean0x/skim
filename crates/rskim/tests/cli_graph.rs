@@ -960,8 +960,8 @@ fn impact_name_lists_uses_and_keeps_unpaged_file_counts() {
 #[test]
 fn impact_keeps_every_hop_one_call_when_both_use_caps_drop_rows() {
     // The CLI crate cannot import the private build limits.
-    const MAX_USES_PER_FILE: usize = 128;
-    const MAX_USES_TOTAL: usize = 512;
+    const MAX_USES_PER_FILE: usize = 1_024;
+    const MAX_USES_TOTAL: usize = 4_096;
     let repo = SearchRepo::new();
     let write = |path: &str, uses: usize| {
         repo.write(
@@ -978,9 +978,10 @@ fn impact_keeps_every_hop_one_call_when_both_use_caps_drop_rows() {
     write("d.rs", 0);
 
     let callers = repo
-        .graph(&["callers", "target", "--limit=1000", "--json"])
+        .graph(&["callers", "target", "--limit=10000", "--json"])
         .json(0);
-    let run = repo.graph(&["impact", "target", "--limit=1000", "--json"]);
+    // One page must hold every row that the use caps keep.
+    let run = repo.graph(&["impact", "target", "--limit=10000", "--json"]);
     let impact = run.json(0);
     let calls = |result: &Value| {
         result["edges"]
@@ -1136,13 +1137,301 @@ fn impact_name_reports_complete_misses_and_incomplete_hits_or_misses() {
 }
 
 #[test]
+fn impact_path_lists_uses_from_other_files_of_the_same_family() {
+    let repo = SearchRepo::new();
+    let target = "export function seed() { seed(); }\n";
+    repo.write("-target.ts", target);
+    repo.write(
+        "tests/use.js",
+        "import { seed } from './target';\nfunction run() { seed(); }\n",
+    );
+    repo.write("other.py", "seed()\n");
+    let text = repo.graph(&["impact", "--", "-target.ts"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert_eq!(
+        text.lines(),
+        [
+            "hop 1:",
+            "tests/use.js:1: [file scope] (import) import { seed } from './target';",
+            "tests/use.js:2: [run] (call) function run() { seed(); }",
+            "files:",
+            "tests/use.js [test]: call 1, ref 0, import 1; holders 1",
+            "complete: true",
+        ]
+    );
+    let page = repo
+        .graph(&[
+            "impact",
+            "--json",
+            "--limit=1",
+            "--offset=1",
+            "--",
+            "-target.ts",
+        ])
+        .json(0);
+    assert_eq!(
+        (page["version"].as_u64(), page["op"].as_str()),
+        (Some(1), Some("impact"))
+    );
+    assert_eq!(
+        page["query"],
+        json!({
+            "path":"-target.ts", "path_lossy":false,"depth":1,"limit":1,"offset":1,
+            "seed_demand":1,"seed_kept":1,"seed_cut":0,"seed_long":0,"seed_scan":"verified"
+        })
+    );
+    assert_eq!(page["seeds"], json!(["seed"]));
+    assert_eq!(page["parse"]["seed_bytes"], target.len());
+    assert_eq!(
+        page["edges"],
+        json!([{
+            "hop":1,"path":"tests/use.js","path_lossy":false,"line":2,"column":17,
+            "holder":{"name":"run","first_line":2,"callable":true},"callee":"seed",
+            "family":"javascript","namespace":"fn","kind":"name_only","definition":null,
+            "name_only":true,"back_edge":false,"role":"call",
+            "text":"function run() { seed(); }","truncated_bytes":0,"text_reason":null
+        }])
+    );
+    assert_eq!(
+        page["files"],
+        json!([
+            {"path":"tests/use.js","path_lossy":false,"file_kind":"test","call":1,"ref":0,"import":1,"holders":1}
+        ])
+    );
+    assert_eq!(page["complete"], true);
+}
+
+#[test]
+fn impact_path_reports_symbol_uses_not_path_imports_within_the_root() {
+    let repo = SearchRepo::new();
+    repo.write("sub/target.ts", "export function seed() {}\n");
+    repo.write("sub/use.ts", "seed();\n");
+    repo.write("sub/load.ts", "import './target.ts';\n");
+    repo.write("outside.ts", "seed();\n");
+    repo.track_all();
+
+    let unscoped = repo.graph(&["impact", "sub/target.ts", "--json"]).json(0);
+    for key in ["edges", "files"] {
+        let paths: Vec<_> = unscoped[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["outside.ts", "sub/use.ts"], "{key}");
+    }
+    let scoped = repo
+        .graph(&["impact", "target.ts", "--root=sub", "--json"])
+        .json(0);
+    assert_eq!(scoped["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["edges"][0]["path"], "use.ts");
+    assert_eq!(scoped["edges"][0]["role"], "call");
+    assert_eq!(scoped["complete"], true);
+
+    let help = repo.graph(&["impact", "--help"]);
+    assert_eq!(help.code, 0, "{help:?}");
+    for rule in [
+        "PATH impact does not list the files that import PATH.",
+        "A subfolder covers that subtree only.",
+    ] {
+        assert!(help.stdout.contains(rule), "{rule}");
+    }
+}
+
+#[test]
+fn impact_rejects_commit_as_an_unknown_flag() {
+    let run = SearchRepo::new().graph(&["impact", "--commit"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr,
+        "skim graph: unknown flag \"--commit\"; run skim graph --help\n"
+    );
+}
+
+#[test]
+fn impact_path_keeps_provenance_flag_after_the_separator_as_a_path() {
+    let repo = SearchRepo::new();
+    repo.write("--commit", "text");
+    let run = repo.graph(&["impact", "--json", "--", "--commit"]);
+    assert_eq!(
+        run.json(2),
+        json!({"error": "impact PATH --commit: not a code candidate"})
+    );
+}
+
+#[test]
+fn impact_path_omits_loop_local_and_blank_names() {
+    let repo = SearchRepo::new();
+    for ext in ["ts", "js"] {
+        let path = format!("target.{ext}");
+        repo.write(&path, "for (let local = 0; local < 2; local++) {}\nfor (var shared = 0; shared < 2; shared++) {}");
+        repo.write("use.js", "consume(local, shared);");
+        let page = repo.graph(&["impact", &path, "--json"]).json(0);
+        assert_eq!(page["seeds"], json!(["shared"]));
+        assert!(
+            page["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["callee"] == "shared")
+        );
+    }
+    repo.write("target.go", "package p\nconst _, X = 1, 2\nvar _ = X\n");
+    repo.write("use.go", "package p\nfunc f() { _ = X }\n");
+    let page = repo.graph(&["impact", "target.go", "--json"]).json(0);
+    assert_eq!(page["seeds"], json!(["X"]));
+    assert_eq!(page["edges"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn impact_path_excludes_python_calls_to_rust_seeds() {
+    let repo = SearchRepo::new();
+    repo.write("target.rs", "fn seed() {}\n");
+    repo.write("use.rs", "fn run() { seed(); }\n");
+    repo.write("use.py", "seed()\n");
+
+    let unscoped = repo.graph(&["impact", "seed", "--json"]).json(0);
+    assert_eq!(unscoped["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(unscoped["edges"][0]["path"], "use.py");
+
+    let scoped = repo.graph(&["impact", "target.rs", "--json"]).json(0);
+    assert_eq!(scoped["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["edges"][0]["path"], "use.rs");
+    assert_eq!(scoped["edges"][0]["role"], "call");
+    assert_eq!(scoped["complete"], true);
+}
+
+#[test]
+fn impact_path_drops_the_extra_seed_and_reports_an_incomplete_miss() {
+    // This fixture exercises the current CLI seed bound, not a lowered unit limit.
+    const SEED_LIMIT: usize = 1_024;
+    let repo = SearchRepo::new();
+    let target: String = (0..=SEED_LIMIT)
+        .rev()
+        .map(|n| format!("fn seed_{n:04}() {{}}\n"))
+        .collect();
+    repo.write("target.rs", target);
+    repo.write(
+        "use.rs",
+        format!("fn run() {{ seed_{SEED_LIMIT:04}(); }}\n"),
+    );
+
+    let run = repo.graph(&["impact", "target.rs", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["query"]["seed_demand"], SEED_LIMIT + 1);
+    assert_eq!(value["query"]["seed_kept"], SEED_LIMIT);
+    assert_eq!(value["query"]["seed_cut"], 1);
+    assert_eq!(value["seeds"].as_array().unwrap().len(), SEED_LIMIT);
+    assert_eq!(value["seeds"][SEED_LIMIT - 1], "seed_1023");
+    assert_eq!(value["edges"], json!([]));
+    assert_eq!(value["files"], json!([]));
+    assert_eq!(value["complete"], false);
+    assert_eq!(value["bounds"]["class_a"], json!({}));
+    assert_eq!(value["bounds"].get("class_a_stop"), Some(&Value::Null));
+    let notice = "coverage: complete false; seed loss: 1 seed cut — use --root to narrow the graph";
+    assert_eq!(value["notices"], json!([notice]));
+    assert_eq!(run.stderr, format!("skim graph: {notice}\n"));
+}
+
+#[test]
+fn impact_path_reports_a_verified_empty_scan_after_the_build() {
+    let repo = SearchRepo::new();
+    let target = "export { seed } from './use';\nexport default function () {}\n";
+    repo.write("empty.ts", target);
+    repo.write("use.ts", "export function seed() {}\n");
+    let run = repo.graph(&["impact", "./empty.ts", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["complete"], true);
+    assert_eq!(
+        value["query"],
+        json!({
+            "path":"empty.ts","path_lossy":false,"depth":1,"limit":100,"offset":0,
+            "seed_demand":0,"seed_kept":0,"seed_cut":0,"seed_long":0,"seed_scan":"verified"
+        })
+    );
+    assert_eq!(value["parse"]["seed_bytes"], target.len());
+    assert_eq!(value["parse"]["files"], 2);
+    for key in ["seeds", "edges", "files"] {
+        assert_eq!(value[key], json!([]), "{key}");
+    }
+    assert_eq!(
+        value["notices"],
+        json!(["0 top-level declarations in empty.ts"])
+    );
+    assert_eq!(
+        run.stderr,
+        "skim graph: 0 top-level declarations in empty.ts\n"
+    );
+}
+
+#[test]
+fn impact_path_keeps_an_empty_scan_complete_above_the_class_a_byte_cap() {
+    let repo = parse_cap_repo();
+    repo.write("empty.rs", "// No declarations.\n");
+    // The 32 admitted files together exceed the 32 MiB planned re-read cap.
+    let cut = repo.root().join("cut.rs");
+    for i in 1..32 {
+        fs::copy(&cut, repo.root().join(format!("cut{i}.rs"))).unwrap();
+    }
+
+    let name = repo.graph(&["impact", "absent", "--json"]).json(1);
+    assert_eq!(name["complete"], false);
+    assert_eq!(
+        name["bounds"]["class_a_stop"],
+        "class A byte cap (planned): 32 files count as matches"
+    );
+
+    let path = repo.graph(&["impact", "empty.rs", "--json"]).json(1);
+    assert_eq!(path["parse"]["unparsed"], json!({"parse_cap":32}));
+    assert_eq!(path["query"]["seed_scan"], "verified");
+    assert_eq!(path["complete"], true);
+    assert_eq!(
+        path["notices"],
+        json!(["0 top-level declarations in empty.rs"])
+    );
+
+    let text = repo.graph(&["impact", "empty.rs"]);
+    assert_eq!(text.code, 1, "{text:?}");
+    assert_eq!(text.stdout, "complete: true\n");
+    assert_eq!(
+        text.stderr,
+        "skim graph: 0 top-level declarations in empty.rs\n"
+    );
+}
+
+#[test]
+fn impact_path_reports_a_partial_empty_scan_with_the_coverage_marker() {
+    let repo = SearchRepo::new();
+    repo.write("broken.rs", "}\n");
+    let run = repo.graph(&["impact", "broken.rs", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["complete"], false);
+    assert_eq!(
+        value["query"],
+        json!({
+            "path":"broken.rs","path_lossy":false,"depth":1,"limit":100,"offset":0,
+            "seed_demand":0,"seed_kept":0,"seed_cut":0,"seed_long":0,"seed_scan":"partial"
+        })
+    );
+    assert_eq!(value["parse"]["seed_bytes"], 2);
+    assert_eq!(value["parse"]["syntax_error"], 1);
+    for key in ["seeds", "edges", "files"] {
+        assert_eq!(value[key], json!([]), "{key}");
+    }
+    let notice = "coverage: complete false; syntax_error: 1 file, 0 matched; seed loss: declaration scan has a syntax error — use --root to narrow the graph";
+    assert_eq!(value["notices"], json!([notice]));
+    assert_eq!(run.stderr, format!("skim graph: {notice}\n"));
+}
+
+#[test]
 fn impact_usage_errors_keep_the_graph_prefix_and_json_shape() {
     let repo = SearchRepo::new();
     for (args, expected) in [
-        (&["impact", "--json"][..], "impact needs one NAME"),
+        (&["impact", "--json"][..], "impact needs one NAME or PATH"),
         (
             &["impact", "--json", "one", "two"][..],
-            "impact takes one NAME",
+            "impact takes one NAME or PATH",
         ),
         (
             &["impact", "one", "--wat", "--json"][..],

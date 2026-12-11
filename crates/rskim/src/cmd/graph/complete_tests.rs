@@ -29,7 +29,7 @@ fn omitted(lengths: &[usize]) -> Graph {
 
 fn run(graph: &Graph, limits: Limits, read: impl FnMut(usize) -> Read) -> Check {
     let walk = walk::callers(graph, "target", 1, walk::Limits::default()).unwrap();
-    check(graph, &walk, limits, read)
+    check(graph, &walk, limits, None, read)
 }
 
 fn graph(files: &[(&str, &str)], limits: build::Limits) -> Graph {
@@ -107,7 +107,7 @@ fn the_pattern_uses_only_expanded_names_and_escapes_regex_characters() {
     let get = |i: usize| Read::Text(files[i].1.into());
     for (depth, expected, pattern_bytes) in [(1, true, 6), (2, false, 15)] {
         let result = walk::callers(&graph, "target", depth, walk::Limits::default()).unwrap();
-        let verdict = check(&graph, &result, Limits::default(), get);
+        let verdict = check(&graph, &result, Limits::default(), None, get);
         assert_eq!(
             (verdict.complete, verdict.pattern_bytes),
             (expected, pattern_bytes)
@@ -115,7 +115,7 @@ fn the_pattern_uses_only_expanded_names_and_escapes_regex_characters() {
     }
     let result = walk::callers(&graph, "target", 2, walk::Limits::default()).unwrap();
     assert!(
-        check(&graph, &result, Limits::default(), |_| Read::Text(
+        check(&graph, &result, Limits::default(), None, |_| Read::Text(
             "outer object".into()
         ))
         .complete
@@ -166,6 +166,59 @@ fn a_planned_reread_above_the_cap_counts_every_file_without_a_read() {
         result.notice(),
         Some("class A byte cap (planned): 2 files count as matches".into())
     );
+}
+
+#[test]
+fn a_class_a_stop_keeps_its_notice_and_reports_all_seed_losses() {
+    let mut result = run(
+        &omitted(&[1]),
+        Limits {
+            reread_bytes: 0,
+            ..Limits::default()
+        },
+        |_| panic!("must not read"),
+    );
+    result.seed_loss = SeedLoss {
+        cut: 2,
+        long: 3,
+        truncated: true,
+        ..SeedLoss::default()
+    };
+
+    assert_eq!(
+        result.class_a_notice().as_deref(),
+        Some("class A byte cap (planned): 1 file counts as a match")
+    );
+    assert_eq!(
+        result.notice().as_deref(),
+        Some(concat!(
+            "class A byte cap (planned): 1 file counts as a match; ",
+            "seed loss: 2 seeds cut; 3 long seed names dropped; declaration scan truncated"
+        ))
+    );
+}
+
+#[test]
+fn the_planned_cap_counts_matches_only_with_a_nonempty_name_set() {
+    let graph = omitted(&[3, 3]);
+    let limits = Limits {
+        reread_bytes: 5,
+        ..Limits::default()
+    };
+    let (_, scan) = path_scan("empty.rs", "// no seeds");
+    let (seeds, loss) = scan.select();
+    let empty = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    let read = |_| panic!("must not read");
+
+    let result = check(&graph, &empty, limits, Some(loss), read);
+    assert!(result.complete, "{:?}", result.notice());
+    assert!(result.notice().is_none());
+
+    let seeds = super::super::seeds::SeedSet::from_query("target").unwrap();
+    let named = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    let result = check(&graph, &named, limits, None, read);
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 2);
 }
 
 #[test]
@@ -229,6 +282,7 @@ fn a_pattern_above_the_cap_counts_every_file_without_a_compile_or_read() {
             pattern_bytes: 5,
             ..at
         },
+        None,
         |_| panic!("must not read"),
         |_| -> Result<_, ()> { panic!("must not compile") },
     );
@@ -255,7 +309,7 @@ fn a_pattern_at_the_cap_matches_whole_words_but_not_substrings() {
     };
     let files = [format!("({planted})"), format!("_{planted} {planted}é")];
     let graph = omitted(&files.each_ref().map(String::len));
-    let result = check(&graph, &walk, Limits::default(), |i| {
+    let result = check(&graph, &walk, Limits::default(), None, |i| {
         Read::Text(files[i].clone())
     });
     assert_eq!(result.pattern_bytes, MAX_PATTERN_BYTES);
@@ -345,7 +399,7 @@ fn whole_word_matching_checks_unicode_neighbours_and_overlapping_names() {
     walk.expanded_names
         .insert(build::Name::new("target_suffix$tail", 18).unwrap());
     for (text, matched) in OVERLAP_ROWS {
-        let result = check(&graph, &walk, Limits::default(), |_| {
+        let result = check(&graph, &walk, Limits::default(), None, |_| {
             Read::Text(text.into())
         });
         assert_eq!(result.complete, !matched, "{text:?}");
@@ -362,7 +416,7 @@ fn the_overlap_cap_counts_only_files_over_budget() {
         let mut walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
         walk.expanded_names
             .insert(build::Name::new("target_suffix", 13).unwrap());
-        check(&graph, &walk, Limits::default(), |i| {
+        check(&graph, &walk, Limits::default(), None, |i| {
             Read::Text(files[i].into())
         })
     };
@@ -407,6 +461,7 @@ fn a_matcher_compile_error_counts_every_file_and_only_reports_fixed_text() {
         &graph,
         &walk,
         Limits::default(),
+        None,
         |_| panic!("must not read"),
         |_| Err("never print this error"),
     );
@@ -471,7 +526,7 @@ fn each_class_b_cut_is_incomplete_without_a_class_a_read() {
     ] {
         let walk = walk::callers(&graph, name, 1, limits).unwrap();
         assert!(
-            !check(&graph, &walk, Limits::default(), |_| panic!(
+            !check(&graph, &walk, Limits::default(), None, |_| panic!(
                 "no class A files"
             ))
             .complete
@@ -511,7 +566,7 @@ fn left_out_and_long_callees_do_not_affect_the_verdict() {
 fn syntax_fixture(path: &str, source: &str, matches: bool) {
     let graph = graph(&[(path, source)], build::Limits::default());
     let walk = walk::callers(&graph, "target", 2, walk::Limits::default()).unwrap();
-    let result = check(&graph, &walk, Limits::default(), |_| {
+    let result = check(&graph, &walk, Limits::default(), None, |_| {
         Read::Text(source.into())
     });
     assert_eq!(result.complete, !matches);
@@ -562,7 +617,7 @@ fn impact_includes_the_seed_first_even_without_a_matching_key() {
     }
     assert_eq!(pattern(&walk, 9), (vec!["zest", "a$b"], 9));
     assert_eq!(pattern(&walk, 4), (vec!["zest"], 9));
-    let result = check(&graph, &walk, Limits::default(), |_| {
+    let result = check(&graph, &walk, Limits::default(), None, |_| {
         Read::Text("zest".into())
     });
     assert!(!result.complete);
@@ -581,7 +636,10 @@ fn impact_counts_hidden_use_holders_without_a_reread() {
     let graph = build::build(
         &[path],
         &|_| Read::Text(source.clone()),
-        build::Extract::CallsAndUses(build::UseQuery { seeds: &seeds }),
+        build::Extract::CallsAndUses(build::UseQuery {
+            seeds: &seeds,
+            mode: build::ImpactMode::Name,
+        }),
         build::Limits::default(),
         &pool,
     );
@@ -589,7 +647,7 @@ fn impact_counts_hidden_use_holders_without_a_reread() {
     assert_eq!(walk.hops[0].hidden_long_holders, 1);
     assert!(walk.hops[0].edges.is_empty());
     assert!(
-        !check(&graph, &walk, Limits::default(), |_| panic!(
+        !check(&graph, &walk, Limits::default(), None, |_| panic!(
             "no class A files"
         ))
         .complete
@@ -610,7 +668,7 @@ fn impact_counts_matcher_failure_and_overlap_cut_as_matches() {
         candidates_per_file: 2,
         ..Limits::default()
     };
-    let cut = check(&graph, &walk, limits, |_| Read::Text(text.into()));
+    let cut = check(&graph, &walk, limits, None, |_| Read::Text(text.into()));
     assert!(!cut.complete);
     assert_eq!(cut.max_candidates_per_file(), 3);
     assert_eq!(cut.rows["budget"].matched, 1);
@@ -622,6 +680,7 @@ fn impact_counts_matcher_failure_and_overlap_cut_as_matches() {
         &graph,
         &walk,
         limits,
+        None,
         |_| panic!("must not read"),
         |_| Err(()),
     );
@@ -631,4 +690,235 @@ fn impact_counts_matcher_failure_and_overlap_cut_as_matches() {
         failed.notice().as_deref(),
         Some("class A matcher did not compile: 1 file counts as a match")
     );
+}
+
+fn path_scan(path: &str, text: &str) -> (build::TargetFile, super::super::seeds::SeedScan) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(path), text).unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let source = super::super::read::GraphSource::open(Some(dir.path()), &pool).unwrap();
+    let index = source.target(path).unwrap();
+    let scan = super::super::seeds::seeds(&source, index).unwrap();
+    let family =
+        build::Family::of(rskim_core::Language::from_path(Path::new(path)).unwrap()).unwrap();
+    (
+        build::TargetFile {
+            index,
+            stamp: scan.stamp,
+            family,
+        },
+        scan,
+    )
+}
+
+fn path_build(
+    paths: &[&Path],
+    read: &(impl Fn(usize) -> Read + Sync),
+    target: build::TargetFile,
+    seeds: &super::super::seeds::SeedSet,
+    limits: build::Limits,
+) -> Graph {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    build::build(
+        paths,
+        read,
+        build::Extract::CallsAndUses(build::UseQuery {
+            seeds,
+            mode: build::ImpactMode::Path(target),
+        }),
+        limits,
+        &pool,
+    )
+}
+
+#[test]
+fn impact_path_reports_each_partial_empty_scan_without_a_word_match() {
+    let nested = format!(
+        "export default function () {{ {}work();{} }}",
+        "{".repeat(510),
+        "}".repeat(510)
+    );
+    let long = format!("fn {}() {{}}", "h".repeat(257));
+    for (path, text, notice) in [
+        (
+            "a.ts",
+            nested.as_str(),
+            "seed loss: declaration scan truncated",
+        ),
+        (
+            "a.rs",
+            "fn (",
+            "seed loss: declaration scan has a syntax error",
+        ),
+        ("a.rs", long.as_str(), "seed loss: 1 long seed name dropped"),
+    ] {
+        let (target, scan) = path_scan(path, text);
+        let (seeds, loss) = scan.select();
+        assert_eq!(seeds.iter().count(), 0);
+        let graph = path_build(
+            &[Path::new(path)],
+            &|_| Read::Text(text.into()),
+            target,
+            &seeds,
+            build::Limits::default(),
+        );
+        let walk = walk::impact(&graph, seeds, 1, walk::Limits::default());
+        assert!(!walk.cut());
+        let result = check(&graph, &walk, Limits::default(), Some(loss), |_| {
+            Read::Text(text.into())
+        });
+        assert!(!result.complete, "{notice}");
+        assert_eq!(
+            result.rows.values().map(|row| row.matched).sum::<usize>(),
+            0
+        );
+        assert_eq!(result.notice().as_deref(), Some(notice));
+    }
+}
+
+#[test]
+fn impact_path_does_not_serve_a_cut_seed_and_keeps_seed_loss_in_the_verdict() {
+    use super::super::seeds::MAX_SEEDS;
+    let text = (0..=MAX_SEEDS)
+        .rev()
+        .map(|n| format!("fn seed{n:04}() {{}}\n"))
+        .collect::<String>();
+    let uses = format!("fn external() {{ seed0000; seed{MAX_SEEDS:04}; }}");
+    let (target, scan) = path_scan("a.rs", &text);
+    let (seeds, loss) = scan.select();
+    let graph = path_build(
+        &[Path::new("a.rs"), Path::new("b.rs")],
+        &|i| Read::Text([&text, &uses][i].to_string()),
+        target,
+        &seeds,
+        build::Limits::default(),
+    );
+    assert_eq!(graph.use_rows_extracted_total, 1);
+    let walk = walk::impact(&graph, seeds, 2, walk::Limits::default());
+    let seen: Vec<_> = walk
+        .hops
+        .iter()
+        .flat_map(|hop| &hop.edges)
+        .map(|edge| edge.key.name.as_str())
+        .collect();
+    assert_eq!(seen, ["seed0000"]);
+    assert_eq!(walk.seeds.iter().count(), MAX_SEEDS);
+    assert_eq!(
+        walk.seeds.iter().last(),
+        Some(format!("seed{:04}", MAX_SEEDS - 1).as_str())
+    );
+    assert!(!walk.cut());
+    let result = check(&graph, &walk, Limits::default(), Some(loss), |_| {
+        panic!("no class A files")
+    });
+    assert!(!result.complete);
+    assert_eq!(result.notice().as_deref(), Some("seed loss: 1 seed cut"));
+}
+
+#[test]
+fn impact_path_keeps_seed_names_first_in_the_class_a_pattern() {
+    let text = "fn zest() {}";
+    let (target, scan) = path_scan("a.rs", text);
+    let (seeds, loss) = scan.select();
+    let files = [
+        text,
+        "fn alpha() { let _ = zest; }",
+        "fn outer() { alpha(); }",
+        "zest",
+    ];
+    let graph = path_build(
+        &["a.rs", "b.rs", "c.rs", "d.rs"].map(Path::new),
+        &|i| Read::Text(files[i].into()),
+        target,
+        &seeds,
+        build::Limits {
+            parse_files: 3,
+            ..build::Limits::default()
+        },
+    );
+    let walk = walk::impact(&graph, seeds, 2, walk::Limits::default());
+    let result = check_with(
+        &graph,
+        &walk,
+        Limits::default(),
+        Some(loss),
+        |i| Read::Text(files[i].into()),
+        |names| {
+            assert_eq!(names, ["zest", "alpha"]);
+            AhoCorasick::new(names)
+        },
+    );
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+}
+
+#[test]
+fn impact_path_reports_target_changes_on_each_read_even_without_seeds() {
+    for text in ["fn target() {}", "// no seeds"] {
+        let (target, _) = path_scan("a.rs", text);
+        for stage in [1, 2, 3] {
+            for vanished in [false, true] {
+                let (_, scan) = path_scan("a.rs", text);
+                let (seeds, loss) = scan.select();
+                let read = |visit| match (visit >= stage, vanished) {
+                    (false, _) => Read::Text(text.into()),
+                    (true, true) => Read::LeftOut(LeftOut::Vanished),
+                    (true, false) => Read::Text("fn differ() {}".into()),
+                };
+                let visits = std::sync::atomic::AtomicUsize::new(1);
+                let graph = path_build(
+                    &[Path::new("a.rs")],
+                    &|_| read(visits.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+                    target,
+                    &seeds,
+                    build::Limits {
+                        parse_files: if stage == 3 { 0 } else { 1 },
+                        ..build::Limits::default()
+                    },
+                );
+                let walk = walk::impact(&graph, seeds, 1, walk::Limits::default());
+                assert!(!walk.cut());
+                let result = check(&graph, &walk, Limits::default(), Some(loss), |_| read(3));
+                assert!(
+                    !result.complete,
+                    "{text}, stage {stage}, vanished {vanished}"
+                );
+                assert_eq!(
+                    result.notice().as_deref(),
+                    Some("seed loss: target changed or left the universe")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn impact_path_keeps_a_verified_empty_scan_complete_when_the_target_is_unchanged() {
+    let text = "// no seeds";
+    let path = Path::new("a.rs");
+    let (target, scan) = path_scan("a.rs", text);
+    let (seeds, loss) = scan.select();
+    let graph = path_build(
+        &[path],
+        &|_| Read::Text(text.into()),
+        target,
+        &seeds,
+        build::Limits {
+            parse_files: 0,
+            ..build::Limits::default()
+        },
+    );
+    let walk = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    let result = check(&graph, &walk, Limits::default(), Some(loss), |_| {
+        Read::Text(text.into())
+    });
+    assert!(result.complete);
+    assert_eq!(result.reread_bytes, text.len());
+    assert!(result.notice().is_none());
 }

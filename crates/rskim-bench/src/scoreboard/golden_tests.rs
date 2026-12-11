@@ -1066,19 +1066,21 @@ fn graph_ids_use_two_digits_and_share_the_id_set() {
 
 #[test]
 fn impact_ids_require_two_ascii_digits() {
-    use crate::scoreboard::graph_tests::IMPACT_ENTRY;
+    use crate::scoreboard::graph_tests::{IMPACT_ENTRY, IMPACT_PATH_ENTRY};
 
-    let malformed = IMPACT_ENTRY.replace("skim-G97", "skim-G7");
-    let violations = violations_for(&format!("{}{malformed}", header()));
-    assert_eq!(
-        message_of(&violations, "skim-G7"),
-        "graph id must match skim-Gxx (two ASCII digits)"
-    );
+    for (source, id) in [(IMPACT_ENTRY, "skim-G97"), (IMPACT_PATH_ENTRY, "skim-G98")] {
+        let malformed = source.replace(id, "skim-G7");
+        let violations = violations_for(&format!("{}{malformed}", header()));
+        assert_eq!(
+            message_of(&violations, "skim-G7"),
+            "graph id must match skim-Gxx (two ASCII digits)"
+        );
+    }
 }
 
 #[test]
 fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
-    use graph::GraphAnswer;
+    use graph::{GraphAnswer, ImpactMode};
 
     type EntryStatus = (&'static str, bool, i32);
     let tables: &[(&str, &[EntryStatus])] = &[
@@ -1118,17 +1120,37 @@ fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
     ];
     for (raw, expected) in tables {
         let table = golden(raw);
-        let impact: Vec<_> = table
+        let raw_table: toml::Value = toml::from_str(raw).unwrap();
+        let mut names = Vec::new();
+        for (entry, row) in table
             .graphs
             .iter()
-            .filter(|entry| matches!(entry.answer, GraphAnswer::Impact { .. }))
-            .map(|entry| {
-                assert_eq!(entry.kind(), EntryKind::GraphImpact);
-                graph::validate_entry(entry).unwrap();
-                (entry.id.as_str(), entry.complete, entry.exit)
-            })
-            .collect();
-        assert_eq!(&impact, expected, "{}", table.corpus);
+            .zip(raw_table["graph"].as_array().unwrap())
+        {
+            if row["op"].as_str() != Some("impact") {
+                continue;
+            }
+            let mode = match &entry.answer {
+                GraphAnswer::Impact { mode, .. } => Some(*mode),
+                _ => None,
+            };
+            graph::validate_entry(entry).unwrap();
+            assert_eq!(Some(entry.complete), row["complete"].as_bool());
+            assert_eq!(Some(i64::from(entry.exit)), row["exit"].as_integer());
+            if row.get("mode").and_then(toml::Value::as_str) == Some("path") {
+                assert_eq!(
+                    (mode, entry.kind()),
+                    (Some(ImpactMode::Path), EntryKind::GraphImpactPath)
+                );
+            } else {
+                assert_eq!(
+                    (mode, entry.kind()),
+                    (Some(ImpactMode::Name), EntryKind::GraphImpact)
+                );
+                names.push((entry.id.as_str(), entry.complete, entry.exit));
+            }
+        }
+        assert_eq!(&names, expected, "{}", table.corpus);
     }
 }
 
