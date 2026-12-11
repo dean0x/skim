@@ -108,6 +108,7 @@ pub(crate) use dispatch::{
     run_raw_passthrough,
 };
 
+pub(crate) use graph::reject_non_utf8_graph_argument;
 pub(crate) mod execution;
 pub(crate) use execution::{
     OutputFormat, ParsedCommandConfig, RunContext, ToolRunConfig, combine_output,

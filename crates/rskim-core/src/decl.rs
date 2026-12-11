@@ -106,7 +106,7 @@ pub fn declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
     scan_declarations(tree, source, lang, false)
 }
 
-/// Collect named declarations outside any enclosing function, container or block.
+/// Collect named declarations outside any enclosing function, container or local scope.
 ///
 /// Unlike [`top_level_declarations`], this scan can see scopes that do not
 /// produce a declaration. It uses the same walk caps as [`declarations`].
@@ -114,8 +114,11 @@ pub fn declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
 pub fn scan_top_level_declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
     let scan = scan_declarations(tree, source, lang, true);
     let decls = top_level_declarations(scan.decls)
-        // Rust accepts `_` in the name field of an anonymous constant.
-        .filter(|d| !(lang == Language::Rust && d.kind == "const_item" && d.name == "_"))
+        // A Go blank identifier and an anonymous Rust constant declare no name.
+        .filter(|d| {
+            d.name != "_"
+                || !(lang == Language::Go || lang == Language::Rust && d.kind == "const_item")
+        })
         .collect();
     DeclScan {
         decls,
@@ -150,7 +153,7 @@ fn scan_declarations(tree: &Tree, source: &str, lang: Language, top_level_only: 
             if scope_depth.is_some_and(|depth| item.depth > depth) {
                 continue;
             }
-            scope_depth = seed_scope(lang, item.node.kind()).then_some(item.depth);
+            scope_depth = seed_scope(lang, item.node).then_some(item.depth);
         }
         push_declarations(item.node, source, lang, &mut decls);
     }
@@ -379,7 +382,8 @@ fn ancestor_role(lang: Language, kind: &str) -> Role {
     }
 }
 
-fn seed_scope(lang: Language, kind: &str) -> bool {
+fn seed_scope(lang: Language, node: Node<'_>) -> bool {
+    let kind = node.kind();
     // The declaration walk's placement rule only needs to find named
     // containers and function bodies. Seeds also exclude nondeclaring bodies.
     // A Python block is not one: a def under a module-level if, try or with
@@ -388,6 +392,10 @@ fn seed_scope(lang: Language, kind: &str) -> bool {
         || match lang {
             Language::TypeScript | Language::JavaScript => {
                 matches!(kind, "class" | "object" | "switch_body")
+                    || (kind == "for_statement"
+                        && node
+                            .child_by_field_name("initializer")
+                            .is_some_and(|init| init.kind() == "lexical_declaration"))
             }
             _ => false,
         }

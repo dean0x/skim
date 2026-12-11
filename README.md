@@ -285,6 +285,7 @@ skim graph impact --depth 2 -- src/lib.rs
 ```
 
 Barrel re-exports, anonymous default exports and members do not supply seeds. Use `impact NAME` for a member.
+The shared declaration rule does not extract C or C++ function names from declarators. Use `impact NAME` for those functions.
 PATH impact does not list the files that import PATH.
 Hop 1 lists calls, references and imports of the seed names outside the target file, in its language family only.
 Two symbols with the same name both count. Skim does not resolve imports or types.

@@ -101,7 +101,7 @@ impl Check {
         self
     }
 
-    pub(super) fn notice(&self) -> Option<String> {
+    pub(super) fn class_a_notice(&self) -> Option<String> {
         let mut notices = Vec::new();
         if let Some((stop, files)) = self.stop {
             notices.push(match_notice(stop.description(), files));
@@ -112,10 +112,19 @@ impl Check {
                 self.candidate_cap_files,
             ));
         }
-        if self.seed_loss.has_loss() {
-            notices.push(seed_notice(&self.seed_loss));
-        }
         (!notices.is_empty()).then(|| notices.join("; "))
+    }
+
+    pub(super) fn notice(&self) -> Option<String> {
+        let stop = self.class_a_notice();
+        if !self.seed_loss.has_loss() {
+            return stop;
+        }
+        let seed = seed_notice(&self.seed_loss);
+        Some(match stop {
+            Some(stop) => format!("{stop}; {seed}"),
+            None => seed,
+        })
     }
 
     fn count_match(&mut self, reason: &'static str) {

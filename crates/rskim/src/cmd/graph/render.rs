@@ -571,7 +571,7 @@ impl<'a> Report<'a> {
             .collect();
         let hops = &self.walk.hops;
         json!({
-            "class_a": class_a, "class_a_stop": check.notice(),
+            "class_a": class_a, "class_a_stop": check.class_a_notice(),
             "read_failed": check.read_failed, "now_left_out": check.now_left_out,
             "names_not_expanded": hops.iter().map(|hop| hop.names_not_expanded).sum::<usize>(),
             "hidden_names": hops.iter().map(|hop| hop.hidden_names).sum::<usize>(),

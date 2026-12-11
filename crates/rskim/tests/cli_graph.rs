@@ -1237,6 +1237,57 @@ fn impact_path_reports_symbol_uses_not_path_imports_within_the_root() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn impact_path_rejects_invalid_argument_bytes_without_substitution() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = SearchRepo::new();
+    repo.write("�.rs", "fn unrelated() {}\n");
+    let run = common::search_repo::finish(
+        repo.skim()
+            .args(["graph", "impact", "--json", "--"])
+            .arg(std::ffi::OsStr::from_bytes(b"\xff.rs")),
+    );
+    let error = r#"argument "\377.rs" is not UTF-8 text"#;
+    assert_eq!(run.json(2), json!({"error": error}));
+    assert_eq!(run.stderr, format!("skim graph: {error}\n"));
+}
+
+#[test]
+fn impact_path_keeps_provenance_flag_after_the_separator_as_a_path() {
+    let repo = SearchRepo::new();
+    repo.write("--commit", "text");
+    let run = repo.graph(&["impact", "--json", "--", "--commit"]);
+    assert_eq!(
+        run.json(2),
+        json!({"error": "impact PATH --commit: not a code candidate"})
+    );
+}
+
+#[test]
+fn impact_path_omits_loop_local_and_blank_names() {
+    let repo = SearchRepo::new();
+    for ext in ["ts", "js"] {
+        let path = format!("target.{ext}");
+        repo.write(&path, "for (let local = 0; local < 2; local++) {}\nfor (var shared = 0; shared < 2; shared++) {}");
+        repo.write("use.js", "consume(local, shared);");
+        let page = repo.graph(&["impact", &path, "--json"]).json(0);
+        assert_eq!(page["seeds"], json!(["shared"]));
+        assert!(
+            page["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["callee"] == "shared")
+        );
+    }
+    repo.write("target.go", "package p\nconst _, X = 1, 2\nvar _ = X\n");
+    repo.write("use.go", "package p\nfunc f() { _ = X }\n");
+    let page = repo.graph(&["impact", "target.go", "--json"]).json(0);
+    assert_eq!(page["seeds"], json!(["X"]));
+    assert_eq!(page["edges"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn impact_path_excludes_python_calls_to_rust_seeds() {
     let repo = SearchRepo::new();
@@ -1280,6 +1331,8 @@ fn impact_path_drops_the_extra_seed_and_reports_an_incomplete_miss() {
     assert_eq!(value["edges"], json!([]));
     assert_eq!(value["files"], json!([]));
     assert_eq!(value["complete"], false);
+    assert_eq!(value["bounds"]["class_a"], json!({}));
+    assert_eq!(value["bounds"].get("class_a_stop"), Some(&Value::Null));
     let notice = "coverage: complete false; seed loss: 1 seed cut — use --root to narrow the graph";
     assert_eq!(value["notices"], json!([notice]));
     assert_eq!(run.stderr, format!("skim graph: {notice}\n"));
