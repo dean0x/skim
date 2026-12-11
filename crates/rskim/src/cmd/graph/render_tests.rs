@@ -215,11 +215,21 @@ fn impact_path_json_keeps_long_and_cut_seed_counts_distinct() {
         long: 3,
         ..seeds::SeedLoss::default()
     };
-    let check = complete::check(&graph, &walk, complete::Limits::default(), Some(loss), |_| {
-        unreachable!()
-    });
+    let check = complete::check(
+        &graph,
+        &walk,
+        complete::Limits::default(),
+        Some(loss),
+        |_| unreachable!(),
+    );
     let report = Report::new(
-        View::Impact(&flags, ImpactTarget::Path { path, seed_bytes: 0 }),
+        View::Impact(
+            &flags,
+            ImpactTarget::Path {
+                path,
+                seed_bytes: 0,
+            },
+        ),
         &graph,
         walk,
         &check,
