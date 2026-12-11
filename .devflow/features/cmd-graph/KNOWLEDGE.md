@@ -1,7 +1,7 @@
 ---
 feature: cmd-graph
 name: Code Graph
-description: "Use when you change skim graph callers, impact NAME or path, the shared read or walk, or corpus measurements. Keywords: call graph, use rows, shortest chain, name_only, complete, bounds."
+description: "Use for skim graph callers, impact, shortest call chains, the shared read or walk, or corpus counts. Keywords: impact PATH, call graph, use rows, name_only, complete, bounds."
 category: architecture
 directories: [crates/rskim/src/cmd/graph/]
 created: 2026-12-03
@@ -72,20 +72,22 @@ It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, in
   Completeness reads the seeds first, even if no key exists. The report reads the same seeds.
 - `assigned` adds the same-file definition line if the unique declaration and shared shape and import rules permit it (cmd-search KB-INV-5).
   Every other edge is `name_only`. A link between files never resolves an import or a type.
-- Each seed name starts all matching family and namespace keys, even keys with only hidden long-holder edges.
+- In NAME mode, each seed name starts all matching family and namespace keys, even keys with only hidden long-holder edges.
+  PATH mode starts only eligible keys (see Impact PATH).
   Only a callable holder can start the next hop, with a function key in the same family. A container or file-scope edge is terminal.
-- `walk_layers` visits each key at its first hop. It marks an edge back to an expanded key as a back edge and does not expand that key again.
-  Skipped keys do not return in a later hop. The walk counts hidden long holders first to keep its hidden counts separate.
+- `walk_layers` marks an edge to a fully expanded key as a back edge. It does not expand that key again.
+  In PATH mode, a later hop can visit target-file calls that hop 1 did not visit. Skipped keys do not return in a later hop.
+  The walk counts hidden long holders first to keep its hidden counts separate.
 
 ## Command contracts
 
 ```text
 skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
-skim graph impact NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
+skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph path A B [--json] [--root DIR]
 ```
 
-Use a bare identifier of at most `MAX_NAME_BYTES` bytes. Omit `!` from a macro name. Use `--` to end flags.
+For names, use a bare identifier of at most `MAX_NAME_BYTES` bytes. Omit `!` from a macro name. Use `--` to end flags.
 Bare `skim graph` prints help. Use `skim ./graph` to read a file named `graph`.
 The parser refuses unknown flags and out-of-range numbers; it does not clamp them.
 
@@ -110,6 +112,56 @@ The JSON `query` names the input and its depth and page. `seeds` lists the seed 
 The text and JSON file summaries count roles and distinct holders across the unpaged walk.
 For test marks and JSON `file_kind`, see cmd-search KB-INV-14.
 The text bound can cut edge rows or file summaries. See cmd-graph KB-INV-6 and cmd-graph KB-AP-1.
+
+### Impact PATH
+
+`skim graph impact PATH` uses top-level declaration names from one listed code file as seeds. It uses the same depth and page flags as NAME.
+A bare identifier selects NAME. Other arguments select PATH. Use `./` to force PATH.
+PATH is UTF-8 text relative to the graph root. Skim strips one initial `./` and refuses absolute paths and `..` components.
+Use `--` before a PATH that starts with a dash. A subfolder `--root` limits the answer to that subtree.
+Barrel re-exports, anonymous default exports and members do not supply seeds. Use `impact NAME` for a member.
+PATH impact does not list the files that import PATH.
+Two symbols with the same name both count. Skim does not resolve imports or types.
+Only callable holders start the next hop. The walk stops at file scope, variable initializers and class or struct bodies.
+
+**Lookup.** `GraphSource::target` checks `MAX_TARGET_PATH_BYTES`, then refuses control characters and invalid path components.
+It searches the listed code and non-code paths. It requires an exact byte match after the initial `./` strip.
+It neither probes the disk nor canonicalizes the argument. A folder or an absent path has no match.
+A listed non-code path has no call grammar. A listed code path uses `GraphSource::read` by candidate index.
+A contained read can still leave the target out. See cmd-graph KB-INV-4 and cmd-search KB-INV-6.
+
+**Seed scan.** The read must return text within `PER_FILE_PARSE_CAP`. `Labels::seed_scan` uses the shared parser input guard.
+`top_level_declarations` sweeps the declarations in source order with a stack of open non-leaf ranges.
+Remove ranges that end at or before the current start. Keep a declaration only if it has no container and the stack is empty.
+This is one extra parse of one file. Charge its bytes to `parse.seed_bytes`, not to `parse.bytes` or `parse.files`.
+Keep only names, loss flags and the seed stamp after the scan. See cmd-graph KB-INV-8.
+
+| Scan state | Result |
+|---|---|
+| `Failed` | A lookup, read or parse error gives `TargetMiss` and exit 2. Skim quotes the argument in the error. No build runs. |
+| `Verified` | The scan completes with no syntax error and no name loss. The result can still lose seeds at selection or fail target checks. |
+| `Partial` | Truncation, a syntax error or a name that exceeds `MAX_NAME_BYTES` gives partial names, even if the set is empty. |
+
+`SeedSet::select` sorts valid names by bytes and removes duplicates. It keeps the first `MAX_SEEDS` for the build, walk, matcher and report.
+`SeedLoss` counts distinct valid names before the cut as `demand`. It also records `kept`, `cut`, `long`, scan flags and `target_changed`.
+JSON `query.path` gives the quoted listed path. `query` also gives `seed_demand`, `seed_kept`, `seed_cut`, `seed_long` and `seed_scan`.
+
+**Target status.** `TargetFile` keeps the candidate index, family and seed stamp. `TargetStatus` records change evidence from the build.
+Compare the first build read with the seed stamp. A left-out result or a different stamp sets `changed`.
+A parse read error with reason `changed` also sets it, even if the build discards that job's rows after a cut.
+If a class A re-read of the target occurs, compare it with the seed stamp as well.
+A target that misses the parse for another reason uses the usual class A rules. A change after the final read can go undetected.
+
+**Hop 1.** Only a site outside the target file and in its language family can enter the seed hop or spend its limits.
+Apply the same rule to hidden long-holder counts. The build keeps the target file's calls and keeps their long-holder counts apart.
+The build does not extract references or imports from the target or from other families. These rows do not spend `MAX_USES_PER_FILE` or `MAX_USES_TOTAL`.
+Later hops can list target-file calls. If an `ExpandedOutsideTarget` key recurs as a callable holder key, visit only its target-file calls.
+References and imports stay at hop 1. See cmd-graph KB-INV-5 and cmd-graph KB-INV-10.
+Test marks use only file paths. A Rust inline test module counts as source unless the file path marks it as a test.
+
+**Empty answer.** Run the build for every non-failed scan, even with no seeds. Decide the empty answer after the coverage check.
+With no seeds and `complete:true`, exit 1 and give the note `0 top-level declarations in PATH`.
+With no seeds and `complete:false`, exit 1 and give the coverage notice.
 
 ### Path
 
@@ -144,6 +196,11 @@ The text result ends with `complete`. See `args::COMPLETE_RULE` for the help tex
 
 complete is false when a walk bound or a holder name above 256 bytes hides an edge, or when an admitted code file was not parsed and a contained re-read of that file finds a whole-word match of an expanded name. A parsed file whose tree has a syntax error keeps its edges, and it is read again in the same way. A failed re-read, a file that is now left out, a re-read above its byte bound, a name set above its pattern bound, or a matcher that does not compile counts as a match. An admitted code file is a file in the universe whose language has a call grammar. Other files and universe left-out files are outside complete.
 
+For impact PATH, complete is also false when the seed set of PATH is not verified:
+the seed bound cuts a seed, a seed name above 256 bytes is dropped, the declaration scan of PATH is truncated or has a syntax error,
+or PATH changes or leaves the universe between the seed read and the graph read.
+
+Seed loss does not require a word match and does not change `Walk::cut`. See `args::IMPACT_PATH_RULE`.
 A use cut also makes `complete` false. Skim re-reads the affected file for the coverage report. If the file also has a syntax error, Skim reads it once and reports both reasons.
 
 | Coverage class | Inputs | Effect |

@@ -292,6 +292,8 @@ A file with no content match is not parsed. A file left unparsed by a bound cann
 
 `has_call_grammar` tests whether `call_kinds` has an entry for the extension-selected language.
 `Labels::for_graph` selects the grammar variant and collects declarations without the search classifier or name index.
+`Labels::seed_scan` shares the guarded parse with `Labels::for_graph`. It drops the tree and returns top-level names with truncation and syntax error flags.
+A parse failure returns an error. A truncated seed scan keeps partial names. `Labels::for_graph` still returns `WalkCap` for truncation.
 Pass the same source to `Labels::call_sites`. Other label variants return `WalkCap`, not an empty `Complete` result.
 One top-down cursor walk collects calls and import identifiers. The optional seed predicate selects ref and import rows in that same walk.
 The cursor tracks open declarations to find each holder. Declaration name ranges do not become use sites.
