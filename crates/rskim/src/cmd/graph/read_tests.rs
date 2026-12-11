@@ -227,7 +227,7 @@ fn a_removed_candidate_is_left_out_on_the_next_contained_read() {
     fs::remove_file(path).unwrap();
     assert_eq!(source.read(0), Read::LeftOut(LeftOut::Vanished));
     let walk = walk::callers(&graph, "target", 1, walk::Limits::default()).unwrap();
-    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+    let check = complete::check(&graph, &walk, complete::Limits::default(), None, |i| {
         source.read(i)
     });
     assert!(!check.complete);

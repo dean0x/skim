@@ -296,3 +296,11 @@ fn impact_uses_callers_page_bounds_and_checks_name_class_first() {
         parse(&["callers", "./name.rs"]).unwrap_err().message()
     );
 }
+
+#[test]
+fn impact_path_rule_states_each_kind_of_seed_loss() {
+    assert_eq!(
+        IMPACT_PATH_RULE,
+        "For impact PATH, complete is also false when the seed set of PATH is not verified: the seed bound cuts a seed, a seed name above 256 bytes is dropped, the declaration scan of PATH is truncated or has a syntax error, or PATH changes or leaves the universe between the seed read and the graph read."
+    );
+}

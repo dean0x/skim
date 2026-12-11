@@ -100,6 +100,7 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = flags(false);
@@ -138,6 +139,7 @@ fn assert_accounting_mismatch(admitted: usize, candidates: usize, expected: &str
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     )
     .with_accounting(&graph, context.not_code, 0, candidates);
@@ -161,6 +163,7 @@ fn compact_json_has_the_exact_scan_counters() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = flags(true);
@@ -205,6 +208,7 @@ fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = CallerFlags {
@@ -300,7 +304,7 @@ fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
             },
         )
         .unwrap();
-        let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+        let check = complete::check(&graph, &walk, complete::Limits::default(), None, |i| {
             Read::Text(files[i].to_owned())
         });
         let mut context = context(&paths);
@@ -341,6 +345,7 @@ fn changed_usage_text_does_not_remove_an_edge_or_change_complete() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = flags(true);
@@ -386,6 +391,7 @@ fn single_line_views(line: &str) -> (String, Value) {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = flags(json);
@@ -442,6 +448,7 @@ fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = CallerFlags {
@@ -488,6 +495,7 @@ fn default_json_page_bounds_edge_and_node_payloads() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
@@ -523,6 +531,7 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = flags(json);
@@ -553,6 +562,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = flags(false);
@@ -597,9 +607,13 @@ fn with_path_report<T>(
         walk::Limits::default(),
     )
     .unwrap();
-    let check = complete::check(graph, &result.walk, complete::Limits::default(), |_| {
-        unreachable!("these fixtures have no skipped files")
-    });
+    let check = complete::check(
+        graph,
+        &result.walk,
+        complete::Limits::default(),
+        None,
+        |_| unreachable!("these fixtures have no skipped files"),
+    );
     test(&Report::new(
         View::Path(&flags, result.chain),
         graph,
@@ -718,6 +732,7 @@ fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
         &graph,
         &walk,
         complete::Limits::default(),
+        None,
         |_| unreachable!(),
     );
     let flags = ImpactFlags {
@@ -784,6 +799,7 @@ fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
             &graph,
             &walk,
             complete::Limits::default(),
+            None,
             |_| unreachable!(),
         );
         let flags = ImpactFlags {

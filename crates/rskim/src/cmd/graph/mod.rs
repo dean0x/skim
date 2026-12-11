@@ -63,7 +63,10 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
     let paths = source.paths();
     let extract = match &query {
         Query::Callers(flags) => build::Extract::Calls(build::QueryNames::callers(flags.name)),
-        Query::Impact(_, seeds) => build::Extract::CallsAndUses(build::UseQuery { seeds }),
+        Query::Impact(_, seeds) => build::Extract::CallsAndUses(build::UseQuery {
+            seeds,
+            mode: build::ImpactMode::Name,
+        }),
         Query::Path(flags) => build::Extract::Calls(build::QueryNames::path(flags.from, flags.to)),
     };
     let graph = build::build(
@@ -123,7 +126,7 @@ fn execute(query: Query<'_>, root: Option<&std::path::Path>) -> Result<ExitCode,
     };
     debug_stage("walk", timer.map(|start| start.elapsed()));
     let timer = debug_times();
-    let check = complete::check(&graph, &walk, complete::Limits::default(), |i| {
+    let check = complete::check(&graph, &walk, complete::Limits::default(), None, |i| {
         source.read(i)
     })
     .with_accounting(&graph, source.not_code, code_left_out, source.candidates);

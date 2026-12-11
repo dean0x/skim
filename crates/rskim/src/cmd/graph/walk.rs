@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::args::MAX_DEPTH;
-use super::build::{Edge, Graph, Holder, Key, Name, Namespace};
+use super::build::{Edge, Graph, Holder, Key, Name, Namespace, TargetFile};
 use super::seeds::SeedSet;
 use crate::cmd::search::args::UsageError;
 
@@ -94,7 +94,27 @@ impl<'a> Node<'a> {
 #[derive(PartialEq, Eq)]
 enum KeyVisit {
     Expanded,
+    ExpandedOutsideTarget(usize),
     Skipped,
+}
+
+#[derive(Clone, Copy)]
+enum Sites {
+    All,
+    OutsideTarget(usize),
+    TargetOnly(usize),
+}
+
+type Frontier = BTreeMap<Key, Sites>;
+
+impl Sites {
+    fn includes(self, file: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::OutsideTarget(target) => file != target,
+            Self::TargetOnly(target) => file == target,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -125,6 +145,34 @@ pub(super) fn impact(graph: &Graph, seeds: SeedSet, depth: usize, limits: Limits
     walk_layers(graph, seeds, depth, limits, |_| false)
 }
 
+fn seed_frontier(graph: &Graph, seeds: &SeedSet, target: Option<TargetFile>) -> Frontier {
+    let scope = target.map_or(Sites::All, |file| Sites::OutsideTarget(file.index));
+    // Only keys with an eligible site spend the hop-one name budget.
+    graph
+        .edges
+        .iter()
+        .chain(&graph.uses)
+        .filter(|(key, edges)| {
+            seeds.contains(key.name.as_str())
+                && target.is_none_or(|file| {
+                    key.family == file.family && edges.iter().any(|edge| scope.includes(edge.file))
+                })
+        })
+        .map(|(key, _)| key)
+        .chain(
+            graph
+                .long_holders
+                .keys()
+                .chain(graph.long_use_holders.keys())
+                .filter(|key| {
+                    seeds.contains(key.name.as_str())
+                        && target.is_none_or(|file| key.family == file.family)
+                }),
+        )
+        .map(|key| (key.clone(), scope))
+        .collect()
+}
+
 fn walk_layers<'a>(
     graph: &'a Graph,
     seeds: SeedSet,
@@ -132,15 +180,8 @@ fn walk_layers<'a>(
     limits: Limits,
     stop: impl Fn(&Hop<'_>) -> bool,
 ) -> Walk<'a> {
-    let mut frontier: BTreeSet<_> = graph
-        .edges
-        .keys()
-        .chain(graph.long_holders.keys())
-        .chain(graph.uses.keys())
-        .chain(graph.long_use_holders.keys())
-        .filter(|key| seeds.contains(key.name.as_str()))
-        .cloned()
-        .collect();
+    let target = graph.target.as_ref().map(|status| status.file);
+    let mut frontier = seed_frontier(graph, &seeds, target);
     let mut visited = Visited::default();
     let mut hops = Vec::new();
     for layer in 0..depth {
@@ -173,7 +214,7 @@ fn walk_layers<'a>(
         expanded_names: visited
             .keys
             .into_iter()
-            .filter(|(_, state)| *state == KeyVisit::Expanded)
+            .filter(|(_, state)| *state != KeyVisit::Skipped)
             .map(|(key, _)| key.name)
             .collect(),
     }
@@ -373,23 +414,31 @@ fn select_chain<'a>(hops: &[Hop<'a>], paths: &[&Path], from: &str) -> Option<Cha
 /// Charge long-holder edges first so the hidden counters never overlap.
 fn walk_hop<'a>(
     graph: &'a Graph,
-    frontier: BTreeSet<Key>,
+    frontier: Frontier,
     visited: &mut Visited<'a>,
     limits: Limits,
     first: bool,
     can_expand: bool,
-) -> (Hop<'a>, BTreeSet<Key>) {
+) -> (Hop<'a>, Frontier) {
     let mut hop = Hop::default();
-    let mut next = BTreeSet::new();
+    let mut next = Frontier::new();
     visited
         .keys
-        .extend(frontier.iter().cloned().enumerate().map(|(n, key)| {
-            let state = if n < limits.names_per_hop {
-                KeyVisit::Expanded
-            } else {
+        .extend(frontier.iter().enumerate().map(|(n, (key, scope))| {
+            let state = if n >= limits.names_per_hop {
                 KeyVisit::Skipped
+            } else if let Sites::OutsideTarget(target) = *scope
+                && (graph.target_long_holders.contains_key(key)
+                    || graph
+                        .edges
+                        .get(key)
+                        .is_some_and(|edges| edges.iter().any(|edge| edge.file == target)))
+            {
+                KeyVisit::ExpandedOutsideTarget(target)
+            } else {
+                KeyVisit::Expanded
             };
-            (key, state)
+            (key.clone(), state)
         }));
     hop.names_expanded = frontier.len().min(limits.names_per_hop);
     hop.names_not_expanded = frontier.len() - hop.names_expanded;
@@ -400,19 +449,30 @@ fn walk_hop<'a>(
         (&graph.uses, &graph.long_use_holders),
     ];
     for (sites, long_holders) in roles.into_iter().take(1 + usize::from(first)) {
-        for (n, key) in frontier.iter().enumerate() {
-            hop.hidden_long_holders += long_holders.get(key).copied().unwrap_or(0);
+        for (n, (key, &scope)) in frontier.iter().enumerate() {
+            if !matches!(scope, Sites::TargetOnly(_)) {
+                hop.hidden_long_holders += long_holders.get(key).copied().unwrap_or(0);
+            }
+            if !first {
+                hop.hidden_long_holders += graph.target_long_holders.get(key).copied().unwrap_or(0);
+            }
             let Some((key, edges)) = sites.get_key_value(key) else {
                 continue;
             };
+            let eligible = edges.iter().filter(|edge| scope.includes(edge.file));
+            let count = if matches!(scope, Sites::All) {
+                edges.len()
+            } else {
+                eligible.clone().count()
+            };
             if n >= limits.names_per_hop {
-                hop.hidden_names += edges.len();
+                hop.hidden_names += count;
                 continue;
             }
-            let take = edges.len().min(limits.edges - visited.edges);
-            hop.hidden_edges += edges.len() - take;
+            let take = count.min(limits.edges - visited.edges);
+            hop.hidden_edges += count - take;
             visited.edges += take;
-            for edge in &edges[..take] {
+            for edge in eligible.take(take) {
                 visit_edge(
                     &mut hop,
                     &mut next,
@@ -430,7 +490,7 @@ fn walk_hop<'a>(
 
 fn visit_edge<'a>(
     hop: &mut Hop<'a>,
-    next: &mut BTreeSet<Key>,
+    next: &mut Frontier,
     visited: &mut Visited<'a>,
     node_limit: usize,
     can_expand: bool,
@@ -451,8 +511,16 @@ fn visit_edge<'a>(
             // back to an expansion already made by the walk.
             let state = visited.keys.get(&caller);
             back_edge = state == Some(&KeyVisit::Expanded);
-            if can_expand && state.is_none() {
-                next.insert(caller);
+            if can_expand {
+                match state {
+                    None => {
+                        next.insert(caller, Sites::All);
+                    }
+                    Some(KeyVisit::ExpandedOutsideTarget(target)) => {
+                        next.insert(caller, Sites::TargetOnly(*target));
+                    }
+                    _ => {}
+                }
             }
         }
     }

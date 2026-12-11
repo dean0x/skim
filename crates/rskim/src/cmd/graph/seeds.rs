@@ -11,7 +11,7 @@ use crate::cmd::search::scan::{MAX_NAME_BYTES, PER_FILE_PARSE_CAP};
 use crate::cmd::search::universe::Read;
 
 // Provisional bound from the largest distinct PATH seed count across the four pins.
-const MAX_SEEDS: usize = 1_024;
+pub(super) const MAX_SEEDS: usize = 1_024;
 
 /// Sorted, distinct, bounded names. The walk takes ownership after the build.
 pub(super) struct SeedSet(Vec<Name>);
@@ -82,9 +82,14 @@ pub(super) struct SeedLoss {
     pub(super) long: usize,
     pub(super) truncated: bool,
     pub(super) syntax_error: bool,
+    pub(super) target_changed: bool,
 }
 
 impl SeedLoss {
+    pub(super) fn has_loss(&self) -> bool {
+        self.cut != 0 || self.scan_state() == SeedScanState::Partial || self.target_changed
+    }
+
     /// Describe the scan alone. The seed cut and later graph reads can add loss.
     pub(super) fn scan_state(&self) -> SeedScanState {
         if self.truncated || self.syntax_error || self.long != 0 {

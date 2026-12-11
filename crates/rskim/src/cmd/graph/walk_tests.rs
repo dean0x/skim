@@ -45,7 +45,10 @@ fn impact_keeps_callers_sites_at_each_depth_and_adds_seed_uses() {
     let seeds = SeedSet::name(Name::new("target", 6).unwrap());
     let uses = build_graph(
         IMPACT_FILES,
-        build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        build::Extract::CallsAndUses(UseQuery {
+            seeds: &seeds,
+            mode: build::ImpactMode::Name,
+        }),
     );
     for depth in 1..=3 {
         let legacy = callers(&calls, "target", depth, Limits::default()).unwrap();
@@ -94,7 +97,10 @@ fn impact_follows_only_callable_holders_in_the_same_family() {
     let seeds = SeedSet::name(Name::new("target", 6).unwrap());
     let graph = build_graph(
         IMPACT_FILES,
-        build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        build::Extract::CallsAndUses(UseQuery {
+            seeds: &seeds,
+            mode: build::ImpactMode::Name,
+        }),
     );
     let result = impact(&graph, seeds, 2, Limits::default());
     let first: BTreeSet<_> = result.hops[0]
@@ -577,9 +583,10 @@ fn path_keeps_class_b_cuts_with_or_without_a_chain() {
         let result = query(&graph, "start", limits);
         assert_eq!(result.chain.is_some(), limits.nodes == no_cut.nodes);
         assert!(result.walk.cut());
-        let check = super::super::complete::check(&graph, &result.walk, Default::default(), |_| {
-            panic!("no class A reads")
-        });
+        let check =
+            super::super::complete::check(&graph, &result.walk, Default::default(), None, |_| {
+                panic!("no class A reads")
+            });
         assert!(!check.complete);
     }
 }
@@ -607,7 +614,7 @@ fn path_passes_only_expanded_names_to_the_completeness_check() {
         ("(bridge)", false),
         ("start bridge_v2", true),
     ] {
-        let check = complete::check(&graph, &result.walk, Default::default(), |index| {
+        let check = complete::check(&graph, &result.walk, Default::default(), None, |index| {
             assert_eq!(index, 1);
             Read::Text(text.into())
         });
@@ -748,7 +755,10 @@ fn a_seed_holder_does_not_repeat_seed_uses_at_later_hops() {
             "a.rs",
             "fn target() { let _ = target; }\nfn bridge() { target(); }\nfn outer() { bridge(); }",
         )],
-        build::Extract::CallsAndUses(UseQuery { seeds: &seeds }),
+        build::Extract::CallsAndUses(UseQuery {
+            seeds: &seeds,
+            mode: build::ImpactMode::Name,
+        }),
     );
     let result = impact(&graph, seeds, 3, Limits::default());
     let rows: Vec<Vec<_>> = result
@@ -772,4 +782,125 @@ fn a_seed_holder_does_not_repeat_seed_uses_at_later_hops() {
             vec![],
         ]
     );
+}
+
+fn path_graph(files: &[(&str, &str)], seeds: &SeedSet) -> Graph {
+    build_graph(
+        files,
+        build::Extract::CallsAndUses(UseQuery {
+            seeds,
+            mode: build::ImpactMode::Path(build::TargetFile {
+                index: 0,
+                stamp: build::Stamp::of(files[0].1),
+                family: Family::Rust,
+            }),
+        }),
+    )
+}
+
+fn role_sites<'a>(hop: &Hop<'a>) -> Vec<(usize, &'a str, EdgeRole)> {
+    hop.edges
+        .iter()
+        .map(|site| (site.edge.file, site.key.name.as_str(), site.edge.role))
+        .collect()
+}
+
+#[test]
+fn impact_path_spends_hop_one_limits_only_on_eligible_sites() {
+    let files = [
+        ("a.rs", "fn target() { target!(); target(); }"),
+        ("b.py", "target()"),
+        ("c.rs", "fn run() { target(); let _ = target; }"),
+    ];
+    let seeds = SeedSet::from_query("target").unwrap();
+    let graph = path_graph(&files, &seeds);
+    let walk = impact(
+        &graph,
+        seeds,
+        1,
+        Limits {
+            names_per_hop: 1,
+            edges: 2,
+            nodes: 1,
+        },
+    );
+    assert_eq!(
+        role_sites(&walk.hops[0]),
+        [(2, "target", EdgeRole::Call), (2, "target", EdgeRole::Ref)]
+    );
+    assert!(!walk.cut());
+    assert_eq!(walk.edges_walked, 2);
+}
+
+#[test]
+fn impact_path_follows_a_callback_once_even_if_its_holder_is_a_seed() {
+    for bridge_is_seed in [false, true] {
+        let target = if bridge_is_seed {
+            "fn target() { bridge(); } fn bridge() {}"
+        } else {
+            "fn target() { bridge(); }"
+        };
+        let files = [
+            ("a.rs", target),
+            (
+                "b.rs",
+                "fn bridge() { let _ = target; } fn outer() { bridge(); }",
+            ),
+        ];
+        let seeds = scan_rust_target(target);
+        let graph = path_graph(&files, &seeds);
+        let walk = impact(&graph, seeds, 3, Limits::default());
+        let mut first = Vec::new();
+        if bridge_is_seed {
+            first.push((1, "bridge", EdgeRole::Call));
+        }
+        first.push((1, "target", EdgeRole::Ref));
+        assert_eq!(role_sites(&walk.hops[0]), first);
+        let mut second = vec![(0, "bridge", EdgeRole::Call)];
+        if !bridge_is_seed {
+            second.push((1, "bridge", EdgeRole::Call));
+        }
+        assert_eq!(role_sites(&walk.hops[1]), second);
+        assert!(walk.hops.iter().skip(2).all(|hop| hop.edges.is_empty()));
+        assert_eq!(walk.edges_walked, 3);
+    }
+}
+
+fn scan_rust_target(text: &str) -> SeedSet {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), text).unwrap();
+    let source = super::super::read::GraphSource::open(
+        Some(dir.path()),
+        &rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+    super::super::seeds::seeds(&source, source.target("a.rs").unwrap())
+        .unwrap()
+        .select()
+        .0
+}
+
+#[test]
+fn impact_path_defers_target_hidden_holders_and_ignores_other_families() {
+    let long = "h".repeat(257);
+    let target = format!("fn seed() {{ bridge(); }} fn bridge() {{}} fn {long}() {{ bridge(); }}");
+    let foreign = format!("def {long}():\n    bridge()");
+    let files = [
+        ("a.rs", target.as_str()),
+        ("b.rs", "fn bridge() { seed(); } fn other() { bridge(); }"),
+        ("c.py", foreign.as_str()),
+    ];
+    let seeds = scan_rust_target(&target);
+    let graph = path_graph(&files, &seeds);
+    let walk = impact(&graph, seeds, 2, Limits::default());
+    assert_eq!(walk.hops[0].hidden_long_holders, 0);
+    assert_eq!(
+        role_sites(&walk.hops[0]),
+        [(1, "bridge", EdgeRole::Call), (1, "seed", EdgeRole::Call)]
+    );
+    assert_eq!(walk.hops[1].hidden_long_holders, 1);
+    assert_eq!(role_sites(&walk.hops[1]), [(0, "bridge", EdgeRole::Call)]);
 }

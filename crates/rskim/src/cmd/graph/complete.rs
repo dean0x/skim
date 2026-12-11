@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use regex_syntax::{is_meta_character, is_word_character};
 
-use super::build::{FileStamp, GRAPH_PARSE_BUDGET_BYTES, Graph};
+use super::build::{FileStamp, GRAPH_PARSE_BUDGET_BYTES, Graph, Stamp};
+use super::seeds::SeedLoss;
 use super::walk::Walk;
 use crate::cmd::search::universe::{LeftOut, Read};
 use crate::output::counted_form;
@@ -72,6 +73,7 @@ pub(super) struct Check {
     pub(super) read_failed: usize,
     pub(super) now_left_out: usize,
     pub(super) accounting_notice: Option<String>,
+    pub(super) seed_loss: SeedLoss,
 }
 
 impl Check {
@@ -100,17 +102,20 @@ impl Check {
     }
 
     pub(super) fn notice(&self) -> Option<String> {
-        let stop = self
-            .stop
-            .map(|(stop, files)| match_notice(stop.description(), files));
-        if self.candidate_cap_files == 0 {
-            return stop;
+        let mut notices = Vec::new();
+        if let Some((stop, files)) = self.stop {
+            notices.push(match_notice(stop.description(), files));
         }
-        let cap = match_notice("overlap candidate cap", self.candidate_cap_files);
-        match stop {
-            Some(stop) => Some(format!("{stop}; {cap}")),
-            None => Some(cap),
+        if self.candidate_cap_files > 0 {
+            notices.push(match_notice(
+                "overlap candidate cap",
+                self.candidate_cap_files,
+            ));
         }
+        if self.seed_loss.has_loss() {
+            notices.push(seed_notice(&self.seed_loss));
+        }
+        (!notices.is_empty()).then(|| notices.join("; "))
     }
 
     fn count_match(&mut self, reason: &'static str) {
@@ -125,6 +130,28 @@ impl Check {
         self.stop = Some((stop, files));
         self.complete = false;
     }
+}
+
+fn seed_notice(loss: &SeedLoss) -> String {
+    let mut reasons = Vec::new();
+    if loss.cut > 0 {
+        let noun = counted_form(loss.cut == 1, "seed", "seeds");
+        reasons.push(format!("{} {noun} cut", loss.cut));
+    }
+    if loss.long > 0 {
+        let noun = counted_form(loss.long == 1, "name", "names");
+        reasons.push(format!("{} long seed {noun} dropped", loss.long));
+    }
+    if loss.truncated {
+        reasons.push("declaration scan truncated".into());
+    }
+    if loss.syntax_error {
+        reasons.push("declaration scan has a syntax error".into());
+    }
+    if loss.target_changed {
+        reasons.push("target changed or left the universe".into());
+    }
+    format!("seed loss: {}", reasons.join("; "))
 }
 
 fn match_notice(reason: &str, files: usize) -> String {
@@ -247,9 +274,10 @@ pub(super) fn check(
     graph: &Graph,
     walk: &Walk<'_>,
     limits: Limits,
+    seed_loss: Option<SeedLoss>,
     read: impl FnMut(usize) -> Read,
 ) -> Check {
-    check_with(graph, walk, limits, read, |literals| {
+    check_with(graph, walk, limits, seed_loss, read, |literals| {
         // The sparse trie adds at most one state per literal byte, plus
         // fixed states. The pattern cap bounds both state and pattern IDs.
         AhoCorasick::builder()
@@ -262,12 +290,15 @@ fn check_with<E>(
     graph: &Graph,
     walk: &Walk<'_>,
     limits: Limits,
+    seed_loss: Option<SeedLoss>,
     read: impl FnMut(usize) -> Read,
     compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
 ) -> Check {
+    let mut seed_loss = seed_loss.unwrap_or_default();
+    seed_loss.target_changed |= graph.target.as_ref().is_some_and(|target| target.changed);
     let mut result = Check {
-        // A use cut is known loss even if the seed is absent on the re-read.
-        complete: !walk.cut() && graph.use_cuts.is_empty(),
+        // Use cuts and seed loss do not depend on a match in the re-read.
+        complete: !walk.cut() && graph.use_cuts.is_empty() && !seed_loss.has_loss(),
         rows: BTreeMap::new(),
         pattern_bytes: 0,
         reread_bytes: 0,
@@ -277,6 +308,7 @@ fn check_with<E>(
         read_failed: 0,
         now_left_out: 0,
         accounting_notice: None,
+        seed_loss,
     };
     let mut planned = 0usize;
     let mut planned_files = 0;
@@ -325,7 +357,17 @@ fn reread(
             over_cap += 1;
             continue;
         }
-        let matched = match read(entry.file.index) {
+        let contents = read(entry.file.index);
+        // The class-A read can see a replacement even if the build could not
+        // parse the target. Check it against the seed read, not the plan stamp.
+        if let Some(target) = &graph.target
+            && entry.file.index == target.file.index
+            && !matches!(&contents, Read::Text(text) if Stamp::of(text) == target.file.stamp)
+        {
+            result.seed_loss.target_changed = true;
+            result.complete = false;
+        }
+        let matched = match contents {
             Read::Text(text) => {
                 result.reread_bytes = result.reread_bytes.saturating_add(text.len());
                 if result.reread_bytes > limits.reread_bytes {

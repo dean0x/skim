@@ -19,6 +19,13 @@ pub(super) const COMPLETE_RULE: &str = concat!(
     "Other files and universe left-out files are outside complete."
 );
 
+#[cfg_attr(not(test), expect(dead_code, reason = "PATH help lands in C21"))]
+pub(super) const IMPACT_PATH_RULE: &str = concat!(
+    "For impact PATH, complete is also false when the seed set of PATH is not verified: ",
+    "the seed bound cuts a seed, a seed name above 256 bytes is dropped, the declaration scan of PATH is truncated or has a syntax error, ",
+    "or PATH changes or leaves the universe between the seed read and the graph read."
+);
+
 #[derive(Debug)]
 pub(super) enum Action<'a> {
     Help,
