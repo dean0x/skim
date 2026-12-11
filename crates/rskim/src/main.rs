@@ -1452,7 +1452,7 @@ fn main() -> ExitCode {
         .position(|a| a == "--")
         .unwrap_or(argv_for_flags.len());
     let pre_sep = &argv_for_flags[..sep_pos];
-    // Borrowed slice, scanned twice below — no allocation, no iterator to rebuild.
+    // Borrow the slice for each flag check without allocation.
     let flag_zone = if wrapper_tool_from_argv0().is_some() {
         wrapper_flag_zone(pre_sep)
     } else {
@@ -1484,7 +1484,7 @@ fn main() -> ExitCode {
     // Must fire before analytics setup and thread spawning — it exits immediately.
     // Hidden from `--help` output (not a clap flag); handled here, before clap parsing.
     // Old skim binaries without this flag return non-zero; doctor treats that as "unknown".
-    if pre_sep.iter().any(|a| a == "--commit") {
+    if flag_zone.iter().any(|a| a == "--commit") {
         println!("{}", option_env!("SKIM_GIT_COMMIT").unwrap_or("unknown"));
         return ExitCode::SUCCESS;
     }

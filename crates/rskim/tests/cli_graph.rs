@@ -1239,6 +1239,17 @@ fn impact_path_reports_symbol_uses_not_path_imports_within_the_root() {
 }
 
 #[test]
+fn impact_rejects_commit_as_an_unknown_flag() {
+    let run = SearchRepo::new().graph(&["impact", "--commit"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(run.stdout, "");
+    assert_eq!(
+        run.stderr,
+        "skim graph: unknown flag \"--commit\"; run skim graph --help\n"
+    );
+}
+
+#[test]
 fn impact_path_keeps_provenance_flag_after_the_separator_as_a_path() {
     let repo = SearchRepo::new();
     repo.write("--commit", "text");
