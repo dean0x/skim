@@ -131,7 +131,7 @@ A listed non-code path has no call grammar. A listed code path uses `GraphSource
 A contained read can still leave the target out. See cmd-graph KB-INV-4 and cmd-search KB-INV-6.
 
 **Seed scan.** The read must return text within `PER_FILE_PARSE_CAP`. `Labels::seed_scan` uses the shared parser input guard.
-Exclude declarations within unnamed functions, closures, classes, or blocks while the tree is still available.
+Exclude declarations within unnamed functions, closures, classes, object literals and TS or JS blocks while the tree is still available. A Python def under a module-level `if`, `try` or `with` stays a seed.
 `top_level_declarations` sweeps the declarations in source order with a stack of open non-leaf ranges.
 Remove ranges that end at or before the current start. Keep a declaration only if it has no container and the stack is empty.
 This is one extra parse of one file. Charge its bytes to `parse.seed_bytes`, not to `parse.bytes` or `parse.files`.

@@ -382,12 +382,13 @@ fn ancestor_role(lang: Language, kind: &str) -> Role {
 fn seed_scope(lang: Language, kind: &str) -> bool {
     // The declaration walk's placement rule only needs to find named
     // containers and function bodies. Seeds also exclude nondeclaring bodies.
+    // A Python block is not one: a def under a module-level if, try or with
+    // is a module global.
     !matches!(ancestor_role(lang, kind), Role::Transparent)
         || match lang {
             Language::TypeScript | Language::JavaScript => {
                 matches!(kind, "class" | "object" | "switch_body")
             }
-            Language::Python => kind == "block",
             _ => false,
         }
 }

@@ -171,11 +171,17 @@ fn object_literal_does_not_seed_its_methods() {
 }
 
 #[test]
-fn python_conditional_block_does_not_seed_nested_functions() {
+fn python_module_level_blocks_keep_their_functions_as_seeds() {
+    // A def under a module-level if, try or with is a module global.
     assert_seeds(
         "target.py",
-        "if enabled:\n    def inner(): pass\ndef top(): pass",
-        &["top"],
+        "if enabled:\n    def inner(): pass\ntry:\n    def guarded(): pass\nexcept ImportError:\n    pass\ndef top(): pass",
+        &["guarded", "inner", "top"],
+    );
+    assert_seeds(
+        "target.py",
+        "if enabled:\n    def outer():\n        def nested(): pass\n",
+        &["outer"],
     );
 }
 
