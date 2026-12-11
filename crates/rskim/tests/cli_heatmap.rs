@@ -289,6 +289,24 @@ fn test_heatmap_help_describes_hotspot_rank_and_fallback() {
 }
 
 #[test]
+fn test_heatmap_help_defines_confidence_and_partner_order() {
+    common::skim()
+        .args(["heatmap", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("CONFIDENCE:"))
+        .stdout(predicate::str::contains(
+            "A card shows the confidence from its own file to each partner.",
+        ))
+        .stdout(predicate::str::contains(
+            "A coupling row (A <-> B) shows the higher confidence of the two",
+        ))
+        .stdout(predicate::str::contains(
+            "(tests first, then by confidence; see",
+        ));
+}
+
+#[test]
 fn test_heatmap_help_describes_non_code_filter_for_fix_risk() {
     common::skim()
         .args(["heatmap", "--help"])
@@ -4015,7 +4033,7 @@ fn test_heatmap_card_lists_a_test_partner_first_and_three_fix_commits_from_histo
     let mut expected = owned_strings(&[
         "src/core.rs: 9 commits",
         r#"  owners: "Test User" 89%, "Ada|Lovelace" 11%"#,
-        "  partners (confidence, shared commits):",
+        "  partners, tests first (confidence, shared commits):",
         "     58%   6  tests/core_test.rs",
         "     83%   8  src/util.rs",
         "  fix commits from history (newest first):",
@@ -4041,7 +4059,7 @@ fn test_heatmap_card_owners_line_needs_two_authors() {
     // support, so the path decides.
     let mut expected = owned_strings(&[
         "tests/core_test.rs: 6 commits",
-        "  partners (confidence, shared commits):",
+        "  partners, tests first (confidence, shared commits):",
         "    100%   6  src/core.rs",
         "    100%   6  src/util.rs",
         "  fix commits from history (newest first):",
@@ -4067,7 +4085,7 @@ fn test_heatmap_card_partners_need_three_shared_commits() {
     let text = heatmap_stdout(dir.path(), &["src/rare.rs"]);
     let mut expected = owned_strings(&[
         "src/rare.rs: 2 commits",
-        "  partners (confidence, shared commits):",
+        "  partners, tests first (confidence, shared commits):",
         "    (none)",
         "  fix commits from history (newest first):",
     ]);
@@ -4356,7 +4374,7 @@ fn test_heatmap_card_is_the_same_with_insights_and_top_keeps_five_fix_commits() 
     let mut expected = owned_strings(&[
         "src/core.rs: 9 commits",
         r#"  owners: "Test User" 89%"#,
-        "  partners (confidence, shared commits):",
+        "  partners, tests first (confidence, shared commits):",
         "     58%   6  tests/core_test.rs",
         "  fix commits from history (newest first):",
     ]);
@@ -5475,7 +5493,7 @@ fn test_heatmap_card_ties_rank_by_path_and_two_runs_agree() {
         card_lines(&text, "src/hub/h0.rs"),
         [
             "src/hub/h0.rs: 6 commits",
-            "  partners (confidence, shared commits):",
+            "  partners, tests first (confidence, shared commits):",
             "    100%   6  src/hub/h1.rs",
             "    100%   6  src/hub/h2.rs",
             "    100%   6  src/hub/h3.rs",
@@ -5634,7 +5652,7 @@ fn test_heatmap_card_replaces_control_and_bidi_characters() {
         card[1..],
         [
             "  owners: \"Test User\" 67%, \"Eve\u{FFFD}x\" 33%".to_string(),
-            "  partners (confidence, shared commits):".to_string(),
+            "  partners, tests first (confidence, shared commits):".to_string(),
             "    100%   3  src/b\u{FFFD}c.rs".to_string(),
             "  fix commits from history (newest first):".to_string(),
             format!("    {sha} {} \"{safe_subject}\"", &fix[0][12..22]),
