@@ -169,6 +169,36 @@ fn a_planned_reread_above_the_cap_counts_every_file_without_a_read() {
 }
 
 #[test]
+fn a_class_a_stop_keeps_its_notice_and_reports_all_seed_losses() {
+    let mut result = run(
+        &omitted(&[1]),
+        Limits {
+            reread_bytes: 0,
+            ..Limits::default()
+        },
+        |_| panic!("must not read"),
+    );
+    result.seed_loss = SeedLoss {
+        cut: 2,
+        long: 3,
+        truncated: true,
+        ..SeedLoss::default()
+    };
+
+    assert_eq!(
+        result.class_a_notice().as_deref(),
+        Some("class A byte cap (planned): 1 file counts as a match")
+    );
+    assert_eq!(
+        result.notice().as_deref(),
+        Some(concat!(
+            "class A byte cap (planned): 1 file counts as a match; ",
+            "seed loss: 2 seeds cut; 3 long seed names dropped; declaration scan truncated"
+        ))
+    );
+}
+
+#[test]
 fn the_planned_cap_counts_matches_only_with_a_nonempty_name_set() {
     let graph = omitted(&[3, 3]);
     let limits = Limits {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ExitCode;
-use crate::cmd::graph::{Query, args, build, complete, run_query, walk};
+use crate::cmd::graph::{Query, args, build, complete, run_query, seeds, walk};
 use crate::cmd::search::scan::MAX_NAME_BYTES;
 use crate::cmd::search::universe::LeftOut;
 
@@ -192,6 +192,43 @@ fn compact_json_has_the_exact_scan_counters() {
     assert_eq!(page["edges"][1]["def_line"], 1);
     assert_eq!(page["edges"][1]["kind"], "assigned");
     assert_eq!(page["bounds"]["text_hidden"], 0);
+}
+
+#[test]
+fn impact_path_json_keeps_long_and_cut_seed_counts_distinct() {
+    let graph = Graph::default();
+    let path = Path::new("a.rs");
+    let flags = ImpactFlags {
+        target: args::Target::Path("a.rs"),
+        depth: 1,
+        limit: 100,
+        offset: 0,
+        root: None,
+        json: true,
+    };
+    let seed_set = seeds::SeedSet::from_query("target").unwrap();
+    let walk = walk::impact(&graph, seed_set, flags.depth, walk::Limits::default());
+    let loss = seeds::SeedLoss {
+        demand: 3,
+        kept: 1,
+        cut: 2,
+        long: 3,
+        ..seeds::SeedLoss::default()
+    };
+    let check = complete::check(&graph, &walk, complete::Limits::default(), Some(loss), |_| {
+        unreachable!()
+    });
+    let report = Report::new(
+        View::Impact(&flags, ImpactTarget::Path { path, seed_bytes: 0 }),
+        &graph,
+        walk,
+        &check,
+        context(&[]),
+    );
+
+    let (page, _) = json_view(&report, |_| unreachable!());
+    assert_eq!(page["query"]["seed_long"], 3);
+    assert_eq!(page["query"]["seed_cut"], 2);
 }
 
 #[test]
