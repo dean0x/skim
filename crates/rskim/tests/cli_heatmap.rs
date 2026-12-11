@@ -289,6 +289,24 @@ fn test_heatmap_help_describes_hotspot_rank_and_fallback() {
 }
 
 #[test]
+fn test_heatmap_help_defines_confidence_and_partner_order() {
+    common::skim()
+        .args(["heatmap", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("CONFIDENCE:"))
+        .stdout(predicate::str::contains(
+            "commits of A that also touch B. A commit with N files has the weight",
+        ))
+        .stdout(predicate::str::contains(
+            "with more than 50 files count in neither sum. Shared commits is the",
+        ))
+        .stdout(predicate::str::contains(
+            "partners with 3 or more shared commits (tests first, then by",
+        ));
+}
+
+#[test]
 fn test_heatmap_help_describes_non_code_filter_for_fix_risk() {
     common::skim()
         .args(["heatmap", "--help"])
