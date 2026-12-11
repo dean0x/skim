@@ -85,11 +85,10 @@ pub(crate) struct CommitInfo {
 /// Raw CLI parse output for `skim heatmap`.
 ///
 /// Populated by [`super::args::parse_args`] from the raw `&[String]` argv slice.
-/// Fields map 1:1 to CLI flags — no resolution, no defaulting beyond what the
-/// flag itself implies (e.g. `top_n` defaults to 20, `coupling_threshold` to 0.5).
+/// Fields represent CLI input with only flag-level defaults.
 ///
 /// After `parse_args` returns:
-/// 1. `resolve_diff_files` borrows `&mut HeatmapArgs` to fill `files` from a
+/// 1. `resolve_diff_files` borrows `&mut HeatmapArgs` to fill `diff_files` from a
 ///    three-dot diff when `diff_base` is set.
 /// 2. [`super::window::resolve_config`] consumes this struct by value, applies
 ///    presets and dual-window logic, and produces the immutable [`HeatmapConfig`].
@@ -124,9 +123,9 @@ pub(crate) struct HeatmapArgs {
     ///
     /// Consumed by `resolve_config` — copied into [`ResolvedWindow`].
     pub(crate) last_n: Option<usize>,
-    /// Positional file arguments: one card each. `prepare_commits` replaces
-    /// them with their repo-relative paths before `resolve_config`.
-    pub(crate) files: Vec<String>,
+    /// Positional file arguments, or `None` if the caller gave none.
+    /// A present list selects cards even if it has no targets.
+    pub(crate) files: Option<Vec<CardArg>>,
     /// Base branch/ref for `--diff` three-dot diff.
     ///
     /// Consumed by `resolve_diff_files` via `.take()`.
@@ -161,7 +160,7 @@ impl Default for HeatmapArgs {
             debug: false,
             window_preset: None,
             last_n: None,
-            files: Vec::new(),
+            files: None,
             diff_base: None,
             diff_files: Vec::new(),
             top_explicit: false,
@@ -170,6 +169,32 @@ impl Default for HeatmapArgs {
             map: false,
             tokens: None,
         }
+    }
+}
+
+/// One explicit file argument and its path for repository lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CardArg {
+    /// Zero-based position among file arguments. Flags do not count.
+    pub(crate) index: usize,
+    /// The original argument, exactly as the caller gave it.
+    pub(crate) typed: String,
+    /// Starts equal to `typed`. Repository lookup and normalization can change it.
+    pub(crate) path: String,
+}
+
+impl CardArg {
+    /// Assign indices in file argument order.
+    pub(super) fn list(typed: impl IntoIterator<Item = String>) -> Vec<Self> {
+        typed
+            .into_iter()
+            .enumerate()
+            .map(|(index, typed)| Self {
+                index,
+                path: typed.clone(),
+                typed,
+            })
+            .collect()
     }
 }
 

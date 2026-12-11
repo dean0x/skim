@@ -393,7 +393,7 @@ Use `--since YYYY-MM-DD` to set the cutoff to 00:00 UTC on that date. Use a vali
 
 #### File Cards
 
-`skim heatmap <FILE>...` prints one "before you edit" card per file argument, at most 5 (or `--top N`), then `N more files (raise --top)` (`1 more file` for one). A duplicate path gives one card. `--insights <FILE>...` prints the same bytes. A card is 12 lines or fewer at the default caps:
+`skim heatmap <FILE>...` prints one "before you edit" card per valid file, up to 5 by default. Use `--top N` to set the cap. Skim counts any cards above the cap in `N more files (raise --top)` (`1 more file` for one). A duplicate path gives one card. `--insights <FILE>...` prints the same bytes. A card is 12 lines or fewer at the default caps:
 
 ```text
 crates/rskim/src/cmd/heatmap/view.rs: 7 commits
@@ -410,10 +410,14 @@ crates/rskim/src/cmd/heatmap/view.rs: 7 commits
 - **Partners** are files with 3 or more shared commits and a confidence at or above `--coupling-threshold`. Test files come first.
 - **Fix commits** use the fix-keyword rule: a 7-character SHA, the date and the quoted subject, newest first. In the text view, a `"` or `\` in a subject or an owner name shows as `\"` or `\\`.
 - A file named on the command line gets its card even when the default excludes match it, for example `skim heatmap CHANGELOG.md`. If `--exclude` leaves out a named file, its card says `left out by --exclude; remove the matching patterns to keep it`. Otherwise, a file with no commits in the window prints `<path>: not in history window (N commits since DATE)` (`1 commit` for one). N and DATE describe the window. A file deleted or renamed before HEAD keeps its card from history.
-- A folder, and a path that is not at HEAD or in the history of HEAD (a typo, an untracked or staged file), exit 1 with no card: `'src' is a folder; a card takes one file`, `'notes.txt' is on disk but in no commit of HEAD or its history`, or `'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?`. The hint names the one tracked path within two edits, if there is exactly one. The hint also follows a file that is on disk only. The message names the path relative to the repository root. In a shallow clone the history is incomplete, so only a folder is refused there.
+- Skim prints one stderr line for each distinct failed path, in argument order. Each line names the full path. The other cards still print. A mixed run exits 1, but multi-file reads exit 0 on partial failure. If all paths fail, skim exits 1 and prints nothing on stdout.
+- For folders and paths with no history, the message uses the path relative to the repository root. In a shallow clone, skim still refuses folders but cannot check the full history for files. The hint names the one tracked path within two edits, if there is exactly one. The hint can also follow a file that is on disk only. Example messages:
+  - `'src' is a folder; a card takes one file`
+  - `'notes.txt' is on disk but in no commit of HEAD or its history`
+  - `'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?`
 - The large-commit warning gives the run count and the touch count for each named file. For example: `warning: coupling: 1 commit with more than 50 files not paired (1 touches src/main.rs)`. The line names up to three shown files in argument order, then gives the count of more names. If no shown file has a touch, skim omits the line.
 - In subjects, author names and card partner paths, control characters, bidirectional characters and invisible format characters become U+FFFD. Skim limits each of these fields to 72 characters.
-- `./x`, an absolute path under the repository root, a path relative to the current folder and a path with `..` give the same card. A path outside the repository exits 1. skim does not open the file. An absolute path through a symbolic-link prefix (for example macOS `/var`) is refused.
+- `./x`, an absolute path under the repository root, a path relative to the current folder and a path with `..` give the same card. Skim does not open the file. Skim refuses an absolute path through a symbolic-link prefix such as macOS `/var`. If the paths select two repositories, skim exits 1 and prints no cards.
 
 Metrics come from the full window; a card only narrows the display.
 
@@ -441,12 +445,17 @@ skim heatmap --insights --top 50 --json  # Top 50 findings as JSON
 
 `--json` gives one compact line with `"version": 2`. This is a breaking change from version 1:
 
-- Each array of rows has the cap of its section in the view (`files[]` holds the hotspot rows), and each `files[].blast_radius` holds at most 5 partners.
+- The cap for each section limits its rows. `files[]` holds the hotspot rows. Each `files[].blast_radius` holds at most 5 partners.
 - `file_targets[]` holds at most 20 targets, and `counts.file_targets` gives their full and shown count. `warnings[]` has at most one line for each kind of warning: the `--diff` files that are not in the window give one line that counts them and names the first 3. `excluded_patterns[]` is the fixed pattern list: the default excludes and the `--exclude` values.
 - `counts.<section>.{total,shown}` gives the full and the shown count of each section (`hotspots`, `coupling`, `fix_risk`, `modules`, `bus_factor`).
 - `files[]` keeps its per-file keys. No support minimum applies. `files[].lines` gives the text line count at HEAD, or zero if there is no count. `files[].score` gives commits × lines.
 - `left_out.{hotspots,fix_risk,modules}` counts non-code paths. `left_out.not_at_head` counts history paths that are not regular files at HEAD. Skim omits `left_out` if all counts are zero.
 - With file arguments, `cards[]` holds the cards (`path`, `in_window`, `commits`, `counts`, `owners`, `partners`, `fix_commits`) and `counts.cards` their counts. A card that `--exclude` left out has `in_window: false` and `excluded: "user"`. Other cards omit `excluded`. A named file of the default excludes gets a normal card and a `files[]` row: their numbers come from the commits that keep it. The numbers of the other files and `window` do not change.
+- `card_errors[]` comes after `cards`. It has one entry per distinct failed path, in argument order. Skim omits `card_errors` if it is empty. A card run with no cards prints no JSON. Each entry has these fields:
+  - `index`: First position among file arguments, from 0.
+  - `arg`: Path as typed, with unsafe characters shown as U+FFFD.
+  - `kind`: `outside`, `root`, `no_repository`, `folder`, `not_committed` or `git_error`. If Git gives messages in a language other than English, a path in no repository can give `git_error`.
+  - `message`: Stderr line without the `skim heatmap: ` prefix.
 - `--insights --json` gives `insights[]`, `top_files[]` and `flagged_modules[]` for the shown findings only, with `counts.insights`. Its `warnings[]` is the same list as in `--json`.
 - `repository` gives the repository name, the same name as the text header, never the absolute path. This is the same in `--insights --json` and with file arguments.
 

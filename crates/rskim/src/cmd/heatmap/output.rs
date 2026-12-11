@@ -13,8 +13,8 @@ use super::card::{Card, CardCounts, Excluded, shown_path};
 use super::noise;
 use super::types::{DetailSection, HeatmapResult, InsightsResult, Severity, WindowInfo};
 use super::view::{
-    CARD_HINT, HeatmapView, ListCaps, MoreRemedy, Section, more_and_left_out_line, repo_name,
-    text_warnings,
+    CARD_HINT, CardOutput, HeatmapView, ListCaps, MoreRemedy, Section, more_and_left_out_line,
+    repo_name, text_warnings,
 };
 use crate::output::counted_form;
 
@@ -27,7 +27,7 @@ use crate::output::counted_form;
 pub(crate) fn render_json(
     result: &HeatmapResult,
     view: &HeatmapView<'_>,
-    cards: Option<&Section<Card>>,
+    cards: Option<CardOutput<'_>>,
 ) -> anyhow::Result<String> {
     Ok(serde_json::to_string(&view.to_json(result, cards))?)
 }

@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::cmd::report_view::{self, DETAIL_ROWS};
 
-use super::card::{Card, serialize_path, shown_path};
+use super::card::{Card, CardFailure, serialize_path, shown_path};
 use super::metrics::edge_order;
 use super::noise;
 use super::types::{
@@ -555,7 +555,7 @@ impl<'a> HeatmapView<'a> {
     pub(crate) fn to_json<'v>(
         &'v self,
         result: &'v HeatmapResult,
-        cards: Option<&'v Section<Card>>,
+        cards: Option<CardOutput<'v>>,
     ) -> HeatmapJson<'v> {
         let targets = result.file_targets.as_deref();
         let shown_targets = targets.map(|t| t.get(..FILE_TARGETS_JSON_MAX).unwrap_or(t));
@@ -571,7 +571,7 @@ impl<'a> HeatmapView<'a> {
                 fix_risk: self.fix_risk.count(),
                 modules: self.modules.count(),
                 bus_factor: self.bus_factor.count(),
-                cards: cards.map(Section::count),
+                cards: cards.as_ref().map(|output| output.cards.count()),
                 file_targets: targets.zip(shown_targets).map(|(all, shown)| Count {
                     total: all.len(),
                     shown: shown.len(),
@@ -586,7 +586,8 @@ impl<'a> HeatmapView<'a> {
             excluded_patterns: &result.excluded_patterns,
             warnings: &result.warnings,
             file_targets: shown_targets.map(|paths| paths.iter().map(|p| shown_path(p)).collect()),
-            cards: cards.map(|c| c.rows.as_slice()),
+            cards: cards.as_ref().map(|output| output.cards.rows.as_slice()),
+            card_errors: cards.map_or(&[], |output| output.errors),
         }
     }
 }
@@ -594,6 +595,12 @@ impl<'a> HeatmapView<'a> {
 // ============================================================================
 // JSON v2
 // ============================================================================
+
+/// Shown cards and the refused file arguments from the same run.
+pub(crate) struct CardOutput<'a> {
+    pub(crate) cards: &'a Section<Card>,
+    pub(crate) errors: &'a [CardFailure],
+}
 
 /// The heatmap JSON, version 2: the sections of the view and their counts.
 ///
@@ -628,6 +635,9 @@ pub(crate) struct HeatmapJson<'a> {
     /// One card per shown file argument, in argument order.
     #[serde(skip_serializing_if = "Option::is_none")]
     cards: Option<&'a [Card]>,
+    /// One error per distinct failed path, in argument order.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    card_errors: &'a [CardFailure],
 }
 
 /// The types of rows that the non-code and HEAD filters left out.
@@ -1387,6 +1397,60 @@ mod tests {
     // -----------------------------------------------------------------------
     // JSON v2
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_json_v2_card_errors_are_last_and_absent_when_empty() {
+        use super::super::card::{CardCounts, DisplayText, TargetError};
+
+        let result = empty_result();
+        let view = build_view(&result, &DEFAULT_VIEW);
+        let none = Count { total: 0, shown: 0 };
+        let cards = Section::from_ranked(
+            vec![Card {
+                path: "src/core.rs".into(),
+                in_window: false,
+                excluded: None,
+                commits: 0,
+                counts: CardCounts {
+                    owners: none,
+                    partners: none,
+                    fix_commits: none,
+                },
+                owners: vec![],
+                partners: vec![],
+                fix_commits: vec![],
+            }],
+            5,
+        );
+        let failure = CardFailure {
+            index: 1,
+            arg: DisplayText::whole("./missing.rs"),
+            error: TargetError::NoRepository(DisplayText::whole("./missing.rs")),
+        };
+        let render = |errors| {
+            serde_json::to_string(&view.to_json(
+                &result,
+                Some(CardOutput {
+                    cards: &cards,
+                    errors,
+                }),
+            ))
+            .unwrap()
+        };
+        let success = render(&[]);
+        assert!(
+            success.contains("\"cards\":[{\"path\":\"src/core.rs\""),
+            "{success}"
+        );
+        assert!(!success.contains("\"card_errors\""), "{success}");
+        let mixed = render(std::slice::from_ref(&failure));
+        assert_eq!(
+            mixed.strip_prefix(success.strip_suffix('}').unwrap()),
+            Some(
+                r#","card_errors":[{"index":1,"arg":"./missing.rs","kind":"no_repository","message":"'./missing.rs' is in no git repository"}]}"#
+            )
+        );
+    }
 
     #[test]
     fn test_json_v2_has_the_kept_and_the_new_keys() {

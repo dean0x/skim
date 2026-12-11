@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::cmd::is_repo_relative_safe;
 use crate::runner::{CommandOutput, CommandRunner, MAX_OUTPUT_BYTES, is_spawn_error};
 
+use super::card::git_detail;
 use super::metrics::without_quotes;
 use super::note;
 use super::types::{CommitInfo, FileChangeInfo, HeatmapConfig};
@@ -137,8 +138,10 @@ pub(crate) struct CliGitSource {
 pub(crate) enum NoToplevel {
     /// No repository holds the path.
     NoRepository,
-    /// Git failed for another reason. The text is git's message.
+    /// Git ran but did not give a root. The text is Git's stderr.
     Git(String),
+    /// The runner could not start or capture Git.
+    Runner(String),
 }
 
 /// Build the `git log` arg list for a window start and an optional `--path`.
@@ -249,7 +252,7 @@ impl CliGitSource {
     pub(crate) fn toplevel_in(&self, folder: &str) -> Result<String, NoToplevel> {
         let (out, _) = self
             .run_git(&["-C", folder, "rev-parse", "--show-toplevel"])
-            .map_err(|e| NoToplevel::Git(git_not_found(e).to_string()))?;
+            .map_err(|e| NoToplevel::Runner(git_not_found(e).to_string()))?;
         toplevel_from(&out)
     }
 
@@ -578,11 +581,10 @@ fn parsed_log_from(
         Some(code) => format!("exit status {code}"),
         None => "a signal".to_string(),
     };
-    let stderr = out.stderr.trim();
-    if stderr.is_empty() {
+    if out.stderr.trim().is_empty() {
         anyhow::bail!("git log ended with {status}");
     }
-    anyhow::bail!("git log ended with {status}: {stderr}")
+    anyhow::bail!("git log ended with {status}: {}", git_detail(&out.stderr))
 }
 
 /// The text before the last line that starts a record, so that a record
@@ -755,16 +757,14 @@ fn toplevel_from(out: &CommandOutput) -> Result<String, NoToplevel> {
     if stderr.contains("not a git repository") {
         Err(NoToplevel::NoRepository)
     } else {
-        Err(NoToplevel::Git(format!(
-            "git rev-parse --show-toplevel failed: {stderr}"
-        )))
+        Err(NoToplevel::Git(stderr.to_owned()))
     }
 }
 
 /// Keep each path byte except Git's line terminator.
 fn rev_parse_path(out: &CommandOutput, flag: &str) -> anyhow::Result<String> {
     if out.exit_code != Some(0) {
-        anyhow::bail!("git rev-parse {flag} failed: {}", out.stderr.trim());
+        anyhow::bail!("git rev-parse {flag} failed: {}", git_detail(&out.stderr));
     }
     Ok(out
         .stdout
@@ -1094,6 +1094,27 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::time::Duration;
+
+    #[test]
+    fn test_path_history_args_add_the_fetch_flag_only_when_asked() {
+        let base = [
+            "-C",
+            "/repo",
+            "--literal-pathspecs",
+            "log",
+            "-1",
+            "--full-history",
+            "--no-show-signature",
+            "--format=%H",
+            "HEAD",
+            "--",
+            "-file.rs",
+        ];
+        assert_eq!(path_history_args("/repo", "-file.rs", false), base);
+        let mut partial = vec!["--no-lazy-fetch"];
+        partial.extend(base);
+        assert_eq!(path_history_args("/repo", "-file.rs", true), partial);
+    }
 
     /// `(add_count, del_count, path)` triplet for a file changed in a commit.
     type FileEntry<'a> = (&'a str, &'a str, &'a str);
@@ -1627,12 +1648,13 @@ mod tests {
     }
 
     #[test]
-    fn test_log_nonzero_exit_is_error_with_git_stderr() {
-        let out = output(&two_records(), Some(128));
+    fn test_log_nonzero_exit_reports_one_filtered_git_line() {
+        let mut out = output(&two_records(), Some(128));
+        out.stderr = "fatal: bad \u{1b} log\nsecond line\n".into();
         let msg = parsed_log_from(&out, false, || false)
             .unwrap_err()
             .to_string();
-        assert_eq!(msg, "git log ended with exit status 128: fatal: test");
+        assert_eq!(msg, "git log ended with exit status 128: fatal: bad � log");
     }
 
     #[test]
@@ -1905,11 +1927,32 @@ mod tests {
     }
 
     #[test]
-    fn test_show_prefix_nonzero_exit_is_error() {
-        let msg = rev_parse_path(&output("", Some(128)), "--show-prefix")
+    fn test_show_prefix_nonzero_exit_reports_one_filtered_git_line() {
+        let mut out = output("", Some(128));
+        out.stderr = "fatal: bad \u{1b} prefix\nsecond line\n".into();
+        let msg = rev_parse_path(&out, "--show-prefix")
             .unwrap_err()
             .to_string();
-        assert!(msg.contains("--show-prefix failed"), "got: {msg}");
+        assert_eq!(
+            msg,
+            "git rev-parse --show-prefix failed: fatal: bad � prefix"
+        );
+    }
+
+    #[test]
+    fn test_show_toplevel_nonzero_exit_reports_one_filtered_git_line() {
+        let mut out = output("", Some(128));
+        out.stderr = format!("\u{1b}{}\nsecond line\n", "a".repeat(90));
+        let msg = rev_parse_path(&out, "--show-toplevel")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            msg,
+            format!(
+                "git rev-parse --show-toplevel failed: �{}...",
+                "a".repeat(68)
+            )
+        );
     }
 
     #[test]
@@ -1932,10 +1975,10 @@ mod tests {
         none.stderr =
             "fatal: not a git repository (or any of the parent directories): .git\n".into();
         assert_eq!(toplevel_from(&none), Err(NoToplevel::NoRepository));
-        let Err(NoToplevel::Git(message)) = toplevel_from(&output("", Some(128))) else {
-            panic!("another git failure keeps git's message");
-        };
-        assert!(message.contains("fatal: test"), "{message}");
+        assert_eq!(
+            toplevel_from(&output("", Some(128))),
+            Err(NoToplevel::Git("fatal: test".into()))
+        );
         assert!(matches!(
             toplevel_from(&output("", Some(0))),
             Err(NoToplevel::Git(_))

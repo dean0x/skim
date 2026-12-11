@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `skim graph impact NAME` lists calls, references and imports by name (#659). Two symbols with the same name both count. Only callable holders start the next hop. A reference or import cap does not discard calls.
 
+## [3.8.0] - 2026-12-11
+
 ### Changed
 
 - `skim stats` shows the dashboard by default. By Command merges rows with the same label. Use `--ledger` for the net token ledger (#692).
@@ -27,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The pinned grammar treats `export` alone on a line before `function f` or `class C` as a separate statement.
   The declaration line has no `export`, as in 3.7.0.
   After an upgrade, cached views from 3.7.0 miss once.
+- `skim heatmap <file>...` keeps the other cards when a path fails (#690).
+  Skim prints one stderr line for each distinct failed path, and the line names the full path.
+  A mixed run exits 1, but multi-file reads exit 0 on partial failure.
+  JSON stays at version 2 and adds `card_errors[]` after `cards` only if paths fail and cards print.
+  Each entry has `index`, `arg`, `kind` and `message`.
+  When Git fails to find the repository root, the path prefix or the history, the Git error text in that line is now one short line.
 
 ## [3.7.0] - 2026-12-04
 
