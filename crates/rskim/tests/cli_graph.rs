@@ -1201,6 +1201,91 @@ fn impact_path_lists_uses_from_other_files_of_the_same_family() {
 }
 
 #[test]
+fn impact_path_reports_symbol_uses_not_path_imports_within_the_root() {
+    let repo = SearchRepo::new();
+    repo.write("sub/target.ts", "export function seed() {}\n");
+    repo.write("sub/use.ts", "seed();\n");
+    repo.write("sub/load.ts", "import './target.ts';\n");
+    repo.write("outside.ts", "seed();\n");
+    repo.track_all();
+
+    let unscoped = repo.graph(&["impact", "sub/target.ts", "--json"]).json(0);
+    for key in ["edges", "files"] {
+        let paths: Vec<_> = unscoped[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["outside.ts", "sub/use.ts"], "{key}");
+    }
+    let scoped = repo
+        .graph(&["impact", "target.ts", "--root=sub", "--json"])
+        .json(0);
+    assert_eq!(scoped["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["edges"][0]["path"], "use.ts");
+    assert_eq!(scoped["edges"][0]["role"], "call");
+    assert_eq!(scoped["complete"], true);
+
+    let help = repo.graph(&["impact", "--help"]);
+    assert_eq!(help.code, 0, "{help:?}");
+    for rule in [
+        "PATH impact does not list the files that import PATH.",
+        "A subfolder covers that subtree only.",
+    ] {
+        assert!(help.stdout.contains(rule), "{rule}");
+    }
+}
+
+#[test]
+fn impact_path_excludes_python_calls_to_rust_seeds() {
+    let repo = SearchRepo::new();
+    repo.write("target.rs", "fn seed() {}\n");
+    repo.write("use.rs", "fn run() { seed(); }\n");
+    repo.write("use.py", "seed()\n");
+
+    let unscoped = repo.graph(&["impact", "seed", "--json"]).json(0);
+    assert_eq!(unscoped["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(unscoped["edges"][0]["path"], "use.py");
+
+    let scoped = repo.graph(&["impact", "target.rs", "--json"]).json(0);
+    assert_eq!(scoped["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["edges"][0]["path"], "use.rs");
+    assert_eq!(scoped["edges"][0]["role"], "call");
+    assert_eq!(scoped["complete"], true);
+}
+
+#[test]
+fn impact_path_drops_the_extra_seed_and_reports_an_incomplete_miss() {
+    // This fixture exercises the current CLI seed bound, not a lowered unit limit.
+    const SEED_LIMIT: usize = 1_024;
+    let repo = SearchRepo::new();
+    let target: String = (0..=SEED_LIMIT)
+        .rev()
+        .map(|n| format!("fn seed_{n:04}() {{}}\n"))
+        .collect();
+    repo.write("target.rs", target);
+    repo.write(
+        "use.rs",
+        format!("fn run() {{ seed_{SEED_LIMIT:04}(); }}\n"),
+    );
+
+    let run = repo.graph(&["impact", "target.rs", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["query"]["seed_demand"], SEED_LIMIT + 1);
+    assert_eq!(value["query"]["seed_kept"], SEED_LIMIT);
+    assert_eq!(value["query"]["seed_cut"], 1);
+    assert_eq!(value["seeds"].as_array().unwrap().len(), SEED_LIMIT);
+    assert_eq!(value["seeds"][SEED_LIMIT - 1], "seed_1023");
+    assert_eq!(value["edges"], json!([]));
+    assert_eq!(value["files"], json!([]));
+    assert_eq!(value["complete"], false);
+    let notice = "coverage: complete false; seed loss: 1 seed cut — use --root to narrow the graph";
+    assert_eq!(value["notices"], json!([notice]));
+    assert_eq!(run.stderr, format!("skim graph: {notice}\n"));
+}
+
+#[test]
 fn impact_path_reports_a_verified_empty_scan_after_the_build() {
     let repo = SearchRepo::new();
     let target = "export { seed } from './use';\nexport default function () {}\n";

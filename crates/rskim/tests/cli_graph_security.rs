@@ -79,6 +79,13 @@ fn a_tracked_path_with_an_external_parent_or_final_link_is_not_read() {
     symlink(outside.path(), repo.root().join("parent")).unwrap();
     symlink(&held, repo.root().join("last.rs")).unwrap();
 
+    // The index lists last.rs as a regular file. The contained read must still
+    // refuse the final link before the PATH seed scan can see the linked text.
+    let target = repo.graph(&["impact", "last.rs", "--json"]);
+    let error = "impact PATH last.rs: left out: symlink";
+    assert_eq!(target.json(2), json!({"error":error}));
+    assert_eq!(target.stderr, format!("skim graph: {error}\n"));
+
     let note = "coverage: complete true; outside_root: 1 file left out; symlink: 2 files left out — use --root to narrow the graph";
     for args in [QUERY, PATH_QUERY] {
         let run = repo.graph(args);
@@ -694,29 +701,34 @@ fn graph_uses_no_external_git_or_graph_even_with_passthrough() {
 fn impact_uses_no_external_git_or_graph_even_with_passthrough() {
     let repo = SearchRepo::new();
     repo.write("ok.rs", "fn refer() { let _ = target; }\n");
+    repo.write("stub-target.rs", "fn target() {}\n");
     repo.track_all();
     let bin = repo.home().join("stubs");
     checked_marker_stubs(&bin);
-    let args = ["graph", "impact", "target", "--json"];
-    for (pass, prefix) in [
-        ("0", &[][..]),
-        ("1", &[][..]),
-        ("0", &["--passthrough"][..]),
-    ] {
-        let run = finish(
-            repo.skim()
-                .env("PATH", common::stub_path(&bin))
-                .env("GRAPH_PROBE_DIR", &bin)
-                .env("SKIM_PASSTHROUGH", pass)
-                .args(prefix)
-                .args(args),
-        );
-        assert_eq!(run.stderr, "");
-        let value = run.json(0);
-        assert_eq!(paths(&value), ["ok.rs"]);
-        assert_eq!(value["edges"][0]["role"], "ref");
-        for name in ["git.ran", "graph.ran"] {
-            assert!(!bin.join(name).exists(), "{pass} {prefix:?} ran {name}");
+    for seed in ["target", "stub-target.rs"] {
+        for (pass, prefix) in [
+            ("0", &[][..]),
+            ("1", &[][..]),
+            ("0", &["--passthrough"][..]),
+        ] {
+            let run = finish(
+                repo.skim()
+                    .env("PATH", common::stub_path(&bin))
+                    .env("GRAPH_PROBE_DIR", &bin)
+                    .env("SKIM_PASSTHROUGH", pass)
+                    .args(prefix)
+                    .args(["graph", "impact", seed, "--json"]),
+            );
+            for name in ["git.ran", "graph.ran"] {
+                assert!(
+                    !bin.join(name).exists(),
+                    "{seed} {pass} {prefix:?} ran {name}"
+                );
+            }
+            assert_eq!(run.stderr, "");
+            let value = run.json(0);
+            assert_eq!(paths(&value), ["ok.rs"]);
+            assert_eq!(value["edges"][0]["role"], "ref");
         }
     }
 }
