@@ -49,6 +49,136 @@ fn barrel_and_anonymous_default_exports_have_no_seeds() {
     }
 }
 
+fn assert_seeds(path: &str, text: &str, expected: &[&str]) {
+    let (set, loss) = scan(path, text).select();
+    assert_eq!(loss.scan_state(), SeedScanState::Verified);
+    assert_eq!(set.iter().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn anonymous_default_function_does_not_seed_nested_functions() {
+    assert_seeds(
+        "target.ts",
+        "export default function () { function localFn() {} }\nexport function namedFn() {}",
+        &["namedFn"],
+    );
+}
+
+#[test]
+fn anonymous_default_class_does_not_seed_members() {
+    assert_seeds("target.ts", "export default class { member() {} }", &[]);
+}
+
+#[test]
+fn anonymous_default_class_does_not_hide_a_top_level_sibling() {
+    assert_seeds(
+        "target.ts",
+        "export default class { member() {} }\nexport function namedFn() {}",
+        &["namedFn"],
+    );
+}
+
+#[test]
+fn arrow_initializer_keeps_its_binding_but_not_nested_functions() {
+    for path in ["target.ts", "target.js"] {
+        assert_seeds(
+            path,
+            "const f = () => { function inner() {} };\nfunction top() {}",
+            &["f", "top"],
+        );
+    }
+}
+
+#[test]
+fn invoked_arrow_does_not_seed_nested_functions() {
+    assert_seeds(
+        "target.ts",
+        "(() => { function inner() {} })();\nfunction top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn invoked_function_expression_does_not_seed_nested_functions() {
+    assert_seeds(
+        "target.js",
+        "(function () { function inner() {} })();\nfunction top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn bare_block_does_not_seed_nested_functions() {
+    assert_seeds(
+        "target.ts",
+        "{ function inner() {} }\nfunction top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn rust_anonymous_constant_does_not_seed_its_block_items() {
+    assert_seeds(
+        "target.rs",
+        "const _: () = { fn helper() {} };\nfn top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn rust_closure_does_not_seed_its_block_items() {
+    assert_seeds(
+        "target.rs",
+        "const F: fn() = || { fn helper() {} };\nfn top() {}",
+        &["F", "top"],
+    );
+}
+
+#[test]
+fn go_function_literal_does_not_seed_its_local_types() {
+    assert_seeds(
+        "target.go",
+        "package p\nvar f = func() { type t struct{} }\nfunc top() {}",
+        &["f", "top"],
+    );
+}
+
+#[test]
+fn typescript_namespace_does_not_seed_its_members() {
+    assert_seeds(
+        "target.ts",
+        "namespace N { export function inner() {} }\nfunction top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn switch_body_does_not_seed_nested_functions() {
+    assert_seeds(
+        "target.ts",
+        "switch (x) { case 0: function inner() {} }\nfunction top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn object_literal_does_not_seed_its_methods() {
+    assert_seeds(
+        "target.ts",
+        "run({ inner() {} });\nfunction top() {}",
+        &["top"],
+    );
+}
+
+#[test]
+fn python_conditional_block_does_not_seed_nested_functions() {
+    assert_seeds(
+        "target.py",
+        "if enabled:\n    def inner(): pass\ndef top(): pass",
+        &["top"],
+    );
+}
+
 #[test]
 fn seed_scan_carries_the_stamp_and_byte_count_of_the_read() {
     let text = "export const View = () => <div />;\nexport const After = 1;\n";

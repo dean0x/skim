@@ -103,6 +103,27 @@ pub struct DeclScan {
 /// ```
 #[must_use]
 pub fn declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
+    scan_declarations(tree, source, lang, false)
+}
+
+/// Collect named declarations outside any enclosing function, container or block.
+///
+/// Unlike [`top_level_declarations`], this scan can see scopes that do not
+/// produce a declaration. It uses the same walk caps as [`declarations`].
+#[must_use]
+pub fn scan_top_level_declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
+    let scan = scan_declarations(tree, source, lang, true);
+    let decls = top_level_declarations(scan.decls)
+        // Rust accepts `_` in the name field of an anonymous constant.
+        .filter(|d| !(lang == Language::Rust && d.kind == "const_item" && d.name == "_"))
+        .collect();
+    DeclScan {
+        decls,
+        truncated: scan.truncated,
+    }
+}
+
+fn scan_declarations(tree: &Tree, source: &str, lang: Language, top_level_only: bool) -> DeclScan {
     let cap = AstWalkConfig::default();
     // Walk one node past the node cap. The first node past it proves the cap
     // cut the walk; a tree of exactly `max_nodes` nodes is complete.
@@ -112,6 +133,9 @@ pub fn declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
     };
     let mut decls = Vec::new();
     let mut truncated = false;
+    // Pre-order visits a scope before its children. Keep only the outermost
+    // scope depth until the walk reaches a sibling or ascends above it.
+    let mut scope_depth = None;
 
     for (index, item) in AstWalkIter::new(tree.walk(), probe).enumerate() {
         if index >= cap.max_nodes as usize {
@@ -121,6 +145,12 @@ pub fn declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
         // The iterator skips the children of a node at the last allowed depth.
         if item.depth.saturating_add(1) >= cap.max_depth && item.node.child_count() > 0 {
             truncated = true;
+        }
+        if top_level_only {
+            if scope_depth.is_some_and(|depth| item.depth > depth) {
+                continue;
+            }
+            scope_depth = seed_scope(lang, item.node.kind()).then_some(item.depth);
         }
         push_declarations(item.node, source, lang, &mut decls);
     }
@@ -144,8 +174,10 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
         .find(|d| !LEAF_KINDS.contains(&d.kind) && d.byte_range.contains(&byte))
 }
 
-/// Select declarations with no container and no enclosing function or container.
+/// Select declarations with no container and no enclosing declaration that holds sites.
 ///
+/// This range sweep cannot see scopes absent from the declaration list. Use
+/// [`scan_top_level_declarations`] to check the tree for those scopes.
 /// Pass declarations in the order [`declarations`] returns. Their node ranges
 /// are disjoint or nested. Each non-leaf range goes on the stack once and
 /// comes off at most once, so the sweep takes linear time.
@@ -347,6 +379,19 @@ fn ancestor_role(lang: Language, kind: &str) -> Role {
     }
 }
 
+fn seed_scope(lang: Language, kind: &str) -> bool {
+    // The declaration walk's placement rule only needs to find named
+    // containers and function bodies. Seeds also exclude nondeclaring bodies.
+    !matches!(ancestor_role(lang, kind), Role::Transparent)
+        || match lang {
+            Language::TypeScript | Language::JavaScript => {
+                matches!(kind, "class" | "object" | "switch_body")
+            }
+            Language::Python => kind == "block",
+            _ => false,
+        }
+}
+
 fn container_name(container: Node<'_>, source: &str) -> Option<String> {
     let name_node = if container.kind() == "impl_item" {
         type_name_node(container.child_by_field_name("type")?)?
@@ -451,6 +496,35 @@ mod top_level_tests {
                 "{ext}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn seed_sweep_ignores_unnamed_class_scope_without_changing_declarations() -> crate::Result<()> {
+        let source = "export default class { member() {} }\nfunction namedFn() {}";
+        let lang = Language::TypeScript;
+        let tree = Parser::new(lang)?.parse(source)?;
+        let scan = declarations(&tree, source, lang);
+        assert_eq!(
+            scan.decls
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["member", "namedFn"]
+        );
+        assert_eq!(
+            enclosing_declaration(&scan.decls, scan.decls[0].name_bytes.start)
+                .map(|d| d.name.as_str()),
+            Some("member")
+        );
+        assert_eq!(
+            scan_top_level_declarations(&tree, source, lang)
+                .decls
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["namedFn"]
+        );
         Ok(())
     }
 

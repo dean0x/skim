@@ -29,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use rskim_core::{
-    AstWalkConfig, AstWalkIter, DeclScan, Declaration, Language, Parser, declarations,
-    enclosing_declaration, top_level_declarations,
+    AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
+    scan_top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -361,11 +361,9 @@ pub(in crate::cmd) struct SeedDecls {
 }
 
 /// Use the parser's input guard before either graph declaration walk.
-fn parse_graph(source: &str, lang: Language, ext: &str) -> Result<(Tree, DeclScan), Unlabelled> {
+fn parse_graph(source: &str, lang: Language, ext: &str) -> Result<Tree, Unlabelled> {
     let mut parser = Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
-    let tree = parser.parse(source).map_err(|_| Unlabelled::ParseFailed)?;
-    let scan = declarations(&tree, source, lang);
-    Ok((tree, scan))
+    parser.parse(source).map_err(|_| Unlabelled::ParseFailed)
 }
 
 impl Labels {
@@ -375,15 +373,12 @@ impl Labels {
         lang: Language,
         ext: &str,
     ) -> Result<SeedDecls, Unlabelled> {
-        let (tree, scan) = parse_graph(source, lang, ext)?;
-        let syntax_error = tree.root_node().has_error();
-        drop(tree);
+        let tree = parse_graph(source, lang, ext)?;
+        let scan = scan_top_level_declarations(&tree, source, lang);
         Ok(SeedDecls {
-            names: top_level_declarations(scan.decls)
-                .map(|decl| decl.name)
-                .collect(),
+            names: scan.decls.into_iter().map(|decl| decl.name).collect(),
             truncated: scan.truncated,
-            syntax_error,
+            syntax_error: tree.root_node().has_error(),
         })
     }
 
@@ -393,7 +388,8 @@ impl Labels {
         lang: Language,
         ext: &str,
     ) -> Result<Self, Unlabelled> {
-        let (tree, scan) = parse_graph(source, lang, ext)?;
+        let tree = parse_graph(source, lang, ext)?;
+        let scan = declarations(&tree, source, lang);
         if scan.truncated {
             return Err(Unlabelled::WalkCap);
         }
