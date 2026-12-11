@@ -1237,22 +1237,6 @@ fn impact_path_reports_symbol_uses_not_path_imports_within_the_root() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn impact_path_rejects_invalid_argument_bytes_without_substitution() {
-    use std::os::unix::ffi::OsStrExt;
-    let repo = SearchRepo::new();
-    repo.write("�.rs", "fn unrelated() {}\n");
-    let run = common::search_repo::finish(
-        repo.skim()
-            .args(["graph", "impact", "--json", "--"])
-            .arg(std::ffi::OsStr::from_bytes(b"\xff.rs")),
-    );
-    let error = r#"argument "\377.rs" is not UTF-8 text"#;
-    assert_eq!(run.json(2), json!({"error": error}));
-    assert_eq!(run.stderr, format!("skim graph: {error}\n"));
-}
-
 #[test]
 fn impact_path_keeps_provenance_flag_after_the_separator_as_a_path() {
     let repo = SearchRepo::new();

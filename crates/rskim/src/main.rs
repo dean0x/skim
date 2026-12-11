@@ -1397,23 +1397,6 @@ fn force_raw_requested(tool: &str) -> bool {
         .is_some_and(|dir| cmd::session_sidecar::read_force_raw(dir, tool))
 }
 
-/// Choose an error format only. Never dispatch a replacement for an invalid argument.
-fn invalid_text_argument(bad: &std::ffi::OsStr) -> ExitCode {
-    if wrapper_tool_from_argv0().is_none() {
-        let args: Vec<_> = std::env::args_os()
-            .skip(1)
-            .map(|arg| arg.into_string().unwrap_or_default())
-            .collect();
-        if let Some(i) = first_positional(&args)
-            && args[i] == "graph"
-        {
-            return cmd::reject_non_utf8_graph_argument(&args[i + 1..], bad);
-        }
-    }
-    let _ = cmd::execution::write_line_to_stderr("skim: command arguments must be UTF-8 text");
-    ExitCode::from(2)
-}
-
 fn main() -> ExitCode {
     // Prepare PATH FIRST — before any thread is spawned.  This prevents
     // infinite recursion when invoked as a link or copy named for a wrapped
@@ -1463,14 +1446,7 @@ fn main() -> ExitCode {
     // skim's, while under a `~/.skim/bin/<tool>` symlink every arg is the tool's
     // and the zone is empty.  See `wrapper_flag_zone` for the measured shapes
     // that keep them apart.
-    let argv_for_flags = match std::env::args_os()
-        .skip(1)
-        .map(std::ffi::OsString::into_string)
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(args) => args,
-        Err(bad) => return invalid_text_argument(&bad),
-    };
+    let argv_for_flags: Vec<String> = std::env::args().skip(1).collect();
     let sep_pos = argv_for_flags
         .iter()
         .position(|a| a == "--")

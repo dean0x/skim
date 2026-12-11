@@ -292,15 +292,6 @@ fn print_help() -> ExitCode {
     }
 }
 
-/// Report the input error before any conversion can replace a path byte.
-pub(crate) fn reject_non_utf8_graph_argument(argv: &[String], bad: &std::ffi::OsStr) -> ExitCode {
-    let path = crate::output::quote_path(std::path::Path::new(bad));
-    fail(
-        &format!("argument {path} is not UTF-8 text"),
-        wants_json(argv),
-    )
-}
-
 /// Report a graph error. Only a closed stdout pipe changes the usage exit code.
 fn fail(message: &str, json: bool) -> ExitCode {
     let message = escape_text(message);
