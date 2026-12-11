@@ -22,9 +22,9 @@ const GRAPH_PARSE_BUDGET_FILES: usize = 2_048;
 pub(super) const GRAPH_PARSE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CALLS_PER_FILE: usize = 8_192;
 const MAX_EDGES_TOTAL: usize = 524_288;
-// The NAME product count sets these bounds. See the cmd-graph bound basis.
-const MAX_USES_PER_FILE: usize = 128;
-const MAX_USES_TOTAL: usize = 512;
+// The NAME and PATH counts set these bounds. See the cmd-graph bound basis.
+const MAX_USES_PER_FILE: usize = 1_024;
+const MAX_USES_TOTAL: usize = 4_096;
 const PARSE_WINDOW: usize = 32;
 // Keep the original accounting group for bytes_read_2 and max_calls. It does
 // not set a scheduling boundary. The whole group fits in the parse window.
@@ -32,7 +32,7 @@ const CUT_ACCOUNTING_GROUP: usize = 8;
 const _: () = assert!(PARSE_WINDOW >= CUT_ACCOUNTING_GROUP);
 const _: () = assert!(
     MAX_EDGES_TOTAL + MAX_USES_TOTAL + PARSE_WINDOW * (MAX_CALLS_PER_FILE + MAX_USES_PER_FILE)
-        == 791_040
+        == 823_296
 );
 
 #[derive(Clone, Copy)]

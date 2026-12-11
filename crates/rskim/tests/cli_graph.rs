@@ -960,8 +960,8 @@ fn impact_name_lists_uses_and_keeps_unpaged_file_counts() {
 #[test]
 fn impact_keeps_every_hop_one_call_when_both_use_caps_drop_rows() {
     // The CLI crate cannot import the private build limits.
-    const MAX_USES_PER_FILE: usize = 128;
-    const MAX_USES_TOTAL: usize = 512;
+    const MAX_USES_PER_FILE: usize = 1_024;
+    const MAX_USES_TOTAL: usize = 4_096;
     let repo = SearchRepo::new();
     let write = |path: &str, uses: usize| {
         repo.write(
@@ -978,9 +978,10 @@ fn impact_keeps_every_hop_one_call_when_both_use_caps_drop_rows() {
     write("d.rs", 0);
 
     let callers = repo
-        .graph(&["callers", "target", "--limit=1000", "--json"])
+        .graph(&["callers", "target", "--limit=10000", "--json"])
         .json(0);
-    let run = repo.graph(&["impact", "target", "--limit=1000", "--json"]);
+    // One page must hold every row that the use caps keep.
+    let run = repo.graph(&["impact", "target", "--limit=10000", "--json"]);
     let impact = run.json(0);
     let calls = |result: &Value| {
         result["edges"]

@@ -311,7 +311,7 @@ Skim counts the other shortest chains but does not list them. The count cap is 3
 
 The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call and use lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
-Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 791,040 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
+Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 823,296 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
 
 The per-file and total use bounds drop only references and imports. Skim keeps the file's calls. A later file can use any allowance that remains.
 The impact walk gives hop-one calls priority over references and imports. Page order does not change.

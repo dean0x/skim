@@ -284,12 +284,28 @@ The lane record `impact-name-count-2026-12-10.md` gives the counts, omissions an
 
 | Counter | skim | ripgrep | Flask | Zod | Chosen bound |
 |---|---:|---:|---:|---:|---:|
-| Raw use rows per file → `MAX_USES_PER_FILE` | 60 | 10 | 1 | 49 | 128 |
-| Raw use rows over kept files plus omitted demand → `MAX_USES_TOTAL` | 146 | 87 | 2 | 89 | 512 |
+| Raw use rows per file → `MAX_USES_PER_FILE` | 60 | 10 | 1 | 49 | 1,024 |
+| Raw use rows over kept files plus omitted demand → `MAX_USES_TOTAL` | 146 | 87 | 2 | 89 | 4,096 |
 
-The peak record rule for impact is `524,288 + 512 + 32 × (8,192 + 128) = 791,040` records.
-At the chosen bounds, `skim/new/depth 3` had the largest debug RSS at 85,508,096 bytes.
-At the provisional bounds, the same cell had the largest debug RSS at 87,801,856 bytes.
+The NAME counts alone gave 128 and 512. The PATH counts below raised both bounds.
+At 128 and 512, `skim/new/depth 3` had the largest NAME debug RSS at 85,508,096 bytes.
+
+### PATH use and seed bounds
+
+C22 counted 24 PATH cells: 8 targets at depths 1, 2 and 3 on the same pins. The census and the product counts agree for every seed and use count.
+The largest demand is Zod `packages/zod/src/v4/core/schemas.ts`: 301 seeds, 413 raw use rows in one file and 1,394 in all.
+KB-INV-2 gives `MAX_SEEDS` 1,024, `MAX_USES_PER_FILE` 1,024 and `MAX_USES_TOTAL` 4,096. The old use bounds were 128 and 512.
+The Zod `core/schemas.ts` target has a syntax error that the 2026-12-03 syntax inventory lists. Its seed loss is classified, not a cut, because its seeds and use counts equal the census. Any other seed loss stays a cut.
+At the new bounds the largest PATH debug RSS was 81,641,472 bytes. The NAME outputs at the new bounds are byte-identical to the C12 record.
+The lane record `impact-path-count-2026-12-11.md` gives the cells, the census comparison and the re-check.
+
+| Counter | skim | ripgrep | Flask | Zod | Chosen bound |
+|---|---:|---:|---:|---:|---:|
+| PATH seeds → `MAX_SEEDS` | 255 | 211 | 90 | 301 | 1,024 |
+| PATH raw use rows per file → `MAX_USES_PER_FILE` | 3 | 68 | 4 | 413 | 1,024 |
+| PATH raw use rows in all → `MAX_USES_TOTAL` | 10 | 629 | 5 | 1,394 | 4,096 |
+
+The peak record rule for impact is `524,288 + 4,096 + 32 × (8,192 + 1,024) = 823,296` records. At 128 and 512 it was 791,040.
 
 ### NAME release timing
 

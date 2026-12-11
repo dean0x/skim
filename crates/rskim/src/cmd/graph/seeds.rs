@@ -10,7 +10,7 @@ use crate::cmd::search::roles::{Labels, Unlabelled};
 use crate::cmd::search::scan::{MAX_NAME_BYTES, PER_FILE_PARSE_CAP};
 use crate::cmd::search::universe::Read;
 
-// Provisional bound from the largest distinct PATH seed count across the four pins.
+// Twice the largest PATH seed demand (301), rounded up to the next power of two.
 pub(super) const MAX_SEEDS: usize = 1_024;
 
 /// Sorted, distinct, bounded names. The walk takes ownership after the build.
