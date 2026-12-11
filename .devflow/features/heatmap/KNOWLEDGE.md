@@ -12,7 +12,7 @@ updated: 2026-12-11
 
 ## Rules
 
-- **KB-INV-1** All noise rules live in `noise.rs`: the support minimums, the fix-risk lift against the base rate, the bus-factor gate, the insight thresholds, the path classes and `COUPLING_MAX_FILES`. Path excludes stay in `excludes.rs`. Views and the insight engine call `noise.rs` and keep no copy.
+- **KB-INV-1** The noise rules live in `noise.rs`: the support minimums, the fix-risk lift against the base rate, the bus-factor gate, the insight thresholds, the path classes and `COUPLING_MAX_FILES`. One exception: the card owner minimum `MIN_OWNERS` is in `card.rs`. Path excludes stay in `excludes.rs`. Views and the insight engine call `noise.rs` and keep no copy.
 - **KB-INV-2** Confidence(A -> B) is the sum of 1/sqrt(n) over the commits of A that also touch B, divided by the sum of 1/sqrt(n) over all commits of A. Here n is the file count of the commit. Support is the plain count of shared commits.
 - **KB-INV-3** A commit with more than `COUPLING_MAX_FILES` files after excludes counts in neither sum and not in the support. `compute_coupling` counts these commits for one warning line. A single-file commit still counts in the denominator of its file.
 - **KB-INV-4** A card shows confidence(card file -> partner). It reads the blast radius of the card file. A card counts no pairs itself.
@@ -24,7 +24,7 @@ updated: 2026-12-11
 - **KB-INV-10** A run with at least one failed path exits 1, also when other cards print. If the files select two repositories, skim exits 1 and prints no card.
 - **KB-INV-11** Git error text in a failure or stop line is the first line only. `git_detail` filters it for the terminal and cuts it to `CARD_TEXT_MAX_CHARS`.
 - **KB-INV-12** Heatmap writes to stderr through `note` only. A closed stderr must not change the exit code. `test_heatmap_stderr_source_contract` bans `eprintln!` in the production code of every module.
-- **KB-AP-1** Do not add a filter, a threshold or a minimum outside `noise.rs`. A copy in a view drifts from the insight engine and the card.
+- **KB-AP-1** Do not add a filter, a threshold or a minimum outside `noise.rs` (the card-only `MIN_OWNERS` is the one existing exception). A copy in a view drifts from the insight engine and the card.
 - **KB-AP-2** Do not make the denominator of a confidence count commits that the numerator skips. A large commit must leave both sums, or the confidence falls without a cause.
 - **KB-AP-3** Do not write that the default coupling view and a card show the same number. The graph edge keeps the higher confidence of the two directions. The card keeps the direction from its own file.
 - **KB-AP-4** Do not stop a multi-file run at the first failed path. Do not print one line for each argument spelling of the same path.
@@ -39,7 +39,7 @@ The pipeline has four layers. `git_source.rs` does the Git calls and parses the 
 
 ## Data flow
 
-1. `args.rs` parses flags in a table. `window.rs` resolves `--since`, `--last`, `--window` (default is a dual window) into one epoch.
+1. `args.rs` parses flags in a table. `window.rs` resolves `--since` and `--window` (the default is a dual window) into one `since` epoch; `--last N` gives a commit count.
 2. `git_source.rs` runs `git log` with `--no-merges`, `--raw`, `--numstat` and `-M` and `--literal-pathspecs`. A record that does not pair its raw and numstat rows counts in a "Skipped" warning.
 3. `prepare_steps` in `mod.rs` checks card targets against the HEAD tree, then drops excluded paths from every commit (`excludes.rs`). A card target that only a default exclude matches reads a second commit set that keeps it. `--exclude` still wins.
 4. `compute_with_named` runs the metrics in parallel. `keep_at_head` fills `lines` from the HEAD tree and drops paths that are not regular text files at HEAD. A card target stays until its card exists.
@@ -56,11 +56,11 @@ The pipeline has four layers. `git_source.rs` does the Git calls and parses the 
 
 ## Coupling and confidence
 
-`compute_coupling` loops over ordered pairs of each commit within the cap. It adds weight 1/sqrt(n) to the pair and to the total of the first file. A pair enters the blast radius of A when its confidence reaches `--coupling-threshold` and its support reaches `MIN_PAIR_SUPPORT`. Each radius sorts by confidence desc, support desc, path asc. Edges sort by confidence desc, support desc, then both paths.
+`compute_coupling` skips each commit above the cap. Each commit within the cap adds 1/sqrt(n) once to the total of each of its files (also a single-file commit), and to each ordered pair of its files. A pair enters the blast radius of A when its confidence reaches `--coupling-threshold` and its support reaches `MIN_PAIR_SUPPORT`. Each radius sorts by confidence desc, support desc, path asc. Edges sort by confidence desc, support desc, then both paths.
 
-`mod.rs` turns `large_commits_skipped` into one warning. For a card run it counts only the large commits that touch a shown file, and it omits the line when none does.
+`mod.rs` turns `large_commits_skipped` into one warning. For a card run, `scope_coupling_warning` keeps the global count and adds the touch count of each shown file. It omits the line when no shown file has a touch.
 
-`--help` has a CONFIDENCE section with the same formula in plain words. No test pins that section, so a change of the formula needs a manual help edit. `docs/usage.md` states it in the card section.
+`--help` has a CONFIDENCE section with the same formula in plain words. `test_heatmap_help_defines_confidence_and_partner_order` (tests/cli_heatmap.rs) pins the section, and the `args.rs` unit test `test_help_confidence_names_the_large_commit_cap` links the cap in the help to `COUPLING_MAX_FILES`. The help does not compute the formula, so a change of the formula needs a manual help edit. `docs/usage.md` states it in the card section.
 
 ## Cards (`card.rs`)
 
@@ -78,7 +78,7 @@ Tests are in the "mixed" and "each single card error" groups of `tests/cli_heatm
 
 ## Anti-Patterns
 
-**KB-AP-1.** `view.rs`, `insights.rs` and `output.rs` call `noise::passes_lift`, `passes_bus_gate` and `is_doc_path`. A new rule goes into `noise.rs` first, with a unit test there. If a view keeps its own check, the default view, `--insights` and the card can disagree on the same file.
+**KB-AP-1.** `view.rs` and `insights.rs` call `noise::passes_lift`, `passes_bus_gate` and `is_doc_path`; `output.rs` only renders. A new rule goes into `noise.rs` first, with a unit test there. If a view keeps its own check, the default view, `--insights` and the card can disagree on the same file.
 
 **KB-AP-2.** The cap check uses the file count after excludes (`is_large_commit`). A commit is large for coupling only. It still counts for churn, authors and fix risk.
 
@@ -86,7 +86,7 @@ Tests are in the "mixed" and "each single card error" groups of `tests/cli_heatm
 
 **KB-AP-4.** The failure map keys on the absolute path, not on the typed text. A test (`test_heatmap_mixed_git_dir_root_spellings_give_one_line`) pins one line for several spellings. JSON keeps the first failed spelling.
 
-**KB-AP-5.** The same header string is in `output.rs` (two places), `docs/usage.md`, `README.md` and the golden strings in `tests/cli_heatmap.rs`. The help text for cards in `args.rs` also names the order.
+**KB-AP-5.** The same header string is in `output.rs` (two places), `docs/usage.md` and the golden strings in `tests/cli_heatmap.rs`. `README.md` and the card help text in `args.rs` name only the order ("tests first, then by confidence").
 
 **KB-AP-6.** The `--map` planner, the `[skim] S of T files` trailer and the token counter belong to `tokens-run-budget`. This KB covers only what the map reads from the heatmap result.
 

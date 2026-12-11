@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The `skim heatmap <file>` card header is now `partners, tests first (confidence, shared commits):`, and `skim heatmap --help` has a CONFIDENCE section that defines the weighted confidence.
+- The partners line of the `skim heatmap <file>` card is now `partners, tests first (confidence, shared commits):`. `skim heatmap --help` has a new CONFIDENCE section that defines the weighted confidence.
 
 ## [3.8.0] - 2026-12-11
 

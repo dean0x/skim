@@ -296,13 +296,13 @@ fn test_heatmap_help_defines_confidence_and_partner_order() {
         .success()
         .stdout(predicate::str::contains("CONFIDENCE:"))
         .stdout(predicate::str::contains(
-            "commits of A that also touch B. A commit with N files has the weight",
+            "A card shows the confidence from its own file to each partner.",
         ))
         .stdout(predicate::str::contains(
-            "with more than 50 files count in neither sum. Shared commits is the",
+            "A coupling row (A <-> B) shows the higher confidence of the two",
         ))
         .stdout(predicate::str::contains(
-            "partners with 3 or more shared commits (tests first, then by",
+            "(tests first, then by confidence; see",
         ));
 }
 
