@@ -144,6 +144,32 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
         .find(|d| !LEAF_KINDS.contains(&d.kind) && d.byte_range.contains(&byte))
 }
 
+/// Select declarations with no container and no enclosing function or container.
+///
+/// Pass declarations in the order [`declarations`] returns. Their node ranges
+/// are disjoint or nested. Each non-leaf range goes on the stack once and
+/// comes off at most once, so the sweep takes linear time.
+pub fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
+    decls: impl IntoIterator<Item = D>,
+) -> impl Iterator<Item = D> {
+    let mut ends: Vec<usize> = Vec::new();
+    decls.into_iter().filter(move |item| {
+        let decl = item.borrow();
+        let start = decl.byte_range.start;
+        for _ in 0..ends.len() {
+            if ends.last().is_some_and(|&end| end > start) {
+                break;
+            }
+            ends.pop();
+        }
+        let top_level = decl.container.is_none() && ends.is_empty();
+        if !LEAF_KINDS.contains(&decl.kind) && !decl.byte_range.is_empty() {
+            ends.push(decl.byte_range.end);
+        }
+        top_level
+    })
+}
+
 /// Push one [`Declaration`] for each name `node` declares, in source order.
 ///
 /// Most declaring nodes have one `name` field. A Go `const_spec` or `var_spec`
@@ -353,4 +379,96 @@ fn type_name_node(mut ty: Node<'_>) -> Option<Node<'_>> {
         };
     }
     None
+}
+
+#[cfg(test)]
+mod top_level_tests {
+    use super::*;
+    use crate::Parser;
+    use std::cell::Cell;
+
+    #[test]
+    fn top_level_sweep_agrees_with_enclosing_declaration_on_six_grammars() -> crate::Result<()> {
+        let fixtures = [
+            (
+                Language::Rust,
+                "rs",
+                "struct A { field: i32 }\nimpl A { fn method() {} }\nmod m { fn member() {} }\nfn outer() { fn inner() {} }\nconst LAST: i32 = 0;",
+                &["A", "m", "outer", "LAST"][..],
+            ),
+            (
+                Language::Python,
+                "py",
+                "class A:\n  def method(self): pass\ndef outer():\n  def inner(): pass\ndef last(): pass\n",
+                &["A", "outer", "last"][..],
+            ),
+            (
+                Language::Go,
+                "go",
+                "package p\ntype A struct {}\nfunc (a A) method() {}\nconst X, Y = 1, 2\n",
+                &["A", "X", "Y"][..],
+            ),
+            (
+                Language::JavaScript,
+                "js",
+                "class A { method() {} }\nfunction outer() { function inner() {} }\nconst x = 1;",
+                &["A", "outer", "x"][..],
+            ),
+            (
+                Language::TypeScript,
+                "ts",
+                "interface A {}\nclass B { method() {} }\nfunction outer() { function inner() {} }\ntype Last = A;",
+                &["A", "B", "outer", "Last"][..],
+            ),
+            (
+                Language::TypeScript,
+                "tsx",
+                "const View = () => <div />;\nclass A { method() {} }\nfunction outer() { function inner() {} }",
+                &["View", "A", "outer"][..],
+            ),
+        ];
+        for (lang, ext, source, expected) in fixtures {
+            let tree = Parser::new_for_extension(lang, ext)?.parse(source)?;
+            assert!(!tree.root_node().has_error(), "{ext}");
+            let scan = declarations(&tree, source, lang);
+            let reference: Vec<_> = scan
+                .decls
+                .iter()
+                .enumerate()
+                .filter_map(|(index, decl)| {
+                    (decl.container.is_none()
+                        && enclosing_declaration(&scan.decls[..index], decl.byte_range.start)
+                            .is_none())
+                    .then_some(decl.name.as_str())
+                })
+                .collect();
+            assert_eq!(reference, expected, "{ext}");
+            assert_eq!(
+                top_level_declarations(&scan.decls)
+                    .map(|decl| decl.name.as_str())
+                    .collect::<Vec<_>>(),
+                reference,
+                "{ext}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn top_level_sweep_reads_each_of_100000_flat_declarations_once() {
+        let visits = Cell::new(0);
+        let decls = (0..100_000)
+            .map(|start| Declaration {
+                name: String::new(),
+                kind: "function_item",
+                name_bytes: start..start + 1,
+                first_row: start,
+                last_row: start,
+                container: None,
+                byte_range: start..start + 1,
+            })
+            .inspect(|_| visits.set(visits.get() + 1));
+        assert_eq!(top_level_declarations(decls).count(), 100_000);
+        assert_eq!(visits.get(), 100_000);
+    }
 }

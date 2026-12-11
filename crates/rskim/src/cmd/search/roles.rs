@@ -29,7 +29,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use rskim_core::{
-    AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
+    AstWalkConfig, AstWalkIter, DeclScan, Declaration, Language, Parser, declarations,
+    enclosing_declaration, top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -353,17 +354,46 @@ enum Parts {
     },
 }
 
+pub(in crate::cmd) struct SeedDecls {
+    pub(in crate::cmd) names: Vec<String>,
+    pub(in crate::cmd) truncated: bool,
+    pub(in crate::cmd) syntax_error: bool,
+}
+
+/// Use the parser's input guard before either graph declaration walk.
+fn parse_graph(source: &str, lang: Language, ext: &str) -> Result<(Tree, DeclScan), Unlabelled> {
+    let mut parser = Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
+    let tree = parser.parse(source).map_err(|_| Unlabelled::ParseFailed)?;
+    let scan = declarations(&tree, source, lang);
+    Ok((tree, scan))
+}
+
 impl Labels {
+    /// Return only top-level names and loss flags. Keep partial declarations.
+    pub(in crate::cmd) fn seed_scan(
+        source: &str,
+        lang: Language,
+        ext: &str,
+    ) -> Result<SeedDecls, Unlabelled> {
+        let (tree, scan) = parse_graph(source, lang, ext)?;
+        let syntax_error = tree.root_node().has_error();
+        drop(tree);
+        Ok(SeedDecls {
+            names: top_level_declarations(scan.decls)
+                .map(|decl| decl.name)
+                .collect(),
+            truncated: scan.truncated,
+            syntax_error,
+        })
+    }
+
     /// Parse and collect declarations without the search classifier or name index.
     pub(in crate::cmd) fn for_graph(
         source: &str,
         lang: Language,
         ext: &str,
     ) -> Result<Self, Unlabelled> {
-        let mut parser =
-            Parser::new_for_extension(lang, ext).map_err(|_| Unlabelled::ParseFailed)?;
-        let tree = parser.parse(source).map_err(|_| Unlabelled::ParseFailed)?;
-        let scan = declarations(&tree, source, lang);
+        let (tree, scan) = parse_graph(source, lang, ext)?;
         if scan.truncated {
             return Err(Unlabelled::WalkCap);
         }

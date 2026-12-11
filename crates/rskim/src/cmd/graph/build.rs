@@ -193,7 +193,7 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         Self {
             len: text.len(),
             digest: digest(text),

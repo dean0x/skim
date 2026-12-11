@@ -7,7 +7,7 @@ use rskim_core::Language;
 
 use super::super::search::args::UsageError;
 use super::super::search::gitdir::{RootRules, RootWords, resolve_scan_root};
-use super::super::search::roles::has_call_grammar;
+use super::super::search::roles::{Unlabelled, has_call_grammar};
 use super::super::search::scan::{LINE_WIDTH_CAP, clip_line, digest};
 use super::super::search::universe::{
     Candidate, Containment, LeftOut, LeftOutCounts, Read, list_universe_with,
@@ -45,6 +45,8 @@ pub(super) enum TargetMiss {
     InvalidPath,
     NotCode,
     NotInUniverse,
+    Read(LeftOut),
+    Parse(Unlabelled),
 }
 
 const MAX_TARGET_PATH_BYTES: usize = 4_096;
@@ -130,6 +132,12 @@ impl GraphSource {
             candidates,
             left_out: listing.left_out,
         })
+    }
+
+    pub(super) fn path(&self, index: usize) -> Option<&Path> {
+        self.code
+            .get(index)
+            .map(|candidate| candidate.rel.as_path())
     }
 
     pub(super) fn paths(&self) -> Vec<&Path> {

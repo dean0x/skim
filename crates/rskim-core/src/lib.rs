@@ -46,7 +46,9 @@ pub use ast_walk::{
     AST_SIZE_LIMIT_DEFAULT, AstWalkConfig, AstWalkIter, AstWalkNode, ast_size_limit,
 };
 
-pub use decl::{DeclScan, Declaration, declarations, enclosing_declaration};
+pub use decl::{
+    DeclScan, Declaration, declarations, enclosing_declaration, top_level_declarations,
+};
 pub use markdown_section::markdown_sections;
 pub use parser::grammar_limits::MARKDOWN_NESTING_WHAT;
 
