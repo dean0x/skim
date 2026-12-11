@@ -127,6 +127,13 @@ impl Check {
         })
     }
 
+    fn check_target_stamp(&mut self, stamp: Stamp, contents: &Read) {
+        if !matches!(contents, Read::Text(text) if Stamp::of(text) == stamp) {
+            self.seed_loss.target_changed = true;
+            self.complete = false;
+        }
+    }
+
     fn count_match(&mut self, reason: &'static str) {
         self.rows.entry(reason).or_default().matched += 1;
         self.complete = false;
@@ -300,7 +307,7 @@ fn check_with<E>(
     walk: &Walk<'_>,
     limits: Limits,
     seed_loss: Option<SeedLoss>,
-    read: impl FnMut(usize) -> Read,
+    mut read: impl FnMut(usize) -> Read,
     compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
 ) -> Check {
     let mut seed_loss = seed_loss.unwrap_or_default();
@@ -329,6 +336,23 @@ fn check_with<E>(
         }
     }
     if result.rows.is_empty() {
+        return result;
+    }
+    if walk.seeds.iter().next().is_none() && walk.expanded_names.is_empty() {
+        // No name can match, but a class A target still needs a stamp check.
+        if let Some(target) = &graph.target
+            && class_a(graph).any(|entry| entry.file.index == target.file.index)
+        {
+            let contents = read(target.file.index);
+            result.check_target_stamp(target.file.stamp, &contents);
+            if let Read::Text(text) = contents {
+                result.reread_bytes = text.len();
+            }
+        }
+        // A verified empty answer needs no class A coverage notice.
+        if result.complete {
+            result.rows.clear();
+        }
         return result;
     }
     if planned > limits.reread_bytes {
@@ -371,10 +395,8 @@ fn reread(
         // parse the target. Check it against the seed read, not the plan stamp.
         if let Some(target) = &graph.target
             && entry.file.index == target.file.index
-            && !matches!(&contents, Read::Text(text) if Stamp::of(text) == target.file.stamp)
         {
-            result.seed_loss.target_changed = true;
-            result.complete = false;
+            result.check_target_stamp(target.file.stamp, &contents);
         }
         let matched = match contents {
             Read::Text(text) => {

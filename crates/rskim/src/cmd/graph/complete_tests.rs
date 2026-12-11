@@ -169,6 +169,29 @@ fn a_planned_reread_above_the_cap_counts_every_file_without_a_read() {
 }
 
 #[test]
+fn the_planned_cap_counts_matches_only_with_a_nonempty_name_set() {
+    let graph = omitted(&[3, 3]);
+    let limits = Limits {
+        reread_bytes: 5,
+        ..Limits::default()
+    };
+    let (_, scan) = path_scan("empty.rs", "// no seeds");
+    let (seeds, loss) = scan.select();
+    let empty = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    let read = |_| panic!("must not read");
+
+    let result = check(&graph, &empty, limits, Some(loss), read);
+    assert!(result.complete, "{:?}", result.notice());
+    assert!(result.notice().is_none());
+
+    let seeds = super::super::seeds::SeedSet::from_query("target").unwrap();
+    let named = walk::impact(&graph, seeds, 1, walk::Limits::default());
+    let result = check(&graph, &named, limits, None, read);
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 2);
+}
+
+#[test]
 fn the_planned_cap_notice_names_one_file_and_is_absent_for_zero() {
     let limit = Limits {
         reread_bytes: 0,

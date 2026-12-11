@@ -1354,6 +1354,41 @@ fn impact_path_reports_a_verified_empty_scan_after_the_build() {
 }
 
 #[test]
+fn impact_path_keeps_an_empty_scan_complete_above_the_class_a_byte_cap() {
+    let repo = parse_cap_repo();
+    repo.write("empty.rs", "// No declarations.\n");
+    // The 32 admitted files together exceed the 32 MiB planned re-read cap.
+    let cut = repo.root().join("cut.rs");
+    for i in 1..32 {
+        fs::copy(&cut, repo.root().join(format!("cut{i}.rs"))).unwrap();
+    }
+
+    let name = repo.graph(&["impact", "absent", "--json"]).json(1);
+    assert_eq!(name["complete"], false);
+    assert_eq!(
+        name["bounds"]["class_a_stop"],
+        "class A byte cap (planned): 32 files count as matches"
+    );
+
+    let path = repo.graph(&["impact", "empty.rs", "--json"]).json(1);
+    assert_eq!(path["parse"]["unparsed"], json!({"parse_cap":32}));
+    assert_eq!(path["query"]["seed_scan"], "verified");
+    assert_eq!(path["complete"], true);
+    assert_eq!(
+        path["notices"],
+        json!(["0 top-level declarations in empty.rs"])
+    );
+
+    let text = repo.graph(&["impact", "empty.rs"]);
+    assert_eq!(text.code, 1, "{text:?}");
+    assert_eq!(text.stdout, "complete: true\n");
+    assert_eq!(
+        text.stderr,
+        "skim graph: 0 top-level declarations in empty.rs\n"
+    );
+}
+
+#[test]
 fn impact_path_reports_a_partial_empty_scan_with_the_coverage_marker() {
     let repo = SearchRepo::new();
     repo.write("broken.rs", "}\n");

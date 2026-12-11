@@ -153,7 +153,7 @@ JSON `query.path` gives the quoted listed path. `query` also gives `seed_demand`
 Compare the first build read with the seed stamp. A left-out result or a different stamp sets `changed`.
 A parse read error with reason `changed` also sets it, even if the build discards that job's rows after a cut.
 If a class A re-read of the target occurs, compare it with the seed stamp as well.
-A target that misses the parse for another reason uses the usual class A rules. A change after the final read can go undetected.
+With no names, skip class A matches but still check the stamp of a class A target. A change after the final read can go undetected.
 
 **Hop 1.** Only a site outside the target file and in its language family can enter the seed hop or spend its limits.
 Apply the same rule to hidden long-holder counts. The build keeps the target file's calls and keeps their long-holder counts apart.
