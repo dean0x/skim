@@ -108,8 +108,14 @@ pub fn declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
 
 /// Collect named declarations outside any enclosing function, container or local scope.
 ///
-/// Unlike [`top_level_declarations`], this scan can see scopes that do not
-/// produce a declaration. It uses the same walk caps as [`declarations`].
+/// This scan checks scopes even when they do not produce a declaration. It uses
+/// the same walk caps as [`declarations`].
+///
+/// The range sweep is internal because it requires ranges in tree order.
+///
+/// ```compile_fail,E0432
+/// use rskim_core::top_level_declarations;
+/// ```
 #[must_use]
 pub fn scan_top_level_declarations(tree: &Tree, source: &str, lang: Language) -> DeclScan {
     let scan = scan_declarations(tree, source, lang, true);
@@ -184,7 +190,7 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
 /// Pass declarations in the order [`declarations`] returns. Their node ranges
 /// are disjoint or nested. Each non-leaf range goes on the stack once and
 /// comes off at most once, so the sweep takes linear time.
-pub fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
+fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
     decls: impl IntoIterator<Item = D>,
 ) -> impl Iterator<Item = D> {
     let mut ends: Vec<usize> = Vec::new();

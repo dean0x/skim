@@ -134,7 +134,8 @@ A contained read can still leave the target out. See cmd-graph KB-INV-4 and cmd-
 Exclude declarations within unnamed functions, closures, classes, object literals and TS or JS blocks while the tree is still available. A Python def under a module-level `if`, `try` or `with` stays a seed.
 A Go blank identifier and a TS or JS loop-local name do not supply seeds. A `var` in a module-level `for` initializer remains a file binding.
 C and C++ function declarators have no direct name field under the shared declaration rule. Use `impact NAME` for these functions.
-`top_level_declarations` sweeps the declarations in source order with a stack of open non-leaf ranges.
+Call the public `rskim_core::scan_top_level_declarations` with a syntax tree and its source text.
+Its private range sweep uses source order and a stack of open non-leaf ranges.
 Remove ranges that end at or before the current start. Keep a declaration only if it has no container and the stack is empty.
 This is one extra parse of one file. Charge its bytes to `parse.seed_bytes`, not to `parse.bytes` or `parse.files`.
 Keep only names, loss flags and the seed stamp after the scan. See cmd-graph KB-INV-8.
