@@ -1,6 +1,6 @@
 //! Own the graph universe and all reads of its source files.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rskim_core::Language;
@@ -29,6 +29,9 @@ const GRAPH_ROOT_WORDS: RootWords = RootWords {
 #[derive(Debug)]
 pub(super) struct GraphSource {
     code: Vec<Candidate>,
+    // Keep only the listed paths so a target can distinguish a non-code file
+    // from a folder or an absent file without probing the path.
+    non_code: Vec<PathBuf>,
     containment: Containment,
     pub(super) notice: Option<String>,
     pub(super) candidates: usize,
@@ -36,7 +39,53 @@ pub(super) struct GraphSource {
     pub(super) left_out: LeftOutCounts,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TargetMiss {
+    PathTooLong,
+    InvalidPath,
+    NotCode,
+    NotInUniverse,
+}
+
+const MAX_TARGET_PATH_BYTES: usize = 4_096;
+
 impl GraphSource {
+    /// Match one listed spelling, with no filesystem operation on the argument.
+    #[cfg_attr(not(test), expect(dead_code, reason = "PATH dispatch lands in C21"))]
+    pub(super) fn target(&self, arg: &str) -> Result<usize, TargetMiss> {
+        if arg.len() > MAX_TARGET_PATH_BYTES {
+            return Err(TargetMiss::PathTooLong);
+        }
+        let path = Path::new(arg.strip_prefix("./").unwrap_or(arg));
+        if arg.chars().any(char::is_control)
+            || path.components().any(|component| {
+                matches!(
+                    component,
+                    Component::Prefix(_) | Component::RootDir | Component::ParentDir
+                )
+            })
+        {
+            return Err(TargetMiss::InvalidPath);
+        }
+        // Path order ignores redundant separators and dots. Also require the
+        // original bytes to match; the only accepted alias is one leading ./.
+        if let Ok(index) = self
+            .code
+            .binary_search_by(|candidate| candidate.rel.as_path().cmp(path))
+            && self.code[index].rel.as_os_str() == path.as_os_str()
+        {
+            return Ok(index);
+        }
+        if self
+            .non_code
+            .binary_search_by(|candidate| candidate.as_path().cmp(path))
+            .is_ok_and(|index| self.non_code[index].as_os_str() == path.as_os_str())
+        {
+            return Err(TargetMiss::NotCode);
+        }
+        Err(TargetMiss::NotInUniverse)
+    }
+
     pub(super) fn open(
         explicit: Option<&Path>,
         pool: &rayon::ThreadPool,
@@ -54,23 +103,28 @@ impl GraphSource {
         pool: &rayon::ThreadPool,
     ) -> Result<Self, UsageError> {
         let root = resolve_scan_root(explicit, cwd, rules, &GRAPH_ROOT_WORDS)?;
-        let mut listing = list_universe_with(&root.path, rules)
+        let listing = list_universe_with(&root.path, rules)
             .map_err(|error| UsageError::new(error.to_string()))?;
         let candidates = listing.candidates.len();
-        // Use the extension only. A shebang does not admit a file.
-        listing
-            .candidates
-            .retain(|candidate| Language::from_path(&candidate.rel).is_some_and(has_call_grammar));
-        let containment =
-            Containment::new(&root.path, &listing.candidates, pool).map_err(|error| {
-                UsageError::new(format!(
-                    "cannot open root {}: {error}",
-                    quote_path(&root.path)
-                ))
-            })?;
+        // Use the extension only. A shebang does not admit a file. Both
+        // partitions keep the listing's path order.
+        let mut code = listing.candidates;
+        let non_code: Vec<_> = code
+            .extract_if(.., |candidate| {
+                !Language::from_path(&candidate.rel).is_some_and(has_call_grammar)
+            })
+            .map(|candidate| candidate.rel)
+            .collect();
+        let containment = Containment::new(&root.path, &code, pool).map_err(|error| {
+            UsageError::new(format!(
+                "cannot open root {}: {error}",
+                quote_path(&root.path)
+            ))
+        })?;
         Ok(Self {
-            not_code: candidates - listing.candidates.len(),
-            code: listing.candidates,
+            not_code: non_code.len(),
+            code,
+            non_code,
             containment,
             notice: root.notice,
             candidates,
