@@ -758,6 +758,79 @@ fn impact_frozen_sites_must_match_the_oracle() {
 }
 
 #[test]
+fn impact_path_integrity_requires_top_level_seeds() {
+    use super::graph::check_integrity;
+
+    let table = golden(IMPACT_PATH_ENTRY).unwrap();
+    let top_level = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "fn target() {}"),
+    ]);
+    check_integrity(&table.graphs[0], Some(&top_level)).unwrap();
+    let nested = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "mod inner { fn target() {} }"),
+    ]);
+    impact_integrity_diagnostics(
+        Some(&nested),
+        [(
+            "nested declaration",
+            IMPACT_PATH_ENTRY.to_owned(),
+            "lib.rs:3:13: \"target\" is not a top-level declaration of -dir/target.rs",
+        )],
+    );
+}
+
+#[test]
+fn impact_path_integrity_excludes_the_query_file_at_hop_one() {
+    let text = path_text(IMPACT_SOURCE);
+    impact_integrity_diagnostics(
+        Some(&text),
+        [(
+            "use in the seed file",
+            IMPACT_PATH_ENTRY.replace("./-dir/target.rs", "./lib.rs"),
+            "lib.rs:3:13: first-hop use of \"target\" is in the query file",
+        )],
+    );
+}
+
+#[test]
+fn impact_path_integrity_requires_the_query_language_family() {
+    let text = graph_text(&[
+        ("lib.rs", IMPACT_SOURCE),
+        ("-dir/target.rs", "fn target() {}"),
+        ("other.py", "target()\n"),
+    ]);
+    let entry = IMPACT_PATH_ENTRY.replace(
+        r#"files = { "lib.rs" = "source" }"#,
+        r#"files = { "lib.rs" = "source", "other.py" = "source" }"#,
+    );
+    let (head, _) = entry.split_once("sites = [").unwrap();
+    let (_, tail) = entry.split_once("]\nfiles = ").unwrap();
+    let site = r#"{ hop = 1, path = "other.py", line = 1, column = 0, name = "target", role = "call", macro_argument = false }"#;
+    let caller = r#"{ hop = 2, path = "other.py", line = 1, column = 0, callee = "target", family = "python", namespace = "fn" }"#;
+    let diagnostic =
+        "other.py:1:0: use of \"target\" is outside the language family of -dir/target.rs";
+    impact_integrity_diagnostics(
+        Some(&text),
+        [
+            (
+                "site family",
+                format!("{head}sites = [{site}]\nfiles = {tail}"),
+                diagnostic,
+            ),
+            (
+                "later-hop caller family",
+                entry
+                    .replace("depth = 1", "depth = 2")
+                    .replace("callers = []", &format!("callers = [{caller}]")),
+                diagnostic,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn impact_frozen_sites_and_comparator_calls_require_valid_relations() {
     impact_integrity_diagnostics(
         None,

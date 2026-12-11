@@ -231,6 +231,9 @@ Golden integrity runs before any query, and a violation is exit 2, never a gate 
   with fewer than 2 definitions or no calls, a `first` path outside the universe, a `[[stakes]]` exit code that
   disagrees with the oracle's hit count and a `[[stakes]]` `lines`, `files` or `counts` entry with no matching line are
   all errors;
+- each impact PATH hop-1 site or caller names a top-level declaration of the query file and is outside that file.
+  At all hops, sites and callers must match the query file's language family.
+  The independent role oracle reads the declarations from pinned source;
 - every ledger entry refers to a real entry and check.
 
 For identifiers, `scoreboard golden-gen --corpus <name>` proposes candidates: definitions from the role oracle with

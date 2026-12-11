@@ -284,6 +284,9 @@ For path, it also checks endpoint names, hop order, equal chain lengths and same
 For impact, freeze all hop-1 sites, any later-hop witnesses and file paths with kinds. Freeze callers comparator keys for NAME only.
 Record `(hop, path, line, byte column, name)` once per site. Include the role, holder name and span, and macro-argument flag.
 `check_integrity` uses `role_site_list` to confirm the site facts at the pin. Apply search-scoreboard KB-INV-10.
+For PATH, `file_scope_names` reads top-level declaration names from the query file at the pin.
+Every hop-1 site and caller must name one of these declarations and be outside the query file.
+At all hops, the site or caller must be in the query file's language family.
 The NAME set needs at least one later-hop call that a ref or import holder adds. Keep that witness separate from the comparator keys.
 
 - `graph.callers_recall` checks frozen edge keys and holders. `graph.kind_right` checks the reported kind, `name_only` and same-file definition line.

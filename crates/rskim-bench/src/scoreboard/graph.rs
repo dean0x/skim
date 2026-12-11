@@ -6,7 +6,9 @@ use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use anyhow::Context;
-use rskim_oracle::roles::{CallSite, Holder, RoleSite, SiteRole, call_sites, role_site_list};
+use rskim_oracle::roles::{
+    CallSite, Holder, RoleSite, SiteRole, call_sites, file_scope_names, role_site_list,
+};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
 use serde::{Deserialize, Deserializer};
 
@@ -746,6 +748,7 @@ pub(crate) fn check_integrity(
             .flatten()
             .try_for_each(|edge| oracle.confirm(edge)),
         GraphAnswer::Impact {
+            mode,
             sites,
             callers,
             files,
@@ -755,6 +758,9 @@ pub(crate) fn check_integrity(
                 .iter()
                 .map(FrozenImpactSite::coord)
                 .chain(callers.iter().map(EdgeKey::impact_coord));
+            if *mode == ImpactMode::Path {
+                check_impact_path(text, impact_path(&entry.query), coords.clone())?;
+            }
             let roles = pinned_roles(text, coords)?;
             for path in files.keys() {
                 anyhow::ensure!(
@@ -796,6 +802,38 @@ pub(crate) fn check_integrity(
             Ok(())
         }
     }
+}
+
+/// Check the PATH rules for both frozen sites and comparator keys. Only the
+/// first hop excludes the target file; its calls can occur on later hops.
+fn check_impact_path<'a>(
+    text: &TextUniverse,
+    query: &str,
+    coords: impl Iterator<Item = ImpactCoord<'a>>,
+) -> anyhow::Result<()> {
+    let (LangClass::Oracle(lang), Some(source)) = (classify(query), text.text(query)) else {
+        anyhow::bail!("{query} is not pinned source with a role oracle");
+    };
+    let family = Family::from(lang);
+    let seeds = file_scope_names(lang, source)
+        .with_context(|| format!("reading oracle file-scope declarations in {query}"))?;
+    for (hop, path, line, column, name) in coords {
+        if hop == 1 {
+            anyhow::ensure!(
+                seeds.contains(name),
+                "{path}:{line}:{column}: {name:?} is not a top-level declaration of {query}"
+            );
+            anyhow::ensure!(
+                path != query,
+                "{path}:{line}:{column}: first-hop use of {name:?} is in the query file"
+            );
+        }
+        anyhow::ensure!(
+            matches!(classify(path), LangClass::Oracle(lang) if Family::from(lang) == family),
+            "{path}:{line}:{column}: use of {name:?} is outside the language family of {query}"
+        );
+    }
+    Ok(())
 }
 
 fn matches_role_site(

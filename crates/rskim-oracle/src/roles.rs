@@ -137,6 +137,90 @@ pub fn definition_names(lang: OracleLang, source: &str) -> anyhow::Result<Vec<(S
     oracle.definitions(lang, &mut scratch, &tree, source)
 }
 
+/// Distinct file-scope names from the independent definition query.
+/// A role site's holder cannot establish scope: a declaration can hold its
+/// own name, and an unnamed scope need not produce a holder.
+///
+/// # Errors
+///
+/// As [`definition_names`].
+#[must_use = "the oracle can fail to report file-scope definitions"]
+pub fn file_scope_names(lang: OracleLang, source: &str) -> anyhow::Result<BTreeSet<&str>> {
+    let oracle = ORACLE
+        .as_ref()
+        .map_err(|message| anyhow::anyhow!("the role oracle does not compile: {message}"))?;
+    let mut scratch = OracleScratch::new();
+    let tree = scratch.parse(lang, source)?;
+    let mut names = BTreeSet::new();
+    oracle.visit(
+        Role::Definition,
+        lang,
+        &mut scratch,
+        &tree,
+        source,
+        |_, node| {
+            if !node.is_missing() && at_file_scope(lang, node) {
+                let name = text(node, source)?;
+                if lang != OracleLang::Go || name != "_" {
+                    names.insert(name);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(names)
+}
+
+/// Recognize file-scope bindings for `graph impact PATH`. Use grammar
+/// parents, not holder names or the product's declaration scan.
+fn at_file_scope(lang: OracleLang, name: Node<'_>) -> bool {
+    let Some(mut node) = name.parent() else {
+        return false;
+    };
+    if lang == OracleLang::Go && node.kind() == "method_declaration" {
+        return false;
+    }
+    for _ in 0..500 {
+        let Some(parent) = node.parent() else {
+            return true;
+        };
+        if parent.parent().is_none() {
+            return true;
+        }
+        let transparent = match lang {
+            OracleLang::Rust => false,
+            OracleLang::Go => matches!(
+                parent.kind(),
+                "const_declaration" | "type_declaration" | "var_declaration" | "var_spec_list"
+            ),
+            // A module-level block does not create a Python scope.
+            OracleLang::Python => !matches!(
+                parent.kind(),
+                "function_definition" | "class_definition" | "lambda"
+            ),
+            OracleLang::JavaScript | OracleLang::TypeScript | OracleLang::Tsx => {
+                match parent.kind() {
+                    "export_statement"
+                    | "ambient_declaration"
+                    | "lexical_declaration"
+                    | "variable_declaration" => true,
+                    // A module-level `for` initializer can declare a file binding with `var`.
+                    "for_statement" => {
+                        node.kind() == "variable_declaration"
+                            && parent.child_by_field_name("initializer") == Some(node)
+                    }
+                    _ => false,
+                }
+            }
+        };
+        if !transparent {
+            return false;
+        }
+        node = parent;
+    }
+    false
+}
+
 /// A named declaration that holds a site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holder {
