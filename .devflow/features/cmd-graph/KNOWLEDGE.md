@@ -325,6 +325,24 @@ Its SHA-256 is `3630752e32dd9afe8e58834a9db7b6f3527b418f1493ad18c32322bb0c54ed95
 All six impact comparisons and all three depth-2 callers comparisons with the AC-30 record passed.
 All twelve medians stayed below 1,000 ms. These are local checks, not CI ratchets.
 
+### PATH release timing
+
+C25 timed all 36 impact cells in one session with the B12 method, at the use bounds 1,024 and 4,096 (build head `c24a45e9` plus those bounds, binary SHA-256 `4f5103942515d3e7c0a9e4b55a9958e80edcc84d0506ee221c47e1788506dc34`).
+The six NAME impact cells and the three depth-2 callers cells passed their ceilings again. The largest median of the 36 cells was 299.5 ms.
+PATH cells have only the absolute stop of 1,000 ms. The table gives the JSON median and spread (maximum minus minimum of ten runs), in ms.
+The lane record `impact-timing-2026-12-11.md` holds all samples. Its SHA-256 is `27bcc10721135eb8897e6f868076c5b55dd5ef03962b496d00e201b928bd00b4`.
+
+| Pin | PATH | Depth 1 | Depth 2 | Depth 3 |
+|---|---|---:|---:|---:|
+| skim | `tests/fixtures/go/large_doc_blocks.go` | 274.0 (57) | 278.5 (61) | 269.5 (47) |
+| skim | `crates/rskim/src/tokens.rs` | 296.0 (34) | 285.5 (44) | 274.0 (62) |
+| ripgrep | `crates/core/flags/defs.rs` | 99.0 (9) | 102.0 (12) | 103.0 (12) |
+| ripgrep | `crates/globset/src/pathutil.rs` | 78.5 (11) | 79.0 (12) | 81.0 (10) |
+| Flask | `tests/test_basic.py` | 34.5 (5) | 32.5 (3) | 33.0 (4) |
+| Flask | `src/flask/logging.py` | 27.0 (2) | 26.5 (5) | 27.0 (4) |
+| Zod | `packages/zod/src/v4/core/schemas.ts` | 125.5 (11) | 131.0 (12) | 128.0 (12) |
+| Zod | `packages/zod/src/v4/core/config.ts` | 111.5 (10) | 114.5 (12) | 114.0 (11) |
+
 ## Path count run
 
 P2a used the same pins and the debug binary at `9598dc23`. All 12 pairs use B5a seed names. The lane record `graph-bounds-2026-12-03.md` shows their whole-word counts and the raw data location.
