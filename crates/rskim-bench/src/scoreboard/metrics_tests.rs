@@ -350,6 +350,62 @@ fn impact_samples_only_feed_their_own_ratchets() {
 }
 
 #[test]
+fn impact_path_adds_only_path_samples_and_ratchets() {
+    use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use crate::scoreboard::graph_tests::{
+        IMPACT_ENTRY, IMPACT_PATH_ENTRY, IMPACT_SOURCE, impact_envelope, impact_path_envelope,
+    };
+
+    let repo = FixtureRepo::new();
+    repo.write("lib.rs", IMPACT_SOURCE);
+    repo.write("-dir/target.rs", "fn target() {}\n");
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let page = |id: &str, v: serde_json::Value| EntryObservation {
+        id: id.into(),
+        graph: Some(GraphObservation {
+            page: GraphEnvelope::parse(v.to_string().as_bytes(), GraphOp::Impact).unwrap(),
+            exit_code: 0,
+        }),
+        full: ResultPage {
+            cost: Some(cost(100, 200, 300)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut name = impact_envelope();
+    name["parse"]["admitted"] = 2.into();
+    name["parse"]["files"] = 2.into();
+    let lexical = LEXICAL_TOML.replace("lookup", "target");
+    let before = format!("{lexical}{IMPACT_ENTRY}");
+    let mut observations = vec![lexical_observation(), page("skim-G97", name)];
+    let base = evaluate(&text, &plan(&golden_with(&before)).unwrap(), &observations).unwrap();
+    let mut path = impact_path_envelope();
+    // Make each NAME row change if a PATH sample enters its population.
+    path["edges"][0]["column"] = 12.into();
+    path["parse"]["files"] = 1.into();
+    path["parse"]["bytes"] = 20.into();
+    path["parse"]["unparsed"] = serde_json::json!({"parse_budget":1});
+    observations.push(page("skim-G98", path));
+    let plans = plan(&golden_with(&format!("{before}{IMPACT_PATH_ENTRY}"))).unwrap();
+    let all = evaluate(&text, &plans, &observations).unwrap();
+
+    let mut rows = ratchet_values(&[&all.samples]);
+    for (name, want) in [
+        ("graph.impact_path_ref_precision.rust", 0.0),
+        ("cost.impact_path_files_parsed", 1.0),
+        ("cost.impact_path_bytes_parsed", 20.0),
+    ] {
+        assert_eq!(rows.remove(name), Some(want), "{name}");
+        assert!(metric_def(name).is_some());
+    }
+    assert_eq!(rows, ratchet_values(&[&base.samples]));
+    let mut prior = all.samples;
+    assert!(prior.graphs.pop().is_some());
+    assert_eq!(prior, base.samples);
+}
+
+#[test]
 fn impact_ref_precision_counts_wrong_columns_and_lossy_paths_as_misses() {
     use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
     use crate::scoreboard::graph_tests::{IMPACT_ENTRY, IMPACT_SOURCE, impact_envelope, path_text};

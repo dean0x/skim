@@ -557,8 +557,20 @@ pub enum EntryKind {
     Graph,
     /// `[[graph]]` with `op = "path"`.
     GraphPath,
-    /// `[[graph]]` with `op = "impact"`.
+    /// `[[graph]]` with `op = "impact"` and NAME mode.
     GraphImpact,
+    /// `[[graph]]` with `op = "impact"` and PATH mode.
+    GraphImpactPath,
+}
+
+impl EntryKind {
+    pub(crate) fn is_graph(self) -> bool {
+        matches!(self, Self::Graph | Self::GraphPath) || self.is_impact()
+    }
+
+    fn is_impact(self) -> bool {
+        matches!(self, Self::GraphImpact | Self::GraphImpactPath)
+    }
 }
 
 /// A HARD check (tolerance 0; the ledger in `known_failures.toml` names
@@ -749,23 +761,17 @@ impl CheckId {
                     | EntryKind::Prefix
             ),
             // Lookup and graph do not grade search result rows.
-            CheckId::ResultsUniquePaths => !matches!(
-                kind,
-                EntryKind::Lookup
-                    | EntryKind::Graph
-                    | EntryKind::GraphPath
-                    | EntryKind::GraphImpact
-            ),
+            CheckId::ResultsUniquePaths => kind != EntryKind::Lookup && !kind.is_graph(),
             CheckId::LookupDefText => kind == EntryKind::Lookup,
             CheckId::GraphCallersRecall | CheckId::GraphKindRight => kind == EntryKind::Graph,
             CheckId::GraphAccounted | CheckId::GraphExit => {
-                matches!(kind, EntryKind::Graph | EntryKind::GraphImpact)
+                kind == EntryKind::Graph || kind.is_impact()
             }
             CheckId::GraphPathValid => kind == EntryKind::GraphPath,
             CheckId::GraphImpactRecall
             | CheckId::GraphImpactRoleRight
             | CheckId::GraphImpactFiles
-            | CheckId::GraphImpactContainsCallers => kind == EntryKind::GraphImpact,
+            | CheckId::GraphImpactContainsCallers => kind.is_impact(),
             CheckId::RefsRecall
             | CheckId::RefsCallsRecall
             | CheckId::RefsCallHolder
@@ -1254,13 +1260,14 @@ mod tests {
                         | EntryKind::Graph
                         | EntryKind::GraphPath
                         | EntryKind::GraphImpact
+                        | EntryKind::GraphImpactPath
                 ),
                 "{kind:?}"
             );
         }
     }
 
-    const ALL_KINDS: [EntryKind; 12] = [
+    const ALL_KINDS: [EntryKind; 13] = [
         EntryKind::Ident,
         EntryKind::Concept,
         EntryKind::Lexical,
@@ -1273,6 +1280,7 @@ mod tests {
         EntryKind::Graph,
         EntryKind::GraphPath,
         EntryKind::GraphImpact,
+        EntryKind::GraphImpactPath,
     ];
 
     #[test]
@@ -1393,7 +1401,8 @@ mod tests {
             for kind in ALL_KINDS {
                 let shared_with_impact =
                     matches!(check, CheckId::GraphAccounted | CheckId::GraphExit)
-                        && kind == EntryKind::GraphImpact;
+                        && matches!(kind, EntryKind::GraphImpact | EntryKind::GraphImpactPath)
+                        || own == EntryKind::GraphImpact && kind == EntryKind::GraphImpactPath;
                 assert_eq!(
                     check.applies_to(kind),
                     kind == own || shared_with_impact,
