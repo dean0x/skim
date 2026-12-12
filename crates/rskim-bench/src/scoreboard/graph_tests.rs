@@ -590,6 +590,159 @@ fn cycles_argv_has_no_query_or_separator() {
     );
 }
 
+pub(super) fn cycles_envelope() -> Value {
+    json!({
+        "version": 1, "op": "cycles", "complete": true, "duration_ms": 7,
+        "groups": [{
+            "members": ["a.ts", "b.ts", "c.ts"], "member_count": 3,
+            "pairs": [
+                {"from": "a.ts", "to": "b.ts", "kinds": ["value", "type"]},
+                {"from": "a.ts", "to": "c.ts", "kinds": ["value"]},
+                {"from": "b.ts", "to": "a.ts", "kinds": ["type"]},
+                {"from": "c.ts", "to": "a.ts", "kinds": ["type"]}
+            ],
+            "edge_count": 4, "example": ["a.ts", "b.ts"], "example_edges": 2,
+            "kinds": ["value", "type"], "load_time": false, "path_lossy": false
+        }],
+        "self_imports": [],
+        "counts": {"resolved": 5, "unresolved": 0, "refused": 0, "dropped": 0,
+                   "target_not_parsed": 0, "out_of_scope": 1, "pairs": 4, "vertices": 3},
+        "parse": {"admitted": 3, "files": 3, "bytes": 152, "not_code": 0, "unparsed": {}},
+        "left_out": super::universe::LEFT_OUT_REASONS.into_iter().map(|r| (r, 0)).collect::<std::collections::BTreeMap<_, _>>(),
+        "bounds": {"text_hidden": 0}, "notices": []
+    })
+}
+
+pub(super) fn cycles_text() -> super::universe::TextUniverse {
+    graph_text(&[
+        (
+            "a.ts",
+            "import './b.js';\nimport type { B } from './b.js';\nexport * from './c.js';\n",
+        ),
+        ("b.ts", "export type { A } from './a.js';\n"),
+        ("c.ts", "export type { A } from './a.js';\n"),
+        ("lib.rs", "fn other() {}"),
+    ])
+}
+
+fn cycle_results(
+    entry: &str,
+    page: &Value,
+    text: &super::universe::TextUniverse,
+    exit_code: i32,
+) -> Vec<(&'static str, bool)> {
+    use super::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use super::metrics::{evaluate, plan};
+    use super::runner::EntryObservation;
+
+    let frozen = golden(&format!(
+        "[[lexical]]\nid = 'skim-X01'\nquery = 'lib'\ncategory = 'substr'\n{entry}"
+    ))
+    .unwrap();
+    let observations = [
+        EntryObservation {
+            id: "skim-X01".into(),
+            full: super::types::ResultPage {
+                searched_files: Some(text.len() as u64),
+                left_out: Some(Default::default()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        EntryObservation {
+            id: frozen.graphs[0].id.clone(),
+            graph: Some(GraphObservation {
+                page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Cycles).unwrap(),
+                exit_code,
+            }),
+            ..Default::default()
+        },
+    ];
+    evaluate(text, &plan(&frozen).unwrap(), &observations)
+        .unwrap()
+        .outcomes
+        .into_iter()
+        .filter(|(id, _, _)| id == "skim-G96")
+        .map(|(_, check, result)| (check.as_str(), result.is_pass()))
+        .collect()
+}
+
+#[test]
+fn cycles_hard_checks_pass_on_the_frozen_answer() {
+    assert_eq!(
+        cycle_results(CYCLES_ENTRY, &cycles_envelope(), &cycles_text(), 0),
+        [
+            ("graph.accounted", true),
+            ("graph.exit", true),
+            ("graph.cycles_exact", true),
+            ("graph.cycle_valid", true),
+            ("graph.cycles_oracle_agree", true),
+        ]
+    );
+}
+
+#[test]
+fn cycles_hard_checks_reject_wrong_group_evidence_and_the_wrong_tie() {
+    let text = cycles_text();
+    let page = cycles_envelope();
+    let mut missing = page.clone();
+    missing["groups"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("load_time");
+    let mut mutations = vec![("missing load_time", missing)];
+    for (label, field, value) in [
+        ("flipped load_time", "/groups/0/load_time", json!(true)),
+        (
+            "dropped duplicate kind",
+            "/groups/0/pairs/0/kinds",
+            json!(["value"]),
+        ),
+        (
+            "changed kind outside the example",
+            "/groups/0/pairs/1/kinds",
+            json!(["type"]),
+        ),
+    ] {
+        let mut wrong = page.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        mutations.push((label, wrong));
+    }
+    for (label, wrong) in mutations {
+        let checks = cycle_results(CYCLES_ENTRY, &wrong, &text, 0);
+        assert!(
+            checks.contains(&("graph.cycles_exact", false)),
+            "{label}: {checks:?}"
+        );
+        assert!(
+            checks.contains(&("graph.cycles_oracle_agree", false)),
+            "{label}: {checks:?}"
+        );
+    }
+    let mut tied = page;
+    tied["groups"][0]["example"] = json!(["a.ts", "c.ts"]);
+    let checks = cycle_results(CYCLES_ENTRY, &tied, &text, 0);
+    assert!(checks.contains(&("graph.cycle_valid", false)), "{checks:?}");
+    assert!(
+        checks.contains(&("graph.cycles_oracle_agree", true)),
+        "{checks:?}"
+    );
+}
+
+#[test]
+fn cycles_accounting_and_exit_grade_real_status() {
+    let text = cycles_text();
+    let mut page = cycles_envelope();
+    page["complete"] = json!(false);
+    let checks = cycle_results(CYCLES_ENTRY, &page, &text, 1);
+    assert!(checks.contains(&("graph.accounted", false)), "{checks:?}");
+    assert!(checks.contains(&("graph.exit", false)), "{checks:?}");
+    page["complete"] = json!(true);
+    page["counts"]["out_of_scope"] = json!(0);
+    let checks = cycle_results(CYCLES_ENTRY, &page, &text, 0);
+    assert!(checks.contains(&("graph.accounted", false)), "{checks:?}");
+}
+
 #[test]
 fn impact_argv_and_hard_check_dispatch_match_the_entry() {
     use super::{metrics::plan, runner::graph_args};

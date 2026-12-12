@@ -1079,6 +1079,19 @@ fn impact_ids_require_two_ascii_digits() {
 }
 
 #[test]
+fn cycles_use_the_shared_graph_id_rule() {
+    use crate::scoreboard::graph_tests::CYCLES_ENTRY;
+
+    assert!(violations_for(&format!("{}{CYCLES_ENTRY}", header())).is_empty());
+    let malformed = CYCLES_ENTRY.replace("skim-G96", "skim-X96");
+    let violations = violations_for(&format!("{}{malformed}", header()));
+    assert_eq!(
+        message_of(&violations, "skim-X96"),
+        "graph id must match skim-Gxx (two ASCII digits)"
+    );
+}
+
+#[test]
 fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
     use graph::{GraphAnswer, ImpactMode};
 
