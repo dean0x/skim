@@ -1006,3 +1006,120 @@ fn cycles_use_no_external_program_even_with_passthrough() {
         }
     }
 }
+
+#[test]
+fn cycles_escape_bidi_in_file_names_and_never_print_a_control_specifier() {
+    let repo = SearchRepo::new();
+    // `a.ts` names three files by specifier: `esc.ts` carries an ESC in its
+    // name and can only be reached by a specifier that holds an ESC, which is
+    // refused; the file with the bidi mark in its name has a valid specifier.
+    let esc = "esc\u{1b}[2J";
+    let bidi = "a\u{202e}z";
+    repo.write(
+        "a.ts",
+        format!("import './b';\nimport './{esc}';\nimport './\u{202e}gone';\nimport './{bidi}';\n"),
+    );
+    repo.write("b.ts", CYCLE_B);
+    repo.write(
+        &format!("{esc}.ts"),
+        "import './a';\nimport './a';\nimport './b';\nimport './bi';\nimport './a\u{202e}z';\n",
+    );
+    repo.write(&format!("{bidi}.ts"), "import './bi';\n");
+    repo.write("bi.ts", format!("import './{bidi}';\n"));
+    let quoted = r#""a\342\200\256z.ts""#;
+
+    let run = repo.graph(CYCLES_TEXT);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "group: 2 members, 2 edges; kinds: value; load_time: true\n  members: a.ts, b.ts\n  example: a.ts -> b.ts -> a.ts\n\
+             group: 2 members, 2 edges; kinds: value; load_time: true\n  members: {quoted}, bi.ts\n  example: {quoted} -> bi.ts -> {quoted}\n\
+             groups: 2; self-imports: 0\n\
+             specifiers: 10 resolved, 1 unresolved, 1 refused, 0 dropped, 0 targets not parsed; out_of_scope: 0\n\
+             complete: true\n"
+        )
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stderr, "");
+
+    let run = repo.graph(CYCLES_JSON);
+    let value = run.json(0);
+    assert_eq!(run.stderr, "");
+    assert_eq!(value["groups"][0]["members"], json!(["a.ts", "b.ts"]));
+    assert_eq!(value["groups"][1]["members"], json!([quoted, "bi.ts"]));
+    assert_eq!(
+        value["groups"][1]["pairs"][0],
+        json!({"from": quoted, "to": "bi.ts", "kinds": ["value"]})
+    );
+    assert_eq!(value["groups"][1]["example"], json!([quoted, "bi.ts"]));
+    assert_eq!(value["groups"][1]["path_lossy"], false);
+    assert_eq!(value["counts"]["refused"], 1);
+    assert_eq!(value["counts"]["unresolved"], 1);
+
+    // The debug line names the file that has the most rows, quoted.
+    let debug = repo
+        .std_graph_command(CYCLES_TEXT)
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+    let debug = String::from_utf8(debug.stderr).unwrap();
+    assert!(
+        debug.contains(r#"specifier_rows_extracted_max_path="\"esc\\033[2J.ts\"""#),
+        "{debug}"
+    );
+    for page in [&run.stdout, &debug] {
+        assert!(!page.contains('\u{1b}'), "{page}");
+        assert!(!page.contains('\u{202e}'), "{page}");
+    }
+}
+
+#[test]
+fn cycles_print_no_specifier_text_only_the_counts() {
+    let repo = SearchRepo::new();
+    let long = format!("./SENTINEL_{}", "L".repeat(260));
+    repo.write(
+        "a.ts",
+        format!(
+            "import './b';\nimport './no_SENTINEL_unresolved';\nimport '../SENTINEL_above_root';\n\
+             import 'SENTINEL_bare';\nimport 'node:SENTINEL_colon';\nimport '/SENTINEL_absolute';\n\
+             import './SENTINEL\ttab';\nimport '{long}';\n"
+        ),
+    );
+    repo.write("b.ts", CYCLE_B);
+    repo.write(
+        "p.py",
+        "import q\nimport SENTINEL_pymod\nfrom .SENTINEL_rel import y\n",
+    );
+    repo.write("q.py", "import p\n");
+    let counts = "specifiers: 4 resolved, 5 unresolved, 3 refused, 1 dropped, 0 targets not parsed; out_of_scope: 0\n";
+    let notice =
+        "coverage: complete false; 1 long specifier dropped — use --root to narrow the graph";
+
+    let text = repo.graph(CYCLES_TEXT);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(text.stdout.contains(counts), "{text:?}");
+    assert!(text.stdout.ends_with("complete: false\n"), "{text:?}");
+    assert_eq!(text.stderr, format!("skim graph: {notice}\n"));
+    let json = repo.graph(CYCLES_JSON);
+    let value = json.json(0);
+    assert_eq!(value["counts"]["resolved"], 4);
+    assert_eq!(value["counts"]["unresolved"], 5);
+    assert_eq!(value["counts"]["refused"], 3);
+    assert_eq!(value["counts"]["dropped"], 1);
+    assert_eq!(value["notices"], json!([notice]));
+    let debug = repo
+        .std_graph_command(CYCLES_TEXT)
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+    let debug = String::from_utf8(debug.stderr).unwrap();
+    for page in [
+        &text.stdout,
+        &text.stderr,
+        &json.stdout,
+        &json.stderr,
+        &debug,
+    ] {
+        assert!(!page.contains("SENTINEL"), "{page}");
+    }
+}
