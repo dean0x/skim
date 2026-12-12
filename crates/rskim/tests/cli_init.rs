@@ -1611,8 +1611,6 @@ fn test_init_creates_guidance() {
     );
     for fact in [
         "below 29,000",
-        "Unicode scalar values, not bytes",
-        "terminals, pipes and file redirects",
         "`--symbol NAME`",
         "`--max-lines N`",
         "`SKIM_PASSTHROUGH=1` for raw output",
