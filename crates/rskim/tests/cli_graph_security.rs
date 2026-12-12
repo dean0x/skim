@@ -1,4 +1,4 @@
-//! Trust-boundary contracts for `skim graph callers` and `skim graph path`.
+//! Trust-boundary contracts for `skim graph`.
 
 mod common;
 
@@ -13,10 +13,29 @@ const EDGE: &str = "ok.rs:1: [caller] (name_only) fn caller() { target(); }";
 const QUERY: &[&str] = &["callers", "target", "--json"];
 const PATH_QUERY: &[&str] = &["path", "caller", "target", "--json"];
 const PATH_TEXT: &[&str] = &["path", "caller", "target"];
+const CYCLE_A: &str = "import './b';\n";
+const CYCLE_B: &str = "import './a';\n";
+const CYCLES_TEXT: &[&str] = &["cycles"];
+const CYCLES_JSON: &[&str] = &["cycles", "--json"];
+const CYCLES_FOUND: &str = "group: 2 members, 2 edges; kinds: value; load_time: true\n\
+                            \x20 members: a.ts, b.ts\n\
+                            \x20 example: a.ts -> b.ts -> a.ts\n\
+                            groups: 1; self-imports: 0\n\
+                            specifiers: 2 resolved, 0 unresolved, 0 refused, 0 dropped, 0 targets not parsed; out_of_scope: 0\n\
+                            complete: true\n";
 const PATH_FOUND: &str = "path: rust fn caller -> target (1 hop, name_only)\n\
                           ok.rs:1: [caller] (name_only) fn caller() { target(); }\n\
                           other shortest chains: 0\n\
                           complete: true\n";
+
+/// Check the two-file group that `CYCLE_A` and `CYCLE_B` make.
+fn assert_cycles_found(args: &[&str], run: &Run) {
+    if args == CYCLES_JSON {
+        assert_eq!(run.json(0)["groups"][0]["members"], json!(["a.ts", "b.ts"]));
+    } else {
+        assert_eq!(run.stdout, CYCLES_FOUND);
+    }
+}
 
 fn assert_caller_path(value: &Value) {
     let chain = value["chain"].as_array().unwrap();
@@ -632,8 +651,13 @@ fn marker_stub(dir: &Path, name: &str) {
 
 #[cfg(unix)]
 fn checked_marker_stubs(bin: &Path) {
+    checked_stubs(bin, &["git", "graph"]);
+}
+
+#[cfg(unix)]
+fn checked_stubs(bin: &Path, names: &[&str]) {
     fs::create_dir(bin).unwrap();
-    for name in ["git", "graph"] {
+    for name in names {
         marker_stub(bin, name);
         let check = std::process::Command::new(bin.join(name))
             .env("GRAPH_PROBE_DIR", bin)
@@ -768,14 +792,7 @@ fn graph_does_not_write_files_or_record_analytics() {
     let read = finish(analytics().arg("ok.rs"));
     assert_eq!(read.code, 0, "{read:?}");
     assert!(read.stdout.contains("fn caller()"), "{read:?}");
-    let rows = || {
-        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM token_savings", [], |row| {
-                row.get::<_, usize>(0)
-            })
-            .unwrap()
-    };
+    let rows = || analytics_rows(&db);
     let before_rows = rows();
     assert!(before_rows > 0, "the control run did not enable analytics");
     #[cfg(unix)]
@@ -807,6 +824,44 @@ fn graph_does_not_write_files_or_record_analytics() {
         }
         assert_eq!(snapshot(), before, "{args:?}");
         assert_eq!(rows(), before_rows, "{args:?}");
+    }
+}
+
+fn analytics_rows(db: &Path) -> usize {
+    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM token_savings", [], |row| {
+            row.get::<_, usize>(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn cycles_do_not_write_files_or_record_analytics() {
+    let repo = SearchRepo::new();
+    repo.write("a.ts", CYCLE_A);
+    repo.write("b.ts", CYCLE_B);
+    repo.track_all();
+    let db = repo.home().join("analytics.db");
+    let analytics = || {
+        let mut cmd = repo.skim();
+        cmd.env_remove("SKIM_DISABLE_ANALYTICS")
+            .env("SKIM_ANALYTICS_DB", &db);
+        cmd
+    };
+    let read = finish(analytics().arg("a.ts"));
+    assert_eq!(read.code, 0, "{read:?}");
+    let before_rows = analytics_rows(&db);
+    assert!(before_rows > 0, "the control run did not enable analytics");
+    let snapshot = || [tree(repo.root()), tree(repo.home())];
+    let before = snapshot();
+    for args in [CYCLES_TEXT, CYCLES_JSON] {
+        let run = finish(analytics().arg("graph").args(args));
+        assert_eq!(run.code, 0, "{args:?}: {run:?}");
+        assert_eq!(run.stderr, "", "{args:?}");
+        assert_cycles_found(args, &run);
+        assert_eq!(snapshot(), before, "{args:?}");
+        assert_eq!(analytics_rows(&db), before_rows, "{args:?}");
     }
 }
 
@@ -910,4 +965,44 @@ fn tracked_hidden_and_key_named_code_files_are_listed() {
             "Skim includes tracked hidden and secret-bearing files. Their lines can print."
         )
     );
+}
+
+/// Programs that a dependency-graph command could start instead of reading files.
+#[cfg(unix)]
+const CYCLES_STUBS: &[&str] = &["git", "graph", "node", "npx", "python3", "madge"];
+
+#[cfg(unix)]
+#[test]
+fn cycles_use_no_external_program_even_with_passthrough() {
+    let repo = SearchRepo::new();
+    repo.write("a.ts", CYCLE_A);
+    repo.write("b.ts", CYCLE_B);
+    repo.track_all();
+    let bin = repo.home().join("stubs");
+    checked_stubs(&bin, CYCLES_STUBS);
+    for (pass, prefix, args) in [
+        ("0", &[][..], CYCLES_TEXT),
+        ("0", &[][..], CYCLES_JSON),
+        ("1", &[][..], CYCLES_TEXT),
+        ("1", &[][..], CYCLES_JSON),
+        ("0", &["--passthrough"][..], CYCLES_TEXT),
+        ("0", &["--passthrough"][..], CYCLES_JSON),
+    ] {
+        let run = finish(
+            repo.skim()
+                .env("PATH", common::stub_path(&bin))
+                .env("GRAPH_PROBE_DIR", &bin)
+                .env("SKIM_PASSTHROUGH", pass)
+                .args(prefix)
+                .arg("graph")
+                .args(args),
+        );
+        assert_eq!(run.code, 0, "{pass} {prefix:?} {args:?}: {run:?}");
+        assert_eq!(run.stderr, "", "{pass} {prefix:?} {args:?}");
+        assert_cycles_found(args, &run);
+        for name in CYCLES_STUBS {
+            let marker = format!("{name}.ran");
+            assert!(!bin.join(&marker).exists(), "{args:?} ran {marker}");
+        }
+    }
 }
