@@ -5,7 +5,7 @@ description: "Use for skim graph callers, impact, shortest call chains, the shar
 category: architecture
 directories: [crates/rskim/src/cmd/graph/]
 created: 2026-12-03
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # Code Graph
@@ -309,6 +309,24 @@ The lane record `impact-path-count-2026-12-11.md` gives the cells, the census co
 | PATH raw use rows in all → `MAX_USES_TOTAL` | 10 | 629 | 5 | 1,394 | 4,096 |
 
 The peak record rule for impact is `524,288 + 4,096 + 32 × (8,192 + 1,024) = 823,296` records. At 128 and 512 it was 791,040.
+
+### Cycles bounds
+
+D9 counted four `skim graph cycles --json` cells, one per pin, with the debug binary at `d1583e55`. The census and the product counts agree for every counter. This covers raw rows (largest file and total), retained pairs, group members, pair kind sets, the largest group, the longest example, and the in-scope path set. No cut occurred. No in-scope file was omitted.
+Count raw specifier rows before dedupe, not resolved edges or distinct pairs. KB-INV-2 gives the five bounds. Each equals its provisional value, so no constant changed.
+Zod gives `complete: false` because 4 parsed files have a syntax error and a whole-word `import`. A syntax-error tree is not an omission, and its rows stay in the count.
+The product reads only in-scope candidates, so `left_out` is zero in every cell. The 72 universe exclusions of the census all lie outside TS, JS and Python.
+No text listing limit fired on any pin. The lane record `cycles-count-2026-12-12.md` gives the cells and the comparison.
+
+| Counter | skim | ripgrep | Flask | Zod | Chosen bound |
+|---|---:|---:|---:|---:|---:|
+| Raw specifier rows per file → `MAX_SPECIFIERS_PER_FILE` | 4 | 0 | 63 | 52 | 128 |
+| Raw specifier rows in all → `MAX_IMPORT_EDGES_TOTAL` | 13 | 0 | 650 | 1,106 | 4,096 |
+| Groups → `MAX_GROUPS_LISTED` | 0 | 0 | 1 | 2 | 4 |
+| Members of one group → `MAX_MEMBERS_LISTED` | 0 | 0 | 20 | 66 | 256 |
+| Edges of the longest example → `MAX_EXAMPLE_EDGES_LISTED` | 0 | 0 | 3 | 3 | 8 |
+
+The peak record rule for cycles is `4,096 + 32 × 128 = 8,192` records, far below the impact allowance of 823,296. The largest measured peak was 5,121 records (Zod). The largest debug RSS was 32,784,384 bytes. `MAX_MEMBERS_LISTED` is below `GRAPH_PARSE_BUDGET_FILES` by a compile-time assert.
 
 ### NAME release timing
 

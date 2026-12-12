@@ -26,7 +26,8 @@ const MAX_EDGES_TOTAL: usize = 524_288;
 // The NAME and PATH counts set these bounds. See the cmd-graph bound basis.
 const MAX_USES_PER_FILE: usize = 1_024;
 const MAX_USES_TOTAL: usize = 4_096;
-/// Provisional cycle bounds from maximum census demand before deduplication.
+// The cycles count sets these bounds from raw specifier rows before
+// deduplication. See the cmd-graph bound basis.
 const MAX_SPECIFIERS_PER_FILE: usize = 128;
 const MAX_IMPORT_EDGES_TOTAL: usize = 4_096;
 const PARSE_WINDOW: usize = 32;
