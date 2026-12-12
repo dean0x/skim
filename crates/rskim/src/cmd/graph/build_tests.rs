@@ -42,6 +42,24 @@ fn with_extract(files: &[(&str, &str)], extract: Extract<'_>, limits: Limits) ->
     )
 }
 
+impl Graph {
+    pub(in crate::cmd::graph) fn from_raw_js_specifier_for_test(source: &str) -> Self {
+        let site = Labels::raw_js_specifier_for_test(source);
+        let task = pack_specifiers(source, &[site], false, MAX_NAME_BYTES).unwrap();
+        let mut graph = Self::default();
+        let job = Job {
+            file: FileStamp {
+                index: 0,
+                stamp: Stamp::of(source),
+            },
+            lang: Language::JavaScript,
+            family: Family::JavaScript,
+        };
+        keep(&mut graph, job, task, None, &mut HashSet::new()).unwrap();
+        graph
+    }
+}
+
 #[test]
 fn cycles_reads_only_scoped_indices_and_keeps_the_original_indices() {
     use std::sync::atomic::{AtomicUsize, Ordering};

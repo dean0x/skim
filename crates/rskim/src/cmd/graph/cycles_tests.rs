@@ -193,6 +193,39 @@ fn js_refused_text_and_shapes_never_reach_probes() {
 }
 
 #[test]
+fn each_refused_js_text_counts_once_without_a_probe() {
+    let paths = [Path::new("main.js")];
+    for (class, source) in [
+        ("NUL", "import './a\0b';"),
+        ("control character", "import './a\u{7}b';"),
+        ("backslash", "import './a\\b';"),
+        ("colon", "import './a:b';"),
+        ("leading slash", "import '/ab';"),
+    ] {
+        let graph = if class == "backslash" {
+            // Supply the raw fragment to the text refusal check. The JS
+            // grammar treats the backslash as an escape in a normal parse.
+            Graph::from_raw_js_specifier_for_test(source)
+        } else {
+            graph(&paths, |_| Read::Text(source.into()), Limits::default())
+        };
+        assert!(
+            graph.imports.is_empty(),
+            "{class}: no row can reach resolution"
+        );
+        assert_eq!(
+            build::cycle_report(&graph, &paths).counts,
+            CycleCounts {
+                refused: 1,
+                vertices: 1,
+                ..CycleCounts::default()
+            },
+            "{class}"
+        );
+    }
+}
+
+#[test]
 fn python_probes_source_files_before_stubs_and_relative_never_uses_src() {
     let module = |dots| ImportTarget::PythonModule {
         dots,
@@ -504,10 +537,36 @@ fn shuffled_sites_leave_the_report_unchanged() {
         "import './b'; import './b';",
         "import './a';",
     ];
-    let mut graph = graph(&paths, |i| Read::Text(texts[i].into()), Limits::default());
+    use crate::cmd::graph::{complete, read::UsageRead, render};
+
+    let read = |i: usize| Read::Text(texts[i].into());
+    let output = |graph: &Graph, json| {
+        let check = complete::check_cycles(graph, complete::Limits::default(), read);
+        let report = render::Report::for_cycles(
+            json,
+            graph,
+            build::cycle_report(graph, &paths),
+            &check,
+            render::Context {
+                paths: &paths,
+                root_notice: None,
+                listing_left_out: Default::default(),
+                not_code: 0,
+                duration_ms: 0,
+            },
+        );
+        let mut bytes = Vec::new();
+        report.write(&mut bytes, &mut UsageRead::new(read)).unwrap();
+        bytes
+    };
+    let mut graph = graph(&paths, read, Limits::default());
     let before = build::cycle_report(&graph, &paths);
+    let text = output(&graph, false);
+    let json = output(&graph, true);
     graph.imports.reverse();
     graph.files.reverse();
+    assert_eq!(output(&graph, false), text, "text bytes");
+    assert_eq!(output(&graph, true), json, "JSON bytes");
     assert_eq!(build::cycle_report(&graph, &paths), before);
 }
 

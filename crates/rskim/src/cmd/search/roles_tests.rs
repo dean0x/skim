@@ -1387,6 +1387,22 @@ fn python_static_sources_exclude_future_and_dynamic_forms() {
     );
 }
 
+impl Labels {
+    pub(in crate::cmd) fn raw_js_specifier_for_test(source: &str) -> super::SpecifierSite<'_> {
+        // Parse a plain fragment with the same offsets. A real JS escape fails
+        // the shape check before the literal text check can see its backslash.
+        let plain = source.replace('\\', "_");
+        let tree = super::parse_graph(&plain, Language::JavaScript, "js").unwrap();
+        let CallSites::Complete { mut specifiers, .. } =
+            super::walk_specifier_sites(&tree, source, Language::JavaScript, 1)
+        else {
+            panic!("fixture was cut");
+        };
+        assert_eq!(specifiers.len(), 1);
+        specifiers.pop().unwrap()
+    }
+}
+
 #[test]
 fn js_strings_reject_nonliteral_shapes_and_keep_percent_text_raw() {
     use super::SpecifierKind::Value;
