@@ -349,7 +349,9 @@ fn debug_times() -> Option<Instant> {
 }
 
 fn debug_line(message: impl FnOnce() -> String) {
-    crate::debug_log!("skim graph [debug]: {}", message());
+    if is_debug_enabled() {
+        let _ = write_line_to_stderr(&format!("skim graph [debug]: {}", message()));
+    }
 }
 
 fn print_help() -> ExitCode {
