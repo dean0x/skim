@@ -18,8 +18,10 @@ referencedFiles:
   - crates/rskim-bench/src/scoreboard/golden_gen.rs
   - crates/rskim-oracle/src/roles.rs
   - crates/rskim-oracle/src/structural.rs
+  - crates/rskim-oracle/src/imports.rs
   - crates/rskim-oracle/tests/independence.rs
   - crates/rskim-bench/tests/independence.rs
+  - crates/rskim-bench/tests/cycles_census.rs
   - crates/rskim-bench/scoreboard/known_failures.toml
   - crates/rskim-research/src/clone.rs
   - crates/rskim-bench/src/bin/rivals.rs
@@ -28,7 +30,7 @@ referencedFiles:
   - .github/workflows/ci.yml
   - .github/workflows/rivals.yml
 created: 2026-09-25
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # Search scoreboard (quality gate) and the role oracle
@@ -382,6 +384,18 @@ Line 2 of each query (`; Grammar: <crate> <version>`) must name the version in t
   Each site gives the innermost eligible named declaration and its inclusive line range, or no holder.
   The `holder.*.scm` queries and holder code copy the rule from `crates/rskim-core/src/decl.rs` with citations, not imports.
   Both `call_sites` and `role_site_list` keep Rust macro-argument callees.
+- **Specifier role and import oracle (`imports.rs`).** `queries/roles/specifier.<lang>.scm` exists for JavaScript,
+  TypeScript, TSX and Python only; the registry test names exactly that set. `extract_specifiers(lang, scratch, source)`
+  gives each static specifier with its line, its kind (`type` or `value` for TS and JS; `load`, `type_checking` or
+  `local` for Python) and its text or a rejection (`Shape`, `Refused`, `Dropped`).
+  `resolve_specifier` and `FileImports::resolve` implement the fixed resolver rules of the #659 plan from the text, not
+  from product code. They are pure: text, importer index and a root-relative path map in, `Option<usize>` out, with no
+  file system or environment read. Every `.py` probe comes before every `.pyi` probe.
+  `cycle_groups(node_count, edges)` is an iterative Kosaraju pass (the product uses Tarjan). It gives groups of two or
+  more files with a `load_time` flag, and self-edges apart. Above `MAX_GROUP_NODES` (2,048, a copy of the graph parse
+  file budget) it returns an error, never a partial answer.
+  Hand-written tables in `imports_tests.rs` freeze the target of each ambiguous probe, the Python alias forms, and the
+  kind and load-time flag of each import form, independent of both resolvers.
 - **`structural.rs`** supplies the language table (`OracleLang`, `classify`, `EXT_CLASSES`) and `OracleScratch` (one
   parser and one `QueryCursor` per rayon worker, reused file to file; the cursor holds at most `ORACLE_MATCH_LIMIT` =
   4096 in-progress matches, set once when the scratch is made, because lowering it on a used cursor would not bind).
@@ -512,6 +526,7 @@ leaves an older passing report for `bless --from`.
 - `crates/rskim-bench/src/scoreboard/oracle.rs` / `universe.rs`: regex oracle, `rg` type and glob copies; the text universe.
 - `crates/rskim-bench/src/scoreboard/types.rs`: `CheckId`, `Role`, `ResultPage` and the envelope parser.
 - `crates/rskim-oracle/src/roles.rs` (+ `roles_tests.rs`): the role oracle. `src/structural.rs`: language table and scratch.
+- `crates/rskim-oracle/src/imports.rs` (+ `imports_tests.rs`): the import oracle, its resolver and the Kosaraju group pass.
 - `crates/rskim-oracle/tests/independence.rs` and `queries/roles/*.scm`: the independence guard and the role queries.
 - `crates/rskim-bench/tests/independence.rs`: the manifest guard for `rskim-bench` and `rskim-research`.
 - `crates/rskim-bench/scoreboard/{corpora.toml,golden/*.toml,known_failures.toml,baseline.json}`: the data (`baseline.json` only via `bless`).
@@ -521,6 +536,10 @@ leaves an older passing report for `bless --from`.
   For each code file, it prints top-level declaration counts and distinct names, or an upper bound outside the oracle languages.
   It prints site counts and use demand per seed set and file, selected site rows, omissions and demand totals.
   It checks the path and observed reason of each code omission. A matching total does not prove that the paths match.
+- `crates/rskim-bench/tests/cycles_census.rs`: ignored local test on the four clean pins for import cycles.
+  It shares the pin check and Git helpers with `impact_census.rs` through `tests/common/census.rs`. It uses `rskim-oracle`, not skim.
+  For TS, JS and Python files, it prints raw specifiers per file, resolved edges, pairs with kind sets, rejections by
+  cause, groups with `load_time`, self-imports and the example cycle, plus every left-out path.
 - `.github/workflows/ci.yml`, root `Cargo.toml` (`[profile.dev.package.tree-sitter]`), `.gitattributes` (LF for hashed files).
 
 ## Related
