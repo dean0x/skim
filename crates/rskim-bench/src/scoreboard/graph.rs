@@ -633,21 +633,51 @@ fn graph_path_echo(path: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// A frozen example starts at the first member and ends with its closing repeat.
+/// Match each example to a different group, including singleton self-imports.
+fn examples_cover_groups(
+    groups: &[FrozenCycleGroup],
+    self_imports: &[FrozenCycleGroup],
+    cycles: &[Vec<String>],
+) -> bool {
+    if cycles.len() != groups.len() + self_imports.len() {
+        return false;
+    }
+    let mut by_start: BTreeMap<_, _> = groups
+        .iter()
+        .chain(self_imports)
+        .filter_map(|group| Some((group.members.first()?, &group.members)))
+        .collect();
+    cycles.iter().all(|cycle| {
+        let Some((end, prefix)) = cycle.split_last() else {
+            return false;
+        };
+        prefix.first() == Some(end)
+            && by_start
+                .remove(end)
+                .is_some_and(|members| prefix.iter().all(|path| members.contains(path)))
+    })
+}
+
 /// Reject table entries that would make the checks vacuous or ambiguous.
 pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
     static NAME: LazyLock<Result<regex::Regex, regex::Error>> =
         LazyLock::new(|| regex::Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$"));
     if let GraphAnswer::Cycles {
         groups,
+        cycles,
         group_count,
         self_imports,
-        ..
     } = &entry.answer
     {
         anyhow::ensure!(entry.query.is_none(), "cycles must not have a query");
         anyhow::ensure!(
             groups.len() == *group_count,
             "cycles group count does not match its groups"
+        );
+        anyhow::ensure!(
+            examples_cover_groups(groups, self_imports, cycles),
+            "cycles needs one distinct closed example per group or self-import"
         );
         let empty = groups.is_empty() && self_imports.is_empty();
         anyhow::ensure!(
@@ -1325,6 +1355,17 @@ fn pair_kinds<'a>(
         }
     }
     Some(keyed)
+}
+
+#[cfg(test)]
+#[test]
+fn cycles_pair_kinds_rejects_an_empty_kind_list() {
+    let pair = CyclePair {
+        from: "a.ts".into(),
+        to: "b.ts".into(),
+        kinds: vec![],
+    };
+    assert!(pair_kinds(&[pair], Cow::Borrowed).is_none());
 }
 
 impl PageCycleGroup {
