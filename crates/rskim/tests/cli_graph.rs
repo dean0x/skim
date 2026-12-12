@@ -146,6 +146,324 @@ fn cycles_closed_stdout_exits_141_and_closed_stderr_keeps_the_result() {
     }
 }
 
+/// The last three text lines of a complete cycles page.
+fn cycles_footer(groups: usize, self_imports: usize, resolved: usize, unresolved: usize) -> String {
+    format!(
+        "groups: {groups}; self-imports: {self_imports}\n\
+         specifiers: {resolved} resolved, {unresolved} unresolved, 0 refused, 0 dropped, 0 targets not parsed; out_of_scope: 0\n\
+         complete: true\n"
+    )
+}
+
+fn cycle_pair(from: &str, to: &str, kinds: &[&str]) -> Value {
+    json!({"from": from, "to": to, "kinds": kinds})
+}
+
+fn cycle_group(
+    members: &[&str],
+    pairs: &[Value],
+    example: &[&str],
+    kinds: &[&str],
+    load_time: bool,
+) -> Value {
+    json!({
+        "members": members, "member_count": members.len(),
+        "pairs": pairs, "edge_count": pairs.len(),
+        "example": example, "example_edges": example.len(),
+        "kinds": kinds, "load_time": load_time, "path_lossy": false,
+    })
+}
+
+/// Build one synthetic repository for one fixture form. Check the exact text
+/// page and the JSON groups, with no notice on either page.
+fn assert_cycles_page(
+    files: &[(&str, &str)],
+    text: &str,
+    groups: &[Value],
+    self_imports: &[Value],
+) {
+    let repo = SearchRepo::new();
+    for (path, source) in files {
+        repo.write(path, source);
+    }
+    let run = repo.graph(&["cycles"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout, text);
+    assert_eq!(run.stderr, "");
+    let run = repo.graph(&["cycles", "--json"]);
+    assert_eq!(run.stderr, "");
+    let value = run.json(0);
+    assert_eq!(value["groups"], json!(groups));
+    assert_eq!(value["self_imports"], json!(self_imports));
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["op"], "cycles");
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["notices"], json!([]));
+}
+
+#[test]
+fn cycles_form_js_file_imports_a_ts_file_by_its_js_name() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: value; load_time: true\n  members: a.js, b.ts\n  example: a.js -> b.ts -> a.js\n{}",
+        cycles_footer(1, 0, 2, 0)
+    );
+    let group = cycle_group(
+        &["a.js", "b.ts"],
+        &[
+            cycle_pair("a.js", "b.ts", &["value"]),
+            cycle_pair("b.ts", "a.js", &["value"]),
+        ],
+        &["a.js", "b.ts"],
+        &["value"],
+        true,
+    );
+    let files = [
+        ("a.js", "import './b.js';\n"),
+        ("b.ts", "import './a.js';\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_folder_import_resolves_to_its_index_file() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: value; load_time: true\n  members: a.ts, lib/index.ts\n  example: a.ts -> lib/index.ts -> a.ts\n{}",
+        cycles_footer(1, 0, 2, 0)
+    );
+    let group = cycle_group(
+        &["a.ts", "lib/index.ts"],
+        &[
+            cycle_pair("a.ts", "lib/index.ts", &["value"]),
+            cycle_pair("lib/index.ts", "a.ts", &["value"]),
+        ],
+        &["a.ts", "lib/index.ts"],
+        &["value"],
+        true,
+    );
+    let files = [
+        ("a.ts", "import './lib';\n"),
+        ("lib/index.ts", "import '../a';\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_python_from_dot_import_of_a_sibling_module() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: load; load_time: true\n  members: pkg/a.py, pkg/b.py\n  example: pkg/a.py -> pkg/b.py -> pkg/a.py\n{}",
+        cycles_footer(1, 0, 2, 0)
+    );
+    let group = cycle_group(
+        &["pkg/a.py", "pkg/b.py"],
+        &[
+            cycle_pair("pkg/a.py", "pkg/b.py", &["load"]),
+            cycle_pair("pkg/b.py", "pkg/a.py", &["load"]),
+        ],
+        &["pkg/a.py", "pkg/b.py"],
+        &["load"],
+        true,
+    );
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "from . import b\n"),
+        ("pkg/b.py", "from . import a\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_python_from_dot_import_of_a_name_targets_the_package_file() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: load; load_time: true\n  members: pkg/__init__.py, pkg/a.py\n  example: pkg/__init__.py -> pkg/a.py -> pkg/__init__.py\n{}",
+        cycles_footer(1, 0, 2, 0)
+    );
+    let group = cycle_group(
+        &["pkg/__init__.py", "pkg/a.py"],
+        &[
+            cycle_pair("pkg/__init__.py", "pkg/a.py", &["load"]),
+            cycle_pair("pkg/a.py", "pkg/__init__.py", &["load"]),
+        ],
+        &["pkg/__init__.py", "pkg/a.py"],
+        &["load"],
+        true,
+    );
+    let files = [
+        ("pkg/__init__.py", "from .a import helper\n"),
+        ("pkg/a.py", "from . import helper\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_self_import_is_listed_apart_from_the_groups() {
+    let text = format!(
+        "self-import: 1 member, 1 edge; kinds: value; load_time: true\n  members: a.ts\n  example: a.ts -> a.ts\n{}",
+        cycles_footer(0, 1, 1, 0)
+    );
+    let group = cycle_group(
+        &["a.ts"],
+        &[cycle_pair("a.ts", "a.ts", &["value"])],
+        &["a.ts"],
+        &["value"],
+        true,
+    );
+    assert_cycles_page(&[("a.ts", "import './a';\n")], &text, &[], &[group]);
+}
+
+#[test]
+fn cycles_form_three_file_group_has_one_example_through_the_first_member() {
+    let text = format!(
+        "group: 3 members, 3 edges; kinds: value; load_time: true\n  members: a.ts, b.ts, c.ts\n  example: a.ts -> b.ts -> c.ts -> a.ts\n{}",
+        cycles_footer(1, 0, 3, 0)
+    );
+    let group = cycle_group(
+        &["a.ts", "b.ts", "c.ts"],
+        &[
+            cycle_pair("a.ts", "b.ts", &["value"]),
+            cycle_pair("b.ts", "c.ts", &["value"]),
+            cycle_pair("c.ts", "a.ts", &["value"]),
+        ],
+        &["a.ts", "b.ts", "c.ts"],
+        &["value"],
+        true,
+    );
+    let files = [
+        ("a.ts", "import './b';\n"),
+        ("b.ts", "import './c';\n"),
+        ("c.ts", "import './a';\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_type_only_ts_cycle_is_not_load_time() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: type; load_time: false\n  members: a.ts, b.ts\n  example: a.ts -> b.ts -> a.ts\n{}",
+        cycles_footer(1, 0, 2, 0)
+    );
+    let group = cycle_group(
+        &["a.ts", "b.ts"],
+        &[
+            cycle_pair("a.ts", "b.ts", &["type"]),
+            cycle_pair("b.ts", "a.ts", &["type"]),
+        ],
+        &["a.ts", "b.ts"],
+        &["type"],
+        false,
+    );
+    let files = [
+        ("a.ts", "import type { B } from './b';\n"),
+        ("b.ts", "export type { A } from './a';\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_type_checking_only_python_cycle_is_not_load_time() {
+    // The `typing` imports do not resolve: they add the two unresolved rows.
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: type_checking; load_time: false\n  members: a.py, b.py\n  example: a.py -> b.py -> a.py\n{}",
+        cycles_footer(1, 0, 2, 2)
+    );
+    let group = cycle_group(
+        &["a.py", "b.py"],
+        &[
+            cycle_pair("a.py", "b.py", &["type_checking"]),
+            cycle_pair("b.py", "a.py", &["type_checking"]),
+        ],
+        &["a.py", "b.py"],
+        &["type_checking"],
+        false,
+    );
+    let files = [
+        (
+            "a.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import b\n",
+        ),
+        (
+            "b.py",
+            "import typing as t\nif t.TYPE_CHECKING:\n    import a\n",
+        ),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_python_load_edge_with_a_type_checking_edge_back_is_not_load_time() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: load, type_checking; load_time: false\n  members: a.py, b.py\n  example: a.py -> b.py -> a.py\n{}",
+        cycles_footer(1, 0, 2, 1)
+    );
+    let group = cycle_group(
+        &["a.py", "b.py"],
+        &[
+            cycle_pair("a.py", "b.py", &["load"]),
+            cycle_pair("b.py", "a.py", &["type_checking"]),
+        ],
+        &["a.py", "b.py"],
+        &["load", "type_checking"],
+        false,
+    );
+    let files = [
+        ("a.py", "import b\n"),
+        (
+            "b.py",
+            "import typing\nif typing.TYPE_CHECKING:\n    import a\n",
+        ),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_duplicate_pair_merges_and_keeps_both_kinds() {
+    let text = format!(
+        "group: 2 members, 2 edges; kinds: value, type; load_time: true\n  members: a.ts, b.ts\n  example: a.ts -> b.ts -> a.ts\n{}",
+        cycles_footer(1, 0, 3, 0)
+    );
+    let group = cycle_group(
+        &["a.ts", "b.ts"],
+        &[
+            cycle_pair("a.ts", "b.ts", &["value", "type"]),
+            cycle_pair("b.ts", "a.ts", &["value"]),
+        ],
+        &["a.ts", "b.ts"],
+        &["value", "type"],
+        true,
+    );
+    let files = [
+        ("a.ts", "import './b';\nimport type { B } from './b';\n"),
+        ("b.ts", "import './a';\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
+#[test]
+fn cycles_form_pairs_outside_the_example_keep_their_kinds() {
+    let text = format!(
+        "group: 3 members, 5 edges; kinds: value, type; load_time: true\n  members: a.ts, b.ts, c.ts\n  example: a.ts -> b.ts -> a.ts\n{}",
+        cycles_footer(1, 0, 5, 0)
+    );
+    let group = cycle_group(
+        &["a.ts", "b.ts", "c.ts"],
+        &[
+            cycle_pair("a.ts", "b.ts", &["value"]),
+            cycle_pair("a.ts", "c.ts", &["type"]),
+            cycle_pair("b.ts", "a.ts", &["value"]),
+            cycle_pair("b.ts", "c.ts", &["type"]),
+            cycle_pair("c.ts", "a.ts", &["type"]),
+        ],
+        &["a.ts", "b.ts"],
+        &["value", "type"],
+        true,
+    );
+    let files = [
+        ("a.ts", "import './b';\nimport type { C } from './c';\n"),
+        ("b.ts", "import './a';\nimport type { C } from './c';\n"),
+        ("c.ts", "import type { A } from './a';\n"),
+    ];
+    assert_cycles_page(&files, &text, &[group], &[]);
+}
+
 const HIT: &str = "fn caller() { target(); }";
 const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph\n";
 
