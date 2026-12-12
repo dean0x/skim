@@ -77,8 +77,9 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
 - **KB-INV-6** Keep `SEARCH_PATHS` identical in `ci.yml`, the scoreboard README "CI" section and `CLAUDE.md`. The filter includes search and graph.
 - **KB-INV-7** Rivals never writes golden files, the known-failures ledger or the baseline. It uses a separate clone folder, `.bench-corpus/rivals`.
 - **KB-INV-8** Keep frozen `complete` and `exit` on `GraphEntry`, not on its answer. Reject a missing or non-boolean `complete`, not a valid `false`.
-- **KB-INV-9** Keep graph samples out of search ratchets. Path contributes only graph parse costs. Impact contributes only its own precision and parse cost samples.
+- **KB-INV-9** Keep graph samples out of search ratchets. Path contributes only graph parse costs. Impact and cycles contribute only to their own ratchets.
 - **KB-INV-10** Freeze impact by site, not by line. Confirm the site role and holder with the independent oracle.
+- **KB-INV-11** Grade cycles by directed pair and kind set. A group kind union or a single example cannot replace its pair records.
 - **KB-AP-1** Do not bless without reading the failure. "Bless required" means look. A vague `--accept-regression`
   leaves a permanent, unhelpful `accepted_regressions[]` record.
 - **KB-AP-2** Do not ledger a failure without a filed ticket or with guessed ids. Copy the exact ids from `report.json`.
@@ -272,7 +273,8 @@ The baseline stores only `pass` / `xfail` per `(id, check)`; any change, `new ->
 
 ### Frozen graph answers (`graph.rs`)
 
-`GraphEntry` freezes `id`, `op`, `query`, `exit` and the expected `complete`. A callers entry adds `namespace`, `depth` and `edges`.
+`GraphEntry` freezes `id`, `op`, `exit` and the expected `complete`. Only callers, path and impact require `query`.
+A callers entry adds `namespace`, `depth` and `edges`.
 A path entry adds `target` and `chains`, with one row per shortest chain in A-to-B order.
 The frozen path schema accepts two or three hops per chain, even though the CLI can find a one-hop path.
 An impact entry adds `mode`, `depth`, `sites`, `files` and `callers`. The serde default for `mode` is `name`.
@@ -306,6 +308,39 @@ The NAME set needs at least one later-hop call that a ref or import holder adds.
 - The impact precision rows confirm ref sites with the oracle. The impact cost rows use parse medians.
   Keep NAME and PATH samples apart and out of all other graph and search rows (search-scoreboard KB-INV-9).
 
+#### Cycles family
+
+Use `op = "cycles"` in `[[graph]]`. This selects `GraphCycles`. Omit `query`; validation refuses it for this operation.
+Freeze `groups`, `group_count`, `self_imports` and closed `cycles` examples in `GraphAnswer::Cycles`.
+Keep `complete` and `exit` on the entry. Exit 1 requires both group lists to be empty. Exit 0 requires at least one group or self-import.
+A frozen group gives sorted `members`, all internal `pairs` and `load_time`. The same schema applies to a singleton self-import.
+A self-edge in a multi-file group stays in its pair list. Do not also add it to `self_imports`.
+The four golden entries are `skim-G15`, `ripgrep-G15`, `flask-G16` and `zod-G15`.
+The skim and ripgrep answers are empty. Flask and Zod have groups. Zod has frozen `complete = false`.
+
+| HARD check | Contract |
+|---|---|
+| `graph.cycles_exact` | Match the frozen group count, member lists, self-imports, every pair and its kind set, and `load_time`. Match each frozen closed example with the example of a reported group. |
+| `graph.cycle_valid` | Derive edges from the independent specifier role and resolver. Check the first shortest return through each group's first member, with path order to break ties. |
+| `graph.cycles_oracle_agree` | Compare the full groups and self-imports with the independent oracle. Check the members, every internal pair and its kind set, and `load_time`. |
+| `graph.accounted` | Check frozen completeness, member and edge counts, vertex and pair totals for consistency, and parse and universe counts with `out_of_scope`. Require no JSON text cut. |
+| `graph.exit` | Compare the child's exit code with the frozen exit. |
+
+`pair_kinds` keys each record by `(from, to)` and compares a set of kinds, not the order of pair rows or kinds.
+It refuses duplicate pairs and empty or duplicate kind sets. See search-scoreboard KB-INV-11.
+`PageCycleGroup::agrees` requires an explicit `load_time` value. A missing value does not equal `false`.
+Freeze exact source paths. Use `graph_path_echo` to compare them with quoted product paths. Lossy paths do not pass the group checks.
+The frozen example repeats its first path to close the cycle. The JSON `example` leaves out that final repeat.
+A change to a pair outside the example still fails the pair checks, even if the group kind union is the same.
+
+| RATCHET row | Cycles sample |
+|---|---|
+| `graph.cycles_resolved_share` | Pool `resolved / (resolved + unresolved + refused + dropped + target_not_parsed)` across cycles pages. If the denominator is zero, omit the row. |
+| `cost.cycles_files_parsed` | Median of `parse.files`. |
+| `cost.cycles_bytes_parsed` | Median of `parse.bytes`. |
+
+Cycles adds samples only to these rows. It does not change the sample sets of callers, path, impact or search.
+
 ### Per-corpus pipeline (`pipeline::run_corpus`, in order)
 
 The scan engine reads the files on every call, so a run has no build step, no stats call and no index to wait for.
@@ -331,7 +366,7 @@ The scan engine reads the files on every call, so a run has no build step, no st
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
 - `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and both impact modes use the frozen depth and a full-list limit.
-  PATH argv ends with `-- PATH`.
+  PATH argv ends with `-- PATH`. For cycles, the full argv is `graph cycles --root R --json`. There is no `--` or query argument.
   The runner keeps the real exit in `GraphObservation`, separate from search pages. `GraphEnvelope::parse` requires version 1 and the planned `op`.
   It rejects usage errors and missing or malformed graded fields. For `complete`, both boolean values are valid (search-scoreboard KB-INV-8).
   The checks compare the boolean with the frozen value. Missing graph data cannot pass on the placeholder search page.
