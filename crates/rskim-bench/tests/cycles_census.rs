@@ -10,7 +10,7 @@ use common::census::{PARSE_CAP, git, run};
 use rskim_bench::scoreboard::corpus::CorpusSpec;
 use rskim_bench::scoreboard::universe::{GitIsolation, text_universe_with_omissions};
 use rskim_oracle::imports::{
-    CycleReport, FileImports, ImportEdge, ImportKind, ImportText, MAX_GROUP_NODES,
+    CycleReport, FileImports, ImportEdge, ImportKind, ImportText, MAX_GROUP_NODES, Specifier,
     SpecifierRejection, cycle_groups, extract_specifiers, resolve_specifier,
 };
 use rskim_oracle::structural::{LangClass, OracleLang, OracleScratch, classify};
@@ -106,6 +106,16 @@ fn scope(path: &str) -> Option<(OracleLang, &'static str)> {
     }
 }
 
+/// Align the public fields so `Specifier` equality compares the private statement offset.
+/// This separates statements on one line and groups members across lines.
+fn same_statement(left: &Specifier<'_>, right: &Specifier<'_>) -> bool {
+    let mut left = left.clone();
+    left.line = right.line;
+    left.kind = right.kind;
+    left.text.clone_from(&right.text);
+    left == *right
+}
+
 /// Keep universe indexes for first hits, even when that target cannot parse.
 /// Remap eligible endpoints to dense IDs only after the hit.
 struct Scan<'a> {
@@ -164,6 +174,77 @@ impl<'a> Scan<'a> {
         scan
     }
 
+    fn first_hit(&self, index: usize, text: &ImportText<'_>) -> Option<usize> {
+        resolve_specifier(text, index, &self.paths, &self.candidates)
+    }
+
+    /// A package member can hit `__init__.py` directly. Probe the member and
+    /// the package separately before the census assigns a fallback credit.
+    fn is_package_fallback(&self, index: usize, text: &ImportText<'_>, target: usize) -> bool {
+        let ImportText::PythonPackageMember { prefix, name } = text else {
+            return false;
+        };
+        self.first_hit(
+            index,
+            &ImportText::PythonModule(format!("{prefix}{name}").into()),
+        )
+        .is_none()
+            && self.first_hit(index, &ImportText::PythonModule(prefix.clone())) == Some(target)
+    }
+
+    /// Match first hits to oracle rows before eligibility can hide a discrepancy.
+    fn account_rows(
+        &self,
+        index: usize,
+        imports: &FileImports<'_>,
+        rows: &[ImportEdge],
+        reasons: &mut BTreeMap<&'static str, usize>,
+    ) -> Result<usize> {
+        let path = self.paths.get(index).context("importer outside universe")?;
+        let mut emitted = rows.iter();
+        let mut last_fallback = None;
+        let mut suppressed = 0;
+        for spec in &imports.specifiers {
+            let reason = match &spec.text {
+                Err(SpecifierRejection::Shape) => "Shape",
+                Err(SpecifierRejection::Refused) => "Refused",
+                Err(SpecifierRejection::Dropped) => "Dropped",
+                Ok(text) => match self.first_hit(index, text) {
+                    Some(target) => {
+                        if self.is_package_fallback(index, text, target) {
+                            // Specifiers are in source order. A statement's members
+                            // cannot occur after a member of another statement.
+                            if last_fallback.is_some_and(|(prev, to)| {
+                                to == target && same_statement(prev, spec)
+                            }) {
+                                suppressed += 1;
+                                continue;
+                            }
+                            last_fallback = Some((spec, target));
+                        }
+                        let expected = ImportEdge {
+                            from: index,
+                            to: target,
+                            line: spec.line,
+                            kind: spec.kind,
+                        };
+                        let actual = emitted.next();
+                        ensure!(
+                            actual == Some(&expected),
+                            "resolved row mismatch for {path:?}: expected {expected:?}, got {actual:?}"
+                        );
+                        continue;
+                    }
+                    None if above_root(path, text) => "above_root",
+                    None => "no_target",
+                },
+            };
+            *reasons.entry(reason).or_default() += 1;
+        }
+        ensure!(emitted.len() == 0, "unexpected resolved rows for {path:?}");
+        Ok(suppressed)
+    }
+
     fn edges(&self) -> Result<Vec<ImportEdge>> {
         let mut reasons = BTreeMap::from([
             ("Shape", 0),
@@ -177,27 +258,7 @@ impl<'a> Scan<'a> {
         let mut edges = Vec::new();
         for (from, &(path, index, ref imports)) in self.parsed.iter().enumerate() {
             let rows = imports.resolve(index, &self.paths, &self.candidates);
-            let mut hits = 0usize;
-            for spec in &imports.specifiers {
-                let reason = match &spec.text {
-                    Err(SpecifierRejection::Shape) => "Shape",
-                    Err(SpecifierRejection::Refused) => "Refused",
-                    Err(SpecifierRejection::Dropped) => "Dropped",
-                    Ok(text)
-                        if resolve_specifier(text, index, &self.paths, &self.candidates)
-                            .is_some() =>
-                    {
-                        hits += 1;
-                        continue;
-                    }
-                    Ok(text) if above_root(path, text) => "above_root",
-                    Ok(_) => "no_target",
-                };
-                *reasons.entry(reason).or_default() += 1;
-            }
-            suppressed += hits
-                .checked_sub(rows.len())
-                .context("resolved more edges than first hits")?;
+            suppressed += self.account_rows(index, imports, &rows, &mut reasons)?;
             for edge in rows {
                 match self
                     .eligible
@@ -428,6 +489,44 @@ fn duplicate_edge_rows_preserve_all_pair_kinds() {
         pair_kinds(&edges),
         BTreeMap::from([((0, 1), BTreeSet::from(["type", "value"]))])
     );
+}
+
+fn package_scan(source: &str) -> Scan<'_> {
+    Scan::new(BTreeMap::from([
+        ("pkg/__init__.py", Ok("")),
+        ("pkg/main.py", Ok(source)),
+    ]))
+}
+
+#[test]
+fn counts_one_package_fallback_duplicate_in_one_statement() -> Result<()> {
+    let scan = package_scan("from . import (attr,\n    other)\n");
+    let (_, index, imports) = &scan.parsed[1];
+    let rows = imports.resolve(*index, &scan.paths, &scan.candidates);
+    let duplicates = scan.account_rows(*index, imports, &rows, &mut BTreeMap::new())?;
+    assert_eq!(duplicates, 1);
+    Ok(())
+}
+
+#[test]
+fn counts_no_package_fallback_duplicates_across_statements() -> Result<()> {
+    let scan = package_scan("from . import attr; from . import other\n");
+    let (_, index, imports) = &scan.parsed[1];
+    let rows = imports.resolve(*index, &scan.paths, &scan.candidates);
+    let duplicates = scan.account_rows(*index, imports, &rows, &mut BTreeMap::new())?;
+    assert_eq!(duplicates, 0);
+    Ok(())
+}
+
+#[test]
+fn rejects_a_missing_direct_row_to_the_same_package() {
+    let scan = package_scan("from . import (attr,\n    __init__,\n    other)\n");
+    let (_, index, imports) = &scan.parsed[1];
+    let mut rows = imports.resolve(*index, &scan.paths, &scan.candidates);
+    assert_eq!(rows.len(), 2);
+    rows.retain(|row| row.line != 2);
+    let outcome = scan.account_rows(*index, imports, &rows, &mut BTreeMap::new());
+    assert!(outcome.is_err(), "missing direct row passed: {outcome:?}");
 }
 
 #[test]
