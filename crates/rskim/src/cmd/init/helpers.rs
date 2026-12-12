@@ -147,27 +147,29 @@ pub(crate) fn atomic_write_settings(
 ///
 /// What an agent trial measured: 14 tasks, two arms (skim and `rg`), three runs
 /// of each, against skim 2.11.0. The agents had the "Search and read" section
-/// and no line on when to use it. Each case that the text gives to skim is a
-/// measured skim win, so the text says "not `rg`" there (D-543).
+/// and no line on when to use it. The trial ran twice; the numbers below are
+/// from both runs. Each case that the first sentence gives to skim is a
+/// measured skim win, so it says "not `rg`" there (D-543).
 ///
 /// - Questions about the callers of a name (3 tasks): skim answered with 1 call
-///   where `rg` needed 2 to 10, at a sixth to a third of the tokens, and every
-///   skim run was right. On a fourth task `rg` missed the 4 sites of one test
-///   file in 3 runs of 3; skim was right in 3 of 3.
-/// - The definition of a name (1 task, in two runs of the trial): the same
-///   calls and the same right answers, and skim used about 26% fewer tokens.
-///   This is one task, so the text names it beside the callers and makes no
-///   larger claim.
+///   (median) where `rg` needed 2 to 10, at a sixth to a third of the tokens,
+///   and every skim run was right. On a fourth task `rg` missed the 4 sites of
+///   one test file in 3 runs of 3, in both runs; skim was right in 1 of 3 and
+///   then 3 of 3 (a skim 3.0.0 re-check: 1 of 3).
+/// - The definition of a name (1 task): the same calls and the same right
+///   answers, and skim used about 26% fewer tokens in both runs. This is one
+///   task, so the text names it beside the callers and makes no larger claim.
 /// - One concept, found with a quoted multi-word query: 1 call against 2 for
-///   `rg`, at about half the tokens, and every run was right. A second concept
-///   had a file that holds none of the query words: skim was right in 1 run of
-///   3, `rg` with several patterns in 3 of 3. This is why the text names the
-///   `-E` search. (A skim 3.0.0 re-check was right in 3 of 3; `rg` was not run
-///   again, so the `-E` line stays.)
-/// - An exact list: the test files that call a function, the definition and
-///   call lines of a refactor, and the calls of a name with two definitions.
-///   `rg` was as right as skim, with the same or fewer calls and 12% to 37%
-///   fewer tokens. This is why the text names `rg`.
+///   `rg`, at about half the tokens, and every run was right.
+/// - A second concept had a file that holds none of the query words: skim was
+///   right in 1 or 2 runs of 3, `rg` with several patterns in 3 of 3. This is
+///   why the text names the `-E` search, in a sentence of its own and outside
+///   the "not `rg`" claim. (A skim 3.0.0 re-check was right in 3 of 3; `rg`
+///   was not run again.)
+/// - An exact list of lines or files: the test files that call a function, the
+///   definition and call lines of a refactor, and the calls of a name with two
+///   definitions. `rg` was as right as skim, with the same or fewer calls and
+///   12% to 37% fewer tokens. This is why the text gives these lists to `rg`.
 /// - `rg` skips hidden files by default and skim searches tracked ones, so the
 ///   second bullet states that difference.
 ///
@@ -177,16 +179,17 @@ pub(crate) fn atomic_write_settings(
 /// to find a concept whose words are not in the file.
 ///
 /// The text is a constant so that a later change is one edit. The tests check
-/// that every render holds it, not its words.
+/// that every render holds it, and that it keeps each measured case.
 pub(super) const SEARCH_WHEN: &str = "\
 - Use skim, not `rg`, for a name's definition or callers (`skim search NAME`) or a concept's file
-  (a quoted multi-word query; add an `-E` search if the file may lack its words). For an exact list
-  of a pattern, use `rg`.
+  (a quoted multi-word query). If the file may lack the words, add an `-E` search. For exact line or
+  file lists, use `rg`.
 - Unlike `rg`'s default, it also searches tracked hidden files such as `.env`.";
 
 /// The lines that say when to use `skim graph` and not `skim search`. Every
-/// render carries them, in the "Search and read" section, after
-/// [`SEARCH_WHEN`].
+/// render carries them, as the last bullet of the "Search and read" section,
+/// so that the search bullets (views, flags, exit codes) do not read as graph
+/// facts.
 ///
 /// `skim search NAME` lists the direct callers of a name, so this text names
 /// only what one search does not give: callers more than one hop away, the uses
@@ -197,7 +200,7 @@ pub(super) const SEARCH_WHEN: &str = "\
 /// lists and makes no claim of a win over `rg` or `skim search`. The claims
 /// that [`SEARCH_WHEN`] forbids apply here too.
 pub(super) const GRAPH_WHEN: &str = "\
-- For callers 2 or 3 hops away, use `skim graph callers NAME --depth 2`. For the uses of a name or of a file's
+- For callers 2 or 3 hops away, use `skim graph callers NAME --depth 2|3`. For the uses of a name or of a file's
   declarations, use `skim graph impact NAME|PATH`. For a call chain, use `skim graph path A B`.";
 
 /// The opening lines of a render for an agent with a skim hook.
@@ -334,7 +337,6 @@ Other agents' limits are not known.
 No index; each query reads files.
 
 {search_when}
-{graph_when}
 - One identifier: definition range, then calls with their function. Other roles: counts (`--all` lists them).
 - Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, file-name word, count.
   Name tests ignore case and match whole tokens. Fewer-word files follow if fewer than 3 hold all words.
@@ -346,6 +348,7 @@ No index; each query reads files.
 - `skim FILE --symbol NAME`: raw source lines of one declaration.
 - Exit codes: 0 a line matched, 1 no match, 2 an error.
 - Tracked hidden and secret-bearing files (`.env`, key files) are searched and listed. `-g '!NAME'` omits one.
+{graph_when}
 
 ### Heatmap — Git History Risk Analysis
 
@@ -989,8 +992,8 @@ mod tests {
                 "the section of the {name} render must hold the lines on when to search"
             );
             assert!(
-                text.contains(GRAPH_WHEN),
-                "the section of the {name} render must hold the lines on when to use graph"
+                text.trim_end().ends_with(GRAPH_WHEN),
+                "the section of the {name} render must end with the lines on when to use graph"
             );
         }
     }
@@ -1010,7 +1013,7 @@ mod tests {
             "the graph lines have {chars} characters; the bound is 250"
         );
         for operation in [
-            "`skim graph callers NAME --depth 2`",
+            "`skim graph callers NAME --depth 2|3`",
             "`skim graph impact NAME|PATH`",
             "`skim graph path A B`",
         ] {
@@ -1064,8 +1067,10 @@ mod tests {
     }
 
     /// D-543: the when lines give skim each case that the trial measured as a
-    /// skim win, with "not `rg`", and give `rg` the exact list, where `rg`
-    /// tied or won. They are no longer than the 304 bytes before D-543.
+    /// skim win, with "not `rg`", and give `rg` the exact lists, where `rg`
+    /// tied or won. The `-E` advice is for a case that `rg` won, so it is not
+    /// in the "not `rg`" sentence. The lines are no longer than the 304 bytes
+    /// before D-543.
     #[test]
     fn test_search_when_names_each_measured_skim_win_and_the_rg_case() {
         for needle in [
@@ -1073,11 +1078,17 @@ mod tests {
             "definition or callers",
             "a quoted multi-word query",
             "add an `-E` search",
-            "For an exact list",
-            "of a pattern, use `rg`.",
+            "For exact line or",
+            "file lists, use `rg`.",
         ] {
             assert!(SEARCH_WHEN.contains(needle), "no {needle:?}");
         }
+        let not_rg_sentence = SEARCH_WHEN.split(". ").next().unwrap_or_default();
+        assert!(not_rg_sentence.contains("not `rg`"));
+        assert!(
+            !not_rg_sentence.contains("-E"),
+            "the \"not `rg`\" sentence must not hold the `-E` advice: {not_rg_sentence:?}"
+        );
         assert!(
             SEARCH_WHEN.len() <= 304,
             "the when lines have {} bytes; the bound is 304",
@@ -1148,9 +1159,9 @@ mod tests {
     /// The founder approved one raise (D-543, 2026-12-12), for the graph lines
     /// ([`GRAPH_WHEN`]) only: from 7,168 and 5,888 bytes to the exact size of
     /// each render with those lines. No byte is free.
-    const MAX_HOOK_BYTES: usize = 7_372;
+    const MAX_HOOK_BYTES: usize = 7_373;
     const MAX_HOOK_LINES: usize = 150;
-    const MAX_NO_HOOK_BYTES: usize = 6_036;
+    const MAX_NO_HOOK_BYTES: usize = 6_037;
     const MAX_NO_HOOK_LINES: usize = 120;
 
     #[test]

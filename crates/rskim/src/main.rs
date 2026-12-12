@@ -436,7 +436,7 @@ struct Args {
     )]
     last_lines: Option<usize>,
 
-    /// Print only the source lines of the declaration named NAME
+    /// Print only the source lines of the declaration or Markdown section named NAME
     ///
     /// Prints the raw source lines of one function, type, class or other
     /// declaration of a single file. `Type::name` or `Type.name` selects a
@@ -457,7 +457,7 @@ struct Args {
     #[arg(
         long,
         value_name = "NAME",
-        help = "Print only the source lines of the declaration named NAME (Type::name selects a member)"
+        help = "Print only the source lines of the declaration or Markdown section named NAME (Type::name selects a member)"
     )]
     symbol: Option<String>,
 
