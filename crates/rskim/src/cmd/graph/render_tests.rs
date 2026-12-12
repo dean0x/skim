@@ -1,8 +1,214 @@
 use super::*;
 use crate::ExitCode;
+use crate::cmd::graph::cycles::{CycleCounts, CycleGroup, CycleReport, Kinds, Pair};
 use crate::cmd::graph::{Query, args, build, complete, run_query, seeds, walk};
+use crate::cmd::search::roles::SpecifierKind;
 use crate::cmd::search::scan::MAX_NAME_BYTES;
 use crate::cmd::search::universe::LeftOut;
+
+fn with_cycles<T>(
+    paths: &[&Path],
+    cycles: CycleReport,
+    json: bool,
+    use_report: impl FnOnce(&Report<'_>) -> T,
+) -> T {
+    let graph = Graph {
+        out_of_scope: 2,
+        ..Graph::default()
+    };
+    let check = complete::check_cycles(&graph, complete::Limits::default(), |_| unreachable!());
+    let report = Report::for_cycles(json, &graph, cycles, &check, context(paths));
+    use_report(&report)
+}
+
+fn ring(start: usize, size: usize) -> CycleGroup {
+    let members: Vec<_> = (start..start + size).collect();
+    let kinds = Kinds::from_kind(SpecifierKind::Value);
+    let pairs = members
+        .iter()
+        .enumerate()
+        .map(|(i, &from)| Pair {
+            from,
+            to: members[(i + 1) % size],
+            kinds,
+        })
+        .collect();
+    CycleGroup {
+        example: members.clone(),
+        members,
+        pairs,
+        kinds,
+        load_time: true,
+    }
+}
+
+#[test]
+fn cycles_json_v1_keeps_all_pairs_and_separates_self_imports() {
+    let paths = ["a.ts", "b.ts", "c.ts", "self.ts"].map(Path::new);
+    let mut group = ring(0, 3);
+    group.pairs.insert(
+        1,
+        Pair {
+            from: 1,
+            to: 1,
+            kinds: group.kinds,
+        },
+    );
+    let cycles = CycleReport {
+        groups: vec![group],
+        self_imports: vec![ring(3, 1)],
+        counts: CycleCounts {
+            resolved: 5,
+            unresolved: 1,
+            refused: 2,
+            dropped: 0,
+            target_not_parsed: 3,
+            pairs: 5,
+            vertices: 4,
+        },
+    };
+    let (value, notices) = with_cycles(&paths, cycles, true, |report| {
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(
+        value,
+        json!({
+            "version": 1, "op": "cycles", "complete": true,
+            "bounds": {"class_a": {}, "class_a_stop": null, "read_failed": 0, "now_left_out": 0, "text_hidden": 0},
+            "left_out": {"binary": 0, "not_utf8": 0, "too_large": 0, "unreadable": 0, "vanished": 0, "outside_root": 0, "symlink": 0},
+            "parse": {"files": 0, "bytes": 0, "admitted": 0, "not_code": 1, "syntax_error": 0, "unparsed": {}},
+            "notices": [], "duration_ms": 12,
+            "groups": [{"members": ["a.ts", "b.ts", "c.ts"], "member_count": 3,
+                        "pairs": [{"from": "a.ts", "to": "b.ts", "kinds": ["value"]},
+                                  {"from": "b.ts", "to": "b.ts", "kinds": ["value"]},
+                                  {"from": "b.ts", "to": "c.ts", "kinds": ["value"]},
+                                  {"from": "c.ts", "to": "a.ts", "kinds": ["value"]}],
+                        "example": ["a.ts", "b.ts", "c.ts"], "example_edges": 3, "edge_count": 4,
+                        "kinds": ["value"], "load_time": true, "path_lossy": false}],
+            "self_imports": [{"members": ["self.ts"], "member_count": 1,
+                              "pairs": [{"from": "self.ts", "to": "self.ts", "kinds": ["value"]}],
+                              "example": ["self.ts"], "example_edges": 1, "edge_count": 1,
+                              "kinds": ["value"], "load_time": true, "path_lossy": false}],
+            "counts": {"resolved": 5, "unresolved": 1, "refused": 2, "dropped": 0,
+                       "target_not_parsed": 3, "pairs": 5, "vertices": 4, "out_of_scope": 2},
+        })
+    );
+    assert!(notices.is_empty());
+}
+
+#[test]
+fn cycles_empty_json_has_empty_lists_and_no_walk_fields() {
+    let (value, notices) = with_cycles(&[], CycleReport::default(), true, |report| {
+        assert!(!report.found());
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(value["groups"], json!([]));
+    assert_eq!(value["self_imports"], json!([]));
+    assert_eq!(value["bounds"].get("class_a_stop"), Some(&Value::Null));
+    for field in ["query", "walk", "hops", "edges"] {
+        assert!(value.get(field).is_none(), "unexpected {field}");
+    }
+    assert_eq!(notices, ["no import cycle in 0 parsed files"]);
+    assert_eq!(value["notices"], json!(notices));
+}
+
+#[test]
+fn cycles_text_lists_exact_omissions_without_changing_complete() {
+    let self_index = 5000 + 2 * (MAX_GROUPS_LISTED + 1);
+    let names: Vec<_> = (0..=self_index).map(|i| format!("{i:04}.ts")).collect();
+    let paths: Vec<_> = names.iter().map(Path::new).collect();
+    let cycles = || CycleReport {
+        groups: std::iter::once(ring(0, 5000))
+            .chain((0..=MAX_GROUPS_LISTED).map(|i| ring(5000 + 2 * i, 2)))
+            .collect(),
+        self_imports: vec![ring(self_index, 1)],
+        counts: CycleCounts::default(),
+    };
+    let text = with_cycles(&paths, cycles(), false, |report| {
+        let Payload::Cycles { result, .. } = &report.payload else {
+            unreachable!()
+        };
+        let max =
+            9 * MAX_MEMBERS_LISTED + 15 * MAX_EXAMPLE_EDGES_LISTED + 170 * MAX_GROUPS_LISTED + 500;
+        let text = CycleRender { report, result }.text(max).unwrap();
+        assert!(text.chars().count() < max);
+        text
+    });
+    assert!(text.contains("  2 more groups\n"));
+    assert!(text.contains(&format!("{} more members", 5000 - MAX_MEMBERS_LISTED)));
+    assert!(text.contains(&format!("{} more edges", 5000 - MAX_EXAMPLE_EDGES_LISTED)));
+    let example = text
+        .lines()
+        .find(|line| line.starts_with("  example: "))
+        .unwrap();
+    assert_eq!(example.matches(" -> ").count(), MAX_EXAMPLE_EDGES_LISTED);
+    assert!(text.contains(&format!("  example: {self_index}.ts -> {self_index}.ts\n")));
+    assert!(text.ends_with("specifiers: 0 resolved, 0 unresolved, 0 refused, 0 dropped, 0 targets not parsed; out_of_scope: 2\ncomplete: true\n"));
+    let (value, _) = with_cycles(&paths, cycles(), true, |report| {
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(
+        value["groups"].as_array().unwrap().len(),
+        MAX_GROUPS_LISTED + 2
+    );
+    assert_eq!(
+        value["groups"][0]["members"].as_array().unwrap().len(),
+        5000
+    );
+    assert_eq!(
+        value["groups"][0]["example"].as_array().unwrap().len(),
+        5000
+    );
+}
+
+#[test]
+fn cycles_text_character_cut_keeps_the_footer_and_counts_whole_blocks() {
+    let long = format!("{}.ts", "é".repeat(MAX_STDOUT_CHARS));
+    let paths = ["a.ts", "b.ts", long.as_str(), "self.ts"].map(Path::new);
+    let cycles = CycleReport {
+        groups: vec![ring(0, 2), ring(1, 2)],
+        self_imports: vec![ring(3, 1)],
+        counts: CycleCounts::default(),
+    };
+    let text = with_cycles(&paths, cycles, false, |report| {
+        collect(report, |_| unreachable!()).0
+    });
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains("[skim] cycle blocks elided beyond 1 of 3 — use --json for all cycles (2 hidden by the text limit)\n"), "{text}");
+    assert!(text.contains("groups: 2; self-imports: 1\n"));
+    assert!(text.ends_with("complete: true\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cycles_quotes_control_and_non_utf8_paths_without_losing_the_flag() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let paths = [
+        Path::new("a\u{202e}\x1b.ts"),
+        Path::new(OsStr::from_bytes(b"b\xff.ts")),
+    ];
+    let cycles = || CycleReport {
+        groups: vec![ring(0, 2)],
+        ..CycleReport::default()
+    };
+    let text = with_cycles(&paths, cycles(), false, |report| {
+        collect(report, |_| unreachable!()).0
+    });
+    let visible = [r#""a\342\200\256\033.ts""#, r#""b\377.ts""#];
+    for path in visible {
+        assert!(text.contains(path), "{text}");
+    }
+    assert!(!text.contains(['\x1b', '\u{202e}']));
+    let (value, _) = with_cycles(&paths, cycles(), true, |report| {
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(value["groups"][0]["members"], json!(visible));
+    assert_eq!(value["groups"][0]["example"], json!(visible));
+    assert_eq!(value["groups"][0]["pairs"][0]["from"], visible[0]);
+    assert_eq!(value["groups"][0]["pairs"][0]["to"], visible[1]);
+    assert_eq!(value["groups"][0]["path_lossy"], true);
+}
 
 #[test]
 fn callers_returns_success_for_a_call_in_a_real_file() {
@@ -639,6 +845,20 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
     assert_eq!(page["edges"][0]["path"], quote);
     assert_eq!(page["edges"][0]["path_lossy"], true);
     assert_eq!(page["nodes"][0]["path"], quote);
+}
+
+impl<'a> Report<'a> {
+    fn walk_render(&self) -> WalkRender<'_, 'a> {
+        let Payload::Walk { view, walk, page } = &self.payload else {
+            panic!("expected a walk report");
+        };
+        WalkRender {
+            report: self,
+            view,
+            walk,
+            page,
+        }
+    }
 }
 
 #[test]

@@ -18,6 +18,15 @@ use crate::output::{
     MAX_STDOUT_CHARS, counted_form, elision_marker_with_remedy, escape_text, quote_path, shown_text,
 };
 
+use super::cycles::{CycleGroup, CycleReport, Kinds};
+use crate::cmd::search::roles::SpecifierKind;
+
+// These text-only limits preserve the full JSON and coverage verdict.
+const MAX_GROUPS_LISTED: usize = 4;
+const MAX_MEMBERS_LISTED: usize = 256;
+const MAX_EXAMPLE_EDGES_LISTED: usize = 8;
+const _: () = assert!(MAX_MEMBERS_LISTED < super::build::GRAPH_PARSE_BUDGET_FILES);
+
 const PAGE_REMEDY: &str = "use --limit and --offset to page the edges";
 const CHAIN_REMEDY: &str = "run callers on each hop";
 // A byte can become at most four display characters. Include the clip suffix.
@@ -59,6 +68,16 @@ enum Payload<'a> {
         walk: Walk<'a>,
         page: WalkPage<'a>,
     },
+    Cycles {
+        json: bool,
+        result: CycleReport,
+    },
+}
+
+/// Borrow the cycles payload without a walk, page, or usage reader.
+struct CycleRender<'r, 'a> {
+    report: &'r Report<'a>,
+    result: &'r CycleReport,
 }
 
 /// Keep unpaged file counts and the selected range together.
@@ -114,6 +133,24 @@ struct Served {
 }
 
 impl<'a> Report<'a> {
+    /// Cycles report paths only, so no usage stamps are needed.
+    #[allow(dead_code)] // The cycles dispatcher will use this constructor.
+    pub(super) fn for_cycles(
+        json: bool,
+        graph: &'a Graph,
+        result: CycleReport,
+        check: &'a Check,
+        context: Context<'a>,
+    ) -> Self {
+        Self {
+            graph,
+            check,
+            context,
+            stamps: BTreeMap::new(),
+            payload: Payload::Cycles { json, result },
+        }
+    }
+
     /// Sort the walk once and keep file summaries independent of the page.
     pub(super) fn for_walk(
         view: View<'a>,
@@ -180,20 +217,22 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Borrow the operation data without moving it out of the report.
-    fn walk_render(&self) -> WalkRender<'_, 'a> {
-        let Payload::Walk { view, walk, page } = &self.payload;
-        WalkRender {
-            report: self,
-            view,
-            walk,
-            page,
-        }
-    }
-
     /// A paged result can be empty even if the walk found calls.
     pub(super) fn found(&self) -> bool {
-        self.walk_render().found()
+        match &self.payload {
+            Payload::Walk { view, walk, page } => WalkRender {
+                report: self,
+                view,
+                walk,
+                page,
+            }
+            .found(),
+            Payload::Cycles { result, .. } => CycleRender {
+                report: self,
+                result,
+            }
+            .found(),
+        }
     }
 
     /// Dispatch output without changing the operation's coverage verdict.
@@ -202,7 +241,20 @@ impl<'a> Report<'a> {
         out: &mut dyn Write,
         reader: &mut UsageRead<impl FnMut(usize) -> Read>,
     ) -> io::Result<Vec<String>> {
-        self.walk_render().write(out, reader)
+        match &self.payload {
+            Payload::Walk { view, walk, page } => WalkRender {
+                report: self,
+                view,
+                walk,
+                page,
+            }
+            .write(out, reader),
+            Payload::Cycles { json, result } => CycleRender {
+                report: self,
+                result,
+            }
+            .write(out, *json),
+        }
     }
 
     /// Combine omissions from the listing and the build in reason order.
@@ -313,6 +365,232 @@ impl<'a> Report<'a> {
             )
         })
     }
+}
+
+impl CycleRender<'_, '_> {
+    /// Both multi-file groups and singleton cycles qualify as results.
+    fn found(&self) -> bool {
+        !(self.result.groups.is_empty() && self.result.self_imports.is_empty())
+    }
+
+    /// Resolve original candidate indices, not compact resolver vertex IDs.
+    fn path(&self, index: usize) -> io::Result<&Path> {
+        self.report
+            .context
+            .paths
+            .get(index)
+            .copied()
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "cycle path is not a candidate")
+            })
+    }
+
+    /// Each omitted-item marker has its own unit. None changes coverage.
+    fn text(&self, max: usize) -> io::Result<String> {
+        let result = self.result;
+        let groups_listed = result.groups.len().min(MAX_GROUPS_LISTED);
+        let mut footer = String::new();
+        more(
+            &mut footer,
+            result.groups.len() - groups_listed,
+            "group",
+            "groups",
+        );
+        let counts = &result.counts;
+        footer.push_str(&format!(
+            "groups: {}; self-imports: {}\nspecifiers: {} resolved, {} unresolved, {} refused, {} dropped, {} targets not parsed; out_of_scope: {}\ncomplete: {}\n",
+            result.groups.len(), result.self_imports.len(), counts.resolved, counts.unresolved,
+            counts.refused, counts.dropped, counts.target_not_parsed, self.report.graph.out_of_scope,
+            self.report.check.complete,
+        ));
+        let total = groups_listed + result.self_imports.len();
+        // Reserve for the longest possible cut marker, as for walk rows.
+        let reserve = cycle_text_cut(0, total)
+            .map_or(0, |marker| marker.chars().count() + total.ilog10() as usize);
+        let mut chars = footer.chars().count();
+        let mut output = String::new();
+        let mut shown = 0;
+        let groups = result
+            .groups
+            .iter()
+            .take(groups_listed)
+            .map(|group| (group, "group"));
+        let self_imports = result
+            .self_imports
+            .iter()
+            .map(|group| (group, "self-import"));
+        for (group, label) in groups.chain(self_imports) {
+            let block = self.text_group(group, label)?;
+            let next = chars + block.chars().count();
+            let pending_marker = if shown + 1 == total { 0 } else { reserve };
+            if next + pending_marker >= max {
+                break;
+            }
+            output.push_str(&block);
+            chars = next;
+            shown += 1;
+        }
+        if let Some(marker) = cycle_text_cut(shown, total) {
+            output.push_str(&marker);
+        }
+        output.push_str(&footer);
+        Ok(output)
+    }
+
+    /// Keep a group and its listing markers together at the character bound.
+    fn text_group(&self, group: &CycleGroup, label: &str) -> io::Result<String> {
+        let members = group.members.len();
+        let edges = group.pairs.len();
+        let member_unit = counted_form(members == 1, "member", "members");
+        let edge_unit = counted_form(edges == 1, "edge", "edges");
+        let kinds = kind_names(group.kinds).collect::<Vec<_>>().join(", ");
+        let mut text = format!(
+            "{label}: {members} {member_unit}, {edges} {edge_unit}; kinds: {kinds}; load_time: {}\n  members: ",
+            group.load_time,
+        );
+        let shown = members.min(MAX_MEMBERS_LISTED);
+        self.append_paths(&mut text, group.members.iter().take(shown), ", ")?;
+        text.push('\n');
+        more(&mut text, members - shown, "member", "members");
+        let example_edges = group.example.len();
+        let shown = example_edges.min(MAX_EXAMPLE_EDGES_LISTED);
+        let example = group
+            .example
+            .iter()
+            .chain(group.example.first())
+            .take(shown + 1);
+        text.push_str("  example: ");
+        self.append_paths(&mut text, example, " -> ")?;
+        text.push('\n');
+        more(&mut text, example_edges - shown, "edge", "edges");
+        Ok(text)
+    }
+
+    /// Render only the selected indices. The caller chooses the path separator.
+    fn append_paths<'i>(
+        &self,
+        text: &mut String,
+        indices: impl Iterator<Item = &'i usize>,
+        separator: &str,
+    ) -> io::Result<()> {
+        for (n, &index) in indices.enumerate() {
+            if n != 0 {
+                text.push_str(separator);
+            }
+            text.push_str(&quote_path(self.path(index)?));
+        }
+        Ok(())
+    }
+
+    /// Stream groups in resolver order, without the text listing bounds.
+    fn write_json(&self, out: &mut dyn Write, notices: &[String]) -> io::Result<()> {
+        out.write_all(b"{\"groups\":[")?;
+        self.write_groups(out, &self.result.groups)?;
+        out.write_all(b"],\"self_imports\":[")?;
+        self.write_groups(out, &self.result.self_imports)?;
+        out.write_all(b"],")?;
+        let counts = &self.result.counts;
+        let mut envelope = self.report.shared_envelope("cycles", 0, notices, None);
+        envelope["counts"] = json!({
+            "resolved": counts.resolved, "unresolved": counts.unresolved,
+            "refused": counts.refused, "dropped": counts.dropped,
+            "target_not_parsed": counts.target_not_parsed, "pairs": counts.pairs,
+            "vertices": counts.vertices, "out_of_scope": self.report.graph.out_of_scope,
+        });
+        let suffix = envelope.to_string();
+        writeln!(out, "{}", suffix.trim_start_matches('{'))
+    }
+
+    /// Keep endpoint fields as path strings. The group flag covers all of them
+    /// because examples and pair endpoints are subsets of its members.
+    fn write_groups(&self, out: &mut dyn Write, groups: &[CycleGroup]) -> io::Result<()> {
+        for (n, group) in groups.iter().enumerate() {
+            if n != 0 {
+                out.write_all(b",")?;
+            }
+            let members = group
+                .members
+                .iter()
+                .map(|&i| self.path(i))
+                .collect::<io::Result<Vec<_>>>()?;
+            let pairs = group.pairs.iter().map(|pair| -> io::Result<_> {
+                Ok(json!({
+                    "from": quote_path(self.path(pair.from)?), "to": quote_path(self.path(pair.to)?),
+                    "kinds": kind_names(pair.kinds).collect::<Vec<_>>(),
+                }))
+            }).collect::<io::Result<Vec<_>>>()?;
+            let example = group
+                .example
+                .iter()
+                .map(|&i| self.path(i).map(quote_path))
+                .collect::<io::Result<Vec<_>>>()?;
+            serde_json::to_writer(
+                &mut *out,
+                &json!({
+                    "members": members.iter().map(|path| quote_path(path)).collect::<Vec<_>>(),
+                    "member_count": members.len(), "pairs": pairs, "edge_count": pairs.len(),
+                    "example": example, "example_edges": example.len(),
+                    "kinds": kind_names(group.kinds).collect::<Vec<_>>(), "load_time": group.load_time,
+                    "path_lossy": members.iter().any(|path| path.to_str().is_none()),
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Match the graph notice order. A dropped long specifier can make the
+    /// answer incomplete even when no file needed a class A re-read.
+    fn notices(&self) -> Vec<String> {
+        let report = self.report;
+        let mut counts = report.coverage_counts();
+        if self.result.counts.dropped > 0 {
+            let n = self.result.counts.dropped;
+            let unit = counted_form(n == 1, "specifier", "specifiers");
+            counts.push(format!("{n} long {unit} dropped"));
+        }
+        let mut notices = report.shared_notices(report.coverage_marker(&counts));
+        if !self.found() && report.check.complete {
+            let files = report.graph.files.len();
+            let unit = counted_form(files == 1, "file", "files");
+            notices.push(format!("no import cycle in {files} parsed {unit}"));
+        }
+        notices
+    }
+
+    /// Cycles output does not read any usage lines.
+    fn write(&self, out: &mut dyn Write, json: bool) -> io::Result<Vec<String>> {
+        let notices = self.notices();
+        if json {
+            self.write_json(out, &notices)?;
+        } else {
+            out.write_all(self.text(MAX_STDOUT_CHARS)?.as_bytes())?;
+        }
+        Ok(notices)
+    }
+}
+
+/// Give the number left out by one listing bound, not by the character bound.
+fn more(out: &mut String, omitted: usize, singular: &str, plural: &str) {
+    if omitted > 0 {
+        let unit = counted_form(omitted == 1, singular, plural);
+        out.push_str(&format!("  {omitted} more {unit}\n"));
+    }
+}
+
+/// A block is a multi-file group or a self-import, with its own labels.
+fn cycle_text_cut(shown: usize, total: usize) -> Option<String> {
+    text_cut(shown, total, "cycle blocks", "use --json for all cycles")
+}
+
+/// Fix the public kind labels independently of Rust's enum spelling.
+fn kind_names(kinds: Kinds) -> impl Iterator<Item = &'static str> {
+    kinds.iter().map(|kind| match kind {
+        SpecifierKind::Value => "value",
+        SpecifierKind::Type => "type",
+        SpecifierKind::Load => "load",
+        SpecifierKind::TypeChecking => "type_checking",
+        SpecifierKind::Local => "local",
+    })
 }
 
 impl WalkRender<'_, '_> {
