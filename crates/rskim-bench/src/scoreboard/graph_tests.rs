@@ -524,6 +524,72 @@ fn impact_parser_requires_entry_status_and_all_graded_fields() {
     assert!(parse(&bad).is_err());
 }
 
+pub(super) const CYCLES_ENTRY: &str = r#"
+[[graph]]
+id = "skim-G96"
+op = "cycles"
+complete = true
+exit = 0
+group_count = 1
+self_imports = []
+cycles = [["a.ts", "b.ts", "a.ts"]]
+groups = [
+    { members = ["a.ts", "b.ts", "c.ts"], load_time = false, pairs = [
+        { from = "a.ts", to = "b.ts", kinds = ["type", "value"] },
+        { from = "a.ts", to = "c.ts", kinds = ["value"] },
+        { from = "b.ts", to = "a.ts", kinds = ["type"] },
+        { from = "c.ts", to = "a.ts", kinds = ["type"] },
+    ] },
+]
+"#;
+
+#[test]
+fn cycles_golden_parser_reads_the_frozen_shape_and_rejects_bad_fields() {
+    let golden_file = golden(CYCLES_ENTRY).unwrap();
+    let entry = &golden_file.graphs[0];
+    super::graph::validate_entry(entry).unwrap();
+    assert!(entry.complete);
+    assert_eq!(entry.exit, 0);
+    assert_eq!(entry.op().as_str(), "cycles");
+    for bad in [
+        CYCLES_ENTRY.replace("exit = 0", "exit = 0\nquery = 'target'"),
+        CYCLES_ENTRY.replace("complete = true", "complete = 'true'"),
+        CYCLES_ENTRY.replace("complete = true\n", ""),
+        CYCLES_ENTRY.replace("exit = 0\n", ""),
+        CYCLES_ENTRY.replace("exit = 0", "exit = 0\nunexpected = 1"),
+        CYCLES_ENTRY.replace("load_time = false", "load_time = false, complete = true"),
+        CYCLES_ENTRY.replace("load_time = false", "load_time = false, exit = 0"),
+        CYCLES_ENTRY.replace("load_time = false, ", ""),
+        CYCLES_ENTRY.replace("from = \"a.ts\"", "unknown = true, from = \"a.ts\""),
+    ] {
+        assert!(
+            golden(&bad).and_then(|g| super::metrics::plan(&g)).is_err(),
+            "{bad}"
+        );
+    }
+    for source in [GRAPH_ENTRY, PATH_ENTRY, IMPACT_ENTRY, IMPACT_PATH_ENTRY] {
+        let missing_query = source
+            .lines()
+            .filter(|line| !line.starts_with("query ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            golden(&missing_query)
+                .and_then(|g| super::metrics::plan(&g))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn cycles_argv_has_no_query_or_separator() {
+    let golden = golden(CYCLES_ENTRY).unwrap();
+    assert_eq!(
+        super::runner::graph_args(std::path::Path::new("/c"), &golden.graphs[0]),
+        ["graph", "cycles", "--root", "/c", "--json"]
+    );
+}
+
 #[test]
 fn impact_argv_and_hard_check_dispatch_match_the_entry() {
     use super::{metrics::plan, runner::graph_args};

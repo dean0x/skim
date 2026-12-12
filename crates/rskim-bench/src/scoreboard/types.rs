@@ -561,11 +561,13 @@ pub enum EntryKind {
     GraphImpact,
     /// `[[graph]]` with `op = "impact"` and PATH mode.
     GraphImpactPath,
+    /// `[[graph]]` with `op = "cycles"`.
+    GraphCycles,
 }
 
 impl EntryKind {
     pub(crate) fn is_graph(self) -> bool {
-        matches!(self, Self::Graph | Self::GraphPath) || self.is_impact()
+        matches!(self, Self::Graph | Self::GraphPath | Self::GraphCycles) || self.is_impact()
     }
 
     fn is_impact(self) -> bool {

@@ -380,7 +380,7 @@ pub fn plan(golden: &GoldenFile) -> anyhow::Result<Vec<PlannedQuery>> {
         out.push(frozen_entry(
             &e.id,
             e.kind(),
-            &e.query,
+            e.query.as_deref().unwrap_or_default(),
             Vec::new(),
             Oracle::Graph(e.clone()),
         ));

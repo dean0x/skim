@@ -22,7 +22,7 @@ use super::universe::{LEFT_OUT_REASONS, TextUniverse};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GraphEntry {
     pub id: String,
-    pub query: String,
+    pub query: Option<String>,
     pub complete: bool,
     pub exit: i32,
     #[serde(flatten)]
@@ -52,6 +52,40 @@ pub enum GraphAnswer {
         files: BTreeMap<String, FileKind>,
         callers: Vec<EdgeKey>,
     },
+    Cycles {
+        groups: Vec<FrozenCycleGroup>,
+        /// Closed examples, with the first path repeated at the end.
+        cycles: Vec<Vec<String>>,
+        group_count: usize,
+        self_imports: Vec<FrozenCycleGroup>,
+    },
+}
+
+/// Whole-group evidence. Keep pair records separate from the example.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenCycleGroup {
+    members: Vec<String>,
+    pairs: Vec<CyclePair>,
+    load_time: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CyclePair {
+    from: String,
+    to: String,
+    kinds: Vec<CycleKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CycleKind {
+    Type,
+    Value,
+    Load,
+    TypeChecking,
+    Local,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -68,6 +102,7 @@ impl GraphEntry {
             GraphAnswer::Callers { .. } => GraphOp::Callers,
             GraphAnswer::Path { .. } => GraphOp::Path,
             GraphAnswer::Impact { .. } => GraphOp::Impact,
+            GraphAnswer::Cycles { .. } => GraphOp::Cycles,
         }
     }
 
@@ -75,6 +110,7 @@ impl GraphEntry {
         match self.answer {
             GraphAnswer::Callers { .. } => EntryKind::Graph,
             GraphAnswer::Path { .. } => EntryKind::GraphPath,
+            GraphAnswer::Cycles { .. } => EntryKind::GraphCycles,
             GraphAnswer::Impact { mode, .. } => match mode {
                 ImpactMode::Name => EntryKind::GraphImpact,
                 ImpactMode::Path => EntryKind::GraphImpactPath,
@@ -89,6 +125,7 @@ pub enum GraphOp {
     Callers,
     Path,
     Impact,
+    Cycles,
 }
 
 impl GraphOp {
@@ -97,6 +134,7 @@ impl GraphOp {
             Self::Callers => "callers",
             Self::Path => "path",
             Self::Impact => "impact",
+            Self::Cycles => "cycles",
         }
     }
 }
@@ -388,7 +426,10 @@ impl LayerTarget {
                     mode: ImpactMode::Path,
                     ..
                 },
-            ) => path == &impact_path_echo(impact_path(&entry.query)),
+            ) => entry
+                .query
+                .as_deref()
+                .is_some_and(|query| path == &impact_path_echo(impact_path(query))),
             (
                 Self::Name { name },
                 GraphAnswer::Callers { .. }
@@ -396,7 +437,7 @@ impl LayerTarget {
                     mode: ImpactMode::Name,
                     ..
                 },
-            ) => name == &entry.query,
+            ) => entry.query.as_ref() == Some(name),
             _ => false,
         }
     }
@@ -530,14 +571,34 @@ fn impact_path_echo(path: &str) -> Cow<'_, str> {
 pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
     static NAME: LazyLock<Result<regex::Regex, regex::Error>> =
         LazyLock::new(|| regex::Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$"));
+    if let GraphAnswer::Cycles {
+        groups,
+        group_count,
+        self_imports,
+        ..
+    } = &entry.answer
+    {
+        anyhow::ensure!(entry.query.is_none(), "cycles must not have a query");
+        anyhow::ensure!(
+            groups.len() == *group_count,
+            "cycles group count does not match its groups"
+        );
+        let empty = groups.is_empty() && self_imports.is_empty();
+        anyhow::ensure!(
+            entry.exit == i32::from(empty),
+            "graph exit does not match its frozen answer"
+        );
+        return Ok(());
+    }
+    let query = entry.query.as_deref().context("graph query is required")?;
     let name = NAME.as_ref().context("invalid graph identifier rule")?;
+
     let valid_name = |value: &str| value.len() <= 256 && name.is_match(value);
     if let GraphAnswer::Impact {
         mode: ImpactMode::Path,
         ..
     } = entry.answer
     {
-        let query = &entry.query;
         anyhow::ensure!(
             query.len() <= MAX_IMPACT_PATH_BYTES
                 && (query.starts_with("./") || !name.is_match(query))
@@ -546,7 +607,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
         );
     } else {
         anyhow::ensure!(
-            valid_name(&entry.query),
+            valid_name(query),
             "graph query is not a bounded bare identifier"
         );
     }
@@ -561,7 +622,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                 validate_edge(edge, *depth, &valid_name)?;
                 let key = &edge.key;
                 anyhow::ensure!(
-                    key.hop != 1 || key.callee == entry.query,
+                    key.hop != 1 || key.callee == query,
                     "first-hop edge does not call the graph query"
                 );
                 anyhow::ensure!(
@@ -573,10 +634,10 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
         }
         GraphAnswer::Path { target, chains } => {
             anyhow::ensure!(
-                valid_name(target) && *target != entry.query,
+                valid_name(target) && target != query,
                 "invalid graph path target"
             );
-            validate_chains(chains, &entry.query, target, &valid_name)?;
+            validate_chains(chains, query, target, &valid_name)?;
             chains.is_empty()
         }
         GraphAnswer::Impact {
@@ -604,7 +665,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                         && valid_name(&site.name)
                         && files.contains_key(&site.path)
                         && if site.hop == 1 {
-                            *mode == ImpactMode::Path || site.name == entry.query
+                            *mode == ImpactMode::Path || site.name == query
                         } else {
                             site.role == ImpactRole::Call
                         },
@@ -628,7 +689,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                         && key.line > 0
                         && valid_name(&key.callee)
                         && files.contains_key(&key.path)
-                        && (key.hop != 1 || *mode == ImpactMode::Path || key.callee == entry.query)
+                        && (key.hop != 1 || *mode == ImpactMode::Path || key.callee == query)
                         && keys.insert(key),
                     "invalid or duplicate frozen impact caller: {:?}",
                     key.impact_coord()
@@ -641,6 +702,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
             );
             empty
         }
+        GraphAnswer::Cycles { .. } => anyhow::bail!("expected a graph query"),
     };
     anyhow::ensure!(
         entry.exit == i32::from(empty),
@@ -759,7 +821,8 @@ pub(crate) fn check_integrity(
                 .map(FrozenImpactSite::coord)
                 .chain(callers.iter().map(EdgeKey::impact_coord));
             if *mode == ImpactMode::Path {
-                check_impact_path(text, impact_path(&entry.query), coords.clone())?;
+                let query = entry.query.as_deref().context("impact query is required")?;
+                check_impact_path(text, impact_path(query), coords.clone())?;
             }
             let roles = pinned_roles(text, coords)?;
             for path in files.keys() {
@@ -801,6 +864,7 @@ pub(crate) fn check_integrity(
             }
             Ok(())
         }
+        GraphAnswer::Cycles { .. } => Ok(()),
     }
 }
 
@@ -1164,7 +1228,7 @@ fn path_valid(
     page: &PathPage,
     text: &TextUniverse,
 ) -> CheckOutcome {
-    if page.query.from != entry.query
+    if Some(&page.query.from) != entry.query.as_ref()
         || page.query.to != target
         || page.query.max_depth != MAX_DEPTH
     {
