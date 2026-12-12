@@ -226,7 +226,7 @@ fn execute(
         )
     });
     let timer = debug_times();
-    let report = render::Report::new(
+    let report = render::Report::for_walk(
         view,
         &graph,
         walk,
