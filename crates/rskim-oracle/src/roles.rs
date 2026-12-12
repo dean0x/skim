@@ -443,6 +443,7 @@ enum Role {
     Holder,
     Import,
     Ref,
+    Specifier,
 }
 
 impl Role {
@@ -454,6 +455,7 @@ impl Role {
             Role::Holder => "holder",
             Role::Import => "import",
             Role::Ref => "ref",
+            Role::Specifier => "specifier",
         }
     }
 
@@ -468,6 +470,7 @@ impl Role {
             (Role::Holder, "holder.outside_block") => Some(Capture::HolderOutsideBlock),
             (Role::Import, "import") => Some(Capture::ImportNode),
             (Role::Ref, "ref") => Some(Capture::Ref),
+            (Role::Specifier, "spec") => Some(Capture::Specifier),
             _ => None,
         }
     }
@@ -480,6 +483,7 @@ impl Role {
             Role::Holder => "holder",
             Role::Import => "import",
             Role::Ref => "ref",
+            Role::Specifier => "spec",
         }
     }
 }
@@ -501,6 +505,8 @@ enum Capture {
     ImportNode,
     /// An identifier-kind candidate for a reference site.
     Ref,
+    /// A static module specifier or Python imported name.
+    Specifier,
 }
 
 impl Capture {
@@ -574,6 +580,10 @@ const ROLE_QUERIES: &[RoleQuery] = &[
     role_query!(Ref, "ref", Rust, "rust"),
     role_query!(Ref, "ref", Tsx, "tsx"),
     role_query!(Ref, "ref", TypeScript, "typescript"),
+    role_query!(Specifier, "specifier", JavaScript, "javascript"),
+    role_query!(Specifier, "specifier", Python, "python"),
+    role_query!(Specifier, "specifier", Tsx, "tsx"),
+    role_query!(Specifier, "specifier", TypeScript, "typescript"),
 ];
 
 /// Node kind a `variable_declarator` must not sit inside to be a definition.
