@@ -927,3 +927,13 @@ sites = [
 ]
 files = { "crates/rskim-core/src/lib.rs" = "source", "crates/rskim-core/src/transform/truncate.rs" = "source", "crates/rskim/src/analytics/mod.rs" = "source", "crates/rskim/src/cascade.rs" = "source", "crates/rskim/src/cmd/discover.rs" = "source", "crates/rskim/src/cmd/search/index_tests.rs" = "test", "crates/rskim/src/cmd/search/walk_tests.rs" = "test", "crates/rskim/src/cmd/stats.rs" = "source", "crates/rskim/src/cmd/test/cypress.rs" = "test", "crates/rskim/src/cmd/test/playwright.rs" = "test", "crates/rskim/src/output/canonical.rs" = "source", "crates/rskim/src/output/mod.rs" = "source", "crates/rskim/src/process.rs" = "source" }
 callers = []
+
+[[graph]]
+id = "skim-G15"
+op = "cycles"
+complete = true
+exit = 1
+group_count = 0
+self_imports = []
+cycles = []
+groups = []

@@ -25,12 +25,27 @@ pub(super) const IMPACT_PATH_RULE: &str = concat!(
     "or PATH changes or leaves the universe between the seed read and the graph read."
 );
 
+/// State which omissions can change the cycles coverage verdict.
+pub(super) const CYCLES_COMPLETE_RULE: &str = concat!(
+    "complete is false when an admitted TypeScript, JavaScript or Python file was not parsed, or has a syntax error, and a contained re-read of that file finds the whole word import or export; or when a specifier or edge bound hides an edge, or a specifier above 256 bytes is dropped. ",
+    "A failed re-read, a file that is now left out, a re-read above its byte bound, an overlap candidate cap, or a matcher that does not compile counts as a match. ",
+    "Specifiers that the resolver does not resolve, the import forms it does not read, universe left-out files and code files of other languages are outside complete."
+);
+
 #[derive(Debug)]
 pub(super) enum Action<'a> {
     Help,
     Callers(CallerFlags<'a>),
     Impact(ImpactFlags<'a>),
     Path(PathFlags<'a>),
+    Cycles(CyclesFlags<'a>),
+}
+
+/// Cycles accepts no name or walk controls.
+#[derive(Debug)]
+pub(super) struct CyclesFlags<'a> {
+    pub(super) root: Option<&'a Path>,
+    pub(super) json: bool,
 }
 
 #[derive(Debug)]
@@ -72,6 +87,18 @@ enum Operation {
     Callers,
     Impact,
     Path,
+    Cycles,
+}
+
+impl Operation {
+    /// Path and cycles return fixed results instead of configurable pages.
+    fn fixed_result(self) -> Option<&'static str> {
+        match self {
+            Self::Callers | Self::Impact => None,
+            Self::Path => Some("path"),
+            Self::Cycles => Some("cycles"),
+        }
+    }
 }
 
 pub(super) fn parse_flags(args: &[String]) -> Result<Action<'_>, UsageError> {
@@ -83,6 +110,7 @@ pub(super) fn parse_flags(args: &[String]) -> Result<Action<'_>, UsageError> {
         "callers" => parse_query(Operation::Callers, rest),
         "impact" => parse_query(Operation::Impact, rest),
         "path" => parse_query(Operation::Path, rest),
+        "cycles" => parse_query(Operation::Cycles, rest),
         _ => Err(UsageError::new("unknown operation; run skim graph --help")),
     }
 }
@@ -101,6 +129,9 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
     while let Some(arg) = args.next() {
         if !flags_open || !arg.starts_with('-') {
             match (op, first, second) {
+                (Operation::Cycles, _, _) => {
+                    return Err(UsageError::new("cycles takes no positional arguments"));
+                }
                 (Operation::Impact, None, _) => first = Some(arg),
                 (_, None, _) => first = Some(parse_name(arg)?),
                 (Operation::Callers, _, _) => {
@@ -132,8 +163,8 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
                 };
                 // Each bound fits the destination integer type.
                 match flag {
-                    "--depth" | "--limit" | "--offset" if op == Operation::Path => {
-                        return Err(UsageError::new(format!("{flag} does not apply to path")));
+                    "--depth" | "--limit" | "--offset" if let Some(op) = op.fixed_result() => {
+                        return Err(UsageError::new(format!("{flag} does not apply to {op}")));
                     }
                     "--depth" => {
                         depth = parse_number(flag, value()?, 1, MAX_DEPTH as u64)? as usize
@@ -156,6 +187,7 @@ fn parse_query(op: Operation, args: &[String]) -> Result<Action<'_>, UsageError>
         }
     }
     match op {
+        Operation::Cycles => Ok(Action::Cycles(CyclesFlags { root, json })),
         Operation::Callers => Ok(Action::Callers(CallerFlags {
             name: first.ok_or_else(|| UsageError::new("callers needs one NAME"))?,
             depth,
@@ -225,12 +257,13 @@ pub(super) fn help_text() -> String {
     let max_offset = u32::MAX;
     format!(
         "\
-skim graph — Find calls and uses by name
+skim graph — Find calls, uses and import cycles
 
 USAGE:
     skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
     skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
     skim graph path A B [--json] [--root DIR]
+    skim graph cycles [--json] [--root DIR]
     skim graph -h | --help
 
 OPERATIONS:
@@ -238,6 +271,7 @@ OPERATIONS:
     impact NAME   List calls, references and imports of NAME.
     path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
                   Ties go to the first sequence of (path, line) pairs from A. Skim counts up to {MAX_CHAINS_COUNTED} shortest chains in total.
+    cycles        List static import cycles in TypeScript, JavaScript and Python.
 
 FLAGS (--depth, --limit and --offset apply only to callers and impact):
     --depth N     Walk 1 to {MAX_DEPTH} hops (default {DEFAULT_DEPTH}).
@@ -250,7 +284,7 @@ FLAGS (--depth, --limit and --offset apply only to callers and impact):
 
 NAME is a bare identifier of at most {MAX_NAME_BYTES} bytes. Omit ! for macro names.
 Constructor calls (new, object creation) count as calls.
-A call between files is name_only. Skim does not resolve imports or types.
+A call between files is name_only. The call and use walks do not resolve imports or types.
 Skim skips qualified C++ calls such as ns::f() and template calls such as f<int>().
 Skim also skips scoped Java constructors such as new a.B() and C# generic calls such as F<int>().
 These forms are outside complete.
@@ -285,9 +319,31 @@ A re-read checks at most {MAX_REREAD_CANDIDATES_PER_FILE} overlap candidates per
 Above that bound, Skim counts the file as a match and reports the file count.
 File counts that do not balance also make complete false.
 
+CYCLES:
+    cycles prints paths only. It does not print import specifiers or source lines.
+    An edge joins parsed files of the same language family inside the root.
+    TypeScript and JavaScript resolve ./ and ../ imports and re-exports, including
+    side-effect imports, export * as and TypeScript import x = require().
+    Skim tries the literal path, extension swaps, file suffixes, then index files.
+    A statement-level type token gives type. Inline {{ type X }} stays value.
+    Bare specifiers, tsconfig paths and package exports do not resolve.
+    require() and dynamic import() give no edge.
+    Python resolves import and from statements. Skim tries modules before packages
+    and .py before .pyi. Absolute imports can also resolve under src/.
+    Relative dots start at the importer's folder. No probe goes above the root.
+    from pkg import name resolves the module only. from . import name tries the
+    submodule first, then the package. No implicit parent package edges exist.
+    importlib, __import__, exec, string imports and from __future__ give no edge.
+    Python imports in function bodies are local. In the true branch of an if with
+    TYPE_CHECKING or X.TYPE_CHECKING, they are type_checking unless local applies.
+    An elif or else branch restores the outer kind. Other imports give load.
+    Other guard forms do not give type_checking. A try or class adds no guard.
+    load_time is true if value and load edges alone form a cycle in the group.
+    {CYCLES_COMPLETE_RULE}
+
 EXIT CODES:
-    0    Found a call, chain or use, or showed help.
-    1    No call, chain or use found. Check complete.
+    0    Found a call, chain, use or import cycle, or showed help.
+    1    No call, chain, use or import cycle found. Check complete.
     2    Usage error, invalid root, unreadable repository, or Skim cannot write the result.
     141  The stdout pipe closed (Unix)."
     )

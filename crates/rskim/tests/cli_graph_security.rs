@@ -1,4 +1,4 @@
-//! Trust-boundary contracts for `skim graph callers` and `skim graph path`.
+//! Trust-boundary contracts for `skim graph`.
 
 mod common;
 
@@ -13,10 +13,29 @@ const EDGE: &str = "ok.rs:1: [caller] (name_only) fn caller() { target(); }";
 const QUERY: &[&str] = &["callers", "target", "--json"];
 const PATH_QUERY: &[&str] = &["path", "caller", "target", "--json"];
 const PATH_TEXT: &[&str] = &["path", "caller", "target"];
+const CYCLE_A: &str = "import './b';\n";
+const CYCLE_B: &str = "import './a';\n";
+const CYCLES_TEXT: &[&str] = &["cycles"];
+const CYCLES_JSON: &[&str] = &["cycles", "--json"];
+const CYCLES_FOUND: &str = "group: 2 members, 2 edges; kinds: value; load_time: true\n\
+                            \x20 members: a.ts, b.ts\n\
+                            \x20 example: a.ts -> b.ts -> a.ts\n\
+                            groups: 1; self-imports: 0\n\
+                            specifiers: 2 resolved, 0 unresolved, 0 refused, 0 dropped, 0 targets not parsed; out_of_scope: 0\n\
+                            complete: true\n";
 const PATH_FOUND: &str = "path: rust fn caller -> target (1 hop, name_only)\n\
                           ok.rs:1: [caller] (name_only) fn caller() { target(); }\n\
                           other shortest chains: 0\n\
                           complete: true\n";
+
+/// Check the two-file group that `CYCLE_A` and `CYCLE_B` make.
+fn assert_cycles_found(args: &[&str], run: &Run) {
+    if args == CYCLES_JSON {
+        assert_eq!(run.json(0)["groups"][0]["members"], json!(["a.ts", "b.ts"]));
+    } else {
+        assert_eq!(run.stdout, CYCLES_FOUND);
+    }
+}
 
 fn assert_caller_path(value: &Value) {
     let chain = value["chain"].as_array().unwrap();
@@ -632,8 +651,13 @@ fn marker_stub(dir: &Path, name: &str) {
 
 #[cfg(unix)]
 fn checked_marker_stubs(bin: &Path) {
+    checked_stubs(bin, &["git", "graph"]);
+}
+
+#[cfg(unix)]
+fn checked_stubs(bin: &Path, names: &[&str]) {
     fs::create_dir(bin).unwrap();
-    for name in ["git", "graph"] {
+    for name in names {
         marker_stub(bin, name);
         let check = std::process::Command::new(bin.join(name))
             .env("GRAPH_PROBE_DIR", bin)
@@ -768,14 +792,7 @@ fn graph_does_not_write_files_or_record_analytics() {
     let read = finish(analytics().arg("ok.rs"));
     assert_eq!(read.code, 0, "{read:?}");
     assert!(read.stdout.contains("fn caller()"), "{read:?}");
-    let rows = || {
-        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM token_savings", [], |row| {
-                row.get::<_, usize>(0)
-            })
-            .unwrap()
-    };
+    let rows = || analytics_rows(&db);
     let before_rows = rows();
     assert!(before_rows > 0, "the control run did not enable analytics");
     #[cfg(unix)]
@@ -807,6 +824,44 @@ fn graph_does_not_write_files_or_record_analytics() {
         }
         assert_eq!(snapshot(), before, "{args:?}");
         assert_eq!(rows(), before_rows, "{args:?}");
+    }
+}
+
+fn analytics_rows(db: &Path) -> usize {
+    rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM token_savings", [], |row| {
+            row.get::<_, usize>(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn cycles_do_not_write_files_or_record_analytics() {
+    let repo = SearchRepo::new();
+    repo.write("a.ts", CYCLE_A);
+    repo.write("b.ts", CYCLE_B);
+    repo.track_all();
+    let db = repo.home().join("analytics.db");
+    let analytics = || {
+        let mut cmd = repo.skim();
+        cmd.env_remove("SKIM_DISABLE_ANALYTICS")
+            .env("SKIM_ANALYTICS_DB", &db);
+        cmd
+    };
+    let read = finish(analytics().arg("a.ts"));
+    assert_eq!(read.code, 0, "{read:?}");
+    let before_rows = analytics_rows(&db);
+    assert!(before_rows > 0, "the control run did not enable analytics");
+    let snapshot = || [tree(repo.root()), tree(repo.home())];
+    let before = snapshot();
+    for args in [CYCLES_TEXT, CYCLES_JSON] {
+        let run = finish(analytics().arg("graph").args(args));
+        assert_eq!(run.code, 0, "{args:?}: {run:?}");
+        assert_eq!(run.stderr, "", "{args:?}");
+        assert_cycles_found(args, &run);
+        assert_eq!(snapshot(), before, "{args:?}");
+        assert_eq!(analytics_rows(&db), before_rows, "{args:?}");
     }
 }
 
@@ -910,4 +965,161 @@ fn tracked_hidden_and_key_named_code_files_are_listed() {
             "Skim includes tracked hidden and secret-bearing files. Their lines can print."
         )
     );
+}
+
+/// Programs that a dependency-graph command could start instead of reading files.
+#[cfg(unix)]
+const CYCLES_STUBS: &[&str] = &["git", "graph", "node", "npx", "python3", "madge"];
+
+#[cfg(unix)]
+#[test]
+fn cycles_use_no_external_program_even_with_passthrough() {
+    let repo = SearchRepo::new();
+    repo.write("a.ts", CYCLE_A);
+    repo.write("b.ts", CYCLE_B);
+    repo.track_all();
+    let bin = repo.home().join("stubs");
+    checked_stubs(&bin, CYCLES_STUBS);
+    for (pass, prefix, args) in [
+        ("0", &[][..], CYCLES_TEXT),
+        ("0", &[][..], CYCLES_JSON),
+        ("1", &[][..], CYCLES_TEXT),
+        ("1", &[][..], CYCLES_JSON),
+        ("0", &["--passthrough"][..], CYCLES_TEXT),
+        ("0", &["--passthrough"][..], CYCLES_JSON),
+    ] {
+        let run = finish(
+            repo.skim()
+                .env("PATH", common::stub_path(&bin))
+                .env("GRAPH_PROBE_DIR", &bin)
+                .env("SKIM_PASSTHROUGH", pass)
+                .args(prefix)
+                .arg("graph")
+                .args(args),
+        );
+        assert_eq!(run.code, 0, "{pass} {prefix:?} {args:?}: {run:?}");
+        assert_eq!(run.stderr, "", "{pass} {prefix:?} {args:?}");
+        assert_cycles_found(args, &run);
+        for name in CYCLES_STUBS {
+            let marker = format!("{name}.ran");
+            assert!(!bin.join(&marker).exists(), "{args:?} ran {marker}");
+        }
+    }
+}
+
+#[test]
+fn cycles_escape_bidi_in_file_names_and_never_print_a_control_specifier() {
+    let repo = SearchRepo::new();
+    // `a.ts` names three files by specifier: `esc.ts` carries an ESC in its
+    // name and can only be reached by a specifier that holds an ESC, which is
+    // refused; the file with the bidi mark in its name has a valid specifier.
+    let esc = "esc\u{1b}[2J";
+    let bidi = "a\u{202e}z";
+    repo.write(
+        "a.ts",
+        format!("import './b';\nimport './{esc}';\nimport './\u{202e}gone';\nimport './{bidi}';\n"),
+    );
+    repo.write("b.ts", CYCLE_B);
+    repo.write(
+        &format!("{esc}.ts"),
+        "import './a';\nimport './a';\nimport './b';\nimport './bi';\nimport './a\u{202e}z';\n",
+    );
+    repo.write(&format!("{bidi}.ts"), "import './bi';\n");
+    repo.write("bi.ts", format!("import './{bidi}';\n"));
+    let quoted = r#""a\342\200\256z.ts""#;
+
+    let run = repo.graph(CYCLES_TEXT);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "group: 2 members, 2 edges; kinds: value; load_time: true\n  members: a.ts, b.ts\n  example: a.ts -> b.ts -> a.ts\n\
+             group: 2 members, 2 edges; kinds: value; load_time: true\n  members: {quoted}, bi.ts\n  example: {quoted} -> bi.ts -> {quoted}\n\
+             groups: 2; self-imports: 0\n\
+             specifiers: 10 resolved, 1 unresolved, 1 refused, 0 dropped, 0 targets not parsed; out_of_scope: 0\n\
+             complete: true\n"
+        )
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stderr, "");
+
+    let run = repo.graph(CYCLES_JSON);
+    let value = run.json(0);
+    assert_eq!(run.stderr, "");
+    assert_eq!(value["groups"][0]["members"], json!(["a.ts", "b.ts"]));
+    assert_eq!(value["groups"][1]["members"], json!([quoted, "bi.ts"]));
+    assert_eq!(
+        value["groups"][1]["pairs"][0],
+        json!({"from": quoted, "to": "bi.ts", "kinds": ["value"]})
+    );
+    assert_eq!(value["groups"][1]["example"], json!([quoted, "bi.ts"]));
+    assert_eq!(value["groups"][1]["path_lossy"], false);
+    assert_eq!(value["counts"]["refused"], 1);
+    assert_eq!(value["counts"]["unresolved"], 1);
+
+    // The debug line names the file that has the most rows, quoted.
+    let debug = repo
+        .std_graph_command(CYCLES_TEXT)
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+    let debug = String::from_utf8(debug.stderr).unwrap();
+    assert!(
+        debug.contains(r#"specifier_rows_extracted_max_path="\"esc\\033[2J.ts\"""#),
+        "{debug}"
+    );
+    for page in [&run.stdout, &debug] {
+        assert!(!page.contains('\u{1b}'), "{page}");
+        assert!(!page.contains('\u{202e}'), "{page}");
+    }
+}
+
+#[test]
+fn cycles_print_no_specifier_text_only_the_counts() {
+    let repo = SearchRepo::new();
+    let long = format!("./SENTINEL_{}", "L".repeat(260));
+    repo.write(
+        "a.ts",
+        format!(
+            "import './b';\nimport './no_SENTINEL_unresolved';\nimport '../SENTINEL_above_root';\n\
+             import 'SENTINEL_bare';\nimport 'node:SENTINEL_colon';\nimport '/SENTINEL_absolute';\n\
+             import './SENTINEL\ttab';\nimport '{long}';\n"
+        ),
+    );
+    repo.write("b.ts", CYCLE_B);
+    repo.write(
+        "p.py",
+        "import q\nimport SENTINEL_pymod\nfrom .SENTINEL_rel import y\n",
+    );
+    repo.write("q.py", "import p\n");
+    let counts = "specifiers: 4 resolved, 5 unresolved, 3 refused, 1 dropped, 0 targets not parsed; out_of_scope: 0\n";
+    let notice =
+        "coverage: complete false; 1 long specifier dropped — use --root to narrow the graph";
+
+    let text = repo.graph(CYCLES_TEXT);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(text.stdout.contains(counts), "{text:?}");
+    assert!(text.stdout.ends_with("complete: false\n"), "{text:?}");
+    assert_eq!(text.stderr, format!("skim graph: {notice}\n"));
+    let json = repo.graph(CYCLES_JSON);
+    let value = json.json(0);
+    assert_eq!(value["counts"]["resolved"], 4);
+    assert_eq!(value["counts"]["unresolved"], 5);
+    assert_eq!(value["counts"]["refused"], 3);
+    assert_eq!(value["counts"]["dropped"], 1);
+    assert_eq!(value["notices"], json!([notice]));
+    let debug = repo
+        .std_graph_command(CYCLES_TEXT)
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+    let debug = String::from_utf8(debug.stderr).unwrap();
+    for page in [
+        &text.stdout,
+        &text.stderr,
+        &json.stdout,
+        &json.stderr,
+        &debug,
+    ] {
+        assert!(!page.contains("SENTINEL"), "{page}");
+    }
 }

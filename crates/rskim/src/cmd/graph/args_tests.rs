@@ -240,6 +240,10 @@ fn graph_docs_keep_the_exact_complete_rule() {
             text.contains(IMPACT_PATH_RULE),
             "{path} changed IMPACT_PATH_RULE"
         );
+        assert!(
+            text.contains(CYCLES_COMPLETE_RULE),
+            "{path} changed CYCLES_COMPLETE_RULE"
+        );
     }
 }
 
@@ -326,6 +330,66 @@ fn impact_classifies_paths_before_checking_name_length_and_requires_a_separator_
         parse(&["impact", "-code.rs"]).unwrap_err().message(),
         "unknown flag \"-code.rs\"; run skim graph --help"
     );
+}
+
+#[test]
+fn cycles_accepts_root_and_json_without_positionals() {
+    for (args, root, json) in [
+        (&["cycles"][..], None, false),
+        (
+            &["cycles", "--root", "src", "--json"][..],
+            Some(Path::new("src")),
+            true,
+        ),
+        (
+            &["cycles", "--root=src", "--"][..],
+            Some(Path::new("src")),
+            false,
+        ),
+    ] {
+        let args = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
+        let Action::Cycles(flags) = parse_flags(&args).unwrap() else {
+            panic!("expected a cycles query");
+        };
+        assert_eq!(flags.root, root);
+        assert_eq!(flags.json, json);
+    }
+}
+
+#[test]
+fn cycles_refuses_walk_flags_and_positionals() {
+    for flag in ["--depth", "--limit", "--offset"] {
+        for token in [flag.to_owned(), format!("{flag}=1")] {
+            let error = parse(&["cycles", &token, "--json"]).unwrap_err();
+            assert_eq!(error.message(), format!("{flag} does not apply to cycles"));
+        }
+    }
+    for args in [&["cycles", "src"][..], &["cycles", "--", "--json"]] {
+        assert_eq!(
+            parse(args).unwrap_err().message(),
+            "cycles takes no positional arguments"
+        );
+    }
+    assert!(parse(&["cycles", "--unknown"]).is_err());
+}
+
+#[test]
+fn cycles_help_states_scope_resolver_and_exact_complete_rule() {
+    let help = help_text();
+    for text in [
+        "skim graph cycles [--json] [--root DIR]",
+        "cycles prints paths only",
+        "subtree only",
+        "from pkg import name resolves the module only",
+        "require() and dynamic import() give no edge",
+        "type_checking",
+        "load_time",
+        "Other guard forms do not give type_checking",
+        CYCLES_COMPLETE_RULE,
+        "No call, chain, use or import cycle found",
+    ] {
+        assert!(help.contains(text), "missing {text:?}");
+    }
 }
 
 #[test]

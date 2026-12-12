@@ -47,6 +47,274 @@ fn graph(files: &[(&str, &str)], limits: build::Limits) -> Graph {
     )
 }
 
+/// Use the actual scope and parse rules before injecting a completeness read.
+fn cycle_graph(
+    paths: &[&str],
+    read: impl Fn(usize) -> Read + Sync,
+    limits: build::Limits,
+) -> Graph {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let paths: Vec<_> = paths.iter().map(Path::new).collect();
+    build::build(&paths, &read, build::Extract::Specifiers, limits, &pool)
+}
+
+#[test]
+fn cycles_checks_import_and_export_as_whole_words_in_unparsed_files() {
+    let paths = ["a.ts", "b.js", "c.py", "d.py"];
+    let files = [
+        "import './b'",
+        "export * from './a'",
+        "from a import b",
+        "_import exporté IMPORT",
+    ];
+    let read = |i: usize| Read::Text(files[i].into());
+    let graph = cycle_graph(
+        &paths,
+        read,
+        build::Limits {
+            parse_files: 0,
+            ..build::Limits::default()
+        },
+    );
+    let result = check_cycles(&graph, Limits::default(), read);
+    assert!(!result.complete);
+    assert_eq!(
+        result.rows["budget"],
+        Counts {
+            files: 4,
+            matched: 3
+        }
+    );
+    assert_eq!(result.pattern_bytes, 13);
+    let miss = check_cycles(&graph, Limits::default(), |_| read(3));
+    assert!(miss.complete);
+    assert_eq!(miss.rows["budget"].matched, 0);
+}
+
+#[test]
+fn cycles_keeps_import_rows_in_a_recovered_tree_and_checks_the_file() {
+    let source = "import x\nx = (\n";
+    let graph = cycle_graph(
+        &["a.py"],
+        |_| Read::Text(source.into()),
+        build::Limits::default(),
+    );
+    assert_eq!(
+        (
+            graph.files.len(),
+            graph.syntax_errors.len(),
+            graph.imports.len()
+        ),
+        (1, 1, 1)
+    );
+    let hit = check_cycles(&graph, Limits::default(), |_| Read::Text(source.into()));
+    assert!(!hit.complete);
+    assert_eq!(
+        hit.rows["syntax_error"],
+        Counts {
+            files: 1,
+            matched: 1
+        }
+    );
+
+    let source = "x = (\n";
+    let graph = cycle_graph(
+        &["a.py"],
+        |_| Read::Text(source.into()),
+        build::Limits::default(),
+    );
+    let miss = check_cycles(&graph, Limits::default(), |_| Read::Text(source.into()));
+    assert!(miss.complete);
+    assert_eq!(
+        miss.rows["syntax_error"],
+        Counts {
+            files: 1,
+            matched: 0
+        }
+    );
+}
+
+#[test]
+fn cycles_checks_import_and_export_in_ts_and_js_syntax_errors() {
+    for (path, source, matched) in [
+        ("a.ts", "import './b';\nfunction broken() {\n", 1),
+        ("a.ts", "const _import = 0;\nfunction broken() {\n", 0),
+        ("b.js", "export * from './a';\nfunction broken() {\n", 1),
+        ("b.js", "const exported = 0;\nfunction broken() {\n", 0),
+    ] {
+        let read = |_| Read::Text(source.into());
+        let graph = cycle_graph(&[path], read, build::Limits::default());
+        assert_eq!(graph.syntax_errors.len(), 1, "{path}: {source}");
+        let result = check_cycles(&graph, Limits::default(), read);
+        assert_eq!(result.complete, matched == 0, "{path}: {source}");
+        assert_eq!(
+            result.rows["syntax_error"],
+            Counts { files: 1, matched },
+            "{path}: {source}"
+        );
+    }
+}
+
+#[test]
+fn cycles_counts_a_failed_reread_as_a_match() {
+    let result = check_cycles(&omitted(&[1]), Limits::default(), |_| {
+        Read::LeftOut(LeftOut::Unreadable)
+    });
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+    assert_eq!(result.read_failed, 1);
+}
+
+#[test]
+fn cycles_counts_a_now_left_out_file_as_a_match() {
+    let result = check_cycles(&omitted(&[1]), Limits::default(), |_| {
+        Read::LeftOut(LeftOut::Vanished)
+    });
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+    assert_eq!(result.now_left_out, 1);
+}
+
+#[test]
+fn cycles_counts_a_reread_above_the_byte_cap_as_a_match() {
+    let limits = Limits {
+        reread_bytes: 1,
+        ..Limits::default()
+    };
+    let result = check_cycles(&omitted(&[1]), limits, |_| Read::Text("xx".into()));
+    assert!(!result.complete);
+    assert_eq!(result.rows["budget"].matched, 1);
+    assert_eq!(
+        result.class_a_notice().as_deref(),
+        Some("class A byte cap (actual): 1 file counts as a match")
+    );
+}
+
+#[test]
+fn cycles_counts_an_overlap_candidate_cap_as_a_match() {
+    let limits = Limits {
+        candidates_per_file: 1,
+        ..Limits::default()
+    };
+    let result = check_cycles(&omitted(&[1, 1]), limits, |i| {
+        Read::Text(["_import _export", "_import"][i].into())
+    });
+    assert!(!result.complete);
+    assert_eq!(
+        result.rows["budget"],
+        Counts {
+            files: 2,
+            matched: 1
+        }
+    );
+    assert_eq!(
+        result.class_a_notice().as_deref(),
+        Some("class A overlap candidate cap: 1 file counts as a match")
+    );
+}
+
+#[test]
+fn cycles_counts_matcher_failure_as_a_match_for_each_class_a_file() {
+    let result = check_cycles_with(
+        &omitted(&[1, 1]),
+        Limits {
+            pattern_bytes: 13,
+            ..Limits::default()
+        },
+        |_| panic!("must not read"),
+        |_| Err("do not expose this error"),
+    );
+    assert!(!result.complete);
+    assert_eq!(
+        result.rows["budget"],
+        Counts {
+            files: 2,
+            matched: 2
+        }
+    );
+    assert_eq!(
+        result.class_a_notice().as_deref(),
+        Some("class A matcher did not compile: 2 files count as matches")
+    );
+}
+
+#[test]
+fn cycles_specifier_cap_is_incomplete_without_a_word_match() {
+    let limits = build::Limits {
+        specifiers_per_file: 0,
+        ..build::Limits::default()
+    };
+    let graph = cycle_graph(&["a.ts"], |_| Read::Text("import './b'".into()), limits);
+    let result = check_cycles(&graph, Limits::default(), |_| Read::Text("x".into()));
+    assert!(!result.complete);
+    assert_eq!(
+        result.rows["specifier_cap"],
+        Counts {
+            files: 1,
+            matched: 0
+        }
+    );
+}
+
+#[test]
+fn cycles_import_edge_cap_is_incomplete_without_a_word_match() {
+    let limits = build::Limits {
+        import_edges_total: 0,
+        ..build::Limits::default()
+    };
+    let graph = cycle_graph(&["a.ts"], |_| Read::Text("import './b'".into()), limits);
+    let result = check_cycles(&graph, Limits::default(), |_| Read::Text("x".into()));
+    assert!(!result.complete);
+    assert_eq!(
+        result.rows["import_edge_cap"],
+        Counts {
+            files: 1,
+            matched: 0
+        }
+    );
+}
+
+#[test]
+fn cycles_long_specifier_is_incomplete_without_a_reread() {
+    let source = format!("import './{}'", "x".repeat(255));
+    let graph = cycle_graph(
+        &["a.ts"],
+        |_| Read::Text(source.clone()),
+        build::Limits::default(),
+    );
+    assert_eq!(graph.long_specifiers, 1);
+    let result = check_cycles(&graph, Limits::default(), |_| panic!("no class A file"));
+    assert!(!result.complete);
+}
+
+#[test]
+fn cycles_ignores_unresolved_specifiers_left_out_files_and_other_languages() {
+    let paths = ["a.ts", "b.py", "c.rs"];
+    let read = |i| match i {
+        0 => Read::Text("import './missing'".into()),
+        1 => Read::LeftOut(LeftOut::Binary),
+        _ => panic!("outside cycles scope"),
+    };
+    let graph = cycle_graph(&paths, read, build::Limits::default());
+    let paths = paths.map(Path::new);
+    assert_eq!(build::cycle_report(&graph, &paths).counts.unresolved, 1);
+    let result = check_cycles(&graph, Limits::default(), |_| panic!("no class A file"))
+        .with_accounting(&graph, 1, 1, 4);
+    assert!(result.complete);
+    assert!(result.rows.is_empty());
+    let mismatch = result.with_accounting(&graph, 1, 1, 5);
+    assert!(!mismatch.complete);
+    assert!(
+        mismatch
+            .accounting_notice
+            .unwrap()
+            .contains("out of scope: 1")
+    );
+}
+
 #[test]
 fn every_unparsed_reason_counts_matches_but_not_substrings_or_case_variants() {
     let reasons = [

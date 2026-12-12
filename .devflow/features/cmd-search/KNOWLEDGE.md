@@ -79,6 +79,7 @@ version: 13
 - **KB-INV-12** Use the shared root and line-text helpers in search and graph. Give each command its own root phrases.
 - **KB-INV-13** Give each graph identifier site one final role in the cursor walk. Defer a Rust macro token until its next sibling decides the role.
 - **KB-INV-14** Use `file_prior` for search ranks and impact file marks. Impact passes empty text to keep the rule path-only.
+- **KB-INV-15** Take cycle specifiers from their static statements. Keep statement identity and kind on each raw site, not on its text or target file.
 - **KB-AP-6** Do not let a debug write abort a walk. Use the shared best-effort stderr writer.
 
 ## Overview
@@ -316,6 +317,31 @@ Keep per-identifier tree lookups out of the graph cursor and the shared shape de
 Rust uses `function` and `macro`. Python and Go use `function`. JavaScript, TypeScript and TSX use `function` and `constructor`.
 The probe tested 59 malformed fragments. In 49 trees with syntax errors, all 30 recovered call nodes had the callee field.
 The probe found no fixture that distinguishes the field check. Keep the check and its recorded equivalence.
+
+### Graph specifier sites
+
+`Extract::Specifiers` calls `Labels::specifier_sites`, not `Labels::for_graph` or `Labels::call_sites`.
+It parses through `parse_graph` and uses the same bounded cursor walker as calls. It does not scan declarations or collect calls and uses.
+`CallSites::Complete` supplies the raw specifier vector and `syntax_error`. Its call, use and declaration vectors are empty in this mode.
+
+- `SpecifierKind` is `Value`, `Type`, `Load`, `TypeChecking` or `Local`.
+- `SpecifierTarget` keeps a JS source byte range, a Python module or member with a dot count and name, or a `Rejected` reason.
+  Shape, refused and long rejections carry no text. A Python name borrows source unless the extractor must join identifier tokens.
+- `SpecifierSite` adds a one-based line and `statement_byte`. The byte offset identifies one statement even if several share a line.
+  The graph resolver uses it to charge a dots-only Python package fallback at most once per statement.
+
+The TS and JS cursor frame owns the kind on the import or export statement. A direct `type` token changes that kind to `Type`.
+An inline `{ type X }` is in a nested clause and does not change it. The TS import-require clause inherits the statement kind.
+The source field supplies the target. A call expression does not create a specifier site.
+
+A Python frame inherits the outer kind. It passes `Local` into the body of a function and gives it priority over guards.
+It passes `TypeChecking` into the consequence of an exact `TYPE_CHECKING` or `X.TYPE_CHECKING` test in an `if`, unless `Local` applies.
+It passes the outer kind to `elif` and `else`. An ordinary nested block keeps its inherited kind. A `try` or class does not set a kind.
+The import statement chooses the kind for every row it produces. The name or alias does not change the kind.
+
+The site limit counts raw rows, even rows with a `Rejected` target. Above the limit, `CallSites::SpecifierCap` returns no partial data.
+A tree bound returns `WalkCap` instead. A recovered tree can return formed sites with `syntax_error` if no bound cuts the walk.
+`build::pack_specifiers` converts the sites to owned, bounded task records. The resolver and output rules belong to [Code graph](../cmd-graph/KNOWLEDGE.md#cycles).
 
 ## Rank (`rank.rs`)
 

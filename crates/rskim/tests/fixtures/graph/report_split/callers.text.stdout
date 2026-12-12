@@ -1,0 +1,5 @@
+hop 1: rust fn target
+caller.rs:2: [caller] (name_only) pub fn caller() { target(); target(); let _f = target; }
+hop 2: rust fn caller
+top.rs:1: [top] (name_only) pub fn top() { caller(); }
+complete: false

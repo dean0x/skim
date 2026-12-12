@@ -406,6 +406,84 @@ fn impact_path_adds_only_path_samples_and_ratchets() {
 }
 
 #[test]
+fn cycles_samples_add_only_their_pooled_share_and_parse_cost_ratchets() {
+    use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
+    use crate::scoreboard::graph_tests::{
+        CYCLES_ENTRY, GRAPH_ENTRY, IMPACT_ENTRY, IMPACT_PATH_ENTRY, cycles_envelope, cycles_text,
+        envelope, impact_envelope, impact_path_envelope,
+    };
+    use serde_json::{Value, json};
+
+    let text = cycles_text();
+    let page = |id: &str, op, value: Value| EntryObservation {
+        id: id.into(),
+        graph: Some(GraphObservation {
+            page: GraphEnvelope::parse(value.to_string().as_bytes(), op).unwrap(),
+            exit_code: 0,
+        }),
+        full: ResultPage {
+            cost: Some(cost(100, 200, 300)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let before = format!("{LEXICAL_TOML}{GRAPH_ENTRY}{IMPACT_ENTRY}{IMPACT_PATH_ENTRY}");
+    let evaluate_entry = |source: &str, obs: &[EntryObservation]| {
+        evaluate(&text, &plan(&golden_with(source)).unwrap(), obs).unwrap()
+    };
+    let mut observations = vec![
+        lexical_observation(),
+        page("skim-G99", GraphOp::Callers, envelope()),
+        page("skim-G97", GraphOp::Impact, impact_envelope()),
+        page("skim-G98", GraphOp::Impact, impact_path_envelope()),
+    ];
+    let base = evaluate_entry(&before, &observations);
+    let mut first = cycles_envelope();
+    first["counts"]["unresolved"] = json!(1);
+    first["counts"]["refused"] = json!(2);
+    first["counts"]["dropped"] = json!(3);
+    first["counts"]["target_not_parsed"] = json!(4);
+    first["complete"] = json!(false);
+    let mut second = cycles_envelope();
+    second["counts"]["resolved"] = json!(7);
+    // Distinct costs expose a leak into any shared graph median.
+    second["parse"]["files"] = json!(20);
+    second["parse"]["bytes"] = json!(999);
+    observations.push(page("skim-G96", GraphOp::Cycles, first));
+    observations.push(page("skim-G95", GraphOp::Cycles, second));
+    let all = evaluate_entry(
+        &format!(
+            "{before}{CYCLES_ENTRY}{}",
+            CYCLES_ENTRY.replace("G96", "G95")
+        ),
+        &observations,
+    );
+    let mut rows = ratchet_values(&[&all.samples]);
+    for (name, want, direction) in [
+        (
+            "graph.cycles_resolved_share",
+            0.5455,
+            Direction::HigherBetter,
+        ),
+        ("cost.cycles_files_parsed", 3.0, Direction::LowerBetter),
+        ("cost.cycles_bytes_parsed", 152.0, Direction::LowerBetter),
+    ] {
+        assert_eq!(rows.remove(name), Some(want), "{name}");
+        assert_eq!(metric_def(name).unwrap().direction, direction, "{name}");
+    }
+    assert_eq!(rows, ratchet_values(&[&base.samples]));
+    assert_eq!(
+        reference_values(&[&all.samples]),
+        reference_values(&[&base.samples])
+    );
+    let mut prior = all.samples;
+    let graph_count = prior.graphs.len();
+    assert_eq!(graph_count, base.samples.graphs.len() + 2);
+    prior.graphs.truncate(graph_count - 2);
+    assert_eq!(prior, base.samples);
+}
+
+#[test]
 fn impact_ref_precision_counts_wrong_columns_and_lossy_paths_as_misses() {
     use crate::scoreboard::graph::{GraphEnvelope, GraphObservation, GraphOp};
     use crate::scoreboard::graph_tests::{IMPACT_ENTRY, IMPACT_SOURCE, impact_envelope, path_text};

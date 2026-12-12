@@ -3,11 +3,14 @@
 mod args;
 mod build;
 mod complete;
+mod cycles;
 mod read;
 mod render;
 mod seeds;
 mod walk;
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::execution::{
@@ -19,7 +22,7 @@ use super::search::scan::pool_threads;
 use crate::ExitCode;
 use crate::analytics::AnalyticsConfig;
 use crate::debug::is_debug_enabled;
-use crate::output::escape_text;
+use crate::output::{escape_text, quote_path};
 
 /// Run graph without an external program or an analytics row.
 pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Result<ExitCode> {
@@ -28,6 +31,7 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
         Ok(args::Action::Callers(flags)) => run_query(Query::Callers(&flags)),
         Ok(args::Action::Impact(flags)) => run_query(Query::Impact(&flags, flags.target)),
         Ok(args::Action::Path(flags)) => run_query(Query::Path(&flags)),
+        Ok(args::Action::Cycles(flags)) => run_query(Query::Cycles(&flags)),
         Err(error) => fail(error.message(), wants_json(argv)),
     })
 }
@@ -36,6 +40,7 @@ enum Query<'a, I> {
     Callers(&'a args::CallerFlags<'a>),
     Impact(&'a args::ImpactFlags<'a>, I),
     Path(&'a args::PathFlags<'a>),
+    Cycles(&'a args::CyclesFlags<'a>),
 }
 
 struct Impact<'a> {
@@ -105,6 +110,7 @@ fn run_query(query: Query<'_, args::Target<'_>>) -> ExitCode {
         Query::Callers(flags) => (flags.root, flags.json),
         Query::Impact(flags, _) => (flags.root, flags.json),
         Query::Path(flags) => (flags.root, flags.json),
+        Query::Cycles(flags) => (flags.root, flags.json),
     };
     execute(query, root).unwrap_or_else(|error| fail(error.message(), json))
 }
@@ -126,12 +132,14 @@ fn execute(
         Query::Callers(flags) => Query::Callers(flags),
         Query::Impact(flags, target) => Query::Impact(flags, Impact::resolve(target, &source)?),
         Query::Path(flags) => Query::Path(flags),
+        Query::Cycles(flags) => Query::Cycles(flags),
     };
     let paths = source.paths();
     let extract = match &query {
         Query::Callers(flags) => build::Extract::Calls(build::QueryNames::callers(flags.name)),
         Query::Impact(_, impact) => impact.extract(),
         Query::Path(flags) => build::Extract::Calls(build::QueryNames::path(flags.from, flags.to)),
+        Query::Cycles(_) => build::Extract::Specifiers,
     };
     let graph = build::build(
         &paths,
@@ -172,6 +180,13 @@ fn execute(
             graph.use_rows_retained,
         )
     });
+    let context = || render::Context {
+        paths: &paths,
+        root_notice: source.notice.as_deref(),
+        listing_left_out: source.left_out,
+        not_code: source.not_code,
+        duration_ms: start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+    };
     let timer = debug_times();
     let limits = walk::Limits::default();
     let (walk, view, seed_loss) = match query {
@@ -201,6 +216,19 @@ fn execute(
             let result = walk::path(&graph, &paths, flags.from, flags.to, limits)?;
             (result.walk, render::View::Path(flags, result.chain), None)
         }
+        Query::Cycles(flags) => {
+            let cycles = build::cycle_report(&graph, &paths);
+            debug_stage("cycles", timer.map(|start| start.elapsed()));
+            debug_cycles(&graph, &paths, &cycles);
+            let timer = debug_times();
+            let check =
+                complete::check_cycles(&graph, complete::Limits::default(), |i| source.read(i))
+                    .with_accounting(&graph, source.not_code, code_left_out, source.candidates);
+            debug_stage("completeness", timer.map(|start| start.elapsed()));
+            let timer = debug_times();
+            let report = render::Report::for_cycles(flags.json, &graph, cycles, &check, context());
+            return Ok(write_report(&report, &source, timer));
+        }
     };
     debug_stage("walk", timer.map(|start| start.elapsed()));
     let timer = debug_times();
@@ -225,19 +253,16 @@ fn execute(
         )
     });
     let timer = debug_times();
-    let report = render::Report::new(
-        view,
-        &graph,
-        walk,
-        &check,
-        render::Context {
-            paths: &paths,
-            root_notice: source.notice.as_deref(),
-            listing_left_out: source.left_out,
-            not_code: source.not_code,
-            duration_ms: start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-        },
-    );
+    let report = render::Report::for_walk(view, &graph, walk, &check, context());
+    Ok(write_report(&report, &source, timer))
+}
+
+/// Publish notices after stdout and use the same exit codes for every payload.
+fn write_report(
+    report: &render::Report<'_>,
+    source: &read::GraphSource,
+    timer: Option<Instant>,
+) -> ExitCode {
     let mut reader = read::UsageRead::new(|index| source.read(index));
     let mut notices = Vec::new();
     let result = write_generated_stdout(|out| {
@@ -258,14 +283,81 @@ fn execute(
     }
     debug_stage("render", render);
     debug_stage("usage read", usage);
-    Ok(match result {
+    match result {
         Ok(StdoutStatus::Written) => ExitCode::from(u8::from(!report.found())),
         Ok(StdoutStatus::PipeClosed) => pipe_closed_exit(),
         Err(error) => {
             let _ = write_line_to_stderr(&format!("skim graph: cannot write the result: {error}"));
             ExitCode::from(USAGE_EXIT_CODE)
         }
-    })
+    }
+}
+
+/// Keep D9's pre-deduplication demand, retained pairs, and group sizes apart.
+fn debug_cycles(graph: &build::Graph, paths: &[&Path], cycles: &cycles::CycleReport) {
+    debug_line(|| {
+        let by_path = |index: usize| paths.get(index).map(|path| quote_path(path));
+        let max_path = graph.specifier_rows_extracted_max_index.and_then(by_path);
+        let groups = &cycles.groups;
+        let largest = groups
+            .iter()
+            .map(|group| group.members.len())
+            .max()
+            .unwrap_or(0);
+        let longest = groups
+            .iter()
+            .chain(&cycles.self_imports)
+            .map(|group| group.example.len())
+            .max()
+            .unwrap_or(0);
+        let counts = &cycles.counts;
+        format!(
+            "specifier_rows_extracted_max_file={} specifier_rows_extracted_max_path={} specifier_rows_extracted_total={} pairs_retained={} out_of_scope={} unparsed_by_reason={} groups={} self_imports={} largest_group={largest} longest_example_edges={longest} resolved={} unresolved={} refused={} dropped={} target_not_parsed={}",
+            graph.specifier_rows_extracted_max_file,
+            serde_json::json!(max_path),
+            graph.specifier_rows_extracted_total,
+            counts.pairs,
+            graph.out_of_scope,
+            serde_json::json!(graph.unparsed_by_reason()),
+            groups.len(),
+            cycles.self_imports.len(),
+            counts.resolved,
+            counts.unresolved,
+            counts.refused,
+            counts.dropped,
+            counts.target_not_parsed,
+        )
+    });
+    if is_debug_enabled() {
+        write_cycle_omission_batches(&graph.unparsed, paths, |line| {
+            let _ = write_line_to_stderr(line);
+        });
+    }
+}
+
+/// Bound each debug line and its buffer without dropping any omitted path.
+const DEBUG_CYCLE_PATHS_PER_BATCH: usize = 32;
+
+fn write_cycle_omission_batches(
+    unparsed: &[(build::FileStamp, build::Reason)],
+    paths: &[&Path],
+    mut write_line: impl FnMut(&str),
+) {
+    let total = unparsed.len().div_ceil(DEBUG_CYCLE_PATHS_PER_BATCH);
+    for (index, batch) in unparsed.chunks(DEBUG_CYCLE_PATHS_PER_BATCH).enumerate() {
+        let mut omissions = BTreeMap::<_, Vec<_>>::new();
+        for (file, reason) in batch {
+            omissions
+                .entry(reason.key())
+                .or_default()
+                .push(paths.get(file.index).map(|path| quote_path(path)));
+        }
+        write_line(&format!(
+            "skim graph [debug]: unparsed_paths_batch={}/{total} unparsed_paths_by_reason={}",
+            index + 1,
+            serde_json::json!(omissions),
+        ));
+    }
 }
 
 fn debug_stage(stage: &str, elapsed: Option<Duration>) {
@@ -309,3 +401,5 @@ fn fail(message: &str, json: bool) -> ExitCode {
 
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod debug_tests;

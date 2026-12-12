@@ -1079,6 +1079,19 @@ fn impact_ids_require_two_ascii_digits() {
 }
 
 #[test]
+fn cycles_use_the_shared_graph_id_rule() {
+    use crate::scoreboard::graph_tests::CYCLES_ENTRY;
+
+    assert!(violations_for(&format!("{}{CYCLES_ENTRY}", header())).is_empty());
+    let malformed = CYCLES_ENTRY.replace("skim-G96", "skim-X96");
+    let violations = violations_for(&format!("{}{malformed}", header()));
+    assert_eq!(
+        message_of(&violations, "skim-X96"),
+        "graph id must match skim-Gxx (two ASCII digits)"
+    );
+}
+
+#[test]
 fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
     use graph::{GraphAnswer, ImpactMode};
 
@@ -1151,6 +1164,68 @@ fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
             }
         }
         assert_eq!(&names, expected, "{}", table.corpus);
+    }
+}
+
+#[test]
+fn real_cycles_tables_decode_complete_and_exit_on_the_entry() {
+    use graph::GraphAnswer;
+
+    for (raw, id, complete, exit, count) in [
+        (
+            include_str!("../../scoreboard/golden/skim.toml"),
+            "skim-G15",
+            true,
+            1,
+            0,
+        ),
+        (
+            include_str!("../../scoreboard/golden/ripgrep.toml"),
+            "ripgrep-G15",
+            true,
+            1,
+            0,
+        ),
+        (
+            include_str!("../../scoreboard/golden/flask.toml"),
+            "flask-G16",
+            true,
+            0,
+            1,
+        ),
+        (
+            include_str!("../../scoreboard/golden/zod.toml"),
+            "zod-G15",
+            false,
+            0,
+            2,
+        ),
+    ] {
+        let table = golden(raw);
+        let entries: Vec<_> = table
+            .graphs
+            .iter()
+            .filter_map(|entry| match &entry.answer {
+                GraphAnswer::Cycles {
+                    groups,
+                    cycles,
+                    group_count,
+                    self_imports,
+                } => Some((
+                    entry,
+                    (groups.len(), cycles.len(), *group_count, self_imports.len()),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries.len(), 1, "{}", table.corpus);
+        let (entry, counts) = entries[0];
+        graph::validate_entry(entry).unwrap();
+        assert_eq!(
+            (entry.id.as_str(), entry.complete, entry.exit),
+            (id, complete, exit)
+        );
+        assert_eq!(counts, (count, count, count, 0), "{id}");
     }
 }
 

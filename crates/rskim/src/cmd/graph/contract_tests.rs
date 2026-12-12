@@ -350,7 +350,15 @@ fn check_graph_source(graph: &Path) {
     check_production_modules(graph, |name, source| {
         let tokens = tokens(source);
         let read_owner = name == Path::new("read.rs");
-        let violations = forbidden(&tokens, read_owner);
+        let mut violations = forbidden(&tokens, read_owner);
+        if name == Path::new("cycles.rs") {
+            // The resolver may probe only text keys supplied by the build.
+            violations.extend(
+                ["join", "Path", "PathBuf", "components"]
+                    .into_iter()
+                    .filter(|word| tokens.contains(word)),
+            );
+        }
         assert!(violations.is_empty(), "{name:?}: {violations:?}");
         has_read |= read_owner;
         has_complete |= name == Path::new("complete.rs");
@@ -376,6 +384,25 @@ fn check_graph_source(graph: &Path) {
         has_build && has_read && has_complete,
         "read.rs, build.rs and complete.rs must be checked"
     );
+}
+
+#[test]
+fn cycles_contract_rejects_native_path_tokens() {
+    for (source, token) in [
+        ("fn probe() { path.r#join(arg); }", "join"),
+        ("fn probe(_: &std::path::Path) {}", "Path"),
+        ("use std::path::PathBuf as Key;", "PathBuf"),
+        ("fn probe() { path.components(); }", "components"),
+    ] {
+        let (_parent, graph) = graph_fixture();
+        fs::write(graph.join("cycles.rs"), source).unwrap();
+        let failure = std::panic::catch_unwind(|| check_graph_source(&graph)).unwrap_err();
+        let message = failure.downcast_ref::<String>().unwrap();
+        assert!(
+            message.contains(&format!("\"cycles.rs\": [\"{token}\"]")),
+            "{message}"
+        );
+    }
 }
 
 #[test]

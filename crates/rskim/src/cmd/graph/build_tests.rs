@@ -14,6 +14,8 @@ fn limits() -> Limits {
         edges_total: 32,
         uses_per_file: 0,
         uses_total: 0,
+        specifiers_per_file: 0,
+        import_edges_total: 0,
         name_bytes: 256,
     }
 }
@@ -38,6 +40,244 @@ fn with_extract(files: &[(&str, &str)], extract: Extract<'_>, limits: Limits) ->
         limits,
         &pool(2),
     )
+}
+
+impl Graph {
+    pub(in crate::cmd::graph) fn from_raw_js_specifier_for_test(source: &str) -> Self {
+        let site = Labels::raw_js_specifier_for_test(source);
+        let task = pack_specifiers(source, &[site], false, MAX_NAME_BYTES).unwrap();
+        let mut graph = Self::default();
+        let job = Job {
+            file: FileStamp {
+                index: 0,
+                stamp: Stamp::of(source),
+            },
+            lang: Language::JavaScript,
+            family: Family::JavaScript,
+        };
+        keep(&mut graph, job, task, None, &mut HashSet::new()).unwrap();
+        graph
+    }
+}
+
+#[test]
+fn cycles_reads_only_scoped_indices_and_keeps_the_original_indices() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut paths = numbered_paths(37);
+    paths.extend(["z.tsx", "b.mjs", "a.pyi", "c.js"].map(PathBuf::from));
+    let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    let reads: Vec<_> = (0..paths.len()).map(|_| AtomicUsize::new(0)).collect();
+    let graph = build(
+        &paths,
+        &|i| {
+            reads[i].fetch_add(1, Ordering::Relaxed);
+            match i {
+                37 => Read::Text("import './shared';".into()),
+                38 => Read::Text("export * from './shared';".into()),
+                39 => Read::Text("from ... import item".into()),
+                _ => Read::LeftOut(LeftOut::Vanished),
+            }
+        },
+        Extract::Specifiers,
+        Limits::default(),
+        &pool(2),
+    );
+    assert!(reads[..37].iter().all(|n| n.load(Ordering::Relaxed) == 0));
+    assert_eq!(
+        reads[37..]
+            .iter()
+            .map(|n| n.load(Ordering::Relaxed))
+            .collect::<Vec<_>>(),
+        [2, 2, 2, 1]
+    );
+    assert_eq!(graph.out_of_scope, 37);
+    assert_eq!(graph.admitted, 3);
+    assert_eq!(
+        graph
+            .files
+            .iter()
+            .map(|file| file.index)
+            .collect::<Vec<_>>(),
+        [39, 38, 37]
+    );
+    assert_eq!(
+        graph
+            .imports
+            .iter()
+            .map(|site| site.file)
+            .collect::<Vec<_>>(),
+        [39, 38, 37]
+    );
+    assert!(
+        matches!(&graph.imports[0].target, ImportTarget::PythonMember { dots: 3, name } if name.as_str() == "item")
+    );
+    let shared = |site: &ImportSite| match &site.target {
+        ImportTarget::Js(name) => name.0.as_ptr(),
+        _ => panic!("expected a JS source"),
+    };
+    assert_eq!(shared(&graph.imports[1]), shared(&graph.imports[2]));
+    let code_left_out: u64 = graph.left_out.iter().map(|(_, count)| count).sum();
+    assert_eq!(
+        graph.out_of_scope + code_left_out as usize + graph.admitted,
+        paths.len()
+    );
+    assert_eq!(graph.files.len() + graph.unparsed.len(), graph.admitted);
+    assert!(graph.edges.is_empty());
+    assert!(graph.uses.is_empty());
+}
+
+#[test]
+fn cycles_candidate_counts_include_non_code_and_admitted_cuts() {
+    use super::super::read::GraphSource;
+
+    let root = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("a.md", "text"),
+        ("b.rs", "fn f() {}"),
+        ("c.py", "import d"),
+        ("d.py", "import c"),
+    ] {
+        std::fs::write(root.path().join(name), text).unwrap();
+    }
+    let pool = pool(2);
+    let source = GraphSource::open(Some(root.path()), &pool).unwrap();
+    let graph = build(
+        &source.paths(),
+        &|i| source.read(i),
+        Extract::Specifiers,
+        Limits {
+            parse_files: 1,
+            ..Limits::default()
+        },
+        &pool,
+    );
+    assert_eq!(
+        (source.not_code, graph.out_of_scope, graph.admitted),
+        (1, 1, 2)
+    );
+    let code_left_out: u64 = graph.left_out.iter().map(|(_, count)| count).sum();
+    assert_eq!(
+        source.not_code + graph.out_of_scope + code_left_out as usize + graph.admitted,
+        source.candidates
+    );
+    assert_eq!(graph.files.len() + graph.unparsed.len(), graph.admitted);
+    assert_eq!(reasons(&graph), [(2, "budget")]);
+}
+
+#[test]
+fn cycles_specifier_cap_marks_only_the_cut_file_as_class_a() {
+    let files = [
+        ("a.ts", "import './target';"),
+        ("b.ts", "import './target'; import './a';"),
+        ("c.ts", "import './target';"),
+    ];
+    let graph = with_extract(
+        &files,
+        Extract::Specifiers,
+        Limits {
+            specifiers_per_file: 1,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(reasons(&graph), [(1, "specifier_cap")]);
+    assert_eq!(
+        graph
+            .imports
+            .iter()
+            .map(|site| site.file)
+            .collect::<Vec<_>>(),
+        [0, 2]
+    );
+    assert_class_a_cut(&graph, &files, "specifier_cap", 1);
+}
+
+#[test]
+fn cycles_total_cap_charges_raw_rows_and_marks_the_cut_and_tail_as_class_a() {
+    let paths: Vec<_> = (0..PARSE_WINDOW + 3)
+        .map(|i| format!("{i:03}.ts"))
+        .collect();
+    let files: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            (
+                path.as_str(),
+                match i {
+                    0 => "import './target'; import './target';",
+                    1 => "import './target'; import '';",
+                    _ => "import './target';",
+                },
+            )
+        })
+        .collect();
+    let graph = with_extract(
+        &files,
+        Extract::Specifiers,
+        Limits {
+            import_edges_total: 3,
+            parse_files: files.len(),
+            ..Limits::default()
+        },
+    );
+    assert_eq!(
+        reasons(&graph),
+        (1..files.len())
+            .map(|i| (i, "import_edge_cap"))
+            .collect::<Vec<_>>()
+    );
+    assert!(graph.peak_records <= 3 + PARSE_WINDOW * MAX_SPECIFIERS_PER_FILE);
+    assert_eq!(
+        graph
+            .imports
+            .iter()
+            .map(|site| site.file)
+            .collect::<Vec<_>>(),
+        [0, 0]
+    );
+    assert_eq!(graph.files.len() + graph.unparsed.len(), graph.admitted);
+    assert_eq!(
+        (
+            graph.specifier_rows_extracted_max_file,
+            graph.specifier_rows_extracted_max_index,
+            graph.specifier_rows_extracted_total
+        ),
+        (2, Some(0), CUT_ACCOUNTING_GROUP + 2)
+    );
+    let [first, second] = graph.imports.as_slice() else {
+        panic!("expected both raw rows from the kept file");
+    };
+    assert_eq!(
+        (first.kind, first.line, first.statement_byte),
+        (SpecifierKind::Value, 1, 0)
+    );
+    assert_eq!(
+        (second.kind, second.line, second.statement_byte),
+        (SpecifierKind::Value, 1, 19)
+    );
+    assert_class_a_cut(&graph, &files, "import_edge_cap", files.len() - 1);
+}
+
+#[test]
+fn cycles_drops_overlong_specifiers_and_retains_exact_byte_limit() {
+    let fit = format!("./{}", "é".repeat(127));
+    let js = format!("import '{fit}a'; import '{fit}'; import ''; import '/abs';");
+    let python = format!("from {} import x, yy", ".".repeat(255));
+    let graph = with_extract(
+        &[("a.ts", &js), ("b.py", &python)],
+        Extract::Specifiers,
+        Limits::default(),
+    );
+    assert!(graph.unparsed.is_empty());
+    assert_eq!(graph.long_specifiers, 2);
+    assert_eq!(graph.unresolved_specifier_shapes, 1);
+    assert_eq!(graph.refused_specifiers, 1);
+    assert_eq!(graph.specifier_rows_extracted_total, 6);
+    assert_eq!(graph.imports.len(), 2);
+    assert!(matches!(&graph.imports[0].target, ImportTarget::Js(name) if name.as_str() == fit));
+    assert!(
+        matches!(&graph.imports[1].target, ImportTarget::PythonMember { dots: 255, name } if name.as_str() == "x")
+    );
 }
 
 fn reasons(graph: &Graph) -> Vec<(usize, &'static str)> {
@@ -135,6 +375,62 @@ fn row_constructors_round_trip_and_unknown_tags_are_refused() {
         assert_eq!(Row::decode(&row.0), Some(RowView::Use { at, role }));
     }
     assert_eq!(Row::decode(&[u32::MAX; ROW_WIDTH]), None);
+}
+
+#[test]
+fn specifier_row_round_trip_rejects_invalid_form_and_kind_codes() {
+    for (form, kind) in [
+        (ImportForm::Js, SpecifierKind::Value),
+        (ImportForm::Js, SpecifierKind::Type),
+        (ImportForm::PythonModule(0), SpecifierKind::Load),
+        (ImportForm::PythonModule(3), SpecifierKind::TypeChecking),
+        (ImportForm::PythonMember(255), SpecifierKind::Local),
+    ] {
+        let site = ImportRow {
+            name: 1,
+            form,
+            kind,
+            line: 4,
+            statement_byte: 87,
+        };
+        let row = Row::specifier(ImportRow { ..site });
+        assert_eq!(Row::decode(&row.0), Some(RowView::Specifier(site)));
+        let mut invalid_form = row.0;
+        invalid_form[2] = 3;
+        assert_eq!(Row::decode(&invalid_form), None);
+        let mut invalid_kind = row.0;
+        invalid_kind[4] = 5;
+        assert_eq!(Row::decode(&invalid_kind), None);
+    }
+}
+
+#[test]
+fn a_specifier_without_a_name_refuses_the_whole_task() {
+    let source = "import './a'; import './b';";
+    let limits = Limits::default();
+    let mut task = extract(
+        source,
+        Language::TypeScript,
+        "ts",
+        Extract::Specifiers,
+        None,
+        limits,
+    )
+    .unwrap();
+    task.rows[ROW_WIDTH + 1] = 2;
+    let job = Job {
+        file: FileStamp {
+            index: 0,
+            stamp: Stamp::of(source),
+        },
+        lang: Language::TypeScript,
+        family: Family::JavaScript,
+    };
+    let mut graph = Graph::default();
+    Merge::new(&mut graph, limits).record(job, (Ok(task), source.len()));
+    assert_eq!(reasons(&graph), [(0, "parse_failed")]);
+    assert!(graph.files.is_empty());
+    assert!(graph.imports.is_empty());
 }
 
 #[test]
@@ -897,4 +1193,11 @@ fn a_failed_parse_does_not_admit_edges() {
     )
     .err();
     assert_eq!(error, Some(Reason::Search(Unlabelled::ParseFailed)));
+}
+
+/// The CLI ring tests in `tests/cli_graph.rs` use files above and at this size.
+#[test]
+fn the_parse_file_budget_is_the_size_the_cli_ring_tests_assume() {
+    assert_eq!(GRAPH_PARSE_BUDGET_FILES, 2_048);
+    assert_eq!(Limits::default().parse_files, 2_048);
 }

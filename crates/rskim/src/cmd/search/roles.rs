@@ -25,6 +25,7 @@
 //! file that could not be labelled gives `unlabelled`. A line takes the best
 //! role among its matches, in the tier order of [`Role`].
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -306,10 +307,48 @@ pub(in crate::cmd) struct UseSite {
     pub(in crate::cmd) holder: Option<usize>,
 }
 
+/// A static import's evaluation kind, owned by its statement or Python scope.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::cmd) enum SpecifierKind {
+    Value,
+    Type,
+    Load,
+    TypeChecking,
+    Local,
+}
+
+/// Rejection reasons do not carry any of the rejected text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::cmd) enum SpecifierRejection {
+    Shape,
+    Refused,
+    Long,
+}
+
+/// Each form carries only the data needed for its own probe rules.
+#[derive(Debug, Eq, PartialEq)]
+pub(in crate::cmd) enum SpecifierTarget<'a> {
+    Js(Range<usize>),
+    PythonModule { dots: usize, name: Cow<'a, str> },
+    PythonMember { dots: usize, name: Cow<'a, str> },
+    Rejected(SpecifierRejection),
+}
+
+/// A raw site, before path probes or deduplication.
+#[derive(Debug, Eq, PartialEq)]
+pub(in crate::cmd) struct SpecifierSite<'a> {
+    pub(in crate::cmd) target: SpecifierTarget<'a>,
+    pub(in crate::cmd) kind: SpecifierKind,
+    pub(in crate::cmd) line: u32,
+    /// Distinguish package fallback imports from separate statements on one line.
+    pub(in crate::cmd) statement_byte: u32,
+}
+
 pub(in crate::cmd) enum CallSites<'a> {
     Complete {
         sites: Vec<CallSite>,
         uses: Vec<UseSite>,
+        specifiers: Vec<SpecifierSite<'a>>,
         /// Raw use count if the file exceeded its cap. In this case `uses` is empty.
         capped_uses: Option<usize>,
         declarations: Vec<GraphDeclaration<'a>>,
@@ -323,6 +362,8 @@ pub(in crate::cmd) enum CallSites<'a> {
     },
     /// The file exceeded its call-site cap. Do not use a partial result.
     CallCap,
+    /// The file exceeded its raw specifier cap. Discard all its rows.
+    SpecifierCap,
     /// No complete graph walk is available. Do not treat the file as empty.
     WalkCap,
 }
@@ -437,6 +478,17 @@ impl Labels {
             use_names,
             max_uses,
         )
+    }
+
+    /// Parse once for static imports, without a declaration scan.
+    pub(in crate::cmd) fn specifier_sites<'a>(
+        source: &'a str,
+        lang: Language,
+        ext: &str,
+        max_specifiers: usize,
+    ) -> Result<CallSites<'a>, Unlabelled> {
+        let tree = parse_graph(source, lang, ext)?;
+        Ok(walk_specifier_sites(&tree, source, lang, max_specifiers))
     }
 
     /// Labels for a file with no grammar: every hit is `text`.
@@ -843,9 +895,6 @@ fn walk_call_sites<'a>(
         count: 0,
         rows: Vec::new(),
     };
-    let cap = AstWalkConfig::default();
-    let mut cursor = tree.walk();
-    let mut frames: Vec<CallFrame<'_>> = Vec::with_capacity(cap.max_depth as usize);
     let mut pending = Vec::new();
     let mut holders = OpenDeclarations::default();
     let mut sites = Vec::new();
@@ -854,144 +903,176 @@ fn walk_call_sites<'a>(
     let mut long_import_names = 0;
     let kinds = call_kinds(lang);
     let assign = assignment_language(lang);
-    for _ in 0..cap.max_nodes {
-        let node = cursor.node();
-        let depth = frames.len();
-        if depth >= cap.max_depth as usize {
-            break;
-        }
-        let import_depth = if is_import_node(node, lang) {
-            Some(depth)
-        } else {
-            frames.last().and_then(|frame| frame.import_depth)
-        };
-        let in_import = import_depth.is_some_and(|import| depth - import < MAX_IMPORT_HOPS);
-        if in_import
-            && is_identifier(node)
-            && !node.is_missing()
-            && let Some(text) = source
-                .get(node.byte_range())
-                .filter(|text| !text.is_empty())
-        {
-            if text.len() > MAX_NAME_BYTES {
-                long_import_names += 1;
+    let walked = walk_graph(
+        tree,
+        &mut uses,
+        |cursor, frames: &mut [CallFrame<'_>], uses| {
+            let node = cursor.node();
+            let depth = frames.len();
+            let import_depth = if is_import_node(node, lang) {
+                Some(depth)
             } else {
-                *import_names.entry(text).or_default() += 1;
-            }
-        }
-
-        // A Rust token_tree stores a macro argument call as adjacent siblings.
-        // When the cursor enters the argument list, the previous two tokens
-        // identify the call without a second cursor or a reverse sibling scan.
-        let macro_tokens = frames
-            .last_mut()
-            .and_then(|frame| frame.macro_tokens.as_mut());
-        let macro_token = if let Some(tokens) = macro_tokens {
-            let call = tokens.advance(node);
-            let previous_use = tokens.pending_use.take();
-            if call.is_none() {
-                uses.record(previous_use);
-            }
-            call
-        } else {
-            None
-        };
-        let macro_call = macro_token.map(|token| PendingCall {
-            token,
-            shape: CallShape::Other,
-            is_macro: false,
-        });
-        // Resolve the call now, but emit it when the cursor visits the token.
-        // A call in the receiver may occur before this call's callee.
-        if let Some((_, field)) = kinds.iter().find(|(kind, _)| *kind == node.kind())
-            && let Some(call) = pending_call(node, field, source, lang, assign)
-        {
-            pending.push(call);
-        }
-        let tree_call = if pending.last().is_some_and(|call| call.token == node) {
-            pending.pop()
-        } else {
-            None
-        };
-        let has_tree_call = tree_call.is_some();
-        for (call, macro_argument) in [(macro_call, true), (tree_call, false)] {
-            let Some(call) = call else { continue };
-            if uses.is_definition(call.token) {
-                continue;
-            }
-            let name = call.token.byte_range();
-            let Some(text) = source.get(name.clone()).filter(|text| !text.is_empty()) else {
-                continue;
+                frames.last().and_then(|frame| frame.import_depth)
             };
-            if text.len() > MAX_NAME_BYTES {
-                long_names += 1;
-                continue;
-            }
-            if sites.len() == max_calls {
-                return CallSites::CallCap;
-            }
-            let point = call.token.start_position();
-            sites.push(CallSite {
-                holder: holders.at(&declarations, name.start),
-                name,
-                line: row_to_line(point.row),
-                column: point.column,
-                shape: call.shape,
-                is_macro: call.is_macro,
-                macro_argument,
-                below_import: in_import,
-            });
-        }
-        if !has_tree_call && uses.selects(node, source) {
-            let name = node.byte_range();
-            let point = node.start_position();
-            let site = UseSite {
-                holder: holders.at(&declarations, name.start),
-                name,
-                line: row_to_line(point.row),
-                column: point.column,
-                role: if in_import {
-                    UseRole::Import
-                } else {
-                    UseRole::Ref
-                },
-            };
-            if let Some(tokens) = frames
-                .last_mut()
-                .and_then(|frame| frame.macro_tokens.as_mut())
+            let in_import = import_depth.is_some_and(|import| depth - import < MAX_IMPORT_HOPS);
+            if in_import
+                && is_identifier(node)
+                && !node.is_missing()
+                && let Some(text) = source
+                    .get(node.byte_range())
+                    .filter(|text| !text.is_empty())
             {
-                tokens.pending_use = Some(site);
-            } else {
-                uses.record(Some(site));
+                if text.len() > MAX_NAME_BYTES {
+                    long_import_names += 1;
+                } else {
+                    *import_names.entry(text).or_default() += 1;
+                }
             }
-        }
-        let frame = CallFrame {
-            import_depth,
-            macro_tokens: (lang == Language::Rust && node.kind() == "token_tree")
-                .then(MacroTokens::default),
-        };
-        if !advance_call_cursor(&mut cursor, &mut frames, frame, &mut uses) {
-            return CallSites::Complete {
-                sites,
-                capped_uses: (uses.count > uses.limit).then_some(uses.count),
-                uses: uses.rows,
-                declarations,
-                long_names,
-                import_names,
-                long_import_names,
-                syntax_error: tree.root_node().has_error(),
+
+            // A Rust token_tree stores a macro argument call as adjacent siblings.
+            // When the cursor enters the argument list, the previous two tokens
+            // identify the call without a second cursor or a reverse sibling scan.
+            let macro_tokens = frames
+                .last_mut()
+                .and_then(|frame| frame.macro_tokens.as_mut());
+            let macro_token = if let Some(tokens) = macro_tokens {
+                let call = tokens.advance(node);
+                let previous_use = tokens.pending_use.take();
+                if call.is_none() {
+                    uses.record(previous_use);
+                }
+                call
+            } else {
+                None
             };
-        }
+            let macro_call = macro_token.map(|token| PendingCall {
+                token,
+                shape: CallShape::Other,
+                is_macro: false,
+            });
+            // Resolve the call now, but emit it when the cursor visits the token.
+            // A call in the receiver may occur before this call's callee.
+            if let Some((_, field)) = kinds.iter().find(|(kind, _)| *kind == node.kind())
+                && let Some(call) = pending_call(node, field, source, lang, assign)
+            {
+                pending.push(call);
+            }
+            let tree_call = if pending.last().is_some_and(|call| call.token == node) {
+                pending.pop()
+            } else {
+                None
+            };
+            let has_tree_call = tree_call.is_some();
+            for (call, macro_argument) in [(macro_call, true), (tree_call, false)] {
+                let Some(call) = call else { continue };
+                if uses.is_definition(call.token) {
+                    continue;
+                }
+                let name = call.token.byte_range();
+                let Some(text) = source.get(name.clone()).filter(|text| !text.is_empty()) else {
+                    continue;
+                };
+                if text.len() > MAX_NAME_BYTES {
+                    long_names += 1;
+                    continue;
+                }
+                if sites.len() == max_calls {
+                    return Err(());
+                }
+                let point = call.token.start_position();
+                sites.push(CallSite {
+                    holder: holders.at(&declarations, name.start),
+                    name,
+                    line: row_to_line(point.row),
+                    column: point.column,
+                    shape: call.shape,
+                    is_macro: call.is_macro,
+                    macro_argument,
+                    below_import: in_import,
+                });
+            }
+            if !has_tree_call && uses.selects(node, source) {
+                let name = node.byte_range();
+                let point = node.start_position();
+                let site = UseSite {
+                    holder: holders.at(&declarations, name.start),
+                    name,
+                    line: row_to_line(point.row),
+                    column: point.column,
+                    role: if in_import {
+                        UseRole::Import
+                    } else {
+                        UseRole::Ref
+                    },
+                };
+                if let Some(tokens) = frames
+                    .last_mut()
+                    .and_then(|frame| frame.macro_tokens.as_mut())
+                {
+                    tokens.pending_use = Some(site);
+                } else {
+                    uses.record(Some(site));
+                }
+            }
+            Ok(CallFrame {
+                import_depth,
+                macro_tokens: (lang == Language::Rust && node.kind() == "token_tree")
+                    .then(MacroTokens::default),
+            })
+        },
+        |frame, uses| uses.record(frame.macro_tokens.and_then(|tokens| tokens.pending_use)),
+    );
+    match walked {
+        Ok(()) => CallSites::Complete {
+            sites,
+            specifiers: Vec::new(),
+            capped_uses: (uses.count > uses.limit).then_some(uses.count),
+            uses: uses.rows,
+            declarations,
+            long_names,
+            import_names,
+            long_import_names,
+            syntax_error: tree.root_node().has_error(),
+        },
+        Err(WalkCut::SiteCap) => CallSites::CallCap,
+        Err(WalkCut::TreeCap) => CallSites::WalkCap,
     }
-    // A complete declaration scan must have admitted this same bounded tree.
-    CallSites::WalkCap
 }
 
-fn advance_call_cursor<'tree>(
-    cursor: &mut TreeCursor<'tree>,
-    frames: &mut Vec<CallFrame<'tree>>,
-    frame: CallFrame<'tree>,
-    uses: &mut UseRows<'_>,
+/// Keep the walk bound distinct from the visitor's row bound.
+enum WalkCut {
+    TreeCap,
+    SiteCap,
+}
+
+/// One bounded cursor walk for both collectors. Only the active mode has frames.
+fn walk_graph<'tree, F, S>(
+    tree: &'tree Tree,
+    state: &mut S,
+    mut enter: impl FnMut(&TreeCursor<'tree>, &mut [F], &mut S) -> Result<F, ()>,
+    mut leave: impl FnMut(F, &mut S),
+) -> Result<(), WalkCut> {
+    let cap = AstWalkConfig::default();
+    let mut cursor = tree.walk();
+    let mut frames = Vec::with_capacity(cap.max_depth as usize);
+    for _ in 0..cap.max_nodes {
+        if frames.len() >= cap.max_depth as usize {
+            break;
+        }
+        let frame = enter(&cursor, &mut frames, state).map_err(|()| WalkCut::SiteCap)?;
+        if !advance_graph_cursor(&mut cursor, &mut frames, frame, |frame| leave(frame, state)) {
+            return Ok(());
+        }
+    }
+    Err(WalkCut::TreeCap)
+}
+
+/// Pop each frame before the visitor sees a node outside that frame's subtree.
+fn advance_graph_cursor<F>(
+    cursor: &mut TreeCursor<'_>,
+    frames: &mut Vec<F>,
+    frame: F,
+    mut leave: impl FnMut(F),
 ) -> bool {
     if cursor.goto_first_child() {
         frames.push(frame);
@@ -1004,14 +1085,408 @@ fn advance_call_cursor<'tree>(
         if !cursor.goto_parent() {
             return false;
         }
-        uses.record(
-            frames
-                .pop()
-                .and_then(|frame| frame.macro_tokens)
-                .and_then(|tokens| tokens.pending_use),
-        );
+        if let Some(frame) = frames.pop() {
+            leave(frame);
+        }
     }
     false
+}
+
+/// Visit only static import sites. Calls, use rows and declarations stay empty.
+fn walk_specifier_sites<'a>(
+    tree: &Tree,
+    source: &'a str,
+    lang: Language,
+    limit: usize,
+) -> CallSites<'a> {
+    let mut specifiers = Vec::new();
+    let walked = walk_graph(
+        tree,
+        &mut specifiers,
+        |cursor, frames: &mut [SpecifierFrame], rows| {
+            let node = cursor.node();
+            let field = cursor.field_name();
+            let parent = frames.last_mut();
+            let (frame, site) = if lang == Language::Python {
+                python_specifier_step(node, field, parent.map(|frame| frame.python), source)
+            } else {
+                js_specifier_step(node, field, parent.map(|frame| &mut frame.js), source)
+            };
+            if let Some(site) = site {
+                if rows.len() == limit {
+                    return Err(());
+                }
+                rows.push(site);
+            }
+            Ok(frame)
+        },
+        |_, _| {},
+    );
+    match walked {
+        Ok(()) => CallSites::Complete {
+            sites: Vec::new(),
+            uses: Vec::new(),
+            specifiers,
+            capped_uses: None,
+            declarations: Vec::new(),
+            long_names: 0,
+            import_names: HashMap::new(),
+            long_import_names: 0,
+            syntax_error: tree.root_node().has_error(),
+        },
+        Err(WalkCut::SiteCap) => CallSites::SpecifierCap,
+        Err(WalkCut::TreeCap) => CallSites::WalkCap,
+    }
+}
+
+/// Parent frames carry kind and form; the visitor never climbs from a site.
+#[derive(Default)]
+struct SpecifierFrame {
+    js: JsFrame,
+    python: PythonFrame,
+}
+
+/// `type` can update a statement, not the nested clause that owns an inline type.
+#[derive(Clone, Copy, Default)]
+enum JsFrame {
+    #[default]
+    Other,
+    Statement {
+        kind: SpecifierKind,
+        byte: usize,
+        allows_require: bool,
+    },
+    Require {
+        kind: SpecifierKind,
+        byte: usize,
+    },
+}
+
+/// A static string must occupy the source field of a statement or require clause.
+fn js_specifier_step<'a>(
+    node: Node<'_>,
+    field: Option<&str>,
+    parent: Option<&mut JsFrame>,
+    source: &'a str,
+) -> (SpecifierFrame, Option<SpecifierSite<'a>>) {
+    let mut frame = SpecifierFrame::default();
+    if matches!(node.kind(), "import_statement" | "export_statement") {
+        frame.js = JsFrame::Statement {
+            kind: SpecifierKind::Value,
+            byte: node.start_byte(),
+            allows_require: node.kind() == "import_statement",
+        };
+    }
+    let Some(parent) = parent else {
+        return (frame, None);
+    };
+    match parent {
+        JsFrame::Statement { kind, .. }
+            if node.kind() == "type" && !node.is_named() && !node.is_missing() =>
+        {
+            *kind = SpecifierKind::Type;
+        }
+        JsFrame::Statement {
+            kind,
+            byte,
+            allows_require: true,
+        } if node.kind() == "import_require_clause" => {
+            frame.js = JsFrame::Require {
+                kind: *kind,
+                byte: *byte,
+            };
+        }
+        JsFrame::Statement { kind, byte, .. } | JsFrame::Require { kind, byte }
+            if field == Some("source") && node.kind() == "string" =>
+        {
+            let target = js_fragment(node, source)
+                .map_or_else(SpecifierTarget::Rejected, SpecifierTarget::Js);
+            return (frame, Some(specifier_site(node, target, *kind, *byte)));
+        }
+        _ => {}
+    }
+    (frame, None)
+}
+
+/// Keep byte offsets only. Do not decode escapes, entities or percent forms.
+fn js_fragment(node: Node<'_>, source: &str) -> Result<Range<usize>, SpecifierRejection> {
+    let raw = source
+        .get(node.byte_range())
+        .ok_or(SpecifierRejection::Shape)?;
+    if raw.chars().any(char::is_control) {
+        return Err(SpecifierRejection::Refused);
+    }
+    let fragment = node
+        .named_child(0)
+        .filter(|child| {
+            child.kind() == "string_fragment" && node.named_child_count() == 1 && !node.has_error()
+        })
+        .ok_or(SpecifierRejection::Shape)?;
+    let text = source
+        .get(fragment.byte_range())
+        .filter(|text| !text.is_empty())
+        .ok_or(SpecifierRejection::Shape)?;
+    if text.starts_with('/') || text.contains(['\\', ':']) {
+        return Err(SpecifierRejection::Refused);
+    }
+    if text.split('&').skip(1).any(js_entity_suffix) {
+        return Err(SpecifierRejection::Shape);
+    }
+    Ok(fragment.byte_range())
+}
+
+/// A module string can contain a reference even when the grammar leaves it in a fragment.
+fn js_entity_suffix(segment: &str) -> bool {
+    let Some((body, _)) = segment.split_once(';') else {
+        return false;
+    };
+    match body.as_bytes() {
+        [b'#', b'x' | b'X', digits @ ..] => {
+            (1..=6).contains(&digits.len()) && digits.iter().all(u8::is_ascii_hexdigit)
+        }
+        [b'#', digits @ ..] => {
+            (1..=5).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+        }
+        letters => (1..=30).contains(&letters.len()) && letters.iter().all(u8::is_ascii_alphabetic),
+    }
+}
+
+/// Only a statement can give meaning to the names directly below it.
+#[derive(Clone, Copy, Default)]
+enum PythonNames {
+    #[default]
+    None,
+    Modules,
+    Members(usize),
+}
+
+/// Store the inherited kind and the rules for the next field, not the whole ancestry.
+#[derive(Clone, Copy)]
+struct PythonFrame {
+    kind: SpecifierKind,
+    body_kind: Option<SpecifierKind>,
+    consequence_kind: Option<SpecifierKind>,
+    names: PythonNames,
+    byte: usize,
+}
+
+impl Default for PythonFrame {
+    fn default() -> Self {
+        Self {
+            kind: SpecifierKind::Load,
+            body_kind: None,
+            consequence_kind: None,
+            names: PythonNames::None,
+            byte: 0,
+        }
+    }
+}
+
+/// New scope applies to the body or consequence field only, not its siblings.
+fn python_specifier_step<'a>(
+    node: Node<'_>,
+    field: Option<&str>,
+    parent: Option<PythonFrame>,
+    source: &'a str,
+) -> (SpecifierFrame, Option<SpecifierSite<'a>>) {
+    let parent = parent.unwrap_or_default();
+    let kind = match field {
+        Some("body") => parent.body_kind.unwrap_or(parent.kind),
+        Some("consequence") => parent.consequence_kind.unwrap_or(parent.kind),
+        _ => parent.kind,
+    };
+    let mut python = PythonFrame {
+        kind,
+        ..PythonFrame::default()
+    };
+    let site = match node.kind() {
+        "function_definition" => {
+            python.body_kind = Some(SpecifierKind::Local);
+            None
+        }
+        "if_statement" if kind != SpecifierKind::Local && python_checking_guard(node, source) => {
+            python.consequence_kind = Some(SpecifierKind::TypeChecking);
+            None
+        }
+        "import_statement" => {
+            python.names = PythonNames::Modules;
+            python.byte = node.start_byte();
+            None
+        }
+        "import_from_statement" => node.child_by_field_name("module_name").and_then(|module| {
+            python.byte = node.start_byte();
+            match python_from_target(module, source) {
+                Ok((dots, None)) => {
+                    python.names = PythonNames::Members(dots);
+                    None
+                }
+                Ok((0, Some(ref name))) if name == "__future__" => None,
+                result => Some(specifier_site(
+                    module,
+                    result.map_or_else(SpecifierTarget::Rejected, |(dots, name)| {
+                        SpecifierTarget::PythonModule {
+                            dots,
+                            name: name.unwrap_or_default(),
+                        }
+                    }),
+                    kind,
+                    python.byte,
+                )),
+            }
+        }),
+        _ => python_name_site(node, field, parent, kind, source),
+    };
+    (
+        SpecifierFrame {
+            python,
+            ..SpecifierFrame::default()
+        },
+        site,
+    )
+}
+
+/// Check an exact identifier or a one-part alias qualifier.
+fn python_checking_guard(node: Node<'_>, source: &str) -> bool {
+    let Some(condition) = node.child_by_field_name("condition") else {
+        return false;
+    };
+    let name = match condition.kind() {
+        "identifier" => Some(condition),
+        "attribute"
+            if condition
+                .child_by_field_name("object")
+                .is_some_and(|node| node.kind() == "identifier") =>
+        {
+            condition.child_by_field_name("attribute")
+        }
+        _ => None,
+    };
+    name.and_then(|name| source.get(name.byte_range())) == Some("TYPE_CHECKING")
+}
+
+/// Split a relative module into its literal dot count and optional dotted name.
+fn python_from_target<'a>(
+    module: Node<'_>,
+    source: &'a str,
+) -> Result<(usize, Option<Cow<'a, str>>), SpecifierRejection> {
+    if module.kind() != "relative_import" {
+        return python_dotted_name(module, source).map(|name| (0, Some(name)));
+    }
+    let mut parts = (0..module.named_child_count())
+        .filter_map(|index| module.named_child(index))
+        .filter(|node| !node.is_extra());
+    let prefix = parts
+        .next()
+        .filter(|node| node.kind() == "import_prefix" && !node.has_error())
+        .ok_or(SpecifierRejection::Shape)?;
+    let dots = (0..prefix.child_count())
+        .filter_map(|index| prefix.child(index))
+        .filter(|node| node.kind() == "." && !node.is_missing())
+        .count();
+    if dots == 0 {
+        return Err(SpecifierRejection::Shape);
+    }
+    let name = parts
+        .next()
+        .map(|name| python_dotted_name(name, source))
+        .transpose()?;
+    Ok((dots, name))
+}
+
+/// Only explicit modules and names from a dots-only import produce rows here.
+fn python_name_site<'a>(
+    node: Node<'_>,
+    field: Option<&str>,
+    parent: PythonFrame,
+    kind: SpecifierKind,
+    source: &'a str,
+) -> Option<SpecifierSite<'a>> {
+    if let PythonNames::Members(dots) = parent.names
+        && node.kind() == "wildcard_import"
+    {
+        let target = SpecifierTarget::PythonModule {
+            dots,
+            name: Cow::Borrowed(""),
+        };
+        return Some(specifier_site(node, target, kind, parent.byte));
+    }
+    if field != Some("name") || matches!(parent.names, PythonNames::None) {
+        return None;
+    }
+    let name = match node.kind() {
+        "aliased_import" => node.child_by_field_name("name")?,
+        "dotted_name" => node,
+        _ => return None,
+    };
+    let target =
+        python_dotted_name(name, source).map_or_else(
+            SpecifierTarget::Rejected,
+            |name| match parent.names {
+                PythonNames::Modules | PythonNames::None => {
+                    SpecifierTarget::PythonModule { dots: 0, name }
+                }
+                PythonNames::Members(dots) => SpecifierTarget::PythonMember { dots, name },
+            },
+        );
+    Some(specifier_site(name, target, kind, parent.byte))
+}
+
+/// Keep a source slice for ordinary names. Join identifier tokens only for names with extras.
+fn python_dotted_name<'a>(
+    node: Node<'_>,
+    source: &'a str,
+) -> Result<Cow<'a, str>, SpecifierRejection> {
+    if node.kind() != "dotted_name" || node.has_error() || node.is_missing() {
+        return Err(SpecifierRejection::Shape);
+    }
+    let raw = source
+        .get(node.byte_range())
+        .ok_or(SpecifierRejection::Shape)?;
+    if !raw
+        .chars()
+        .any(|ch| ch == '\\' || ch == '#' || ch.is_whitespace())
+    {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut normalized = String::new();
+    for index in 0..node.named_child_count() {
+        let Some(part) = node
+            .named_child(index)
+            .filter(|part| part.kind() == "identifier")
+        else {
+            continue;
+        };
+        let part = source
+            .get(part.byte_range())
+            .ok_or(SpecifierRejection::Shape)?;
+        if normalized.len() + usize::from(!normalized.is_empty()) + part.len() > MAX_NAME_BYTES {
+            return Err(SpecifierRejection::Long);
+        }
+        if !normalized.is_empty() {
+            normalized.push('.');
+        }
+        normalized.push_str(part);
+    }
+    if normalized.is_empty() {
+        return Err(SpecifierRejection::Shape);
+    }
+    Ok(Cow::Owned(normalized))
+}
+
+/// Record source order so the resolver can limit package fallback to once per statement.
+fn specifier_site<'a>(
+    node: Node<'_>,
+    target: SpecifierTarget<'a>,
+    kind: SpecifierKind,
+    statement_byte: usize,
+) -> SpecifierSite<'a> {
+    SpecifierSite {
+        target,
+        kind,
+        line: row_to_line(node.start_position().row),
+        // The per-file source cap is far below u32::MAX.
+        statement_byte: statement_byte as u32,
+    }
 }
 
 fn pending_call<'tree>(
