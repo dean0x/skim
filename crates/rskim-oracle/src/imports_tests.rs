@@ -200,11 +200,15 @@ fn js_probe_order_and_relative_normalization() {
     for &(text, order) in cases {
         check_probe_order(ImportText::Js(text), order);
     }
-    let paths = ["pkg/main.ts", "x.ts", "pkg/x.ts", "pkg/x.json", "x/z.ts"];
+    let paths = [
+        "pkg/main.ts",
+        "x.ts",
+        "pkg/x.ts",
+        "pkg/x.json",
+        "pkg/x/z.ts",
+    ];
     let map = candidates(&paths);
-    for text in [
-        "x", "x.ts", "../../x", "/x.ts", "./x.json", "..", "./x%2Fz", "./x\\z", "./x:z",
-    ] {
+    for text in ["x", "x.ts", "../../x", "/x.ts", "./x.json", "..", "./x%2Fz"] {
         assert_eq!(
             resolve_specifier(&ImportText::Js(text), 0, &paths, &map),
             None,
@@ -214,6 +218,38 @@ fn js_probe_order_and_relative_normalization() {
     assert_eq!(
         resolve_specifier(&ImportText::Js("./x"), paths.len(), &paths, &map),
         None
+    );
+}
+
+#[test]
+fn js_resolver_refuses_text_even_when_a_target_exists() {
+    let long_name = format!("{}z", "é".repeat(127));
+    let cases: [(&str, &str); 6] = [
+        ("./x:z", "pkg/x:z.ts"),
+        ("./x\\z", "pkg/x\\z.ts"),
+        ("./x\u{0085}z", "pkg/x\u{0085}z.ts"),
+        ("./&amp;", "pkg/&amp;.ts"),
+        ("./&#x2f;", "pkg/&#x2f;.ts"),
+        (&format!("./{long_name}"), &format!("pkg/{long_name}.ts")),
+    ];
+    check_refusals(
+        "pkg/main.ts",
+        &cases.map(|(text, target)| (ImportText::Js(text), target)),
+    );
+}
+
+fn check_refusals(importer: &str, cases: &[(ImportText<'_>, &str)]) {
+    let accepted: Vec<_> = cases
+        .iter()
+        .filter_map(|(text, target)| {
+            let paths = [importer, *target];
+            resolve_specifier(text, 0, &paths, &candidates(&paths))
+                .map(|index| (text, paths[index]))
+        })
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "refused specifiers resolved: {accepted:?}"
     );
 }
 
@@ -286,7 +322,7 @@ fn python_probe_order_and_root_rules() {
         "pkg/__init__.py",
         "pkg/a.ts",
     ];
-    for module in ["...a", ".a", "a.b", "a/b", "/a", ".a\\b", "a//b"] {
+    for module in ["...a", ".a", "a.b"] {
         assert_eq!(
             resolve_specifier(
                 &ImportText::PythonModule(module.into()),
@@ -298,6 +334,24 @@ fn python_probe_order_and_root_rules() {
             "{module}"
         );
     }
+}
+
+#[test]
+fn python_resolver_refuses_text_even_when_a_target_exists() {
+    let cases = [
+        ("a/b", "a/b.py"),
+        ("/a", "/a.py"),
+        (".a\\b", "pkg/a\\b.py"),
+        ("a//b", "a//b.py"),
+        ("a..b", "a//b.py"),
+        ("a:b", "a:b.py"),
+        ("a b", "a b.py"),
+        ("a\u{0007}b", "a\u{0007}b.py"),
+    ];
+    check_refusals(
+        "pkg/main.py",
+        &cases.map(|(text, target)| (ImportText::PythonModule(text.into()), target)),
+    );
 }
 
 #[test]
@@ -341,7 +395,7 @@ fn python_spaces_around_dots_do_not_change_path_probes() {
 }
 
 #[test]
-fn a_first_hit_does_not_probe_past_an_unparsed_candidate() {
+fn an_exact_js_target_precedes_the_ts_swap() {
     let paths = ["main.ts", "x.js", "x.ts"];
     let imports = extract_specifiers(
         OracleLang::TypeScript,
@@ -349,10 +403,8 @@ fn a_first_hit_does_not_probe_past_an_unparsed_candidate() {
         "import './x.js';",
     )
     .unwrap();
-    let parsed = [true, false, true];
     let edges = imports.resolve(0, &paths, &candidates(&paths));
-    assert_eq!(edges.iter().map(|edge| edge.to).collect::<Vec<_>>(), [1]);
-    assert!(edges.iter().all(|edge| !parsed[edge.to]));
+    assert_eq!(edges, [edge(0, 1, ImportKind::Value)]);
 }
 
 #[test]
@@ -551,17 +603,22 @@ fn a_pin_has_one_reusable_report_per_supported_file() {
         .iter()
         .map(|&(lang, source)| extract_specifiers(lang, &mut scratch, source).unwrap())
         .collect();
-    assert_eq!(reports.len(), pinned.len());
     let counts: Vec<_> = reports
         .iter()
         .map(|report| report.specifiers.len())
         .collect();
     assert_eq!(counts, [1, 1, 1, 0]);
-    assert!(
-        reports
-            .iter()
-            .zip(pinned)
-            .all(|(report, (_, source))| report.specifiers.len() <= source.len())
-    );
+
+    let paths = ["pkg/main.ts", "pkg/x.ts"];
+    let map = candidates(&paths);
+    let report = &reports[1];
+    assert!(!report.has_syntax_error);
+    for attempt in 1..=2 {
+        assert_eq!(
+            report.resolve(0, &paths, &map),
+            [edge(0, 1, ImportKind::Type)],
+            "resolution {attempt}"
+        );
+    }
     assert!(extract_specifiers(OracleLang::Rust, &mut scratch, "").is_err());
 }
