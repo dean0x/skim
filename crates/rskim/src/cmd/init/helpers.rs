@@ -220,8 +220,7 @@ The rewrite hook may also wrap supported shell commands (`ls`, `wc`,
 `git diff`, `gh`, test runners, ...) as `skim <tool>`: the same command
 runs with the same arguments and exit code, and skim compresses its
 output. Seeing `skim ls` run in place of `ls` is expected behavior, not
-an error. Search commands (`grep`, `rg`) are also wrapped but pass through
-output byte-for-byte identical to the raw tool, with no compression.
+an error.
 File reads (`cat`, `head`, `tail` on code files) are rewritten
 into direct skim reads (example: `cat file.ts` becomes
 `skim file.ts --mode=pseudo`), so the output is a structured view, not
@@ -306,7 +305,6 @@ to orient, then Read the one you actually need in detail.
 skim <file>                      # structural overview, kept under about 29,000 characters
 skim -n <file>                   # structural overview with source line numbers
 skim 'src/**/*.ts'               # multi-file scan (glob)
-skim file1.ts file2.ts           # multi-file scan (explicit files)
 skim src/                        # all files in directory recursively
 skim <file> --max-lines 50       # cap output with AST-aware truncation
 skim <file> --tokens 500         # one budget covers the whole output of a run
@@ -318,41 +316,29 @@ skim <file> --mode=signatures    # function/method signatures only
 skim <file> --mode=pseudo        # logic without syntactic noise
 ```
 
-`--tokens N` counts headers and markers, not stderr. For tiny multi-file budgets, the omitted-files line can exceed N; no file content prints.
-
 ### Default output limit
 
-Default `skim FILE` and `skim -` keep stdout plus its view notice below 29,000 characters (Unicode scalar values, not bytes). Source line numbers count.
+Default `skim FILE` and `skim -` keep stdout plus its view notice below 29,000 characters. Source line numbers count.
 Default directory, glob and file list reads have one character limit for the whole run. The same limit counts headers and the view notice.
-The bound applies to terminals, pipes and file redirects. Skim tries structure, signatures, then types and skips empty views. Of signatures and types, more declarations win.
-JSON/YAML/TOML skip step-down. If none fits, skim cuts whole lines with a hidden-line count. A run can also omit trailing files.
+If no view fits, skim cuts whole lines with a hidden-line count. A run can also omit trailing files.
 The notice names the served view and any cut.
 
 Typed `--mode`, `--max-lines`, `--last-lines`, `--tokens` or `--symbol` replace the default bound. Line limits apply per file.
 Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROUGH=1` for raw output.
-Other agents' limits are not known.
 
 ### Search and read
-
-No index; each query reads files.
 
 {search_when}
 - One identifier: definition range, then calls with their function. Other roles: counts (`--all` lists them).
 - Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, file-name word, count.
-  Name tests ignore case and match whole tokens. Fewer-word files follow if fewer than 3 hold all words.
-  It lists, by name, callable definitions that listed source files call whose names hold a query word.
 - `-E 'regex'`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`: as in `rg`. Default: literal, case sensitive.
 - Roles use syntax, not types. With several definitions, calls that fit the one definition in their file show `(def N)`.
-  N is the definition's name line. Plain calls: free function, no import of that name; `self`/`this`/`Self`: method.
-  Rust, TypeScript, JavaScript, Python and Go only. If assigned, the note counts assigned and other call lines.
 - `skim FILE --symbol NAME`: raw source lines of one declaration.
 - Exit codes: 0 a line matched, 1 no match, 2 an error.
-- Tracked hidden and secret-bearing files (`.env`, key files) are searched and listed. `-g '!NAME'` omits one.
+- `-g '!NAME'` omits a file.
 {graph_when}
 
 ### Heatmap — Git History Risk Analysis
-
-Use `skim heatmap` for git-history risk.
 
 **When to use heatmap:**
 - Before an edit, use `skim heatmap <file>` for co-change partners, tests, recent fixes and owners.
@@ -412,7 +398,7 @@ pub(super) const SEARCH_SECTION_NEEDLES: [&str; 8] = [
     "-E",
     "--symbol",
     "Exit codes: 0",
-    "Tracked hidden and secret-bearing files (`.env`, key files) are searched and listed.",
+    "tracked hidden files such as `.env`",
     "-g '!NAME'",
 ];
 
@@ -877,16 +863,10 @@ mod tests {
     #[test]
     fn test_guidance_explains_the_whole_run_token_budget_in_every_render() {
         for (name, content) in all_renders() {
-            for fact in [
-                "one budget covers the whole output of a run",
-                "`--tokens N` counts headers and markers",
-                "the omitted-files line can exceed N; no file content prints",
-            ] {
-                assert!(
-                    content.contains(fact),
-                    "the {name} render must say {fact:?}"
-                );
-            }
+            assert!(
+                content.contains("one budget covers the whole output of a run"),
+                "the {name} render must say that one budget covers the whole run"
+            );
         }
     }
 
@@ -895,15 +875,9 @@ mod tests {
         for (name, content) in all_renders() {
             for fact in [
                 "structural overview, kept under about 29,000 characters",
-                "`skim FILE` and `skim -` keep stdout plus its view notice below 29,000",
-                "characters (Unicode scalar values, not bytes)",
+                "`skim FILE` and `skim -` keep stdout plus its view notice below 29,000 characters.",
                 "Source line numbers count",
-                "terminals, pipes and file redirects",
-                "structure, signatures, then types",
-                "skips empty views",
-                "Of signatures and types, more declarations win",
-                "JSON/YAML/TOML skip step-down",
-                "skim cuts whole lines with a hidden-line count",
+                "If no view fits, skim cuts whole lines with a hidden-line count",
                 "notice names the served view and any cut",
                 "`--symbol NAME`",
                 "`--max-lines N`",
@@ -912,7 +886,6 @@ mod tests {
                 "`--max-lines`, `--last-lines`, `--tokens` or `--symbol` replace the default bound",
                 "Default directory, glob and file list reads have one character limit for the whole run.",
                 "Line limits apply per file.",
-                "Other agents' limits are not known",
             ] {
                 assert!(
                     content.contains(fact),
@@ -1025,19 +998,12 @@ mod tests {
     }
 
     #[test]
-    fn test_guidance_search_describes_name_links_rank_and_call_assignments() {
+    fn test_guidance_search_describes_rank_and_call_assignments() {
         for (name, content) in all_renders() {
             let text = search_section(&content).join("\n");
             let missing: Vec<_> = [
                 "file kind, file-name word, count",
-                "Name tests ignore case and match whole tokens",
-                "lists, by name, callable definitions",
                 "(def N)",
-                "N is the definition's name line",
-                "Plain calls: free function, no import of that name",
-                "`self`/`this`/`Self`: method",
-                "Rust, TypeScript, JavaScript, Python and Go only",
-                "If assigned, the note counts assigned and other call lines",
                 "Quoted words: all-word files first; no `-C`/`--all`/`--full`.",
             ]
             .into_iter()
@@ -1138,12 +1104,32 @@ mod tests {
         }
     }
 
-    /// The heatmap noise paragraph and the `head`/`tail` detail cost bytes in
-    /// every session and tell an agent nothing it acts on.
+    /// Text that costs bytes in every session and tells an agent nothing it
+    /// acts on at run time stays cut: the heatmap noise paragraph, the
+    /// `head`/`tail` detail, and the 15 lines that the founder cut (D-547,
+    /// 2026-12-12) to make room for the graph lines.
     #[test]
-    fn test_the_heatmap_noise_paragraph_and_the_head_tail_detail_are_cut() {
+    fn test_text_an_agent_does_not_act_on_stays_cut() {
         for (name, content) in all_renders() {
-            for cut in ["Noise rules hide", "`head -20 file.ts` becomes"] {
+            for cut in [
+                "Noise rules hide",
+                "`head -20 file.ts` becomes",
+                "`--tokens N` counts headers and markers",
+                "more declarations win",
+                "N is the definition's name line",
+                "Python and Go only",
+                "Name tests ignore case",
+                "callable definitions that listed source files call",
+                "are searched and listed",
+                "byte-for-byte identical to the raw tool",
+                "(explicit files)",
+                "terminals, pipes and file redirects",
+                "for git-history risk",
+                "limits are not known",
+                "Unicode scalar values",
+                "No index; each query reads files",
+                "skip step-down",
+            ] {
                 assert!(
                     !content.contains(cut),
                     "the {name} render must not hold {cut:?}"
@@ -1156,12 +1142,13 @@ mod tests {
     /// Keep the guidance within these bounds for version "3.0.0". Cut text
     /// rather than raise a bound.
     ///
-    /// The founder approved one raise (D-543, 2026-12-12), for the graph lines
-    /// ([`GRAPH_WHEN`]) only: from 7,168 and 5,888 bytes to the exact size of
-    /// each render with those lines. No byte is free.
-    const MAX_HOOK_BYTES: usize = 7_373;
+    /// The founder cut 15 lines that an agent does not act on at run time
+    /// (D-547, 2026-12-12), after the graph lines ([`GRAPH_WHEN`], D-543) were
+    /// added. Each byte bound is the exact size of its render after the cuts.
+    /// No byte is free.
+    const MAX_HOOK_BYTES: usize = 6_158;
     const MAX_HOOK_LINES: usize = 150;
-    const MAX_NO_HOOK_BYTES: usize = 6_037;
+    const MAX_NO_HOOK_BYTES: usize = 4_956;
     const MAX_NO_HOOK_LINES: usize = 120;
 
     #[test]
