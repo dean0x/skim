@@ -1241,7 +1241,7 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", check.as_str()));
             assert_eq!(serde_json::from_str::<CheckId>(&json).unwrap(), *check);
         }
-        assert_eq!(CheckId::ALL.len(), 35);
+        assert_eq!(CheckId::ALL.len(), 38);
         assert!("lexical.recal".parse::<CheckId>().is_err());
     }
 
