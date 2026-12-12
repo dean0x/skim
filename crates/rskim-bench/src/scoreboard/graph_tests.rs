@@ -613,6 +613,34 @@ pub(super) fn cycles_envelope() -> Value {
     })
 }
 
+#[test]
+fn cycles_page_parser_requires_the_report_fields() {
+    use super::graph::{GraphEnvelope, GraphOp};
+    let page = cycles_envelope();
+    let parse = |value: &Value| GraphEnvelope::parse(value.to_string().as_bytes(), GraphOp::Cycles);
+    assert!(parse(&page).is_ok());
+    for (object, field) in [
+        ("", "complete"),
+        ("", "groups"),
+        ("", "self_imports"),
+        ("/groups/0", "example"),
+        ("/groups/0", "pairs"),
+        ("/counts", "target_not_parsed"),
+    ] {
+        let mut missing = page.clone();
+        missing
+            .pointer_mut(object)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(parse(&missing).is_err(), "{field}");
+    }
+    let mut invalid = page;
+    invalid["complete"] = json!("true");
+    assert!(parse(&invalid).is_err());
+}
+
 pub(super) fn cycles_text() -> super::universe::TextUniverse {
     graph_text(&[
         (

@@ -468,11 +468,52 @@ struct PathPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PageCycleGroup {
+    members: Vec<String>,
+    member_count: u64,
+    pairs: Vec<CyclePair>,
+    edge_count: u64,
+    /// JSON leaves out the closing repeat. The frozen example includes it.
+    example: Vec<String>,
+    example_edges: u64,
+    /// Keep absence distinct from `false` so the group checks can fail it.
+    load_time: Option<bool>,
+    path_lossy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CycleCounts {
+    resolved: u64,
+    unresolved: u64,
+    refused: u64,
+    dropped: u64,
+    target_not_parsed: u64,
+    pairs: u64,
+    vertices: u64,
+    out_of_scope: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CycleBounds {
+    text_hidden: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CyclesPage {
+    groups: Vec<PageCycleGroup>,
+    self_imports: Vec<PageCycleGroup>,
+    counts: CycleCounts,
+    left_out: BTreeMap<String, u64>,
+    bounds: CycleBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum GraphPage {
     Callers(LayerPage<PageEdge>),
     Impact(ImpactPage),
     Path(PathPage),
+    Cycles(CyclesPage),
 }
 
 /// The fields of the graph JSON page that the scoreboard grades. Other fields
@@ -509,6 +550,7 @@ impl GraphEnvelope {
                 (GraphPage::Callers(_), GraphOp::Callers)
                     | (GraphPage::Path(_), GraphOp::Path)
                     | (GraphPage::Impact(_), GraphOp::Impact)
+                    | (GraphPage::Cycles(_), GraphOp::Cycles)
             ),
             "graph returned the wrong op"
         );
