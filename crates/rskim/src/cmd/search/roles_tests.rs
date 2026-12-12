@@ -1231,6 +1231,205 @@ fn has_forbidden_call_form(text: &str, forbidden: &str) -> bool {
     })
 }
 
+/// Compare hand-read sources and kinds without the scoreboard oracle.
+fn specifier_rows(
+    source: &str,
+    lang: Language,
+    ext: &str,
+) -> Vec<(u32, super::SpecifierKind, String)> {
+    use super::SpecifierTarget::*;
+    let CallSites::Complete {
+        sites,
+        uses,
+        specifiers,
+        ..
+    } = Labels::specifier_sites(source, lang, ext, 128).unwrap()
+    else {
+        panic!("fixture was cut");
+    };
+    assert!(sites.is_empty());
+    assert!(uses.is_empty());
+    specifiers
+        .into_iter()
+        .map(|site| {
+            let text = match site.target {
+                Js(bytes) => source[bytes].to_owned(),
+                PythonModule { dots, name } => format!("{}{}", ".".repeat(dots), name),
+                PythonMember { dots, name } => format!("{}:{name}", ".".repeat(dots)),
+                Rejected(reason) => format!("{reason:?}"),
+            };
+            (site.line, site.kind, text)
+        })
+        .collect()
+}
+
+#[test]
+fn static_js_sources_include_require_clauses_but_not_calls() {
+    use super::SpecifierKind::Value;
+    let common = "import X from './from';\nimport './effect';\nexport { X } from './export';\nexport * as ns from './namespace';\nrequire('./call');\nimport('./dynamic');\nconst unrelated = './string';\n";
+    let expected = [
+        (1, Value, "./from"),
+        (2, Value, "./effect"),
+        (3, Value, "./export"),
+        (4, Value, "./namespace"),
+    ];
+    assert_eq!(
+        specifier_rows(common, Language::JavaScript, "js"),
+        expected.map(|(line, kind, text)| (line, kind, text.to_owned()))
+    );
+    for ext in ["ts", "tsx"] {
+        let source = format!("{common}import X = require('./equals');");
+        let mut rows = expected
+            .map(|(line, kind, text)| (line, kind, text.to_owned()))
+            .to_vec();
+        rows.push((8, Value, "./equals".into()));
+        assert_eq!(specifier_rows(&source, Language::TypeScript, ext), rows);
+    }
+}
+
+#[test]
+fn only_statement_type_tokens_change_ts_source_kinds() {
+    use super::SpecifierKind::{Type, Value};
+    let source = "import type { A } from './a';\nimport { type B } from './b';\nexport type { C } from './c';\nexport { type D } from './d';\nimport './e';";
+    let expected = [
+        (1, Type, "./a"),
+        (2, Value, "./b"),
+        (3, Type, "./c"),
+        (4, Value, "./d"),
+        (5, Value, "./e"),
+    ];
+    for ext in ["ts", "tsx"] {
+        assert_eq!(
+            specifier_rows(source, Language::TypeScript, ext),
+            expected.map(|(line, kind, text)| (line, kind, text.to_owned()))
+        );
+    }
+}
+
+#[test]
+fn python_kinds_follow_only_the_function_body_and_guard_consequence() {
+    use super::SpecifierKind::{Load, Local, TypeChecking};
+    let source = concat!(
+        "import a\n",
+        "if TYPE_CHECKING:\n",
+        "    import b\n",
+        "    if other:\n",
+        "        import c\n",
+        "    else:\n",
+        "        import d\n",
+        "    async def f():\n",
+        "        if alias.TYPE_CHECKING:\n",
+        "            import e\n",
+        "elif TYPE_CHECKING:\n",
+        "    import f\n",
+        "else:\n",
+        "    import g\n",
+        "if alias.TYPE_CHECKING:\n",
+        "    import h\n",
+        "if nested.alias.TYPE_CHECKING:\n",
+        "    import i\n",
+        "if not TYPE_CHECKING:\n",
+        "    import j\n",
+        "class C:\n",
+        "    import k\n",
+        "try:\n",
+        "    import l\n",
+        "except:\n",
+        "    pass\n",
+    );
+    let expected = [
+        (1, Load, "a"),
+        (3, TypeChecking, "b"),
+        (5, TypeChecking, "c"),
+        (7, TypeChecking, "d"),
+        (10, Local, "e"),
+        (12, Load, "f"),
+        (14, Load, "g"),
+        (16, TypeChecking, "h"),
+        (18, Load, "i"),
+        (20, Load, "j"),
+        (22, Load, "k"),
+        (24, Load, "l"),
+    ];
+    assert_eq!(
+        specifier_rows(source, Language::Python, "py"),
+        expected.map(|(line, kind, text)| (line, kind, text.to_owned()))
+    );
+}
+
+#[test]
+fn python_static_sources_exclude_future_and_dynamic_forms() {
+    use super::SpecifierKind::Load;
+    let source = concat!(
+        "import a . b as short, c\n",
+        "from .. pkg . sub import a as b, c\n",
+        "from ... import x as z, y\n",
+        "from . import *\n",
+        "from pkg import *\n",
+        "from __future__ import annotations\n",
+        "importlib.import_module('dynamic')\n",
+        "__import__('dunder')\n",
+        "exec('import indirect')\n",
+        "'import text'\n",
+    );
+    let expected = [
+        (1, Load, "a.b"),
+        (1, Load, "c"),
+        (2, Load, "..pkg.sub"),
+        (3, Load, "...:x"),
+        (3, Load, "...:y"),
+        (4, Load, "."),
+        (5, Load, "pkg"),
+    ];
+    assert_eq!(
+        specifier_rows(source, Language::Python, "py"),
+        expected.map(|(line, kind, text)| (line, kind, text.to_owned()))
+    );
+}
+
+#[test]
+fn js_strings_reject_nonliteral_shapes_and_keep_percent_text_raw() {
+    use super::SpecifierKind::Value;
+    let source = "import '';\nimport './a\\nb';\nimport './a&amp;b';\nimport './a&#x2f;b';\nimport './%2E';\nimport './x&y';\nimport './a\0b';\nimport '/absolute';\nimport './a:b';";
+    let expected = [
+        (1, Value, "Shape"),
+        (2, Value, "Shape"),
+        (3, Value, "Shape"),
+        (4, Value, "Shape"),
+        (5, Value, "./%2E"),
+        (6, Value, "./x&y"),
+        (7, Value, "Refused"),
+        (8, Value, "Refused"),
+        (9, Value, "Refused"),
+    ];
+    for (lang, ext) in [(Language::JavaScript, "js"), (Language::TypeScript, "tsx")] {
+        assert_eq!(
+            specifier_rows(source, lang, ext),
+            expected.map(|(line, kind, text)| (line, kind, text.to_owned()))
+        );
+    }
+}
+
+#[test]
+fn specifier_cap_counts_rejections_and_discards_partial_results() {
+    let source = "import './a';\nimport '';";
+    assert!(
+        matches!(Labels::specifier_sites(source, Language::JavaScript, "js", 2).unwrap(), CallSites::Complete { specifiers, .. } if specifiers.len() == 2)
+    );
+    assert!(matches!(
+        Labels::specifier_sites(source, Language::JavaScript, "js", 1).unwrap(),
+        CallSites::SpecifierCap
+    ));
+}
+
+#[test]
+fn the_contract_distinguishes_a_specifier_parent_lookup_from_a_child_field_read() {
+    let climb = "fn specifier_kind(node: Node) { let statement = node .\n parent (); }";
+    let field = "fn specifier_kind(node: Node) { let parent_field = node.child_by_field_name(\"condition\"); }";
+    assert!(has_forbidden_call_form(climb, ".parent("));
+    assert!(!has_forbidden_call_form(field, ".parent("));
+}
+
 #[test]
 fn graph_walk_and_shared_shape_use_no_per_identifier_lookups() {
     fn region<'a>(source: &'a str, name: &str) -> &'a str {

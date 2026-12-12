@@ -166,6 +166,8 @@ pub(super) enum Reason {
     UseCap,
     EdgeCap,
     UseEdgeCap,
+    /// A file exceeded its raw specifier allowance.
+    SpecifierCap,
 }
 
 impl Reason {
@@ -176,6 +178,7 @@ impl Reason {
             Self::UseCap => "use_cap",
             Self::EdgeCap => "edge_cap",
             Self::UseEdgeCap => "use_edge_cap",
+            Self::SpecifierCap => "specifier_cap",
         }
     }
 }
@@ -798,6 +801,7 @@ fn extract(
         long_names,
         long_import_names,
         syntax_error,
+        specifiers,
     ) = match labels.call_sites(
         source,
         limits.calls_per_file,
@@ -813,6 +817,7 @@ fn extract(
             long_names,
             long_import_names,
             syntax_error,
+            specifiers,
         } => (
             sites,
             uses,
@@ -822,10 +827,13 @@ fn extract(
             long_names,
             long_import_names,
             syntax_error,
+            specifiers,
         ),
         CallSites::CallCap => return Err(Reason::CallCap),
+        CallSites::SpecifierCap => return Err(Reason::SpecifierCap),
         CallSites::WalkCap => return Err(Unlabelled::WalkCap.into()),
     };
+    debug_assert!(specifiers.is_empty());
     let index = index_definitions(source, lang, &declarations, spec);
     let mut result = TaskResult {
         definitions: index.target_count,
