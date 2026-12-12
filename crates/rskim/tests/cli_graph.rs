@@ -8,6 +8,67 @@ use common::search_repo::SearchRepo;
 use serde_json::{Value, json};
 
 #[test]
+fn walk_reports_match_the_bytes_from_before_the_report_split() {
+    let repo = SearchRepo::new();
+    repo.write("target.rs", "pub fn target() {}\n");
+    repo.write(
+        "caller.rs",
+        "use crate::target::target;\npub fn caller() { target(); target(); let _f = target; }\n",
+    );
+    repo.write("top.rs", "pub fn top() { caller(); }\n");
+    repo.write("broken.rs", "fn malformed() { target(\n");
+
+    // Save the stdout from before 341fdd0d. Fix only the elapsed time.
+    let duration = regex::bytes::Regex::new(r#""duration_ms":[0-9]+"#).unwrap();
+    let cases: [(&[&str], &str, &str); 4] = [
+        (
+            &[
+                "callers", "target", "--depth", "2", "--limit", "2", "--offset", "1",
+            ],
+            include_str!("fixtures/graph/report_split/callers.text.stdout"),
+            include_str!("fixtures/graph/report_split/callers.json.stdout"),
+        ),
+        (
+            &["path", "top", "target"],
+            include_str!("fixtures/graph/report_split/path.text.stdout"),
+            include_str!("fixtures/graph/report_split/path.json.stdout"),
+        ),
+        (
+            &["impact", "target", "--depth", "2"],
+            include_str!("fixtures/graph/report_split/impact-name.text.stdout"),
+            include_str!("fixtures/graph/report_split/impact-name.json.stdout"),
+        ),
+        (
+            &["impact", "./target.rs", "--depth", "2"],
+            include_str!("fixtures/graph/report_split/impact-path.text.stdout"),
+            include_str!("fixtures/graph/report_split/impact-path.json.stdout"),
+        ),
+    ];
+    for (args, text, json) in cases {
+        for (flag, expected) in [(None, text), (Some("--json"), json)] {
+            let output = repo
+                .std_graph_command(args)
+                .args(flag)
+                .args(["--root", "."])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{args:?} {flag:?}");
+            let stdout = if flag.is_some() {
+                assert!(duration.is_match(&output.stdout), "{args:?}");
+                duration.replace(&output.stdout, &b"\"duration_ms\":0"[..])
+            } else {
+                output.stdout.as_slice().into()
+            };
+            assert_eq!(
+                std::str::from_utf8(&stdout).unwrap(),
+                expected,
+                "{args:?} {flag:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn cycles_finds_a_group_in_the_selected_subtree_and_counts_out_of_scope() {
     let repo = SearchRepo::new();
     repo.write("src/a.ts", "import './b';\nimport 'NO_SPECIFIER_TEXT';\n");

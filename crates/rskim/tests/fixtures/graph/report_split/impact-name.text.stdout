@@ -1,0 +1,14 @@
+hop 1:
+broken.rs:1: [file scope] (ref) fn malformed() { target(
+caller.rs:1: [file scope] (import) use crate::target::target;
+caller.rs:1: [file scope] (import) use crate::target::target;
+caller.rs:2: [caller] (call) pub fn caller() { target(); target(); let _f = target; }
+caller.rs:2: [caller] (call) pub fn caller() { target(); target(); let _f = target; }
+caller.rs:2: [caller] (ref) pub fn caller() { target(); target(); let _f = target; }
+hop 2:
+top.rs:1: [top] (call) pub fn top() { caller(); }
+files:
+broken.rs: call 0, ref 1, import 0; holders 0
+caller.rs: call 2, ref 1, import 2; holders 1
+top.rs: call 1, ref 0, import 0; holders 1
+complete: false
