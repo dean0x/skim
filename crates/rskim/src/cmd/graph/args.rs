@@ -25,6 +25,14 @@ pub(super) const IMPACT_PATH_RULE: &str = concat!(
     "or PATH changes or leaves the universe between the seed read and the graph read."
 );
 
+/// State which omissions can change the cycles coverage verdict.
+#[allow(dead_code)] // D8 prints this rule in the cycles help.
+pub(super) const CYCLES_COMPLETE_RULE: &str = concat!(
+    "complete is false when an admitted TypeScript, JavaScript or Python file was not parsed, or has a syntax error, and a contained re-read of that file finds the whole word import or export; or when a specifier or edge bound hides an edge, or a specifier above 256 bytes is dropped. ",
+    "A failed re-read, a file that is now left out, a re-read above its byte bound, an overlap candidate cap, or a matcher that does not compile counts as a match. ",
+    "Specifiers that the resolver does not resolve, the import forms it does not read, universe left-out files and code files of other languages are outside complete."
+);
+
 #[derive(Debug)]
 pub(super) enum Action<'a> {
     Help,

@@ -1,11 +1,11 @@
-//! Check for possible calls in admitted files whose graph can be incomplete.
+//! Check coverage gaps in admitted files before the renderer applies limits.
 
 use std::collections::BTreeMap;
 
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use regex_syntax::{is_meta_character, is_word_character};
 
-use super::build::{FileStamp, GRAPH_PARSE_BUDGET_BYTES, Graph, Stamp};
+use super::build::{FileStamp, GRAPH_PARSE_BUDGET_BYTES, Graph, Reason, Stamp};
 use super::seeds::SeedLoss;
 use super::walk::Walk;
 use crate::cmd::search::universe::{LeftOut, Read};
@@ -92,11 +92,18 @@ impl Check {
         let parsed = graph.files.len();
         let unparsed = graph.unparsed.len();
         let admitted = graph.admitted;
-        if parsed + unparsed != admitted || not_code + code_left_out + admitted != candidates {
+        let out_of_scope = graph.out_of_scope;
+        if parsed + unparsed != admitted
+            || not_code + out_of_scope + code_left_out + admitted != candidates
+        {
             self.complete = false;
-            self.accounting_notice = Some(format!(
+            let mut notice = format!(
                 "coverage: file counts do not balance; parsed: {parsed}; unparsed: {unparsed}; admitted: {admitted}; not code: {not_code}; code left out: {code_left_out}; candidates: {candidates}"
-            ));
+            );
+            if out_of_scope > 0 {
+                notice.push_str(&format!("; out of scope: {out_of_scope}"));
+            }
+            self.accounting_notice = Some(notice);
         }
         self
     }
@@ -225,14 +232,22 @@ fn class_a(graph: &Graph) -> impl Iterator<Item = ClassAFile> {
 /// Charge the escaped alternation as before, but compile the literal names.
 /// Count all names even when they no longer fit.
 fn pattern<'a>(walk: &'a Walk<'_>, limit: usize) -> (Vec<&'a str>, usize) {
-    let mut literals = Vec::new();
-    let mut bytes = 0;
     let names = walk
         .expanded_names
         .iter()
         .map(|name| name.as_str())
         .filter(|name| !walk.seeds.contains(name));
-    for (index, name) in walk.seeds.iter().chain(names).enumerate() {
+    word_pattern(walk.seeds.iter().chain(names), limit)
+}
+
+/// Bound the literals sent to the matcher but record the full pattern demand.
+fn word_pattern<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    limit: usize,
+) -> (Vec<&'a str>, usize) {
+    let mut literals = Vec::new();
+    let mut bytes = 0;
+    for (index, name) in names.into_iter().enumerate() {
         let escapes = name.chars().filter(|&c| is_meta_character(c)).count();
         bytes += name.len() + escapes + usize::from(index > 0);
         if bytes <= limit {
@@ -293,13 +308,7 @@ pub(super) fn check(
     seed_loss: Option<SeedLoss>,
     read: impl FnMut(usize) -> Read,
 ) -> Check {
-    check_with(graph, walk, limits, seed_loss, read, |literals| {
-        // The sparse trie adds at most one state per literal byte, plus
-        // fixed states. The pattern cap bounds both state and pattern IDs.
-        AhoCorasick::builder()
-            .kind(Some(AhoCorasickKind::NoncontiguousNFA))
-            .build(literals)
-    })
+    check_with(graph, walk, limits, seed_loss, read, compile_matcher)
 }
 
 fn check_with<E>(
@@ -307,14 +316,87 @@ fn check_with<E>(
     walk: &Walk<'_>,
     limits: Limits,
     seed_loss: Option<SeedLoss>,
-    mut read: impl FnMut(usize) -> Read,
+    read: impl FnMut(usize) -> Read,
     compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
 ) -> Check {
     let mut seed_loss = seed_loss.unwrap_or_default();
     seed_loss.target_changed |= graph.target.as_ref().is_some_and(|target| target.changed);
+    let has_words = walk.seeds.iter().next().is_some() || !walk.expanded_names.is_empty();
+    check_words(
+        graph,
+        has_words.then_some(|limit| pattern(walk, limit)),
+        Evidence {
+            cut: walk.cut() || !graph.use_cuts.is_empty(),
+            seed_loss,
+        },
+        limits,
+        read,
+        compile,
+    )
+}
+
+/// Cycles has no expanded names. Use static import keywords in the same
+/// contained re-read, and do not require a match to confirm a known cut.
+#[allow(dead_code)] // D8 wires the cycles dispatcher.
+pub(super) fn check_cycles(
+    graph: &Graph,
+    limits: Limits,
+    read: impl FnMut(usize) -> Read,
+) -> Check {
+    check_cycles_with(graph, limits, read, compile_matcher)
+}
+
+/// Let tests inject a compile failure without changing either set of words.
+fn check_cycles_with<E>(
+    graph: &Graph,
+    limits: Limits,
+    read: impl FnMut(usize) -> Read,
+    compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
+) -> Check {
+    let cut = graph.long_specifiers > 0
+        || graph
+            .unparsed
+            .iter()
+            .any(|(_, reason)| matches!(reason, Reason::SpecifierCap | Reason::ImportEdgeCap));
+    check_words(
+        graph,
+        Some(|limit| word_pattern(["import", "export"], limit)),
+        Evidence {
+            cut,
+            seed_loss: SeedLoss::default(),
+        },
+        limits,
+        read,
+        compile,
+    )
+}
+
+/// The sparse trie adds at most one state per literal byte, plus fixed states.
+/// The pattern cap bounds both state and pattern IDs.
+fn compile_matcher(literals: Vec<&str>) -> Result<AhoCorasick, aho_corasick::BuildError> {
+    AhoCorasick::builder()
+        .kind(Some(AhoCorasickKind::NoncontiguousNFA))
+        .build(literals)
+}
+
+/// Known losses set the verdict even if the class A re-read finds no word.
+struct Evidence {
+    cut: bool,
+    seed_loss: SeedLoss,
+}
+
+/// Count class A files first. Build one matcher only when there are files to
+/// check, there are words to match, and both budgets permit the check.
+fn check_words<'a, E>(
+    graph: &Graph,
+    words: Option<impl FnOnce(usize) -> (Vec<&'a str>, usize)>,
+    evidence: Evidence,
+    limits: Limits,
+    mut read: impl FnMut(usize) -> Read,
+    compile: impl FnOnce(Vec<&str>) -> Result<AhoCorasick, E>,
+) -> Check {
     let mut result = Check {
-        // Use cuts and seed loss do not depend on a match in the re-read.
-        complete: !walk.cut() && graph.use_cuts.is_empty() && !seed_loss.has_loss(),
+        complete: !evidence.cut && !evidence.seed_loss.has_loss(),
         rows: BTreeMap::new(),
         pattern_bytes: 0,
         reread_bytes: 0,
@@ -324,7 +406,7 @@ fn check_with<E>(
         read_failed: 0,
         now_left_out: 0,
         accounting_notice: None,
-        seed_loss,
+        seed_loss: evidence.seed_loss,
     };
     let mut planned = 0usize;
     let mut planned_files = 0;
@@ -338,7 +420,7 @@ fn check_with<E>(
     if result.rows.is_empty() {
         return result;
     }
-    if walk.seeds.iter().next().is_none() && walk.expanded_names.is_empty() {
+    let Some(words) = words else {
         // No name can match, but a class A target still needs a stamp check.
         if let Some(target) = &graph.target
             && class_a(graph).any(|entry| entry.file.index == target.file.index)
@@ -354,12 +436,12 @@ fn check_with<E>(
             result.rows.clear();
         }
         return result;
-    }
+    };
     if planned > limits.reread_bytes {
         result.count_all(Stop::PlannedByteCap, planned_files);
         return result;
     }
-    let (literals, bytes) = pattern(walk, limits.pattern_bytes);
+    let (literals, bytes) = words(limits.pattern_bytes);
     result.pattern_bytes = bytes;
     if bytes > limits.pattern_bytes {
         result.count_all(Stop::PatternCap, planned_files);
