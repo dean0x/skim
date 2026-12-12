@@ -710,6 +710,44 @@ fn cycles_hard_checks_pass_on_the_frozen_answer() {
 }
 
 #[test]
+fn cycles_checks_compare_the_report_spelling_of_quoted_paths() {
+    let text = graph_text(&[
+        ("odd\n/a.ts", "import './b';\n"),
+        ("odd\n/b.ts", "import './a';\n"),
+    ]);
+    let entry = r#"
+[[graph]]
+id = "skim-G96"
+op = "cycles"
+complete = true
+exit = 0
+group_count = 1
+self_imports = []
+cycles = [["odd\n/a.ts", "odd\n/b.ts", "odd\n/a.ts"]]
+groups = [
+    { members = ["odd\n/a.ts", "odd\n/b.ts"], load_time = true, pairs = [
+        { from = "odd\n/a.ts", to = "odd\n/b.ts", kinds = ["value"] },
+        { from = "odd\n/b.ts", to = "odd\n/a.ts", kinds = ["value"] },
+    ] },
+]
+"#;
+    let (a, b) = (r#""odd\n/a.ts""#, r#""odd\n/b.ts""#);
+    let mut page = cycles_envelope();
+    page["groups"] = json!([{
+        "members": [a, b], "member_count": 2, "pairs": [
+            {"from": a, "to": b, "kinds": ["value"]},
+            {"from": b, "to": a, "kinds": ["value"]}
+        ], "edge_count": 2, "example": [a, b], "example_edges": 2,
+        "load_time": true, "path_lossy": false,
+    }]);
+    page["counts"] = json!({"resolved": 2, "unresolved": 0, "refused": 0, "dropped": 0,
+        "target_not_parsed": 0, "out_of_scope": 0, "pairs": 2, "vertices": 2});
+    page["parse"] = json!({"admitted": 2, "files": 2, "bytes": 28, "not_code": 0, "unparsed": {}});
+    let results = cycle_results(entry, &page, &text, 0);
+    assert!(results.iter().all(|(_, pass)| *pass), "{results:?}");
+}
+
+#[test]
 fn cycles_hard_checks_reject_wrong_group_evidence_and_the_wrong_tie() {
     let text = cycles_text();
     let page = cycles_envelope();

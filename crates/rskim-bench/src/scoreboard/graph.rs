@@ -618,9 +618,9 @@ fn graph_path_echo(path: &str) -> Cow<'_, str> {
                 out.push('\\');
                 out.push(c);
             }
-            '\n' => out.push_str("\n"),
-            '\t' => out.push_str("\t"),
-            '\r' => out.push_str("\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
             c if hidden(c) => {
                 for b in c.encode_utf8(&mut [0; 4]).bytes() {
                     out.push_str(&format!("\\{b:03o}"));
@@ -1304,18 +1304,21 @@ pub(crate) fn check(
     }
 }
 
-type PairKinds<'a> = BTreeMap<(&'a str, &'a str), BTreeSet<CycleKind>>;
+type PairKinds<'a> = BTreeMap<(Cow<'a, str>, Cow<'a, str>), BTreeSet<CycleKind>>;
 
 /// Compare pair records by endpoints, not list order or summary kinds.
 /// Refuse duplicate pair records and missing or repeated kinds.
-fn pair_kinds(pairs: &[CyclePair]) -> Option<PairKinds<'_>> {
+fn pair_kinds<'a>(
+    pairs: &'a [CyclePair],
+    spell: impl Fn(&'a str) -> Cow<'a, str>,
+) -> Option<PairKinds<'a>> {
     let mut keyed = BTreeMap::new();
     for pair in pairs {
         let kinds: BTreeSet<_> = pair.kinds.iter().copied().collect();
         if kinds.is_empty()
             || kinds.len() != pair.kinds.len()
             || keyed
-                .insert((pair.from.as_str(), pair.to.as_str()), kinds)
+                .insert((spell(&pair.from), spell(&pair.to)), kinds)
                 .is_some()
         {
             return None;
@@ -1325,16 +1328,20 @@ fn pair_kinds(pairs: &[CyclePair]) -> Option<PairKinds<'_>> {
 }
 
 impl PageCycleGroup {
-    fn agrees(&self, members: &[&str], pairs: &PairKinds<'_>, load_time: bool) -> bool {
+    fn agrees(&self, members: &[Cow<'_, str>], pairs: &PairKinds<'_>, load_time: bool) -> bool {
         !self.path_lossy
             && self.members == members
             && self.load_time == Some(load_time)
-            && pair_kinds(&self.pairs).as_ref() == Some(pairs)
+            && pair_kinds(&self.pairs, Cow::Borrowed).as_ref() == Some(pairs)
     }
 
     fn matches_frozen(&self, frozen: &FrozenCycleGroup) -> bool {
-        pair_kinds(&frozen.pairs).is_some_and(|pairs| {
-            let members: Vec<_> = frozen.members.iter().map(String::as_str).collect();
+        pair_kinds(&frozen.pairs, graph_path_echo).is_some_and(|pairs| {
+            let members: Vec<_> = frozen
+                .members
+                .iter()
+                .map(|name| graph_path_echo(name))
+                .collect();
             self.agrees(&members, &pairs, frozen.load_time)
         })
     }
@@ -1380,7 +1387,11 @@ impl CyclesPage {
                 self.all_groups().any(|group| {
                     group.states_example()
                         && cycle.split_last().is_some_and(|(end, prefix)| {
-                            prefix == group.example && Some(end) == prefix.first()
+                            Some(end) == prefix.first()
+                                && prefix
+                                    .iter()
+                                    .map(|name| graph_path_echo(name))
+                                    .eq(group.example.iter().map(String::as_str))
                         })
                 })
             }),
@@ -1497,19 +1508,14 @@ impl<'a> CycleEvidence<'a> {
                 .all(|(got, (members, load_time))| {
                     let path = |node| graph_path_echo(self.oracle.paths[node]);
                     let names: Vec<_> = members.iter().map(|&node| path(node)).collect();
-                    let names: Vec<_> = names.iter().map(|name| name.as_ref()).collect();
-                    let pairs: Vec<_> = members
+                    let pairs = members
                         .iter()
                         .flat_map(|&from| {
                             self.outgoing[from]
                                 .iter()
                                 .filter(move |(to, _)| members.binary_search(to).is_ok())
-                                .map(move |(&to, kinds)| (path(from), path(to), kinds))
+                                .map(move |(&to, kinds)| ((path(from), path(to)), kinds.clone()))
                         })
-                        .collect();
-                    let pairs = pairs
-                        .iter()
-                        .map(|(from, to, kinds)| ((from.as_ref(), to.as_ref()), (*kinds).clone()))
                         .collect();
                     got.agrees(&names, &pairs, load_time)
                 }),
