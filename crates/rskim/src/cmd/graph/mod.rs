@@ -29,6 +29,11 @@ pub(super) fn run(argv: &[String], _analytics: &AnalyticsConfig) -> anyhow::Resu
         Ok(args::Action::Callers(flags)) => run_query(Query::Callers(&flags)),
         Ok(args::Action::Impact(flags)) => run_query(Query::Impact(&flags, flags.target)),
         Ok(args::Action::Path(flags)) => run_query(Query::Path(&flags)),
+        // Dispatch is added with the cycles report.
+        Ok(args::Action::Cycles(flags)) => {
+            let _root = flags.root;
+            fail("cycles is not available", flags.json)
+        }
         Err(error) => fail(error.message(), wants_json(argv)),
     })
 }
