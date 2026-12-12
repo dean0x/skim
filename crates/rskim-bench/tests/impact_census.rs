@@ -1,21 +1,20 @@
 //! Local TP-6 evidence. Read clean pins only. Never run skim, clone or fetch.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
+use common::census::{PARSE_CAP, finish_census, git, run};
 use regex::Regex;
-use rskim_bench::scoreboard::corpus::{CorpusSpec, DEFAULT_CORPUS_DIR, load_corpora};
+use rskim_bench::scoreboard::corpus::CorpusSpec;
 use rskim_bench::scoreboard::test_support::FixtureRepo;
 use rskim_bench::scoreboard::universe::{GitIsolation, TextUniverse, text_universe_with_omissions};
 use rskim_oracle::roles::{RoleSite, SiteRole, definition_names, role_site_list};
 use rskim_oracle::structural::{LangClass, OracleLang, classify};
-use rskim_research::clone::output_with_timeout_capped;
 use tree_sitter::{Node, Parser, Point};
 
-const PARSE_CAP: usize = 1024 * 1024; // Graph per-file parse cap.
-const MAX_BLOB: usize = 16 * 1024 * 1024; // Allows evidence for the two excluded blobs.
 const MAX_ANCESTOR_DEPTH: usize = 256;
 const OMITTED: [(&str, &str); 2] = [
     ("crates/rskim-search/src/ast_weights.rs", "too_large"),
@@ -48,36 +47,6 @@ fn inputs(corpus: &str) -> Result<(&'static str, &'static str, &'static str)> {
         ),
         _ => anyhow::bail!("unexpected corpus {corpus:?}"),
     })
-}
-
-fn git(root: &Path, isolation: &GitIsolation, args: &[&str]) -> Result<String> {
-    let mut cmd = Command::new("git");
-    isolation.apply(&mut cmd);
-    cmd.current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = output_with_timeout_capped(cmd, "census git", 120, MAX_BLOB)?;
-    ensure!(
-        output.cap_hit.is_none(),
-        "git {args:?}: output exceeded {MAX_BLOB} bytes"
-    );
-    ensure!(output.status.success(), "git {args:?}: {}", output.status);
-    Ok(String::from_utf8(output.stdout)?)
-}
-
-fn clean(root: &Path, isolation: &GitIsolation, spec: &CorpusSpec) -> Result<bool> {
-    Ok(
-        git(root, isolation, &["rev-parse", "HEAD"])?.trim() == spec.commit
-            && git(
-                root,
-                isolation,
-                &["status", "--porcelain", "--untracked-files=all"],
-            )?
-            .is_empty(),
-    )
 }
 
 /// Keep the extra call grammars in scope, without treating SQL or prose as code.
@@ -671,42 +640,5 @@ fn census_reports_its_failure_when_the_post_check_passes() -> Result<()> {
 #[test]
 #[ignore = "local census; requires four clean scoreboard pins"]
 fn impact_census() -> Result<()> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace = manifest.join("../..");
-    let isolation_home = tempfile::tempdir()?;
-    let isolation = GitIsolation::new(isolation_home.path());
-    let corpora = load_corpora(&manifest.join("scoreboard/corpora.toml"))?;
-    ensure!(corpora.len() == 4, "the census requires four pins");
-    let roots: Vec<_> = corpora
-        .iter()
-        .map(|spec| workspace.join(DEFAULT_CORPUS_DIR).join(&spec.name))
-        .collect();
-    // The operator may restore a changed pin and retry the full run once.
-    // Always check all pins again, including when census extraction fails.
-    for (spec, root) in corpora.iter().zip(&roots) {
-        ensure!(
-            clean(root, &isolation, spec)?,
-            "pre-check: {} changed",
-            spec.name
-        );
-        println!("PIN_BEFORE\t{}\t{}\tclean", spec.name, spec.commit);
-    }
-    let result = corpora
-        .iter()
-        .zip(&roots)
-        .try_for_each(|(spec, root)| census(root, &isolation, spec));
-    let post_check = corpora.iter().zip(&roots).try_for_each(|(spec, root)| {
-        ensure!(clean(root, &isolation, spec)?, "{} changed", spec.name);
-        println!("PIN_AFTER\t{}\t{}\tclean", spec.name, spec.commit);
-        Ok(())
-    });
-    finish_census(result, post_check)
-}
-
-fn finish_census(result: Result<()>, post_check: Result<()>) -> Result<()> {
-    let post_check = post_check.context("post-check failed; discard this run");
-    match (result, post_check) {
-        (Err(census), Err(post)) => Err(post.context(format!("census failed: {census:#}"))),
-        (result, post_check) => post_check.and(result),
-    }
+    run(Path::new(env!("CARGO_MANIFEST_DIR")), census)
 }
