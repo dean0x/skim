@@ -1231,6 +1231,37 @@ fn has_forbidden_call_form(text: &str, forbidden: &str) -> bool {
     })
 }
 
+#[test]
+fn specifier_entry_parses_once_and_passes_that_tree_to_the_shared_walk() {
+    // The two collectors use the same walker, but run in separate modes.
+    let source = blank_rust_source(include_str!("roles.rs"));
+    let tokens = |name, end| {
+        let (_, rest) = source.split_once(name).unwrap();
+        let (body, _) = rest.split_once('{').unwrap().1.split_once(end).unwrap();
+        rust_source_tokens(body)
+    };
+    let parser = tokens("fn parse_graph(", "\n}\n");
+    let entry = tokens("fn specifier_sites<'a>(", "\n    }\n");
+    let collector = tokens("fn walk_specifier_sites<'a>(", "\n}\n");
+    let count = |body: &[&str], form: &[&str]| {
+        body.windows(form.len())
+            .filter(|site| *site == form)
+            .count()
+    };
+    assert_eq!(count(&parser, &[".", "parse", "("]), 1);
+    assert_eq!(count(&entry, &["parse_graph", "("]), 1);
+    assert_eq!(count(&entry, &["let", "tree", "=", "parse_graph"]), 1);
+    assert_eq!(
+        count(&entry, &["walk_specifier_sites", "(", "&", "tree"]),
+        1
+    );
+    assert_eq!(count(&collector, &["walk_graph", "(", "tree"]), 1);
+    assert_eq!(count(&collector, &["parse_graph", "("]), 0);
+    for body in [&entry, &collector] {
+        assert_eq!(count(body, &[".", "parse", "("]), 0);
+    }
+}
+
 /// Compare hand-read sources and kinds without the scoreboard oracle.
 fn specifier_rows(
     source: &str,

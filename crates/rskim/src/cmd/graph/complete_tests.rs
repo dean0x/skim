@@ -138,6 +138,27 @@ fn cycles_keeps_import_rows_in_a_recovered_tree_and_checks_the_file() {
 }
 
 #[test]
+fn cycles_checks_import_and_export_in_ts_and_js_syntax_errors() {
+    for (path, source, matched) in [
+        ("a.ts", "import './b';\nfunction broken() {\n", 1),
+        ("a.ts", "const _import = 0;\nfunction broken() {\n", 0),
+        ("b.js", "export * from './a';\nfunction broken() {\n", 1),
+        ("b.js", "const exported = 0;\nfunction broken() {\n", 0),
+    ] {
+        let read = |_| Read::Text(source.into());
+        let graph = cycle_graph(&[path], read, build::Limits::default());
+        assert_eq!(graph.syntax_errors.len(), 1, "{path}: {source}");
+        let result = check_cycles(&graph, Limits::default(), read);
+        assert_eq!(result.complete, matched == 0, "{path}: {source}");
+        assert_eq!(
+            result.rows["syntax_error"],
+            Counts { files: 1, matched },
+            "{path}: {source}"
+        );
+    }
+}
+
+#[test]
 fn cycles_counts_a_failed_reread_as_a_match() {
     let result = check_cycles(&omitted(&[1]), Limits::default(), |_| {
         Read::LeftOut(LeftOut::Unreadable)
