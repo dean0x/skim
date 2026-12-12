@@ -435,7 +435,7 @@ impl SkimRunner {
     /// Run every call entry `q` needs: the full list; for `[[pagination]]`,
     /// one sweep per limit; for `[[prefix]]`, one limited list per limit; for
     /// `[[ident]]` / `[[concept]]`, one text-mode run; for `[[stakes]]`, the
-    /// one call its flags and expectation name ([`SkimRunner::observe_stakes`]).
+    /// one call its flags and expectation name (`SkimRunner::observe_stakes`).
     ///
     /// # Errors
     ///
