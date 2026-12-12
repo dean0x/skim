@@ -312,6 +312,7 @@ The NAME set needs at least one later-hop call that a ref or import holder adds.
 
 Use `op = "cycles"` in `[[graph]]`. This selects `GraphCycles`. Omit `query`; validation refuses it for this operation.
 Freeze `groups`, `group_count`, `self_imports` and closed `cycles` examples in `GraphAnswer::Cycles`.
+Freeze one distinct closed example for each frozen group and each self-import. Validation refuses a missing, duplicate, open or out-of-group example.
 Keep `complete` and `exit` on the entry. Exit 1 requires both group lists to be empty. Exit 0 requires at least one group or self-import.
 A frozen group gives sorted `members`, all internal `pairs` and `load_time`. The same schema applies to a singleton self-import.
 A self-edge in a multi-file group stays in its pair list. Do not also add it to `self_imports`.
