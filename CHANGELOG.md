@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim graph impact NAME` lists calls, references and imports by name (#659). Two symbols with the same name both count. Only callable holders start the next hop. A reference or import cap does not discard calls.
 - `skim graph impact PATH` lists uses of the top-level declarations in one file by name (#659). It does not list the files that import PATH. PATH is UTF-8 text relative to the graph root. Barrel re-exports, anonymous default exports, members and C or C++ declarator names supply no seeds.
 - `skim graph impact` keeps up to 1,024 reference and import rows per file and 4,096 in all (#659). The unreleased NAME bounds were 128 and 512. Above a bound, impact drops only those rows, and complete is false.
+- `skim graph cycles` finds static import cycles in TypeScript, JavaScript and Python (#659). It reports groups, self-imports and whether each group contains a load-time cycle. JSON gives each internal pair and its kinds.
+- The search scoreboard checks import cycles on all four pinned corpora (#659). It checks groups, pairs and examples against frozen answers and an independent oracle. It tracks the resolved share and parse costs.
 
 ### Changed
 

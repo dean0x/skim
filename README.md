@@ -231,12 +231,13 @@ skim loses in these cells: lookup right answers in the trial (9 against 10 for a
 
 ### Code Graph (`skim graph`)
 
-Use `skim graph` to trace calls and uses by name. Each query reads the current files. It starts no other program, writes no file and records no analytics row.
+Use `skim graph` to trace calls and uses by name or find static import cycles. Each query reads the current files. It starts no other program, writes no file and records no analytics row.
 
 ```text
 skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph path A B [--json] [--root DIR]
+skim graph cycles [--json] [--root DIR]
 ```
 
 For names, use bare identifiers of at most 256 bytes. Omit `!` from macro names. Use `--` to end flags.
@@ -307,9 +308,65 @@ or PATH changes or leaves the universe between the seed read and the graph read.
 
 Skim counts the other shortest chains but does not list them. The count cap is 32 chains total. Above that cap, the text says `at least 31` other shortest chains. In JSON, `other_chains` is 31 and `other_chains_capped` is `true`. The cap does not change `complete`. The `--depth`, `--limit` and `--offset` flags apply only to `callers` and `impact`.
 
+#### Import cycles
+
+Use `skim graph cycles` to find static import cycles in TypeScript, JavaScript and Python.
+It takes no name or file argument. The depth and page flags do not apply.
+
+```sh
+skim graph cycles --root packages/my-package
+skim graph cycles --root packages/my-package --json
+```
+
+The root sets the scope for both ends of an edge. Skim reads only candidates with a TypeScript, JavaScript or Python extension.
+TypeScript and JavaScript share one family. Python is a separate family.
+An edge joins two parsed files in the same family. A listed target that did not parse gives no edge.
+
+**TypeScript and JavaScript.** Skim reads static imports and re-exports with a string source. This includes side-effect imports,
+`export * as ns from` and TypeScript `import x = require("x")`.
+Only `./` and `../` sources resolve. Skim removes empty and `.` parts, and uses `..` to go up one folder.
+A step above the root gives no target. Skim uses the first listed path in this probe order:
+
+1. Try the literal path if it has a TypeScript or JavaScript extension.
+2. Try extension swaps: `.js` to `.ts`, then `.tsx`; `.jsx` to `.tsx`; `.mjs` to `.mts`; `.cjs` to `.cts`.
+3. Try the suffixes `.ts`, `.tsx`, `.d.ts`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs` in that order.
+4. Try `index` in that folder with the same suffixes.
+
+Bare specifiers, `tsconfig` paths and package exports do not resolve. Standalone `require()` and dynamic `import()` give no edge.
+Skim does not decode escapes, HTML character references or percent forms. Empty strings and strings with escapes or references give no edge.
+A `type` token at statement level gives kind `type`. Other statements give `value`, even with an inline `{ type X }`.
+
+**Python.** Skim reads `import` and `from` statements. An alias does not change the target.
+For `a.b`, Skim tries `a/b.py` before `a/b/__init__.py`. For an absolute import, it then tries the same paths under `src/`.
+Skim repeats these probes with `.pyi` only if no `.py` path matches.
+In a relative import, one dot starts at the importer's folder. Each extra dot goes up one folder. No probe goes above the root.
+
+`from pkg import name` and `from pkg import *` give one edge to the module, not to its members.
+For `from . import x, y`, Skim tries each submodule first. Names without a submodule can give one edge to the package per statement.
+Skim adds no implicit parent package edges. `importlib`, `__import__`, `exec`, string imports and `from __future__` give no edge.
+
+An import in a function body is `local`. Otherwise, the true branch of `if TYPE_CHECKING` or `if X.TYPE_CHECKING` gives `type_checking`.
+An `elif` or `else` branch uses the kind from outside the `if`. With no guard or function body, the kind is `load`.
+A negation, compound condition, parenthesized test or qualifier with more than one part does not set `type_checking`.
+A `try` or class body does not change the outer kind.
+
+**Groups and output.** A group contains files that can all reach each other by import edges.
+A file that imports itself but belongs to no multi-file group goes in `self_imports` in JSON.
+For each group, Skim selects the shortest cycle through its first member by path order. Ties go to the first path sequence in byte order.
+The text example repeats its first path at the end if it shows all edges. The JSON `example` omits that repeat.
+
+JSON gives the members and all internal `pairs` of each group or self-import.
+Each pair record has `from`, `to` and `kinds`. Several imports between the same ordered endpoints give one pair with all its kinds.
+The group `kinds` list is the union of its pair kinds. `load_time` is true if `value` and `load` edges alone form a cycle inside the group.
+That cycle need not match the example. Skim prints paths and counts, not specifier text or source lines.
+
+The text lists at most four multi-file groups, 256 members per block and eight example edges per block.
+It gives exact counts for omissions. The text size limit can also omit whole blocks, but it keeps the totals and `complete`.
+Use `--json` for the full retained groups, self-imports and pairs. Text cuts do not change `complete` or the exit code.
+
 #### Scope and completeness
 
-The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call and use lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
+The graph uses the same file universe and root rules as [search](#code-search-skim-search). Keep the work tree unchanged during a query. With `--root DIR` on a subfolder, the answer covers only that subtree. The file extension must identify a language with a call grammar. Cycles also applies its language filter before any read. Skim does not read other candidates for the graph. Tracked hidden and secret-bearing files follow the same rule as other tracked files. Their call and use lines can print. Skim skips untracked hidden files. It counts universe left-out files separately.
 
 Skim uses a 32-file parse window and merges results in path order. Callers and path keep at most 786,432 edge and task records. Impact keeps at most 823,296 records, with an extra allowance for references and imports. A per-file call bound leaves that file unparsed. The total call bound cuts that file and all later parse jobs.
 
@@ -317,7 +374,7 @@ The per-file and total use bounds drop only references and imports. Skim keeps t
 The impact walk gives hop-one calls priority over references and imports. Page order does not change.
 Files that lose use rows count in `parse.files`, not `parse.unparsed`. The notice and `bounds.class_a` give their counts under `use_cap` or `use_edge_cap`.
 
-Read `complete` in JSON or on the last line of the text result. It refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
+Read `complete` in JSON or on the last line of the text result. For call and use queries, it refers to the graph by name, not to resolved calls. It does not promise that a page shows all edges.
 
 Skim skips qualified C++ calls such as `ns::f()` and template calls such as `f<int>()`. Skim also skips scoped Java constructors such as `new a.B()` and C# generic calls such as `F<int>()`. These forms are outside `complete`.
 
@@ -331,14 +388,22 @@ If the file counts do not balance, Skim sets `complete` to false and reports the
 
 For example, on the pinned skim corpus (b8a0a794), 631 code files passed the initial read and 630 parsed. In the callers count run, `compute_stability` had `complete: true` at depths 1 and 2, but `complete: false` at depth 3. `format_duration_ms` had `complete: true` at all three depths. `new` had `complete: false` at all three depths.
 
+For import cycles, use this coverage rule:
+
+complete is false when an admitted TypeScript, JavaScript or Python file was not parsed, or has a syntax error, and a contained re-read of that file finds the whole word import or export; or when a specifier or edge bound hides an edge, or a specifier above 256 bytes is dropped. A failed re-read, a file that is now left out, a re-read above its byte bound, an overlap candidate cap, or a matcher that does not compile counts as a match. Specifiers that the resolver does not resolve, the import forms it does not read, universe left-out files and code files of other languages are outside complete.
+
+Cycles keeps the edges from a tree with a syntax error and still checks that file for possible missed imports.
+The raw specifier bounds are 128 rows per file and 4,096 in all, before resolution and pair deduplication.
+Read `parse` and `bounds` for coverage counts. Read `counts` for specifier outcomes, vertex and pair totals, and `out_of_scope`.
+
 #### Output and exit codes
 
 `--json` prints one object on one line with `version: 1`, `op` and `complete`. A path result includes `chain`, `chain_name_only`, `other_chains` and `other_chains_capped`. Skim reports errors with the `skim graph:` prefix on stderr. If Skim cannot start a query, `--json` also gives `{"error":"…"}` on stdout.
 
 | Code | Result |
 |---:|---|
-| `0` | Skim found a call, chain or use, or printed help. Check `complete` even if Skim found a result. |
-| `1` | Skim found no call, chain or use. If `complete` is true, Skim gives a no-result note. If it is false, Skim gives an unconditional notice. |
+| `0` | Skim found a call, chain, use or import cycle, or printed help. Check `complete` even if Skim found a result. |
+| `1` | Skim found no call, chain, use or import cycle. If `complete` is true, Skim gives a no-result note. If it is false, Skim gives an unconditional notice. |
 | `2` | Usage error, invalid root, unreadable repository, or Skim cannot write the result. |
 | `141` | The stdout pipe closed (Unix). |
 
