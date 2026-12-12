@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "golden_sha256": "092b3b4b1e0877cec6bbcfcdaa5418c253bf4c92ca311b316fb74ed338700de0",
+  "golden_sha256": "35765ed8bafb913e4e25a84dc56c0e30fee2a0f8cf2ec853b90a1d3300dd79f1",
   "corpora": {
     "flask": {
       "commit": "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392",
-      "golden_sha256": "0589af8b6b63523d8d86873d5f5f6c582ed338edbfb0e70ffadb054801a01a2a",
+      "golden_sha256": "06f14a770f9f64d8a4710790df58a563ea5315ba9756b3a9ee09b91e01e7300f",
       "hard": {
         "flask-C01": {
           "lexical.precision": "pass",
@@ -191,6 +191,13 @@
           "graph.impact_files": "pass",
           "graph.impact_recall": "pass",
           "graph.impact_role_right": "pass"
+        },
+        "flask-G16": {
+          "graph.accounted": "pass",
+          "graph.cycle_valid": "pass",
+          "graph.cycles_exact": "pass",
+          "graph.cycles_oracle_agree": "pass",
+          "graph.exit": "pass"
         },
         "flask-I01": {
           "ident.def_first": "pass",
@@ -648,6 +655,8 @@
         "concept.p5.baseline_count": 0.925,
         "cost.bytes_parsed_median": 166616.0,
         "cost.bytes_read_median": 1459139.0,
+        "cost.cycles_bytes_parsed": 589687.0,
+        "cost.cycles_files_parsed": 83.0,
         "cost.files_parsed_median": 6.0,
         "cost.graph_bytes_parsed": 589852.0,
         "cost.graph_files_parsed": 84.0,
@@ -657,6 +666,7 @@
         "cost.impact_path_files_parsed": 84.0,
         "coverage.tracked_text": 1.0,
         "graph.assigned_share": 0.1364,
+        "graph.cycles_resolved_share": 0.46,
         "graph.edge_precision.python": 1.0,
         "graph.impact_path_ref_precision.python": 1.0,
         "graph.impact_ref_precision.python": 1.0,
@@ -677,7 +687,7 @@
     },
     "ripgrep": {
       "commit": "4519153e5e461527f4bca45b042fff45c4ec6fb9",
-      "golden_sha256": "5eb618edfeaf4242d1fda1aff07211bba3080c6b5977a5859a1fcf1223c5ff41",
+      "golden_sha256": "772aea7e129a8022ee8dab2d05df2a34873b3c6016298f04ea22529879b40787",
       "hard": {
         "ripgrep-C01": {
           "lexical.precision": "pass",
@@ -863,6 +873,13 @@
           "graph.impact_files": "pass",
           "graph.impact_recall": "pass",
           "graph.impact_role_right": "pass"
+        },
+        "ripgrep-G15": {
+          "graph.accounted": "pass",
+          "graph.cycle_valid": "pass",
+          "graph.cycles_exact": "pass",
+          "graph.cycles_oracle_agree": "pass",
+          "graph.exit": "pass"
         },
         "ripgrep-I01": {
           "ident.def_first": "pass",
@@ -1297,6 +1314,8 @@
         "concept.p5.baseline_count": 0.9778,
         "cost.bytes_parsed_median": 356857.0,
         "cost.bytes_read_median": 3110670.0,
+        "cost.cycles_bytes_parsed": 0.0,
+        "cost.cycles_files_parsed": 0.0,
         "cost.files_parsed_median": 9.0,
         "cost.graph_bytes_parsed": 1769140.0,
         "cost.graph_files_parsed": 103.0,
@@ -1325,7 +1344,7 @@
     },
     "skim": {
       "commit": "b8a0a79463382347820f1c2572bde37b68e87c76",
-      "golden_sha256": "015bbf446a2a86d52d7438b6bd3d72e8684ca587231d9d9c661482e1cd581e08",
+      "golden_sha256": "b3cc5a87a1fe5bc608577c5b4d6cfd157b1eb1fc5509169d11593bca75d286ca",
       "hard": {
         "skim-C01": {
           "lexical.precision": "pass",
@@ -1530,6 +1549,13 @@
           "graph.impact_files": "pass",
           "graph.impact_recall": "pass",
           "graph.impact_role_right": "pass"
+        },
+        "skim-G15": {
+          "graph.accounted": "pass",
+          "graph.cycle_valid": "pass",
+          "graph.cycles_exact": "pass",
+          "graph.cycles_oracle_agree": "pass",
+          "graph.exit": "pass"
         },
         "skim-I01": {
           "ident.def_first": "pass",
@@ -2027,6 +2053,8 @@
         "concept.p5.baseline_count": 0.8222,
         "cost.bytes_parsed_median": 929183.0,
         "cost.bytes_read_median": 17446132.0,
+        "cost.cycles_bytes_parsed": 45274.0,
+        "cost.cycles_files_parsed": 19.0,
         "cost.files_parsed_median": 15.0,
         "cost.graph_bytes_parsed": 13558087.0,
         "cost.graph_files_parsed": 630.0,
@@ -2036,6 +2064,7 @@
         "cost.impact_path_files_parsed": 630.0,
         "coverage.tracked_text": 1.0,
         "graph.assigned_share": 0.2963,
+        "graph.cycles_resolved_share": 0.0,
         "graph.edge_precision.rust": 1.0,
         "graph.impact_path_ref_precision.rust": 1.0,
         "graph.true_precision": 1.0,
@@ -2055,7 +2084,7 @@
     },
     "zod": {
       "commit": "bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5",
-      "golden_sha256": "25ee438c26ae915c68bb4ee15e784de08612e9a344b7dfc1431408867f08d2f1",
+      "golden_sha256": "84b42b17387183a4dd20eea193139f78c05c4cec55aaf1184613553eb0bbd063",
       "hard": {
         "zod-C01": {
           "lexical.precision": "pass",
@@ -2234,6 +2263,13 @@
           "graph.impact_files": "pass",
           "graph.impact_recall": "pass",
           "graph.impact_role_right": "pass"
+        },
+        "zod-G15": {
+          "graph.accounted": "pass",
+          "graph.cycle_valid": "pass",
+          "graph.cycles_exact": "pass",
+          "graph.cycles_oracle_agree": "pass",
+          "graph.exit": "pass"
         },
         "zod-I01": {
           "ident.def_first": "pass",
@@ -2684,6 +2720,8 @@
         "concept.p5.baseline_count": 0.85,
         "cost.bytes_parsed_median": 524037.0,
         "cost.bytes_read_median": 4511149.0,
+        "cost.cycles_bytes_parsed": 2419343.0,
+        "cost.cycles_files_parsed": 409.0,
         "cost.files_parsed_median": 17.0,
         "cost.graph_bytes_parsed": 2419582.0,
         "cost.graph_files_parsed": 410.0,
@@ -2693,6 +2731,7 @@
         "cost.impact_path_files_parsed": 410.0,
         "coverage.tracked_text": 1.0,
         "graph.assigned_share": 0.7273,
+        "graph.cycles_resolved_share": 0.4756,
         "graph.edge_precision.typescript": 1.0,
         "graph.impact_path_ref_precision.javascript": 1.0,
         "graph.impact_path_ref_precision.tsx": 1.0,
@@ -2730,6 +2769,8 @@
     "concept.p5.baseline_count": 0.8941,
     "cost.bytes_parsed_median": 399340.0,
     "cost.bytes_read_median": 3110670.0,
+    "cost.cycles_bytes_parsed": 45274.0,
+    "cost.cycles_files_parsed": 19.0,
     "cost.files_parsed_median": 11.0,
     "cost.graph_bytes_parsed": 1769140.0,
     "cost.graph_files_parsed": 103.0,
@@ -2739,6 +2780,7 @@
     "cost.impact_path_files_parsed": 103.0,
     "coverage.tracked_text": 1.0,
     "graph.assigned_share": 0.3662,
+    "graph.cycles_resolved_share": 0.4664,
     "graph.edge_precision.python": 1.0,
     "graph.edge_precision.rust": 1.0,
     "graph.edge_precision.typescript": 1.0,
