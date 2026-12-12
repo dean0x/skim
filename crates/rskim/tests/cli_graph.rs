@@ -464,6 +464,173 @@ fn cycles_form_pairs_outside_the_example_keep_their_kinds() {
     assert_cycles_page(&files, &text, &[group], &[]);
 }
 
+/// The graph parse file budget (pinned in `build_tests.rs`): one file above it
+/// is not parsed.
+const PARSE_BUDGET_FILES: usize = 2_048;
+/// The text listing bounds of the cycles page (`render.rs`).
+const LISTED_MEMBERS: usize = 256;
+const LISTED_EXAMPLE_EDGES: usize = 8;
+
+fn ring_name(index: usize) -> String {
+    format!("f{index:04}.ts")
+}
+
+/// Write one TS file per member, each importing the next member, and the last
+/// importing the first. The names sort in ring order.
+fn write_ring(repo: &SearchRepo, size: usize) {
+    for index in 0..size {
+        let next = (index + 1) % size;
+        repo.write(&ring_name(index), format!("import './f{next:04}';\n"));
+    }
+}
+
+/// Write files that have no import and no export.
+fn write_fillers(repo: &SearchRepo, count: usize) {
+    for index in 0..count {
+        repo.write(&ring_name(index), "const n = 0;\n");
+    }
+}
+
+#[test]
+fn cycles_ring_at_the_parse_budget_gives_one_group_and_the_member_marker() {
+    let repo = SearchRepo::new();
+    write_ring(&repo, PARSE_BUDGET_FILES);
+    let names: Vec<String> = (0..PARSE_BUDGET_FILES).map(ring_name).collect();
+    let members = names[..LISTED_MEMBERS].join(", ");
+    let example = names[..=LISTED_EXAMPLE_EDGES].join(" -> ");
+    let run = repo.graph(&["cycles"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        format!(
+            "group: 2048 members, 2048 edges; kinds: value; load_time: true\n  members: {members}\n  {} more members\n  example: {example}\n  {} more edges\n{}",
+            PARSE_BUDGET_FILES - LISTED_MEMBERS,
+            PARSE_BUDGET_FILES - LISTED_EXAMPLE_EDGES,
+            cycles_footer(1, 0, PARSE_BUDGET_FILES, 0),
+        )
+    );
+    assert_eq!(run.stderr, "");
+
+    // The JSON page lists every member, pair and example edge.
+    let value = repo.graph(&["cycles", "--json"]).json(0);
+    assert_eq!(value["groups"].as_array().unwrap().len(), 1);
+    let group = &value["groups"][0];
+    assert_eq!(group["members"], json!(names));
+    assert_eq!(group["member_count"], PARSE_BUDGET_FILES);
+    assert_eq!(group["edge_count"], PARSE_BUDGET_FILES);
+    assert_eq!(group["pairs"].as_array().unwrap().len(), PARSE_BUDGET_FILES);
+    assert_eq!(
+        group["pairs"][0],
+        cycle_pair("f0000.ts", "f0001.ts", &["value"])
+    );
+    assert_eq!(
+        group["pairs"][2047],
+        cycle_pair("f2047.ts", "f0000.ts", &["value"])
+    );
+    assert_eq!(group["example"], json!(names));
+    assert_eq!(group["example_edges"], PARSE_BUDGET_FILES);
+    assert_eq!(group["load_time"], true);
+    assert_eq!(value["self_imports"], json!([]));
+    assert_eq!(value["parse"]["admitted"], PARSE_BUDGET_FILES);
+    assert_eq!(value["parse"]["unparsed"], json!({}));
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["notices"], json!([]));
+}
+
+const BUDGET_MARKER: &str = "skim graph: coverage: complete false; budget: 1 file, 1 matched — use --root to narrow the graph\n";
+
+#[test]
+fn cycles_ring_above_the_parse_budget_has_no_group_and_the_coverage_marker() {
+    let repo = SearchRepo::new();
+    write_ring(&repo, PARSE_BUDGET_FILES + 1);
+    let run = repo.graph(&["cycles"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        run.stdout,
+        "groups: 0; self-imports: 0\nspecifiers: 2047 resolved, 0 unresolved, 0 refused, 0 dropped, 1 targets not parsed; out_of_scope: 0\ncomplete: false\n"
+    );
+    assert_eq!(run.stderr, BUDGET_MARKER);
+
+    let run = repo.graph(&["cycles", "--json"]);
+    let value = run.json(1);
+    assert_eq!(run.stderr, BUDGET_MARKER);
+    assert_eq!(value["groups"], json!([]));
+    assert_eq!(value["self_imports"], json!([]));
+    assert_eq!(value["complete"], false);
+    assert_eq!(value["parse"]["files"], PARSE_BUDGET_FILES);
+    assert_eq!(value["parse"]["admitted"], PARSE_BUDGET_FILES + 1);
+    assert_eq!(value["parse"]["unparsed"], json!({"budget": 1}));
+    assert_eq!(
+        value["bounds"]["class_a"],
+        json!({"budget": {"files": 1, "matched": 1}})
+    );
+    assert_eq!(value["counts"]["target_not_parsed"], 1);
+
+    // The last file in path order is the one that the budget leaves out.
+    let debug = repo
+        .std_graph_command(&["cycles"])
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+    let debug = String::from_utf8(debug.stderr).unwrap();
+    assert!(
+        debug.contains(r#"unparsed_paths_by_reason={"budget":["f2048.ts"]}"#),
+        "{debug}"
+    );
+}
+
+#[test]
+fn cycles_budget_edge_with_import_free_fillers_leaves_out_the_last_importer() {
+    let repo = SearchRepo::new();
+    write_fillers(&repo, PARSE_BUDGET_FILES - 1);
+    repo.write("y.ts", "import './z';\n");
+    repo.write("z.ts", "import './y';\n");
+    // 2049 files: z.ts sorts last and is the file the budget leaves out.
+    let run = repo.graph(&["cycles", "--json"]);
+    let value = run.json(1);
+    assert_eq!(value["groups"], json!([]));
+    assert_eq!(value["complete"], false);
+    assert_eq!(value["parse"]["unparsed"], json!({"budget": 1}));
+    assert_eq!(
+        value["bounds"]["class_a"],
+        json!({"budget": {"files": 1, "matched": 1}})
+    );
+    assert_eq!(value["counts"]["resolved"], 0);
+    assert_eq!(value["counts"]["target_not_parsed"], 1);
+    assert_eq!(run.stderr, BUDGET_MARKER);
+
+    // One filler fewer: 2048 files all fit, and y.ts and z.ts form the group.
+    fs::remove_file(repo.root().join(ring_name(PARSE_BUDGET_FILES - 2))).unwrap();
+    let run = repo.graph(&["cycles", "--json"]);
+    let value = run.json(0);
+    assert_eq!(value["groups"][0]["members"], json!(["y.ts", "z.ts"]));
+    assert_eq!(value["complete"], true);
+    assert_eq!(value["parse"]["unparsed"], json!({}));
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn cycles_budget_cut_of_a_file_without_imports_keeps_the_answer_complete() {
+    let repo = SearchRepo::new();
+    repo.write("a.ts", "import './b';\n");
+    repo.write("b.ts", "import './a';\n");
+    // 2049 files: the last filler is not parsed, and it holds no import word.
+    write_fillers(&repo, PARSE_BUDGET_FILES - 1);
+    let run = repo.graph(&["cycles", "--json"]);
+    let value = run.json(0);
+    assert_eq!(value["groups"][0]["members"], json!(["a.ts", "b.ts"]));
+    assert_eq!(value["parse"]["unparsed"], json!({"budget": 1}));
+    assert_eq!(value["complete"], true);
+    assert_eq!(
+        value["bounds"]["class_a"],
+        json!({"budget": {"files": 1, "matched": 0}})
+    );
+    let marker =
+        "coverage: complete true; budget: 1 file, 0 matched — use --root to narrow the graph";
+    assert_eq!(value["notices"], json!([marker]));
+    assert_eq!(run.stderr, format!("skim graph: {marker}\n"));
+}
+
 const HIT: &str = "fn caller() { target(); }";
 const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph\n";
 
