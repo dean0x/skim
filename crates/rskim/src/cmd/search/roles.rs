@@ -309,7 +309,6 @@ pub(in crate::cmd) struct UseSite {
 
 /// A static import's evaluation kind, owned by its statement or Python scope.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)] // The graph build selects specifier mode in the next step.
 pub(in crate::cmd) enum SpecifierKind {
     Value,
     Type,
@@ -320,7 +319,6 @@ pub(in crate::cmd) enum SpecifierKind {
 
 /// Rejection reasons do not carry any of the rejected text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(dead_code)]
 pub(in crate::cmd) enum SpecifierRejection {
     Shape,
     Refused,
@@ -329,7 +327,6 @@ pub(in crate::cmd) enum SpecifierRejection {
 
 /// Each form carries only the data needed for its own probe rules.
 #[derive(Debug, Eq, PartialEq)]
-#[allow(dead_code)]
 pub(in crate::cmd) enum SpecifierTarget<'a> {
     Js(Range<usize>),
     PythonModule { dots: usize, name: Cow<'a, str> },
@@ -366,7 +363,6 @@ pub(in crate::cmd) enum CallSites<'a> {
     /// The file exceeded its call-site cap. Do not use a partial result.
     CallCap,
     /// The file exceeded its raw specifier cap. Discard all its rows.
-    #[allow(dead_code)]
     SpecifierCap,
     /// No complete graph walk is available. Do not treat the file as empty.
     WalkCap,
@@ -485,7 +481,6 @@ impl Labels {
     }
 
     /// Parse once for static imports, without a declaration scan.
-    #[allow(dead_code)] // The graph build selects specifier mode in the next step.
     pub(in crate::cmd) fn specifier_sites<'a>(
         source: &'a str,
         lang: Language,

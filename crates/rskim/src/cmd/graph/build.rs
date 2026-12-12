@@ -9,7 +9,8 @@ use rayon::prelude::*;
 use rskim_core::Language;
 
 use super::super::search::roles::{
-    CallSites, GraphDeclaration, Labels, Unlabelled, UseRole, unique_callable_declaration,
+    CallSites, GraphDeclaration, Labels, SpecifierKind, SpecifierRejection, SpecifierSite,
+    SpecifierTarget, Unlabelled, UseRole, unique_callable_declaration,
 };
 use super::super::search::scan::{
     MAX_NAME_BYTES, PER_FILE_PARSE_CAP, call_fits_definition, digest,
@@ -25,6 +26,9 @@ const MAX_EDGES_TOTAL: usize = 524_288;
 // The NAME and PATH counts set these bounds. See the cmd-graph bound basis.
 const MAX_USES_PER_FILE: usize = 1_024;
 const MAX_USES_TOTAL: usize = 4_096;
+/// Provisional cycle bounds from maximum census demand before deduplication.
+const MAX_SPECIFIERS_PER_FILE: usize = 128;
+const MAX_IMPORT_EDGES_TOTAL: usize = 4_096;
 const PARSE_WINDOW: usize = 32;
 // Keep the original accounting group for bytes_read_2 and max_calls. It does
 // not set a scheduling boundary. The whole group fits in the parse window.
@@ -34,6 +38,7 @@ const _: () = assert!(
     MAX_EDGES_TOTAL + MAX_USES_TOTAL + PARSE_WINDOW * (MAX_CALLS_PER_FILE + MAX_USES_PER_FILE)
         == 823_296
 );
+const _: () = assert!(MAX_IMPORT_EDGES_TOTAL + PARSE_WINDOW * MAX_SPECIFIERS_PER_FILE <= 823_296);
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -44,6 +49,10 @@ pub(super) struct Limits {
     pub(super) edges_total: usize,
     pub(super) uses_per_file: usize,
     pub(super) uses_total: usize,
+    /// Raw sites per parse task, including rejected specifiers.
+    pub(super) specifiers_per_file: usize,
+    /// Raw sites in kept files, before any path probes or deduplication.
+    pub(super) import_edges_total: usize,
     pub(super) name_bytes: usize,
 }
 
@@ -57,6 +66,8 @@ impl Default for Limits {
             edges_total: MAX_EDGES_TOTAL,
             uses_per_file: MAX_USES_PER_FILE,
             uses_total: MAX_USES_TOTAL,
+            specifiers_per_file: MAX_SPECIFIERS_PER_FILE,
+            import_edges_total: MAX_IMPORT_EDGES_TOTAL,
             name_bytes: MAX_NAME_BYTES,
         }
     }
@@ -168,6 +179,8 @@ pub(super) enum Reason {
     UseEdgeCap,
     /// A file exceeded its raw specifier allowance.
     SpecifierCap,
+    /// The raw import allowance cut this file or an earlier one.
+    ImportEdgeCap,
 }
 
 impl Reason {
@@ -179,6 +192,7 @@ impl Reason {
             Self::EdgeCap => "edge_cap",
             Self::UseEdgeCap => "use_edge_cap",
             Self::SpecifierCap => "specifier_cap",
+            Self::ImportEdgeCap => "import_edge_cap",
         }
     }
 }
@@ -234,6 +248,9 @@ impl<'a> QueryNames<'a> {
 pub(super) enum Extract<'a> {
     Calls(QueryNames<'a>),
     CallsAndUses(UseQuery<'a>),
+    /// Build with static specifier rows instead of calls or uses.
+    #[allow(dead_code)] // The cycles dispatcher is not wired yet.
+    Specifiers,
 }
 
 #[derive(Clone, Copy)]
@@ -266,9 +283,39 @@ pub(super) struct UseCut {
     pub(super) syntax_error: bool,
 }
 
+/// A static import row with an interned target and the original candidate index.
+#[allow(dead_code)] // Read by the cycles resolver.
+pub(super) struct ImportSite {
+    pub(super) file: usize,
+    pub(super) kind: SpecifierKind,
+    pub(super) line: u32,
+    pub(super) statement_byte: u32,
+    pub(super) target: ImportTarget,
+}
+
+/// Keep Python's relative level apart from the interned module or member name.
+#[allow(dead_code)] // Read by the cycles resolver.
+pub(super) enum ImportTarget {
+    Js(Name),
+    PythonModule { dots: u32, name: Name },
+    PythonMember { dots: u32, name: Name },
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) admitted: usize,
+    /// Code candidates outside the cycles language scope, before any read.
+    pub(super) out_of_scope: usize,
+    /// Static imports in path and source order. Duplicate rows stay separate.
+    pub(super) imports: Vec<ImportSite>,
+    /// Counts from accounted parse tasks, before text rejection or total cut.
+    pub(super) specifier_rows_extracted_max_file: usize,
+    pub(super) specifier_rows_extracted_max_index: Option<usize>,
+    pub(super) specifier_rows_extracted_total: usize,
+    /// Counts for kept files. A nonzero long count marks a cycles coverage cut.
+    pub(super) long_specifiers: usize,
+    pub(super) unresolved_specifier_shapes: usize,
+    pub(super) refused_specifiers: usize,
     pub(super) target: Option<TargetStatus>,
     pub(super) left_out: LeftOutCounts,
     pub(super) files: Vec<FileStamp>,
@@ -329,6 +376,11 @@ struct TaskResult {
     call_records: usize,
     call_names: usize,
     use_rows_extracted: usize,
+    /// Charge raw sites, including rejected or overlong targets.
+    specifier_rows_extracted: usize,
+    long_specifiers: usize,
+    unresolved_specifier_shapes: usize,
+    refused_specifiers: usize,
     long_names: u64,
     long_import_names: u64,
     definitions: usize,
@@ -370,6 +422,25 @@ enum RowView {
         at: RowAt,
         role: UseRole,
     },
+    Specifier(ImportRow),
+}
+
+/// Each form selects a resolver rule without access to the parse tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ImportForm {
+    Js,
+    PythonModule(u32),
+    PythonMember(u32),
+}
+
+/// Numeric data for the specifier tag. `name` indexes the task name table.
+#[derive(Debug, Eq, PartialEq)]
+struct ImportRow {
+    name: u32,
+    form: ImportForm,
+    kind: SpecifierKind,
+    line: u32,
+    statement_byte: u32,
 }
 
 struct Row([u32; ROW_WIDTH]);
@@ -378,6 +449,34 @@ impl Row {
     const CALL: u32 = 0;
     const REF: u32 = 1;
     const IMPORT: u32 = 2;
+    const SPECIFIER: u32 = 3;
+    const KINDS: [SpecifierKind; 5] = [
+        SpecifierKind::Value,
+        SpecifierKind::Type,
+        SpecifierKind::Load,
+        SpecifierKind::TypeChecking,
+        SpecifierKind::Local,
+    ];
+
+    /// Reuse the fixed row width. Imports do not have a holder or column.
+    fn specifier(row: ImportRow) -> Self {
+        let (form, dots) = match row.form {
+            ImportForm::Js => (0, 0),
+            ImportForm::PythonModule(dots) => (1, dots),
+            ImportForm::PythonMember(dots) => (2, dots),
+        };
+        Self([
+            Self::SPECIFIER,
+            row.name,
+            form,
+            dots,
+            row.kind as u32,
+            row.line,
+            row.statement_byte,
+            0,
+            0,
+        ])
+    }
 
     fn call(at: RowAt, definition: Option<u32>, namespace: Namespace) -> Self {
         Self::pack(
@@ -419,7 +518,31 @@ impl Row {
         ])
     }
 
+    /// Reject invalid form and kind codes before a task can merge its rows.
+    fn decode_specifier(words: &[u32; ROW_WIDTH]) -> Option<RowView> {
+        let &[_, name, form, dots, kind, line, statement_byte, 0, 0] = words else {
+            return None;
+        };
+        let form = match (form, dots) {
+            (0, 0) => ImportForm::Js,
+            (1, dots) => ImportForm::PythonModule(dots),
+            (2, 1..) => ImportForm::PythonMember(dots),
+            _ => return None,
+        };
+        let kind = *Self::KINDS.get(kind as usize)?;
+        Some(RowView::Specifier(ImportRow {
+            name,
+            form,
+            kind,
+            line,
+            statement_byte,
+        }))
+    }
+
     fn decode(words: &[u32; ROW_WIDTH]) -> Option<RowView> {
+        if words[0] == Self::SPECIFIER {
+            return Self::decode_specifier(words);
+        }
         let &[
             tag,
             name,
@@ -495,14 +618,38 @@ pub(super) fn build(
     mut limits: Limits,
     pool: &rayon::ThreadPool,
 ) -> Graph {
-    if matches!(extract, Extract::Calls(_)) {
+    let cycles = matches!(extract, Extract::Specifiers);
+    if !matches!(extract, Extract::CallsAndUses(_)) {
         limits.uses_per_file = 0;
         limits.uses_total = 0;
     }
+    if cycles {
+        limits.calls_per_file = 0;
+        limits.edges_total = 0;
+    } else {
+        limits.specifiers_per_file = 0;
+        limits.import_edges_total = 0;
+    }
     let timer = debug_times();
+    // Select from the existing candidate index space before the first read.
+    let scoped: Option<Vec<_>> = cycles.then(|| {
+        paths
+            .iter()
+            .enumerate()
+            .filter_map(|(index, path)| {
+                matches!(
+                    Language::from_path(path),
+                    Some(Language::TypeScript | Language::JavaScript | Language::Python)
+                )
+                .then_some(index)
+            })
+            .collect()
+    });
+    let in_scope = scoped.as_ref().map_or(paths.len(), Vec::len);
     let first: Vec<_> = pool.install(|| {
-        (0..paths.len())
+        (0..in_scope)
             .into_par_iter()
+            .map(|slot| scoped.as_ref().map_or(slot, |indices| indices[slot]))
             .map(|index| match read(index) {
                 Read::Text(text) => Ok(FileStamp {
                     index,
@@ -527,9 +674,20 @@ pub(super) fn build(
     };
     let mut graph = Graph {
         target,
+        out_of_scope: paths.len() - in_scope,
         ..Graph::default()
     };
     let jobs = plan(first, paths, limits, &mut graph);
+    debug_assert_eq!(
+        graph.out_of_scope
+            + graph.admitted
+            + graph
+                .left_out
+                .iter()
+                .map(|(_, count)| count as usize)
+                .sum::<usize>(),
+        paths.len(),
+    );
     if let Some(timer) = timer {
         debug_line(|| format!("phase a and plan: {} us", timer.elapsed().as_micros()));
     }
@@ -670,6 +828,8 @@ struct Merge<'a> {
     interned: HashSet<Name>,
     kept_calls: usize,
     charged_uses: usize,
+    /// Raw sites in files that survived both import caps.
+    charged_specifiers: usize,
     cut: Option<Reason>,
 }
 
@@ -681,6 +841,7 @@ impl<'a> Merge<'a> {
             interned: HashSet::new(),
             kept_calls: 0,
             charged_uses: 0,
+            charged_specifiers: 0,
             cut: None,
         }
     }
@@ -690,11 +851,15 @@ impl<'a> Merge<'a> {
         self.graph.peak_records = self.graph.peak_records.max(
             self.kept_calls
                 + self.charged_uses
-                + slots * (self.limits.calls_per_file + self.limits.uses_per_file),
+                + self.charged_specifiers
+                + slots
+                    * (self.limits.calls_per_file
+                        + self.limits.uses_per_file
+                        + self.limits.specifiers_per_file),
         );
     }
 
-    /// Return true only for the first file that exceeds the total call bound.
+    /// Return true only for the first file that exceeds the total call or import bound.
     /// Refused use rows spend none of the allowance. A later file whose uses fit
     /// can still spend it. The parse window merges jobs in path order.
     fn record(&mut self, job: Job, (result, bytes_read): ParsedJob) -> bool {
@@ -710,11 +875,22 @@ impl<'a> Merge<'a> {
                 .use_rows_extracted_max_file
                 .max(task.use_rows_extracted);
             self.graph.use_rows_extracted_total += task.use_rows_extracted;
+            if task.specifier_rows_extracted > self.graph.specifier_rows_extracted_max_file {
+                self.graph.specifier_rows_extracted_max_file = task.specifier_rows_extracted;
+                self.graph.specifier_rows_extracted_max_index = Some(job.file.index);
+            }
+            self.graph.specifier_rows_extracted_total += task.specifier_rows_extracted;
         }
         let reason = match (self.cut, result) {
             (Some(reason), _) => reason,
             (None, Ok(task)) if task.calls() > self.limits.edges_total - self.kept_calls => {
                 Reason::EdgeCap
+            }
+            (None, Ok(task))
+                if task.specifier_rows_extracted
+                    > self.limits.import_edges_total - self.charged_specifiers =>
+            {
+                Reason::ImportEdgeCap
             }
             (None, Ok(task)) => {
                 let use_cut = if task.use_rows_extracted > self.limits.uses_per_file {
@@ -726,9 +902,11 @@ impl<'a> Merge<'a> {
                 };
                 let calls = task.calls();
                 let uses = task.use_rows_extracted;
+                let specifiers = task.specifier_rows_extracted;
                 match keep(self.graph, job, task, use_cut, &mut self.interned) {
                     Ok(()) => {
                         self.kept_calls += calls;
+                        self.charged_specifiers += specifiers;
                         if use_cut.is_none() {
                             self.charged_uses += uses;
                         }
@@ -740,7 +918,8 @@ impl<'a> Merge<'a> {
             (None, Err(reason)) => reason,
         };
         self.graph.unparsed.push((job.file, reason));
-        let first_cut = self.cut.is_none() && reason == Reason::EdgeCap;
+        let first_cut =
+            self.cut.is_none() && matches!(reason, Reason::EdgeCap | Reason::ImportEdgeCap);
         if first_cut {
             self.cut = Some(reason);
         }
@@ -776,7 +955,7 @@ fn parse_job(
             }
             ImpactMode::Path(_) => None,
         },
-        Extract::Calls(_) => None,
+        Extract::Calls(_) | Extract::Specifiers => None,
     };
     (extract(&text, job.lang, ext, spec, seeds, limits), bytes)
 }
@@ -789,9 +968,20 @@ fn extract(
     seeds: Option<&SeedSet>,
     limits: Limits,
 ) -> Result<TaskResult, Reason> {
-    let labels = Labels::for_graph(source, lang, ext)?;
+    let labels;
     let selected = |name: &str| seeds.is_some_and(|seeds| seeds.contains(name));
-    let use_names = seeds.map(|_| &selected as &dyn Fn(&str) -> bool);
+    let extracted = if matches!(spec, Extract::Specifiers) {
+        Labels::specifier_sites(source, lang, ext, limits.specifiers_per_file)?
+    } else {
+        labels = Labels::for_graph(source, lang, ext)?;
+        let use_names = seeds.map(|_| &selected as &dyn Fn(&str) -> bool);
+        labels.call_sites(
+            source,
+            limits.calls_per_file,
+            use_names,
+            limits.uses_per_file,
+        )
+    };
     let (
         sites,
         uses,
@@ -802,12 +992,7 @@ fn extract(
         long_import_names,
         syntax_error,
         specifiers,
-    ) = match labels.call_sites(
-        source,
-        limits.calls_per_file,
-        use_names,
-        limits.uses_per_file,
-    ) {
+    ) = match extracted {
         CallSites::Complete {
             sites,
             uses,
@@ -833,7 +1018,9 @@ fn extract(
         CallSites::SpecifierCap => return Err(Reason::SpecifierCap),
         CallSites::WalkCap => return Err(Unlabelled::WalkCap.into()),
     };
-    debug_assert!(specifiers.is_empty());
+    if matches!(spec, Extract::Specifiers) {
+        return pack_specifiers(source, &specifiers, syntax_error, limits.name_bytes);
+    }
     let index = index_definitions(source, lang, &declarations, spec);
     let mut result = TaskResult {
         definitions: index.target_count,
@@ -910,6 +1097,59 @@ fn extract(
     Ok(result)
 }
 
+/// Charge every walked site. Only accepted targets enter the task name table.
+fn pack_specifiers(
+    source: &str,
+    sites: &[SpecifierSite<'_>],
+    syntax_error: bool,
+    name_bytes: usize,
+) -> Result<TaskResult, Reason> {
+    let mut result = TaskResult {
+        specifier_rows_extracted: sites.len(),
+        syntax_error: u8::from(syntax_error),
+        rows: Vec::with_capacity(sites.len() * ROW_WIDTH),
+        ..TaskResult::default()
+    };
+    let mut indices = HashMap::new();
+    for site in sites {
+        let (text, dots, form) = match &site.target {
+            SpecifierTarget::Js(bytes) => (
+                source.get(bytes.clone()).ok_or(Unlabelled::ParseFailed)?,
+                0,
+                ImportForm::Js,
+            ),
+            SpecifierTarget::PythonModule { dots, name } => {
+                (name.as_ref(), *dots, ImportForm::PythonModule(*dots as u32))
+            }
+            SpecifierTarget::PythonMember { dots, name } => {
+                (name.as_ref(), *dots, ImportForm::PythonMember(*dots as u32))
+            }
+            SpecifierTarget::Rejected(reason) => {
+                match reason {
+                    SpecifierRejection::Shape => result.unresolved_specifier_shapes += 1,
+                    SpecifierRejection::Refused => result.refused_specifiers += 1,
+                    SpecifierRejection::Long => result.long_specifiers += 1,
+                }
+                continue;
+            }
+        };
+        if text.len() + dots > name_bytes.min(MAX_NAME_BYTES) {
+            result.long_specifiers += 1;
+            continue;
+        }
+        let name = name_index(&mut indices, &mut result.names, text, name_bytes)
+            .ok_or(Unlabelled::ParseFailed)?;
+        result.push(Row::specifier(ImportRow {
+            name,
+            form,
+            kind: site.kind,
+            line: site.line,
+            statement_byte: site.statement_byte,
+        }));
+    }
+    Ok(result)
+}
+
 fn row_holder<'a>(
     declarations: &'a [GraphDeclaration<'_>],
     holder: Option<usize>,
@@ -953,7 +1193,7 @@ fn index_definitions<'a>(
                 from_count += usize::from(names.from == Some(name));
             }
             Extract::CallsAndUses(query) => target_count += usize::from(query.seeds.contains(name)),
-            Extract::Calls(_) => {}
+            Extract::Calls(_) | Extract::Specifiers => {}
         }
         groups
             .entry(name)
@@ -1019,7 +1259,12 @@ fn keep(
 ) -> Result<(), Reason> {
     let (rows, tail) = task.rows.as_chunks::<ROW_WIDTH>();
     // Refuse a bad record before it can leave any rows of this file in the graph.
-    if !tail.is_empty() || rows.iter().any(|words| Row::decode(words).is_none()) {
+    if !tail.is_empty()
+        || rows.iter().any(|words| match Row::decode(words) {
+            Some(RowView::Specifier(row)) => row.name as usize >= task.names.len(),
+            row => row.is_none(),
+        })
+    {
         return Err(Unlabelled::ParseFailed.into());
     }
     // Calls and their names form the prefix. Do not intern names of refused uses.
@@ -1045,6 +1290,9 @@ fn keep(
     }
     graph.long_names += task.long_names;
     graph.long_import_names += task.long_import_names;
+    graph.long_specifiers += task.long_specifiers;
+    graph.unresolved_specifier_shapes += task.unresolved_specifier_shapes;
+    graph.refused_specifiers += task.refused_specifiers;
     graph.definitions += task.definitions;
     graph.from_definitions += task.from_definitions;
     let names: Vec<_> = task
@@ -1069,6 +1317,22 @@ fn keep(
                     UseRole::Import => EdgeRole::Import,
                 },
             ),
+            RowView::Specifier(row) => {
+                let name = names[row.name as usize].clone();
+                let target = match row.form {
+                    ImportForm::Js => ImportTarget::Js(name),
+                    ImportForm::PythonModule(dots) => ImportTarget::PythonModule { dots, name },
+                    ImportForm::PythonMember(dots) => ImportTarget::PythonMember { dots, name },
+                };
+                graph.imports.push(ImportSite {
+                    file: job.file.index,
+                    kind: row.kind,
+                    line: row.line,
+                    statement_byte: row.statement_byte,
+                    target,
+                });
+                continue;
+            }
         };
         let key = Key {
             family: job.family,
