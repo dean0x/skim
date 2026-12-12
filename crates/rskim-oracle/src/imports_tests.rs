@@ -414,6 +414,130 @@ fn js_text_requires_one_literal_fragment_and_counts_distinct_rejections() {
     }
 }
 
+fn edge(from: usize, to: usize, kind: ImportKind) -> ImportEdge {
+    ImportEdge {
+        from,
+        to,
+        line: 1,
+        kind,
+    }
+}
+
+#[test]
+fn group_pass_matches_mutual_reachability_on_small_graphs() {
+    let mut state = 0x1234_5678u32;
+    for nodes in 1..=6 {
+        for _ in 0..96 {
+            let mut edges = Vec::new();
+            for from in 0..nodes {
+                for to in 0..nodes {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    match state >> 29 {
+                        0 => edges.push(edge(from, to, ImportKind::Type)),
+                        1 => edges.push(edge(from, to, ImportKind::Value)),
+                        2 => {
+                            edges.push(edge(from, to, ImportKind::Load));
+                            edges.push(edge(from, to, ImportKind::Local));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let expected = reachability_groups(nodes, &edges);
+            let actual = cycle_groups(nodes, &edges).unwrap();
+            assert_eq!(actual, expected, "{nodes} nodes, {edges:?}");
+        }
+    }
+}
+
+fn reachability_groups(nodes: usize, edges: &[ImportEdge]) -> CycleReport {
+    let closure = |load_time: bool| {
+        let mut reach = vec![vec![false; nodes]; nodes];
+        for edge in edges {
+            if !load_time || matches!(edge.kind, ImportKind::Value | ImportKind::Load) {
+                reach[edge.from][edge.to] = true;
+            }
+        }
+        for mid in 0..nodes {
+            for from in 0..nodes {
+                for to in 0..nodes {
+                    reach[from][to] |= reach[from][mid] && reach[mid][to];
+                }
+            }
+        }
+        reach
+    };
+    let reach = closure(false);
+    let live = closure(true);
+    let mut groups = Vec::new();
+    for (node, neighbors) in reach.iter().enumerate() {
+        let members: Vec<_> = (0..nodes)
+            .filter(|&other| neighbors[other] && reach[other][node])
+            .collect();
+        if members.len() >= 2 && members.first() == Some(&node) {
+            let load_time = members.iter().any(|&member| live[member][member]);
+            groups.push(CycleGroup { members, load_time });
+        }
+    }
+    let self_edges = edges
+        .iter()
+        .copied()
+        .filter(|edge| edge.from == edge.to)
+        .collect();
+    CycleReport { groups, self_edges }
+}
+
+#[test]
+fn a_load_time_self_edge_can_make_a_larger_group_load_time() {
+    use ImportKind::*;
+    let mut edges = vec![
+        edge(0, 1, Type),
+        edge(1, 0, Value),
+        edge(1, 1, TypeChecking),
+        edge(2, 2, Load),
+    ];
+    let off = cycle_groups(3, &edges).unwrap();
+    assert_eq!(
+        off.groups,
+        [CycleGroup {
+            members: vec![0, 1],
+            load_time: false
+        }]
+    );
+    assert_eq!(off.self_edges, &edges[2..]);
+    edges.push(edge(0, 0, Load));
+    let on = cycle_groups(3, &edges).unwrap();
+    assert_eq!(
+        on.groups,
+        [CycleGroup {
+            members: vec![0, 1],
+            load_time: true
+        }]
+    );
+    assert_eq!(on.self_edges, &edges[2..]);
+}
+
+#[test]
+fn group_pass_handles_the_budget_and_rejects_out_of_range_input() {
+    let nodes = 2_048;
+    assert_eq!(cycle_groups(0, &[]).unwrap().groups, []);
+    let edges: Vec<_> = (0..nodes)
+        .map(|from| edge(from, (from + 1) % nodes, ImportKind::Value))
+        .collect();
+    let report = cycle_groups(nodes, &edges).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert!(report.groups[0].members.iter().copied().eq(0..nodes));
+    assert!(report.groups[0].load_time);
+    assert!(report.self_edges.is_empty());
+    assert!(cycle_groups(nodes + 1, &edges).is_err());
+    for invalid in [
+        edge(nodes, 0, ImportKind::Value),
+        edge(0, nodes, ImportKind::Type),
+    ] {
+        assert!(cycle_groups(nodes, &[edges[0], invalid]).is_err());
+    }
+}
+
 #[test]
 fn a_pin_has_one_reusable_report_per_supported_file() {
     let mut scratch = OracleScratch::new();

@@ -536,6 +536,156 @@ fn child_path(parent: &str, child: &str) -> String {
     }
 }
 
+/// Independent copy of `GRAPH_PARSE_BUDGET_FILES` in `rskim`'s graph build.
+pub const MAX_GROUP_NODES: usize = 2_048;
+
+/// One strongly connected group of at least two files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleGroup {
+    /// File indexes in ascending order.
+    pub members: Vec<usize>,
+    /// A cycle of load-time edges exists somewhere inside this group.
+    pub load_time: bool,
+}
+
+/// All groups in order of first member, plus every self-edge in input order.
+/// Self-edges are listed even when their file is also in a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CycleReport {
+    pub groups: Vec<CycleGroup>,
+    pub self_edges: Vec<ImportEdge>,
+}
+
+/// Find cycles with two iterative Kosaraju passes: first all edges, then
+/// load-time edges alone. Pass only edges with two parsed, eligible endpoints.
+/// Use dense file indexes in `0..node_count`.
+///
+/// # Errors
+/// The number of nodes is above [`MAX_GROUP_NODES`], or an endpoint is out of
+/// range. A traversal bound violation also returns an error, not a partial list.
+#[must_use = "check for a graph bound or invalid endpoint"]
+pub fn cycle_groups(node_count: usize, edges: &[ImportEdge]) -> anyhow::Result<CycleReport> {
+    anyhow::ensure!(
+        node_count <= MAX_GROUP_NODES,
+        "cycles oracle got {node_count} nodes (limit {MAX_GROUP_NODES})"
+    );
+    let mut self_edges = Vec::new();
+    let mut live = vec![false; node_count];
+    for &edge in edges {
+        anyhow::ensure!(
+            edge.from < node_count && edge.to < node_count,
+            "cycles oracle endpoint outside 0..{node_count}: {} -> {}",
+            edge.from,
+            edge.to
+        );
+        if edge.from == edge.to {
+            self_edges.push(edge);
+            live[edge.from] |= edge.kind.is_load_time();
+        }
+    }
+    let mut components = kosaraju(node_count, edges.iter())?;
+    if !components.is_empty() {
+        for members in kosaraju(
+            node_count,
+            edges.iter().filter(|edge| edge.kind.is_load_time()),
+        )? {
+            for member in members {
+                live[member] = true;
+            }
+        }
+    }
+    components.sort_unstable();
+    let groups = components
+        .into_iter()
+        .map(|members| {
+            let load_time = members.iter().any(|&node| live[node]);
+            CycleGroup { members, load_time }
+        })
+        .collect();
+    Ok(CycleReport { groups, self_edges })
+}
+
+fn kosaraju<'a>(
+    node_count: usize,
+    edges: impl Iterator<Item = &'a ImportEdge>,
+) -> anyhow::Result<Vec<Vec<usize>>> {
+    let mut outgoing = vec![BTreeSet::new(); node_count];
+    let mut incoming = vec![BTreeSet::new(); node_count];
+    let mut links = 0;
+    for edge in edges.filter(|edge| edge.from != edge.to) {
+        if outgoing[edge.from].insert(edge.to) {
+            incoming[edge.to].insert(edge.from);
+            links += 1;
+        }
+    }
+    let order = finish_order(&outgoing, node_count + links)?;
+    let mut assigned = vec![false; node_count];
+    let mut stack = Vec::with_capacity(node_count);
+    let mut groups = Vec::new();
+    for root in order.into_iter().rev() {
+        if assigned[root] {
+            continue;
+        }
+        let mut members = Vec::new();
+        assigned[root] = true;
+        stack.push(root);
+        for _ in 0..node_count {
+            let Some(node) = stack.pop() else { break };
+            members.push(node);
+            for &parent in &incoming[node] {
+                if !assigned[parent] {
+                    assigned[parent] = true;
+                    stack.push(parent);
+                }
+            }
+        }
+        anyhow::ensure!(
+            stack.is_empty(),
+            "cycles oracle reverse traversal exceeded node bound"
+        );
+        if members.len() > 1 {
+            members.sort_unstable();
+            groups.push(members);
+        }
+    }
+    Ok(groups)
+}
+
+/// Postorder on the original graph. Each step advances one outgoing link
+/// or finishes one node. Keep unfinished DFS frames on the heap.
+fn finish_order(outgoing: &[BTreeSet<usize>], step_bound: usize) -> anyhow::Result<Vec<usize>> {
+    let nodes = outgoing.len();
+    let mut seen = vec![false; nodes];
+    let mut order = Vec::with_capacity(nodes);
+    let mut stack = Vec::with_capacity(nodes);
+    for root in 0..nodes {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        stack.push((root, outgoing[root].iter()));
+        for _ in 0..step_bound {
+            let Some((node, next)) = stack.last_mut() else {
+                break;
+            };
+            if let Some(&target) = next.next() {
+                if !seen[target] {
+                    seen[target] = true;
+                    stack.push((target, outgoing[target].iter()));
+                }
+            } else {
+                order.push(*node);
+                stack.pop();
+            }
+        }
+        anyhow::ensure!(
+            stack.is_empty(),
+            "cycles oracle forward traversal exceeded node and link bound"
+        );
+    }
+    Ok(order)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Test assertions.
 #[path = "imports_tests.rs"]
