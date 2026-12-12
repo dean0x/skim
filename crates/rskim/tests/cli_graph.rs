@@ -631,6 +631,58 @@ fn cycles_budget_cut_of_a_file_without_imports_keeps_the_answer_complete() {
     assert_eq!(run.stderr, format!("skim graph: {marker}\n"));
 }
 
+#[cfg(unix)]
+#[test]
+fn cycles_found_result_exits_141_for_a_closed_stdout_and_keeps_its_exit_for_a_closed_stderr() {
+    use std::process::Stdio;
+
+    let repo = SearchRepo::new();
+    // The long specifier keeps one coverage line on stderr.
+    repo.write(
+        "a.ts",
+        format!("import './b';\nimport './{}';\n", "x".repeat(257)),
+    );
+    repo.write("b.ts", "import './a';\n");
+    let notice = "skim graph: coverage: complete false; 1 long specifier dropped — use --root to narrow the graph\n";
+    for json in [false, true] {
+        let args: &[&str] = if json {
+            &["cycles", "--json"]
+        } else {
+            &["cycles"]
+        };
+        let open = repo.graph(args);
+        assert_eq!(open.code, 0, "{open:?}");
+        assert_eq!(open.stderr, notice);
+        for stdout in [false, true] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let mut command = repo.std_graph_command(args);
+            if stdout {
+                command.stdout(Stdio::from(writer));
+            } else {
+                command.stderr(Stdio::from(writer));
+            }
+            let output = command.output().unwrap();
+            if stdout {
+                assert_eq!(output.status.code(), Some(141), "{args:?}: {output:?}");
+                assert_eq!(output.stderr, open.stderr.as_bytes());
+            } else {
+                assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+                let closed = String::from_utf8(output.stdout).unwrap();
+                if json {
+                    let mut closed: Value = serde_json::from_str(&closed).unwrap();
+                    let mut expected = open.json(0);
+                    closed.as_object_mut().unwrap().remove("duration_ms");
+                    expected.as_object_mut().unwrap().remove("duration_ms");
+                    assert_eq!(closed, expected);
+                } else {
+                    assert_eq!(closed, open.stdout);
+                }
+            }
+        }
+    }
+}
+
 const HIT: &str = "fn caller() { target(); }";
 const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph\n";
 
