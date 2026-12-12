@@ -243,7 +243,10 @@ impl PlannedQuery {
             | CheckId::GraphImpactRoleRight
             | CheckId::GraphImpactFiles
             | CheckId::GraphImpactContainsCallers
-            | CheckId::GraphPathValid => true,
+            | CheckId::GraphPathValid
+            | CheckId::GraphCyclesExact
+            | CheckId::GraphCycleValid
+            | CheckId::GraphCyclesOracleAgree => true,
         }
     }
 
@@ -2433,7 +2436,10 @@ fn run_check(
         | CheckId::GraphImpactRoleRight
         | CheckId::GraphImpactFiles
         | CheckId::GraphImpactContainsCallers
-        | CheckId::GraphPathValid => graph::check(
+        | CheckId::GraphPathValid
+        | CheckId::GraphCyclesExact
+        | CheckId::GraphCycleValid
+        | CheckId::GraphCyclesOracleAgree => graph::check(
             check,
             q.graph_entry().context("no graph oracle")?,
             obs.graph.as_ref().context("no graph observation")?,

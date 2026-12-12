@@ -655,6 +655,9 @@ pub enum CheckId {
     GraphImpactRoleRight,
     GraphImpactFiles,
     GraphImpactContainsCallers,
+    GraphCyclesExact,
+    GraphCycleValid,
+    GraphCyclesOracleAgree,
 }
 
 impl CheckId {
@@ -695,6 +698,9 @@ impl CheckId {
         CheckId::GraphImpactRoleRight,
         CheckId::GraphImpactFiles,
         CheckId::GraphImpactContainsCallers,
+        CheckId::GraphCyclesExact,
+        CheckId::GraphCycleValid,
+        CheckId::GraphCyclesOracleAgree,
     ];
 
     /// The dotted name used in reports and the ledger.
@@ -735,6 +741,9 @@ impl CheckId {
             CheckId::GraphImpactRoleRight => "graph.impact_role_right",
             CheckId::GraphImpactFiles => "graph.impact_files",
             CheckId::GraphImpactContainsCallers => "graph.impact_contains_callers",
+            CheckId::GraphCyclesExact => "graph.cycles_exact",
+            CheckId::GraphCycleValid => "graph.cycle_valid",
+            CheckId::GraphCyclesOracleAgree => "graph.cycles_oracle_agree",
         }
     }
 
@@ -767,9 +776,12 @@ impl CheckId {
             CheckId::LookupDefText => kind == EntryKind::Lookup,
             CheckId::GraphCallersRecall | CheckId::GraphKindRight => kind == EntryKind::Graph,
             CheckId::GraphAccounted | CheckId::GraphExit => {
-                kind == EntryKind::Graph || kind.is_impact()
+                matches!(kind, EntryKind::Graph | EntryKind::GraphCycles) || kind.is_impact()
             }
             CheckId::GraphPathValid => kind == EntryKind::GraphPath,
+            CheckId::GraphCyclesExact
+            | CheckId::GraphCycleValid
+            | CheckId::GraphCyclesOracleAgree => kind == EntryKind::GraphCycles,
             CheckId::GraphImpactRecall
             | CheckId::GraphImpactRoleRight
             | CheckId::GraphImpactFiles
@@ -1263,13 +1275,14 @@ mod tests {
                         | EntryKind::GraphPath
                         | EntryKind::GraphImpact
                         | EntryKind::GraphImpactPath
+                        | EntryKind::GraphCycles
                 ),
                 "{kind:?}"
             );
         }
     }
 
-    const ALL_KINDS: [EntryKind; 13] = [
+    const ALL_KINDS: [EntryKind; 14] = [
         EntryKind::Ident,
         EntryKind::Concept,
         EntryKind::Lexical,
@@ -1283,6 +1296,7 @@ mod tests {
         EntryKind::GraphPath,
         EntryKind::GraphImpact,
         EntryKind::GraphImpactPath,
+        EntryKind::GraphCycles,
     ];
 
     #[test]
@@ -1396,18 +1410,38 @@ mod tests {
                 "graph.impact_contains_callers",
                 EntryKind::GraphImpact,
             ),
+            (
+                CheckId::GraphCyclesExact,
+                "graph.cycles_exact",
+                EntryKind::GraphCycles,
+            ),
+            (
+                CheckId::GraphCycleValid,
+                "graph.cycle_valid",
+                EntryKind::GraphCycles,
+            ),
+            (
+                CheckId::GraphCyclesOracleAgree,
+                "graph.cycles_oracle_agree",
+                EntryKind::GraphCycles,
+            ),
         ];
         for (check, name, own) in table {
             assert_eq!(check.as_str(), name);
             assert_eq!(name.parse::<CheckId>().unwrap(), check);
             for kind in ALL_KINDS {
-                let shared_with_impact =
+                let shared_graph_check =
                     matches!(check, CheckId::GraphAccounted | CheckId::GraphExit)
-                        && matches!(kind, EntryKind::GraphImpact | EntryKind::GraphImpactPath)
+                        && matches!(
+                            kind,
+                            EntryKind::GraphImpact
+                                | EntryKind::GraphImpactPath
+                                | EntryKind::GraphCycles
+                        )
                         || own == EntryKind::GraphImpact && kind == EntryKind::GraphImpactPath;
                 assert_eq!(
                     check.applies_to(kind),
-                    kind == own || shared_with_impact,
+                    kind == own || shared_graph_check,
                     "{check} on {kind:?}"
                 );
             }

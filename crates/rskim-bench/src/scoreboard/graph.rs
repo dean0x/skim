@@ -6,6 +6,7 @@ use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use anyhow::Context;
+use rskim_oracle::imports::ImportKind;
 use rskim_oracle::roles::{
     CallSite, Holder, RoleSite, SiteRole, call_sites, file_scope_names, role_site_list,
 };
@@ -14,6 +15,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::fmt::round4;
 use super::metrics::{Direction, MetricDef, Tolerance, percentile};
+use super::oracle::{CycleOracle, cycle_oracle};
 use super::types::{CheckId, CheckOutcome, EntryKind};
 use super::universe::{LEFT_OUT_REASONS, TextUniverse};
 
@@ -429,7 +431,7 @@ impl LayerTarget {
             ) => entry
                 .query
                 .as_deref()
-                .is_some_and(|query| path == &impact_path_echo(impact_path(query))),
+                .is_some_and(|query| path == &graph_path_echo(impact_path(query))),
             (
                 Self::Name { name },
                 GraphAnswer::Callers { .. }
@@ -581,12 +583,12 @@ fn is_root_relative_file(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
-/// Match the UTF-8 display spelling in the graph JSON contract. An entry
-/// cannot contain a control character, but can start with a quote or have a
-/// bidi format control. See `quote_path` in the CLI's output module.
-fn impact_path_echo(path: &str) -> Cow<'_, str> {
-    let bidi = |c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    if !path.starts_with('"') && !path.chars().any(bidi) {
+/// Match the UTF-8 path spelling in the graph JSON contract.
+/// See `quote_path` in the CLI's output module.
+fn graph_path_echo(path: &str) -> Cow<'_, str> {
+    let hidden =
+        |c: char| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if !path.starts_with('"') && !path.chars().any(hidden) {
         return Cow::Borrowed(path);
     }
     let mut out = String::with_capacity(path.len() + 2);
@@ -597,7 +599,10 @@ fn impact_path_echo(path: &str) -> Cow<'_, str> {
                 out.push('\\');
                 out.push(c);
             }
-            c if bidi(c) => {
+            '\n' => out.push_str("\n"),
+            '\t' => out.push_str("\t"),
+            '\r' => out.push_str("\r"),
+            c if hidden(c) => {
                 for b in c.encode_utf8(&mut [0; 4]).bytes() {
                     out.push_str(&format!("\\{b:03o}"));
                 }
@@ -1253,12 +1258,306 @@ pub(crate) fn check(
                 _ => anyhow::bail!("not a graph impact check: {check}"),
             })
         }
+        (
+            GraphAnswer::Cycles {
+                groups,
+                cycles,
+                group_count,
+                self_imports,
+            },
+            GraphPage::Cycles(page),
+        ) => Ok(match check {
+            CheckId::GraphCyclesExact => page.exact(groups, cycles, *group_count, self_imports),
+            CheckId::GraphCycleValid => CycleEvidence::new(text)?.examples_valid(page),
+            CheckId::GraphCyclesOracleAgree => CycleEvidence::new(text)?.agrees(page),
+            CheckId::GraphAccounted => page.accounted(entry, envelope, text),
+            CheckId::GraphExit => outcome(observed.exit_code == entry.exit, || {
+                format!("graph exit {}, expected {}", observed.exit_code, entry.exit)
+            }),
+            _ => anyhow::bail!("not a graph cycles check: {check}"),
+        }),
         (GraphAnswer::Path { target, chains }, GraphPage::Path(page))
             if check == CheckId::GraphPathValid =>
         {
             Ok(path_valid(entry, target, chains, observed, page, text))
         }
         _ => anyhow::bail!("graph check {check} does not match the entry and page"),
+    }
+}
+
+type PairKinds<'a> = BTreeMap<(&'a str, &'a str), BTreeSet<CycleKind>>;
+
+/// Compare pair records by endpoints, not list order or summary kinds.
+/// Refuse duplicate pair records and missing or repeated kinds.
+fn pair_kinds(pairs: &[CyclePair]) -> Option<PairKinds<'_>> {
+    let mut keyed = BTreeMap::new();
+    for pair in pairs {
+        let kinds: BTreeSet<_> = pair.kinds.iter().copied().collect();
+        if kinds.is_empty()
+            || kinds.len() != pair.kinds.len()
+            || keyed
+                .insert((pair.from.as_str(), pair.to.as_str()), kinds)
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(keyed)
+}
+
+impl PageCycleGroup {
+    fn agrees(&self, members: &[&str], pairs: &PairKinds<'_>, load_time: bool) -> bool {
+        !self.path_lossy
+            && self.members == members
+            && self.load_time == Some(load_time)
+            && pair_kinds(&self.pairs).as_ref() == Some(pairs)
+    }
+
+    fn matches_frozen(&self, frozen: &FrozenCycleGroup) -> bool {
+        pair_kinds(&frozen.pairs).is_some_and(|pairs| {
+            let members: Vec<_> = frozen.members.iter().map(String::as_str).collect();
+            self.agrees(&members, &pairs, frozen.load_time)
+        })
+    }
+
+    fn states_example(&self) -> bool {
+        !self.path_lossy
+            && !self.example.is_empty()
+            && self.example_edges == self.example.len() as u64
+            && self.members.first() == self.example.first()
+            && self.example.iter().all(|p| self.members.contains(p))
+    }
+}
+
+impl CyclesPage {
+    fn all_groups(&self) -> impl Iterator<Item = &PageCycleGroup> {
+        self.groups.iter().chain(&self.self_imports)
+    }
+
+    fn exact(
+        &self,
+        groups: &[FrozenCycleGroup],
+        cycles: &[Vec<String>],
+        count: usize,
+        self_imports: &[FrozenCycleGroup],
+    ) -> CheckOutcome {
+        let matches = |page: &[PageCycleGroup], frozen: &[FrozenCycleGroup]| {
+            page.len() == frozen.len()
+                && page
+                    .iter()
+                    .zip(frozen)
+                    .all(|(got, want)| got.matches_frozen(want))
+        };
+        if self.groups.len() != count
+            || !matches(&self.groups, groups)
+            || !matches(&self.self_imports, self_imports)
+        {
+            return CheckOutcome::fail(
+                "cycle groups, pair kinds or load-time flags differ from the freeze",
+            );
+        }
+        outcome(
+            cycles.iter().all(|cycle| {
+                self.all_groups().any(|group| {
+                    group.states_example()
+                        && cycle.split_last().is_some_and(|(end, prefix)| {
+                            prefix == group.example && Some(end) == prefix.first()
+                        })
+                })
+            }),
+            || "a frozen closed example does not match a reported group".into(),
+        )
+    }
+
+    fn accounted(
+        &self,
+        entry: &GraphEntry,
+        envelope: &GraphEnvelope,
+        text: &TextUniverse,
+    ) -> CheckOutcome {
+        let parse = &envelope.parse;
+        let internal = sum(self.all_groups().map(|group| group.edge_count));
+        if self.counts.vertices != parse.files
+            || self.counts.pairs > self.counts.resolved
+            || internal.is_none_or(|n| n > self.counts.pairs)
+            || self.bounds.text_hidden != 0
+            || !self.all_groups().all(|group| {
+                group.member_count == group.members.len() as u64
+                    && group.edge_count == group.pairs.len() as u64
+            })
+            || (envelope.complete && self.counts.dropped != 0)
+        {
+            return CheckOutcome::fail(
+                "cycle counters do not account for the reported groups or coverage",
+            );
+        }
+        coverage_accounted(
+            entry,
+            envelope,
+            &self.left_out,
+            self.counts.out_of_scope,
+            text,
+        )
+    }
+}
+
+impl From<ImportKind> for CycleKind {
+    fn from(kind: ImportKind) -> Self {
+        match kind {
+            ImportKind::Type => Self::Type,
+            ImportKind::Value => Self::Value,
+            ImportKind::Load => Self::Load,
+            ImportKind::TypeChecking => Self::TypeChecking,
+            ImportKind::Local => Self::Local,
+        }
+    }
+}
+
+/// Check the examples and pair records against independent import evidence.
+struct CycleEvidence<'a> {
+    oracle: CycleOracle<'a>,
+    outgoing: Vec<BTreeMap<usize, BTreeSet<CycleKind>>>,
+}
+
+impl<'a> CycleEvidence<'a> {
+    fn new(text: &'a TextUniverse) -> anyhow::Result<Self> {
+        let oracle = cycle_oracle(text.files())?;
+        let mut outgoing = vec![BTreeMap::<_, BTreeSet<_>>::new(); oracle.paths.len()];
+        for edge in &oracle.edges {
+            outgoing[edge.from]
+                .entry(edge.to)
+                .or_default()
+                .insert(edge.kind.into());
+        }
+        Ok(Self { oracle, outgoing })
+    }
+
+    /// Self-edges in a larger SCC belong to that group. Only singleton
+    /// SCCs go in the separate self-import list.
+    fn singletons(&self) -> BTreeMap<&[usize], bool> {
+        let members: BTreeSet<_> = self
+            .oracle
+            .report
+            .groups
+            .iter()
+            .flat_map(|group| group.members.iter().copied())
+            .collect();
+        let mut singletons = BTreeMap::<&[usize], bool>::new();
+        for edge in self
+            .oracle
+            .report
+            .self_edges
+            .iter()
+            .filter(|edge| !members.contains(&edge.from))
+        {
+            *singletons
+                .entry(std::slice::from_ref(&edge.from))
+                .or_default() |= edge.kind.is_load_time();
+        }
+        singletons
+    }
+
+    fn agrees(&self, page: &CyclesPage) -> CheckOutcome {
+        let singletons = self.singletons();
+        if page.groups.len() != self.oracle.report.groups.len()
+            || page.self_imports.len() != singletons.len()
+        {
+            return CheckOutcome::fail(
+                "reported cycle group or self-import count differs from the oracle",
+            );
+        }
+        let groups = self
+            .oracle
+            .report
+            .groups
+            .iter()
+            .map(|group| (group.members.as_slice(), group.load_time));
+        outcome(
+            page.all_groups()
+                .zip(groups.chain(singletons))
+                .all(|(got, (members, load_time))| {
+                    let path = |node| graph_path_echo(self.oracle.paths[node]);
+                    let names: Vec<_> = members.iter().map(|&node| path(node)).collect();
+                    let names: Vec<_> = names.iter().map(|name| name.as_ref()).collect();
+                    let pairs: Vec<_> = members
+                        .iter()
+                        .flat_map(|&from| {
+                            self.outgoing[from]
+                                .iter()
+                                .filter(move |(to, _)| members.binary_search(to).is_ok())
+                                .map(move |(&to, kinds)| (path(from), path(to), kinds))
+                        })
+                        .collect();
+                    let pairs = pairs
+                        .iter()
+                        .map(|(from, to, kinds)| ((from.as_ref(), to.as_ref()), (*kinds).clone()))
+                        .collect();
+                    got.agrees(&names, &pairs, load_time)
+                }),
+            || {
+                "reported cycle members, pair kinds or load-time flags differ from the oracle"
+                    .into()
+            },
+        )
+    }
+
+    fn examples_valid(&self, page: &CyclesPage) -> CheckOutcome {
+        let singletons = self.singletons();
+        if page.groups.len() != self.oracle.report.groups.len()
+            || page.self_imports.len() != singletons.len()
+        {
+            return CheckOutcome::fail("cycle examples do not cover the oracle groups");
+        }
+        let groups = self
+            .oracle
+            .report
+            .groups
+            .iter()
+            .map(|group| group.members.as_slice());
+        outcome(
+            page.all_groups()
+                .zip(groups.chain(singletons.into_keys()))
+                .all(|(got, members)| {
+                    got.states_example()
+                        && members
+                            .first()
+                            .and_then(|&start| self.example(start, members))
+                            .is_some_and(|want| got.example == want)
+                }),
+            || "a cycle example is not the oracle's first shortest return".into(),
+        )
+    }
+
+    /// BFS visits each vertex at most once. The first edge back to `start`
+    /// closes the shortest return. Sorted neighbours break ties by path.
+    fn example(&self, start: usize, members: &[usize]) -> Option<Vec<Cow<'a, str>>> {
+        let mut parent = BTreeMap::from([(start, start)]);
+        let mut queue = vec![start];
+        for index in 0..members.len() {
+            let &from = queue.get(index)?;
+            for &to in self.outgoing.get(from)?.keys() {
+                if to == start {
+                    let mut path = Vec::new();
+                    let mut node = from;
+                    for _ in members {
+                        path.push(graph_path_echo(self.oracle.paths[node]));
+                        if node == start {
+                            path.reverse();
+                            return Some(path);
+                        }
+                        node = *parent.get(&node)?;
+                    }
+                    return None;
+                }
+                if members.binary_search(&to).is_ok()
+                    && let Entry::Vacant(slot) = parent.entry(to)
+                {
+                    slot.insert(from);
+                    queue.push(to);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1335,12 +1634,6 @@ fn accounted<E>(
     key: impl Fn(&E) -> &EdgeKey,
     text: &TextUniverse,
 ) -> CheckOutcome {
-    if envelope.complete != entry.complete {
-        return CheckOutcome::fail(format!(
-            "graph complete {}, expected {}",
-            envelope.complete, entry.complete
-        ));
-    }
     if !page.query.target.matches(entry)
         || page.query.depth != depth
         || page.query.offset != 0
@@ -1351,23 +1644,37 @@ fn accounted<E>(
     if !hops_accounted(page, key) {
         return CheckOutcome::fail("graph hop counts do not account for the edge rows");
     }
+    coverage_accounted(entry, envelope, &page.left_out, 0, text)
+}
+
+fn coverage_accounted(
+    entry: &GraphEntry,
+    envelope: &GraphEnvelope,
+    left_out: &BTreeMap<String, u64>,
+    out_of_scope: u64,
+    text: &TextUniverse,
+) -> CheckOutcome {
+    if envelope.complete != entry.complete {
+        return CheckOutcome::fail(format!(
+            "graph complete {}, expected {}",
+            envelope.complete, entry.complete
+        ));
+    }
     let parse = &envelope.parse;
     if sum(parse.unparsed.values().copied().chain([parse.files])) != Some(parse.admitted) {
         return CheckOutcome::fail("graph parsed plus unparsed does not equal admitted");
     }
     let candidates = sum(text.left_out().values().copied().chain([text.len() as u64]));
-    let reported = sum(page
-        .left_out
-        .values()
-        .copied()
-        .chain([parse.admitted, parse.not_code]));
+    let reported =
+        sum(left_out
+            .values()
+            .copied()
+            .chain([parse.admitted, parse.not_code, out_of_scope]));
     outcome(
         candidates.is_some()
             && candidates == reported
-            && LEFT_OUT_REASONS
-                .iter()
-                .all(|r| page.left_out.contains_key(*r))
-            && page.left_out.len() == LEFT_OUT_REASONS.len(),
+            && LEFT_OUT_REASONS.iter().all(|r| left_out.contains_key(*r))
+            && left_out.len() == LEFT_OUT_REASONS.len(),
         || "graph admitted, not-code and left-out counts do not account for the corpus".into(),
     )
 }
@@ -1441,6 +1748,7 @@ enum GraphPrecision {
         assigned: Tally,
     },
     Path,
+    Cycles,
     Impact {
         mode: ImpactMode,
         refs: BTreeMap<OracleLang, Tally>,
@@ -1459,6 +1767,7 @@ pub(crate) fn measure(
         }
         // Path contributes only parse costs to the shared graph ratchets.
         (GraphAnswer::Path { .. }, GraphPage::Path(_)) => GraphPrecision::Path,
+        (GraphAnswer::Cycles { .. }, GraphPage::Cycles(_)) => GraphPrecision::Cycles,
         (GraphAnswer::Impact { mode, .. }, GraphPage::Impact(page)) => GraphPrecision::Impact {
             mode: *mode,
             refs: measure_impact(page, text)?,
@@ -1714,6 +2023,7 @@ pub(crate) fn add_ratchets<'a>(
                 assigned.add(*a);
             }
             GraphPrecision::Path => {}
+            GraphPrecision::Cycles => continue,
             GraphPrecision::Impact { mode, refs } => {
                 match mode {
                     ImpactMode::Name => &mut impact_name,

@@ -16,6 +16,80 @@ use std::path::Path;
 
 use regex::{Regex, RegexBuilder};
 
+use rskim_oracle::imports::{
+    CycleReport, ImportEdge, MAX_GROUP_NODES, cycle_groups, extract_specifiers,
+};
+use rskim_oracle::structural::{LangClass, OracleLang, OracleScratch, classify};
+
+/// Import evidence from the pinned text, not from the reported parse counts or groups.
+pub(super) struct CycleOracle<'a> {
+    pub paths: Vec<&'a str>,
+    pub edges: Vec<ImportEdge>,
+    pub report: CycleReport,
+}
+
+/// Apply the census scope and per-file limit. Keep capped text candidates for
+/// first-hit probes, but never let them become endpoints or expose a fallback.
+pub(super) fn cycle_oracle<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)>,
+) -> anyhow::Result<CycleOracle<'a>> {
+    use anyhow::Context;
+    use std::collections::BTreeMap;
+
+    const FILE_BYTES: usize = 1024 * 1024;
+    let scope = |path| match classify(path) {
+        LangClass::Oracle(
+            lang @ (OracleLang::JavaScript
+            | OracleLang::TypeScript
+            | OracleLang::Tsx
+            | OracleLang::Python),
+        ) => Some(lang),
+        _ => None,
+    };
+    let candidates: Vec<_> = files
+        .filter_map(|(path, source)| scope(path).map(|lang| (path, source, lang)))
+        .collect();
+    let names: Vec<_> = candidates.iter().map(|&(path, _, _)| path).collect();
+    let by_path: BTreeMap<_, _> = names
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, path)| (path, i))
+        .collect();
+    let mut paths = Vec::new();
+    let mut dense = vec![None; candidates.len()];
+    for (slot, &(path, source, _)) in candidates.iter().enumerate() {
+        if source.len() <= FILE_BYTES {
+            anyhow::ensure!(
+                paths.len() < MAX_GROUP_NODES,
+                "cycles oracle exceeds {MAX_GROUP_NODES} parsed files"
+            );
+            dense[slot] = Some(paths.len());
+            paths.push(path);
+        }
+    }
+    let mut scratch = OracleScratch::new();
+    let mut edges = Vec::new();
+    for (slot, &(path, source, lang)) in candidates.iter().enumerate() {
+        let Some(from) = dense[slot] else { continue };
+        let imports = extract_specifiers(lang, &mut scratch, source)
+            .with_context(|| format!("cycles specifier oracle on {path:?}"))?;
+        for edge in imports.resolve(slot, &names, &by_path) {
+            let same_family =
+                (candidates[edge.to].2 == OracleLang::Python) == (lang == OracleLang::Python);
+            if same_family && let Some(to) = dense[edge.to] {
+                edges.push(ImportEdge { from, to, ..edge });
+            }
+        }
+    }
+    let report = cycle_groups(paths.len(), &edges)?;
+    Ok(CycleOracle {
+        paths,
+        edges,
+        report,
+    })
+}
+
 // ============================================================================
 // Query model
 // ============================================================================
