@@ -1,8 +1,214 @@
 use super::*;
 use crate::ExitCode;
+use crate::cmd::graph::cycles::{CycleCounts, CycleGroup, CycleReport, Kinds, Pair};
 use crate::cmd::graph::{Query, args, build, complete, run_query, seeds, walk};
+use crate::cmd::search::roles::SpecifierKind;
 use crate::cmd::search::scan::MAX_NAME_BYTES;
 use crate::cmd::search::universe::LeftOut;
+
+fn with_cycles<T>(
+    paths: &[&Path],
+    cycles: CycleReport,
+    json: bool,
+    use_report: impl FnOnce(&Report<'_>) -> T,
+) -> T {
+    let graph = Graph {
+        out_of_scope: 2,
+        ..Graph::default()
+    };
+    let check = complete::check_cycles(&graph, complete::Limits::default(), |_| unreachable!());
+    let report = Report::for_cycles(json, &graph, cycles, &check, context(paths));
+    use_report(&report)
+}
+
+fn ring(start: usize, size: usize) -> CycleGroup {
+    let members: Vec<_> = (start..start + size).collect();
+    let kinds = Kinds::from_kind(SpecifierKind::Value);
+    let pairs = members
+        .iter()
+        .enumerate()
+        .map(|(i, &from)| Pair {
+            from,
+            to: members[(i + 1) % size],
+            kinds,
+        })
+        .collect();
+    CycleGroup {
+        example: members.clone(),
+        members,
+        pairs,
+        kinds,
+        load_time: true,
+    }
+}
+
+#[test]
+fn cycles_json_v1_keeps_all_pairs_and_separates_self_imports() {
+    let paths = ["a.ts", "b.ts", "c.ts", "self.ts"].map(Path::new);
+    let mut group = ring(0, 3);
+    group.pairs.insert(
+        1,
+        Pair {
+            from: 1,
+            to: 1,
+            kinds: group.kinds,
+        },
+    );
+    let cycles = CycleReport {
+        groups: vec![group],
+        self_imports: vec![ring(3, 1)],
+        counts: CycleCounts {
+            resolved: 5,
+            unresolved: 1,
+            refused: 2,
+            dropped: 0,
+            target_not_parsed: 3,
+            pairs: 5,
+            vertices: 4,
+        },
+    };
+    let (value, notices) = with_cycles(&paths, cycles, true, |report| {
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(
+        value,
+        json!({
+            "version": 1, "op": "cycles", "complete": true,
+            "bounds": {"class_a": {}, "class_a_stop": null, "read_failed": 0, "now_left_out": 0, "text_hidden": 0},
+            "left_out": {"binary": 0, "not_utf8": 0, "too_large": 0, "unreadable": 0, "vanished": 0, "outside_root": 0, "symlink": 0},
+            "parse": {"files": 0, "bytes": 0, "admitted": 0, "not_code": 1, "syntax_error": 0, "unparsed": {}},
+            "notices": [], "duration_ms": 12,
+            "groups": [{"members": ["a.ts", "b.ts", "c.ts"], "member_count": 3,
+                        "pairs": [{"from": "a.ts", "to": "b.ts", "kinds": ["value"]},
+                                  {"from": "b.ts", "to": "b.ts", "kinds": ["value"]},
+                                  {"from": "b.ts", "to": "c.ts", "kinds": ["value"]},
+                                  {"from": "c.ts", "to": "a.ts", "kinds": ["value"]}],
+                        "example": ["a.ts", "b.ts", "c.ts"], "example_edges": 3, "edge_count": 4,
+                        "kinds": ["value"], "load_time": true, "path_lossy": false}],
+            "self_imports": [{"members": ["self.ts"], "member_count": 1,
+                              "pairs": [{"from": "self.ts", "to": "self.ts", "kinds": ["value"]}],
+                              "example": ["self.ts"], "example_edges": 1, "edge_count": 1,
+                              "kinds": ["value"], "load_time": true, "path_lossy": false}],
+            "counts": {"resolved": 5, "unresolved": 1, "refused": 2, "dropped": 0,
+                       "target_not_parsed": 3, "pairs": 5, "vertices": 4, "out_of_scope": 2},
+        })
+    );
+    assert!(notices.is_empty());
+}
+
+#[test]
+fn cycles_empty_json_has_empty_lists_and_no_walk_fields() {
+    let (value, notices) = with_cycles(&[], CycleReport::default(), true, |report| {
+        assert!(!report.found());
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(value["groups"], json!([]));
+    assert_eq!(value["self_imports"], json!([]));
+    assert_eq!(value["bounds"].get("class_a_stop"), Some(&Value::Null));
+    for field in ["query", "walk", "hops", "edges"] {
+        assert!(value.get(field).is_none(), "unexpected {field}");
+    }
+    assert_eq!(notices, ["no import cycle in 0 parsed files"]);
+    assert_eq!(value["notices"], json!(notices));
+}
+
+#[test]
+fn cycles_text_lists_exact_omissions_without_changing_complete() {
+    let self_index = 5000 + 2 * (MAX_GROUPS_LISTED + 1);
+    let names: Vec<_> = (0..=self_index).map(|i| format!("{i:04}.ts")).collect();
+    let paths: Vec<_> = names.iter().map(Path::new).collect();
+    let cycles = || CycleReport {
+        groups: std::iter::once(ring(0, 5000))
+            .chain((0..=MAX_GROUPS_LISTED).map(|i| ring(5000 + 2 * i, 2)))
+            .collect(),
+        self_imports: vec![ring(self_index, 1)],
+        counts: CycleCounts::default(),
+    };
+    let text = with_cycles(&paths, cycles(), false, |report| {
+        let Payload::Cycles { result, .. } = &report.payload else {
+            unreachable!()
+        };
+        let max =
+            9 * MAX_MEMBERS_LISTED + 15 * MAX_EXAMPLE_EDGES_LISTED + 170 * MAX_GROUPS_LISTED + 500;
+        let text = CycleRender { report, result }.text(max).unwrap();
+        assert!(text.chars().count() < max);
+        text
+    });
+    assert!(text.contains("  2 more groups\n"));
+    assert!(text.contains(&format!("{} more members", 5000 - MAX_MEMBERS_LISTED)));
+    assert!(text.contains(&format!("{} more edges", 5000 - MAX_EXAMPLE_EDGES_LISTED)));
+    let example = text
+        .lines()
+        .find(|line| line.starts_with("  example: "))
+        .unwrap();
+    assert_eq!(example.matches(" -> ").count(), MAX_EXAMPLE_EDGES_LISTED);
+    assert!(text.contains(&format!("  example: {self_index}.ts -> {self_index}.ts\n")));
+    assert!(text.ends_with("specifiers: 0 resolved, 0 unresolved, 0 refused, 0 dropped, 0 targets not parsed; out_of_scope: 2\ncomplete: true\n"));
+    let (value, _) = with_cycles(&paths, cycles(), true, |report| {
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(
+        value["groups"].as_array().unwrap().len(),
+        MAX_GROUPS_LISTED + 2
+    );
+    assert_eq!(
+        value["groups"][0]["members"].as_array().unwrap().len(),
+        5000
+    );
+    assert_eq!(
+        value["groups"][0]["example"].as_array().unwrap().len(),
+        5000
+    );
+}
+
+#[test]
+fn cycles_text_character_cut_keeps_the_footer_and_counts_whole_blocks() {
+    let long = format!("{}.ts", "é".repeat(MAX_STDOUT_CHARS));
+    let paths = ["a.ts", "b.ts", long.as_str(), "self.ts"].map(Path::new);
+    let cycles = CycleReport {
+        groups: vec![ring(0, 2), ring(1, 2)],
+        self_imports: vec![ring(3, 1)],
+        counts: CycleCounts::default(),
+    };
+    let text = with_cycles(&paths, cycles, false, |report| {
+        collect(report, |_| unreachable!()).0
+    });
+    assert!(text.chars().count() < MAX_STDOUT_CHARS);
+    assert!(text.contains("[skim] cycle blocks elided beyond 1 of 3 — use --json for all cycles (2 hidden by the text limit)\n"), "{text}");
+    assert!(text.contains("groups: 2; self-imports: 1\n"));
+    assert!(text.ends_with("complete: true\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cycles_quotes_control_and_non_utf8_paths_without_losing_the_flag() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let paths = [
+        Path::new("a\u{202e}\x1b.ts"),
+        Path::new(OsStr::from_bytes(b"b\xff.ts")),
+    ];
+    let cycles = || CycleReport {
+        groups: vec![ring(0, 2)],
+        ..CycleReport::default()
+    };
+    let text = with_cycles(&paths, cycles(), false, |report| {
+        collect(report, |_| unreachable!()).0
+    });
+    let visible = [r#""a\342\200\256\033.ts""#, r#""b\377.ts""#];
+    for path in visible {
+        assert!(text.contains(path), "{text}");
+    }
+    assert!(!text.contains(['\x1b', '\u{202e}']));
+    let (value, _) = with_cycles(&paths, cycles(), true, |report| {
+        json_view(report, |_| unreachable!())
+    });
+    assert_eq!(value["groups"][0]["members"], json!(visible));
+    assert_eq!(value["groups"][0]["example"], json!(visible));
+    assert_eq!(value["groups"][0]["pairs"][0]["from"], visible[0]);
+    assert_eq!(value["groups"][0]["pairs"][0]["to"], visible[1]);
+    assert_eq!(value["groups"][0]["path_lossy"], true);
+}
 
 #[test]
 fn callers_returns_success_for_a_call_in_a_real_file() {
@@ -104,7 +310,7 @@ fn a_complete_miss_names_zero_one_or_two_parsed_files_and_definitions() {
             |_| unreachable!(),
         );
         let flags = flags(false);
-        let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(paths));
+        let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(paths));
         let (_, notices) = collect(&report, |_| unreachable!());
         assert_eq!(notices, [format!("no call of \"target\" in {note}")]);
     }
@@ -144,7 +350,7 @@ fn assert_accounting_mismatch(admitted: usize, candidates: usize, expected: &str
     )
     .with_accounting(&graph, context.not_code, 0, candidates);
     let flags = flags(true);
-    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context);
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context);
     let (page, notices) = json_view(&report, |i| Read::Text(files[i].to_owned()));
     assert!(report.found());
     assert_eq!(page["edges"][0]["callee"], "target");
@@ -167,7 +373,7 @@ fn compact_json_has_the_exact_scan_counters() {
         |_| unreachable!(),
     );
     let flags = flags(true);
-    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
     let (page, _) = json_view(&report, |i| Read::Text(files[i].to_owned()));
     assert_eq!(page["version"], 1);
     assert_eq!(page["op"], "callers");
@@ -186,6 +392,52 @@ fn compact_json_has_the_exact_scan_counters() {
     );
     assert_eq!(page["duration_ms"], 12);
     assert_eq!(page["notices"], json!([]));
+    assert_eq!(
+        page.as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "edges",
+            "nodes",
+            "version",
+            "op",
+            "complete",
+            "query",
+            "hops",
+            "bounds",
+            "left_out",
+            "parse",
+            "cost",
+            "notices",
+            "duration_ms"
+        ]
+    );
+    assert_eq!(
+        page["bounds"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "class_a",
+            "class_a_stop",
+            "read_failed",
+            "now_left_out",
+            "names_not_expanded",
+            "hidden_names",
+            "hidden_nodes",
+            "hidden_edges",
+            "hidden_long_holders",
+            "long_names",
+            "long_import_names",
+            "offset_hidden",
+            "limit_hidden",
+            "text_hidden"
+        ]
+    );
     assert_eq!(page["left_out"]["unreadable"], 0);
     assert_eq!(page["hops"][0]["nodes"], 1);
     assert_eq!(page["nodes"][0]["name"], "caller");
@@ -222,7 +474,7 @@ fn impact_path_json_keeps_long_and_cut_seed_counts_distinct() {
         Some(loss),
         |_| unreachable!(),
     );
-    let report = Report::new(
+    let report = Report::for_walk(
         View::Impact(
             &flags,
             ImpactTarget::Path {
@@ -264,7 +516,7 @@ fn a_page_orders_by_hop_assignment_path_and_line_and_reads_only_its_files() {
             offset,
             ..flags(true)
         };
-        let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+        let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
         let mut reads = Vec::new();
         let (page, _) = json_view(&report, |i| {
             reads.push(i);
@@ -356,7 +608,7 @@ fn coverage_marker_reports_unmatched_class_a_and_disjoint_class_b_counts() {
         });
         let mut context = context(&paths);
         context.listing_left_out.add(LeftOut::TooLarge);
-        let report = Report::new(View::Callers(&flags), &graph, walk, &check, context);
+        let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context);
         let (page, notices) = json_view(&report, |i| Read::Text(files[i].to_owned()));
         assert_eq!(page["complete"], complete);
         assert_eq!(
@@ -396,7 +648,7 @@ fn changed_usage_text_does_not_remove_an_edge_or_change_complete() {
         |_| unreachable!(),
     );
     let flags = flags(true);
-    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
     let (old, _) = json_view(&report, |_| Read::Text(original.to_owned()));
     assert_eq!(old["edges"][0]["text"], original);
     for read in [
@@ -442,7 +694,7 @@ fn single_line_views(line: &str) -> (String, Value) {
             |_| unreachable!(),
         );
         let flags = flags(json);
-        let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+        let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
         collect(&report, |_| Read::Text(line.to_owned())).0
     };
     (render(false), serde_json::from_str(&render(true)).unwrap())
@@ -502,7 +754,7 @@ fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
         offset: (2_000 - flags(false).limit + 1) as u32,
         ..flags(false)
     };
-    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
     let mut reads = Vec::new();
     let (text, _) = collect(&report, |i| {
         reads.push(i);
@@ -515,7 +767,7 @@ fn text_cut_keeps_whole_rows_and_does_not_read_an_unprinted_file() {
     assert_eq!(reads, [0]);
     assert!(shown > 0 && shown < flags.limit);
     assert!(text.chars().count() < MAX_STDOUT_CHARS);
-    assert!(text.contains(&report.text_cut(shown, flags.limit).unwrap()));
+    assert!(text.contains(&report.walk_render().text_cut(shown, flags.limit).unwrap()));
     assert!(text.ends_with("complete: true\n"));
 }
 
@@ -545,7 +797,7 @@ fn default_json_page_bounds_edge_and_node_payloads() {
         None,
         |_| unreachable!(),
     );
-    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
     let (out, _) = collect(&report, |_| Read::Text(source.clone()));
     let page: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(page["edges"].as_array().unwrap().len(), flags.limit);
@@ -582,7 +834,7 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
             |_| unreachable!(),
         );
         let flags = flags(json);
-        let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+        let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
         collect(&report, |i| Read::Text(files[i].to_owned())).0
     };
     let text = render(false);
@@ -593,6 +845,20 @@ fn edge_paths_are_quoted_in_both_views_and_json_marks_non_utf8() {
     assert_eq!(page["edges"][0]["path"], quote);
     assert_eq!(page["edges"][0]["path_lossy"], true);
     assert_eq!(page["nodes"][0]["path"], quote);
+}
+
+impl<'a> Report<'a> {
+    fn walk_render(&self) -> WalkRender<'_, 'a> {
+        let Payload::Walk { view, walk, page } = &self.payload else {
+            panic!("expected a walk report");
+        };
+        WalkRender {
+            report: self,
+            view,
+            walk,
+            page,
+        }
+    }
 }
 
 #[test]
@@ -613,7 +879,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
         |_| unreachable!(),
     );
     let flags = flags(false);
-    let report = Report::new(View::Callers(&flags), &graph, walk, &check, context(&paths));
+    let report = Report::for_walk(View::Callers(&flags), &graph, walk, &check, context(&paths));
     let full = collect(&report, |_| Read::Text(source.clone())).0;
     let render = |max| {
         let mut reader = UsageRead::new(|_| Read::Text(source.clone()));
@@ -621,7 +887,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
             by_hop: vec![0],
             ..Served::default()
         };
-        let output = report.text(&mut reader, &mut served, max);
+        let output = report.walk_render().text(&mut reader, &mut served, max);
         (output, served.text_hidden)
     };
     let count = full.chars().count();
@@ -629,7 +895,7 @@ fn the_text_character_bound_is_strict_and_does_not_change_complete() {
     let (cut, hidden) = render(count);
     assert_eq!(hidden, 1);
     assert!(cut.chars().count() < count);
-    assert!(cut.contains(&report.text_cut(1, 2).unwrap()));
+    assert!(cut.contains(&report.walk_render().text_cut(1, 2).unwrap()));
     assert!(cut.ends_with("complete: true\n"));
 }
 
@@ -661,7 +927,7 @@ fn with_path_report<T>(
         None,
         |_| unreachable!("these fixtures have no skipped files"),
     );
-    test(&Report::new(
+    test(&Report::for_walk(
         View::Path(&flags, result.chain),
         graph,
         result.walk,
@@ -790,7 +1056,7 @@ fn with_impact_text(paths: &[&Path], sources: &[&str], limit: usize) -> String {
         root: None,
         json: false,
     };
-    let report = Report::new(
+    let report = Report::for_walk(
         View::Impact(&flags, ImpactTarget::Name("target")),
         &graph,
         walk,
@@ -863,7 +1129,7 @@ fn impact_quotes_file_summary_paths_and_uses_only_the_path_for_file_kind() {
             root: None,
             json,
         };
-        let report = Report::new(
+        let report = Report::for_walk(
             View::Impact(&flags, ImpactTarget::Name("target")),
             &graph,
             walk,

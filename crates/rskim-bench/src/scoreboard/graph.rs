@@ -6,6 +6,7 @@ use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use anyhow::Context;
+use rskim_oracle::imports::ImportKind;
 use rskim_oracle::roles::{
     CallSite, Holder, RoleSite, SiteRole, call_sites, file_scope_names, role_site_list,
 };
@@ -14,6 +15,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::fmt::round4;
 use super::metrics::{Direction, MetricDef, Tolerance, percentile};
+use super::oracle::{CycleOracle, cycle_oracle};
 use super::types::{CheckId, CheckOutcome, EntryKind};
 use super::universe::{LEFT_OUT_REASONS, TextUniverse};
 
@@ -22,7 +24,7 @@ use super::universe::{LEFT_OUT_REASONS, TextUniverse};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct GraphEntry {
     pub id: String,
-    pub query: String,
+    pub query: Option<String>,
     pub complete: bool,
     pub exit: i32,
     #[serde(flatten)]
@@ -52,6 +54,40 @@ pub enum GraphAnswer {
         files: BTreeMap<String, FileKind>,
         callers: Vec<EdgeKey>,
     },
+    Cycles {
+        groups: Vec<FrozenCycleGroup>,
+        /// Closed examples, with the first path repeated at the end.
+        cycles: Vec<Vec<String>>,
+        group_count: usize,
+        self_imports: Vec<FrozenCycleGroup>,
+    },
+}
+
+/// Whole-group evidence. Keep pair records separate from the example.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenCycleGroup {
+    members: Vec<String>,
+    pairs: Vec<CyclePair>,
+    load_time: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CyclePair {
+    from: String,
+    to: String,
+    kinds: Vec<CycleKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CycleKind {
+    Type,
+    Value,
+    Load,
+    TypeChecking,
+    Local,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -68,6 +104,7 @@ impl GraphEntry {
             GraphAnswer::Callers { .. } => GraphOp::Callers,
             GraphAnswer::Path { .. } => GraphOp::Path,
             GraphAnswer::Impact { .. } => GraphOp::Impact,
+            GraphAnswer::Cycles { .. } => GraphOp::Cycles,
         }
     }
 
@@ -75,6 +112,7 @@ impl GraphEntry {
         match self.answer {
             GraphAnswer::Callers { .. } => EntryKind::Graph,
             GraphAnswer::Path { .. } => EntryKind::GraphPath,
+            GraphAnswer::Cycles { .. } => EntryKind::GraphCycles,
             GraphAnswer::Impact { mode, .. } => match mode {
                 ImpactMode::Name => EntryKind::GraphImpact,
                 ImpactMode::Path => EntryKind::GraphImpactPath,
@@ -89,6 +127,7 @@ pub enum GraphOp {
     Callers,
     Path,
     Impact,
+    Cycles,
 }
 
 impl GraphOp {
@@ -97,6 +136,7 @@ impl GraphOp {
             Self::Callers => "callers",
             Self::Path => "path",
             Self::Impact => "impact",
+            Self::Cycles => "cycles",
         }
     }
 }
@@ -388,7 +428,10 @@ impl LayerTarget {
                     mode: ImpactMode::Path,
                     ..
                 },
-            ) => path == &impact_path_echo(impact_path(&entry.query)),
+            ) => entry
+                .query
+                .as_deref()
+                .is_some_and(|query| path == &graph_path_echo(impact_path(query))),
             (
                 Self::Name { name },
                 GraphAnswer::Callers { .. }
@@ -396,7 +439,7 @@ impl LayerTarget {
                     mode: ImpactMode::Name,
                     ..
                 },
-            ) => name == &entry.query,
+            ) => entry.query.as_ref() == Some(name),
             _ => false,
         }
     }
@@ -427,11 +470,71 @@ struct PathPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PageCycleGroup {
+    members: Vec<String>,
+    member_count: u64,
+    pairs: Vec<CyclePair>,
+    edge_count: u64,
+    /// JSON leaves out the closing repeat. The frozen example includes it.
+    example: Vec<String>,
+    example_edges: u64,
+    /// Keep absence distinct from `false` so the group checks can fail it.
+    load_time: Option<bool>,
+    path_lossy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CycleCounts {
+    resolved: u64,
+    unresolved: u64,
+    refused: u64,
+    dropped: u64,
+    target_not_parsed: u64,
+    pairs: u64,
+    vertices: u64,
+    out_of_scope: u64,
+}
+
+impl CycleCounts {
+    /// Pool `resolved / (resolved + unresolved + refused + dropped +
+    /// target_not_parsed)` across cycles pages. A zero denominator gives no row.
+    fn tally(&self) -> anyhow::Result<Tally> {
+        let all = sum([
+            self.resolved,
+            self.unresolved,
+            self.refused,
+            self.dropped,
+            self.target_not_parsed,
+        ])
+        .context("cycles specifier count overflow")?;
+        Ok(Tally {
+            good: self.resolved,
+            all,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CycleBounds {
+    text_hidden: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CyclesPage {
+    groups: Vec<PageCycleGroup>,
+    self_imports: Vec<PageCycleGroup>,
+    counts: CycleCounts,
+    left_out: BTreeMap<String, u64>,
+    bounds: CycleBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum GraphPage {
     Callers(LayerPage<PageEdge>),
     Impact(ImpactPage),
     Path(PathPage),
+    Cycles(CyclesPage),
 }
 
 /// The fields of the graph JSON page that the scoreboard grades. Other fields
@@ -468,6 +571,7 @@ impl GraphEnvelope {
                 (GraphPage::Callers(_), GraphOp::Callers)
                     | (GraphPage::Path(_), GraphOp::Path)
                     | (GraphPage::Impact(_), GraphOp::Impact)
+                    | (GraphPage::Cycles(_), GraphOp::Cycles)
             ),
             "graph returned the wrong op"
         );
@@ -498,12 +602,12 @@ fn is_root_relative_file(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
-/// Match the UTF-8 display spelling in the graph JSON contract. An entry
-/// cannot contain a control character, but can start with a quote or have a
-/// bidi format control. See `quote_path` in the CLI's output module.
-fn impact_path_echo(path: &str) -> Cow<'_, str> {
-    let bidi = |c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    if !path.starts_with('"') && !path.chars().any(bidi) {
+/// Match the UTF-8 path spelling in the graph JSON contract.
+/// See `quote_path` in the CLI's output module.
+fn graph_path_echo(path: &str) -> Cow<'_, str> {
+    let hidden =
+        |c: char| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if !path.starts_with('"') && !path.chars().any(hidden) {
         return Cow::Borrowed(path);
     }
     let mut out = String::with_capacity(path.len() + 2);
@@ -514,7 +618,10 @@ fn impact_path_echo(path: &str) -> Cow<'_, str> {
                 out.push('\\');
                 out.push(c);
             }
-            c if bidi(c) => {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if hidden(c) => {
                 for b in c.encode_utf8(&mut [0; 4]).bytes() {
                     out.push_str(&format!("\\{b:03o}"));
                 }
@@ -526,18 +633,68 @@ fn impact_path_echo(path: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// A frozen example starts at the first member and ends with its closing repeat.
+/// Match each example to a different group, including singleton self-imports.
+fn examples_cover_groups(
+    groups: &[FrozenCycleGroup],
+    self_imports: &[FrozenCycleGroup],
+    cycles: &[Vec<String>],
+) -> bool {
+    if cycles.len() != groups.len() + self_imports.len() {
+        return false;
+    }
+    let mut by_start: BTreeMap<_, _> = groups
+        .iter()
+        .chain(self_imports)
+        .filter_map(|group| Some((group.members.first()?, &group.members)))
+        .collect();
+    cycles.iter().all(|cycle| {
+        let Some((end, prefix)) = cycle.split_last() else {
+            return false;
+        };
+        prefix.first() == Some(end)
+            && by_start
+                .remove(end)
+                .is_some_and(|members| prefix.iter().all(|path| members.contains(path)))
+    })
+}
+
 /// Reject table entries that would make the checks vacuous or ambiguous.
 pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
     static NAME: LazyLock<Result<regex::Regex, regex::Error>> =
         LazyLock::new(|| regex::Regex::new(r"^[\p{XID_Start}_$][\p{XID_Continue}$]*$"));
+    if let GraphAnswer::Cycles {
+        groups,
+        cycles,
+        group_count,
+        self_imports,
+    } = &entry.answer
+    {
+        anyhow::ensure!(entry.query.is_none(), "cycles must not have a query");
+        anyhow::ensure!(
+            groups.len() == *group_count,
+            "cycles group count does not match its groups"
+        );
+        anyhow::ensure!(
+            examples_cover_groups(groups, self_imports, cycles),
+            "cycles needs one distinct closed example per group or self-import"
+        );
+        let empty = groups.is_empty() && self_imports.is_empty();
+        anyhow::ensure!(
+            entry.exit == i32::from(empty),
+            "graph exit does not match its frozen answer"
+        );
+        return Ok(());
+    }
+    let query = entry.query.as_deref().context("graph query is required")?;
     let name = NAME.as_ref().context("invalid graph identifier rule")?;
+
     let valid_name = |value: &str| value.len() <= 256 && name.is_match(value);
     if let GraphAnswer::Impact {
         mode: ImpactMode::Path,
         ..
     } = entry.answer
     {
-        let query = &entry.query;
         anyhow::ensure!(
             query.len() <= MAX_IMPACT_PATH_BYTES
                 && (query.starts_with("./") || !name.is_match(query))
@@ -546,7 +703,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
         );
     } else {
         anyhow::ensure!(
-            valid_name(&entry.query),
+            valid_name(query),
             "graph query is not a bounded bare identifier"
         );
     }
@@ -561,7 +718,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                 validate_edge(edge, *depth, &valid_name)?;
                 let key = &edge.key;
                 anyhow::ensure!(
-                    key.hop != 1 || key.callee == entry.query,
+                    key.hop != 1 || key.callee == query,
                     "first-hop edge does not call the graph query"
                 );
                 anyhow::ensure!(
@@ -573,10 +730,10 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
         }
         GraphAnswer::Path { target, chains } => {
             anyhow::ensure!(
-                valid_name(target) && *target != entry.query,
+                valid_name(target) && target != query,
                 "invalid graph path target"
             );
-            validate_chains(chains, &entry.query, target, &valid_name)?;
+            validate_chains(chains, query, target, &valid_name)?;
             chains.is_empty()
         }
         GraphAnswer::Impact {
@@ -604,7 +761,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                         && valid_name(&site.name)
                         && files.contains_key(&site.path)
                         && if site.hop == 1 {
-                            *mode == ImpactMode::Path || site.name == entry.query
+                            *mode == ImpactMode::Path || site.name == query
                         } else {
                             site.role == ImpactRole::Call
                         },
@@ -628,7 +785,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
                         && key.line > 0
                         && valid_name(&key.callee)
                         && files.contains_key(&key.path)
-                        && (key.hop != 1 || *mode == ImpactMode::Path || key.callee == entry.query)
+                        && (key.hop != 1 || *mode == ImpactMode::Path || key.callee == query)
                         && keys.insert(key),
                     "invalid or duplicate frozen impact caller: {:?}",
                     key.impact_coord()
@@ -641,6 +798,7 @@ pub(crate) fn validate_entry(entry: &GraphEntry) -> anyhow::Result<()> {
             );
             empty
         }
+        GraphAnswer::Cycles { .. } => anyhow::bail!("expected a graph query"),
     };
     anyhow::ensure!(
         entry.exit == i32::from(empty),
@@ -759,7 +917,8 @@ pub(crate) fn check_integrity(
                 .map(FrozenImpactSite::coord)
                 .chain(callers.iter().map(EdgeKey::impact_coord));
             if *mode == ImpactMode::Path {
-                check_impact_path(text, impact_path(&entry.query), coords.clone())?;
+                let query = entry.query.as_deref().context("impact query is required")?;
+                check_impact_path(text, impact_path(query), coords.clone())?;
             }
             let roles = pinned_roles(text, coords)?;
             for path in files.keys() {
@@ -801,6 +960,7 @@ pub(crate) fn check_integrity(
             }
             Ok(())
         }
+        GraphAnswer::Cycles { .. } => Ok(()),
     }
 }
 
@@ -1147,12 +1307,323 @@ pub(crate) fn check(
                 _ => anyhow::bail!("not a graph impact check: {check}"),
             })
         }
+        (
+            GraphAnswer::Cycles {
+                groups,
+                cycles,
+                group_count,
+                self_imports,
+            },
+            GraphPage::Cycles(page),
+        ) => Ok(match check {
+            CheckId::GraphCyclesExact => page.exact(groups, cycles, *group_count, self_imports),
+            CheckId::GraphCycleValid => CycleEvidence::new(text)?.examples_valid(page),
+            CheckId::GraphCyclesOracleAgree => CycleEvidence::new(text)?.agrees(page),
+            CheckId::GraphAccounted => page.accounted(entry, envelope, text),
+            CheckId::GraphExit => outcome(observed.exit_code == entry.exit, || {
+                format!("graph exit {}, expected {}", observed.exit_code, entry.exit)
+            }),
+            _ => anyhow::bail!("not a graph cycles check: {check}"),
+        }),
         (GraphAnswer::Path { target, chains }, GraphPage::Path(page))
             if check == CheckId::GraphPathValid =>
         {
             Ok(path_valid(entry, target, chains, observed, page, text))
         }
         _ => anyhow::bail!("graph check {check} does not match the entry and page"),
+    }
+}
+
+type PairKinds<'a> = BTreeMap<(Cow<'a, str>, Cow<'a, str>), BTreeSet<CycleKind>>;
+
+/// Compare pair records by endpoints, not list order or summary kinds.
+/// Refuse duplicate pair records and missing or repeated kinds.
+fn pair_kinds<'a>(
+    pairs: &'a [CyclePair],
+    spell: impl Fn(&'a str) -> Cow<'a, str>,
+) -> Option<PairKinds<'a>> {
+    let mut keyed = BTreeMap::new();
+    for pair in pairs {
+        let kinds: BTreeSet<_> = pair.kinds.iter().copied().collect();
+        if kinds.is_empty()
+            || kinds.len() != pair.kinds.len()
+            || keyed
+                .insert((spell(&pair.from), spell(&pair.to)), kinds)
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(keyed)
+}
+
+#[cfg(test)]
+#[test]
+fn cycles_pair_kinds_rejects_an_empty_kind_list() {
+    let pair = CyclePair {
+        from: "a.ts".into(),
+        to: "b.ts".into(),
+        kinds: vec![],
+    };
+    assert!(pair_kinds(&[pair], Cow::Borrowed).is_none());
+}
+
+impl PageCycleGroup {
+    fn agrees(&self, members: &[Cow<'_, str>], pairs: &PairKinds<'_>, load_time: bool) -> bool {
+        !self.path_lossy
+            && self.members == members
+            && self.load_time == Some(load_time)
+            && pair_kinds(&self.pairs, Cow::Borrowed).as_ref() == Some(pairs)
+    }
+
+    fn matches_frozen(&self, frozen: &FrozenCycleGroup) -> bool {
+        pair_kinds(&frozen.pairs, graph_path_echo).is_some_and(|pairs| {
+            let members: Vec<_> = frozen
+                .members
+                .iter()
+                .map(|name| graph_path_echo(name))
+                .collect();
+            self.agrees(&members, &pairs, frozen.load_time)
+        })
+    }
+
+    fn states_example(&self) -> bool {
+        !self.path_lossy
+            && !self.example.is_empty()
+            && self.example_edges == self.example.len() as u64
+            && self.members.first() == self.example.first()
+            && self.example.iter().all(|p| self.members.contains(p))
+    }
+}
+
+impl CyclesPage {
+    fn all_groups(&self) -> impl Iterator<Item = &PageCycleGroup> {
+        self.groups.iter().chain(&self.self_imports)
+    }
+
+    fn exact(
+        &self,
+        groups: &[FrozenCycleGroup],
+        cycles: &[Vec<String>],
+        count: usize,
+        self_imports: &[FrozenCycleGroup],
+    ) -> CheckOutcome {
+        let matches = |page: &[PageCycleGroup], frozen: &[FrozenCycleGroup]| {
+            page.len() == frozen.len()
+                && page
+                    .iter()
+                    .zip(frozen)
+                    .all(|(got, want)| got.matches_frozen(want))
+        };
+        if self.groups.len() != count
+            || !matches(&self.groups, groups)
+            || !matches(&self.self_imports, self_imports)
+        {
+            return CheckOutcome::fail(
+                "cycle groups, pair kinds or load-time flags differ from the freeze",
+            );
+        }
+        outcome(
+            cycles.iter().all(|cycle| {
+                self.all_groups().any(|group| {
+                    group.states_example()
+                        && cycle.split_last().is_some_and(|(end, prefix)| {
+                            Some(end) == prefix.first()
+                                && prefix
+                                    .iter()
+                                    .map(|name| graph_path_echo(name))
+                                    .eq(group.example.iter().map(String::as_str))
+                        })
+                })
+            }),
+            || "a frozen closed example does not match a reported group".into(),
+        )
+    }
+
+    fn accounted(
+        &self,
+        entry: &GraphEntry,
+        envelope: &GraphEnvelope,
+        text: &TextUniverse,
+    ) -> CheckOutcome {
+        let parse = &envelope.parse;
+        let internal = sum(self.all_groups().map(|group| group.edge_count));
+        if self.counts.vertices != parse.files
+            || self.counts.pairs > self.counts.resolved
+            || internal.is_none_or(|n| n > self.counts.pairs)
+            || self.bounds.text_hidden != 0
+            || !self.all_groups().all(|group| {
+                group.member_count == group.members.len() as u64
+                    && group.edge_count == group.pairs.len() as u64
+            })
+            || (envelope.complete && self.counts.dropped != 0)
+        {
+            return CheckOutcome::fail(
+                "cycle counters do not account for the reported groups or coverage",
+            );
+        }
+        coverage_accounted(
+            entry,
+            envelope,
+            &self.left_out,
+            self.counts.out_of_scope,
+            text,
+        )
+    }
+}
+
+impl From<ImportKind> for CycleKind {
+    fn from(kind: ImportKind) -> Self {
+        match kind {
+            ImportKind::Type => Self::Type,
+            ImportKind::Value => Self::Value,
+            ImportKind::Load => Self::Load,
+            ImportKind::TypeChecking => Self::TypeChecking,
+            ImportKind::Local => Self::Local,
+        }
+    }
+}
+
+/// Check the examples and pair records against independent import evidence.
+struct CycleEvidence<'a> {
+    oracle: CycleOracle<'a>,
+    outgoing: Vec<BTreeMap<usize, BTreeSet<CycleKind>>>,
+}
+
+impl<'a> CycleEvidence<'a> {
+    fn new(text: &'a TextUniverse) -> anyhow::Result<Self> {
+        let oracle = cycle_oracle(text.files())?;
+        let mut outgoing = vec![BTreeMap::<_, BTreeSet<_>>::new(); oracle.paths.len()];
+        for edge in &oracle.edges {
+            outgoing[edge.from]
+                .entry(edge.to)
+                .or_default()
+                .insert(edge.kind.into());
+        }
+        Ok(Self { oracle, outgoing })
+    }
+
+    /// Self-edges in a larger SCC belong to that group. Only singleton
+    /// SCCs go in the separate self-import list.
+    fn singletons(&self) -> BTreeMap<&[usize], bool> {
+        let members: BTreeSet<_> = self
+            .oracle
+            .report
+            .groups
+            .iter()
+            .flat_map(|group| group.members.iter().copied())
+            .collect();
+        let mut singletons = BTreeMap::<&[usize], bool>::new();
+        for edge in self
+            .oracle
+            .report
+            .self_edges
+            .iter()
+            .filter(|edge| !members.contains(&edge.from))
+        {
+            *singletons
+                .entry(std::slice::from_ref(&edge.from))
+                .or_default() |= edge.kind.is_load_time();
+        }
+        singletons
+    }
+
+    fn agrees(&self, page: &CyclesPage) -> CheckOutcome {
+        let singletons = self.singletons();
+        if page.groups.len() != self.oracle.report.groups.len()
+            || page.self_imports.len() != singletons.len()
+        {
+            return CheckOutcome::fail(
+                "reported cycle group or self-import count differs from the oracle",
+            );
+        }
+        let groups = self
+            .oracle
+            .report
+            .groups
+            .iter()
+            .map(|group| (group.members.as_slice(), group.load_time));
+        outcome(
+            page.all_groups()
+                .zip(groups.chain(singletons))
+                .all(|(got, (members, load_time))| {
+                    let path = |node| graph_path_echo(self.oracle.paths[node]);
+                    let names: Vec<_> = members.iter().map(|&node| path(node)).collect();
+                    let pairs = members
+                        .iter()
+                        .flat_map(|&from| {
+                            self.outgoing[from]
+                                .iter()
+                                .filter(move |(to, _)| members.binary_search(to).is_ok())
+                                .map(move |(&to, kinds)| ((path(from), path(to)), kinds.clone()))
+                        })
+                        .collect();
+                    got.agrees(&names, &pairs, load_time)
+                }),
+            || {
+                "reported cycle members, pair kinds or load-time flags differ from the oracle"
+                    .into()
+            },
+        )
+    }
+
+    fn examples_valid(&self, page: &CyclesPage) -> CheckOutcome {
+        let singletons = self.singletons();
+        if page.groups.len() != self.oracle.report.groups.len()
+            || page.self_imports.len() != singletons.len()
+        {
+            return CheckOutcome::fail("cycle examples do not cover the oracle groups");
+        }
+        let groups = self
+            .oracle
+            .report
+            .groups
+            .iter()
+            .map(|group| group.members.as_slice());
+        outcome(
+            page.all_groups()
+                .zip(groups.chain(singletons.into_keys()))
+                .all(|(got, members)| {
+                    got.states_example()
+                        && members
+                            .first()
+                            .and_then(|&start| self.example(start, members))
+                            .is_some_and(|want| got.example == want)
+                }),
+            || "a cycle example is not the oracle's first shortest return".into(),
+        )
+    }
+
+    /// BFS visits each vertex at most once. The first edge back to `start`
+    /// closes the shortest return. Sorted neighbours break ties by path.
+    fn example(&self, start: usize, members: &[usize]) -> Option<Vec<Cow<'a, str>>> {
+        let mut parent = BTreeMap::from([(start, start)]);
+        let mut queue = vec![start];
+        for index in 0..members.len() {
+            let &from = queue.get(index)?;
+            for &to in self.outgoing.get(from)?.keys() {
+                if to == start {
+                    let mut path = Vec::new();
+                    let mut node = from;
+                    for _ in members {
+                        path.push(graph_path_echo(self.oracle.paths[node]));
+                        if node == start {
+                            path.reverse();
+                            return Some(path);
+                        }
+                        node = *parent.get(&node)?;
+                    }
+                    return None;
+                }
+                if members.binary_search(&to).is_ok()
+                    && let Entry::Vacant(slot) = parent.entry(to)
+                {
+                    slot.insert(from);
+                    queue.push(to);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1164,7 +1635,7 @@ fn path_valid(
     page: &PathPage,
     text: &TextUniverse,
 ) -> CheckOutcome {
-    if page.query.from != entry.query
+    if Some(&page.query.from) != entry.query.as_ref()
         || page.query.to != target
         || page.query.max_depth != MAX_DEPTH
     {
@@ -1229,12 +1700,6 @@ fn accounted<E>(
     key: impl Fn(&E) -> &EdgeKey,
     text: &TextUniverse,
 ) -> CheckOutcome {
-    if envelope.complete != entry.complete {
-        return CheckOutcome::fail(format!(
-            "graph complete {}, expected {}",
-            envelope.complete, entry.complete
-        ));
-    }
     if !page.query.target.matches(entry)
         || page.query.depth != depth
         || page.query.offset != 0
@@ -1245,23 +1710,37 @@ fn accounted<E>(
     if !hops_accounted(page, key) {
         return CheckOutcome::fail("graph hop counts do not account for the edge rows");
     }
+    coverage_accounted(entry, envelope, &page.left_out, 0, text)
+}
+
+fn coverage_accounted(
+    entry: &GraphEntry,
+    envelope: &GraphEnvelope,
+    left_out: &BTreeMap<String, u64>,
+    out_of_scope: u64,
+    text: &TextUniverse,
+) -> CheckOutcome {
+    if envelope.complete != entry.complete {
+        return CheckOutcome::fail(format!(
+            "graph complete {}, expected {}",
+            envelope.complete, entry.complete
+        ));
+    }
     let parse = &envelope.parse;
     if sum(parse.unparsed.values().copied().chain([parse.files])) != Some(parse.admitted) {
         return CheckOutcome::fail("graph parsed plus unparsed does not equal admitted");
     }
     let candidates = sum(text.left_out().values().copied().chain([text.len() as u64]));
-    let reported = sum(page
-        .left_out
-        .values()
-        .copied()
-        .chain([parse.admitted, parse.not_code]));
+    let reported =
+        sum(left_out
+            .values()
+            .copied()
+            .chain([parse.admitted, parse.not_code, out_of_scope]));
     outcome(
         candidates.is_some()
             && candidates == reported
-            && LEFT_OUT_REASONS
-                .iter()
-                .all(|r| page.left_out.contains_key(*r))
-            && page.left_out.len() == LEFT_OUT_REASONS.len(),
+            && LEFT_OUT_REASONS.iter().all(|r| left_out.contains_key(*r))
+            && left_out.len() == LEFT_OUT_REASONS.len(),
         || "graph admitted, not-code and left-out counts do not account for the corpus".into(),
     )
 }
@@ -1335,6 +1814,7 @@ enum GraphPrecision {
         assigned: Tally,
     },
     Path,
+    Cycles(Tally),
     Impact {
         mode: ImpactMode,
         refs: BTreeMap<OracleLang, Tally>,
@@ -1353,6 +1833,9 @@ pub(crate) fn measure(
         }
         // Path contributes only parse costs to the shared graph ratchets.
         (GraphAnswer::Path { .. }, GraphPage::Path(_)) => GraphPrecision::Path,
+        (GraphAnswer::Cycles { .. }, GraphPage::Cycles(page)) => {
+            GraphPrecision::Cycles(page.counts.tally()?)
+        }
         (GraphAnswer::Impact { mode, .. }, GraphPage::Impact(page)) => GraphPrecision::Impact {
             mode: *mode,
             refs: measure_impact(page, text)?,
@@ -1535,6 +2018,10 @@ const ASSIGNED: MetricDef = metric("graph.assigned_share", Direction::HigherBett
 const FILES: MetricDef = metric("cost.graph_files_parsed", Direction::LowerBetter);
 const BYTES: MetricDef = metric("cost.graph_bytes_parsed", Direction::LowerBetter);
 
+const CYCLES_RESOLVED: MetricDef = metric("graph.cycles_resolved_share", Direction::HigherBetter);
+const CYCLES_FILES: MetricDef = metric("cost.cycles_files_parsed", Direction::LowerBetter);
+const CYCLES_BYTES: MetricDef = metric("cost.cycles_bytes_parsed", Direction::LowerBetter);
+
 pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
     PRECISION
         .iter()
@@ -1550,6 +2037,9 @@ pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
             &IMPACT_BYTES,
             &IMPACT_PATH_FILES,
             &IMPACT_PATH_BYTES,
+            &CYCLES_RESOLVED,
+            &CYCLES_FILES,
+            &CYCLES_BYTES,
         ])
         .find(|def| def.name == name)
 }
@@ -1594,6 +2084,11 @@ pub(crate) fn add_ratchets<'a>(
     let mut bytes = Vec::new();
     let mut impact_name = ImpactSamples::default();
     let mut impact_path = ImpactSamples::default();
+    let mut cycle_files = Vec::new();
+    let mut cycle_bytes = Vec::new();
+    // A u128 holds the sum of u64 counters over any addressable sample set.
+    let mut resolved = 0u128;
+    let mut specifiers = 0u128;
     for sample in samples {
         match &sample.precision {
             GraphPrecision::Callers {
@@ -1608,6 +2103,13 @@ pub(crate) fn add_ratchets<'a>(
                 assigned.add(*a);
             }
             GraphPrecision::Path => {}
+            GraphPrecision::Cycles(tally) => {
+                resolved += u128::from(tally.good);
+                specifiers += u128::from(tally.all);
+                cycle_files.push(sample.files);
+                cycle_bytes.push(sample.bytes);
+                continue;
+            }
             GraphPrecision::Impact { mode, refs } => {
                 match mode {
                     ImpactMode::Name => &mut impact_name,
@@ -1630,6 +2132,12 @@ pub(crate) fn add_ratchets<'a>(
     }
     impact_name.emit(ImpactMode::Name, &mut put);
     impact_path.emit(ImpactMode::Path, &mut put);
+    put(
+        CYCLES_RESOLVED,
+        (specifiers != 0).then(|| resolved as f64 / specifiers as f64),
+    );
+    put(CYCLES_FILES, percentile(&cycle_files, 0.5));
+    put(CYCLES_BYTES, percentile(&cycle_bytes, 0.5));
     put(TRUE_PRECISION, truth.share());
     put(ASSIGNED, assigned.share());
     put(FILES, percentile(&files, 0.5));

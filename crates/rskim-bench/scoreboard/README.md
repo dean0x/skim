@@ -35,9 +35,10 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
-The harness also reads one JSON object per `skim graph callers`, `skim graph path` or `skim graph impact NAME|PATH` query.
+The harness also reads one JSON object per graph entry. It runs `callers`, `path`, `impact NAME`, `impact PATH` or `cycles`.
 For `op = "impact"`, set `mode = "path"` for a root-relative file. This selects the `GraphImpactPath` entry kind.
 The serde default for `mode` is `name`. NAME entries can omit `mode`.
+For `op = "cycles"`, omit `query`. The harness runs `skim graph cycles --root R --json` with no query argument.
 Each `[[graph]]` entry states the expected `complete` value and exit code. Keep those fields on the entry, not the answer.
 The harness requires a boolean `complete` value. It accepts `false` when it matches the frozen answer.
 The graph merges its 32-file parse window in path order. The scoreboard does not gate peak records or parse time.
@@ -47,13 +48,17 @@ The coverage counts for `use_cap` and `use_edge_cap` are in `bounds.class_a`.
 | Class | Graph checks | Rule |
 |---|---|---|
 | **HARD** | `graph.callers_recall`, `graph.kind_right` | Check the frozen calls and edge kinds for `callers`. |
-| **HARD** | `graph.accounted`, `graph.exit` | Check coverage counts, completeness and exit code for `callers` and `impact`. |
+| **HARD** | `graph.accounted`, `graph.exit` | Check coverage counts, completeness and exit code for `callers`, `impact` and `cycles`. Cycles also checks group counters and `out_of_scope` in the file totals. |
 | **HARD** | `graph.path_valid` | Check the first frozen shortest chain in `(path, line)` order from A, the exact count of other chains, completeness and exit code. The independent role oracle checks each call and its holder against the pinned source. |
 | **HARD** | `graph.impact_recall`, `graph.impact_role_right`, `graph.impact_files`, `graph.impact_contains_callers` | Check exact sites and their counts, roles and holders, and the paths and kinds in the file summary. Also check that impact contains the frozen caller keys. |
+| **HARD** | `graph.cycles_exact` | Match frozen groups, their count, self-imports, internal pair kind sets, `load_time` and the frozen closed examples. |
+| **HARD** | `graph.cycle_valid` | Use the independent import oracle to check each example. Require the first shortest cycle through the group's first member, with path order to break ties. |
+| **HARD** | `graph.cycles_oracle_agree` | Match the oracle's full groups and self-imports, with every internal pair and its kind set, and each `load_time` flag. |
 | **RATCHET** | `graph.edge_precision.<lang>`, `graph.true_precision`, `graph.assigned_share` | Use callers samples only. |
 | **RATCHET** | `cost.graph_files_parsed`, `cost.graph_bytes_parsed` | Use the median parse counts from callers and path. |
 | **RATCHET** | `graph.impact_ref_precision.<lang>`, `cost.impact_files_parsed`, `cost.impact_bytes_parsed` | Use impact NAME samples only. Check reference precision by language and median parse counts. |
 | **RATCHET** | `graph.impact_path_ref_precision.<lang>`, `cost.impact_path_files_parsed`, `cost.impact_path_bytes_parsed` | Use impact PATH samples only. Check reference precision by language and median parse counts. |
+| **RATCHET** | `graph.cycles_resolved_share`, `cost.cycles_files_parsed`, `cost.cycles_bytes_parsed` | Use cycles samples only. Pool the specifier counts and take the medians of `parse.files` and `parse.bytes`. |
 
 For both impact modes, freeze sites from pinned source before you read the product output.
 Record the hop, path, line, byte column, name, role and holder per site.
@@ -63,6 +68,16 @@ Across the NAME entries, freeze at least one later-hop call that only a referenc
 PATH has no same-seed `callers` comparator. Use `./` before a PATH that is also a bare identifier.
 The file check compares the frozen paths with both the edge rows and the file summary.
 Keep NAME and PATH samples separate. Neither mode adds samples to the callers, path or search ratchets.
+
+For cycles, freeze each group's members and every internal `(from, to, kinds)` record from the pinned source.
+Do not use the example or group kind list as a substitute for the pairs. A kind change outside the example can fail the gate.
+Freeze `load_time` for each group and self-import. A missing flag does not count as `false`.
+Close each frozen example with a repeat of its first path. The product JSON omits that repeat.
+The frozen entries are `skim-G15`, `ripgrep-G15`, `flask-G16` and `zod-G15`.
+
+The resolved share is the sum of `resolved` divided by the sum of `resolved + unresolved + refused + dropped + target_not_parsed`.
+Pool these counts across the cycles pages. Do not take an average of shares. If the denominator is zero, omit the share row.
+Cycles samples feed only the three cycles rows. The other graph and search rows do not use them.
 
 A changed golden file, corpus pin, or HARD outcome (for example `xfail -> pass`) also means "bless required". A HARD
 downgrade (`pass -> xfail`, or a blessed check, entry or corpus that no longer runs) is blessed like a RATCHET

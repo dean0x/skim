@@ -155,7 +155,9 @@ pub fn graph_args(root: &Path, entry: &GraphEntry) -> Vec<OsString> {
             FULL_LIST_LIMIT.to_string().into(),
         ]);
     }
-    args.extend([OsString::from("--"), entry.query.as_str().into()]);
+    if let Some(query) = &entry.query {
+        args.extend([OsString::from("--"), query.into()]);
+    }
     if let GraphAnswer::Path { target, .. } = &entry.answer {
         args.push(target.into());
     }
@@ -433,7 +435,7 @@ impl SkimRunner {
     /// Run every call entry `q` needs: the full list; for `[[pagination]]`,
     /// one sweep per limit; for `[[prefix]]`, one limited list per limit; for
     /// `[[ident]]` / `[[concept]]`, one text-mode run; for `[[stakes]]`, the
-    /// one call its flags and expectation name ([`SkimRunner::observe_stakes`]).
+    /// one call its flags and expectation name (`SkimRunner::observe_stakes`).
     ///
     /// # Errors
     ///
@@ -537,7 +539,10 @@ impl SkimRunner {
 
     fn observe_graph(&self, root: &Path, entry: &GraphEntry) -> anyhow::Result<Observed> {
         let op = entry.op();
-        let mut label = format!("skim graph {} -- {:?}", op.as_str(), entry.query);
+        let mut label = format!("skim graph {}", op.as_str());
+        if let Some(query) = &entry.query {
+            label.push_str(&format!(" -- {query:?}"));
+        }
         if let GraphAnswer::Path { target, .. } = &entry.answer {
             label.push_str(&format!(" {target:?}"));
         }

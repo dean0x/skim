@@ -5,7 +5,7 @@ description: "Use for skim graph callers, impact, shortest call chains, the shar
 category: architecture
 directories: [crates/rskim/src/cmd/graph/]
 created: 2026-12-03
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # Code Graph
@@ -22,13 +22,15 @@ updated: 2026-12-10
 - **KB-INV-8** Keep source text and trees inside the parse task. The result carries bounded names and numeric records only.
 - **KB-INV-9** Verify the file stamp before text can print. A failed verification must not discard the edge or disclose the new text.
 - **KB-INV-10** Keep non-call rows and their hidden-holder counts in the impact seed hop. Do not assign them or read them on later hops.
+- **KB-INV-11** Charge cycles bounds on raw specifier rows. Resolve the first listed target before you check endpoint eligibility. Keep all kinds on each retained pair.
 - **KB-AP-1** Do not use the served page to measure traversal work. Use the unpaged counters.
 - **KB-AP-2** Do not use print or debug macros in graph. A closed stderr must not change the exit code.
 - **KB-AP-3** Do not use `UsageError` with `Display` in graph. That form adds the search prefix.
 
 ## Overview
 
-`skim graph` reads and parses code files for each query. All operations walk in reverse and check for possible matches in files with incomplete coverage.
+`skim graph` reads and parses code files for each query. Call and use walks follow edges in reverse.
+`cycles` resolves static imports and finds groups in the directed file graph. Each operation checks files with incomplete coverage.
 Graph starts no program, writes no file and records no analytics row. `graph` is both KNOWN and META, so passthrough does not start a PATH program named `graph`.
 
 ## Read and build
@@ -41,7 +43,8 @@ Graph starts no program, writes no file and records no analytics row. `graph` is
 6. `parse_window` gives the scan pool up to 32 jobs. Each queued, active or completed job holds one slot. The caller merges the oldest slot in path order, then submits a new job. The total call cut gives `edge_cap` to that file and all later jobs. At that cut, the read and per-file counters include the rest of the counter group. This group controls counters only, not task starts.
 
 Use the same candidate index for the build, coverage re-read and usage re-read. See cmd-search KB-INV-6 and KB-INV-12.
-`not_code + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
+`not_code + out_of_scope + code left_out + admitted = candidates`, before the count of paths left out during enumeration.
+`out_of_scope` is zero for operations other than cycles.
 `files + sum(unparsed) = admitted`. A recovered syntax tree counts in `files` and `parse.syntax_error`. A file that loses use rows counts in `files`. Neither belongs in `parse.unparsed`.
 
 `TaskResult` uses a name table of `Name` values and numeric rows. `Name::new` enforces `MAX_NAME_BYTES` (256 bytes).
@@ -85,6 +88,7 @@ It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, in
 skim graph callers NAME [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph impact NAME|PATH [--depth N] [--limit N] [--offset N] [--json] [--root DIR]
 skim graph path A B [--json] [--root DIR]
+skim graph cycles [--json] [--root DIR]
 ```
 
 For names, use a bare identifier of at most `MAX_NAME_BYTES` bytes. Omit `!` from a macro name. Use `--` to end flags.
@@ -182,13 +186,74 @@ The chain is `name_only` if any hop is `name_only`. A hop to a holder in another
 Above the cap, text says `at least 31` other shortest chains and prints a notice. JSON gives `other_chains: 31` and `other_chains_capped: true`.
 This cap does not change `complete`. Use `callers` on each hop for more sites.
 
+### Cycles
+
+`cycles` accepts `--json` and `--root`. It takes no positional argument. The depth and page flags do not apply.
+`build` selects `Extract::Specifiers`. It filters to TS, JS and Python before the first read. The other call-grammar candidates count as `out_of_scope`, not `not_code`.
+The filter keeps the original candidate indices. Parse jobs and coverage re-reads still use `GraphSource::read` with those indices.
+The resolver uses dense vertex IDs for parsed in-scope files. It assigns them in native path byte order. Groups convert them back to candidate indices for output.
+
+The raw-row limits apply before resolution, rejection counts and pair deduplication. See cmd-graph KB-INV-11.
+The per-file walk runs until `MAX_SPECIFIERS_PER_FILE`. Above it, `SpecifierCap` leaves the file unparsed with reason `specifier_cap`.
+The path-ordered merge charges `MAX_IMPORT_EDGES_TOTAL` on every extracted row of each retained file, even a rejected row or a later duplicate.
+If the next file would exceed the total, that file and all later parse jobs get `import_edge_cap`.
+These cuts make `complete` false even without a match in the re-read. See [Cycles bounds](#cycles-bounds) for the count basis.
+
+`cycles.rs` uses an iterative Tarjan pass on the retained pairs. It reports a group for each cyclic strongly connected component.
+A singleton with a self-edge goes in `self_imports`. A self-edge inside a multi-file group stays in that group's `pairs`.
+Members are sorted by native path bytes. Each list of groups is sorted by the first member.
+Pairs are sorted by `(from, to)` in the same order. Each pair keeps the union of all its kinds.
+The kind order for each pair and group is `value`, `type`, `load`, `type_checking`, `local`.
+
+The example is the shortest return to the group's first member. A breadth-first walk visits neighbors in path order to break ties.
+The text view closes the example with its first member if the full example fits. JSON omits the closing repeat.
+`example_edges` is the edge count, which equals the length of the JSON `example` array.
+The text view lists at most `MAX_GROUPS_LISTED` multi-file groups, then self-imports. The group limit does not count self-imports.
+Per block, `MAX_MEMBERS_LISTED` caps the member list and `MAX_EXAMPLE_EDGES_LISTED` caps the example.
+Each limit that cuts the list gives an exact `N more` marker with its own unit.
+At `MAX_STDOUT_CHARS`, omit whole cycle blocks with a separate count and a `--json` hint. Keep the footer with full totals and `complete`.
+JSON gives the full retained lists, with no text cut. A text cut does not change `complete` or the exit code.
+
+#### Resolver rules
+
+- Resolve against a map from exact root-relative path text to candidate index. Join normal path components with `/` on every OS.
+  Do not create keys from lossy path text. A relative probe can move up past a folder with no exact text.
+  Use only the candidate map and importer data. Do not probe the file system, read the environment or join a file path with raw specifier text.
+- For TS and JS, accept a string source with exactly one named `string_fragment` child. An empty string, an escape,
+  an HTML character reference or any other shape gives no target. Do not decode percent forms.
+  Refuse raw controls, a leading `/`, and a fragment with `\` or `:`. An accepted specifier above 256 bytes is dropped and counted.
+- Resolve only `./` and `../` in TS and JS. Split on `/` and drop empty and `.` parts. Pop one part for `..`.
+  A pop above the root gives no target. Try these paths in order and stop at the first listed match:
+  1. Literal path, if it has a TS or JS extension.
+  2. Extension swaps: `.js` to `.ts`, then `.tsx`; `.jsx` to `.tsx`; `.mjs` to `.mts`; `.cjs` to `.cts`.
+  3. Append `.ts`, `.tsx`, `.d.ts`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs` in that order.
+  4. Try `index` in that folder with the same list.
+- TS and JS forms: `import ... from`, side-effect `import "x"`, `export ... from`, `export * as ns from`, and TS `import x = require("x")`.
+  Standalone `require()` and dynamic `import()` give no edge. A direct statement `type` token gives `type`. An inline `{ type X }` stays `value`.
+- For Python, split a module name at dots. An alias does not change the target. In a relative `from` with `k` dots,
+  start at the importer's folder and go up `k-1` levels. A step above the root gives no target. The prefix dots count toward the specifier byte limit.
+- For `a.b`, try `a/b.py`, then `a/b/__init__.py` at the base. For absolute imports only, try the same paths under `src/` next.
+  Repeat in the same order with `.pyi` if the `.py` probes find no target. First listed match wins.
+- For `from . import x, y`, try the module and package paths for each name at the relative base. If no match exists for a name,
+  try the base package `__init__.py`, then `__init__.pyi`. Charge a package fallback at most once per statement, not once per member or line.
+  `from pkg import name` and `from pkg import *` target the module only. `from . import *` targets the base package.
+  Do not add implicit parent package edges. `importlib`, `__import__`, `exec`, string imports and `from __future__` give no edge.
+- A Python import is `local` inside a function body. Otherwise, an exact `TYPE_CHECKING` or `X.TYPE_CHECKING` test in an `if` sets
+  `type_checking` only in its true branch. The kind passes into nested blocks. `elif` and `else` restore the outer kind.
+  No other test sets a kind. A `try` or class does not set a kind. Without an outer kind change, the import is `load`.
+- Only parsed in-scope endpoints of the same family can form a pair. TS and JS share one family. Python is separate.
+  If the first listed target has no eligible vertex, increment `target_not_parsed` and keep no edge. Do not try a later spelling.
+  A probe with no listed match counts as `unresolved`.
+- A second group pass keeps only pairs with `value` or `load`. Mark `load_time` on the full group if this pass finds a cycle inside it.
+  This includes a load-time self-edge, even if it is not on the example and does not involve its first member.
+
 ### Exit codes
 
 | Exit | Result |
 |---|---|
-| `0` | The walk found a call, chain or use, or the command printed help. |
-| `1`, `complete:true` | No call, chain or use; one no-result note. |
-| `1`, `complete:false` | No call, chain or use; unconditional coverage marker. |
+| `0` | Skim found a call, chain, use or import cycle, or printed help. |
+| `1`, `complete:true` | No call, chain, use or import cycle; one no-result note. |
+| `1`, `complete:false` | No call, chain, use or import cycle; unconditional coverage marker. |
 | `2` | Usage error, invalid root, unreadable repository, or Skim cannot write the result. |
 | `141` (Unix) | The stdout pipe closed. |
 
@@ -225,10 +290,26 @@ An overlap candidate cut counts only that file as a match. The check continues w
 The notice gives the exact file count for each cut, even when both cuts occur during one re-read pass.
 The whole-word rule can give `complete:false` for a word that is not a call. It does not use the old file digest to skip the check.
 
+### Cycles coverage
+
+The cycles operation uses `args::CYCLES_COMPLETE_RULE`:
+
+complete is false when an admitted TypeScript, JavaScript or Python file was not parsed, or has a syntax error, and a contained re-read of that file finds the whole word import or export; or when a specifier or edge bound hides an edge, or a specifier above 256 bytes is dropped. A failed re-read, a file that is now left out, a re-read above its byte bound, an overlap candidate cap, or a matcher that does not compile counts as a match. Specifiers that the resolver does not resolve, the import forms it does not read, universe left-out files and code files of other languages are outside complete.
+
+`check_cycles` uses the shared class A re-read with the case-sensitive words `import` and `export`, not a walk's seed names.
+A recovered tree keeps its edges. A whole-word hit does not have to be an import or export statement.
+A row cut or long specifier gives direct evidence of loss. The re-read can add coverage counts, but cannot cancel that loss.
+The same file-account check applies, with `out_of_scope` as a separate term. It keeps the groups if the counts do not balance.
+
 ## Output and diagnostics
 
-- All results use one JSON object with `version: 1`, `op`, `complete`, `parse`, `bounds`, `cost`, `hops`, `left_out` and `notices`.
-  Path adds `chain`, `chain_name_only`, `other_chains` and `other_chains_capped`.
+- All results use one JSON object with `version: 1`, `op`, `complete`, `parse`, `bounds`, `left_out` and `notices`.
+  The call and use views add `query`, `cost` and `hops`. Path also adds `chain`, `chain_name_only`, `other_chains` and `other_chains_capped`.
+- Cycles adds `groups`, `self_imports` and `counts`. `counts` gives the five specifier outcome counters, all retained pairs, vertices and `out_of_scope`.
+  Each block has `members`, `member_count`, `pairs`, `edge_count`, `example`, `example_edges`, `kinds`, `load_time` and `path_lossy`.
+  `pairs` lists all internal directed endpoints with their kind sets. `counts.pairs` also counts pairs outside the reported groups.
+  The cycle renderer uses `quote_path` for text and JSON. The JSON block sets `path_lossy` if any member is not UTF-8.
+  Cycles reads no usage text. It does not print specifier text or source lines.
 - `UsageRead` keeps at most one re-read file. It compares length and digest with the build stamp. The digest is a change check, not proof of equal text.
   If verification fails, keep the edge or chain hop and omit the usage text. JSON sets `text: null` and `text_reason: "changed"`.
 - Text uses `quote_path`, `escape_text`, `clip_line` and `shown_text`. The `MAX_STDOUT_CHARS` bound reserves the footer and an exact cut marker.
@@ -309,6 +390,32 @@ The lane record `impact-path-count-2026-12-11.md` gives the cells, the census co
 | PATH raw use rows in all → `MAX_USES_TOTAL` | 10 | 629 | 5 | 1,394 | 4,096 |
 
 The peak record rule for impact is `524,288 + 4,096 + 32 × (8,192 + 1,024) = 823,296` records. At 128 and 512 it was 791,040.
+
+### Cycles bounds
+
+D9 counted four `skim graph cycles --json` cells, one per pin, with the debug binary at `d1583e55`. The census and the product counts agree for every counter. This covers raw rows (largest file and total), retained pairs, group members, pair kind sets, the largest group, the longest example, and the in-scope path set. No cut occurred. No in-scope file was omitted.
+Count raw specifier rows before dedupe, not resolved edges or distinct pairs. KB-INV-2 gives the five bounds. Each equals its provisional value, so no constant changed.
+Zod gives `complete: false` because 4 parsed files have a syntax error and a whole-word `import`. A syntax-error tree is not an omission, and its rows stay in the count.
+The product reads only in-scope candidates, so `left_out` is zero in every cell. The 72 universe exclusions of the census all lie outside TS, JS and Python.
+No text listing limit fired on any pin. The lane record `cycles-count-2026-12-12.md` gives the cells and the comparison.
+The bounds use the smallest power of two at or above twice the largest count. The count confirms the values in `cycles-bounds-2026-12-12.md`.
+
+| Pin | Parsed files | Retained pairs | Multi-file group sizes | Complete | Exit |
+|---|---:|---:|---|---|---:|
+| skim | 19 | 0 | None | true | 1 |
+| ripgrep | 0 | 0 | None | true | 1 |
+| Flask | 83 | 175 | 20 | true | 0 |
+| Zod | 409 | 502 | 8, 66 | false | 0 |
+
+| Counter | skim | ripgrep | Flask | Zod | Chosen bound |
+|---|---:|---:|---:|---:|---:|
+| Raw specifier rows per file → `MAX_SPECIFIERS_PER_FILE` | 4 | 0 | 63 | 52 | 128 |
+| Raw specifier rows in all → `MAX_IMPORT_EDGES_TOTAL` | 13 | 0 | 650 | 1,106 | 4,096 |
+| Groups → `MAX_GROUPS_LISTED` | 0 | 0 | 1 | 2 | 4 |
+| Members of one group → `MAX_MEMBERS_LISTED` | 0 | 0 | 20 | 66 | 256 |
+| Edges of the longest example → `MAX_EXAMPLE_EDGES_LISTED` | 0 | 0 | 3 | 3 | 8 |
+
+The peak record rule for cycles is `4,096 + 32 × 128 = 8,192` records, far below the impact allowance of 823,296. The largest measured peak was 5,121 records (Zod). The largest debug RSS was 32,784,384 bytes. `MAX_MEMBERS_LISTED` is below `GRAPH_PARSE_BUDGET_FILES` by a compile-time assert.
 
 ### NAME release timing
 
@@ -409,14 +516,15 @@ D1 excludes the seven SQL files. Of the 632 files with a call grammar, 631 passe
 
 Paths in this list are relative to `crates/rskim/src/cmd/graph/` unless noted.
 
-- `args.rs` — closed grammar, help and `COMPLETE_RULE`.
+- `args.rs` — closed grammar, help, `COMPLETE_RULE`, `IMPACT_PATH_RULE` and `CYCLES_COMPLETE_RULE`.
 - `mod.rs` — dispatch, exit codes and stderr.
 - `read.rs` — root, universe, contained reads and verified usage text.
 - `build.rs` — path-ordered build, parse and record bounds, and edge types.
 - `walk.rs` — iterative hop and path walks, and chain count bound.
 - `seeds.rs` — owned `SeedSet` shared by build, walk, completeness and report.
+- `cycles.rs` — pure resolver, pair kind sets, group passes and shortest examples.
 - `complete.rs` — coverage rules, pattern and re-read bounds.
-- `render.rs` — callers and impact pages, path chain, JSON and notices.
+- `render.rs` — callers and impact pages, path chain, cycles, JSON and notices.
 - `args_tests.rs` — exact completeness rule in the help and docs.
 - `contract_tests.rs` — shared-owner and task-result checks.
 - `crates/rskim/tests/cli_graph.rs` and `cli_graph_security.rs` — CLI behavior and trust-boundary checks.
