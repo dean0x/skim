@@ -1176,3 +1176,10 @@ fn a_failed_parse_does_not_admit_edges() {
     .err();
     assert_eq!(error, Some(Reason::Search(Unlabelled::ParseFailed)));
 }
+
+/// The CLI ring tests in `tests/cli_graph.rs` use files above and at this size.
+#[test]
+fn the_parse_file_budget_is_the_size_the_cli_ring_tests_assume() {
+    assert_eq!(GRAPH_PARSE_BUDGET_FILES, 2_048);
+    assert_eq!(Limits::default().parse_files, 2_048);
+}
