@@ -443,6 +443,7 @@ enum Role {
     Holder,
     Import,
     Ref,
+    Specifier,
 }
 
 impl Role {
@@ -454,6 +455,7 @@ impl Role {
             Role::Holder => "holder",
             Role::Import => "import",
             Role::Ref => "ref",
+            Role::Specifier => "specifier",
         }
     }
 
@@ -468,6 +470,7 @@ impl Role {
             (Role::Holder, "holder.outside_block") => Some(Capture::HolderOutsideBlock),
             (Role::Import, "import") => Some(Capture::ImportNode),
             (Role::Ref, "ref") => Some(Capture::Ref),
+            (Role::Specifier, "spec") => Some(Capture::Specifier),
             _ => None,
         }
     }
@@ -480,6 +483,7 @@ impl Role {
             Role::Holder => "holder",
             Role::Import => "import",
             Role::Ref => "ref",
+            Role::Specifier => "spec",
         }
     }
 }
@@ -501,6 +505,8 @@ enum Capture {
     ImportNode,
     /// An identifier-kind candidate for a reference site.
     Ref,
+    /// A static module specifier or Python imported name.
+    Specifier,
 }
 
 impl Capture {
@@ -574,7 +580,25 @@ const ROLE_QUERIES: &[RoleQuery] = &[
     role_query!(Ref, "ref", Rust, "rust"),
     role_query!(Ref, "ref", Tsx, "tsx"),
     role_query!(Ref, "ref", TypeScript, "typescript"),
+    role_query!(Specifier, "specifier", JavaScript, "javascript"),
+    role_query!(Specifier, "specifier", Python, "python"),
+    role_query!(Specifier, "specifier", Tsx, "tsx"),
+    role_query!(Specifier, "specifier", TypeScript, "typescript"),
 ];
+
+/// Run the specifier query on a tree that the caller already parsed.
+pub(crate) fn visit_specifier_nodes(
+    lang: OracleLang,
+    scratch: &mut OracleScratch,
+    tree: &Tree,
+    source: &str,
+    mut on_node: impl FnMut(Node<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let oracle = ORACLE.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+    oracle.visit(Role::Specifier, lang, scratch, tree, source, |_, node| {
+        on_node(node)
+    })
+}
 
 /// Node kind a `variable_declarator` must not sit inside to be a definition.
 const BLOCK_KIND: &str = "statement_block";
@@ -929,7 +953,7 @@ fn inside(node: Node<'_>, kind: &str) -> bool {
 }
 
 /// The text of `node` in `source`.
-fn text<'s>(node: Node<'_>, source: &'s str) -> anyhow::Result<&'s str> {
+pub(crate) fn text<'s>(node: Node<'_>, source: &'s str) -> anyhow::Result<&'s str> {
     source
         .get(node.start_byte()..node.end_byte())
         .ok_or_else(|| anyhow::anyhow!("node {:?} is outside the source", node.kind()))

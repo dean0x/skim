@@ -995,11 +995,139 @@ fn there_is_one_query_for_each_role_and_language() {
         .map(|q| (q.role.file_stem(), q.lang.as_str()))
         .collect();
     assert_eq!(keys.len(), ROLE_QUERIES.len());
+    let mut expected = BTreeSet::new();
     for role in ["definition", "call", "holder", "import", "ref"] {
         for lang in OracleLang::ALL {
-            assert!(keys.contains(&(role, lang.as_str())), "{role}.{lang}");
+            expected.insert((role, lang.as_str()));
         }
     }
+    for lang in ["javascript", "python", "tsx", "typescript"] {
+        expected.insert(("specifier", lang));
+    }
+    assert_eq!(keys, expected);
+}
+
+#[test]
+fn python_relative_prefix_is_one_node_for_all_dots() {
+    let mut scratch = OracleScratch::new();
+    let source = "from ... import x\n";
+    let tree = scratch.parse(OracleLang::Python, source).unwrap();
+    assert_eq!(
+        tree.root_node().to_sexp(),
+        "(module (import_from_statement module_name: (relative_import (import_prefix)) name: (dotted_name (identifier))))"
+    );
+    let statement = tree.root_node().named_child(0).unwrap();
+    let prefix = statement
+        .child_by_field_name("module_name")
+        .unwrap()
+        .named_child(0)
+        .unwrap();
+    assert_eq!(text(prefix, source).unwrap(), "...");
+}
+
+#[test]
+fn typescript_require_clause_owns_the_source_field() {
+    for lang in [OracleLang::TypeScript, OracleLang::Tsx] {
+        let source = r#"import x = require("./x");"#;
+        let tree = OracleScratch::new().parse(lang, source).unwrap();
+        assert_eq!(
+            tree.root_node().to_sexp(),
+            "(program (import_statement (import_require_clause (identifier) source: (string (string_fragment)))))",
+            "{lang}"
+        );
+    }
+}
+
+#[test]
+fn type_token_position_in_import_and_export_dumps() {
+    for (source, is_inline) in [
+        ("import type { X } from './x';", false),
+        ("export type { X } from './x';", false),
+        ("import { type X } from './x';", true),
+        ("export { type X } from './x';", true),
+    ] {
+        for lang in [
+            OracleLang::TypeScript,
+            OracleLang::Tsx,
+            OracleLang::JavaScript,
+        ] {
+            let tree = OracleScratch::new().parse(lang, source).unwrap();
+            let root = tree.root_node();
+            let statement = root.named_child(0).unwrap();
+            let direct_type = statement
+                .children(&mut statement.walk())
+                .any(|node| !node.is_named() && node.kind() == "type");
+            let dump = root.to_sexp();
+            let is_js = lang == OracleLang::JavaScript;
+            assert_eq!(root.has_error(), is_js, "{lang} {source}: {dump}");
+            assert_eq!(direct_type, !is_inline && !is_js, "{lang} {source}: {dump}");
+            if !is_js && is_inline {
+                let clause = if source.starts_with("import") {
+                    "import_clause"
+                } else {
+                    "export_clause"
+                };
+                let spec = if source.starts_with("import") {
+                    "import_specifier"
+                } else {
+                    "export_specifier"
+                };
+                let node = statement
+                    .descendant_for_byte_range(
+                        source.find("type").unwrap(),
+                        source.find("type").unwrap() + 4,
+                    )
+                    .unwrap();
+                assert_eq!(node.kind(), "type", "{lang} {source}: {dump}");
+                assert_eq!(
+                    node.parent().unwrap().kind(),
+                    spec,
+                    "{lang} {source}: {dump}"
+                );
+                assert!(dump.contains(clause), "{lang} {source}: {dump}");
+            }
+        }
+    }
+}
+
+#[test]
+fn specifier_queries_capture_only_static_sources_and_python_module_parts() {
+    let common = "import { x } from './import';\nexport { x } from './export';\nexport * as ns from './namespace';\nimport './effect';\nrequire('./call');\nimport('./dynamic');\n";
+    let mut expected = vec!["'./import'", "'./export'", "'./namespace'", "'./effect'"];
+    assert_eq!(specifier_texts(OracleLang::JavaScript, common), expected);
+    let ts = format!("{common}import x = require('./equals');\n");
+    expected.push("'./equals'");
+    for lang in [OracleLang::TypeScript, OracleLang::Tsx] {
+        assert_eq!(specifier_texts(lang, &ts), expected);
+    }
+    let python = "import a.b as c, d\nfrom ... import x as y, z\nfrom .pkg import *\nfrom __future__ import annotations\n";
+    assert_eq!(
+        specifier_texts(OracleLang::Python, python),
+        ["a.b", "d", "...", "x", "z", ".pkg", "*"]
+    );
+}
+
+fn specifier_texts(lang: OracleLang, source: &str) -> Vec<&str> {
+    let mut captured = Vec::new();
+    let mut scratch = OracleScratch::new();
+    let tree = scratch.parse(lang, source).unwrap();
+    RoleOracle::new()
+        .unwrap()
+        .visit(
+            Role::Specifier,
+            lang,
+            &mut scratch,
+            &tree,
+            source,
+            |kind, node| {
+                assert_eq!(kind, Capture::Specifier);
+                captured.push((node.start_byte(), text(node, source)?));
+                Ok(())
+            },
+        )
+        .unwrap();
+    captured.sort_unstable();
+    captured.into_iter().map(|(_, text)| text).collect()
 }
 
 #[test]
