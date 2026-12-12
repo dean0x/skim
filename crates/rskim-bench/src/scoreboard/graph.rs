@@ -495,6 +495,25 @@ struct CycleCounts {
     out_of_scope: u64,
 }
 
+impl CycleCounts {
+    /// Pool `resolved / (resolved + unresolved + refused + dropped +
+    /// target_not_parsed)` across cycles pages. A zero denominator gives no row.
+    fn tally(&self) -> anyhow::Result<Tally> {
+        let all = sum([
+            self.resolved,
+            self.unresolved,
+            self.refused,
+            self.dropped,
+            self.target_not_parsed,
+        ])
+        .context("cycles specifier count overflow")?;
+        Ok(Tally {
+            good: self.resolved,
+            all,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct CycleBounds {
     text_hidden: u64,
@@ -1748,7 +1767,7 @@ enum GraphPrecision {
         assigned: Tally,
     },
     Path,
-    Cycles,
+    Cycles(Tally),
     Impact {
         mode: ImpactMode,
         refs: BTreeMap<OracleLang, Tally>,
@@ -1767,7 +1786,9 @@ pub(crate) fn measure(
         }
         // Path contributes only parse costs to the shared graph ratchets.
         (GraphAnswer::Path { .. }, GraphPage::Path(_)) => GraphPrecision::Path,
-        (GraphAnswer::Cycles { .. }, GraphPage::Cycles(_)) => GraphPrecision::Cycles,
+        (GraphAnswer::Cycles { .. }, GraphPage::Cycles(page)) => {
+            GraphPrecision::Cycles(page.counts.tally()?)
+        }
         (GraphAnswer::Impact { mode, .. }, GraphPage::Impact(page)) => GraphPrecision::Impact {
             mode: *mode,
             refs: measure_impact(page, text)?,
@@ -1950,6 +1971,10 @@ const ASSIGNED: MetricDef = metric("graph.assigned_share", Direction::HigherBett
 const FILES: MetricDef = metric("cost.graph_files_parsed", Direction::LowerBetter);
 const BYTES: MetricDef = metric("cost.graph_bytes_parsed", Direction::LowerBetter);
 
+const CYCLES_RESOLVED: MetricDef = metric("graph.cycles_resolved_share", Direction::HigherBetter);
+const CYCLES_FILES: MetricDef = metric("cost.cycles_files_parsed", Direction::LowerBetter);
+const CYCLES_BYTES: MetricDef = metric("cost.cycles_bytes_parsed", Direction::LowerBetter);
+
 pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
     PRECISION
         .iter()
@@ -1965,6 +1990,9 @@ pub(crate) fn metric_def(name: &str) -> Option<&'static MetricDef> {
             &IMPACT_BYTES,
             &IMPACT_PATH_FILES,
             &IMPACT_PATH_BYTES,
+            &CYCLES_RESOLVED,
+            &CYCLES_FILES,
+            &CYCLES_BYTES,
         ])
         .find(|def| def.name == name)
 }
@@ -2009,6 +2037,11 @@ pub(crate) fn add_ratchets<'a>(
     let mut bytes = Vec::new();
     let mut impact_name = ImpactSamples::default();
     let mut impact_path = ImpactSamples::default();
+    let mut cycle_files = Vec::new();
+    let mut cycle_bytes = Vec::new();
+    // A u128 holds the sum of u64 counters over any addressable sample set.
+    let mut resolved = 0u128;
+    let mut specifiers = 0u128;
     for sample in samples {
         match &sample.precision {
             GraphPrecision::Callers {
@@ -2023,7 +2056,13 @@ pub(crate) fn add_ratchets<'a>(
                 assigned.add(*a);
             }
             GraphPrecision::Path => {}
-            GraphPrecision::Cycles => continue,
+            GraphPrecision::Cycles(tally) => {
+                resolved += u128::from(tally.good);
+                specifiers += u128::from(tally.all);
+                cycle_files.push(sample.files);
+                cycle_bytes.push(sample.bytes);
+                continue;
+            }
             GraphPrecision::Impact { mode, refs } => {
                 match mode {
                     ImpactMode::Name => &mut impact_name,
@@ -2046,6 +2085,12 @@ pub(crate) fn add_ratchets<'a>(
     }
     impact_name.emit(ImpactMode::Name, &mut put);
     impact_path.emit(ImpactMode::Path, &mut put);
+    put(
+        CYCLES_RESOLVED,
+        (specifiers != 0).then(|| resolved as f64 / specifiers as f64),
+    );
+    put(CYCLES_FILES, percentile(&cycle_files, 0.5));
+    put(CYCLES_BYTES, percentile(&cycle_bytes, 0.5));
     put(TRUE_PRECISION, truth.share());
     put(ASSIGNED, assigned.share());
     put(FILES, percentile(&files, 0.5));
