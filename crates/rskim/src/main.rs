@@ -447,8 +447,10 @@ struct Args {
     /// and below that are not. `--max-lines`, `--last-lines` and
     /// `--line-numbers` apply to the selected lines; line numbers start at
     /// the declaration's first line. Needs exactly one file path; does not
-    /// combine with `--tokens` or a `--mode` other than `full`. Not available
-    /// for Markdown, JSON, YAML or TOML.
+    /// combine with `--tokens` or a `--mode` other than `full`. For a
+    /// Markdown file, NAME is the heading text without its `#` marks (case
+    /// sensitive), and the read prints that section with its subsections.
+    /// Not available for JSON, YAML or TOML.
     ///
     /// Exit codes: 1 no declaration with that name, 2 the options cannot
     /// mean a symbol read, 3 the file's language has no declarations.

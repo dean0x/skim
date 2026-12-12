@@ -516,7 +516,7 @@ fn a_new_instruction_file_is_created_with_mode_0600() {
 
 use super::{GuidanceTarget, LeftReason, UpdateOutcome, strip_target, update_existing_guidance};
 use crate::cmd::init::helpers::{
-    MAX_SEARCH_SECTION_LINES, SEARCH_SECTION_NEEDLES, SEARCH_WHEN, search_section,
+    GRAPH_WHEN, MAX_SEARCH_SECTION_LINES, SEARCH_SECTION_NEEDLES, SEARCH_WHEN, search_section,
 };
 use crate::cmd::init::targets::TARGETS;
 
@@ -548,6 +548,7 @@ fn every_render_the_selector_returns_holds_the_search_lines_and_fits_its_variant
         );
         let text = section.join("\n");
         assert!(text.contains(SEARCH_WHEN), "{label}: no when lines");
+        assert!(text.contains(GRAPH_WHEN), "{label}: no graph lines");
         for needle in SEARCH_SECTION_NEEDLES {
             assert!(text.contains(needle), "{label}: no {needle:?}");
         }

@@ -147,33 +147,58 @@ pub(crate) fn atomic_write_settings(
 ///
 /// What an agent trial measured: 14 tasks, two arms (skim and `rg`), three runs
 /// of each, against skim 2.11.0. The agents had the "Search and read" section
-/// and no line on when to use it.
+/// and no line on when to use it. Each case that the text gives to skim is a
+/// measured skim win, so the text says "not `rg`" there (D-543).
 ///
-/// - Questions about the callers of a name: skim answered with 1 call where
-///   `rg` needed 3 to 10, and every skim run was right.
+/// - Questions about the callers of a name (3 tasks): skim answered with 1 call
+///   where `rg` needed 2 to 10, at a sixth to a third of the tokens, and every
+///   skim run was right. On a fourth task `rg` missed the 4 sites of one test
+///   file in 3 runs of 3; skim was right in 3 of 3.
+/// - The definition of a name (1 task, in two runs of the trial): the same
+///   calls and the same right answers, and skim used about 26% fewer tokens.
+///   This is one task, so the text names it beside the callers and makes no
+///   larger claim.
 /// - One concept, found with a quoted multi-word query: 1 call against 2 for
 ///   `rg`, at about half the tokens, and every run was right. A second concept
 ///   had a file that holds none of the query words: skim was right in 1 run of
 ///   3, `rg` with several patterns in 3 of 3. This is why the text names the
-///   `-E` search.
-/// - An exact list of a pattern: `rg` was as right as skim and as cheap or
-///   cheaper (1 call against 1 to 3). This is why the text names `rg`.
+///   `-E` search. (A skim 3.0.0 re-check was right in 3 of 3; `rg` was not run
+///   again, so the `-E` line stays.)
+/// - An exact list: the test files that call a function, the definition and
+///   call lines of a refactor, and the calls of a name with two definitions.
+///   `rg` was as right as skim, with the same or fewer calls and 12% to 37%
+///   fewer tokens. This is why the text names `rg`.
 /// - `rg` skips hidden files by default and skim searches tracked ones, so the
 ///   second bullet states that difference.
 ///
 /// Do not write these claims, because the trial gave no support for them or
-/// contradicted them: "use skim instead of `rg`" in general; skim for
-/// definitions as a win; skim to list the test files that call a function;
-/// skim to find the sites of a refactor; skim to find a concept whose words are
-/// not in the file.
+/// contradicted them: "use skim instead of `rg`" in general; skim to list the
+/// test files that call a function; skim to find the sites of a refactor; skim
+/// to find a concept whose words are not in the file.
 ///
 /// The text is a constant so that a later change is one edit. The tests check
 /// that every render holds it, not its words.
 pub(super) const SEARCH_WHEN: &str = "\
-- When: for the callers of a name, use `skim search NAME`. To find the file
-  for a concept, use a quoted multi-word query; if its words may not be in
-  that file, add an `-E` search. For an exact list of a pattern, use `rg`.
+- Use skim, not `rg`, for a name's definition or callers (`skim search NAME`) or a concept's file
+  (a quoted multi-word query; add an `-E` search if the file may lack its words). For an exact list
+  of a pattern, use `rg`.
 - Unlike `rg`'s default, it also searches tracked hidden files such as `.env`.";
+
+/// The lines that say when to use `skim graph` and not `skim search`. Every
+/// render carries them, in the "Search and read" section, after
+/// [`SEARCH_WHEN`].
+///
+/// `skim search NAME` lists the direct callers of a name, so this text names
+/// only what one search does not give: callers more than one hop away, the uses
+/// of a name or of the declarations of a file, and a call chain between two
+/// names. Flags and limits stay in `skim graph --help`.
+///
+/// No agent trial measured `skim graph`, so the text says what each operation
+/// lists and makes no claim of a win over `rg` or `skim search`. The claims
+/// that [`SEARCH_WHEN`] forbids apply here too.
+pub(super) const GRAPH_WHEN: &str = "\
+- For callers 2 or 3 hops away, use `skim graph callers NAME --depth 2`. For the uses of a name or of a file's
+  declarations, use `skim graph impact NAME|PATH`. For a call chain, use `skim graph path A B`.";
 
 /// The opening lines of a render for an agent with a skim hook.
 const HOOK_INTRO: &str = "\
@@ -309,6 +334,7 @@ Other agents' limits are not known.
 No index; each query reads files.
 
 {search_when}
+{graph_when}
 - One identifier: definition range, then calls with their function. Other roles: counts (`--all` lists them).
 - Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, file-name word, count.
   Name tests ignore case and match whole tokens. Fewer-word files follow if fewer than 3 hold all words.
@@ -342,6 +368,7 @@ skim heatmap --json              # JSON version 2: compact and capped
 ```
 <!-- skim-end -->"#,
         search_when = SEARCH_WHEN,
+        graph_when = GRAPH_WHEN,
     )
 }
 
@@ -961,6 +988,36 @@ mod tests {
                 text.contains(SEARCH_WHEN),
                 "the section of the {name} render must hold the lines on when to search"
             );
+            assert!(
+                text.contains(GRAPH_WHEN),
+                "the section of the {name} render must hold the lines on when to use graph"
+            );
+        }
+    }
+
+    /// The graph lines stay short (D-543: one or two lines), name the three
+    /// operations, and make no claim that the trial of [`SEARCH_WHEN`] forbids.
+    #[test]
+    fn test_graph_when_is_short_and_names_the_three_operations() {
+        let lines = GRAPH_WHEN.lines().count();
+        assert!(
+            (1..=2).contains(&lines),
+            "the graph lines must be 1 or 2 lines, not {lines}"
+        );
+        let chars = GRAPH_WHEN.chars().count();
+        assert!(
+            chars <= 250,
+            "the graph lines have {chars} characters; the bound is 250"
+        );
+        for operation in [
+            "`skim graph callers NAME --depth 2`",
+            "`skim graph impact NAME|PATH`",
+            "`skim graph path A B`",
+        ] {
+            assert!(GRAPH_WHEN.contains(operation), "no {operation}");
+        }
+        for claim in ["instead of", "refactor"] {
+            assert!(!GRAPH_WHEN.contains(claim), "the graph lines say {claim:?}");
         }
     }
 
@@ -1004,6 +1061,28 @@ mod tests {
         assert!(SEARCH_WHEN.contains("`rg`"));
         assert!(SEARCH_WHEN.contains("tracked hidden files such as `.env`"));
         assert!(!SEARCH_WHEN.contains("instead of"));
+    }
+
+    /// D-543: the when lines give skim each case that the trial measured as a
+    /// skim win, with "not `rg`", and give `rg` the exact list, where `rg`
+    /// tied or won. They are no longer than the 304 bytes before D-543.
+    #[test]
+    fn test_search_when_names_each_measured_skim_win_and_the_rg_case() {
+        for needle in [
+            "Use skim, not `rg`,",
+            "definition or callers",
+            "a quoted multi-word query",
+            "add an `-E` search",
+            "For an exact list",
+            "of a pattern, use `rg`.",
+        ] {
+            assert!(SEARCH_WHEN.contains(needle), "no {needle:?}");
+        }
+        assert!(
+            SEARCH_WHEN.len() <= 304,
+            "the when lines have {} bytes; the bound is 304",
+            SEARCH_WHEN.len()
+        );
     }
 
     /// An agent with no skim hook gets no claim about a hook. The hook render
@@ -1065,9 +1144,13 @@ mod tests {
     /// Bounds on each render, in bytes and lines, with rule-file frontmatter.
     /// Keep the guidance within these bounds for version "3.0.0". Cut text
     /// rather than raise a bound.
-    const MAX_HOOK_BYTES: usize = 7_168;
+    ///
+    /// The founder approved one raise (D-543, 2026-12-12), for the graph lines
+    /// ([`GRAPH_WHEN`]) only: from 7,168 and 5,888 bytes to the exact size of
+    /// each render with those lines. No byte is free.
+    const MAX_HOOK_BYTES: usize = 7_372;
     const MAX_HOOK_LINES: usize = 150;
-    const MAX_NO_HOOK_BYTES: usize = 5_888;
+    const MAX_NO_HOOK_BYTES: usize = 6_036;
     const MAX_NO_HOOK_LINES: usize = 120;
 
     #[test]
