@@ -152,12 +152,19 @@ fn cycles_debug_separates_raw_rows_pairs_groups_and_omissions() {
     repo.write("b.ts", "import './a\u{202e}';\n");
     repo.write("big.ts", format!("// {}\n", "a".repeat(1024 * 1024)));
     repo.write("out.rs", "fn ignored() {}\n");
+    let plain = repo.graph(&["cycles"]);
+    assert_eq!(plain.code, 0);
+    assert_eq!(
+        plain.stderr,
+        "skim graph: coverage: complete true; parse_cap: 1 file, 0 matched — use --root to narrow the graph\n"
+    );
     let run = repo
         .std_graph_command(&["cycles"])
         .env("SKIM_DEBUG", "1")
         .output()
         .unwrap();
-    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(run.status.code(), Some(plain.code));
+    assert_eq!(run.stdout, plain.stdout.as_bytes());
     let err = String::from_utf8(run.stderr).unwrap();
     let counts = err
         .lines()
@@ -170,7 +177,6 @@ fn cycles_debug_separates_raw_rows_pairs_groups_and_omissions() {
         "pairs_retained=2",
         "out_of_scope=1",
         r#"unparsed_by_reason={"parse_cap":1}"#,
-        r#"unparsed_paths_by_reason={"parse_cap":["big.ts"]}"#,
         "groups=1",
         "self_imports=0",
         "largest_group=2",
@@ -178,6 +184,16 @@ fn cycles_debug_separates_raw_rows_pairs_groups_and_omissions() {
     ] {
         assert!(counts.contains(field), "missing {field}: {counts}");
     }
+    let batches: Vec<_> = err
+        .lines()
+        .filter(|line| line.contains("unparsed_paths_by_reason="))
+        .collect();
+    assert_eq!(
+        batches,
+        [
+            r#"skim graph [debug]: unparsed_paths_batch=1/1 unparsed_paths_by_reason={"parse_cap":["big.ts"]}"#
+        ]
+    );
     assert!(!err.contains('\u{202e}'));
 }
 
@@ -188,6 +204,7 @@ fn cycles_closed_stdout_exits_141_and_closed_stderr_keeps_the_result() {
 
     let repo = SearchRepo::new();
     repo.write("a.ts", format!("import './{}';\n", "x".repeat(257)));
+    repo.write("big.ts", format!("// {}\n", "a".repeat(1024 * 1024)));
     for stdout in [false, true] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
@@ -203,6 +220,7 @@ fn cycles_closed_stdout_exits_141_and_closed_stderr_keeps_the_result() {
         if !stdout {
             let value: Value = serde_json::from_slice(&result.stdout).unwrap();
             assert_eq!(value["complete"], false);
+            assert_eq!(value["parse"]["unparsed"], json!({"parse_cap": 1}));
         }
     }
 }

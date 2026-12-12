@@ -298,13 +298,6 @@ fn debug_cycles(graph: &build::Graph, paths: &[&Path], cycles: &cycles::CycleRep
     debug_line(|| {
         let by_path = |index: usize| paths.get(index).map(|path| quote_path(path));
         let max_path = graph.specifier_rows_extracted_max_index.and_then(by_path);
-        let mut omissions = BTreeMap::<_, Vec<_>>::new();
-        for (file, reason) in &graph.unparsed {
-            omissions
-                .entry(reason.key())
-                .or_default()
-                .push(by_path(file.index));
-        }
         let groups = &cycles.groups;
         let largest = groups
             .iter()
@@ -319,14 +312,13 @@ fn debug_cycles(graph: &build::Graph, paths: &[&Path], cycles: &cycles::CycleRep
             .unwrap_or(0);
         let counts = &cycles.counts;
         format!(
-            "specifier_rows_extracted_max_file={} specifier_rows_extracted_max_path={} specifier_rows_extracted_total={} pairs_retained={} out_of_scope={} unparsed_by_reason={} unparsed_paths_by_reason={} groups={} self_imports={} largest_group={largest} longest_example_edges={longest} resolved={} unresolved={} refused={} dropped={} target_not_parsed={}",
+            "specifier_rows_extracted_max_file={} specifier_rows_extracted_max_path={} specifier_rows_extracted_total={} pairs_retained={} out_of_scope={} unparsed_by_reason={} groups={} self_imports={} largest_group={largest} longest_example_edges={longest} resolved={} unresolved={} refused={} dropped={} target_not_parsed={}",
             graph.specifier_rows_extracted_max_file,
             serde_json::json!(max_path),
             graph.specifier_rows_extracted_total,
             counts.pairs,
             graph.out_of_scope,
             serde_json::json!(graph.unparsed_by_reason()),
-            serde_json::json!(omissions),
             groups.len(),
             cycles.self_imports.len(),
             counts.resolved,
@@ -336,6 +328,36 @@ fn debug_cycles(graph: &build::Graph, paths: &[&Path], cycles: &cycles::CycleRep
             counts.target_not_parsed,
         )
     });
+    if is_debug_enabled() {
+        write_cycle_omission_batches(&graph.unparsed, paths, |line| {
+            let _ = write_line_to_stderr(line);
+        });
+    }
+}
+
+/// Bound each debug line and its buffer without dropping any omitted path.
+const DEBUG_CYCLE_PATHS_PER_BATCH: usize = 32;
+
+fn write_cycle_omission_batches(
+    unparsed: &[(build::FileStamp, build::Reason)],
+    paths: &[&Path],
+    mut write_line: impl FnMut(&str),
+) {
+    let total = unparsed.len().div_ceil(DEBUG_CYCLE_PATHS_PER_BATCH);
+    for (index, batch) in unparsed.chunks(DEBUG_CYCLE_PATHS_PER_BATCH).enumerate() {
+        let mut omissions = BTreeMap::<_, Vec<_>>::new();
+        for (file, reason) in batch {
+            omissions
+                .entry(reason.key())
+                .or_default()
+                .push(paths.get(file.index).map(|path| quote_path(path)));
+        }
+        write_line(&format!(
+            "skim graph [debug]: unparsed_paths_batch={}/{total} unparsed_paths_by_reason={}",
+            index + 1,
+            serde_json::json!(omissions),
+        ));
+    }
 }
 
 fn debug_stage(stage: &str, elapsed: Option<Duration>) {
@@ -379,3 +401,5 @@ fn fail(message: &str, json: bool) -> ExitCode {
 
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod debug_tests;
