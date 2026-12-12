@@ -3,6 +3,7 @@
 mod args;
 mod build;
 mod complete;
+mod cycles;
 mod read;
 mod render;
 mod seeds;

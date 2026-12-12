@@ -2,7 +2,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::{Arc, mpsc};
 
 use rayon::prelude::*;
@@ -284,7 +284,6 @@ pub(super) struct UseCut {
 }
 
 /// A static import row with an interned target and the original candidate index.
-#[allow(dead_code)] // Read by the cycles resolver.
 pub(super) struct ImportSite {
     pub(super) file: usize,
     pub(super) kind: SpecifierKind,
@@ -294,11 +293,66 @@ pub(super) struct ImportSite {
 }
 
 /// Keep Python's relative level apart from the interned module or member name.
-#[allow(dead_code)] // Read by the cycles resolver.
 pub(super) enum ImportTarget {
     Js(Name),
     PythonModule { dots: u32, name: Name },
     PythonMember { dots: u32, name: Name },
+}
+
+/// Build exact resolver keys once from GraphSource::paths(), including files
+/// the build did not parse. Sort the parsed vertices by native path bytes.
+#[allow(dead_code)] // D8 calls this entry point from the cycles dispatcher.
+pub(super) fn cycle_report(graph: &Graph, paths: &[&Path]) -> super::cycles::CycleReport {
+    use super::cycles::{Vertex, analyze, slash_text};
+
+    let keys = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            let key = slash_text(path.components().map(normal_text))?;
+            (!key.is_empty()).then_some((key, index))
+        })
+        .collect();
+    let mut vertices: Vec<_> = graph
+        .files
+        .iter()
+        .filter_map(|file| {
+            let path = paths.get(file.index)?;
+            let family = cycle_family(path)?;
+            let directory = path
+                .parent()
+                .into_iter()
+                .flat_map(Path::components)
+                .map(normal_text)
+                .collect();
+            Some(Vertex {
+                candidate: file.index,
+                family,
+                directory,
+            })
+        })
+        .collect();
+    assert!(vertices.len() <= GRAPH_PARSE_BUDGET_FILES);
+    vertices.sort_unstable_by_key(|vertex| paths[vertex.candidate].as_os_str().as_encoded_bytes());
+    analyze(graph, &vertices, &keys)
+}
+
+/// Never give a native name a lossy key. A relative probe may still move up
+/// past a non-text directory before it checks a target.
+fn normal_text(component: Component<'_>) -> Option<&str> {
+    match component {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    }
+}
+
+/// Scope admission and endpoint eligibility use the same language rule.
+fn cycle_family(path: &Path) -> Option<Family> {
+    match Language::from_path(path) {
+        Some(Language::TypeScript | Language::JavaScript) => Some(Family::JavaScript),
+        Some(Language::Python) => Some(Family::Python),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -636,13 +690,7 @@ pub(super) fn build(
         paths
             .iter()
             .enumerate()
-            .filter_map(|(index, path)| {
-                matches!(
-                    Language::from_path(path),
-                    Some(Language::TypeScript | Language::JavaScript | Language::Python)
-                )
-                .then_some(index)
-            })
+            .filter_map(|(index, path)| cycle_family(path).map(|_| index))
             .collect()
     });
     let in_scope = scoped.as_ref().map_or(paths.len(), Vec::len);
