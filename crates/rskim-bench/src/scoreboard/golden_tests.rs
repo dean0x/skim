@@ -1168,6 +1168,68 @@ fn real_impact_tables_decode_complete_and_exit_on_the_entry() {
 }
 
 #[test]
+fn real_cycles_tables_decode_complete_and_exit_on_the_entry() {
+    use graph::GraphAnswer;
+
+    for (raw, id, complete, exit, count) in [
+        (
+            include_str!("../../scoreboard/golden/skim.toml"),
+            "skim-G15",
+            true,
+            1,
+            0,
+        ),
+        (
+            include_str!("../../scoreboard/golden/ripgrep.toml"),
+            "ripgrep-G15",
+            true,
+            1,
+            0,
+        ),
+        (
+            include_str!("../../scoreboard/golden/flask.toml"),
+            "flask-G16",
+            true,
+            0,
+            1,
+        ),
+        (
+            include_str!("../../scoreboard/golden/zod.toml"),
+            "zod-G15",
+            false,
+            0,
+            2,
+        ),
+    ] {
+        let table = golden(raw);
+        let entries: Vec<_> = table
+            .graphs
+            .iter()
+            .filter_map(|entry| match &entry.answer {
+                GraphAnswer::Cycles {
+                    groups,
+                    cycles,
+                    group_count,
+                    self_imports,
+                } => Some((
+                    entry,
+                    (groups.len(), cycles.len(), *group_count, self_imports.len()),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries.len(), 1, "{}", table.corpus);
+        let (entry, counts) = entries[0];
+        graph::validate_entry(entry).unwrap();
+        assert_eq!(
+            (entry.id.as_str(), entry.complete, entry.exit),
+            (id, complete, exit)
+        );
+        assert_eq!(counts, (count, count, count, 0), "{id}");
+    }
+}
+
+#[test]
 fn graph_integrity_checks_entry_shape_without_a_universe() {
     let wrong_exit = GRAPH_ANSWER.replace("exit = 0", "exit = 1");
     let v = violations_for(&format!("{}{wrong_exit}", header()));

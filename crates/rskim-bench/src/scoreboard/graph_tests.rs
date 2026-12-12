@@ -659,40 +659,75 @@ fn cycle_results(
     text: &super::universe::TextUniverse,
     exit_code: i32,
 ) -> Vec<(&'static str, bool)> {
+    evaluate_cycles(&golden(entry).unwrap(), page, text, exit_code)
+}
+
+fn evaluate_cycles(
+    frozen: &GoldenFile,
+    page: &Value,
+    text: &super::universe::TextUniverse,
+    exit_code: i32,
+) -> Vec<(&'static str, bool)> {
     use super::graph::{GraphEnvelope, GraphObservation, GraphOp};
     use super::metrics::{evaluate, plan};
     use super::runner::EntryObservation;
+    use super::types::{EntryKind, ResultPage};
 
-    let frozen = golden(&format!(
-        "[[lexical]]\nid = 'skim-X01'\nquery = 'lib'\ncategory = 'substr'\n{entry}"
-    ))
-    .unwrap();
-    let observations = [
-        EntryObservation {
-            id: "skim-X01".into(),
-            full: super::types::ResultPage {
-                searched_files: Some(text.len() as u64),
-                left_out: Some(Default::default()),
-                ..Default::default()
-            },
+    let query = plan(frozen)
+        .unwrap()
+        .into_iter()
+        .find(|query| query.kind == EntryKind::GraphCycles)
+        .unwrap();
+    let observation = EntryObservation {
+        id: query.id.clone(),
+        full: ResultPage {
+            searched_files: Some(text.len() as u64),
+            left_out: Some(Default::default()),
             ..Default::default()
         },
-        EntryObservation {
-            id: frozen.graphs[0].id.clone(),
-            graph: Some(GraphObservation {
-                page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Cycles).unwrap(),
-                exit_code,
-            }),
-            ..Default::default()
-        },
-    ];
-    evaluate(text, &plan(&frozen).unwrap(), &observations)
+        graph: Some(GraphObservation {
+            page: GraphEnvelope::parse(page.to_string().as_bytes(), GraphOp::Cycles).unwrap(),
+            exit_code,
+        }),
+        ..Default::default()
+    };
+    evaluate(text, &[query], &[observation])
         .unwrap()
         .outcomes
         .into_iter()
-        .filter(|(id, _, _)| id == "skim-G96")
         .map(|(_, check, result)| (check.as_str(), result.is_pass()))
         .collect()
+}
+
+#[test]
+fn the_gate_accepts_the_frozen_empty_cycles_answers() {
+    let text = graph_text(&[("lib.rs", "fn other() {}")]);
+    let mut page = cycles_envelope();
+    page["groups"] = json!([]);
+    page["counts"] = json!({
+        "resolved": 0, "unresolved": 0, "refused": 0, "dropped": 0,
+        "target_not_parsed": 0, "out_of_scope": 1, "pairs": 0, "vertices": 0
+    });
+    page["parse"] = json!({"admitted": 0, "files": 0, "bytes": 0, "not_code": 0, "unparsed": {}});
+
+    for raw in [
+        include_str!("../../scoreboard/golden/skim.toml"),
+        include_str!("../../scoreboard/golden/ripgrep.toml"),
+    ] {
+        let frozen = parse_golden(raw).unwrap();
+        assert_eq!(
+            evaluate_cycles(&frozen, &page, &text, 1),
+            [
+                ("graph.accounted", true),
+                ("graph.exit", true),
+                ("graph.cycles_exact", true),
+                ("graph.cycle_valid", true),
+                ("graph.cycles_oracle_agree", true),
+            ],
+            "{}",
+            frozen.corpus
+        );
+    }
 }
 
 #[test]
