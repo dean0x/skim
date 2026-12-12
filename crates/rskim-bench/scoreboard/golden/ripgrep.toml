@@ -743,3 +743,13 @@ sites = [
 ]
 files = { "crates/globset/src/lib.rs" = "source", "crates/ignore/src/dir.rs" = "source", "crates/ignore/src/pathutil.rs" = "source", "crates/ignore/src/types.rs" = "source", "crates/ignore/src/walk.rs" = "source" }
 callers = []
+
+[[graph]]
+id = "ripgrep-G15"
+op = "cycles"
+complete = true
+exit = 1
+group_count = 0
+self_imports = []
+cycles = []
+groups = []
