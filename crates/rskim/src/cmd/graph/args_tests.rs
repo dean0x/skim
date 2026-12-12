@@ -240,6 +240,10 @@ fn graph_docs_keep_the_exact_complete_rule() {
             text.contains(IMPACT_PATH_RULE),
             "{path} changed IMPACT_PATH_RULE"
         );
+        assert!(
+            text.contains(CYCLES_COMPLETE_RULE),
+            "{path} changed CYCLES_COMPLETE_RULE"
+        );
     }
 }
 
