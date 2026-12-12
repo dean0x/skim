@@ -249,7 +249,6 @@ pub(super) enum Extract<'a> {
     Calls(QueryNames<'a>),
     CallsAndUses(UseQuery<'a>),
     /// Build with static specifier rows instead of calls or uses.
-    #[allow(dead_code)] // The cycles dispatcher is not wired yet.
     Specifiers,
 }
 
@@ -301,7 +300,6 @@ pub(super) enum ImportTarget {
 
 /// Build exact resolver keys once from GraphSource::paths(), including files
 /// the build did not parse. Sort the parsed vertices by native path bytes.
-#[allow(dead_code)] // D8 calls this entry point from the cycles dispatcher.
 pub(super) fn cycle_report(graph: &Graph, paths: &[&Path]) -> super::cycles::CycleReport {
     use super::cycles::{Vertex, analyze, slash_text};
 

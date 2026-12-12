@@ -1,4 +1,4 @@
-//! End-to-end contracts for `skim graph callers` and `skim graph path`.
+//! End-to-end contracts for `skim graph`.
 
 mod common;
 
@@ -6,6 +6,145 @@ use std::fs;
 
 use common::search_repo::SearchRepo;
 use serde_json::{Value, json};
+
+#[test]
+fn cycles_finds_a_group_in_the_selected_subtree_and_counts_out_of_scope() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.ts", "import './b';\nimport 'NO_SPECIFIER_TEXT';\n");
+    repo.write("src/b.ts", "import type { A } from './a';\n");
+    repo.write("src/out.rs", "fn ignored() {}\n");
+    repo.write("outside.ts", "import './outside';\n");
+    let run = repo.graph(&["cycles", "--root", "src"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("  example: a.ts -> b.ts -> a.ts\n"));
+    assert!(!run.stdout.contains("NO_SPECIFIER_TEXT"));
+    assert!(run.stdout.ends_with("complete: true\n"));
+    let run = repo.graph(&["cycles", "--json", "--root=src"]);
+    let value = run.json(0);
+    assert_eq!(value["groups"][0]["kinds"], json!(["value", "type"]));
+    assert_eq!(value["groups"][0]["load_time"], false);
+    assert_eq!(value["groups"][0]["example"], json!(["a.ts", "b.ts"]));
+    assert_eq!(value["groups"][0]["example_edges"], 2);
+    assert_eq!(value["self_imports"], json!([]));
+    assert_eq!(value["counts"]["resolved"], 2);
+    assert_eq!(value["counts"]["unresolved"], 1);
+    assert_eq!(value["counts"]["out_of_scope"], 1);
+    assert!(!run.stdout.contains("NO_SPECIFIER_TEXT"));
+}
+
+#[test]
+fn cycles_a_self_import_alone_exits_zero() {
+    let repo = SearchRepo::new();
+    repo.write("a.py", "import a\n");
+    let value = repo.graph(&["cycles", "--json"]).json(0);
+    assert_eq!(value["groups"], json!([]));
+    assert_eq!(value["self_imports"][0]["example"], json!(["a.py"]));
+    assert_eq!(value["self_imports"][0]["load_time"], true);
+}
+
+#[test]
+fn cycles_complete_and_incomplete_misses_exit_one_with_different_notices() {
+    let repo = SearchRepo::new();
+    repo.write("a.ts", "import './not_found';\n");
+    let open = repo.graph(&["cycles", "--json"]);
+    assert_eq!(open.json(1)["complete"], true);
+    assert_eq!(
+        open.stderr,
+        "skim graph: no import cycle in 1 parsed file\n"
+    );
+    let long = "never_print_this".repeat(20);
+    repo.write("b.ts", format!("import './{long}';\n"));
+    let cut = repo.graph(&["cycles", "--json"]);
+    assert_eq!(cut.json(1)["complete"], false);
+    assert_eq!(cut.json(1)["counts"]["dropped"], 1);
+    assert_eq!(
+        cut.stderr,
+        "skim graph: coverage: complete false; 1 long specifier dropped — use --root to narrow the graph\n"
+    );
+    assert!(!cut.stdout.contains("never_print_this"));
+}
+
+#[test]
+fn cycles_usage_errors_have_the_graph_error_shape() {
+    let repo = SearchRepo::new();
+    for (token, expected) in [
+        ("--depth=1", "--depth does not apply to cycles"),
+        ("--limit=1", "--limit does not apply to cycles"),
+        ("--offset=1", "--offset does not apply to cycles"),
+        ("name", "cycles takes no positional arguments"),
+        ("--bad", "unknown flag \"--bad\"; run skim graph --help"),
+    ] {
+        let text = repo.graph(&["cycles", token]);
+        assert_eq!(text.code, 2, "{text:?}");
+        assert!(text.stdout.is_empty());
+        let run = repo.graph(&["cycles", token, "--json"]);
+        assert_eq!(run.json(2), json!({"error":expected}));
+        assert_eq!(run.stderr, format!("skim graph: {expected}\n"));
+        assert_eq!(run.stderr, text.stderr);
+    }
+}
+
+#[test]
+fn cycles_debug_separates_raw_rows_pairs_groups_and_omissions() {
+    let repo = SearchRepo::new();
+    repo.write("a\u{202e}.ts", "import './b';\nimport './b';\n");
+    repo.write("b.ts", "import './a\u{202e}';\n");
+    repo.write("big.ts", format!("// {}\n", "a".repeat(1024 * 1024)));
+    repo.write("out.rs", "fn ignored() {}\n");
+    let run = repo
+        .std_graph_command(&["cycles"])
+        .env("SKIM_DEBUG", "1")
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let err = String::from_utf8(run.stderr).unwrap();
+    let counts = err
+        .lines()
+        .find(|line| line.contains("specifier_rows_extracted_total="))
+        .unwrap();
+    for field in [
+        "specifier_rows_extracted_max_file=2",
+        r#"specifier_rows_extracted_max_path="\"a\\342\\200\\256.ts\"""#,
+        "specifier_rows_extracted_total=3",
+        "pairs_retained=2",
+        "out_of_scope=1",
+        r#"unparsed_by_reason={"parse_cap":1}"#,
+        r#"unparsed_paths_by_reason={"parse_cap":["big.ts"]}"#,
+        "groups=1",
+        "self_imports=0",
+        "largest_group=2",
+        "longest_example_edges=2",
+    ] {
+        assert!(counts.contains(field), "missing {field}: {counts}");
+    }
+    assert!(!err.contains('\u{202e}'));
+}
+
+#[cfg(unix)]
+#[test]
+fn cycles_closed_stdout_exits_141_and_closed_stderr_keeps_the_result() {
+    use std::process::Stdio;
+
+    let repo = SearchRepo::new();
+    repo.write("a.ts", format!("import './{}';\n", "x".repeat(257)));
+    for stdout in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = repo.std_graph_command(&["cycles", "--json"]);
+        command.env("SKIM_DEBUG", "1");
+        if stdout {
+            command.stdout(Stdio::from(writer));
+        } else {
+            command.stderr(Stdio::from(writer));
+        }
+        let result = command.output().unwrap();
+        assert_eq!(result.status.code(), Some(if stdout { 141 } else { 1 }));
+        if !stdout {
+            let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(value["complete"], false);
+        }
+    }
+}
 
 const HIT: &str = "fn caller() { target(); }";
 const COVERAGE: &str = "skim graph: coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph\n";

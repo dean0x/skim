@@ -134,7 +134,6 @@ struct Served {
 
 impl<'a> Report<'a> {
     /// Cycles report paths only, so no usage stamps are needed.
-    #[allow(dead_code)] // The cycles dispatcher will use this constructor.
     pub(super) fn for_cycles(
         json: bool,
         graph: &'a Graph,

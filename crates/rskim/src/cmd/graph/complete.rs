@@ -337,7 +337,6 @@ fn check_with<E>(
 
 /// Cycles has no expanded names. Use static import keywords in the same
 /// contained re-read, and do not require a match to confirm a known cut.
-#[allow(dead_code)] // D8 wires the cycles dispatcher.
 pub(super) fn check_cycles(
     graph: &Graph,
     limits: Limits,
