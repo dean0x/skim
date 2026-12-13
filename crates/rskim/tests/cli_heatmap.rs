@@ -2759,7 +2759,7 @@ fn test_heatmap_diff_warning_paths_match_in_stderr_and_json() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         json["warnings"],
-        serde_json::json!(["targeted file 'gone�.rs' not found in git history"])
+        serde_json::json!(["targeted file 'gone�.rs' left out by --exclude"])
     );
 }
 
@@ -3751,7 +3751,7 @@ fn test_heatmap_two_runs_with_a_run_warning_give_identical_bytes() {
 /// Kinds of run warning: `WARNING_KINDS` in `cmd/heatmap/mod.rs`. The test
 /// can not import it from the binary crate; the debug binary under test
 /// asserts the same bound on every run.
-const WARNING_KINDS: usize = 8;
+const WARNING_KINDS: usize = 10;
 
 #[test]
 fn test_heatmap_both_json_outputs_are_version_two_compact_and_capped() {
@@ -3863,8 +3863,9 @@ fn test_heatmap_large_diff_caps_file_targets_and_gives_one_missing_warning() {
         json["counts"]["file_targets"],
         serde_json::json!({"total": 31, "shown": 20})
     );
-    let warning = "7 targeted files not found in git history: \
-                   'Cargo.lock', 'vendor/v00.rs', 'vendor/v01.rs' and 4 more";
+    let warning = "7 targeted files left out by the default excludes: \
+                   'Cargo.lock', 'vendor/v00.rs', 'vendor/v01.rs' and 4 more \
+                   (--no-exclude turns them off)";
     assert_eq!(json["warnings"], serde_json::json!([warning]));
 
     let text = heatmap_stdout(dir.path(), &["--diff", "main"]);
@@ -3872,6 +3873,61 @@ fn test_heatmap_large_diff_caps_file_targets_and_gives_one_missing_warning() {
     assert!(lines.len() <= 30, "{} lines:\n{text}", lines.len());
     assert!(lines[0].ends_with(", scoped to 31 files"), "{text}");
     assert_eq!(lines[1], format!("warning: {warning}"), "{text}");
+}
+
+/// #713: a `--diff` file with history that a default exclude leaves out is
+/// named as excluded, with the remedy, never as "not found in git history".
+/// `--no-exclude` then counts it.
+#[test]
+fn test_heatmap_diff_names_a_default_excluded_changelog_and_no_exclude_counts_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git_init(root);
+    let ts = recent_ts();
+    git_commit(root, "README.md", "base\n", "docs: base", ts);
+    git_commit(root, "src/lib.rs", "one\n", "feat: lib", ts + 1);
+    git_commit(root, "CHANGELOG.md", "# v1\n", "docs: changelog", ts + 2);
+
+    let json = heatmap_json_with(root, &["--window", "all", "--diff", "HEAD~2"]);
+    assert_eq!(
+        json["warnings"],
+        serde_json::json!([
+            "targeted file 'CHANGELOG.md' left out by the default excludes \
+             (--no-exclude turns them off)"
+        ])
+    );
+    let text = heatmap_stdout(root, &["--window", "all", "--diff", "HEAD~2"]);
+    assert!(
+        !text.contains("not found in git history"),
+        "a file with history is called missing:\n{text}"
+    );
+
+    let kept = heatmap_json_with(
+        root,
+        &["--window", "all", "--diff", "HEAD~2", "--no-exclude"],
+    );
+    assert_eq!(kept["warnings"], serde_json::json!([]));
+    assert_eq!(file_entry(&kept, "CHANGELOG.md")["churn"]["commits"], 1);
+}
+
+/// #713: a `--diff` file that no exclude matches and that has no commit in
+/// the window is still "not found in git history".
+#[test]
+fn test_heatmap_diff_calls_a_file_outside_the_window_not_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    git_init(root);
+    let ts = recent_ts();
+    git_commit(root, "README.md", "base\n", "docs: base", ts);
+    git_commit(root, "src/a.rs", "one\n", "feat: a", ts + 1);
+    git_commit(root, "src/b.rs", "two\n", "feat: b", ts + 2);
+
+    // The window holds the last commit only, so `src/a.rs` has no history in it.
+    let json = heatmap_json_with(root, &["--last", "1", "--diff", "HEAD~2"]);
+    assert_eq!(
+        json["warnings"],
+        serde_json::json!(["targeted file 'src/a.rs' not found in git history"])
+    );
 }
 
 // ============================================================================
