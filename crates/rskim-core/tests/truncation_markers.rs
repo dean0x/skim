@@ -1014,12 +1014,11 @@ fn types_max_lines_never_claims_zero_lines_truncated() {
 /// # Why it is tracked and not yet fixed
 ///
 /// Firing the gap marker on a SOURCE gap that the transformed cursor cannot see is
-/// the right fix. It used to be blocked by `extract_markdown_headers_with_spans`,
-/// whose spans understated their rendered output (each header text carries a
-/// trailing newline, so 6 headers rendered 13 output lines while their spans
-/// claimed 8). #717 repaired that producer: each blank separator now has its own
-/// output line (map entry 0) outside every span, and `md_simple_structure_max5`
-/// accounts for every source line. The signatures gap remains, with its own cause.
+/// the right fix. It changes which signatures fit in every signatures view with a
+/// line limit, so it needs its own change and its own golden updates. The
+/// Markdown producer does not block it: each blank separator between Markdown
+/// headers has its own output line outside every span, so Markdown spans are not
+/// contiguous.
 #[test]
 fn signatures_max_lines_undisclosed_source_lines_are_pinned() {
     // source_line_count - (markers + emitted), as measured today.
@@ -1076,6 +1075,11 @@ const RUST_COMMENTS: &str = include_str!("../../../tests/fixtures/rust/comments.
 const PYTHON_COMMENTS: &str = include_str!("../../../tests/fixtures/python/comments.py");
 const GO_COMMENTS: &str = include_str!("../../../tests/fixtures/go/comments.go");
 const TS_COMMENTS: &str = include_str!("../../../tests/fixtures/typescript/comments.ts");
+/// Three Markdown headers on adjacent source lines, then a body (10 lines).
+/// The blank separators between the headers hide no source line, so they must
+/// not produce a gap marker or a fold (#717). No golden covers this source.
+const MD_ADJACENT: &str =
+    "# A\n## B\n### C\n\nBody 1.\nBody 2.\nBody 3.\nBody 4.\nBody 5.\nBody 6.\n";
 
 struct StructureCase {
     /// Matches the truncation_golden snapshot name, so a failure here points
@@ -1162,6 +1166,24 @@ const STRUCTURE_CASES: &[StructureCase] = &[
         language: Language::Markdown,
         max_lines: 5,
     },
+    StructureCase {
+        name: "md_adjacent_structure_max2",
+        source: MD_ADJACENT,
+        language: Language::Markdown,
+        max_lines: 2,
+    },
+    StructureCase {
+        name: "md_adjacent_structure_max3",
+        source: MD_ADJACENT,
+        language: Language::Markdown,
+        max_lines: 3,
+    },
+    StructureCase {
+        name: "md_adjacent_structure_max4",
+        source: MD_ADJACENT,
+        language: Language::Markdown,
+        max_lines: 4,
+    },
 ];
 
 /// Cells that do NOT yet satisfy the identity, each with its cause and the exact
@@ -1174,7 +1196,6 @@ const STRUCTURE_CASES: &[StructureCase] = &[
 /// delete the entry -- at which point the main assertion tightens over the cell
 /// automatically. No listed defect is fixable without changing which lines are
 /// shown or whether a marker appears, which is why they are tracked separately.
-/// (The markdown entry was retired by #717.)
 struct AccountingExclusion {
     name: &'static str,
     /// source_line_count - (sum of markers + emitted lines), as measured today.
@@ -1182,15 +1203,25 @@ struct AccountingExclusion {
     cause: &'static str,
 }
 
-const ACCOUNTING_EXCLUSIONS: &[AccountingExclusion] = &[AccountingExclusion {
-    name: "ts_simple_structure_max5",
-    shortfall: 3,
-    cause: "marker PRESENCE is still decided in transformed space. The last selected \
+const ACCOUNTING_EXCLUSIONS: &[AccountingExclusion] = &[
+    AccountingExclusion {
+        name: "ts_simple_structure_max5",
+        shortfall: 3,
+        cause: "marker PRESENCE is still decided in transformed space. The last selected \
                 span ends at the output's final line, so `last_end < lines.len()` is false \
                 and no trailing marker fires -- even though source lines 11-13 (the greet \
                 function body) are hidden. The count that would have been emitted is \
                 correct; the marker simply never fires.",
-}];
+    },
+    AccountingExclusion {
+        name: "md_adjacent_structure_max4",
+        shortfall: 7,
+        cause: "the same transformed-space trailing PRESENCE as ts_simple_structure_max5. \
+            All three headers fit, so the last selected span ends at the output's \
+            final line and no trailing marker fires -- even though source lines 4-10 \
+            (the blank line and the body after `### C`) are hidden.",
+    },
+];
 
 fn structure_accounting(case: &StructureCase) -> (usize, usize, usize) {
     let out = xform(
@@ -1293,10 +1324,10 @@ fn structure_accounting_exclusions_still_fail_by_documented_amount() {
 // is NOT equivalent to it and must not be substituted for it, in either
 // direction:
 //
-//   * it passes on a wrong value -- before #717, `md_simple_structure_last10`
-//     satisfied 28 + 9 == 37 while the first line it showed was source line 9,
-//     so the true count was 8. An identity-only test would have blessed the
-//     defect.
+//   * it passes on a wrong value -- a `md_simple_structure_last10` marker of
+//     28 satisfies 28 + 9 == 37 while the first line the window shows is
+//     source line 9, so the true count is 8. An identity-only test would bless
+//     that defect.
 //   * it FAILS on the right value -- `python_simple_structure_last10` correctly
 //     reports 10 above, and 10 + 9 == 19 against 21 source lines. The missing 2
 //     are lines the mode collapses INSIDE the retained window (`greet_user`'s
@@ -1417,8 +1448,10 @@ const LAST_LINES_CASES: &[LastLinesCase] = &[
         undisclosed_inside_window: 0,
     },
     // Structure output is 13 lines; the window opens on `### Subsection 1.1`,
-    // source line 9. Source lines 10-37 minus the 9 shown leave 20 undisclosed
-    // inside the window. Before #717 the marker stated 28, not 8.
+    // source line 9, so the marker states 8. The window has 9 output lines, and
+    // the identity counts each as shown: 37 - 8 - 9 = 20. Three of the 9 are
+    // blank separators that show no source line, so 23 source lines inside the
+    // window are not shown.
     LastLinesCase {
         name: "md_simple_structure_last10",
         source: MD_SIMPLE,

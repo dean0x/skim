@@ -663,6 +663,20 @@ fn markdown_header_rungs_cut_the_view_instead_of_raw_text() {
     bounded(&view);
     assert!(view.err.starts_with("[skim] types view:"));
     assert!(!view.out.contains("A paragraph"));
+    // The cut marker counts the source lines below the last shown heading.
+    // Heading_i is on source line 4i + 1 (#717: the line map has one entry per
+    // output line, so the count is in source space).
+    let last_shown: usize = view
+        .out
+        .lines()
+        .rev()
+        .filter_map(|l| l.strip_prefix("# Heading_"))
+        .find_map(|rest| rest.split_whitespace().next()?.parse().ok())
+        .expect("the view shows at least one heading");
+    assert_eq!(
+        hidden_count(&view.out),
+        source.lines().count() - (4 * last_shown + 1)
+    );
 }
 
 #[test]

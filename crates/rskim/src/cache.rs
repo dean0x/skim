@@ -318,8 +318,9 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v14: a step-down serves types over signatures when types keeps more
 /// declarations (#683).
 /// v15: signatures and types modes keep export on TypeScript and JavaScript declarations (#693).
-/// v16: Markdown structure, signatures and types views give each blank separator
-/// line its own line-map entry, so `-n` numbers and line-limit markers change (#717).
+/// v16: Markdown structure, signatures and types views give each blank separator line
+/// its own line-map entry (#717). This changes `-n` numbers, the counts of line-limit
+/// markers and of the default-view cut, and adds gap markers in line-limit views.
 const CACHE_SCHEMA_VERSION: u32 = 16;
 
 struct CacheKey {

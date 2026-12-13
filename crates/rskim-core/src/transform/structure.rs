@@ -534,8 +534,9 @@ pub(crate) fn extract_markdown_headers(
 /// The returned `Vec<usize>` is a per-output-line source line map: each entry is the
 /// 1-indexed source line number of the corresponding output line. Multi-line headers
 /// (setext headings have 2 lines) get consecutive source line numbers from the header's
-/// start line. The blank separator line after each header (except the last) gets 0,
-/// so the map has exactly one entry per output line.
+/// start line. A header text that ends in a line end, except the last, is followed by
+/// a blank separator line; that line gets 0. So the map has exactly one entry per
+/// output line.
 ///
 /// # Design Decision (AC-18)
 /// Previously this function used an identity map `(1..=line_count).collect()`, which

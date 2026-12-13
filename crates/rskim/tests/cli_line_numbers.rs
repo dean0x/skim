@@ -1491,6 +1491,17 @@ fn markdown_many_sections() -> (String, Vec<usize>) {
     (source, header_lines)
 }
 
+/// The hidden-line count of a Markdown elision marker line, or `None` when the
+/// line is not one.
+fn marker_count(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("<!-- ... (")?;
+    let (num, tail) = rest.split_once(' ')?;
+    if !(tail.starts_with("lines truncated)") || tail.starts_with("line truncated)")) {
+        return None;
+    }
+    num.parse().ok()
+}
+
 /// Check a `-n` view against its source. A line with a `N\t` prefix must
 /// show source line N. Any other line must be blank or an elision marker.
 /// Return the numbers in output order.
@@ -1509,7 +1520,7 @@ fn numbers_fit_source(stdout: &str, source: &str) -> Vec<usize> {
                 numbers.push(n);
             }
             _ => assert!(
-                line.is_empty() || line.contains("..."),
+                line.is_empty() || marker_count(line).is_some(),
                 "unnumbered line is neither blank nor a marker: {line:?}; full output:\n{stdout}"
             ),
         }
@@ -1549,18 +1560,32 @@ fn test_line_numbers_markdown_max_lines_numbers_fit_source() {
     let (source, header_lines) = markdown_many_sections();
     std::fs::write(&file, &source).unwrap();
 
-    for max in ["4", "7", "90"] {
+    for max in [4usize, 7, 90] {
         let output = skim_cmd()
             .arg(file.to_str().unwrap())
             .arg("-n")
             .arg("--mode=structure")
             .arg("--max-lines")
-            .arg(max)
+            .arg(max.to_string())
             .arg("--no-cache")
             .output()
             .unwrap();
         assert!(output.status.success(), "--max-lines {max}");
         let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.lines().count() <= max,
+            "--max-lines {max}: too many lines:\n{stdout}"
+        );
+        let markers: Vec<usize> = stdout.lines().filter_map(marker_count).collect();
+        if !markers.is_empty() {
+            // Each source line is a shown header or counted in a marker.
+            let shown = stdout.lines().filter(|l| l.contains('\t')).count();
+            assert_eq!(
+                markers.iter().sum::<usize>() + shown,
+                source.lines().count(),
+                "--max-lines {max}: markers and shown lines must cover the file:\n{stdout}"
+            );
+        }
         let numbers = numbers_fit_source(&stdout, &source);
         assert!(!numbers.is_empty(), "--max-lines {max}: no numbered line");
         assert!(
