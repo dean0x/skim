@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.9.1] - 2026-12-14
+
 ### Fixed
 
 - `skim -n` on a Markdown file in structure, signatures or types mode puts each source line number on its own heading line (#717). The blank lines between headings have no number. Before, each heading moved the later numbers one more line up, and the last headings had no number.
