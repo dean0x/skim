@@ -318,7 +318,9 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v14: a step-down serves types over signatures when types keeps more
 /// declarations (#683).
 /// v15: signatures and types modes keep export on TypeScript and JavaScript declarations (#693).
-const CACHE_SCHEMA_VERSION: u32 = 15;
+/// v16: Markdown structure, signatures and types views give each blank separator
+/// line its own line-map entry, so `-n` numbers and line-limit markers change (#717).
+const CACHE_SCHEMA_VERSION: u32 = 16;
 
 struct CacheKey {
     hash: String,
@@ -1168,8 +1170,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 15,
-            "Signatures and types views that keep export require cache schema 15"
+            CACHE_SCHEMA_VERSION, 16,
+            "Markdown views with separator line-map entries require cache schema 16"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

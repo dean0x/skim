@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `skim -n` on a Markdown file in structure, signatures or types mode puts each source line number on its own heading line (#717). The blank lines between headings have no number. Before, each number after the first was one line early, and the last headings had no number. With `--max-lines` or `--last-lines`, the elision markers now count the hidden source lines correctly. The output without `-n` and without a line limit does not change. Cache entries from 3.9.0 miss one time.
+
 ## [3.9.0] - 2026-12-13
 
 ### Added

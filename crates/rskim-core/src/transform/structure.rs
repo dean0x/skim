@@ -534,7 +534,8 @@ pub(crate) fn extract_markdown_headers(
 /// The returned `Vec<usize>` is a per-output-line source line map: each entry is the
 /// 1-indexed source line number of the corresponding output line. Multi-line headers
 /// (setext headings have 2 lines) get consecutive source line numbers from the header's
-/// start line.
+/// start line. The blank separator line after each header (except the last) gets 0,
+/// so the map has exactly one entry per output line.
 ///
 /// # Design Decision (AC-18)
 /// Previously this function used an identity map `(1..=line_count).collect()`, which
@@ -555,19 +556,24 @@ pub(crate) fn extract_markdown_headers_with_spans(
     }
 
     // Build text, spans, and source line map
-    let mut spans = Vec::with_capacity(headings.len());
+    let heading_count = headings.len();
+    let mut spans = Vec::with_capacity(heading_count);
     let mut source_line_map: Vec<usize> = Vec::new();
     let mut current_output_line = 0;
 
     let texts: Vec<&str> = headings
         .into_iter()
+        .enumerate()
         .map(
-            |Heading {
-                 text,
-                 kind,
-                 start_row,
-                 ..
-             }| {
+            |(
+                idx,
+                Heading {
+                    text,
+                    kind,
+                    start_row,
+                    ..
+                },
+            )| {
                 let source_start_line = start_row + 1;
                 let line_count = text.lines().count().max(1);
                 // ADR-011 source-space marker counts: the header text is verbatim
@@ -586,12 +592,28 @@ pub(crate) fn extract_markdown_headers_with_spans(
                     source_line_map.push(source_start_line + i);
                 }
                 current_output_line += line_count;
+                // A heading node keeps its own line end, and the join below adds
+                // one more. So each heading that ends in a line end and is not
+                // the last is followed by a blank output line. That line has no
+                // source line: map it to 0 (no number) and step past it, as types
+                // mode does for its separators. Without this, every later map
+                // entry and span sits one output line early per heading (#717).
+                if idx + 1 < heading_count && text.ends_with('\n') {
+                    source_line_map.push(0);
+                    current_output_line += 1;
+                }
                 text
             },
         )
         .collect();
 
-    Ok((texts.join("\n"), spans, source_line_map))
+    let joined = texts.join("\n");
+    debug_assert_eq!(
+        joined.lines().count(),
+        source_line_map.len(),
+        "markdown line map must have one entry per output line"
+    );
+    Ok((joined, spans, source_line_map))
 }
 
 // ============================================================================
@@ -911,6 +933,42 @@ mod markdown_line_map_tests {
         line_map
     }
 
+    /// Parse markdown and return the extracted text with its line map.
+    fn parse_and_extract(source: &str) -> (String, Vec<usize>) {
+        let mut parser = Parser::new(Language::Markdown).unwrap();
+        let tree = parser.parse(source).unwrap();
+        let (text, _spans, line_map) =
+            extract_markdown_headers_with_spans(source, &tree, 1, 6).unwrap();
+        (text, line_map)
+    }
+
+    /// The map must have one entry per output line. An entry of 0 must sit on a
+    /// blank line. Any other entry must name the source line whose text equals
+    /// the output line.
+    fn assert_line_map_fits_output(source: &str, text: &str, line_map: &[usize]) {
+        let source_lines: Vec<&str> = source.lines().collect();
+        let output_lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            output_lines.len(),
+            line_map.len(),
+            "one map entry per output line; text {text:?}, map {line_map:?}"
+        );
+        for (out, &src) in output_lines.iter().zip(line_map) {
+            if src == 0 {
+                assert!(
+                    out.is_empty(),
+                    "0 on a non-blank line {out:?}: {line_map:?}"
+                );
+            } else {
+                assert_eq!(
+                    source_lines.get(src - 1).copied(),
+                    Some(*out),
+                    "output line {out:?} mapped to source line {src}: {line_map:?}"
+                );
+            }
+        }
+    }
+
     /// Headers at non-contiguous source lines: the returned line map must
     /// contain actual 1-indexed source line numbers in document order.
     ///
@@ -925,82 +983,88 @@ mod markdown_line_map_tests {
     ///   8: ""
     ///   9: "### Sub"
     ///
-    /// After the document-order sort, the line map is [1, 5, 9].
+    /// After the document-order sort, the output is the three headers with one
+    /// blank separator line between each pair, and the line map is
+    /// [1, 0, 5, 0, 9]: each header line carries its own source line, and each
+    /// separator carries 0 (no number).
     ///
-    /// KEY: each map[i] must equal the source row of that header node (tree-sitter
-    /// `node.start_position().row + 1`) AND they must ascend (document order).
-    /// A broken sequential-output-position implementation would yield [1, 2, 3]
-    /// (no entry would equal 5 or 9).
+    /// KEY: each header's entry must equal the source row of that header node
+    /// (tree-sitter `node.start_position().row + 1`) AND it must sit at the
+    /// header's own output line. A map with one entry per header ([1, 5, 9])
+    /// puts 5 on the first separator line (#717).
     #[test]
     fn test_markdown_line_map_non_contiguous_headers() {
         let source = "# Title\n\nSome text.\n\n## Section\n\nMore text.\n\n### Sub\n";
-        let line_map = parse_and_extract_line_map(source);
+        let (text, line_map) = parse_and_extract(source);
 
-        assert_eq!(
-            line_map.len(),
-            3,
-            "expected 3 output lines (one per header), got {:?}",
-            line_map
-        );
+        assert_eq!(text, "# Title\n\n## Section\n\n### Sub\n");
+        assert_eq!(line_map, vec![1, 0, 5, 0, 9]);
+        assert_line_map_fits_output(source, &text, &line_map);
+    }
 
-        // All three values must be real source lines (1, 5, 9), not positions (1, 2, 3).
-        // After the document-order sort, the line map is already ascending [1, 5, 9].
-        assert_eq!(
-            line_map,
-            vec![1, 5, 9],
-            "line map must be [1, 5, 9] in document order, got {:?}",
-            line_map
-        );
+    /// Five headers far apart, as in the #717 report: every header line must
+    /// carry its own source line, every separator 0, and the map must have one
+    /// entry per output line (no header left without a number).
+    #[test]
+    fn test_markdown_line_map_many_headers_each_on_own_line() {
+        let mut source = String::new();
+        let mut expected_header_lines = Vec::new();
+        for (i, name) in ["# One", "## Two", "## Three", "### Four", "## Five"]
+            .iter()
+            .enumerate()
+        {
+            expected_header_lines.push(source.lines().count() + 1);
+            source.push_str(name);
+            source.push_str("\n\n");
+            for j in 0..(3 + i * 4) {
+                source.push_str(&format!("body {i} {j}\n"));
+            }
+            source.push('\n');
+        }
 
-        // Verify no map entry equals a sequential output position (1, 2, 3).
-        // If the implementation incorrectly uses output-position indexing, all three
-        // entries would be 1, 2, or 3. Source line 9 cannot equal any of those.
-        assert!(
-            line_map.contains(&9),
-            "### Sub is at source line 9 — must appear in line map, got {:?}",
-            line_map
-        );
-        assert!(
-            line_map.contains(&5),
-            "## Section is at source line 5 — must appear in line map, got {:?}",
-            line_map
-        );
-        assert!(
-            line_map.contains(&1),
-            "# Title is at source line 1 — must appear in line map, got {:?}",
-            line_map
-        );
+        let (text, line_map) = parse_and_extract(&source);
+        assert_line_map_fits_output(&source, &text, &line_map);
+        let numbered: Vec<usize> = line_map.iter().copied().filter(|&l| l != 0).collect();
+        assert_eq!(numbered, expected_header_lines);
+    }
+
+    /// A setext header spans two source lines (text + underline); both output
+    /// lines carry consecutive source lines, and the separator after it is 0.
+    #[test]
+    fn test_markdown_line_map_setext_then_atx() {
+        let source = "Title\n=====\n\nText.\n\n## Next\n\nMore.\n";
+        let (text, line_map) = parse_and_extract(source);
+
+        assert_eq!(text, "Title\n=====\n\n## Next\n");
+        assert_eq!(line_map, vec![1, 2, 0, 6]);
+        assert_line_map_fits_output(source, &text, &line_map);
+    }
+
+    /// The last header of a file with no final line end: no separator is
+    /// added after it, and the map still fits the output.
+    #[test]
+    fn test_markdown_line_map_last_header_without_line_end() {
+        let source = "# A\n\ntext\n\n## B";
+        let (text, line_map) = parse_and_extract(source);
+
+        assert_eq!(text, "# A\n\n## B");
+        assert_eq!(line_map, vec![1, 0, 5]);
+        assert_line_map_fits_output(source, &text, &line_map);
     }
 
     /// Source with headers on consecutive lines (no interleaved prose).
-    /// After the document-order sort, the map must be [1, 2, 3] — ascending
-    /// source lines, matching visual top-to-bottom reading order.
-    ///
-    /// The key invariant: map[0] == 1 (# H1 is first), map[2] == 3 (### H3 is last).
+    /// The output still puts a blank separator between the headers, so the
+    /// map must be [1, 0, 2, 0, 3] — ascending source lines on the header
+    /// lines, matching visual top-to-bottom reading order, and 0 on each
+    /// separator.
     #[test]
     fn test_markdown_line_map_consecutive_headers() {
         let source = "# H1\n## H2\n### H3\n";
-        let line_map = parse_and_extract_line_map(source);
+        let (text, line_map) = parse_and_extract(source);
 
-        assert_eq!(line_map.len(), 3, "expected 3 headers, got {:?}", line_map);
-
-        // Document order: # H1 (source line 1) must come first.
-        assert_eq!(
-            line_map[0], 1,
-            "# H1 is at source line 1 and must be first after document-order sort, \
-             got line_map[0] = {}",
-            line_map[0]
-        );
-        assert_eq!(
-            line_map[1], 2,
-            "## H2 is at source line 2, got {}",
-            line_map[1]
-        );
-        assert_eq!(
-            line_map[2], 3,
-            "### H3 is at source line 3, got {}",
-            line_map[2]
-        );
+        assert_eq!(text, "# H1\n\n## H2\n\n### H3\n");
+        assert_eq!(line_map, vec![1, 0, 2, 0, 3]);
+        assert_line_map_fits_output(source, &text, &line_map);
     }
 
     /// Headers in document (top-to-bottom) order: the extracted text must list
@@ -1052,25 +1116,11 @@ mod markdown_line_map_tests {
             "Delta (pos {pos_delta}) must precede Epsilon (pos {pos_epsilon}) in: {text}"
         );
 
-        // Line map must strictly ascend (document order invariant)
-        assert_eq!(
-            line_map.len(),
-            5,
-            "expected 5 entries in line_map: {:?}",
-            line_map
-        );
-        for i in 1..line_map.len() {
-            assert!(
-                line_map[i] > line_map[i - 1],
-                "line_map must be strictly ascending but line_map[{}]={} >= line_map[{}]={}, \
-                 full map: {:?}",
-                i,
-                line_map[i],
-                i - 1,
-                line_map[i - 1],
-                line_map
-            );
-        }
+        // Header entries must strictly ascend (document order invariant);
+        // the 0 entries are the blank separators between headers.
+        assert_line_map_fits_output(source, &text, &line_map);
+        let numbered: Vec<usize> = line_map.iter().copied().filter(|&l| l != 0).collect();
+        assert_eq!(numbered, vec![1, 2, 3, 4, 5]);
     }
 
     /// A markdown document with a single header deep in the file must map to
