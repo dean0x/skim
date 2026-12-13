@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The partners line of the `skim heatmap <file>` card is now `partners, tests first (confidence, shared commits):`. `skim heatmap --help` has a new CONFIDENCE section that defines the weighted confidence.
 
+### Fixed
+
+- `skim heatmap --diff` no longer says "not found in git history" for a file that an exclude filter leaves out (#713). A file left out by the default excludes, for example `CHANGELOG.md`, gets its own warning with the `--no-exclude` remedy. A file left out by `--exclude` gets its own warning too.
+
 ## [3.8.0] - 2026-12-11
 
 ### Changed

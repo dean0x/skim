@@ -102,6 +102,8 @@ Tests are in the "mixed" and "each single card error" groups of `tests/cli_heatm
 
 **KB-INV-9.** A path with default excludes (for example a lock file or `CHANGELOG.md`) still gives a card when the reader names it. Only `--exclude` removes it. A card of a file outside the window prints "not in history window".
 
+**KB-INV-12.** `--diff` does not keep default-excluded files, unlike a card. `warn_missing_targets` in `mod.rs` gives each absent `--diff` file one reason: "left out by the default excludes" (with the `--no-exclude` remedy), "left out by --exclude", or "not found in git history". It asks `Excludes::excluded_by` first, so "not found in git history" means a true miss only (#713). Each reason is one counted warning. Tests: `test_warn_missing_targets_gives_one_warning_per_reason` in `mod.rs` and `test_heatmap_diff_names_a_default_excluded_changelog_and_no_exclude_counts_it` in `cli_heatmap.rs`.
+
 **KB-INV-10.** `card_source` runs before `--diff` and the window code. With `GIT_DIR` or `GIT_WORK_TREE` set, or a cwd that is not UTF-8, the cwd repository is the only one.
 
 **KB-INV-11.** Stop lines for a failed `git log` call and for a root check carry the first line of Git stderr only. A longer text from Git stays out of the terminal.

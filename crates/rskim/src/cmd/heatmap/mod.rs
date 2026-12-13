@@ -937,7 +937,7 @@ fn run_with_source(
     let cards = match &config.targets {
         FileTargets::All => None,
         FileTargets::Diff(files) => {
-            warn_missing_targets(&mut result, files, &at_head.dropped);
+            warn_missing_targets(&mut result, files, &at_head.dropped, &excludes);
             apply_file_scope(&mut result, files, &module_roots);
             None
         }
@@ -1161,33 +1161,75 @@ fn keep_at_head(
     (result, at_head)
 }
 
-/// Add one warning for the `--diff` files that are not in the window's
-/// history. It counts each missing file once and names the first
+/// Add the warnings for the `--diff` files that are not in the result.
+///
+/// A file can be absent for two reasons, and each gets its own warning:
+/// an exclude filter left it out (#713), or the window's history has no
+/// commit for it. A default exclude gets the `--no-exclude` remedy, a
+/// user `--exclude` gets none (the reader typed it). Only a true miss is
+/// "not found in git history", so the text never calls a file with
+/// history new.
+///
+/// Each warning counts its files once and names the first
 /// [`WARNING_NAMES`] in argument order (a set order would change
-/// between runs). A large diff thus adds one warning, not one per file.
-fn warn_missing_targets(result: &mut HeatmapResult, files: &[String], dropped: &HashSet<String>) {
+/// between runs). A large diff thus adds at most three warnings, not one
+/// per file.
+fn warn_missing_targets(
+    result: &mut HeatmapResult,
+    files: &[String],
+    dropped: &HashSet<String>,
+    excludes: &Excludes,
+) {
     let result_paths: HashSet<&str> = result.files.iter().map(|f| f.path.as_str()).collect();
     let mut seen: HashSet<&str> = HashSet::new();
-    let missing: Vec<&str> = files
-        .iter()
-        .map(String::as_str)
-        .filter(|target| {
-            !result_paths.contains(target) && !dropped.contains(*target) && seen.insert(target)
-        })
-        .collect();
-    let warning = match missing.as_slice() {
-        [] => return,
-        [only] => format!(
-            "targeted file {} not found in git history",
-            warning_name(only)
+    let mut missing: Vec<&str> = Vec::new();
+    let mut by_default: Vec<&str> = Vec::new();
+    let mut by_user: Vec<&str> = Vec::new();
+    for target in files.iter().map(String::as_str) {
+        if result_paths.contains(target) || dropped.contains(target) || !seen.insert(target) {
+            continue;
+        }
+        match excludes.excluded_by(target) {
+            None => missing.push(target),
+            Some(ExcludeReason::Default) => by_default.push(target),
+            Some(ExcludeReason::User) => by_user.push(target),
+        }
+    }
+    let warnings = [
+        targets_warning(&missing, "not found in git history", None),
+        targets_warning(
+            &by_default,
+            "left out by the default excludes",
+            Some(["--no-exclude keeps it", "--no-exclude keeps them"]),
         ),
-        _ => format!(
-            "{} targeted files not found in git history: {}",
-            missing.len(),
-            named_paths(&missing)
+        targets_warning(&by_user, "left out by --exclude", None),
+    ];
+    result.warnings.extend(warnings.into_iter().flatten());
+}
+
+/// One counted warning for the `--diff` targets in `names`, or `None` when
+/// there are none. `remedy` holds the singular and the plural form of an
+/// optional hint, printed in parentheses at the end.
+fn targets_warning(names: &[&str], what: &str, remedy: Option<[&str; 2]>) -> Option<String> {
+    let (body, remedy) = match (names, remedy) {
+        ([], _) => return None,
+        ([only], remedy) => (
+            format!("targeted file {} {what}", warning_name(only)),
+            remedy.map(|[one, _]| one),
+        ),
+        (_, remedy) => (
+            format!(
+                "{} targeted files {what}: {}",
+                names.len(),
+                named_paths(names)
+            ),
+            remedy.map(|[_, many]| many),
         ),
     };
-    result.warnings.push(warning);
+    Some(match remedy {
+        Some(remedy) => format!("{body} ({remedy})"),
+        None => body,
+    })
 }
 
 /// Scope the view to file cards and name only shown targets in the coupling warning.
@@ -1615,10 +1657,81 @@ mod tests {
             &mut result,
             &["nonexistent.rs".to_string()],
             &HashSet::new(),
+            &default_excludes(),
         );
         assert_eq!(
             result.warnings,
             ["targeted file 'nonexistent.rs' not found in git history"]
+        );
+    }
+
+    /// No exclude pattern: every absent target is a history miss.
+    fn no_excludes() -> Excludes {
+        Excludes::new(true, &[]).expect("empty exclude sets")
+    }
+
+    /// The default patterns only, as a run without `--exclude` has.
+    fn default_excludes() -> Excludes {
+        Excludes::new(false, &[]).expect("the default patterns compile")
+    }
+
+    #[test]
+    fn test_warn_missing_targets_names_a_default_excluded_file_with_the_remedy() {
+        let mut result = make_test_result();
+        result.warnings.clear();
+        warn_missing_targets(
+            &mut result,
+            &["CHANGELOG.md".to_string()],
+            &HashSet::new(),
+            &default_excludes(),
+        );
+        assert_eq!(
+            result.warnings,
+            [
+                "targeted file 'CHANGELOG.md' left out by the default excludes \
+              (--no-exclude keeps it)"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_warn_missing_targets_gives_one_warning_per_reason() {
+        let user = globset::Glob::new("gen/*.rs").expect("valid glob");
+        let excludes = Excludes::new(false, &[user]).expect("patterns compile");
+        let targets: Vec<String> = [
+            "Cargo.lock",
+            "new.rs",
+            "gen/a.rs",
+            "docs/CHANGELOG.md",
+            "gen/b.rs",
+            "Cargo.lock",
+        ]
+        .iter()
+        .map(|n| (*n).to_string())
+        .collect();
+        let mut result = make_test_result();
+        result.warnings.clear();
+        warn_missing_targets(&mut result, &targets, &HashSet::new(), &excludes);
+        assert_eq!(
+            result.warnings,
+            [
+                "targeted file 'new.rs' not found in git history",
+                "2 targeted files left out by the default excludes: \
+                 'Cargo.lock', 'docs/CHANGELOG.md' (--no-exclude keeps them)",
+                "2 targeted files left out by --exclude: 'gen/a.rs', 'gen/b.rs'",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_warn_missing_targets_with_no_exclude_calls_every_absent_file_missing() {
+        let targets = ["CHANGELOG.md".to_string(), "Cargo.lock".to_string()];
+        let mut result = make_test_result();
+        result.warnings.clear();
+        warn_missing_targets(&mut result, &targets, &HashSet::new(), &no_excludes());
+        assert_eq!(
+            result.warnings,
+            ["2 targeted files not found in git history: 'CHANGELOG.md', 'Cargo.lock'"]
         );
     }
 
@@ -1635,7 +1748,7 @@ mod tests {
         let targets: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
         let mut result = make_test_result();
         result.warnings.clear();
-        warn_missing_targets(&mut result, &targets, &HashSet::new());
+        warn_missing_targets(&mut result, &targets, &HashSet::new(), &no_excludes());
         assert_eq!(
             result.warnings,
             ["5 targeted files not found in git history: 'z�.rs', 'a.rs', 'm.rs' and 2 more"]
@@ -1647,7 +1760,7 @@ mod tests {
         let targets = ["x.rs".to_string(), "y.rs".to_string(), "x.rs".to_string()];
         let mut result = make_test_result();
         result.warnings.clear();
-        warn_missing_targets(&mut result, &targets, &HashSet::new());
+        warn_missing_targets(&mut result, &targets, &HashSet::new(), &no_excludes());
         assert_eq!(
             result.warnings,
             ["2 targeted files not found in git history: 'x.rs', 'y.rs'"]
@@ -1659,7 +1772,7 @@ mod tests {
         let mut result = make_test_result();
         result.warnings.clear();
         let present: Vec<String> = result.files.iter().map(|f| f.path.clone()).collect();
-        warn_missing_targets(&mut result, &present, &HashSet::new());
+        warn_missing_targets(&mut result, &present, &HashSet::new(), &no_excludes());
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     }
 
@@ -2565,7 +2678,12 @@ mod tests {
             p.warnings,
             &p.module_roots,
         );
-        warn_missing_targets(&mut result, &["gone.rs".to_string()], &HashSet::new());
+        warn_missing_targets(
+            &mut result,
+            &["gone.rs".to_string()],
+            &HashSet::new(),
+            &no_excludes(),
+        );
 
         assert_eq!(
             result
