@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.9.0] - 2026-12-13
+
 ### Added
 
 - `skim graph impact NAME` lists calls, references and imports by name (#659). Two symbols with the same name both count. Only callable holders start the next hop. A reference or import cap does not discard calls.
@@ -18,9 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The partners line of the `skim heatmap <file>` card is now `partners, tests first (confidence, shared commits):`. `skim heatmap --help` has a new CONFIDENCE section that defines the weighted confidence.
+- The guidance that `skim init` writes into agent instruction files names `skim graph callers`, `skim graph impact` and `skim graph path` (#712). It tells the agent to use `skim search` for the definition or callers of a name and for the file of a concept. It tells the agent to use `rg` for exact line or file lists. The guidance is 15 lines shorter.
 
 ### Fixed
 
+- `skim -h` and `skim --help` now say that `--symbol NAME` on a Markdown file prints the section with the heading NAME (#712). Before, the long help said that `--symbol` is not available for Markdown.
 - `skim heatmap --diff` no longer says "not found in git history" for a file that an exclude filter leaves out (#713). A file left out by the default excludes, for example `CHANGELOG.md`, gets its own warning that names `--no-exclude`. A file left out by `--exclude` gets its own warning too.
 
 ## [3.8.0] - 2026-12-11
