@@ -362,7 +362,17 @@ pub(crate) fn truncate_to_lines<F: FnOnce() -> usize>(
         // we need ≥2 remaining slots: at least 1 for content and 1 for the trailing
         // marker.  Fold when remaining_after_gap <= 1 (0 or 1 slot left).
         let remaining_after_gap = max_lines.saturating_sub(result_lines.len() + 1);
-        if start > last_end && last_end > 0 {
+        // A transformed gap that hides no SOURCE line is a synthetic separator
+        // (types mode's `\n\n`, the blank line between Markdown headers): one
+        // output line that belongs to no line of the user's file. It gets no
+        // marker, so it must not reach the fold either -- the fold would trade
+        // a span that fits for a marker that counts only that span (#717).
+        // This is the same `omitted > 0` gate that `count_markers` applies.
+        let gap_omitted = match source_ranges.as_ref() {
+            Some(ranges) => ranges[idx].start.saturating_sub(last_source_end),
+            None => start.saturating_sub(last_end),
+        };
+        if start > last_end && last_end > 0 && gap_omitted > 0 {
             if remaining_after_gap <= 1 {
                 // Fold: a single marker covers the gap AND the full span content.
                 let omitted = match source_ranges.as_ref() {
@@ -385,17 +395,9 @@ pub(crate) fn truncate_to_lines<F: FnOnce() -> usize>(
                 }
                 continue; // skip content-addition loop for this span
             }
-            let omitted = match source_ranges.as_ref() {
-                Some(ranges) => ranges[idx].start.saturating_sub(last_source_end),
-                None => start.saturating_sub(last_end),
-            };
-            // A transformed gap that hides no SOURCE line is types mode's
-            // synthetic `\n\n` separator: one output line that belongs to no line
-            // of the user's file. Emitting `(0 lines truncated)` for it spends a
-            // budget line on a claim of nothing -- see the leading-marker note.
-            if omitted > 0 {
-                result_lines.push(Cow::Owned(make_marker(omitted)));
-            }
+            // `gap_omitted > 0` holds here (the branch gate), so this marker
+            // never claims `(0 lines truncated)` -- see the leading-marker note.
+            result_lines.push(Cow::Owned(make_marker(gap_omitted)));
         }
 
         // Add lines from this span. Reserve 1 slot for the trailing marker so that

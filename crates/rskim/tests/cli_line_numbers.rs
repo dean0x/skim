@@ -1459,3 +1459,142 @@ fn test_line_numbers_last_lines_full_mode_duplicate_lines() {
         lines[2]
     );
 }
+
+// ============================================================================
+// #717: Markdown header views put each number on its own header line
+// ============================================================================
+
+/// A Markdown file with eight headers far apart, as in the #717 report.
+/// Returns the source and the 1-based source line of each header.
+fn markdown_many_sections() -> (String, Vec<usize>) {
+    let mut source = String::new();
+    let mut header_lines = Vec::new();
+    let names = [
+        "# Title",
+        "## One",
+        "## Two",
+        "### Two A",
+        "## Three",
+        "## Four",
+        "## Five",
+        "## Six",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        header_lines.push(source.lines().count() + 1);
+        source.push_str(name);
+        source.push_str("\n\n");
+        for j in 0..(2 + i * 3) {
+            source.push_str(&format!("Body text {i}.{j}.\n"));
+        }
+        source.push('\n');
+    }
+    (source, header_lines)
+}
+
+/// The hidden-line count of a Markdown elision marker line, or `None` when the
+/// line is not one.
+fn marker_count(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("<!-- ... (")?;
+    let (num, tail) = rest.split_once(' ')?;
+    if !(tail.starts_with("lines truncated)") || tail.starts_with("line truncated)")) {
+        return None;
+    }
+    num.parse().ok()
+}
+
+/// Check a `-n` view against its source. A line with a `N\t` prefix must
+/// show source line N. Any other line must be blank or an elision marker.
+/// Return the numbers in output order.
+fn numbers_fit_source(stdout: &str, source: &str) -> Vec<usize> {
+    let source_lines: Vec<&str> = source.lines().collect();
+    let mut numbers = Vec::new();
+    for line in stdout.lines() {
+        match line.split_once('\t') {
+            Some((num, text)) if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) => {
+                let n: usize = num.parse().unwrap();
+                assert_eq!(
+                    source_lines.get(n - 1).copied(),
+                    Some(text),
+                    "line {line:?} names source line {n}; full output:\n{stdout}"
+                );
+                numbers.push(n);
+            }
+            _ => assert!(
+                line.is_empty() || marker_count(line).is_some(),
+                "unnumbered line is neither blank nor a marker: {line:?}; full output:\n{stdout}"
+            ),
+        }
+    }
+    numbers
+}
+
+#[test]
+fn test_line_numbers_markdown_each_header_on_its_own_line() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("doc.md");
+    let (source, header_lines) = markdown_many_sections();
+    std::fs::write(&file, &source).unwrap();
+
+    for mode in ["structure", "signatures", "types"] {
+        let output = skim_cmd()
+            .arg(file.to_str().unwrap())
+            .arg("-n")
+            .arg(format!("--mode={mode}"))
+            .arg("--no-cache")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mode {mode}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            numbers_fit_source(&stdout, &source),
+            header_lines,
+            "mode {mode}: every header must carry its own source line"
+        );
+    }
+}
+
+#[test]
+fn test_line_numbers_markdown_max_lines_numbers_fit_source() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("doc.md");
+    let (source, header_lines) = markdown_many_sections();
+    std::fs::write(&file, &source).unwrap();
+
+    for max in [4usize, 7, 90] {
+        let output = skim_cmd()
+            .arg(file.to_str().unwrap())
+            .arg("-n")
+            .arg("--mode=structure")
+            .arg("--max-lines")
+            .arg(max.to_string())
+            .arg("--no-cache")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "--max-lines {max}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.lines().count() <= max,
+            "--max-lines {max}: too many lines:\n{stdout}"
+        );
+        let markers: Vec<usize> = stdout.lines().filter_map(marker_count).collect();
+        if !markers.is_empty() {
+            // Each source line is a shown header or counted in a marker.
+            let shown = stdout.lines().filter(|l| l.contains('\t')).count();
+            assert_eq!(
+                markers.iter().sum::<usize>() + shown,
+                source.lines().count(),
+                "--max-lines {max}: markers and shown lines must cover the file:\n{stdout}"
+            );
+        }
+        let numbers = numbers_fit_source(&stdout, &source);
+        assert!(!numbers.is_empty(), "--max-lines {max}: no numbered line");
+        assert!(
+            numbers.iter().all(|n| header_lines.contains(n)),
+            "--max-lines {max}: a number is not a header line: {numbers:?}"
+        );
+        assert!(
+            numbers.windows(2).all(|w| w[0] < w[1]),
+            "--max-lines {max}: numbers must ascend: {numbers:?}"
+        );
+    }
+}

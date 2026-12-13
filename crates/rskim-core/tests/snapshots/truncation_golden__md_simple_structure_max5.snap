@@ -3,7 +3,6 @@ source: crates/rskim-core/tests/truncation_golden.rs
 expression: "snap(MD_SIMPLE, Language::Markdown,\nTransformConfig::with_mode(Mode::Structure).with_max_lines(5))"
 ---
 # Main Title
-
+<!-- ... (3 lines truncated) -->
 ## Section One
-
-<!-- ... (12 lines truncated) -->
+<!-- ... (32 lines truncated) -->

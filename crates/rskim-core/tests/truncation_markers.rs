@@ -1014,15 +1014,11 @@ fn types_max_lines_never_claims_zero_lines_truncated() {
 /// # Why it is tracked and not yet fixed
 ///
 /// Firing the gap marker on a SOURCE gap that the transformed cursor cannot see is
-/// the right fix, and it is not landable in isolation: `extract_markdown_headers_with_spans`
-/// builds spans that are contiguous in exactly the same way AND understate their
-/// rendered output (each header text carries a trailing newline, so 6 headers
-/// render 13 output lines while their spans claim 8 -- see the
-/// `md_simple_structure_max5` entry in `ACCOUNTING_EXCLUSIONS`). Under the source
-/// gap predicate, `md_simple_structure_max5` fires three new gap markers and its
-/// view collapses to one header, one blank line and two markers inside the same
-/// 5-line budget. The markdown producer has to be repaired first; the two defects
-/// share one code path but not one root cause.
+/// the right fix. It changes which signatures fit in every signatures view with a
+/// line limit, so it needs its own change and its own golden updates. The
+/// Markdown producer does not block it: each blank separator between Markdown
+/// headers has its own output line outside every span, so Markdown spans are not
+/// contiguous.
 #[test]
 fn signatures_max_lines_undisclosed_source_lines_are_pinned() {
     // source_line_count - (markers + emitted), as measured today.
@@ -1079,6 +1075,11 @@ const RUST_COMMENTS: &str = include_str!("../../../tests/fixtures/rust/comments.
 const PYTHON_COMMENTS: &str = include_str!("../../../tests/fixtures/python/comments.py");
 const GO_COMMENTS: &str = include_str!("../../../tests/fixtures/go/comments.go");
 const TS_COMMENTS: &str = include_str!("../../../tests/fixtures/typescript/comments.ts");
+/// Three Markdown headers on adjacent source lines, then a body (10 lines).
+/// The blank separators between the headers hide no source line, so they must
+/// not produce a gap marker or a fold (#717). No golden covers this source.
+const MD_ADJACENT: &str =
+    "# A\n## B\n### C\n\nBody 1.\nBody 2.\nBody 3.\nBody 4.\nBody 5.\nBody 6.\n";
 
 struct StructureCase {
     /// Matches the truncation_golden snapshot name, so a failure here points
@@ -1165,6 +1166,24 @@ const STRUCTURE_CASES: &[StructureCase] = &[
         language: Language::Markdown,
         max_lines: 5,
     },
+    StructureCase {
+        name: "md_adjacent_structure_max2",
+        source: MD_ADJACENT,
+        language: Language::Markdown,
+        max_lines: 2,
+    },
+    StructureCase {
+        name: "md_adjacent_structure_max3",
+        source: MD_ADJACENT,
+        language: Language::Markdown,
+        max_lines: 3,
+    },
+    StructureCase {
+        name: "md_adjacent_structure_max4",
+        source: MD_ADJACENT,
+        language: Language::Markdown,
+        max_lines: 4,
+    },
 ];
 
 /// Cells that do NOT yet satisfy the identity, each with its cause and the exact
@@ -1173,9 +1192,9 @@ const STRUCTURE_CASES: &[StructureCase] = &[
 /// This is deliberately an explicit, named list rather than a tolerance band: a
 /// tolerance would also swallow the next regression. Each entry is pinned by
 /// `structure_accounting_exclusions_still_fail_by_documented_amount` below, so
-/// when either defect is fixed THAT test fails and forces whoever fixed it to
+/// when a defect is fixed THAT test fails and forces whoever fixed it to
 /// delete the entry -- at which point the main assertion tightens over the cell
-/// automatically. Neither defect is fixable without changing which lines are
+/// automatically. No listed defect is fixable without changing which lines are
 /// shown or whether a marker appears, which is why they are tracked separately.
 struct AccountingExclusion {
     name: &'static str,
@@ -1186,15 +1205,6 @@ struct AccountingExclusion {
 
 const ACCOUNTING_EXCLUSIONS: &[AccountingExclusion] = &[
     AccountingExclusion {
-        name: "md_simple_structure_max5",
-        shortfall: 21,
-        cause: "extract_markdown_headers_with_spans understates transformed_range: each \
-                header_text carries a trailing newline, so texts.join(\"\\n\") renders 13 \
-                output lines for 6 headers whose spans claim only 8. The spans therefore \
-                claim to cover 4 headers when only 2 are on screen, and the source-space \
-                cursor runs ahead of what the reader actually sees.",
-    },
-    AccountingExclusion {
         name: "ts_simple_structure_max5",
         shortfall: 3,
         cause: "marker PRESENCE is still decided in transformed space. The last selected \
@@ -1202,6 +1212,14 @@ const ACCOUNTING_EXCLUSIONS: &[AccountingExclusion] = &[
                 and no trailing marker fires -- even though source lines 11-13 (the greet \
                 function body) are hidden. The count that would have been emitted is \
                 correct; the marker simply never fires.",
+    },
+    AccountingExclusion {
+        name: "md_adjacent_structure_max4",
+        shortfall: 7,
+        cause: "the same transformed-space trailing PRESENCE as ts_simple_structure_max5. \
+            All three headers fit, so the last selected span ends at the output's \
+            final line and no trailing marker fires -- even though source lines 4-10 \
+            (the blank line and the body after `### C`) are hidden.",
     },
 ];
 
@@ -1306,9 +1324,10 @@ fn structure_accounting_exclusions_still_fail_by_documented_amount() {
 // is NOT equivalent to it and must not be substituted for it, in either
 // direction:
 //
-//   * it passes on a wrong value -- `md_simple_structure_last10` satisfies
-//     28 + 9 == 37 while the first line it shows is source line 9, so the true
-//     count is 8. An identity-only test would have blessed the defect.
+//   * it passes on a wrong value -- a `md_simple_structure_last10` marker of
+//     28 satisfies 28 + 9 == 37 while the first line the window shows is
+//     source line 9, so the true count is 8. An identity-only test would bless
+//     that defect.
 //   * it FAILS on the right value -- `python_simple_structure_last10` correctly
 //     reports 10 above, and 10 + 9 == 19 against 21 source lines. The missing 2
 //     are lines the mode collapses INSIDE the retained window (`greet_user`'s
@@ -1429,8 +1448,10 @@ const LAST_LINES_CASES: &[LastLinesCase] = &[
         undisclosed_inside_window: 0,
     },
     // Structure output is 13 lines; the window opens on `### Subsection 1.1`,
-    // source line 9. Source lines 10-37 minus the 9 shown leave 20 undisclosed
-    // inside the window. EXCLUDED below -- the marker states 28, not 8.
+    // source line 9, so the marker states 8. The window has 9 output lines, and
+    // the identity counts each as shown: 37 - 8 - 9 = 20. Three of the 9 are
+    // blank separators that show no source line, so 23 source lines inside the
+    // window are not shown.
     LastLinesCase {
         name: "md_simple_structure_last10",
         source: MD_SIMPLE,
@@ -1454,21 +1475,7 @@ struct LastLinesExclusion {
     cause: &'static str,
 }
 
-const LAST_LINES_EXCLUSIONS: &[LastLinesExclusion] = &[LastLinesExclusion {
-    name: "md_simple_structure_last10",
-    actual_above: 28,
-    cause: "the count is resolved from the transform's line map, and markdown's is \
-            the one that cannot answer: extract_markdown_headers_with_spans sets \
-            line_count from `text.lines().count()` while each header text carries a \
-            trailing newline, so 6 headers render 13 output lines but push only 8 map \
-            entries (1 per ATX heading, 2 per setext). The window opens at output \
-            line 4, and map[4] is the FIFTH entry -- source line 29, the setext H1 -- \
-            rather than source line 9. 29-1 = 28 happens to equal the pre-fix \
-            output-space arithmetic, so this cell is byte-unchanged; it is wrong for \
-            a different reason now. Same producer defect as the \
-            `md_simple_structure_max5` entry in ACCOUNTING_EXCLUSIONS, and it must be \
-            fixed in structure.rs, not here.",
-}];
+const LAST_LINES_EXCLUSIONS: &[LastLinesExclusion] = &[];
 
 fn last_lines_accounting(case: &LastLinesCase) -> (usize, usize, usize) {
     let out = xform(
