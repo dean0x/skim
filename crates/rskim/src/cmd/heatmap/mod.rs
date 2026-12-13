@@ -380,9 +380,11 @@ fn diff_not_file_warning(root: &std::path::Path, files: &[String]) -> Option<Str
 
 /// Kinds of run warning: a shallow clone, more than one window flag, an
 /// unresolved `--last`, skipped git log data, git log output at its
-/// limit, HEAD data, commits too large to pair and `--diff` files not in
-/// the window. Each kind adds at most one line in either JSON output.
-const WARNING_KINDS: usize = 8;
+/// limit, HEAD data, commits too large to pair, and the three reasons of
+/// an absent `--diff` file (not in the window's history, left out by the
+/// default excludes, left out by `--exclude`; #713). Each kind adds at
+/// most one line in either JSON output.
+const WARNING_KINDS: usize = 10;
 
 /// True when `warnings` has at most [`WARNING_KINDS`] lines and no line
 /// twice.
@@ -1163,12 +1165,17 @@ fn keep_at_head(
 
 /// Add the warnings for the `--diff` files that are not in the result.
 ///
-/// A file can be absent for two reasons, and each gets its own warning:
-/// an exclude filter left it out (#713), or the window's history has no
-/// commit for it. A default exclude gets the `--no-exclude` remedy, a
-/// user `--exclude` gets none (the reader typed it). Only a true miss is
-/// "not found in git history", so the text never calls a file with
-/// history new.
+/// A file can be absent for three reasons, and each gets its own warning:
+/// the default excludes left it out, a user `--exclude` left it out
+/// (#713), or the window's history has no commit for it. Only a true miss
+/// is "not found in git history", so the text never calls a file with
+/// history missing.
+///
+/// The default-exclude warning names `--no-exclude` as the switch that
+/// turns the patterns off. It does not promise a row: the file can still
+/// have no commit in the window, or be deleted at HEAD, and a run with
+/// `--no-exclude` then reports that state. A user `--exclude` gets no
+/// hint, because the reader typed it.
 ///
 /// Each warning counts its files once and names the first
 /// [`WARNING_NAMES`] in argument order (a set order would change
@@ -1196,40 +1203,26 @@ fn warn_missing_targets(
         }
     }
     let warnings = [
-        targets_warning(&missing, "not found in git history", None),
-        targets_warning(
-            &by_default,
-            "left out by the default excludes",
-            Some(["--no-exclude keeps it", "--no-exclude keeps them"]),
-        ),
-        targets_warning(&by_user, "left out by --exclude", None),
+        targets_warning(&missing, "not found in git history"),
+        targets_warning(&by_default, "left out by the default excludes")
+            .map(|warning| format!("{warning} (--no-exclude turns them off)")),
+        targets_warning(&by_user, "left out by --exclude"),
     ];
     result.warnings.extend(warnings.into_iter().flatten());
 }
 
 /// One counted warning for the `--diff` targets in `names`, or `None` when
-/// there are none. `remedy` holds the singular and the plural form of an
-/// optional hint, printed in parentheses at the end.
-fn targets_warning(names: &[&str], what: &str, remedy: Option<[&str; 2]>) -> Option<String> {
-    let (body, remedy) = match (names, remedy) {
-        ([], _) => return None,
-        ([only], remedy) => (
-            format!("targeted file {} {what}", warning_name(only)),
-            remedy.map(|[one, _]| one),
-        ),
-        (_, remedy) => (
-            format!(
-                "{} targeted files {what}: {}",
-                names.len(),
-                named_paths(names)
-            ),
-            remedy.map(|[_, many]| many),
-        ),
-    };
-    Some(match remedy {
-        Some(remedy) => format!("{body} ({remedy})"),
-        None => body,
-    })
+/// there are none.
+fn targets_warning(names: &[&str], what: &str) -> Option<String> {
+    match names {
+        [] => None,
+        [only] => Some(format!("targeted file {} {what}", warning_name(only))),
+        _ => Some(format!(
+            "{} targeted files {what}: {}",
+            names.len(),
+            named_paths(names)
+        )),
+    }
 }
 
 /// Scope the view to file cards and name only shown targets in the coupling warning.
@@ -1689,36 +1682,50 @@ mod tests {
             result.warnings,
             [
                 "targeted file 'CHANGELOG.md' left out by the default excludes \
-              (--no-exclude keeps it)"
+                 (--no-exclude turns them off)"
             ]
         );
     }
 
+    /// The default patterns plus the user globs `gen/*.rs` and `Cargo.lock`
+    /// (a user glob over a default pattern).
+    fn user_and_default_excludes() -> Excludes {
+        let user =
+            ["gen/*.rs", "Cargo.lock"].map(|glob| globset::Glob::new(glob).expect("valid glob"));
+        Excludes::new(false, &user).expect("patterns compile")
+    }
+
+    /// The three reasons of an absent `--diff` file, one counted warning
+    /// each, in a fixed order. A user glob over a default pattern
+    /// (`Cargo.lock`) is a user exclude, with no hint.
     #[test]
     fn test_warn_missing_targets_gives_one_warning_per_reason() {
-        let user = globset::Glob::new("gen/*.rs").expect("valid glob");
-        let excludes = Excludes::new(false, &[user]).expect("patterns compile");
         let targets: Vec<String> = [
-            "Cargo.lock",
+            "yarn.lock",
             "new.rs",
             "gen/a.rs",
             "docs/CHANGELOG.md",
-            "gen/b.rs",
             "Cargo.lock",
+            "yarn.lock",
         ]
         .iter()
         .map(|n| (*n).to_string())
         .collect();
         let mut result = make_test_result();
         result.warnings.clear();
-        warn_missing_targets(&mut result, &targets, &HashSet::new(), &excludes);
+        warn_missing_targets(
+            &mut result,
+            &targets,
+            &HashSet::new(),
+            &user_and_default_excludes(),
+        );
         assert_eq!(
             result.warnings,
             [
                 "targeted file 'new.rs' not found in git history",
                 "2 targeted files left out by the default excludes: \
-                 'Cargo.lock', 'docs/CHANGELOG.md' (--no-exclude keeps them)",
-                "2 targeted files left out by --exclude: 'gen/a.rs', 'gen/b.rs'",
+                 'yarn.lock', 'docs/CHANGELOG.md' (--no-exclude turns them off)",
+                "2 targeted files left out by --exclude: 'gen/a.rs', 'Cargo.lock'",
             ]
         );
     }
@@ -2678,11 +2685,17 @@ mod tests {
             p.warnings,
             &p.module_roots,
         );
+        // One `--diff` target for each reason: no history, a default
+        // exclude and a user `--exclude`.
         warn_missing_targets(
             &mut result,
-            &["gone.rs".to_string()],
+            &[
+                "gone.rs".to_string(),
+                "yarn.lock".to_string(),
+                "gen/a.rs".to_string(),
+            ],
             &HashSet::new(),
-            &no_excludes(),
+            &user_and_default_excludes(),
         );
 
         assert_eq!(

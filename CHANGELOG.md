@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `skim heatmap --diff` no longer says "not found in git history" for a file that an exclude filter leaves out (#713). A file left out by the default excludes, for example `CHANGELOG.md`, gets its own warning with the `--no-exclude` remedy. A file left out by `--exclude` gets its own warning too.
+- `skim heatmap --diff` no longer says "not found in git history" for a file that an exclude filter leaves out (#713). A file left out by the default excludes, for example `CHANGELOG.md`, gets its own warning that names `--no-exclude`. A file left out by `--exclude` gets its own warning too.
 
 ## [3.8.0] - 2026-12-11
 

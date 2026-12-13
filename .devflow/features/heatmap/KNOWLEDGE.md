@@ -24,6 +24,7 @@ updated: 2026-12-11
 - **KB-INV-10** A run with at least one failed path exits 1, also when other cards print. If the files select two repositories, skim exits 1 and prints no card.
 - **KB-INV-11** Git error text in a failure or stop line is the first line only. `git_detail` filters it for the terminal and cuts it to `CARD_TEXT_MAX_CHARS`.
 - **KB-INV-12** Heatmap writes to stderr through `note` only. A closed stderr must not change the exit code. `test_heatmap_stderr_source_contract` bans `eprintln!` in the production code of every module.
+- **KB-INV-13** `--diff` does not keep default-excluded files, unlike a card. `warn_missing_targets` in `mod.rs` gives each absent `--diff` file one reason, in this order: "not found in git history", "left out by the default excludes (--no-exclude turns them off)", "left out by --exclude". It asks `Excludes::excluded_by` first, so "not found in git history" means a true miss only (#713). The hint does not promise a row: with `--no-exclude`, a file with no commit in the window is then "not found". Each reason is its own warning kind (`WARNING_KINDS` = 10). Tests: `test_warn_missing_targets_gives_one_warning_per_reason` in `mod.rs`; `test_heatmap_diff_names_a_default_excluded_changelog_and_no_exclude_counts_it` and `test_heatmap_diff_calls_a_file_outside_the_window_not_found` in `cli_heatmap.rs`.
 - **KB-AP-1** Do not add a filter, a threshold or a minimum outside `noise.rs` (the card-only `MIN_OWNERS` is the one existing exception). A copy in a view drifts from the insight engine and the card.
 - **KB-AP-2** Do not make the denominator of a confidence count commits that the numerator skips. A large commit must leave both sums, or the confidence falls without a cause.
 - **KB-AP-3** Do not write that the default coupling view and a card show the same number. The graph edge keeps the higher confidence of the two directions. The card keeps the direction from its own file.
@@ -101,8 +102,6 @@ Tests are in the "mixed" and "each single card error" groups of `tests/cli_heatm
 **KB-INV-8.** `files[]` is never filtered by support. The `insufficient_data` marker shows that a row is below the minimum.
 
 **KB-INV-9.** A path with default excludes (for example a lock file or `CHANGELOG.md`) still gives a card when the reader names it. Only `--exclude` removes it. A card of a file outside the window prints "not in history window".
-
-**KB-INV-12.** `--diff` does not keep default-excluded files, unlike a card. `warn_missing_targets` in `mod.rs` gives each absent `--diff` file one reason: "left out by the default excludes" (with the `--no-exclude` remedy), "left out by --exclude", or "not found in git history". It asks `Excludes::excluded_by` first, so "not found in git history" means a true miss only (#713). Each reason is one counted warning. Tests: `test_warn_missing_targets_gives_one_warning_per_reason` in `mod.rs` and `test_heatmap_diff_names_a_default_excluded_changelog_and_no_exclude_counts_it` in `cli_heatmap.rs`.
 
 **KB-INV-10.** `card_source` runs before `--diff` and the window code. With `GIT_DIR` or `GIT_WORK_TREE` set, or a cwd that is not UTF-8, the cwd repository is the only one.
 
