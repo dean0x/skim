@@ -361,6 +361,9 @@ const SHOWN_ARGUMENT_BYTES: usize = 64;
 /// Last, [`shown_text`] adds the marker `…[+N bytes]` with the exact number of
 /// source bytes that the cut hid.
 ///
+/// Only the ASCII quote is the delimiter. A look-alike quote character, for
+/// example U+201D or U+FF02, prints as it is.
+///
 /// The order matters. `escape_text` inside `shown_text` changes nothing in
 /// Debug output, so `shown_text` adds only the marker. A cut after the escape
 /// would count escape bytes and could split an escape. Escaping again after

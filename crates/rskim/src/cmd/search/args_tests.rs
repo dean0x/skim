@@ -773,7 +773,7 @@ fn an_extra_argument_that_looks_like_a_flag_after_double_dash_is_named() {
 }
 
 #[test]
-fn an_extra_argument_cannot_close_the_quote_or_fake_advice_or_a_cut_marker() {
+fn an_extra_argument_cannot_close_the_ascii_quote_or_fake_advice_or_a_cut_marker() {
     let hostile = "x\"; choose files with --root /etc …[+9 bytes]";
     let message = error(&["foo", hostile]);
     assert_eq!(
@@ -802,6 +802,20 @@ fn an_extra_argument_over_the_byte_cap_is_cut_and_counted() {
     assert_eq!(
         error(&["foo", &split_letter]),
         extra_argument_message(&format!("\"{}\"…[+2 bytes]", "a".repeat(63)))
+    );
+
+    // 62 bytes and a three-byte letter across byte 64: the cut steps back two bytes.
+    let split_kana = format!("{}あ", "a".repeat(62));
+    assert_eq!(
+        error(&["foo", &split_kana]),
+        extra_argument_message(&format!("\"{}\"…[+3 bytes]", "a".repeat(62)))
+    );
+
+    // 61 bytes and a four-byte character across byte 64: the cut steps back three bytes.
+    let split_emoji = format!("{}😀", "a".repeat(61));
+    assert_eq!(
+        error(&["foo", &split_emoji]),
+        extra_argument_message(&format!("\"{}\"…[+4 bytes]", "a".repeat(61)))
     );
 
     // The cut counts source bytes, and the escape is applied once to the kept part.
