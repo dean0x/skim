@@ -851,6 +851,14 @@ fn a_number_after_the_old_limit_flag_gets_its_own_message() {
 }
 
 #[test]
+fn the_old_limit_flag_message_comes_before_the_subcommand_message() {
+    assert_eq!(
+        error(&["search", "-n", "5"]),
+        "-n no longer sets the limit; use --limit N"
+    );
+}
+
+#[test]
 fn double_dash_makes_the_next_argument_the_pattern() {
     assert_eq!(pattern_of(&query(&["--", "-Werror"])), ("-Werror", false));
     assert_eq!(pattern_of(&query(&["-i", "--", "->"])), ("->", false));
