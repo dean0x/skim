@@ -797,7 +797,10 @@ fn exit_codes_and_messages() {
             &["x", "-t", "nosuchtype"],
             "unknown file type \"nosuchtype\"",
         ),
-        (&["one", "two"], "one pattern only"),
+        (
+            &["one", "two"],
+            "one pattern only and no path; extra argument \"two\"",
+        ),
         (&["-l", "-c", "x"], "-l and -c cannot be combined"),
         (&["--bogus", "x"], "unknown flag \"--bogus\""),
         (&["x", "--limit", "0"], "--limit"),
@@ -940,6 +943,32 @@ fn the_subcommand_word_as_first_pattern_exits_2_with_one_json_error() {
         assert_json_error("a repeated subcommand", &run);
         assert_eq!(json_of(&run), serde_json::json!({"error": message}));
         assert_eq!(run.stderr, format!("skim search: {message}\n"));
+    }
+}
+
+#[test]
+fn an_extra_argument_exits_2_and_is_named_once_under_json() {
+    let repo = SearchRepo::new();
+    let message = "one pattern only and no path; extra argument \"line\\n\\u{1b}[31m\"; \
+                   quote words as one argument; choose files with --root DIR and -g GLOB";
+    let parts = ["foo", "line\n\u{1b}[31m"];
+
+    let run = repo.search(&parts);
+    assert_eq!(run.code, 2);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, format!("skim search: {message}\n"));
+    assert!(!run.stderr.contains('\u{1b}'), "{:?}", run.stderr);
+
+    let run = repo.search(&["--json", "foo", "line\n\u{1b}[31m"]);
+    assert_json_error("an extra argument", &run);
+    assert_eq!(json_of(&run), serde_json::json!({"error": message}));
+    assert_eq!(run.stderr, format!("skim search: {message}\n"));
+    for stream in [&run.stdout, &run.stderr] {
+        let body = stream.strip_suffix('\n').unwrap_or(stream);
+        assert!(
+            body.bytes().all(|b| b >= 0x20 && b != 0x7f),
+            "a raw control byte in {stream:?}"
+        );
     }
 }
 

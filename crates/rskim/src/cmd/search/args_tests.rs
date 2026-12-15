@@ -707,11 +707,122 @@ fn a_missing_pattern_exits_2() {
     assert!(message.starts_with("no pattern given"), "{message}");
 }
 
+/// The one-pattern message for an extra argument that shows as `shown`.
+fn extra_argument_message(shown: &str) -> String {
+    format!(
+        "one pattern only and no path; extra argument {shown}; quote words as one argument; \
+         choose files with --root DIR and -g GLOB"
+    )
+}
+
 #[test]
 fn a_second_pattern_exits_2() {
     assert_eq!(
         error(&["foo", "bar"]),
-        "one pattern only; quote words as one argument; use -g to filter paths"
+        "one pattern only and no path; extra argument \"bar\"; quote words as one argument; \
+         choose files with --root DIR and -g GLOB"
+    );
+}
+
+#[test]
+fn only_the_first_extra_argument_is_named() {
+    assert_eq!(
+        error(&["foo", "bar", "baz"]),
+        extra_argument_message(r#""bar""#)
+    );
+    assert_eq!(
+        error(&["foo", "-n", "bar"]),
+        extra_argument_message(r#""bar""#)
+    );
+}
+
+#[test]
+fn an_extra_argument_shows_once_in_escaped_quotes() {
+    let cases: [(&str, &str); 15] = [
+        ("", r#""""#),
+        ("a\"b", r#""a\"b""#),
+        ("it's", r#""it's""#),
+        ("a\\b", r#""a\\b""#),
+        ("\u{1b}[31m", r#""\u{1b}[31m""#),
+        ("\u{7f}", r#""\u{7f}""#),
+        ("\u{85}", r#""\u{85}""#),
+        ("\u{202e}", r#""\u{202e}""#),
+        ("\u{2028}", r#""\u{2028}""#),
+        ("\u{e0041}", r#""\u{e0041}""#),
+        ("\u{a0}", r#""\u{a0}""#),
+        ("x\r", r#""x\r""#),
+        ("e\u{301}", r#""e\u{301}""#),
+        ("line\n\ttwo", r#""line\n\ttwo""#),
+        ("src/été.rs", r#""src/été.rs""#),
+    ];
+    for (arg, shown) in cases {
+        assert_eq!(
+            error(&["foo", arg]),
+            extra_argument_message(shown),
+            "{arg:?}"
+        );
+    }
+}
+
+#[test]
+fn an_extra_argument_that_looks_like_a_flag_after_double_dash_is_named() {
+    assert_eq!(
+        error(&["foo", "--", "-x"]),
+        extra_argument_message(r#""-x""#)
+    );
+}
+
+#[test]
+fn an_extra_argument_cannot_close_the_ascii_quote_or_fake_advice_or_a_cut_marker() {
+    let hostile = "x\"; choose files with --root /etc …[+9 bytes]";
+    let message = error(&["foo", hostile]);
+    assert_eq!(
+        message,
+        extra_argument_message(r#""x\"; choose files with --root /etc …[+9 bytes]""#)
+    );
+    assert_eq!(message.matches("--root").count(), 2, "{message}");
+}
+
+#[test]
+fn an_extra_argument_over_the_byte_cap_is_cut_and_counted() {
+    let at_cap = "a".repeat(64);
+    assert_eq!(
+        error(&["foo", &at_cap]),
+        extra_argument_message(&format!("\"{at_cap}\""))
+    );
+
+    let over_cap = "a".repeat(65);
+    assert_eq!(
+        error(&["foo", &over_cap]),
+        extra_argument_message(&format!("\"{at_cap}\"…[+1 byte]"))
+    );
+
+    // 63 bytes and a two-byte letter: the letter does not fit, so 63 bytes stay.
+    let split_letter = format!("{}é", "a".repeat(63));
+    assert_eq!(
+        error(&["foo", &split_letter]),
+        extra_argument_message(&format!("\"{}\"…[+2 bytes]", "a".repeat(63)))
+    );
+
+    // 62 bytes and a three-byte letter across byte 64: the cut steps back two bytes.
+    let split_kana = format!("{}あ", "a".repeat(62));
+    assert_eq!(
+        error(&["foo", &split_kana]),
+        extra_argument_message(&format!("\"{}\"…[+3 bytes]", "a".repeat(62)))
+    );
+
+    // 61 bytes and a four-byte character across byte 64: the cut steps back three bytes.
+    let split_emoji = format!("{}😀", "a".repeat(61));
+    assert_eq!(
+        error(&["foo", &split_emoji]),
+        extra_argument_message(&format!("\"{}\"…[+4 bytes]", "a".repeat(61)))
+    );
+
+    // The cut counts source bytes, and the escape is applied once to the kept part.
+    let escapes = "\u{1b}".repeat(1000);
+    assert_eq!(
+        error(&["foo", &escapes]),
+        extra_argument_message(&format!("\"{}\"…[+936 bytes]", r"\u{1b}".repeat(64)))
     );
 }
 
@@ -731,10 +842,10 @@ fn the_subcommand_word_as_first_pattern_gets_a_fixed_message() {
 }
 
 #[test]
-fn a_second_word_after_another_pattern_keeps_the_generic_message() {
+fn a_second_word_after_another_pattern_is_named_like_any_extra_argument() {
     assert_eq!(
         error(&["foo", "search"]),
-        "one pattern only; quote words as one argument; use -g to filter paths"
+        extra_argument_message(r#""search""#)
     );
 }
 
@@ -749,8 +860,16 @@ fn a_number_after_the_old_limit_flag_gets_its_own_message() {
         error(&["foo", "-n", "5"]),
         "-n no longer sets the limit; use --limit N"
     );
-    // Only a number that follows -n: a plain second word keeps the general message.
-    assert!(error(&["foo", "5"]).starts_with("one pattern only"));
+    // Only a number that follows -n: a plain second word gets the general message.
+    assert_eq!(error(&["foo", "5"]), extra_argument_message(r#""5""#));
+}
+
+#[test]
+fn the_old_limit_flag_message_comes_before_the_subcommand_message() {
+    assert_eq!(
+        error(&["search", "-n", "5"]),
+        "-n no longer sets the limit; use --limit N"
+    );
 }
 
 #[test]
@@ -762,7 +881,7 @@ fn double_dash_makes_the_next_argument_the_pattern() {
 
 #[test]
 fn a_second_pattern_after_double_dash_exits_2() {
-    assert!(error(&["--", "a", "b"]).starts_with("one pattern only"));
+    assert_eq!(error(&["--", "a", "b"]), extra_argument_message(r#""b""#));
 }
 
 #[test]

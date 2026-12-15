@@ -12,6 +12,7 @@ use regex::Regex;
 
 use super::matcher::CaseMode;
 use super::rank::MAX_WORDS;
+use crate::output::shown_text;
 
 /// Largest `-C` value.
 pub(super) const MAX_CONTEXT: usize = 100;
@@ -349,9 +350,46 @@ pub(in crate::cmd) fn parse_number(
     }
 }
 
+/// Most bytes of an extra argument that the one-pattern message shows.
+const SHOWN_ARGUMENT_BYTES: usize = 64;
+
+/// The text of an extra argument as the one-pattern message shows it.
+///
+/// The argument is cut to the most whole characters that fit in
+/// [`SHOWN_ARGUMENT_BYTES`] bytes. Then it gets Debug quotes, which escape the
+/// quote, the backslash and every control, format or invisible character.
+/// Last, [`shown_text`] adds the marker `…[+N bytes]` with the exact number of
+/// source bytes that the cut hid.
+///
+/// Only the ASCII quote is the delimiter. A look-alike quote character, for
+/// example U+201D or U+FF02, prints as it is.
+///
+/// The order matters. `escape_text` inside `shown_text` changes nothing in
+/// Debug output, so `shown_text` adds only the marker. A cut after the escape
+/// would count escape bytes and could split an escape. Escaping again after
+/// Debug would double the backslashes.
+fn shown_argument(arg: &str) -> String {
+    let mut end = arg.len().min(SHOWN_ARGUMENT_BYTES);
+    while !arg.is_char_boundary(end) {
+        end -= 1;
+    }
+    let hidden = u32::try_from(arg.len() - end).unwrap_or(u32::MAX);
+    shown_text(&format!("{:?}", &arg[..end]), hidden, false)
+}
+
 impl Draft {
-    /// Record a positional argument: the pattern. A repeated subcommand gets a
-    /// fixed remedy that never echoes the next argument.
+    /// Record a positional argument: the pattern.
+    ///
+    /// Every extra argument is an error, and the text depends on the argument:
+    /// - a number after `-n` and a repeated subcommand word get fixed text that
+    ///   never echoes the argument;
+    /// - any other extra argument is shown once, in [`shown_argument`] form
+    ///   (at most [`SHOWN_ARGUMENT_BYTES`] bytes, cut on a character boundary
+    ///   before the escape, in Debug quotes, with the byte-cut marker after the
+    ///   closing quote).
+    ///
+    /// The remedy is fixed text, and the argument never appears inside a
+    /// suggested command.
     fn positional(&mut self, arg: &str, previous: Option<&str>) -> Result<(), UsageError> {
         if self.pattern.is_none() {
             self.pattern = Some(arg.to_owned());
@@ -367,9 +405,11 @@ impl Draft {
                 "one pattern only; \"search\" is the subcommand, drop it",
             ));
         }
-        Err(UsageError::new(
-            "one pattern only; quote words as one argument; use -g to filter paths",
-        ))
+        Err(UsageError::new(format!(
+            "one pattern only and no path; extra argument {}; quote words as one argument; \
+             choose files with --root DIR and -g GLOB",
+            shown_argument(arg)
+        )))
     }
 
     /// Read the flag `arg` (and its value, which may be `next`). Returns how
