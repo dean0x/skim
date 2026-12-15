@@ -161,6 +161,11 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   `--blast-radius`, `--weights`, `--phrase`, `--near`, `--build`, `--rebuild`, `--update`, `--stats`, `--install-hooks`,
   `--remove-hooks`, `--lang`. `-j` has its own message. The message quotes the flag name from the table, never the
   argument text, so an attached value cannot reach the terminal.
+- An extra positional argument is a usage error whose text depends on the argument (`Draft::positional`). A number after
+  `-n` and a repeated `search` word get fixed text that never echoes the argument. Any other extra argument is named once:
+  `shown_argument` cuts it to at most 64 bytes (`SHOWN_ARGUMENT_BYTES`) on a character boundary, then Debug-quotes it, then
+  adds `…[+N bytes]` with the exact count of hidden bytes after the closing quote. The remedy (`--root DIR`, `-g GLOB`) is
+  fixed text, and the argument never appears inside it.
 
 ## Dispatch Flow (`mod.rs`)
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `skim search` names the first extra argument when a command gives more than one pattern, and says that it takes no path; choose files with `--root DIR` and `-g GLOB` (#696). Before, the message did not name the argument. The argument is escaped and cut at 64 bytes, with the count of the hidden bytes.
+
 ## [3.9.1] - 2026-12-14
 
 ### Fixed
