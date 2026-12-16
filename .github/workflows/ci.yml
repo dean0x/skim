@@ -271,7 +271,7 @@ jobs:
       # drop the exec bit, so the consumer restores it. `overwrite`: a re-run
       # of this job replaces the artifact instead of failing on the name.
       - name: Upload release binary (Search Scoreboard input)
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: skim-release
           path: target/release/skim
@@ -445,7 +445,7 @@ jobs:
       # (crates/rskim-bench/scoreboard/README.md, "Blessing").
       - name: Upload the scoreboard report
         if: always() && steps.check.outcome != 'skipped'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: scoreboard-report
           path: |
