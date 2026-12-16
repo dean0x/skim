@@ -378,7 +378,7 @@ jobs:
       # Kept outside target/ on purpose: the target/ cache below must never
       # carry a skim binary that a later run could mistake for its own build.
       - name: Download release binary (Build Check artifact)
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8.0.2
         with:
           name: skim-release
           path: ${{ runner.temp }}/skim-release
