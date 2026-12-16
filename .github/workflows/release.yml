@@ -31,7 +31,7 @@ jobs:
       # The npm check gets an OIDC ID token, as the npm publish does.
       id-token: write
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Check Homebrew tap credentials
         env:
@@ -63,7 +63,7 @@ jobs:
     name: Run Test Suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Full history, the same as the ci.yml test job: the pinned-SHA
           # JSON-content tests (#508, cli_git_diff_json_content and
@@ -160,7 +160,7 @@ jobs:
             asset_name: skim-x86_64-pc-windows-msvc
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Verify version consistency
         shell: bash
@@ -323,7 +323,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Download all artifacts
         uses: actions/download-artifact@v5
@@ -371,7 +371,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: ./.github/actions/setup-rust
@@ -429,7 +429,7 @@ jobs:
 
     # The actions are pinned to full commit SHAs (see check-npm-publishing).
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Trusted publishing (OIDC): `npm publish` exchanges the OIDC ID token of
       # this job for a short-lived token for each package. There is no npm
