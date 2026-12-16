@@ -38,19 +38,19 @@ jobs:
           rustup default "$V"
 
       - name: Cache cargo registry
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-rivals-cargo-registry
 
       - name: Cache cargo index
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/git
           key: ${{ runner.os }}-rivals-index
 
       - name: Cache cargo build
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/debug
@@ -58,7 +58,7 @@ jobs:
           key: ${{ runner.os }}-rivals-build-${{ hashFiles('Cargo.lock') }}
 
       - name: Cache rivals corpora
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .bench-corpus/rivals
           key: rivals-corpora-${{ hashFiles('crates/rskim-bench/scoreboard/corpora.toml') }}
