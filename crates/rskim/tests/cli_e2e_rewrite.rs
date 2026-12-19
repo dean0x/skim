@@ -3270,11 +3270,11 @@ fn test_hook_rewritten_cat_with_session_id_executes() {
     //
     // Density (not just difference) is what matters since the ADR-001 guard began
     // charging the disclosure it prints: a single-decorator class saved 24 B / 7 t
-    // against the 162 B / 40 t hook-origin pseudo marker, so the guard served raw,
+    // against the 185 B / 44 t hook-origin pseudo marker, so the guard served raw,
     // view_differs went false and no marker fired at all.
     //
     // Measured: raw 802 B / 174 t → pseudo 266 B / 60 t = saving 536 B / 114 t;
-    // margin +412 B / +82 t (3.3x / 2.6x the marker).  `greet` is retained because
+    // margin +351 B / +70 t (2.9x / 2.6x the marker).  `greet` is retained because
     // the stdout predicate below asserts on it.
     let file = dir.path().join("roundtrip.ts");
     fs::write(

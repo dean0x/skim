@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The `--mode=pseudo` and `--mode=minimal` notice now says which comments these modes remove: non-doc comments outside function bodies and the module header. The old notice said "non-doc comments below the module header", but comments inside function bodies stay in every language (#742).
+- In Ruby, `--mode=pseudo` and `--mode=minimal` keep a comment on the first line of a method body. Before, this comment was removed from a method outside a class (#742).
+
 ## [3.9.3] - 2026-12-19
 
 ### Fixed

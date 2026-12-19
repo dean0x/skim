@@ -445,8 +445,8 @@ fn prospective_view_notice<'a>(
 /// The decision the cache stores now depends on the disclosure, and the
 /// disclosure depends on [`crate::output::rewrite_origin`] and on batch-ness —
 /// **neither of which is otherwise in the key**. Without this, `cat foo.ts`
-/// (origin `cat`, 162-byte marker) and `skim foo.ts --mode=pseudo` (direct,
-/// 128-byte marker) hash to the same key and serve each other's stdout whenever
+/// (origin `cat`, 185-byte marker) and `skim foo.ts --mode=pseudo` (direct,
+/// 151-byte marker) hash to the same key and serve each other's stdout whenever
 /// that 34-byte difference straddles the guard's threshold.
 ///
 /// The **absolute** length is used, not the differential: the bound-vs-raw

@@ -337,8 +337,8 @@ struct CacheKey {
 /// disclosure against the compressed view, and that disclosure's size depends
 /// on the rewrite origin (`SKIM_REWRITTEN_FROM`) and on whether the read is part
 /// of a batch — **neither of which appears anywhere else in this key**. Without
-/// it, `cat foo.ts` (rewritten to a `cat`-origin read whose marker costs 162 B)
-/// and `skim foo.ts --mode=pseudo` (direct, 128 B) hash identically and serve
+/// it, `cat foo.ts` (rewritten to a `cat`-origin read whose marker costs 185 B)
+/// and `skim foo.ts --mode=pseudo` (direct, 151 B) hash identically and serve
 /// each other's stdout wherever that 34-byte difference straddles the guard's
 /// threshold — a silent correctness bug with no error and no diagnostic.
 ///
@@ -1211,7 +1211,7 @@ mod tests {
     ///
     /// That was harmless only while the two produced identical stdout. The
     /// ADR-001 guard now charges the stderr disclosure, and the two markers
-    /// cost different amounts (162 B with the origin, 128 B without), so a file
+    /// cost different amounts (185 B with the origin, 151 B without), so a file
     /// whose saving falls between them is legitimately COMPRESSED for one
     /// invocation and served RAW for the other. A shared key hands one
     /// invocation the other's stdout, with no error and no diagnostic.

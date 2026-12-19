@@ -59,12 +59,16 @@ fn get_body_node_kinds(language: Language) -> &'static [&'static str] {
 /// Used to catch cases where comments are children of function definitions
 /// rather than their body blocks. In tree-sitter-python, comments inside
 /// function bodies are children of `function_definition`, not of `block`.
+/// In tree-sitter-ruby, a comment before the first statement of a method is a
+/// child of `method` (or `singleton_method`), not of its `body_statement`, so
+/// without these kinds a top-level `def` lost its leading body comment (#742).
 ///
-/// NOTE: `class_definition` is intentionally excluded — class-level
-/// comments (outside methods) should still be stripped.
+/// NOTE: `class_definition` (Python) and `class` (Ruby) are intentionally
+/// excluded — class-level comments (outside methods) should still be stripped.
 fn get_function_node_kinds(language: Language) -> &'static [&'static str] {
     match language {
         Language::Python => &["function_definition"],
+        Language::Ruby => &["method", "singleton_method"],
         // Other languages correctly place comments inside body blocks,
         // so no function-level check needed.
         _ => &[],

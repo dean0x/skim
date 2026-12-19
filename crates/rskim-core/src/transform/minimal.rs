@@ -2865,6 +2865,48 @@ mod tests {
         assert!(result.contains("\"  \""), "Ruby minimal: got {result:?}");
     }
 
+    /// tree-sitter-ruby makes a comment before the first statement of a method
+    /// a child of `method` / `singleton_method`, not of its `body_statement`.
+    /// Both modes must still keep it: the comment is inside a function body
+    /// (#742). The class-level comment and the top-level one still go.
+    #[test]
+    fn test_ruby_leading_method_body_comment_kept_in_minimal_and_pseudo() {
+        let source = "# header\nrequire \"x\"\n\n# TOP strip\ndef f(x)\n  # FIRST keep\n  y = x\n  # MID keep\n  y\nend\n\ndef self.s\n  # SINGLETON keep\n  3\nend\n\nclass C\n  # CLASS strip\n  def m\n    # METHOD keep\n    1\n  end\nend\n";
+        let mut parser = crate::Parser::new(Language::Ruby).unwrap();
+        let tree = parser.parse(source).unwrap();
+        let pseudo_config = crate::TransformConfig::with_mode(crate::Mode::Pseudo);
+        let pseudo = crate::transform::pseudo::transform_pseudo(
+            source,
+            &tree,
+            Language::Ruby,
+            &pseudo_config,
+        )
+        .unwrap();
+        for (mode, out) in [
+            ("minimal", transform_min(source, Language::Ruby)),
+            ("pseudo", pseudo),
+        ] {
+            for kept in [
+                "# header",
+                "# FIRST keep",
+                "# MID keep",
+                "# SINGLETON keep",
+                "# METHOD keep",
+            ] {
+                assert!(
+                    out.contains(kept),
+                    "Ruby {mode} must keep {kept:?}; got:\n{out}"
+                );
+            }
+            for gone in ["# TOP strip", "# CLASS strip"] {
+                assert!(
+                    !out.contains(gone),
+                    "Ruby {mode} must strip {gone:?}; got:\n{out}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_minimal_kotlin_literal_double_space_preserved() {
         let source = "val s = \"  \"\n";
