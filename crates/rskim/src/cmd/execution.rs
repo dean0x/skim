@@ -1236,7 +1236,7 @@ pub(crate) fn stream_passthrough_raw(
 /// Fix B (fix/rewrite-hook-falseneg).
 const BENIGN_EXIT1_PROGRAMS: &[&str] = &["grep", "rg", "diff"];
 
-/// Decide whether [`record_and_report`] should emit the compressed-output hint.
+/// Decide whether [`emit_compressed_hint_if_due`] should emit the compressed-output hint.
 ///
 /// This is the single source of truth for the notice-matrix decision (#317),
 /// extracted as a pure function so it is unit-testable without spawning a
@@ -2860,7 +2860,7 @@ mod tests {
     // ========================================================================
 
     // These tests drive the real `should_emit_compressed_hint` decision used by
-    // `record_and_report` (PF-007): each one would FAIL if the production guard
+    // `emit_compressed_hint_if_due` (PF-007): each one would FAIL if the production guard
     // regressed (e.g. dropping `program` from the check, flipping `code == 1`,
     // or removing the `!is_benign_exit1` term). The Full and Degraded tier names
     // exercise the non-passthrough branch where the hint is live.

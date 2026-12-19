@@ -476,3 +476,27 @@ fn search_notes_come_before_the_result() {
     assert_eq!(runs.code, Some(0));
     assert_line_first(&runs, "skim search: total:");
 }
+
+/// A stderr reader that is gone before skim starts must not cost the view:
+/// the notice write is fallible, so the view still reaches stdout with exit 0.
+#[test]
+fn closed_stderr_does_not_lose_the_view() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("small.rs"), rust_source(12)).unwrap();
+    let expected = run_file_read(dir.path(), &["small.rs"], &[]).stdout;
+
+    let call = Call {
+        args: &["small.rs"],
+        envs: &[],
+        stdin: None,
+    };
+    let mut cmd = base_command(dir.path(), call);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn skim");
+    // Close the read end of the stderr pipe at once: the notice write then
+    // meets a pipe with no reader.
+    drop(child.stderr.take());
+    let output = child.wait_with_output().expect("wait for skim");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}

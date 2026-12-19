@@ -273,7 +273,7 @@ pub(crate) fn write_result_and_stats(
     // hook-rewritten).  Not gated by `SKIM_DEBUG` — this is a loss-bearing
     // marker (class 1), not a no-loss fallback banner (class 2).
     //
-    // Routed through `emitted_notice_cost` and written with `eprint!` (the
+    // Routed through `emitted_notice_cost` and written verbatim (the
     // terminator is part of the measured line). `record_file_analytics` calls
     // the same constructor with the same inputs, so the cost it stores is the
     // cost this line put on the wire rather than a second estimate of it.
@@ -282,7 +282,9 @@ pub(crate) fn write_result_and_stats(
         result.view_differs,
         result.bound,
     ) {
-        eprint!("{}", notice.line());
+        // Fallible on purpose: a closed stderr must not panic before the
+        // view is written (the old order wrote the view first).
+        let _ = write!(io::stderr().lock(), "{}", notice.line());
     }
 
     let stdout = io::stdout();
@@ -335,8 +337,8 @@ pub(crate) fn single_file_notice(
 ///
 /// - **`Mode::Full`** — `process_file` / `process_stdin` skip the guard
 ///   entirely for full mode, so there is no decision for a disclosure to move.
-/// - **Batch runs** — `multi.rs` emits ONE aggregate marker after all files,
-///   so no single file's guard verdict adds a marker to the run. (A glob or
+/// - **Batch runs** — `multi.rs` emits ONE aggregate marker for the run (after
+///   every file is processed and before stdout), so no single file's guard verdict adds a marker to the run. (A glob or
 ///   directory that matches exactly one file still pays for one marker while
 ///   being charged zero; that is the known edge of "aggregate", and it errs
 ///   toward compression rather than toward double-counting.)
@@ -2105,7 +2107,8 @@ fn compose_line_maps(selected: &[usize], bounded: Option<Vec<usize>>) -> Vec<usi
 /// stays recognisable at the top-level boundary.
 #[allow(clippy::disallowed_methods)] // Result emitter; BufWriter wraps the single stdout lock for coherent output
 pub(crate) fn write_symbol_result(result: &SymbolRead, show_stats: bool) -> anyhow::Result<()> {
-    eprintln!("{}", result.notice);
+    // Fallible on purpose: a closed stderr must not panic before the lines.
+    let _ = writeln!(io::stderr().lock(), "{}", result.notice);
 
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());

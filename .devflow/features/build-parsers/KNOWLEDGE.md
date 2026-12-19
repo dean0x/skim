@@ -475,7 +475,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 - Section > 350 lines → `head(300)` + `elision_marker(shown, total, "lines")` + `last_n_lines(50)` (recap block)
 - Returns `None` when output is empty/whitespace
 
-`emit_failure_context(raw_output: &str, exit_code: i32)` calls `failure_context_body` and, if `Some`, prints `--- failure context ---` to stdout followed by the body, then emits `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` to stderr. Called by test-runner handlers (vitest, go, playwright, pytest) when failures are present.
+`emit_failure_hint(exit_code: i32)` writes `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` to stderr. The handler calls it BEFORE the summary, so a harness that shows only the start of a large output still shows it. `emit_failure_context(raw_output: &str)` then calls `failure_context_body` and, if `Some`, prints `--- failure context ---` to stdout followed by the body. Test-runner handlers (vitest, go, playwright, pytest) call both when failures are present.
 
 The cargo `run_parsed_command_with_exit` path does NOT call `emit_failure_context` — the context is attached directly to `TestResult.context` and rendered inline.
 
@@ -508,7 +508,7 @@ pub(crate) fn compressed_output_hint(code: i32) -> String
 
 Always use these functions — never construct elision notices inline. `elision_marker` returns `None` when nothing is omitted, so callers can do `if let Some(m) = elision_marker(...) { ... }` cleanly.
 
-**`compressed_output_hint`** is the single source of truth for the compressed-output hint string. It is used by both `cmd/execution.rs` (`record_and_report`'s notice matrix) and `cmd/test/shared.rs` (`emit_failure_context`) to keep the hint byte-identical across both paths.
+**`compressed_output_hint`** is the single source of truth for the compressed-output hint string. It is used by both `cmd/execution.rs` (`emit_compressed_hint_if_due`, the notice matrix) and `cmd/test/shared.rs` (`emit_failure_hint`) to keep the hint byte-identical across both paths.
 
 **Preferred `unit` strings for `elision_marker`** — use these consistently across call sites to prevent string drift:
 
@@ -622,7 +622,7 @@ Rules that baked a required flag into `prefix` but not `rewrite_to` silently dro
 
 `grep`, `rg`, and `diff` exit 1 when they find no matches or detect a difference — a benign informational result. Previously the `[skim] compressed output (exit 1)` hint was printed, misleadingly implying an error. Exit ≥ 2 for these tools IS a real error and still shows the hint.
 
-**Implementation**: `BENIGN_EXIT1_PROGRAMS = &["grep", "rg", "diff"]` constant in `cmd/execution.rs`. `should_emit_compressed_hint(program, code, tier_name) -> bool` encapsulates the decision and is unit-tested (a hint rule that is only inline at call sites would go untested). Called by `record_and_report`. The exit code is still propagated faithfully — only the hint is suppressed.
+**Implementation**: `BENIGN_EXIT1_PROGRAMS = &["grep", "rg", "diff"]` constant in `cmd/execution.rs`. `should_emit_compressed_hint(program, code, tier_name) -> bool` encapsulates the decision and is unit-tested (a hint rule that is only inline at call sites would go untested). Called by `emit_compressed_hint_if_due`, before the body. The exit code is still propagated faithfully — only the hint is suppressed.
 
 ### Fix C — Composed-Command Safety (interior newline detection)
 
@@ -826,7 +826,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 
 - **`failure_context_body` uses pointer arithmetic to slice from the marker line**: `let offset = first_marker_line.as_ptr() as usize - cleaned.as_ptr() as usize`. This is valid because `first_marker_line` is a `lines()` iterator element that borrows from `cleaned`. Do not replicate this pattern without confirming the lifetime guarantee.
 
-- **`emit_failure_context` writes to stdout (body) and stderr (hint)**: the `--- failure context ---` banner and body go to stdout; the `[skim] compressed output` hint goes to stderr. This matches the convention where stderr carries skim's own notices, not the tool's diagnostic content.
+- **`emit_failure_hint` writes to stderr, `emit_failure_context` to stdout**: the `[skim] compressed output` hint goes to stderr first; the `--- failure context ---` banner and body go to stdout after the summary. This matches the convention where stderr carries skim's own notices, not the tool's diagnostic content.
 
 - **`run_parsed_command_with_exit` applies `max(child, derived)` not `child.or(derived)`**: `max` means a child exit 101 is preserved even if `derive_exit` returns `Some(1)`. The derived exit only wins when the child exit is 0 (stdin fabrication path).
 
@@ -859,7 +859,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 - `crates/rskim/src/output/canonical.rs` — `BuildResult` (pre-rendered output); `TestResult` (with `context: Option<String>` safety net and `with_context` constructor, #317)
 - `crates/rskim/src/cmd/mod.rs` — coordination point: declares all submodules, re-exports public API; inline helpers: `user_has_flag`, `inject_flag_before_separator`, `extract_show_stats`, `extract_json_flag`, `extract_output_format`, `should_read_stdin` (stdin-eligible when empty args OR `args == ["run"]`), passthrough checks, resolvers
 - `crates/rskim/src/cmd/dispatch.rs` — `dispatch()`, `run_raw_passthrough()`, `run_inherited_passthrough()`, per-tool dispatcher helpers, `strip_session_id_flag` (#350 defense-in-depth for stray `--session-id`), `run_cargo_tests` (shared tail for test/nextest arms with explicit `is_nextest` threading); `dispatch_explicit` and `take_via_npx` (the only reader of `--via-npx`); `run_inherited_passthrough` starts through `Launch`
-- `crates/rskim/src/cmd/execution.rs` — `OutputFormat`, `RunContext`, `ParsedCommandConfig<'_>` (with `expected_exit_codes`, `forward_stderr`, `skip_net_savings_guard`), `ToolRunConfig<'_>`, `run_tool<T>`, `run_parsed_command_with_mode`, `run_parsed_command_with_exit` (#317), `ExitDisposition`, `classify_exit`, `BENIGN_EXIT1_PROGRAMS`, `should_emit_compressed_hint`, `SavingsDecision` (#350), `savings_decision` (#350), `emit_raw_passthrough` (#350), `longest_nonwhitespace_run` (#350), `format_analytics_label`, `combine_output`, `obtain_output`, `render_output<T>`, `record_and_report`, `passthrough_raw`; `obtain_output` returns `ControlFlow<ExitCode, CommandOutput>`; `RawFallback::resolve` (bare program, no `Launch`); `stream_passthrough_raw`
+- `crates/rskim/src/cmd/execution.rs` — `OutputFormat`, `RunContext`, `ParsedCommandConfig<'_>` (with `expected_exit_codes`, `forward_stderr`, `skip_net_savings_guard`), `ToolRunConfig<'_>`, `run_tool<T>`, `run_parsed_command_with_mode`, `run_parsed_command_with_exit` (#317), `ExitDisposition`, `classify_exit`, `BENIGN_EXIT1_PROGRAMS`, `should_emit_compressed_hint`, `emit_compressed_hint_if_due`, `SavingsDecision` (#350), `savings_decision` (#350), `emit_raw_passthrough` (#350), `longest_nonwhitespace_run` (#350), `format_analytics_label`, `combine_output`, `obtain_output`, `render_output<T>`, `record_and_report`, `passthrough_raw`; `obtain_output` returns `ControlFlow<ExitCode, CommandOutput>`; `RawFallback::resolve` (bare program, no `Launch`); `stream_passthrough_raw`
 - `crates/rskim/src/cmd/security.rs` — `sanitize_for_display`, `scrub_db_args`, `scrub_infra_args`
 - `crates/rskim/src/cmd/registry.rs` — `KNOWN_SUBCOMMANDS` (sorted, binary-searchable via `binary_search`), `is_known_subcommand`, `is_meta_subcommand`, `wrapper_targets`
 - `crates/rskim/src/cmd/test_utils.rs` — standalone test helper module (compiled under `#[cfg(test)]` gate): `make_output`, `make_output_full`, `make_output_stderr`, `load_fixture` (with `Component::Normal` traversal guard); import as `crate::cmd::test_utils`; renamed from `test_support` in PR #126

@@ -768,12 +768,13 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String {
     elision_marker_unbounded_with_remedy(shown_desc, unit, ELISION_HINT)
 }
 
-/// Canonical compressed-output hint emitted to stderr after a non-zero exit
+/// Canonical compressed-output hint emitted to stderr for a non-zero exit
 /// that skim has compressed (expected failure path).
 ///
-/// Used by [`crate::cmd::test::shared::emit_failure_context`] and the notice
-/// matrix in [`crate::cmd::execution::record_and_report`] to keep the hint
-/// string byte-identical across both paths — single source of truth (#317).
+/// Used by [`crate::cmd::test::shared::emit_failure_hint`] and the notice
+/// matrix in `crate::cmd::execution::emit_compressed_hint_if_due` to keep the
+/// hint string byte-identical across both paths — single source of truth
+/// (#317). Both write it before the body.
 pub(crate) fn compressed_output_hint(code: i32) -> String {
     format!("[skim] compressed output (exit {code}). {ELISION_HINT}.")
 }
