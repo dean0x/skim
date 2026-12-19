@@ -1135,7 +1135,25 @@ pub(crate) fn is_rewrite_origin(value: &str) -> bool {
 /// LANGUAGE as much as of the mode:
 ///
 /// - `pseudo` removes NO body in any language, and exactly one class in EVERY
-///   language: non-doc comments. Beyond that it varies. TypeScript drops
+///   language: non-doc comments outside functions and the module header.
+///   A comment anywhere inside a function, method, constructor or closure
+///   survives in every language (`is_removable_comment`'s `in_function_body`
+///   arm, fed by `utils.rs::get_function_node_kinds`, which also covers
+///   functions with no block body; `docs/modes.md`: "they document logic").
+///   The clause once read "non-doc comments below the module header …
+///   removed", which a Python reader took to cover the `#` comments still on
+///   screen in a body (#742).
+///
+///   Known and accepted overstatements: the body kinds of
+///   `get_body_node_kinds` also match some blocks outside a function (a
+///   top-level TS/JS `if`, a Rust `const` block, a Java initializer, a Bash
+///   `{ … }` group, a Python block after its first line, a Ruby class body
+///   after the first member), so a comment there survives too. An
+///   overstatement only sends the reader back for content they already have;
+///   an understatement would hide a removal. One removal is covered by the
+///   other half of the pseudo clause, not by the comment half: a comment
+///   INSIDE a syntax-noise node that pseudo strips (a TypeScript variable
+///   annotation, a decorator) goes with that node. Beyond comments it varies. TypeScript drops
 ///   decorators, `abstract`, class-FIELD annotations and their `readonly`, and
 ///   statement semicolons — but keeps a type-level member's annotation and
 ///   `readonly` (`property_signature`, `index_signature`) and the `;` that
@@ -1163,8 +1181,9 @@ pub(crate) fn is_rewrite_origin(value: &str) -> bool {
 ///   just the four that used to be allowlisted — the module-header comment run
 ///   all survive. The clause names the header exception because that is the one
 ///   a reader goes hunting for (SPDX, licence, provenance) and would otherwise
-///   re-read raw to find; the in-body exception is recorded here rather than on
-///   the wire. Both modes carry the same comment wording on purpose: two arms
+///   re-read raw to find. It names the in-body exception too, because without it
+///   the clause claims every comment below the header is gone while the body
+///   comments are still on screen (#742). Both modes carry the same comment wording on purpose: two arms
 ///   that described the same rule differently would read as two rules.
 /// - `signatures` carried `structure`'s clause verbatim and under-disclosed:
 ///   it also drops imports, classes, type definitions and module constants.
@@ -1193,8 +1212,10 @@ pub(crate) fn mode_class_label(mode_str: &str) -> &'static str {
         // and Bash, semicolons for Rust and SQL, and a per-language list
         // elsewhere. Naming those constructs unconditionally is the defect this
         // arm replaces.
-        "pseudo" => "non-doc comments below the module header and any syntax noise removed",
-        "minimal" => "non-doc comments below the module header removed",
+        "pseudo" => {
+            "non-doc comments outside functions and the module header, and any syntax noise removed"
+        }
+        "minimal" => "non-doc comments outside functions and the module header removed",
         "structure" => "bodies removed",
         "signatures" => "all but signatures removed",
         "types" => "all but types removed",
@@ -1364,17 +1385,17 @@ pub(crate) fn bounded_view_marker(bound: BoundNotice) -> EmittedNotice {
 ///
 /// With hook-rewrite origin (e.g. `SKIM_REWRITTEN_FROM=cat`):
 /// ```text
-/// [skim] transformed view (cat → skim --mode=pseudo): non-doc comments below the module header and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output
+/// [skim] transformed view (cat → skim --mode=pseudo): non-doc comments outside functions and the module header, and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output
 /// ```
 ///
 /// Without origin (explicit `skim file.ts --mode=pseudo`):
 /// ```text
-/// [skim] pseudo view: non-doc comments below the module header and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output
+/// [skim] pseudo view: non-doc comments outside functions and the module header, and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output
 /// ```
 ///
 /// Multi-file (with or without origin):
 /// ```text
-/// [skim] transformed view (cat → skim --mode=pseudo): non-doc comments below the module header and any syntax noise removed: 2/3 files — SKIM_PASSTHROUGH=1 for full output
+/// [skim] transformed view (cat → skim --mode=pseudo): non-doc comments outside functions and the module header, and any syntax noise removed: 2/3 files — SKIM_PASSTHROUGH=1 for full output
 /// ```
 pub(crate) fn lossy_view_marker(
     origin: Option<&str>,
@@ -1393,7 +1414,7 @@ pub(crate) fn lossy_view_marker(
 /// 0. The marker then names the headers first, and the count still names only
 /// the files whose body differs, so it never claims a removal from a raw body:
 /// ```text
-/// [skim] transformed view (cat → skim --mode=pseudo): each file starts with a // <path> header; non-doc comments below the module header and any syntax noise removed: 0/2 files — SKIM_PASSTHROUGH=1 for full output
+/// [skim] transformed view (cat → skim --mode=pseudo): each file starts with a // <path> header; non-doc comments outside functions and the module header, and any syntax noise removed: 0/2 files — SKIM_PASSTHROUGH=1 for full output
 /// ```
 fn view_marker(
     origin: Option<&str>,
@@ -2005,8 +2026,8 @@ mod emitted_notice_cost_tests {
         assert_eq!(
             notice.line(),
             "[skim] transformed view (cat \u{2192} skim --mode=pseudo): each file starts with \
-             a // <path> header; non-doc comments below the module header and any syntax \
-             noise removed: 0/2 files \u{2014} SKIM_PASSTHROUGH=1 for full output\n"
+             a // <path> header; non-doc comments outside functions and the module \
+             header, and any syntax noise removed: 0/2 files \u{2014} SKIM_PASSTHROUGH=1 for full output\n"
         );
         let changed = emitted_notice_cost(Some("cat"), "pseudo", 1, 2, true).expect("notice");
         assert!(
@@ -2041,8 +2062,9 @@ mod lossy_view_marker_tests {
         assert!(marker.contains("cat"), "must name origin");
         assert!(marker.contains("pseudo"), "must name mode");
         assert!(
-            marker.contains("non-doc comments below the module header"),
-            "B4: must name the class pseudo elides in EVERY language; got: {marker:?}"
+            marker.contains("non-doc comments outside functions and the module header"),
+            "B4: must name the class pseudo elides in EVERY language, with the \
+             function-body exception (#742); got: {marker:?}"
         );
         assert!(
             marker.contains("any syntax noise removed"),
@@ -2053,7 +2075,7 @@ mod lossy_view_marker_tests {
             "rust-02: must not name constructs Rust and Go keep; got: {marker:?}"
         );
         assert!(
-            !marker.contains("bodies"),
+            !marker.contains("bodies removed"),
             "pseudo keeps every body — the marker must not claim otherwise; got: {marker:?}"
         );
         assert!(
@@ -2093,8 +2115,9 @@ mod lossy_view_marker_tests {
             "direct form must name the mode once, as a prefix; got: {marker:?}"
         );
         assert!(
-            marker.contains("non-doc comments below the module header"),
-            "B4: must name the class pseudo elides in EVERY language; got: {marker:?}"
+            marker.contains("non-doc comments outside functions and the module header"),
+            "B4: must name the class pseudo elides in EVERY language, with the \
+             function-body exception (#742); got: {marker:?}"
         );
         assert!(
             marker.contains("any syntax noise removed"),
@@ -2105,7 +2128,7 @@ mod lossy_view_marker_tests {
             "rust-02: must not name constructs Rust and Go keep; got: {marker:?}"
         );
         assert!(
-            !marker.contains("bodies"),
+            !marker.contains("bodies removed"),
             "pseudo keeps every body — the marker must not claim otherwise; got: {marker:?}"
         );
         assert!(
@@ -2307,6 +2330,15 @@ mod lossy_view_marker_tests {
     /// makes a marginal small file fall back to RAW — the reader then receives
     /// more content, never less.
     ///
+    /// # The same two rows moved again (#742)
+    ///
+    /// `pseudo` went 128 → 145 B (32 → 35 t) direct and 162 → 179 B
+    /// (40 → 43 t) origin; `minimal` went 108 → 124 B (28 → 30 t) and
+    /// 142 → 158 B (36 → 38 t). Both clauses now name the function exception,
+    /// because a comment inside a function stays on screen in every language
+    /// and the old clause claimed it was gone. The guard consequence runs in the
+    /// same safe direction as above.
+    ///
     /// # What is pinned, exactly
     ///
     /// The `String` [`lossy_view_marker`] returns. The line that reaches stderr
@@ -2332,8 +2364,8 @@ mod lossy_view_marker_tests {
     fn test_lossy_view_marker_composed_cost_ceiling() {
         // (mode_str, direct bytes, direct tokens, origin bytes, origin tokens)
         const COSTS: &[(&str, usize, usize, usize, usize)] = &[
-            ("pseudo", 128, 32, 162, 40),
-            ("minimal", 108, 28, 142, 36),
+            ("pseudo", 145, 35, 179, 43),
+            ("minimal", 124, 30, 158, 38),
             ("structure", 76, 22, 110, 30),
             ("signatures", 89, 24, 123, 33),
             ("types", 79, 24, 113, 32),

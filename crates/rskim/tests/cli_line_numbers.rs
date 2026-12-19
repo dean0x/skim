@@ -1031,7 +1031,7 @@ fn test_line_numbers_pseudo_python_def_signatures_get_prefix() {
     // Line 4:     return len(b)
     //
     // The heavily-annotated functions from line 5 on exist only to pay for the
-    // 128 B / 32 t pseudo marker the ADR-001 guard charges. Python pseudo keeps
+    // 145 B / 35 t pseudo marker the ADR-001 guard charges. Python pseudo keeps
     // bodies, so annotation mass is the only saving available, and the original
     // four-line file managed 10 B / 4 t — the guard served raw, so `def foo(a)`
     // (the STRIPPED spelling) never appeared and the lookup returned None.

@@ -37,17 +37,18 @@ fn skim_cmd() -> assert_cmd::Command {
 //
 // A fixture that saves less than its own marker costs therefore serves raw —
 // losslessly and correctly — and no marker fires. The previous fixtures here
-// were 73-124 B, smaller than the 76-162 B markers they were meant to trigger.
+// were 73-124 B, smaller than the 76-179 B markers they were meant to trigger.
 //
 // Marker cost, read off the pinned table in `output/mod.rs`
 // (`test_lossy_view_marker_composed_cost_ceiling`):
 //
 //   structure 76 B / 22 t direct, 110 B / 30 t hook-origin;
-//   pseudo    128 B / 32 t direct, 162 B / 40 t hook-origin.
+//   pseudo    145 B / 35 t direct, 179 B / 43 t hook-origin.
 //
 // The pseudo rows moved (rust-02/consistency-13) when `mode_class_label` stopped
 // naming annotations and decorators — constructs Rust and Go strip none of — and
-// started naming the class pseudo removes in every language. Margins below are
+// started naming the class pseudo removes in every language. They moved again
+// (#742) when the clause started naming the function-body exception. Margins below are
 // against the CURRENT cost; the origin form stays exactly 34 B / 8 t above the
 // direct one.
 
@@ -59,8 +60,8 @@ fn skim_cmd() -> assert_cmd::Command {
 /// measured 733 B of bodies yielded only 64 B / 14 t, far under the marker.)
 ///
 /// Measured: raw 827 B / 179 t → pseudo 344 B / 77 t = saving 483 B / 102 t.
-///   direct (128 B / 32 t): margin +355 B / +70 t — 3.8x / 3.2x the marker
-///   hook   (162 B / 40 t): margin +321 B / +62 t — 3.0x / 2.6x the marker
+///   direct (145 B / 35 t): margin +338 B / +67 t — 3.3x / 2.9x the marker
+///   hook   (179 B / 43 t): margin +304 B / +59 t — 2.7x / 2.4x the marker
 const PSEUDO_FIXTURE: &str = r#"@Injectable({ scope: "singleton" })
 @Controller("/orders")
 export class OrderService {
@@ -87,16 +88,16 @@ export class OrderService {
 /// `#[derive(Debug)]`, `<'a, T>` and the `where` clause are all API surface that
 /// Rust pseudo PRESERVES: `strip_kinds` is empty for Rust, and Rust has no
 /// decorators at all. The comment run is the only saving available, which is the
-/// point — and it has to be large, because the ADR-001 guard charges the 128 B /
-/// 32 t direct marker against it. Undersized, the guard serves raw, no marker
+/// point — and it has to be large, because the ADR-001 guard charges the 145 B /
+/// 35 t direct marker against it. Undersized, the guard serves raw, no marker
 /// fires, and a `!stderr.contains("annotations")` assertion passes against an
 /// empty stderr while proving nothing.
 ///
 /// Sizing: 933 B raw, of which nine stripped comment lines are 683 B — so the
-/// compressed view is ~250 B and the byte margin is ~+555 B, about 5x the
+/// compressed view is ~250 B and the byte margin is ~+538 B, about 4.7x the
 /// marker. The token side is stated as a BOUND rather than a measurement: those
 /// nine lines carry 117 whitespace-separated words, and cl100k never merges a
-/// word boundary away, so the token saving is at least 117 against a 32 t
+/// word boundary away, so the token saving is at least 117 against a 35 t
 /// marker. Neither axis is close enough for a tokeniser revision to flip the
 /// guard's verdict.
 const RUST_PSEUDO_FIXTURE: &str = r#"use std::collections::HashMap;
@@ -169,8 +170,8 @@ fn test_transparency_marker_fires_on_tagged_pseudo_read() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("lib.ts");
     // Parameter types are PRESERVED (E1/ADR-008); the saving comes from the
-    // decorators and declaration annotations. Sized to clear the 162 B / 40 t
-    // hook-origin marker with a +321 B / +62 t margin.
+    // decorators and declaration annotations. Sized to clear the 179 B / 43 t
+    // hook-origin marker with a +304 B / +59 t margin.
     fs::write(&file, PSEUDO_FIXTURE).unwrap();
 
     skim_cmd()
@@ -203,9 +204,9 @@ fn test_lossy_marker_fires_without_origin_tag_b3() {
     let file = dir.path().join("lib.ts");
     // TypeScript pseudo mode strips decorators and non-parameter type annotations;
     // parameter types are preserved (E1/ADR-008). A plain function only loses its
-    // semicolons, and a single-decorator class saves 20 B / 6 t — under the 128 B /
-    // 32 t direct marker, so the guard would serve raw and no marker would fire.
-    // This fixture clears it with a +355 B / +70 t margin.
+    // semicolons, and a single-decorator class saves 20 B / 6 t — under the 145 B /
+    // 35 t direct marker, so the guard would serve raw and no marker would fire.
+    // This fixture clears it with a +338 B / +67 t margin.
     fs::write(&file, PSEUDO_FIXTURE).unwrap();
 
     skim_cmd()
@@ -372,7 +373,7 @@ fn test_transparency_marker_names_structure_mode() {
 ///
 /// Rust is the discriminating language for that clause, so this is where it gets
 /// pinned: the clause below is `mode_class_label`'s current `"pseudo"` arm
-/// (`crates/rskim/src/output/mod.rs`, whose composed 128 B cost is pinned by
+/// (`crates/rskim/src/output/mod.rs`, whose composed 145 B cost is pinned by
 /// `test_lossy_view_marker_composed_cost_ceiling`), and the stdout assertions
 /// name the three constructs the old wording libelled.
 ///
@@ -400,8 +401,9 @@ fn test_rust_pseudo_marker_does_not_name_constructs_rust_keeps() {
     // `contains("pseudo")` — the wording is the subject of this test.
     assert!(
         stderr.contains(
-            "[skim] pseudo view: non-doc comments below the module header and any \
-             syntax noise removed \u{2014} SKIM_PASSTHROUGH=1 for full output"
+            "[skim] pseudo view: non-doc comments outside functions and the \
+             module header, and any syntax noise removed \u{2014} SKIM_PASSTHROUGH=1 \
+             for full output"
         ),
         "the direct-form pseudo marker must fire and must read as \
          `mode_class_label` composes it; an empty stderr means the ADR-001 guard \
@@ -432,6 +434,183 @@ fn test_rust_pseudo_marker_does_not_name_constructs_rust_keeps() {
         "item-level non-doc comments must be removed — otherwise the marker's \
          one remaining claim is false too; got: {stdout}"
     );
+}
+
+// ============================================================================
+// The comment clause agrees with the view in every language (#742)
+// ============================================================================
+
+/// One file per language: a module header, a comment inside a function body,
+/// a comment inside a function with no block body where the language has one
+/// (`EXPR_KEPT`: an arrow or expression body, a closure, a lambda, a subshell
+/// function), and a run of top-level `STRAY` comments. The run is the only
+/// saving, sized so the ADR-001 guard serves the view and the marker fires.
+/// SQL has no functions, so its file checks the header and the run only.
+fn comment_clause_fixtures() -> Vec<(&'static str, String)> {
+    let stray = |prefix: &str| -> String {
+        (1..=20)
+            .map(|n| format!("{prefix} STRAY top-level comment {n}, long enough to cost bytes\n"))
+            .collect()
+    };
+    let slash = stray("//");
+    let hash = stray("#");
+    let dash = stray("--");
+    vec![
+        (
+            "a.py",
+            format!(
+                "# HEADER_KEPT\nimport os\n\ndef f(x):\n    # BODY_KEPT\n    return x\n\n\
+                 g = lambda x: (\n    x  # EXPR_KEPT\n    * 2\n)\n\n{hash}"
+            ),
+        ),
+        (
+            "a.ts",
+            format!(
+                "// HEADER_KEPT\nimport x from \"y\";\n\nexport function f(a: number): number {{\n  \
+                 // BODY_KEPT\n  return a;\n}}\n\nexport const g = (a: number) => a /* EXPR_KEPT */ * 2;\n\n{slash}"
+            ),
+        ),
+        (
+            "a.js",
+            format!(
+                "// HEADER_KEPT\nimport x from \"y\";\n\nexport function f(a) {{\n  // BODY_KEPT\n  \
+                 return a;\n}}\n\nexport const g = (a) => a /* EXPR_KEPT */ * 2;\n\n{slash}"
+            ),
+        ),
+        (
+            "a.rs",
+            format!(
+                "// HEADER_KEPT\nuse std::io;\n\nfn f(x: i32) -> i32 {{\n    // BODY_KEPT\n    x\n}}\n\n\
+                 static G: fn(i32) -> i32 = |x| x /* EXPR_KEPT */ * 2;\n\n{slash}"
+            ),
+        ),
+        (
+            "a.go",
+            format!(
+                "// HEADER_KEPT\npackage main\n\nfunc f(x int) int {{\n\t// BODY_KEPT\n\treturn x\n}}\n\n{slash}"
+            ),
+        ),
+        (
+            "a.java",
+            format!(
+                "// HEADER_KEPT\npackage p;\n\nclass C {{\n    int f(int x) {{\n        // BODY_KEPT\n        \
+                 return x;\n    }}\n\n    java.util.function.IntUnaryOperator g = x -> x /* EXPR_KEPT */ * 2;\n}}\n\n{slash}"
+            ),
+        ),
+        (
+            "a.c",
+            format!(
+                "// HEADER_KEPT\n#include <stdio.h>\n\nint f(int x) {{\n    // BODY_KEPT\n    return x;\n}}\n\n{slash}"
+            ),
+        ),
+        (
+            "a.cpp",
+            format!(
+                "// HEADER_KEPT\n#include <cstdio>\n\nint f(int x) {{\n    // BODY_KEPT\n    return x;\n}}\n\n{slash}"
+            ),
+        ),
+        (
+            "a.cs",
+            format!(
+                "// HEADER_KEPT\nusing System;\n\nclass C {{\n    int F(int x) {{\n        // BODY_KEPT\n        \
+                 return x;\n    }}\n\n    int G(int x) => x /* EXPR_KEPT */ * 2;\n}}\n\n{slash}"
+            ),
+        ),
+        (
+            "a.rb",
+            format!(
+                "# HEADER_KEPT\nrequire \"x\"\n\ndef f(x)\n  # BODY_KEPT\n  x\nend\n\n\
+                 g = ->(x) {{\n  # EXPR_KEPT\n  x\n}}\n\n{hash}"
+            ),
+        ),
+        (
+            "a.kt",
+            format!(
+                "// HEADER_KEPT\npackage p\n\nfun f(x: Int): Int {{\n    // BODY_KEPT\n    return x\n}}\n\n\
+                 fun g(x: Int) = x /* EXPR_KEPT */ * 2\n\n{slash}"
+            ),
+        ),
+        (
+            "a.swift",
+            format!(
+                "// HEADER_KEPT\nimport Foundation\n\nfunc f(x: Int) -> Int {{\n    // BODY_KEPT\n    return x\n}}\n\n\
+                 let g = {{ (x: Int) in x /* EXPR_KEPT */ * 2 }}\n\n{slash}"
+            ),
+        ),
+        (
+            "a.sh",
+            format!(
+                "#!/bin/bash\n# HEADER_KEPT\nset -e\n\nf() {{\n  # BODY_KEPT\n  echo 1\n}}\n\n\
+                 g() (\n  # EXPR_KEPT\n  echo 2\n)\n\n{hash}"
+            ),
+        ),
+        (
+            "a.sql",
+            format!("-- HEADER_KEPT\nCREATE TABLE t (x INT);\n\n{dash}"),
+        ),
+    ]
+}
+
+/// The pseudo and minimal markers name the comments they remove. Each claim
+/// in the clause is checked against the view, in every tree-sitter code
+/// language: the module header and every comment inside a function stay, and
+/// the top-level run goes. The old clause, "non-doc comments below the module
+/// header", claimed the body comments were gone while they were on screen,
+/// and a function with no block body lost its comments (#742).
+#[test]
+fn test_comment_clause_agrees_with_the_view_in_every_language() {
+    let dir = TempDir::new().unwrap();
+    let cases = [
+        (
+            "pseudo",
+            "non-doc comments outside functions and the module header, and any \
+             syntax noise removed",
+        ),
+        (
+            "minimal",
+            "non-doc comments outside functions and the module header removed",
+        ),
+    ];
+    for (name, source) in comment_clause_fixtures() {
+        let file = dir.path().join(name);
+        fs::write(&file, &source).unwrap();
+        for (mode, clause) in cases {
+            let output = skim_cmd()
+                .arg(&file)
+                .arg(format!("--mode={mode}"))
+                .arg("--no-cache")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let marker =
+                format!("[skim] {mode} view: {clause} \u{2014} SKIM_PASSTHROUGH=1 for full output");
+            assert!(
+                stderr.contains(&marker),
+                "{name} --mode={mode}: the marker must fire with the clause; an empty \
+                 stderr means the guard served raw and the fixture is undersized. \
+                 got: {stderr:?}"
+            );
+            for kept in ["BODY_KEPT", "EXPR_KEPT"] {
+                if source.contains(kept) {
+                    assert!(
+                        stdout.contains(kept),
+                        "{name} --mode={mode}: the clause says comments inside a function \
+                         stay, so {kept} must stay; got: {stdout}"
+                    );
+                }
+            }
+            assert!(
+                stdout.contains("HEADER_KEPT"),
+                "{name} --mode={mode}: the clause says the module header stays; got: {stdout}"
+            );
+            assert!(
+                !stdout.contains("STRAY"),
+                "{name} --mode={mode}: the clause says top-level comments are removed; \
+                 got: {stdout}"
+            );
+        }
+    }
 }
 
 // ============================================================================
@@ -535,8 +714,8 @@ fn test_transparency_marker_fires_on_cache_hit() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("cached.ts");
     // TS pseudo mode strips decorators and declaration annotations → view differs
-    // from raw. Parameter types preserved (E1). Sized to clear the 162 B / 40 t
-    // hook-origin marker with a +321 B / +62 t margin, on both the cache-miss and
+    // from raw. Parameter types preserved (E1). Sized to clear the 179 B / 43 t
+    // hook-origin marker with a +304 B / +59 t margin, on both the cache-miss and
     // the cache-hit read.
     fs::write(&file, PSEUDO_FIXTURE).unwrap();
 

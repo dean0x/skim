@@ -54,20 +54,76 @@ fn get_body_node_kinds(language: Language) -> &'static [&'static str] {
     }
 }
 
-/// Get the node kinds that represent function/method definitions
+/// Get the node kinds that represent function, method, constructor and
+/// closure definitions.
 ///
-/// Used to catch cases where comments are children of function definitions
-/// rather than their body blocks. In tree-sitter-python, comments inside
-/// function bodies are children of `function_definition`, not of `block`.
+/// A comment anywhere inside one of these nodes survives minimal and pseudo,
+/// so the notice can say "non-doc comments outside functions … removed" and be
+/// true (#742). The body kinds above are not enough by themselves:
+/// - a comment can be a child of the definition, not of its body:
+///   tree-sitter-python puts body comments under `function_definition`, and
+///   tree-sitter-ruby puts a comment before the first statement of a method
+///   under `method` / `singleton_method`, not under `body_statement`;
+/// - a function can have no block body at all: a JS/TS arrow function with an
+///   expression body, a C# `=>` member, a Kotlin `fun f() = …`, a Bash
+///   `f() ( … )` subshell function, a Python `lambda`.
 ///
-/// NOTE: `class_definition` is intentionally excluded — class-level
-/// comments (outside methods) should still be stripped.
+/// Every kind is checked against the `node-types.json` of the pinned grammar.
+///
+/// NOTE: class kinds (`class_definition`, Ruby `class`, …) are intentionally
+/// excluded — class-level comments (outside methods) should still be stripped.
 fn get_function_node_kinds(language: Language) -> &'static [&'static str] {
     match language {
-        Language::Python => &["function_definition"],
-        // Other languages correctly place comments inside body blocks,
-        // so no function-level check needed.
-        _ => &[],
+        Language::TypeScript | Language::JavaScript => &[
+            "function_declaration",
+            "function_expression",
+            "arrow_function",
+            "method_definition",
+            "generator_function_declaration",
+            "generator_function",
+        ],
+        Language::Python => &["function_definition", "lambda"],
+        Language::Rust => &["function_item", "closure_expression"],
+        Language::Go => &["function_declaration", "method_declaration", "func_literal"],
+        Language::Java => &[
+            "method_declaration",
+            "constructor_declaration",
+            "compact_constructor_declaration",
+            "lambda_expression",
+        ],
+        Language::C => &["function_definition"],
+        Language::Cpp => &["function_definition", "lambda_expression"],
+        Language::CSharp => &[
+            "method_declaration",
+            "constructor_declaration",
+            "destructor_declaration",
+            "operator_declaration",
+            "conversion_operator_declaration",
+            "local_function_statement",
+            "accessor_declaration",
+            "arrow_expression_clause",
+            "lambda_expression",
+            "anonymous_method_expression",
+        ],
+        Language::Ruby => &["method", "singleton_method", "lambda"],
+        Language::Kotlin => &[
+            "function_declaration",
+            "secondary_constructor",
+            "getter",
+            "setter",
+            "anonymous_function",
+            "lambda_literal",
+        ],
+        Language::Swift => &[
+            "function_declaration",
+            "init_declaration",
+            "deinit_declaration",
+            "lambda_literal",
+        ],
+        Language::Bash => &["function_definition"],
+        Language::Sql | Language::Markdown | Language::Json | Language::Yaml | Language::Toml => {
+            &[]
+        }
     }
 }
 

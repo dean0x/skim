@@ -321,7 +321,10 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v16: Markdown structure, signatures and types views give each blank separator line
 /// its own line-map entry (#717). This changes `-n` numbers, the counts of line-limit
 /// markers and of the default-view cut, and adds gap markers in line-limit views.
-const CACHE_SCHEMA_VERSION: u32 = 16;
+/// v17: minimal and pseudo keep every comment inside a function, also in a function
+/// with no block body and on the first line of a Ruby method (#742). A batch read
+/// does not key on the notice size, so a v16 entry can hold the old view.
+const CACHE_SCHEMA_VERSION: u32 = 17;
 
 struct CacheKey {
     hash: String,
@@ -337,8 +340,8 @@ struct CacheKey {
 /// disclosure against the compressed view, and that disclosure's size depends
 /// on the rewrite origin (`SKIM_REWRITTEN_FROM`) and on whether the read is part
 /// of a batch — **neither of which appears anywhere else in this key**. Without
-/// it, `cat foo.ts` (rewritten to a `cat`-origin read whose marker costs 162 B)
-/// and `skim foo.ts --mode=pseudo` (direct, 128 B) hash identically and serve
+/// it, `cat foo.ts` (rewritten to a `cat`-origin read whose marker costs 179 B)
+/// and `skim foo.ts --mode=pseudo` (direct, 145 B) hash identically and serve
 /// each other's stdout wherever that 34-byte difference straddles the guard's
 /// threshold — a silent correctness bug with no error and no diagnostic.
 ///
@@ -1171,8 +1174,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 16,
-            "Markdown views with separator line-map entries require cache schema 16"
+            CACHE_SCHEMA_VERSION, 17,
+            "minimal and pseudo views that keep every comment inside a function require cache schema 17"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.
@@ -1211,7 +1214,7 @@ mod tests {
     ///
     /// That was harmless only while the two produced identical stdout. The
     /// ADR-001 guard now charges the stderr disclosure, and the two markers
-    /// cost different amounts (162 B with the origin, 128 B without), so a file
+    /// cost different amounts (179 B with the origin, 145 B without), so a file
     /// whose saving falls between them is legitimately COMPRESSED for one
     /// invocation and served RAW for the other. A shared key hands one
     /// invocation the other's stdout, with no error and no diagnostic.

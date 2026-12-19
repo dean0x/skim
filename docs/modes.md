@@ -345,7 +345,7 @@ Pseudo mode strips syntactic noise (Python parameter type annotations, decorator
   - the Rust array-length separator (`[u8; 32]`, `[0u8; 32]`)
 
   Rust `use`, `let`, `const`, `static`, expression statements, `mod foo;` and `type T = U;` still lose theirs, so Rust pseudo output does not re-parse as a whole — pre-existing and tracked separately
-- Non-doc comments at declaration/module scope — same as Minimal mode; module header comments (SPDX, `frozen_string_literal`, provenance lines) are preserved; inline comments inside function bodies are also preserved (they document logic)
+- Non-doc comments at declaration/module scope — same as Minimal mode; module header comments (SPDX, `frozen_string_literal`, provenance lines) are preserved; comments anywhere inside a function are also preserved (they document logic): in its body, in its parameters, in an expression body such as `x => x * 2`, and in closures and lambdas
 - Python `self`/`cls` first parameter
 
 ### Usage
