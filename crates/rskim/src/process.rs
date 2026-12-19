@@ -251,32 +251,29 @@ pub(crate) fn report_token_stats(
 /// Used by both `process_stdin` and the single-file path in `main()`.
 /// Multi-file paths use their own output logic in `process_files()`.
 ///
-/// When the invocation was a hook-rewritten file read (`SKIM_REWRITTEN_FROM` is set)
-/// and the served view differs from raw bytes, emits a one-line stderr transparency
-/// marker so agents can distinguish structured views from byte-identical passthroughs
-/// (per ADR-005: agents learn about passthrough via stderr hints, not guidance prose).
+/// When the served view differs from raw bytes, emits a one-line stderr
+/// transparency marker so agents can distinguish structured views from
+/// byte-identical passthroughs (per ADR-005: agents learn about passthrough via
+/// stderr hints, not guidance prose).
+///
+/// The marker is written BEFORE the stdout content. An agent harness that
+/// joins both streams in write order and shows only the start of a large
+/// output (Claude Code keeps the first 2 KB of a Bash output of about 30 KB or
+/// more) then still shows the marker. Written last, it fell in the hidden
+/// tail and the reader took a transformed view for the raw file. The notice
+/// is fully known before the write, so the order costs nothing.
 #[allow(clippy::disallowed_methods)] // Central result+stats emitter; BufWriter wraps the single stdout lock for coherent output
 pub(crate) fn write_result_and_stats(
     result: &ProcessResult,
     show_stats: bool,
     mode_str: &str,
 ) -> anyhow::Result<()> {
-    let stdout = io::stdout();
-    let mut writer = BufWriter::new(stdout.lock());
-    write!(writer, "{}", result.output)?;
-    writer.flush()?;
-
-    if show_stats {
-        report_token_stats(result.original_tokens, result.transformed_tokens, "");
-    }
-
     // B3 / ADR-011 class 1: emit lossy-view marker unconditionally when the
-    // view differs from raw bytes.  Previously gated on `SKIM_REWRITTEN_FROM`;
-    // now fires for any lossy read (direct or hook-rewritten).  Not gated by
-    // `SKIM_DEBUG` — this is a loss-bearing marker (class 1), not a no-loss
-    // fallback banner (class 2).
+    // view differs from raw bytes, for any lossy read (direct or
+    // hook-rewritten).  Not gated by `SKIM_DEBUG` — this is a loss-bearing
+    // marker (class 1), not a no-loss fallback banner (class 2).
     //
-    // Routed through `emitted_notice_cost` and written with `eprint!` (the
+    // Routed through `emitted_notice_cost` and written verbatim (the
     // terminator is part of the measured line). `record_file_analytics` calls
     // the same constructor with the same inputs, so the cost it stores is the
     // cost this line put on the wire rather than a second estimate of it.
@@ -285,7 +282,18 @@ pub(crate) fn write_result_and_stats(
         result.view_differs,
         result.bound,
     ) {
-        eprint!("{}", notice.line());
+        // Fallible on purpose: a closed stderr must not panic before the
+        // view is written (the old order wrote the view first).
+        let _ = write!(io::stderr().lock(), "{}", notice.line());
+    }
+
+    let stdout = io::stdout();
+    let mut writer = BufWriter::new(stdout.lock());
+    write!(writer, "{}", result.output)?;
+    writer.flush()?;
+
+    if show_stats {
+        report_token_stats(result.original_tokens, result.transformed_tokens, "");
     }
 
     Ok(())
@@ -329,8 +337,8 @@ pub(crate) fn single_file_notice(
 ///
 /// - **`Mode::Full`** — `process_file` / `process_stdin` skip the guard
 ///   entirely for full mode, so there is no decision for a disclosure to move.
-/// - **Batch runs** — `multi.rs` emits ONE aggregate marker after all files,
-///   so no single file's guard verdict adds a marker to the run. (A glob or
+/// - **Batch runs** — `multi.rs` emits ONE aggregate marker for the run (after
+///   every file is processed and before stdout), so no single file's guard verdict adds a marker to the run. (A glob or
 ///   directory that matches exactly one file still pays for one marker while
 ///   being charged zero; that is the known edge of "aggregate", and it errs
 ///   toward compression rather than toward double-counting.)
@@ -1093,7 +1101,7 @@ fn annotated_chars(text: &str, options: &ProcessOptions, map: Option<&[usize]>) 
 }
 
 /// End a transformed view that is not empty with one newline, so the next
-/// file, the next run or the stderr notice starts on its own line (#646,
+/// file, the next run or a later stderr line starts on its own line (#646,
 /// #661). An empty view stays empty. A raw fallback keeps the source bytes
 /// and does not use this rule. A `--mode=full` read skips the guard and so
 /// this rule, also when `--tokens` steps it down to another view. The
@@ -2093,16 +2101,20 @@ fn compose_line_maps(selected: &[usize], bounded: Option<Vec<usize>>) -> Vec<usi
 /// Write a `--symbol` result: the lines to stdout, the notice to stderr.
 ///
 /// The notice is unconditional (ADR-011 class 1): the reader sees part of the
-/// file. Write failures use bare `?` so a closed pipe stays recognisable at
-/// the top-level boundary.
+/// file. It is written before the lines, so a harness that shows only the
+/// start of a large joined output still shows it (see
+/// [`write_result_and_stats`]). Write failures use bare `?` so a closed pipe
+/// stays recognisable at the top-level boundary.
 #[allow(clippy::disallowed_methods)] // Result emitter; BufWriter wraps the single stdout lock for coherent output
 pub(crate) fn write_symbol_result(result: &SymbolRead, show_stats: bool) -> anyhow::Result<()> {
+    // Fallible on purpose: a closed stderr must not panic before the lines.
+    let _ = writeln!(io::stderr().lock(), "{}", result.notice);
+
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
     write!(writer, "{}", result.output)?;
     writer.flush()?;
 
-    eprintln!("{}", result.notice);
     if show_stats {
         report_token_stats(result.original_tokens, result.transformed_tokens, "");
     }

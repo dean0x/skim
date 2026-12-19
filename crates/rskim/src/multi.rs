@@ -1127,6 +1127,39 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
         )
     })?;
 
+    // The one run notice goes to stderr BEFORE any stdout byte. An agent
+    // harness that joins both streams in write order and shows only the start
+    // of a large output (Claude Code keeps the first 2 KB of a Bash output of
+    // about 30 KB or more) then still shows it; written last, it fell in the
+    // hidden tail. Every input of the notice is sealed here: the results are
+    // all processed, and a budgeted run sealed its notice in `seal_run`.
+    // A run where every file failed prints no notice and fails below.
+    let view_differs_total = results
+        .iter()
+        .filter(|(_, result)| result.as_ref().is_ok_and(|pr| pr.view_differs))
+        .count();
+    let any_success = match &run {
+        Some(run) => run.total > 0,
+        None => results.iter().any(|(_, result)| result.is_ok()),
+    };
+    let notice = match &run {
+        Some(run) => {
+            debug_assert_eq!(run.differing, view_differs_total);
+            run.notice.clone()
+        }
+        None => printed_notice(
+            None,
+            origin,
+            process_options.mode,
+            &[],
+            view_differs_total,
+            total_paths,
+        ),
+    };
+    if let Some(notice) = notice.filter(|_| any_success) {
+        let _ = write!(io::stderr().lock(), "{}", notice.line());
+    }
+
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
 
@@ -1214,23 +1247,7 @@ fn process_files(paths: Vec<PathBuf>, options: MultiFileOptions) -> anyhow::Resu
     let measured_char_run = matches!(budget, Some(RunBudget::Chars(_)))
         && run.as_ref().is_some_and(|r| r.selection.changed())
         && measured_files == success_count;
-    let notice = match run {
-        Some(run) => {
-            debug_assert_eq!(run.differing, view_differs_count);
-            run.notice
-        }
-        None => printed_notice(
-            None,
-            origin,
-            process_options.mode,
-            &[],
-            view_differs_count,
-            total_paths,
-        ),
-    };
-    if let Some(notice) = notice {
-        let _ = write!(io::stderr().lock(), "{}", notice.line());
-    }
+    debug_assert_eq!(view_differs_count, view_differs_total);
 
     if options.process.show_stats && (total_original_tokens > 0 || measured_char_run) {
         let suffix = format!(" across {} file(s)", success_count);

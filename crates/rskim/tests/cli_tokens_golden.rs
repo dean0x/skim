@@ -63,11 +63,14 @@ const GOLDEN_FIXTURE: &str = r#"export class InvoiceTotals {
 
 /// The exact stderr `--show-stats` must produce for [`GOLDEN_FIXTURE`].
 ///
-/// Line 1 is the token-reduction summary; line 2 is the ADR-011 class-1
-/// lossy-view marker, which fires unconditionally when the served view differs
-/// from raw bytes. `--no-cache` forces a cold read so `view_differs` is computed
-/// from the actual transform rather than inferred on the cache-hit path.
-const GOLDEN_STATS_LINE: &str = "[skim] 193 tokens \u{2192} 58 tokens (69.9% reduction)\n[skim] structure view: bodies removed \u{2014} SKIM_PASSTHROUGH=1 for full output";
+/// Line 1 is the ADR-011 class-1 lossy-view marker, which fires
+/// unconditionally when the served view differs from raw bytes. It is written
+/// before the view, so an agent harness that shows only the start of a large
+/// joined output still shows it. The token-reduction summary comes after the
+/// view, behind its own leading empty line. `--no-cache` forces a cold read so
+/// `view_differs` is computed from the actual transform rather than inferred
+/// on the cache-hit path.
+const GOLDEN_STATS_LINE: &str = "[skim] structure view: bodies removed \u{2014} SKIM_PASSTHROUGH=1 for full output\n\n[skim] 193 tokens \u{2192} 58 tokens (69.9% reduction)";
 
 #[test]
 fn ac13_show_stats_exact_golden() {

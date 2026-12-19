@@ -161,6 +161,12 @@ where
             let _ = result.emit_markers(&mut handle);
 
             let ec = resolve_exit_code(test_result.summary.fail, exit_source);
+            let failed = ec != ExitCode::SUCCESS;
+            // The hint goes before the summary and the failure context, so a
+            // harness that shows only the start of a large output still shows it.
+            if failed {
+                emit_failure_hint(exit_code_byte(exit_source) as i32);
+            }
 
             // Net-savings guard (Cluster C / #317):
             // "raw" baseline = raw_output (combined stdout+stderr, ANSI-stripped).
@@ -189,8 +195,8 @@ where
                 }
             }
 
-            if ec != ExitCode::SUCCESS
-                && emit_failure_context(&raw_output, exit_code_byte(exit_source) as i32)?
+            if failed
+                && emit_failure_context(&raw_output)?
                     == crate::cmd::execution::StdoutStatus::PipeClosed
             {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
@@ -603,21 +609,34 @@ pub(super) fn failure_context_body(raw_output: &str) -> Option<String> {
     ))
 }
 
-/// Append raw failure context to stdout and emit a compressed-output hint to
-/// stderr.
+/// Write the compressed-output hint of a failed test run to stderr.
+///
+/// Call it BEFORE the summary and the failure context: an agent harness can
+/// join stdout and stderr in write order and show only the start of a large
+/// output, so a hint written after them can be hidden. The caller pairs it
+/// with [`emit_failure_context`] under the same failure condition.
+///
+/// `exit_code` is the actual process exit code (e.g. `1` for test failures,
+/// `2` for compilation errors in `go test`), so the caller knows the precise
+/// exit status to reproduce.
+pub(super) fn emit_failure_hint(exit_code: i32) {
+    // ADR-011 class 1. A closed stderr is no reason to fail the command.
+    let _ = crate::cmd::execution::write_line_to_stderr(&crate::output::compressed_output_hint(
+        exit_code,
+    ));
+}
+
+/// Append raw failure context to stdout.
 ///
 /// Called by test-runner handlers (vitest, go, …) when `summary.fail > 0` so
 /// the agent can read the actual error messages without re-running with
-/// `SKIM_PASSTHROUGH=1`.
+/// `SKIM_PASSTHROUGH=1`. The caller wrote the hint first
+/// ([`emit_failure_hint`]).
 ///
 /// # Parameters
 /// - `raw_output`: the full raw output string from the test runner.
-/// - `exit_code`: the actual process exit code (e.g. `1` for test failures,
-///   `2` for compilation errors in `go test`). Used in the stderr hint so the
-///   caller knows the precise exit status to reproduce.
 pub(super) fn emit_failure_context(
     raw_output: &str,
-    exit_code: i32,
 ) -> anyhow::Result<crate::cmd::execution::StdoutStatus> {
     if let Some(body) = failure_context_body(raw_output) {
         // Tool output (a slice of the runner's own bytes), so it takes the
@@ -630,7 +649,6 @@ pub(super) fn emit_failure_context(
             return Ok(crate::cmd::execution::StdoutStatus::PipeClosed);
         }
     }
-    eprintln!("{}", crate::output::compressed_output_hint(exit_code));
     Ok(crate::cmd::execution::StdoutStatus::Written)
 }
 

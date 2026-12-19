@@ -514,13 +514,18 @@ fn emit_result(
 
     match result {
         ParseResult::Full(tr) | ParseResult::Degraded(tr, _) => {
+            // The hint goes before the summary and the failure context, so a
+            // harness that shows only the start of a large output still shows it.
+            if tr.summary.fail > 0 {
+                shared::emit_failure_hint(1);
+            }
             if write_line_to_stdout(tr.as_ref())? == StdoutStatus::PipeClosed {
                 return Ok(StdoutStatus::PipeClosed);
             }
             result.emit_markers(&mut err)?;
 
             if tr.summary.fail > 0
-                && shared::emit_failure_context(cleaned_output, 1)? == StdoutStatus::PipeClosed
+                && shared::emit_failure_context(cleaned_output)? == StdoutStatus::PipeClosed
             {
                 return Ok(StdoutStatus::PipeClosed);
             }

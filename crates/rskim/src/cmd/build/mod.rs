@@ -404,12 +404,6 @@ pub(super) fn run_parsed_command(
     let effective_tier = if tier_name != "passthrough" {
         match crate::cmd::execution::savings_decision(raw_cow.as_ref(), content) {
             crate::cmd::execution::SavingsDecision::Keep => {
-                if !content.is_empty()
-                    && crate::cmd::execution::write_line_to_stdout(content)?
-                        == crate::cmd::execution::StdoutStatus::PipeClosed
-                {
-                    return Ok(crate::cmd::execution::pipe_closed_exit());
-                }
                 // ADR-011 class-1 disclosure, gated on TWO conditions.
                 //
                 // (1) `diagnostics > 0`: a build with nothing to report drops no
@@ -421,8 +415,9 @@ pub(super) fn run_parsed_command(
                 //     describe something that did not happen.
                 //
                 // Unconditional by class: loss-bearing, therefore NOT gated on
-                // SKIM_DEBUG. A closed stdout pipe returns above, so the marker
-                // is never printed to a reader who has already departed.
+                // SKIM_DEBUG. Written BEFORE the summary: an agent harness can
+                // join both streams in write order and show only the start of a
+                // large output, so a marker written after the body can be hidden.
                 //
                 // NOT charged against the guard. `savings_decision` above prices
                 // the stdout bodies only, exactly as it did before this marker
@@ -440,6 +435,12 @@ pub(super) fn run_parsed_command(
                     let _ = crate::cmd::execution::write_line_to_stderr(
                         &crate::output::diagnostics_summary_marker(program, diagnostics, rolled_up),
                     );
+                }
+                if !content.is_empty()
+                    && crate::cmd::execution::write_line_to_stdout(content)?
+                        == crate::cmd::execution::StdoutStatus::PipeClosed
+                {
+                    return Ok(crate::cmd::execution::pipe_closed_exit());
                 }
                 tier_name
             }

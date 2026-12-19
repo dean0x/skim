@@ -205,7 +205,7 @@ fn test_exit_code_pytest_passthrough_garbage() {
 // already silent), so it does NOT exercise the new `!is_benign_exit1` term in
 // `should_emit_compressed_hint`. These tests do.
 //
-// Discriminates against a regression in `RecordReport::program` threading: if
+// Discriminates against a regression in `program` threading: if
 // `program` were not forwarded correctly into `should_emit_compressed_hint`,
 // the benign guard would not fire and the compressed-output hint would appear
 // in stderr — causing the `.stderr(predicate::str::contains(...).not())`

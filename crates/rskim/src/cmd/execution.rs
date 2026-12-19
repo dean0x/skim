@@ -458,8 +458,8 @@ pub(crate) enum LineTermination {
     None,
 }
 
-/// The single exit for every `--json` envelope: write it to stdout, then
-/// disclose on stderr when the caller declared the view [`Completeness::Lossy`].
+/// The single exit for every `--json` envelope: disclose on stderr when the
+/// caller declared the view [`Completeness::Lossy`], then write it to stdout.
 ///
 /// # Why `completeness` is a required parameter
 ///
@@ -486,9 +486,14 @@ pub(crate) enum LineTermination {
 /// form — never `.into()` — so that field order is visible and verifiable at
 /// the call site.
 ///
-/// A [`StdoutStatus::PipeClosed`] result suppresses the marker — the reader is
-/// gone, so there is nobody to disclose to — and callers must stop producing
-/// output and return [`pipe_closed_exit`].
+/// # Why the marker comes first
+///
+/// An agent harness can join stdout and stderr in write order and show only
+/// the start of a large output, so a marker written after the envelope can be
+/// hidden.  The marker depends only on the arguments, so it is written before
+/// the envelope.  A [`StdoutStatus::PipeClosed`] result therefore no longer
+/// suppresses it; callers must still stop producing output and return
+/// [`pipe_closed_exit`].
 pub(crate) fn emit_json_envelope(
     json: &str,
     completeness: Completeness,
@@ -496,12 +501,7 @@ pub(crate) fn emit_json_envelope(
     elided: Option<ElidedCount>,
     terminate: LineTermination,
 ) -> anyhow::Result<StdoutStatus> {
-    let status = match terminate {
-        LineTermination::Newline => write_line_to_stdout(json)?,
-        LineTermination::None => write_to_stdout(json)?,
-    };
-
-    if status == StdoutStatus::Written && completeness == Completeness::Lossy {
+    if completeness == Completeness::Lossy {
         // consistency-4 fix: META subcommands (log, proxy, …) have their own
         // SKIM_PASSTHROUGH=1 handling (e.g. cmd/log.rs copies stdin→stdout).
         // That makes SKIM_PASSTHROUGH=1 a literally-true remedy for them — even
@@ -531,7 +531,10 @@ pub(crate) fn emit_json_envelope(
         ));
     }
 
-    Ok(status)
+    match terminate {
+        LineTermination::Newline => write_line_to_stdout(json),
+        LineTermination::None => write_to_stdout(json),
+    }
 }
 
 use super::{is_passthrough_mode, read_stdin_bounded};
@@ -1233,7 +1236,7 @@ pub(crate) fn stream_passthrough_raw(
 /// Fix B (fix/rewrite-hook-falseneg).
 const BENIGN_EXIT1_PROGRAMS: &[&str] = &["grep", "rg", "diff"];
 
-/// Decide whether [`record_and_report`] should emit the compressed-output hint.
+/// Decide whether [`emit_compressed_hint_if_due`] should emit the compressed-output hint.
 ///
 /// This is the single source of truth for the notice-matrix decision (#317),
 /// extracted as a pure function so it is unit-testable without spawning a
@@ -1250,13 +1253,38 @@ const BENIGN_EXIT1_PROGRAMS: &[&str] = &["grep", "rg", "diff"];
 ///   those tools is a real error and still gets the hint.
 ///
 /// Unexpected failures (codes outside `expected_exit_codes`) raw-forward and
-/// return BEFORE reaching `record_and_report`, except for a `never_passthrough`
+/// return BEFORE the hint is considered, except for a `never_passthrough`
 /// handler, which parses them and never gets the hint (`hatch_open`).  So for
 /// every other handler a non-zero `code` seen here is an EXPECTED failure the
 /// parser meaningfully compresses.
 fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> bool {
     let is_benign_exit1 = code == 1 && BENIGN_EXIT1_PROGRAMS.contains(&program);
     code != 0 && tier_name != "passthrough" && !is_benign_exit1
+}
+
+/// Write the compressed-output hint when it is due, BEFORE the body.
+///
+/// Notice matrix (#317). Unexpected failures already raw-forwarded and
+/// returned, so a non-zero `code` here is an EXPECTED failure (a code the
+/// parser meaningfully compresses):
+/// - tier Full/Degraded → surface the escape hatch: the body was re-encoded.
+/// - tier Passthrough → silent: the body is already verbatim, so any notice
+///   would be noise the raw tool does not emit (grep's no-match silence).
+///
+/// Fix B (fix/rewrite-hook-falseneg): no hint for `BENIGN_EXIT1_PROGRAMS` at
+/// exit 1. The decision lives in [`should_emit_compressed_hint`] so it is
+/// unit-tested against the same code path (PF-007). `hatch_open` is false when
+/// `never_passthrough` closes `SKIM_PASSTHROUGH=1` for this handler, so the
+/// hint, which names it, would be false.
+///
+/// The caller writes the hint before the body: an agent harness can join both
+/// streams in write order and show only the start of a large output. The
+/// served tier and the exit code are both final at that point.
+fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_name: &str) {
+    if hatch_open && should_emit_compressed_hint(program, code, tier_name) {
+        // ADR-011 class 1. A closed stderr is no reason to fail the command.
+        let _ = write_line_to_stderr(&crate::output::compressed_output_hint(code));
+    }
 }
 
 /// Parameters for recording token savings and emitting the analytics event.
@@ -1267,17 +1295,12 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
 /// parameter-bundling pattern as [`ParsedCommandConfig`] and [`ToolRunConfig`].
 struct RecordReport<'a> {
     show_stats: bool,
-    code: i32,
-    program: &'a str,
     original_stdout: String,
     compressed: String,
     rec: crate::analytics::RecordingContext<'a>,
     tier_name: &'static str,
     label: String,
     duration: std::time::Duration,
-    /// False when `never_passthrough` closes `SKIM_PASSTHROUGH=1` for this
-    /// handler, so the hint, which names it, would be false.
-    hatch_open: bool,
 }
 
 /// Record token savings and emit the analytics event for a completed command.
@@ -1287,32 +1310,13 @@ struct RecordReport<'a> {
 fn record_and_report(report: RecordReport<'_>) {
     let RecordReport {
         show_stats,
-        code,
-        program,
         original_stdout,
         compressed,
         rec,
         tier_name,
         label,
         duration,
-        hatch_open,
     } = report;
-
-    // Notice matrix (#317). Unexpected failures already raw-forwarded and
-    // returned before reaching this point, so a non-zero `code` here is an
-    // EXPECTED failure (a code the parser meaningfully compresses):
-    // - tier Full/Degraded → surface the escape hatch: the body was re-encoded.
-    // - tier Passthrough → silent: the body is already verbatim, so any notice
-    //   would be noise the raw tool does not emit (grep's no-match silence).
-    //
-    // Fix B (fix/rewrite-hook-falseneg): suppress hint for BENIGN_EXIT1_PROGRAMS
-    // at exit 1.  For these tools, exit 1 is "no match"/"differs" — a normal
-    // informational result.  Exit ≥ 2 is a real error and still shows the hint.
-    // The decision lives in `should_emit_compressed_hint` so it is unit-tested
-    // against the same code path (PF-007).
-    if hatch_open && should_emit_compressed_hint(program, code, tier_name) {
-        eprintln!("{}", crate::output::compressed_output_hint(code));
-    }
 
     // When --show-stats is active, re-tokenize on the main thread for display and
     // reuse those counts for analytics (avoids re-tokenizing on the background thread
@@ -1693,6 +1697,7 @@ where
         // still open.
         match savings_decision(guard_raw, &compressed_str) {
             SavingsDecision::Keep => {
+                emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
                 if write_to_stdout(&compressed_str)? == StdoutStatus::PipeClosed {
                     return Ok(pipe_closed_exit());
                 }
@@ -1810,6 +1815,7 @@ where
         }
     } else {
         // JSON or Passthrough(String): write normally, no guard needed.
+        emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
         let (s, status) = render_output(&result, output_format, program)?;
         if status == StdoutStatus::PipeClosed {
             return Ok(pipe_closed_exit());
@@ -1850,8 +1856,6 @@ where
 
     record_and_report(RecordReport {
         show_stats,
-        code,
-        program,
         // The raw side of the row is the artifact that was SERVED, which is
         // `output.stdout` unless the guard substituted a pre-captured or re-run
         // body — in which case raw == compressed and the row records a truthful
@@ -1862,7 +1866,6 @@ where
         tier_name: effective_tier,
         label,
         duration: output.duration,
-        hatch_open: !never_passthrough,
     });
 
     Ok(ExitCode::from(code.clamp(0, 255) as u8))
@@ -2857,7 +2860,7 @@ mod tests {
     // ========================================================================
 
     // These tests drive the real `should_emit_compressed_hint` decision used by
-    // `record_and_report` (PF-007): each one would FAIL if the production guard
+    // `emit_compressed_hint_if_due` (PF-007): each one would FAIL if the production guard
     // regressed (e.g. dropping `program` from the check, flipping `code == 1`,
     // or removing the `!is_benign_exit1` term). The Full and Degraded tier names
     // exercise the non-passthrough branch where the hint is live.

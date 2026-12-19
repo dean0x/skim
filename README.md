@@ -58,7 +58,7 @@ That same 80-file project that wouldn't fit? Now you can ask: *"Explain the enti
 
 ### Command Rewriting (`skim init`)
 - PreToolUse hook rewrites `ls`, `grep`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
-- File reads (`cat`, `head`, `tail` on code files) are rewritten into direct skim reads (e.g. `cat file.ts` → `skim file.ts --mode=pseudo`); output is a structured view, not raw bytes — skim emits a one-line stderr notice whenever the served view differs from raw file contents. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
+- File reads (`cat`, `head`, `tail` on code files) are rewritten into direct skim reads (e.g. `cat file.ts` → `skim file.ts --mode=pseudo`); output is a structured view, not raw bytes — skim emits a one-line stderr notice before the output whenever the served view differs from raw file contents. Skim writes it first, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](#default-single-input-limit) does not apply.
 - Two-layer rule system with declarative prefix-swap and custom argument handlers
 - One command installs the hook for automatic, invisible context savings
@@ -599,7 +599,7 @@ JSON, YAML and TOML keep their structure view instead of this step-down.
 
 If no view fits, skim cuts the last non-empty view on whole lines.
 Raw text cuts treat LF, CRLF and lone CR as line ends. The cut keeps the original bytes of the retained text.
-The last stdout line counts hidden lines. One stderr notice names the served mode, the limit and any cut.
+The last stdout line counts hidden lines. One stderr notice names the served mode, the limit and any cut. Skim writes it before the view.
 For transformed cuts, the marker counts hidden source lines only if the source map is complete and the source has no lone CR.
 Otherwise, it counts hidden view lines.
 Explicit `--max-lines` and `--last-lines` use LF as the line separator, like `head` and `tail`.
