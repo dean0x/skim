@@ -51,7 +51,7 @@ fn passthrough_skim() -> assert_cmd::Command {
 //
 //     Keep  iff  compressed + marker < raw   (in BOTH bytes and cl100k tokens)
 //
-// The previous fixtures here were 90-122 B — smaller than the 76-151 B markers
+// The previous fixtures here were 90-122 B — smaller than the 76-145 B markers
 // they were meant to trigger — so the guard served raw (losslessly and
 // correctly) and no marker fired. These are sized to clear it with >=2x margin.
 // `skim()` above removes `SKIM_REWRITTEN_FROM`, so both are direct-origin.
@@ -62,7 +62,7 @@ fn passthrough_skim() -> assert_cmd::Command {
 /// density, not from body removal.
 ///
 /// Measured: raw 827 B / 179 t → pseudo 344 B / 77 t = saving 483 B / 102 t;
-/// margin +332 B / +66 t against the 151 B / 36 t direct marker (3.2x / 2.8x).
+/// margin +338 B / +67 t against the 145 B / 35 t direct marker (3.3x / 2.9x).
 const PSEUDO_FIXTURE: &str = r#"@Injectable({ scope: "singleton" })
 @Controller("/orders")
 export class OrderService {

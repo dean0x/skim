@@ -281,7 +281,7 @@ pub(crate) fn decide(raw: &str, compressed: &str) -> FidelityDecision {
 /// The guard decides `Keep` vs `Passthrough` by comparing **stdout** sizes, and
 /// has never seen the ADR-008 / ADR-011 class-1 marker the same invocation is
 /// about to print to stderr. Agent harnesses capture stderr into the same
-/// context window as stdout, so a 60-byte stdout saving bought with a 185-byte
+/// context window as stdout, so a 60-byte stdout saving bought with a 179-byte
 /// disclosure is a net loss the guard currently scores as a win.
 ///
 /// # `notice` is the DIFFERENTIAL cost, not the absolute cost

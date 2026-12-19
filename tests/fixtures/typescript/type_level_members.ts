@@ -25,6 +25,7 @@ export interface Ledger {
 @Directive({ selector: "[appSettlementHost]", exportAs: "settlement" })
 @Pipe({ name: "settlementFormat", pure: true, standalone: true })
 @Directive({ selector: "[appSettlementAudit]", exportAs: "settlementAudit" })
+@Pipe({ name: "settlementAuditFormat", pure: true, standalone: true })
 export class SettlementService {
   private readonly cache: Map<string, Money> = new Map();
 

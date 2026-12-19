@@ -748,7 +748,7 @@ mod tests {
                 Some(concat!(
                     r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"#,
                     r#""stdout":"//! Module header.\n\nfn f() {}\n","stderr":"   Compiling skim v1.0.0\n"#,
-                    r#"[skim] transformed view (cat → skim --mode=pseudo): non-doc comments outside function bodies "#,
+                    r#"[skim] transformed view (cat → skim --mode=pseudo): non-doc comments outside functions "#,
                     r#"and the module header, and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output","interrupted":false,"isImage":false,"noOutputExpected":false}}}"#,
                 )),
             ),

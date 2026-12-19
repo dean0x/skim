@@ -26,11 +26,11 @@
 //!
 //! # The precondition string, and the two ways to get it wrong
 //!
-//! The transparency marker's head DIFFERS BY ORIGIN (measured at `c2b4378`):
+//! The transparency marker's head DIFFERS BY ORIGIN (sizes with the LF, after #742):
 //!
 //! ```text
-//! direct   (129 B): [skim] pseudo view: … — SKIM_PASSTHROUGH=1 for full output
-//! cat-origin(163 B): [skim] transformed view (cat → skim --mode=pseudo): … — SKIM_PASSTHROUGH=1 for full output
+//! direct   (146 B): [skim] pseudo view: … — SKIM_PASSTHROUGH=1 for full output
+//! cat-origin(180 B): [skim] transformed view (cat → skim --mode=pseudo): … — SKIM_PASSTHROUGH=1 for full output
 //! ```
 //!
 //! `[skim] pseudo view:` never appears on the hook-origin path — i.e. never on
@@ -77,12 +77,14 @@ const MARKER_TAIL: &str = "SKIM_PASSTHROUGH=1 for full output";
 /// entry.  The type-level payload contributes nothing to the savings — which is
 /// why restoring it does not re-mask the file.
 ///
-/// The fifth decorator is deliberate BALLAST, and its size is the reason this
-/// file is 1104 B rather than 1026 B.  The fix RESTORES bytes, so it spends its
-/// own guard margin: at 1026 B the post-fix saving cleared the 163 B hook-origin
-/// marker by only 1.72x in bytes and 1.68x in tokens, under the 2x that exists
-/// so a later ADR-001 tuning cannot silently re-mask this file.  Measured with
-/// the ballast: 2.20x bytes, 2.17x tokens.  A decorator is stripped whole, so
+/// The fifth and sixth decorators are deliberate BALLAST, and their size is the
+/// reason this file is 1175 B rather than 1026 B.  The fix RESTORES bytes, so it
+/// spends its own guard margin: at 1026 B the post-fix saving cleared the 163 B
+/// hook-origin marker by only 1.72x in bytes and 1.68x in tokens, under the 2x
+/// that exists so a later ADR-001 tuning cannot silently re-mask this file.
+/// When #742 widened that marker to 180 B / 44 t, five decorators (1104 B) gave
+/// only 1.99x bytes, so the sixth was added.  Measured with both: saving
+/// 429 B / 108 t, 2.38x bytes, 2.45x tokens.  A decorator is stripped whole, so
 /// its full length lands in the saving and none of it in the served view.
 const CANONICAL: &str = include_str!("../../../tests/fixtures/typescript/type_level_members.ts");
 
@@ -222,12 +224,12 @@ fn assert_type_level_members_intact(stdout: &str, label: &str) {
 fn fixture_sizes_are_load_bearing() {
     assert_eq!(
         CANONICAL.len(),
-        1104,
+        1175,
         "type_level_members.ts is sized so that `compressed + notice < raw` holds \
-         in both bytes and tokens at the 163 B hook-origin marker cost AFTER the \
-         fix restores its annotations, with 2.20x / 2.17x of headroom.  Changing \
+         in both bytes and tokens at the 180 B hook-origin marker cost AFTER the \
+         fix restores its annotations, with 2.38x / 2.45x of headroom.  Changing \
          its size can silently re-mask every assertion in this file; trimming the \
-         fifth decorator alone drops the margin under 2x."
+         sixth decorator alone drops the margin under 2x."
     );
     assert_eq!(
         GUARD_MASKED.len(),
@@ -254,7 +256,7 @@ fn direct_pseudo_view_preserves_type_level_declarations() {
 
 #[test]
 fn hook_origin_pseudo_view_preserves_type_level_declarations() {
-    // The hook-origin marker costs 163 B against the direct path's 129 B, and
+    // The hook-origin marker costs 180 B against the direct path's 146 B, and
     // that 34 B decides the verdict for any fixture near the threshold.  A fix
     // verified only at L1 can be fixed for a human typing `skim` and still
     // masked for every agent, because the agent's `cat` is what the hook
@@ -292,15 +294,15 @@ fn hook_origin_and_direct_views_are_byte_identical() {
 /// (`compressed + notice >= raw` → Passthrough, on `trim`med lengths):
 ///
 /// ```text
-/// raw(trimmed) = 234    hook-origin notice = 163
+/// raw(trimmed) = 234    hook-origin notice = 180
 /// pseudo view  = 105 (post-fix; 87 pre-fix)
-/// 105 + 163 = 268  >=  234   ->  Passthrough, and masked by 34 B to spare
+/// 105 + 180 = 285  >=  234   ->  Passthrough, and masked by 51 B to spare
 /// ```
 ///
-/// Only the hook-origin verdict is asserted.  The direct-path verdict for this
-/// fixture lands on an exact tie post-fix (`105 + 129 = 234 >= 234`), and a
-/// test whose expected outcome sits on a zero-byte margin is a test about
-/// rounding, not about behaviour.
+/// Only the hook-origin verdict is asserted, because skim's primary surface is
+/// the hook.  The direct path is also Passthrough now (`105 + 146 = 251 >= 234`,
+/// 17 B to spare).  Before #742 widened the marker, it sat on an exact tie
+/// (`105 + 129 = 234`), which is why this test never asserted it.
 #[test]
 fn small_file_stays_masked_at_hook_origin_so_the_fix_is_invisible_there() {
     let dir = TempDir::new().unwrap();
