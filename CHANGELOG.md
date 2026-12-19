@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.9.4] - 2026-12-19
+
 ### Fixed
 
 - The `--mode=pseudo` and `--mode=minimal` notice now says which comments these modes remove: non-doc comments outside functions and the module header. The old notice said "non-doc comments below the module header", but comments inside functions stay in every language (#742).
