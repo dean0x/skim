@@ -38,7 +38,7 @@ JSON, YAML and TOML keep their structure view instead of this step-down.
 If no view fits, skim cuts the last non-empty view on whole lines.
 Over-limit raw text also gets whole-line cuts.
 The last stdout line counts hidden source lines with a complete source map, or hidden view lines without one.
-One stderr notice names the served mode, the limit and any cut.
+One stderr notice names the served mode, the limit and any cut. Skim writes it before the view.
 A warm cache read keeps the cold read's output and notice.
 
 Use `--symbol NAME` for one declaration in a file.

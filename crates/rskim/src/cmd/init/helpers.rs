@@ -230,8 +230,8 @@ Hook file rewrites select modes or line limits, so the default character bound d
 
 Compression changes how results are presented, and rewritten file reads
 show a structured view rather than exact file contents; skim prints a
-one-line stderr notice whenever the view it served differs from the raw
-file. If compressed output ever looks incomplete,
+one-line stderr notice before the output whenever the view it served
+differs from the raw file. If compressed output ever looks incomplete,
 garbled, or inconsistent with what you expected, flag it to the user
 rather than silently working around it.
 
