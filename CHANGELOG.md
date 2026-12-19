@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Skim writes its one-line stderr notice before the output, not after it. An agent tool that joins stdout and stderr and shows only the start of a large output now shows the notice. This applies to file reads (`cat`, `head` and `tail` rewrites, direct reads, `--symbol`, multi-file and directory runs), `--json` views, the `compressed output (exit N)` hint, test failure output, build diagnostics, `git show REV:PATH --mode` and `skim search` notes. The output bytes and the exit codes do not change. A `--json` notice is now also printed when the reader of stdout stops early. `skim graph` notices and the notices of a streamed command that is stopped by a signal stay after the output.
+
 ## [3.9.2] - 2026-12-15
 
 ### Fixed

@@ -1113,14 +1113,12 @@ fn run_show_file_content(
     let served_transformed = !guardrail.was_triggered();
     let final_output = guardrail.into_output();
 
-    if exec::write_to_stdout(&final_output)? == exec::StdoutStatus::PipeClosed {
-        return Ok(exec::pipe_closed_exit());
-    }
-
     // ADR-011 class 1 — UNCONDITIONAL, never gated behind SKIM_DEBUG. The
     // reader is seeing something different from the file's bytes and this line
-    // is the only signal of it. Shape and wording mirror
-    // `process.rs::write_result_and_stats`, which emits the same marker for the
+    // is the only signal of it. It is written BEFORE the view: an agent
+    // harness can join both streams in write order and show only the start of
+    // a large output, so a marker written after the view can be hidden.
+    // Shape and wording mirror `process.rs::write_result_and_stats`, which emits the same marker for the
     // same transform on the file-read path; before ADR-022 no `lossy_view_marker`
     // call existed anywhere under `cmd/git/`, which is why the identical loss was
     // silent here and disclosed there.
@@ -1141,9 +1139,12 @@ fn run_show_file_content(
         // `cmd/build/mod.rs:411`. Two properties are deliberate: `eprintln!`
         // panics on a closed stderr and would turn a disclosure into exit 101,
         // and a stderr that cannot be written is not a reason to fail a run
-        // whose stdout already succeeded — there is simply no reader left to
-        // disclose to.
+        // — there is simply no reader left to disclose to.
         let _ = exec::write_line_to_stderr(&marker);
+    }
+
+    if exec::write_to_stdout(&final_output)? == exec::StdoutStatus::PipeClosed {
+        return Ok(exec::pipe_closed_exit());
     }
 
     // Both raw_for_record and final_output are owned Strings; use the owned

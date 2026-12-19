@@ -177,7 +177,7 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 3. `search`: `build_query` (compile the matcher, under the regex size limits), `PathFilter::new`, `universe::list_universe`,
    `listing.retain(filter)`, `scan::count` (phase A), then `label()` for the lines view or `into_counts()` for `-l` and
    `-c`, then `render::render`. Per-stage timings go through `crate::debug_log!`.
-4. `emit`: stdout first, then the notes on stderr. A closed pipe at any write gives exit 141.
+4. `emit`: the notes on stderr first, then stdout, so a harness that shows only the start of a large output still shows the notes. A note that cannot be written stops the notes, not the result. A closed pipe at any write gives exit 141.
 
 ## The Universe (`universe.rs`)
 

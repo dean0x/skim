@@ -73,6 +73,13 @@ pub(crate) fn run(
     // Emit the result
     let exit_code = match &parsed {
         ParseResult::Full(result) | ParseResult::Degraded(result, _) => {
+            // The hint goes before the summary and the failure context, so a
+            // harness that shows only the start of a large output still shows it.
+            // Pass the actual exit code (e.g. 2 for compilation errors) so the
+            // hint reflects the real status rather than a hardcoded 1.
+            if result.summary.fail > 0 {
+                super::shared::emit_failure_hint(output.exit_code.unwrap_or(1));
+            }
             // `AsRef<str>` and `Display` both yield `TestResult::rendered`
             // verbatim, so this is byte-identical to the former `println!`.
             if crate::cmd::execution::write_line_to_stdout(result.as_ref())?
@@ -87,10 +94,7 @@ pub(crate) fn run(
             if result.summary.fail > 0 {
                 // Append raw failure context so the agent can see actual error
                 // messages without needing to re-run with SKIM_PASSTHROUGH=1.
-                // Pass the actual exit code (e.g. 2 for compilation errors) so
-                // the hint reflects the real status rather than a hardcoded 1.
-                let actual_exit = output.exit_code.unwrap_or(1);
-                if super::shared::emit_failure_context(&combined, actual_exit)?
+                if super::shared::emit_failure_context(&combined)?
                     == crate::cmd::execution::StdoutStatus::PipeClosed
                 {
                     return Ok(crate::cmd::execution::pipe_closed_exit());

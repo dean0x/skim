@@ -500,7 +500,8 @@ pub(crate) fn elision_marker(shown: usize, total: usize, unit: &str) -> Option<S
 pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String
 // → "[skim] {unit} elided beyond {shown_desc} — SKIM_PASSTHROUGH=1 for full output"
 
-// Canonical compressed-output hint for stderr after a non-zero expected-failure exit (#317)
+// Canonical compressed-output hint for stderr after a non-zero expected-failure exit (#317).
+// Written BEFORE the body (`emit_compressed_hint_if_due`, `emit_failure_hint`).
 pub(crate) fn compressed_output_hint(code: i32) -> String
 // → "[skim] compressed output (exit {code}). SKIM_PASSTHROUGH=1 for full output."
 ```

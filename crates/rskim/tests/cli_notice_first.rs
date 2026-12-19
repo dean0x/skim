@@ -14,6 +14,7 @@
 //! the stdout of the plain run, and no second notice line was added.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
@@ -22,51 +23,91 @@ mod common;
 /// The 2 KB preview that Claude Code shows of a large Bash output.
 const PREVIEW_BYTES: usize = 2048;
 
-fn base_command(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Command {
+/// One invocation: arguments, extra environment and optional stdin bytes.
+#[derive(Clone, Copy, Default)]
+struct Call<'a> {
+    args: &'a [&'a str],
+    envs: &'a [(&'a str, &'a str)],
+    stdin: Option<&'a [u8]>,
+}
+
+fn base_command(dir: &Path, call: Call<'_>) -> Command {
     let mut cmd = Command::new(common::skim_bin());
     cmd.current_dir(dir)
-        .args(args)
+        .args(call.args)
         .env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")
         .env("SKIM_CACHE_DIR", dir.join(".skim-cache"))
         .env_remove("SKIM_REWRITTEN_FROM")
         .env_remove("SKIM_PASSTHROUGH")
         .env_remove("SKIM_DEBUG")
-        .stdin(Stdio::null());
-    for (key, value) in envs {
+        .stdin(if call.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    for (key, value) in call.envs {
         cmd.env(key, value);
     }
     cmd
 }
 
-/// The joined output, the stdout and the stderr of the same invocation.
+/// Spawn `cmd`, feed it the stdin bytes of `call`, and wait.
+fn finish(mut cmd: Command, call: Call<'_>) -> std::process::Output {
+    let mut child = cmd.spawn().expect("spawn skim");
+    if let Some(bytes) = call.stdin {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin.write_all(bytes).expect("write stdin");
+    }
+    child.wait_with_output().expect("wait for skim")
+}
+
+/// The joined output, the stdout, the stderr and the exit code of one call.
 struct Runs {
     joined: String,
     stdout: String,
     stderr: String,
+    code: Option<i32>,
 }
 
-fn run_both_ways(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Runs {
+fn run_both_ways(dir: &Path, call: Call<'_>) -> Runs {
     let sink_path = dir.join(".joined-output");
     let sink = fs::File::create(&sink_path).expect("create joined sink");
-    let status = base_command(dir, args, envs)
+    let mut joined_cmd = base_command(dir, call);
+    joined_cmd
         .stdout(sink.try_clone().expect("clone sink"))
-        .stderr(sink)
-        .status()
-        .expect("run skim joined");
-    assert!(status.success(), "joined run failed: {status:?}");
+        .stderr(sink);
+    let joined_code = finish(joined_cmd, call).status.code();
     let joined = fs::read_to_string(&sink_path).expect("read joined sink");
     fs::remove_file(&sink_path).expect("remove joined sink");
 
-    let output = base_command(dir, args, envs)
-        .output()
-        .expect("run skim apart");
-    assert!(output.status.success(), "apart run failed: {output:?}");
+    let mut apart_cmd = base_command(dir, call);
+    apart_cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = finish(apart_cmd, call);
+    assert_eq!(
+        joined_code,
+        output.status.code(),
+        "the sink must not change the exit code"
+    );
     Runs {
         joined,
         stdout: String::from_utf8(output.stdout).expect("utf-8 stdout"),
         stderr: String::from_utf8(output.stderr).expect("utf-8 stderr"),
+        code: output.status.code(),
     }
+}
+
+fn run_file_read(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Runs {
+    let runs = run_both_ways(
+        dir,
+        Call {
+            args,
+            envs,
+            stdin: None,
+        },
+    );
+    assert_eq!(runs.code, Some(0), "file read failed: {:?}", runs.stderr);
+    runs
 }
 
 /// The notice is the first line, the view follows unchanged, and the notice
@@ -89,6 +130,36 @@ fn assert_notice_first(runs: &Runs) {
         &runs.joined[..runs.joined.len().min(300)],
         runs.stderr
     );
+    assert_first_line_in_preview(runs);
+}
+
+/// For a wrapped command: the first joined line holds `needle`, and the whole
+/// stdout of the plain run follows it unchanged.
+fn assert_line_first(runs: &Runs, needle: &str) {
+    let first = runs.joined.lines().next().unwrap_or_default();
+    assert!(
+        first.contains(needle),
+        "the first joined line must hold {needle:?}.\nfirst 300 bytes of joined: {:?}\nstderr: {:?}",
+        &runs.joined[..runs.joined.len().min(300)],
+        runs.stderr
+    );
+    assert!(
+        runs.stderr.contains(needle),
+        "the notice must be on stderr, got: {:?}",
+        runs.stderr
+    );
+    assert!(
+        !runs.stdout.contains(needle),
+        "the notice must not move to stdout"
+    );
+    assert!(
+        runs.joined[first.len()..].contains(runs.stdout.as_str()),
+        "the stdout must follow the notice unchanged"
+    );
+    assert_first_line_in_preview(runs);
+}
+
+fn assert_first_line_in_preview(runs: &Runs) {
     let first_line_end = runs.joined.find('\n').expect("a first line");
     assert!(
         first_line_end < PREVIEW_BYTES,
@@ -133,7 +204,7 @@ fn hook_rewritten_cat_of_a_large_file_puts_the_notice_first() {
     fs::write(dir.path().join("big.py"), source).unwrap();
 
     // The hook rewrites `cat big.py` to `skim big.py --mode=pseudo`.
-    let runs = run_both_ways(
+    let runs = run_file_read(
         dir.path(),
         &["big.py", "--mode=pseudo"],
         &[("SKIM_REWRITTEN_FROM", "cat")],
@@ -152,7 +223,7 @@ fn direct_read_over_the_default_bound_puts_the_notice_first() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("big.rs"), rust_source(900)).unwrap();
 
-    let runs = run_both_ways(dir.path(), &["big.rs"], &[]);
+    let runs = run_file_read(dir.path(), &["big.rs"], &[]);
     assert!(
         runs.stderr.contains("29000-character output limit"),
         "expected the default bound notice, got: {:?}",
@@ -166,7 +237,7 @@ fn small_direct_read_keeps_one_notice_line_first() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("small.rs"), rust_source(12)).unwrap();
 
-    let runs = run_both_ways(dir.path(), &["small.rs"], &[]);
+    let runs = run_file_read(dir.path(), &["small.rs"], &[]);
     assert_notice_first(&runs);
 }
 
@@ -175,7 +246,7 @@ fn symbol_read_puts_the_notice_first() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("lib.rs"), rust_source(50)).unwrap();
 
-    let runs = run_both_ways(dir.path(), &["lib.rs", "--symbol", "handler_7"], &[]);
+    let runs = run_file_read(dir.path(), &["lib.rs", "--symbol", "handler_7"], &[]);
     assert!(runs.stdout.contains("pub fn handler_7("));
     assert_notice_first(&runs);
 }
@@ -189,7 +260,7 @@ fn bounded_directory_run_puts_the_run_notice_first() {
         fs::write(src.join(name), rust_source(300)).unwrap();
     }
 
-    let runs = run_both_ways(dir.path(), &["src"], &[]);
+    let runs = run_file_read(dir.path(), &["src"], &[]);
     assert!(
         runs.stderr.contains("covers the whole output of the run"),
         "expected the run notice, got: {:?}",
@@ -206,11 +277,202 @@ fn unbounded_file_list_puts_the_aggregate_notice_first() {
     }
 
     // A typed mode has no default bound, so the aggregate notice path serves.
-    let runs = run_both_ways(dir.path(), &["a.rs", "b.rs", "--mode=structure"], &[]);
+    let runs = run_file_read(dir.path(), &["a.rs", "b.rs", "--mode=structure"], &[]);
     assert!(
         runs.stdout.len() > 30_000,
         "the run must be large enough for a harness to cut it: {} bytes",
         runs.stdout.len()
     );
     assert_notice_first(&runs);
+}
+
+// ============================================================================
+// Wrapped commands
+// ============================================================================
+
+/// Seed a git repo with one commit of `files`. Raw git runs by absolute path
+/// (PF-026), so a live rewrite hook cannot intercept the setup.
+fn git_repo(dir: &Path, files: &[(&str, String)]) {
+    let git = |args: &[&str]| {
+        let ok = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env_remove("SKIM_PASSTHROUGH")
+            .output()
+            .expect("/usr/bin/git must be available")
+            .status
+            .success();
+        assert!(ok, "git {args:?} failed");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    for (name, text) in files {
+        fs::write(dir.join(name), text).unwrap();
+    }
+    fs::write(dir.join(".gitignore"), ".skim-cache/\n.joined-output\n").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "commit",
+        "-qm",
+        "seed commit with a reasonably long subject line",
+    ]);
+}
+
+#[cfg(unix)]
+#[test]
+fn expected_failure_puts_the_compressed_output_hint_first() {
+    let dir = TempDir::new().unwrap();
+    common::make_stub(
+        dir.path(),
+        "eslint",
+        r#"[{"filePath":"/tmp/a.js","messages":[{"ruleId":"semi","severity":2,"message":"Missing semicolon.","line":1,"column":10}],"errorCount":1,"warningCount":0}]"#,
+        "",
+        1,
+    );
+    let path = common::stub_path(dir.path());
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["eslint", "a.js"],
+            envs: &[("PATH", path.as_str())],
+            stdin: None,
+        },
+    );
+    assert_eq!(runs.code, Some(1));
+    assert_line_first(&runs, "compressed output (exit 1)");
+}
+
+#[cfg(unix)]
+#[test]
+fn build_diagnostics_marker_comes_first() {
+    let dir = TempDir::new().unwrap();
+    let tsc_stderr: String = (0..60)
+        .map(|i| {
+            format!(
+                "src/api/client_{i}.ts({i},11): error TS2345: Argument of type 'string' is not \
+                 assignable to parameter of type 'number'.\n  The long related span of {i}.\n"
+            )
+        })
+        .collect();
+    common::make_stub(dir.path(), "tsc", "", &tsc_stderr, 2);
+    let path = common::stub_path(dir.path());
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["tsc", "--noEmit"],
+            envs: &[("PATH", path.as_str())],
+            stdin: None,
+        },
+    );
+    assert!(
+        runs.stderr.contains("diagnostics summarised"),
+        "the fixture must take the summary branch; stdout: {:?} stderr: {:?}",
+        runs.stdout,
+        runs.stderr
+    );
+    assert_line_first(&runs, "diagnostics summarised");
+}
+
+#[test]
+fn pytest_failure_hint_comes_before_the_summary() {
+    let dir = TempDir::new().unwrap();
+    let fixture = include_bytes!("fixtures/cmd/test/pytest_fail.txt");
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["pytest"],
+            envs: &[],
+            stdin: Some(fixture),
+        },
+    );
+    assert!(runs.stdout.contains("--- failure context"));
+    assert_line_first(&runs, "compressed output (exit 1)");
+}
+
+#[test]
+fn go_test_failure_hint_comes_before_the_summary() {
+    let dir = TempDir::new().unwrap();
+    let fixture = include_bytes!("fixtures/cmd/test/go_test_fail.json");
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["go", "test"],
+            envs: &[],
+            stdin: Some(fixture),
+        },
+    );
+    assert_ne!(runs.code, Some(0));
+    assert_line_first(&runs, "compressed output (exit");
+}
+
+#[test]
+fn vitest_failure_hint_comes_before_the_summary() {
+    let dir = TempDir::new().unwrap();
+    let fixture = include_bytes!("fixtures/cmd/test/vitest_fail.json");
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["vitest", "run"],
+            envs: &[],
+            stdin: Some(fixture),
+        },
+    );
+    assert_ne!(runs.code, Some(0));
+    assert_line_first(&runs, "compressed output (exit");
+}
+
+#[test]
+fn git_log_json_marker_comes_before_the_envelope() {
+    let dir = TempDir::new().unwrap();
+    git_repo(dir.path(), &[("src.rs", rust_source(3))]);
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["git", "log", "-n", "3", "--json"],
+            envs: &[],
+            stdin: None,
+        },
+    );
+    assert_eq!(runs.code, Some(0));
+    assert_line_first(&runs, "[skim] json view of 'git'");
+}
+
+#[test]
+fn git_show_blob_view_marker_comes_before_the_view() {
+    let dir = TempDir::new().unwrap();
+    git_repo(dir.path(), &[("big.rs", rust_source(900))]);
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["git", "show", "HEAD:big.rs", "--mode=structure"],
+            envs: &[],
+            stdin: None,
+        },
+    );
+    assert_eq!(runs.code, Some(0));
+    assert!(
+        runs.stdout.len() > 30_000,
+        "the view must be large: {}",
+        runs.stdout.len()
+    );
+    assert_line_first(&runs, "[skim] structure view");
+}
+
+#[test]
+fn search_notes_come_before_the_result() {
+    let dir = TempDir::new().unwrap();
+    git_repo(dir.path(), &[("big.rs", rust_source(900))]);
+    let runs = run_both_ways(
+        dir.path(),
+        Call {
+            args: &["search", "-c", "wrapping_mul"],
+            envs: &[],
+            stdin: None,
+        },
+    );
+    assert_eq!(runs.code, Some(0));
+    assert_line_first(&runs, "skim search: total:");
 }

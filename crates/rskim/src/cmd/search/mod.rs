@@ -325,9 +325,29 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
     })
 }
 
-/// Print the result: stdout first, then the notes on stderr. Returns the exit
+/// Print the result: the notes on stderr first, then stdout. Returns the exit
 /// code of the query.
+///
+/// The notes come first because an agent harness can join both streams in
+/// write order and show only the start of a large output; a cap marker
+/// written after a long list would be hidden. A note that cannot be written
+/// stops the notes but not the result: stdout is still written, and the exit
+/// code is the one the old stdout-first order gave.
 fn emit(outcome: &Outcome) -> ExitCode {
+    let mut note_failure: Option<ExitCode> = None;
+    for line in &outcome.rendered.stderr {
+        match write_line_to_stderr(line) {
+            Ok(StdoutStatus::Written) => {}
+            Ok(StdoutStatus::PipeClosed) => {
+                note_failure = Some(pipe_closed_exit());
+                break;
+            }
+            Err(e) => {
+                note_failure = Some(fail_without_stdout(&format!("cannot write a note: {e}")));
+                break;
+            }
+        }
+    }
     if !outcome.rendered.stdout.is_empty() {
         match write_to_stdout(&outcome.rendered.stdout) {
             Ok(StdoutStatus::Written) => {}
@@ -335,12 +355,8 @@ fn emit(outcome: &Outcome) -> ExitCode {
             Err(e) => return fail_without_stdout(&format!("cannot write the result: {e}")),
         }
     }
-    for line in &outcome.rendered.stderr {
-        match write_line_to_stderr(line) {
-            Ok(StdoutStatus::Written) => {}
-            Ok(StdoutStatus::PipeClosed) => return pipe_closed_exit(),
-            Err(e) => return fail_without_stdout(&format!("cannot write a note: {e}")),
-        }
+    if let Some(code) = note_failure {
+        return code;
     }
     if outcome.matched {
         ExitCode::SUCCESS
