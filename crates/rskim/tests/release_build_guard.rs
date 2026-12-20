@@ -85,9 +85,36 @@ fn allowed_build(command: &str) -> bool {
     BUILD_COMMANDS.contains(&command)
 }
 
+fn is_build_command(line: &str) -> bool {
+    // Read the first positional token after Cargo's global options. An option
+    // value can also be a word such as `build`.
+    static CARGO_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r#"(?x)\b(?:cargo|cross)\s+
+            (?:
+                (?:--config|--color|-C|-Z)\s+(?:'[^']*'|"[^"]*"|[^\s;&|]+)\s+
+                | [+-][^\s;&|]+\s+
+            )*
+            ([^\s;&|]+)"#,
+        )
+    });
+    static FEATURES: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\s(?:--features(?:[=\s]|$)|--all-features(?:\s|$)|-F)"));
+    CARGO_COMMAND
+        .captures_iter(line)
+        .any(|command| match &command[1] {
+            "build" | "b" | "rustc" => true,
+            // The release job installs cross without feature flags. Count installs
+            // that select features because they can build a proxy binary.
+            "install" => {
+                let args = &line[command.get(0).expect("Cargo command").end()..];
+                FEATURES.is_match(args.split([';', '&', '|']).next().unwrap_or_default())
+            }
+            _ => false,
+        })
+}
+
 fn assert_build_commands(steps: &[&str], expected: &[(&str, &str)]) {
-    // Extra builds can put a toolchain or global options before the subcommand.
-    let build = regex(r"\b(?:cargo|cross)\s+(?:[+-]\S+\s+)*(?:build|b)\b");
     for &(name, expected_command) in expected {
         let command = only(run_lines(step(steps, name)), name);
         assert!(
@@ -99,7 +126,7 @@ fn assert_build_commands(steps: &[&str], expected: &[(&str, &str)]) {
     let builds: Vec<_> = steps
         .iter()
         .flat_map(|step| run_lines(step))
-        .filter(|line| build.is_match(line))
+        .filter(|line| is_build_command(line))
         .collect();
     assert_eq!(
         builds.len(),
@@ -146,12 +173,53 @@ fn build_allowlist_rejects_each_feature_flag_spelling() {
     }
 }
 
+fn assert_with_extra_build_step(command: &str) {
+    let build = format!("name: Build\n        run: {}\n", BUILD_COMMANDS[2]);
+    let extra = format!("run: {command}");
+    assert_build_commands(&[&build, &extra], &[("Build", BUILD_COMMANDS[2])]);
+}
+
 #[test]
 #[should_panic(expected = "unexpected additional build commands")]
 fn an_extra_build_with_global_options_fails_the_guard() {
-    let build = format!("name: Build\n        run: {}\n", BUILD_COMMANDS[2]);
-    let extra = "run: cargo +stable --locked build --release -p rskim --features proxy";
-    assert_build_commands(&[&build, extra], &[("Build", BUILD_COMMANDS[2])]);
+    assert_with_extra_build_step(
+        "cargo +stable --locked build --release -p rskim --features proxy",
+    );
+}
+
+#[test]
+#[should_panic(expected = "unexpected additional build commands")]
+fn an_extra_build_with_config_fails_the_guard() {
+    assert_with_extra_build_step("cargo --config profile.release.lto=true build -p rskim");
+}
+
+#[test]
+#[should_panic(expected = "unexpected additional build commands")]
+fn an_extra_build_with_color_fails_the_guard() {
+    assert_with_extra_build_step("cargo --color always build -p rskim");
+}
+
+#[test]
+#[should_panic(expected = "unexpected additional build commands")]
+fn an_extra_rustc_build_fails_the_guard() {
+    assert_with_extra_build_step("cargo rustc --release -p rskim --features proxy");
+}
+
+#[test]
+#[should_panic(expected = "unexpected additional build commands")]
+fn an_install_with_proxy_fails_the_guard() {
+    assert_with_extra_build_step("cargo install --path crates/rskim --features proxy");
+}
+
+#[test]
+fn non_build_commands_pass_the_guard() {
+    for command in [
+        "cargo install cross --version 0.2.5",
+        "cargo --config build check -p rskim",
+        "cargo test -p rskim --features proxy",
+    ] {
+        assert_with_extra_build_step(command);
+    }
 }
 
 fn assert_absence_checks(steps: &[&str], expected: &[(&str, &str)]) {
