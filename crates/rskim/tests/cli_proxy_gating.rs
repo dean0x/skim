@@ -9,9 +9,8 @@
 //!   beats the file-op path — prevents the "silent-skim footgun").
 //! - Shell completions must NOT list `proxy` as a completion candidate.
 //!
-//! These tests are only meaningful in default-features builds. They are gated at
-//! the file level so that `cargo test --all-features` skips this entire file, and
-//! the proxy subcommand is exercised in the all-features suite instead.
+//! These tests run only if the `proxy` feature is off.
+//! See `cli_proxy_enabled.rs` for the checks with the feature on.
 //!
 //! ## Coupling note
 //!

@@ -4320,10 +4320,10 @@ fn init_test_files(tests_root: &std::path::Path) -> Vec<std::path::PathBuf> {
 ///
 /// # Scope: every crate linked into the binary
 ///
-/// `rskim` itself, its unconditional library dependencies (`rskim-core`,
-/// `rskim-compress`, `rskim-tokens`) and the two the `proxy`
-/// feature adds (`rskim-contract`, `rskim-proxy`), because release builds enable
-/// it. Scanning the binary crate alone was not enough, and the justification for
+/// `rskim` itself and its library dependencies (`rskim-core`, `rskim-compress`,
+/// `rskim-tokens`). The all-features test build also links `rskim-contract` and
+/// `rskim-proxy`. Release binaries do not enable the `proxy` feature.
+/// Scanning the binary crate alone was not enough, and the justification for
 /// doing so named one of the other crates it links: `rskim-tokens` reads
 /// `ANTHROPIC_API_KEY`, invisible to that scope. `rskim-research` and
 /// `rskim-bench` are deliberately out — neither is linked into the binary, so a
