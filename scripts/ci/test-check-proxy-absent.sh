@@ -5,7 +5,7 @@ set -uo pipefail
 CHECK="$(dirname "$0")/check-proxy-absent.sh"
 WORK=$(mktemp -d) || exit 1
 STUB="$WORK/skim stub"
-trap 'rm -f -- "$STUB"; rmdir -- "$WORK"' EXIT
+trap 'rm -f -- "$STUB" "$WORK/mktemp"; rmdir -- "$WORK"' EXIT
 
 cat > "$STUB" <<'EOF' || exit 1
 #!/usr/bin/env bash
@@ -39,7 +39,9 @@ case "${1-}:${2-}" in
   *) exit 99 ;;
 esac
 EOF
-chmod +x "$STUB" || exit 1
+# A bad TMPDIR can select a fallback directory. Fail mktemp itself instead.
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/mktemp" || exit 1
+chmod +x "$STUB" "$WORK/mktemp" || exit 1
 
 passed=0
 failed=0
@@ -57,8 +59,10 @@ expect() {
 }
 
 expect 'no command exits 2' 2 'Usage:' good
-expect 'a correct stub passes' 0 '' good "$STUB"
-expect 'a runner prefix passes' 0 '' good env "$STUB"
+expect 'a correct stub passes' 0 'PASS: proxy stays off' good "$STUB"
+expect 'a runner prefix passes' 0 'PASS: proxy stays off' good env "$STUB"
+PATH="$WORK:$PATH" expect 'mktemp failure stops the check' 1 'could not create a temporary directory' good "$STUB"
+expect 'a missing binary fails' 1 'proxy: expected exit 1, got 127' good "$WORK/missing"
 expect 'proxy exit 0 fails' 1 'proxy: expected exit 1, got 0' proxy-success "$STUB"
 expect 'proxy exit 2 fails' 1 'proxy: expected exit 1, got 2' proxy-usage "$STUB"
 expect 'the wrong guard text fails' 1 'proxy: expected guard text on stderr' wrong-message "$STUB"

@@ -61,18 +61,22 @@ fn step<'a>(steps: &[&'a str], name: &str) -> &'a str {
 
 fn run_lines(step: &str) -> impl Iterator<Item = &str> {
     // `run` can be the first step field or a field below `name` or `if`.
-    static RUN: LazyLock<Regex> = LazyLock::new(|| {
-        regex(r"(?m)(?:\A|^ {8})run:[ \t]+([^\r\n]*)(\r?\n(?: {10}[^\r\n]*(?:\r?\n|\z)|\r?\n)*)?")
-    });
+    // A continuation can start one space deeper than the eight-space `run` key.
+    static RUN: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"(?m)(?:\A|^ {8})run:[ \t]*(.*(?:\n(?: {9}.*|[ \t]*\r?$))*)"));
     RUN.captures_iter(step).flat_map(|capture| {
-        let scalar = capture.get(1).expect("run value").as_str().trim();
-        let is_block = scalar.starts_with(['|', '>']);
-        let block = capture.get(2).map_or("", |body| body.as_str());
-        (!is_block).then_some(scalar).into_iter().chain(
+        let value = capture.get(1).expect("run value").as_str().trim();
+        // Only `|` preserves line breaks. Keep all other scalars whole so a
+        // feature flag on the next line cannot hide from the exact comparison.
+        let (scalar, block) = match value.split_once('\n') {
+            Some((header, body)) if header.starts_with('|') => (None, body),
+            _ => (Some(value), ""),
+        };
+        scalar.into_iter().chain(
             block
                 .lines()
                 .map(str::trim)
-                .filter(move |line| is_block && !line.is_empty() && !line.starts_with('#')),
+                .filter(|line| !line.is_empty() && !line.starts_with('#')),
         )
     })
 }
@@ -82,7 +86,8 @@ fn allowed_build(command: &str) -> bool {
 }
 
 fn assert_build_commands(steps: &[&str], expected: &[(&str, &str)]) {
-    let build = regex(r"\b(?:cargo|cross)(?:[ \t]+\+\S+)?[ \t]+(?:build|b)\b");
+    // Extra builds can put a toolchain or global options before the subcommand.
+    let build = regex(r"\b(?:cargo|cross)\s+(?:[+-]\S+\s+)*(?:build|b)\b");
     for &(name, expected_command) in expected {
         let command = only(run_lines(step(steps, name)), name);
         assert!(
@@ -132,10 +137,21 @@ fn build_allowlist_rejects_each_feature_flag_spelling() {
             r#"--features "x proxy""#,
             "--all-features",
         ] {
-            let modified = format!("{command} {flag}");
-            assert!(!allowed_build(&modified), "accepted {modified}");
+            for separator in [" ", "\n          "] {
+                let modified = format!("        run: {command}{separator}{flag}\n");
+                let parsed = only(run_lines(&modified), "modified build");
+                assert!(!allowed_build(parsed), "accepted {modified}");
+            }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "unexpected additional build commands")]
+fn an_extra_build_with_global_options_fails_the_guard() {
+    let build = format!("name: Build\n        run: {}\n", BUILD_COMMANDS[2]);
+    let extra = "run: cargo +stable --locked build --release -p rskim --features proxy";
+    assert_build_commands(&[&build, extra], &[("Build", BUILD_COMMANDS[2])]);
 }
 
 fn assert_absence_checks(steps: &[&str], expected: &[(&str, &str)]) {

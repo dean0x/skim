@@ -411,8 +411,9 @@ A closed stderr pipe does not change the exit code. To read a file named `graph`
 
 ### LLM Proxy (`skim proxy`)
 
-The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy.
+The proxy and its compression layer are on hold.
 Version 3.9.4 is the last release with `skim proxy` in its prebuilt binaries.
+For later versions, the binaries from GitHub Releases, npm, and Homebrew do not include the proxy.
 If you set an agent to use `skim proxy`, remove that setting before you upgrade.
 Source builds with `--features proxy` are for development only.
 
