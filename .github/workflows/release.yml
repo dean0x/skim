@@ -103,6 +103,14 @@ jobs:
       - name: Run tests
         run: cargo test --all-features
 
+      - name: "Default-features lint (proxy gated off — #352)"
+        run: cargo clippy -p rskim --all-targets -- -D warnings
+
+      - name: Default-features gating tests (#352)
+        run: |
+          cargo test -p rskim --bins registry::
+          cargo test -p rskim --test cli_proxy_gating
+
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
@@ -113,6 +121,9 @@ jobs:
 
       - name: Run version check validation tests
         run: bash scripts/ci/test-version-check.sh
+
+      - name: Run proxy absence check tests
+        run: bash scripts/ci/test-check-proxy-absent.sh
 
   build:
     name: Build ${{ matrix.target }}
@@ -220,11 +231,11 @@ jobs:
 
       - name: Build (native)
         if: matrix.use_cross != true
-        run: cargo build --release --target ${{ matrix.target }} -p rskim --features proxy
+        run: cargo build --release --target ${{ matrix.target }} -p rskim
 
       - name: Build (cross-compile)
         if: matrix.use_cross == true
-        run: cross build --release --target ${{ matrix.target }} -p rskim --features proxy
+        run: cross build --release --target ${{ matrix.target }} -p rskim
 
       - name: Smoke test (native)
         if: matrix.use_cross != true && matrix.os != 'windows-latest'
@@ -236,6 +247,7 @@ jobs:
           echo "fn main() { println!(\"test\"); }" > test_smoke.rs
           $BINARY test_smoke.rs > /dev/null
           rm test_smoke.rs
+          bash scripts/ci/check-proxy-absent.sh "$BINARY"
           echo "✅ Smoke test passed"
 
       - name: Smoke test (Windows)
@@ -248,6 +260,7 @@ jobs:
           echo "fn main() { println!(\"test\"); }" > test_smoke.rs
           $BINARY test_smoke.rs > /dev/null
           rm test_smoke.rs
+          bash scripts/ci/check-proxy-absent.sh "$BINARY"
           echo "✅ Smoke test passed"
 
       - name: Smoke test (ARM64 Linux glibc via QEMU)
@@ -271,6 +284,7 @@ jobs:
           echo "fn main() { println!(\"test\"); }" > test_smoke.rs
           qemu-aarch64-static $BINARY test_smoke.rs > /dev/null
           rm test_smoke.rs
+          bash scripts/ci/check-proxy-absent.sh qemu-aarch64-static "$BINARY"
 
           echo "✅ ARM64 smoke test passed via QEMU"
 
@@ -291,6 +305,7 @@ jobs:
           echo "fn main() { println!(\"test\"); }" > test_smoke.rs
           qemu-aarch64-static $BINARY test_smoke.rs > /dev/null
           rm test_smoke.rs
+          bash scripts/ci/check-proxy-absent.sh qemu-aarch64-static "$BINARY"
 
           echo "✅ ARM64 musl smoke test passed via QEMU"
 
