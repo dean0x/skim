@@ -4,7 +4,7 @@ version = "3.9.4"
 edition = "2024"
 authors = ["Skim Contributors"]
 license = "MIT"
-description = "HTTP reverse proxy foundation for skim Layer 3: provider routing, SSE/chunked passthrough, stateless fail-open core"
+description = "On hold; not in skim release binaries. HTTP reverse proxy foundation for skim Layer 3: provider routing, SSE/chunked passthrough, stateless fail-open core"
 repository = "https://github.com/dean0x/skim"
 # AD-PXY-01: Separate optional crate, not a module in rskim. hyper/tokio/rustls are heavy
 # and introduce the first async runtime in the workspace. A separate crate isolates compile

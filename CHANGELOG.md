@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy. The release binaries are smaller.
+  `skim proxy` exits with code `1` and reports `'proxy' requires a build with --features proxy`.
+  Shell completions do not list `proxy`. Other commands do not change.
+  Version 3.9.4 is the last release with `skim proxy` in its prebuilt binaries.
+  If you set an agent to use `skim proxy`, remove that setting before you upgrade.
+- For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
+
 ## [3.9.4] - 2026-12-19
 
 ### Fixed
