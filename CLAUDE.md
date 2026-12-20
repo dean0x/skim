@@ -17,14 +17,14 @@ User-facing install/usage lives in `README.md`; release mechanics in `CHANGELOG.
 Cargo workspace, 10 crates:
 - `rskim-core` — pure transform library (parsing, modes; no I/O side effects)
 - `rskim` — CLI binary (`skim`): caching, analytics, command wrappers
-- `rskim-proxy` — HTTP reverse proxy foundation for Layer-3 LLM request routing (hyper + tokio; isolated from default builds)
+- `rskim-proxy` — HTTP reverse proxy foundation for Layer-3 LLM request routing (hyper + tokio; isolated from default builds; on hold, not in release binaries, #746)
 - `rskim-research` — pinned corpus clones and corpus config loading for the search scoreboard (library only; no binary)
 - `rskim-bench` — the search scoreboard (`scoreboard` bin; the search merge gate, see "Search quality gate" below)
 - `rskim-oracle` — independent ground-truth oracles for the search scoreboard (the tree-sitter role oracle for definitions, calls, imports and refs in `src/roles.rs` with `queries/roles/`, with the site API `role_site_list` that gives the name, role, line, byte column, innermost holder and Rust macro-argument flag of each site; the import oracle in `src/imports.rs`, which reads the `specifier` role queries (JS, TS, TSX, Python), resolves each specifier with its own resolver written from the fixed resolver rules, and finds import cycles with a Kosaraju group pass (`cycle_groups`, at most 2,048 files, else an error); `src/structural.rs` keeps the language table the role oracle uses, and its `queries/<pattern>.<lang>.scm` have no scoring consumer); depends on no `rskim-*` crate, enforced by its `tests/independence.rs` manifest check
 - `rskim-tokens` — offline + optional-network token counting (multi-provider; `net-anthropic` feature gates HTTP)
 - `rskim-contract` — byte-faithful contract / guardrail layer for transcript mutation
 - `rskim-llm` — LLM transcript parsing (OpenAI/Anthropic) + classifier
-- `rskim-compress` — per-content-type block compression router for the Layer-3 proxy (BlockRouter, log compression)
+- `rskim-compress` — per-content-type block compression router for the Layer-3 proxy (BlockRouter, log compression; the proxy router is on hold and not in release binaries, #746, but default builds still link the crate for log compression)
 
 ## Architecture
 
