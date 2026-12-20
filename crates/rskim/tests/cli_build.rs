@@ -69,7 +69,9 @@ fn test_skim_cargo_build_preserves_the_test_binary() {
         .current_dir(dir.path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("OK warnings:"));
+        .stdout(predicate::str::contains("OK warnings:"))
+        .stdout(predicate::str::contains("not yet implemented").not())
+        .stderr(predicate::str::contains("not yet implemented").not());
 
     #[cfg(feature = "proxy")]
     common::skim()
@@ -77,20 +79,4 @@ fn test_skim_cargo_build_preserves_the_test_binary() {
         .assert()
         .success()
         .stderr(predicate::str::contains("HTTP reverse proxy"));
-}
-
-// ============================================================================
-// Cargo build dispatches through parser
-// ============================================================================
-
-#[test]
-fn test_skim_cargo_build_dispatches() {
-    // Running `skim cargo build` should NOT show "not yet implemented"
-    let dir = common::trivial_cargo_project();
-    common::skim()
-        .args(["cargo", "build"])
-        .current_dir(dir.path())
-        .assert()
-        .stdout(predicate::str::contains("not yet implemented").not())
-        .stderr(predicate::str::contains("not yet implemented").not());
 }
