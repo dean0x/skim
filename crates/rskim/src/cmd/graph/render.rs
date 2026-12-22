@@ -1116,8 +1116,8 @@ impl WalkRender<'_, '_> {
             let kind = counted_form(locals == 1, "is a local function", "are local functions");
             let owner = counted_form(
                 locals == 1,
-                "its calls show under the function around it",
-                "their calls show under the function around them",
+                "its calls show under the function or class around it",
+                "their calls show under the function or class around them",
             );
             notices.push(format!(
                 "{locals} of {from} definitions of \"{name}\" {kind}; {owner}, or at file scope"

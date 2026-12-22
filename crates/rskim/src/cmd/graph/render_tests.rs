@@ -1025,7 +1025,7 @@ fn path_escapes_controls_in_the_local_function_notice() {
         &pool,
     );
     let miss = r#"no chain from "hel\x7Fper" to "target" within 3 hops in 1 parsed file (2 definitions and 0 definitions)"#;
-    let local = r#"2 of 2 definitions of "hel\x7Fper" are local functions; their calls show under the function around them, or at file scope"#;
+    let local = r#"2 of 2 definitions of "hel\x7Fper" are local functions; their calls show under the function or class around them, or at file scope"#;
     with_path_report(&graph, context(&paths), from, false, |report| {
         let (text, notices) = collect(report, |_| unreachable!("no chain"));
         assert_eq!(text, "complete: true\n");

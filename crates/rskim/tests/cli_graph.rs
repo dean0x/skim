@@ -1121,7 +1121,7 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "callers NAME  List calls of NAME.",
         "path A B",
         "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
-        "Calls inside a local function variable show under the function around it, or at file scope.",
+        "Calls inside a local function variable show under the function or class around it, or at file scope.",
         "If no chain starts at A and A has a local function variable, Skim prints a notice.",
         "--depth N     Walk 1 to 3 hops (default 1).",
         "--limit N     List 1 to 1000000 edges (default 100).",
@@ -1480,7 +1480,7 @@ fn path_explains_a_local_function_miss_with_or_without_complete_coverage() {
         for (total, source) in [(1, "const helper = 1;\n"), (2, "function helper() {}\n")] {
             repo.write("b.ts", source);
             let local = format!(
-                "1 of {total} definitions of \"helper\" is a local function; its calls show under the function around it, or at file scope"
+                "1 of {total} definitions of \"helper\" is a local function; its calls show under the function or class around it, or at file scope"
             );
             let unit = if total == 1 {
                 "definition"
@@ -1546,6 +1546,23 @@ fn path_explains_a_local_function_miss_with_or_without_complete_coverage() {
             );
         }
     }
+}
+
+#[test]
+fn path_explains_a_local_function_miss_in_a_class_static_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function target() {}\nfunction helper() {}\nclass Enclosure {\n  static {\n    const helper = () => target();\n  }\n}\n",
+    );
+    for run in [repo.search(&["target"]), repo.graph(&["callers", "target"])] {
+        assert_eq!(run.code, 0, "{run:?}");
+        assert!(run.stdout.contains("a.ts:5: [Enclosure]"), "{run:?}");
+    }
+    let path = repo.graph(&["path", "helper", "target"]);
+    assert_eq!(path.code, 1, "{path:?}");
+    let notice = "skim graph: 1 of 2 definitions of \"helper\" is a local function; its calls show under the function or class around it, or at file scope";
+    assert!(path.stderr.lines().any(|line| line == notice), "{path:?}");
 }
 
 #[test]
