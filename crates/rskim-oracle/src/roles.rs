@@ -32,10 +32,9 @@
 //!   `method_definition` (the kinds the grammar has) and `variable_declarator`;
 //!   Python `function_definition`, `class_definition`; Go
 //!   `function_declaration`, `method_declaration`, `type_spec`, `const_spec`,
-//!   `var_spec`. A query cannot say "not inside a block", so the name of a
-//!   `variable_declarator` carries the capture `@name.outside_block` and
-//!   counts only when no ancestor is a `statement_block`. Every other name is
-//!   `@name`.
+//!   `var_spec`. The capture `@name.outside_block` marks the name of a
+//!   `variable_declarator`. It counts outside a `statement_block` or when
+//!   the direct value is a function. Every other name is `@name`.
 //! - `call.<lang>.scm` captures `@callee`, the identifier in callee position:
 //!   `call_expression.function`, `macro_invocation.macro` (Rust),
 //!   `call.function` (Python), `new_expression.constructor` (TypeScript, TSX,
