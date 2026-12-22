@@ -305,6 +305,34 @@ fn a_split_index_without_its_shared_part_fails_with_no_partial_universe() {
     assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
 }
 
+/// The root user owns `/usr`, so gix trusts a repository with that worktree
+/// less. The paths alone need more than 16 MiB.
+#[cfg(unix)]
+#[test]
+fn a_large_index_is_read_when_another_user_owns_the_worktree() {
+    const ENTRIES: usize = 5_000;
+    let repo = Repo::new();
+    repo.track("a.rs", b"fn a() {}\n");
+    let folder = "folder-name/".repeat(300);
+    let entries: String = (0..ENTRIES)
+        .map(|i| format!("100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\t{folder}{i}.rs\n"))
+        .collect();
+    let list = repo.root.join(".git/entries");
+    fs::write(&list, entries).unwrap();
+    let out = Command::new("git")
+        .args(["update-index", "--index-info"])
+        .current_dir(&repo.root)
+        .stdin(fs::File::open(&list).unwrap())
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "{out:?}");
+    git(&repo.root, &["config", "core.worktree", "/usr"]);
+
+    let tracked = tracked_entries(&repo.root).unwrap();
+
+    assert_eq!(tracked.len(), ENTRIES + 1);
+}
+
 /// A repository with a tracked hidden file below `sub`, and `sub` as the root.
 fn repo_with_hidden_file_below_sub() -> (Repo, PathBuf) {
     let repo = Repo::new();

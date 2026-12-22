@@ -342,23 +342,33 @@ fn split_safe(entries: Vec<TrackedEntry>) -> (Vec<TrackedEntry>, u64) {
 /// directory.
 ///
 /// gix can take another index path from `GIT_INDEX_FILE` or from the
-/// configuration, and that index can list the files of another tree. So `GIT_*`
-/// variables and the configuration outside the repository are not read, and the
-/// override wins over the configuration of the repository. gix resolves its
-/// relative path from the git directory.
+/// configuration, and that index can list the files of another tree. So the
+/// environment (except the home folder, for `~` in a path) and the configuration
+/// outside the repository are not read. The overrides win over the configuration
+/// of the repository:
+/// - `indexFile`: gix resolves this relative path from the git directory.
+/// - `useReplaceRefs`: skim reads no objects here, and gix can panic on the
+///   name of a replace ref namespace.
+/// - `allocLimitIfReducedTrust`: with its default, gix refuses a large index
+///   when another user owns the repository. Without it, the size of the index
+///   file still bounds the entry count.
 fn own_index_options() -> gix::open::Options {
     use gix::open::{Permissions, permissions};
 
     gix::open::Options::default()
         .permissions(Permissions {
             env: permissions::Environment {
-                git_prefix: gix::sec::Permission::Deny,
-                ..permissions::Environment::all()
+                home: gix::sec::Permission::Allow,
+                ..permissions::Environment::isolated()
             },
             config: permissions::Config::isolated(),
             attributes: permissions::Attributes::isolated(),
         })
-        .config_overrides(["gitoxide.core.indexFile=index"])
+        .config_overrides([
+            "gitoxide.core.indexFile=index",
+            "core.useReplaceRefs=false",
+            "gitoxide.objects.allocLimitIfReducedTrust=0",
+        ])
 }
 
 /// The entries of the git index of `root`, one per path, in index order.

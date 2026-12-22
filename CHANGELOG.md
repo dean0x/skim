@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `gix` is at 0.90 (was 0.72) and `rustls` is at 0.23.46 (was 0.23.40). The results of `skim search`, `skim graph` and `skim heatmap` stay the same (#751).
-- `skim search` and `skim graph` no longer read the global and system git configuration, so an error in those files does not stop them. They refuse a repository with a format version that they do not know, as git does (#751).
+- `skim search` and `skim graph` no longer read the global and system git configuration to open the repository, so an error in those files does not stop them. The ignore rules that `core.excludesFile` names still apply (#751).
+- `skim search` and `skim graph` refuse a repository with a format version that they do not know, or with an extension that its format version does not permit, as git does (#751).
 
 ### Fixed
 
