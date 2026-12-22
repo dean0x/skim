@@ -228,6 +228,12 @@ pub(super) struct SingleDef<'a> {
     pub(super) name: &'a str,
     pub(super) line: u32,
     pub(super) is_method: bool,
+    pub(super) scope: Option<&'a Range<usize>>,
+}
+
+/// A scoped declaration can only mark a call inside its block.
+pub(crate) fn scope_holds(scope: Option<&Range<usize>>, byte: usize) -> bool {
+    scope.is_none_or(|range| range.contains(&byte))
 }
 
 /// Count and byte bounds for name evidence from one labelled file.
@@ -727,6 +733,7 @@ impl Labels {
             name: &decl.name,
             line: row_to_line(node_at(tree, decl.name_bytes.start)?.start_position().row),
             is_method: is_method(decl, *lang, tree),
+            scope: decl.scope.as_ref(),
         })
     }
 

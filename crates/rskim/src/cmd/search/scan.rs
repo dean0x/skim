@@ -49,8 +49,9 @@ use super::rank::{
     FilePrior, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior, rank_words,
 };
 use super::roles::{
-    CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, Unlabelled,
-    WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
+    CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, SingleDef,
+    Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
+    scope_holds,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
@@ -1229,7 +1230,7 @@ fn collect_lines(
             (Some(target), QueryPlan::Pattern(matcher), Labelling::Labelled(labels))
                 if hit.role == Role::Call =>
             {
-                assigned_call_line(text, line, start, matcher, labels, target.name)
+                assigned_call_line(text, line, start, matcher, labels, target)
             }
             _ => None,
         };
@@ -1330,15 +1331,16 @@ pub(in crate::cmd) fn call_fits_definition(
         )
 }
 
-/// Collect the shapes of all call matches. A different callee name rejects the
-/// line. Non-call matches do not supply evidence for assignment.
+/// Collect the shapes of all call matches. A different callee name or a call
+/// outside the definition's block rejects the whole line. Non-call matches do
+/// not supply evidence for assignment.
 fn assigned_call_line(
     source: &str,
     line: &str,
     start: usize,
     matcher: &Matcher,
     labels: &Labels,
-    target_name: &str,
+    target: &SingleDef<'_>,
 ) -> Option<CallShapeMask> {
     let mut mask = CallShapeMask::default();
     for range in matcher.matches(line) {
@@ -1346,8 +1348,11 @@ fn assigned_call_line(
         if is_partial(line, &range) || labels.role(&absolute) != Role::Call {
             continue;
         }
+        if !scope_holds(target.scope, absolute.start) {
+            return None;
+        }
         let (shape, name) = labels.call_shape(source, absolute.start);
-        if name != Some(target_name) {
+        if name != Some(target.name) {
             return None;
         }
         mask.insert(shape);

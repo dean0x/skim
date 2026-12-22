@@ -567,6 +567,54 @@ fn a_line_with_a_second_call_of_another_shape_stays_not_split() {
 }
 
 #[test]
+fn only_calls_inside_a_nested_functions_block_get_a_mark() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() {\n  function ping() {}\n  ping();\n}\nping();\n",
+    );
+    tree.write("b.ts", "function ping() {}\n");
+    let limits = Limits::default();
+    let out = scan(&tree, &pattern("ping", true), limits, 0);
+
+    assert_eq!(assignments(file(&out, "a.ts")), [(3, Some(2)), (5, None)]);
+    let shown = rendered(&out, "ping", limits, 0);
+    assert!(shown.stdout.contains(
+        "note: 2 definitions of ping; call lines assigned to the one definition in their file: 1; \
+         call lines not split by definition: 1\n"
+    ));
+}
+
+#[test]
+fn a_line_with_calls_inside_and_outside_the_block_gets_no_mark() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() {\n  function ping() {}\n  ping(); ping();\n  ping(); } ping();\n",
+    );
+    let out = scan(&tree, &pattern("ping", true), Limits::default(), 0);
+    let f = file(&out, "a.ts");
+
+    assert_eq!(assignments(f), [(3, Some(2)), (4, None)]);
+    assert_eq!(f.assigned_calls, 1);
+}
+
+#[test]
+fn an_import_stops_the_mark_even_inside_the_nested_functions_block() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() {\n  function ping() {}\n  ping();\n}\nimport { ping } from './other';\n",
+    );
+    let out = scan(&tree, &pattern("ping", true), Limits::default(), 0);
+    let f = file(&out, "a.ts");
+
+    assert_eq!(f.roles.get(Role::Import), 1);
+    assert_eq!(assignments(f), [(3, None)]);
+    assert_eq!(f.assigned_calls, 0);
+}
+
+#[test]
 fn the_all_files_definition_cap_clears_an_assignment_it_cuts() {
     let tree = Tree::new();
     for path in ["a.rs", "b.rs"] {
