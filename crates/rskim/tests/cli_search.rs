@@ -1963,7 +1963,13 @@ fn a_usage_error_without_a_safe_command_keeps_its_text() {
     let home = repo.home().to_str().expect("utf-8 path").to_owned();
     let home_file = format!("{home}/list.txt");
     fs::write(&home_file, "ProviderDeps\n").expect("write");
-    let cases: [&[&str]; 18] = [
+    let outside = tempfile::tempdir().expect("temp dir");
+    fs::write(outside.path().join("o.ts"), "ProviderDeps\n").expect("write");
+    let outside = outside.path().to_str().expect("utf-8 path");
+    let cases: [&[&str]; 20] = [
+        // One command cannot cover the repository and a folder outside it.
+        &["ProviderDeps", ".", outside],
+        &["ProviderDeps", outside, "src"],
         // Not a path: a word of the pattern.
         &["ProviderDeps", "gemini"],
         &["ProviderDeps", "src", "gemini"],

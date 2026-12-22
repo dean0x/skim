@@ -11,8 +11,8 @@
 //!   repository root (#700).
 //!
 //! A wrong command is worse than no command. So skim parses the corrected
-//! arguments again and checks the paths. When one check fails, there is no
-//! command and the error keeps its text.
+//! arguments again and checks that each file gets a card. When one check
+//! fails, there is no command and the error keeps its text.
 
 use std::path::Path;
 
@@ -77,7 +77,7 @@ fn read_parts(args: &[String], cwd: &Path) -> Option<Vec<Part>> {
             Part::Flag(vec![arg.to_owned()])
         } else if !arg.starts_with('-') {
             Part::File(arg.to_owned())
-        } else if tracked_place(cwd, arg).is_some() {
+        } else if absolute_file(cwd, arg).is_some() {
             Part::FlagPath(arg.to_owned())
         } else {
             return None;
@@ -88,17 +88,16 @@ fn read_parts(args: &[String], cwd: &Path) -> Option<Vec<Part>> {
 }
 
 /// The absolute path of the file `arg` below `folder`. `None` when it is not a
-/// regular file on disk, or when no folder above it holds a `.git` entry.
+/// regular file on disk.
 ///
 /// The folder part is canonical, because a card refuses an absolute path
 /// through a symlinked folder.
-fn tracked_place(folder: &Path, arg: &str) -> Option<String> {
+fn absolute_file(folder: &Path, arg: &str) -> Option<String> {
     let path = folder.join(arg);
     let parent = path.parent()?.canonicalize().ok()?;
     let file = parent.join(path.file_name()?);
     let is_file = file.symlink_metadata().ok()?.is_file();
-    let in_repo = parent.ancestors().any(|dir| dir.join(".git").exists());
-    (is_file && in_repo).then(|| file.to_str().map(str::to_owned))?
+    is_file.then(|| file.to_str().map(str::to_owned))?
 }
 
 /// The command line `argv`, when `skim heatmap` accepts it.
@@ -110,11 +109,7 @@ fn command(argv: &[String]) -> Option<String> {
 /// The command for a usage error of `args`.
 pub(super) fn usage_command(args: &[String]) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
-    usage_command_in(args, &cwd)
-}
-
-fn usage_command_in(args: &[String], cwd: &Path) -> Option<String> {
-    let parts = read_parts(args, cwd)?;
+    let parts = read_parts(args, &cwd)?;
     let folders: Vec<&String> = parts
         .iter()
         .filter_map(|part| match part {
@@ -144,7 +139,6 @@ fn usage_command_in(args: &[String], cwd: &Path) -> Option<String> {
     }
 
     let mut argv = Vec::with_capacity(args.len() + 1);
-    let mut any_on_disk = false;
     for part in &parts {
         match part {
             Part::Flag(words) => argv.extend_from_slice(words),
@@ -157,25 +151,15 @@ fn usage_command_in(args: &[String], cwd: &Path) -> Option<String> {
             }
             Part::Folder(_) => {}
             Part::File(file) | Part::FlagPath(file) if folder.is_some() => {
-                argv.push(tracked_place(folder.as_deref()?, file)?);
-                any_on_disk = true;
+                argv.push(absolute_file(folder.as_deref()?, file)?);
             }
-            Part::FlagPath(file) => {
-                argv.push(tracked_place(cwd, file)?);
-                any_on_disk = true;
-            }
-            Part::File(file) => {
-                let path = cwd.join(file);
-                // A folder gives no card.
-                if path.is_dir() {
-                    return None;
-                }
-                any_on_disk |= path.is_file();
-                argv.push(file.clone());
-            }
+            Part::FlagPath(file) => argv.push(absolute_file(&cwd, file)?),
+            Part::File(file) => argv.push(file.clone()),
         }
     }
-    if has_files && !any_on_disk {
+    if let Some(files) = parse_args(&argv).ok()?.files
+        && !super::all_have_cards(files)
+    {
         return None;
     }
     command(&argv)
@@ -307,7 +291,7 @@ impl CardRun<'_> {
     }
 
     /// The run with the absolute path of each argument that HEAD has at the
-    /// repository root.
+    /// repository root. `None` when another argument still fails.
     fn absolute_command(&self) -> Option<String> {
         let at_root = |index: usize| {
             self.failures
@@ -320,6 +304,9 @@ impl CardRun<'_> {
                     _ => None,
                 })
         };
+        if self.failures.iter().any(|f| at_root(f.index).is_none()) {
+            return None;
+        }
         let mut argv = Vec::with_capacity(self.parts.len());
         let mut index = 0;
         for part in self.parts {

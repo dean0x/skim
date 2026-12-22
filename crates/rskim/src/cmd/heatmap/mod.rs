@@ -223,6 +223,34 @@ fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
     Ok(located)
 }
 
+/// True when a run with `files` prints a card for each of them: they are in one
+/// repository, and at HEAD or in its history. False when git cannot tell.
+fn all_have_cards(files: Vec<CardArg>) -> bool {
+    let Ok(Located {
+        source,
+        files: Some(files),
+        mut failures,
+        ..
+    }) = card_source(Some(files))
+    else {
+        return false;
+    };
+    let Ok(root) = source.get_repo_root() else {
+        return false;
+    };
+    let no_lazy_fetch = source.detect_partial_clone(&root);
+    let (Ok(targets), Ok(tree)) = (
+        card_targets(&source, &root, &files, &mut failures),
+        source.list_tracked_files(&root, no_lazy_fetch),
+    ) else {
+        return false;
+    };
+    let (_, failed) = card::check_targets(&targets, &tree, |path| {
+        source.off_tree_target(&root, path, no_lazy_fetch)
+    });
+    failures.is_empty() && failed.is_empty()
+}
+
 /// Cache a folder's refusal without any argument text or raw Git diagnostic.
 enum FolderMiss {
     NoRepository,

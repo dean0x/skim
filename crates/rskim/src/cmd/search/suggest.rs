@@ -391,24 +391,26 @@ struct Scope<'a> {
 
 impl Scope<'_> {
     /// One `-g` for each target, relative to the root of the query. An empty
-    /// list when a target is the root itself.
+    /// list when a target is the root itself, because the root holds the others.
     ///
-    /// `None` when the user already gives a `-g` that keeps files: two such
+    /// `None` when a target is outside the root, or when the user already gives a `-g` that keeps files: two such
     /// globs keep the files of both, so the search would grow.
     fn globs_for(&self, targets: &[Target]) -> Option<Vec<Part>> {
         let explicit = self.flags.root.as_deref();
         let root = resolve_scan_root(explicit, self.cwd, self.rules, &SEARCH_ROOT_WORDS)
             .ok()?
             .path;
-        let mut globs = Vec::with_capacity(targets.len());
-        for target in targets {
-            let rel = target.canonical.strip_prefix(&root).ok()?;
-            if rel.as_os_str().is_empty() {
-                return Some(Vec::new());
-            }
-            globs.push(self.checked_glob(&root, rel, target.is_dir)?);
+        let below_root = targets
+            .iter()
+            .map(|target| Some((target.canonical.strip_prefix(&root).ok()?, target.is_dir)))
+            .collect::<Option<Vec<_>>>()?;
+        if below_root.iter().any(|(rel, _)| rel.as_os_str().is_empty()) {
+            return Some(Vec::new());
         }
-        Some(globs.iter().map(|glob| glob_part(glob)).collect())
+        below_root
+            .into_iter()
+            .map(|(rel, is_dir)| Some(glob_part(&self.checked_glob(&root, rel, is_dir)?)))
+            .collect()
     }
 
     /// `--root` for one target: the folder itself, or the folder that holds

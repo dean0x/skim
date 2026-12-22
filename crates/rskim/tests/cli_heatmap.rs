@@ -6431,9 +6431,15 @@ fn test_heatmap_error_prints_one_command_that_gives_the_wanted_view() {
     );
 }
 
+/// For folders with names that a shell reads, run the command that the wrong
+/// arguments of `wrong(name, file)` in `cwd` print. `check` gets the command,
+/// the file in the folder and the stdout of the command.
 #[cfg(unix)]
-#[test]
-fn test_heatmap_corrected_command_gives_the_shell_the_exact_arguments() {
+fn check_odd_names(
+    cwd: &str,
+    wrong: impl Fn(&str, &str) -> Vec<String>,
+    check: impl Fn(&str, &str, &str),
+) {
     const NAMES: [&str; 9] = [
         "two words",
         "it's",
@@ -6446,33 +6452,56 @@ fn test_heatmap_corrected_command_gives_the_shell_the_exact_arguments() {
         "=cat",
     ];
     let repos = RepoPair::new();
-    let root = repos.path("a");
-    let files: Vec<String> = NAMES.iter().map(|name| format!("{name}/in.rs")).collect();
+    let files = NAMES.map(|name| format!("{name}/in.rs"));
     let commit: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "fn f() {}\n")).collect();
-    git_commit_files(&root, &commit, "feat: odd names", recent_ts());
+    git_commit_files(&repos.path("a"), &commit, "feat: odd names", recent_ts());
 
     for (name, file) in NAMES.iter().zip(&files) {
-        let (command, stdout) = corrected(&repos, "a", &[name, "--json"]);
-        let view: serde_json::Value = serde_json::from_str(&stdout).expect("json");
-        let paths: Vec<_> = view["files"]
-            .as_array()
-            .expect("files")
-            .iter()
-            .map(|row| row["path"].as_str().expect("path"))
-            .collect();
-        assert_eq!(paths, [file.as_str()], "{command}");
+        let args = wrong(name, file);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (command, stdout) = corrected(&repos, cwd, &args);
+        check(&command, file, &stdout);
+    }
+    assert!(
+        !repos.path(cwd).join("pwned").exists(),
+        "a shell ran a name"
+    );
+}
 
-        let (command, stdout) = corrected(&repos, "b", &["--root", "../a", file]);
-        assert!(!card_lines(&stdout, file).is_empty(), "{command}: {stdout}");
-        let (command, stdout) = corrected(&repos, "a/src", &[file]);
-        assert!(!card_lines(&stdout, file).is_empty(), "{command}: {stdout}");
-    }
-    for cwd in ["a", "a/src", "b"] {
-        assert!(
-            !repos.path(cwd).join("pwned").exists(),
-            "{cwd}: a shell ran a name"
-        );
-    }
+#[cfg(unix)]
+fn assert_card(command: &str, file: &str, stdout: &str) {
+    assert!(!card_lines(stdout, file).is_empty(), "{command}: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_corrected_folder_command_keeps_odd_names() {
+    check_odd_names(
+        "a",
+        |name, _| vec![name.to_owned(), "--json".to_owned()],
+        |command, file, stdout| {
+            let view: serde_json::Value = serde_json::from_str(stdout).expect("json");
+            let rows = view["files"].as_array().expect("files");
+            let paths: Vec<_> = rows.iter().map(|row| &row["path"]).collect();
+            assert_eq!(paths, [file], "{command}");
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_corrected_root_flag_command_keeps_odd_names() {
+    check_odd_names(
+        "b",
+        |_, file| vec!["--root".to_owned(), "../a".to_owned(), file.to_owned()],
+        assert_card,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_corrected_absolute_path_command_keeps_odd_names() {
+    check_odd_names("a/src", |_, file| vec![file.to_owned()], assert_card);
 }
 
 #[cfg(unix)]
@@ -6487,7 +6516,15 @@ fn test_heatmap_error_without_a_safe_command_prints_none() {
         recent_ts(),
     );
     std::fs::create_dir(root.join("empty")).expect("folder");
-    let cases: [(&str, &[&str]); 13] = [
+    std::fs::write(root.join("draft.rs"), "fn d() {}\n").expect("write");
+    let cases: [(&str, &[&str]); 18] = [
+        // git has no history of the file, so the command fails too.
+        ("a", &["--file", "draft.rs"]),
+        ("a", &["draft.rs", "--tokens", "300"]),
+        ("a", &[CARD_FILE, "draft.rs", "--tokens", "300"]),
+        ("a/src", &[CARD_FILE, "absent.rs"]),
+        // The files are in two repositories.
+        ("a", &[CARD_FILE, "../b/main.rs", "--tokens", "300"]),
         // HEAD has no file there, so a view of it is empty.
         ("a", &["empty"]),
         ("a", &["absent.rs"]),
