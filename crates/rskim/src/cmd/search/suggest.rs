@@ -504,3 +504,7 @@ fn path_glob(rel: &str, is_dir: bool) -> String {
     }
     glob
 }
+
+#[cfg(test)]
+#[path = "suggest_tests.rs"]
+mod tests;

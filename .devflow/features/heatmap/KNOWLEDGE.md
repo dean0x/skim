@@ -23,6 +23,7 @@ updated: 2026-12-11
 - **KB-INV-9** A run with several file arguments builds one card for each valid file. A failed path does not stop the other cards. Skim writes one stderr line for each distinct failed path, with the full path, in argument order, before any card or stop line.
 - **KB-INV-10** A run with at least one failed path exits 1, also when other cards print. If the files select two repositories, skim exits 1 and prints no card.
 - **KB-INV-11** Git error text in a failure or stop line is the first line only. `git_detail` filters it for the terminal and cuts it to `CARD_TEXT_MAX_CHARS`.
+- **KB-INV-12** An error can end with `; run: COMMAND` (`suggest.rs`). Skim prints the command only after `parse_args` accepts it and the paths pass a check. The text comes from `output::shell_command`. The `card_errors` messages in JSON hold no command.
 - **KB-INV-12** Heatmap writes to stderr through `note` only. A closed stderr must not change the exit code. `test_heatmap_stderr_source_contract` bans `eprintln!` in the production code of every module.
 - **KB-INV-13** `--diff` does not keep default-excluded files, unlike a card. `warn_missing_targets` in `mod.rs` gives each absent `--diff` file one reason, in this order: "not found in git history", "left out by the default excludes (--no-exclude turns them off)", "left out by --exclude". It asks `Excludes::excluded_by` first, so "not found in git history" means a true miss only (#713). The hint does not promise a row: with `--no-exclude`, a file with no commit in the window is then "not found". Each reason is its own warning kind (`WARNING_KINDS` = 10). Tests: `test_warn_missing_targets_gives_one_warning_per_reason` in `mod.rs`; `test_heatmap_diff_names_a_default_excluded_changelog_and_no_exclude_counts_it` and `test_heatmap_diff_calls_a_file_outside_the_window_not_found` in `cli_heatmap.rs`.
 - **KB-AP-1** Do not add a filter, a threshold or a minimum outside `noise.rs` (the card-only `MIN_OWNERS` is the one existing exception). A copy in a view drifts from the insight engine and the card.
@@ -113,6 +114,7 @@ Tests are in the "mixed" and "each single card error" groups of `tests/cli_heatm
 - `crates/rskim/src/cmd/heatmap/excludes.rs`: `DEFAULT_EXCLUDES`, `Excludes`, `ExcludeReason`.
 - `crates/rskim/src/cmd/heatmap/metrics.rs`: `compute_coupling`, `is_large_commit`, fix detection, module roots.
 - `crates/rskim/src/cmd/heatmap/card.rs`: `build_cards`, `partner_order`, `check_targets`, `TargetError`, `CardFailure`, `git_detail`.
+- `crates/rskim/src/cmd/heatmap/suggest.rs`: `usage_command` (flag errors) and `card_commands` (refused paths).
 - `crates/rskim/src/cmd/heatmap/mod.rs`: `card_source`, `prepare_steps`, `prepare_commits`, `keep_at_head`, `run_with_source`.
 - `crates/rskim/src/cmd/heatmap/git_source.rs`: the git calls, `build_git_log_args`, the log parser and the rename alias table.
 - `crates/rskim/src/cmd/heatmap/view.rs`: `build_view`, row orders, caps, `JSON_VERSION`.

@@ -9,6 +9,7 @@ referencedFiles:
   - crates/rskim/src/cmd/search/mod.rs
   - crates/rskim/src/cmd/search/args.rs
   - crates/rskim/src/cmd/search/filter.rs
+  - crates/rskim/src/cmd/search/suggest.rs
   - crates/rskim/src/cmd/search/universe.rs
   - crates/rskim/src/cmd/search/matcher.rs
   - crates/rskim/src/cmd/search/scan.rs
@@ -20,8 +21,8 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-10
-version: 13
+updated: 2026-12-22
+version: 14
 ---
 
 # Search CLI (skim search subcommand, the scan engine)
@@ -107,7 +108,8 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `mod.rs` | Command entry and output. `run`, `build_query`, `search`, `emit`. |
 | `args.rs` | `parse_flags`, `SearchAction`, `QueryFlags`, `QueryShape`, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`, `is_bare_identifier`. |
 | `filter.rs` | `PathFilter`: the `-g` and `-t` filters, with the rules of `rg` from the `ignore` crate. |
-| `universe.rs` | `list_universe`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
+| `suggest.rs` | `correction`: the command that a usage error prints. |
+| `universe.rs` | `list_universe`, `first_listed`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
 | `matcher.rs` | `Matcher`: one compiled pattern, the case rules, the whole-word rule, the regex size limits. |
 | `scan.rs` | `count` (phase A) and `label` / `into_counts` (phase B), `Limits`, `ScanOutput`. |
 | `classifier.rs`, `field.rs`, `fields/` | The syntactic field of a byte range: comment, string, code (a name or a body, kept so that the innermost range wins). The role rules read only the comment and string fields. Markdown and data formats have their own classifiers. |
@@ -165,7 +167,15 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   `-n` and a repeated `search` word get fixed text that never echoes the argument. Any other extra argument is named once:
   `shown_argument` cuts it to at most 64 bytes (`SHOWN_ARGUMENT_BYTES`) on a character boundary, then Debug-quotes it, then
   adds `…[+N bytes]` with the exact count of hidden bytes after the closing quote. The remedy (`--root DIR`, `-g GLOB`) is
-  fixed text, and the argument never appears inside it.
+  fixed text.
+- `suggest.rs` adds `; run: COMMAND` after the message of a usage error (`correction`). It splits the arguments as
+  `parse_flags` does, changes only the known mistakes, and then checks its own answer: the new arguments must parse, the
+  pattern and the filters must compile, and each path must hold a file that the search lists (`first_listed`). When one
+  check fails, there is no command. Add a new form only with an integration test that runs the printed command.
+- A path becomes `-g` relative to the root of the query. It becomes `--root` when it is outside that root, or when the
+  user already gives a `-g` that keeps files, because two such globs keep the files of both.
+- `output::shell_command` quotes each argument for sh, bash and zsh. It returns `None` for a control, format or invisible
+  character and for a line above `MAX_COMMAND_BYTES`. Use it for every command that holds text of the user.
 
 ## Dispatch Flow (`mod.rs`)
 
@@ -479,6 +489,7 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 - `crates/rskim/src/cmd/search/mod.rs`: dispatch and `emit`.
 - `crates/rskim/src/cmd/search/gitdir.rs`: `resolve_scan_root`, root notices and repository lookup.
 - `crates/rskim/src/cmd/search/args.rs`: flags, `--def` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
+- `crates/rskim/src/cmd/search/suggest.rs`: the corrected command of a usage error.
 - `crates/rskim/src/cmd/search/universe.rs`: the file set, `Containment`, `LeftOut`, policy A.
 - `crates/rskim/src/cmd/safe_fs.rs`: the contained read and the atomic write, shared with init guidance.
 - `crates/rskim/src/cmd/init/helpers.rs`: the `skim init` guidance text on when to use `skim search` or `rg` (the search
