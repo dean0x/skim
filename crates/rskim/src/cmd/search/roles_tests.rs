@@ -24,9 +24,15 @@ use crate::cmd::test_utils::{blank_rust_source, names_assignment_variant, rust_s
 
 use super::{
     CallShape, CallSite, CallSites, Holder, Labelling, Labels, Parts, Role, Unlabelled,
-    below_import, declaration_keywords, has_declaration_keyword, is_callee, is_identifier,
+    declaration_keywords, has_declaration_keyword, is_callee, is_identifier, is_import_node,
     is_macro_argument_callee, is_partial, node_at,
 };
+
+fn below_import(node: tree_sitter::Node<'_>, lang: Language) -> bool {
+    std::iter::successors(Some(node), |node| node.parent())
+        .take(super::MAX_IMPORT_HOPS)
+        .any(|node| is_import_node(node, lang))
+}
 
 #[test]
 fn called_names_keep_every_callee_shape_whose_name_holds_a_word() {
@@ -1007,6 +1013,145 @@ fn graph_calls_count_long_names_without_spending_call_slots() {
     assert_eq!(long_names, 2);
     assert_eq!(sites.len(), 1);
     assert_eq!(&source[sites[0].name.clone()], "ping");
+}
+
+#[test]
+fn import_labels_match_the_reference() {
+    let cases = fixtures()
+        .into_iter()
+        .map(|f| (f.lang, f.ext, f.source))
+        .chain([
+            (
+                Language::Rust,
+                "rs",
+                "fn setup() { use a::{b::{c, d}, e}; }",
+            ),
+            (
+                Language::Python,
+                "py",
+                "def setup():\n    import side as alias\n    return alias\n",
+            ),
+            (
+                Language::TypeScript,
+                "ts",
+                "export { a } from './mod'; export { b };",
+            ),
+            (
+                Language::Java,
+                "java",
+                "import java.util.List; class A { List items; }",
+            ),
+            (
+                Language::CSharp,
+                "cs",
+                "using Alias = System.Text; class A { Alias value; }",
+            ),
+        ]);
+    for (lang, ext, source) in cases {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        let Parts::Code {
+            tree,
+            names,
+            fields,
+            imports,
+            ..
+        } = &labels.parts
+        else {
+            panic!("expected a code fixture");
+        };
+        let ranges = imports.get_or_init(|| super::import_ranges(tree, lang));
+        let mut compared = 0;
+        for byte in 0..=source.len() {
+            if !source.is_char_boundary(byte) {
+                continue;
+            }
+            let Some(node) = node_at(tree, byte).filter(|&node| is_identifier(node)) else {
+                continue;
+            };
+            let in_import = below_import(node, lang);
+            assert_eq!(super::import_at(ranges, byte), in_import, "{ext}:{byte}");
+            let expected = in_import
+                && !is_callee(node, lang)
+                && !matches!(
+                    super::field_at(fields, byte),
+                    super::SearchField::Comment | super::SearchField::StringLiteral
+                );
+            let range = byte..node.end_byte();
+            assert_eq!(
+                labels.role(&range) == Role::Import,
+                expected && !names.contains_key(&(range.start, range.end)),
+                "{ext}:{byte}"
+            );
+            compared += 1;
+        }
+        assert!(compared > 0, "{ext}");
+    }
+}
+
+#[test]
+fn import_labels_respect_scope() {
+    for (count, expected) in [(253, Role::Import), (254, Role::Import), (255, Role::Ref)] {
+        let source = format!(
+            "use {{{}item{}, other}};",
+            "{".repeat(count - 1),
+            "}".repeat(count - 1)
+        );
+        let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+        let Parts::Code { tree, .. } = &labels.parts else {
+            panic!("expected a code fixture");
+        };
+        let start = source.find("item").unwrap();
+        assert_eq!(
+            below_import(node_at(tree, start).unwrap(), Language::Rust),
+            expected == Role::Import
+        );
+        assert_eq!(labels.role(&(start..start + 4)), expected);
+        let start = source.find("other").unwrap();
+        assert_eq!(labels.role(&(start..start + 5)), Role::Import);
+    }
+}
+
+#[test]
+fn import_index_work_is_per_file() {
+    let count = || super::IMPORT_WALK_COUNTS.with(std::cell::Cell::get);
+    let initial = count();
+    let source = "import { alpha, beta, gamma } from './module';\nalpha();\n// comment\n";
+    let labels = Labels::new(source, Language::JavaScript, "js").unwrap();
+    for (name, expected) in [("alpha()", Role::Call), ("comment", Role::Comment)] {
+        let start = source.find(name).unwrap();
+        assert_eq!(labels.role(&(start..start + name.len())), expected);
+    }
+    assert_eq!(count(), initial);
+    let start = source.find("alpha").unwrap();
+    assert_eq!(labels.role(&(start..start + 5)), Role::Import);
+    let first = count();
+    assert_eq!(first.0 - initial.0, 1);
+    let Parts::Code { tree, .. } = &labels.parts else {
+        panic!("expected a code fixture");
+    };
+    assert_eq!(
+        first.1 - initial.1,
+        rskim_core::AstWalkIter::new(tree.walk(), Default::default()).count()
+    );
+    for name in ["beta", "gamma"] {
+        let start = source.find(name).unwrap();
+        assert_eq!(labels.role(&(start..start + name.len())), Role::Import);
+    }
+    assert_eq!(count(), first);
+
+    let source = "int run(void) { return value; }";
+    let labels = Labels::new(source, Language::C, "c").unwrap();
+    let start = source.find("value").unwrap();
+    assert_eq!(labels.role(&(start..start + 5)), Role::Ref);
+    assert_eq!(count(), first);
+}
+
+#[test]
+fn import_lookup_uses_the_file_index() {
+    let (_, role) = include_str!("roles.rs").split_once("fn role(").unwrap();
+    let (role, _) = role.split_once("\n    }\n").unwrap();
+    assert!(!has_forbidden_call_form(role, "below_import("));
+    assert!(!has_forbidden_call_form(role, ".parent("));
 }
 
 #[test]

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Search is faster in files with very deep code.
+
 ## [3.11.0] - 2026-12-22
 
 This release has updated git and TLS libraries. Your commands give the same results, and a damaged git index now gives a clear error in place of a crash.

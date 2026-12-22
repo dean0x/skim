@@ -28,6 +28,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use rskim_core::{
     AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
@@ -392,6 +393,8 @@ enum Parts {
         /// `(start, end)` of each declared name, to its index in `decls`.
         names: HashMap<(usize, usize), usize>,
         fields: Vec<(Range<usize>, SearchField)>,
+        /// The import ranges of the file, collected in one walk on first use.
+        imports: OnceLock<Vec<Range<usize>>>,
     },
 }
 
@@ -552,6 +555,7 @@ impl Labels {
                 decls: scan.decls,
                 names,
                 fields,
+                imports: OnceLock::new(),
             },
         })
     }
@@ -741,19 +745,23 @@ impl Labels {
                 tree,
                 names,
                 fields,
+                imports,
                 ..
             } => {
                 if names.contains_key(&(range.start, range.end)) {
                     return Role::Def;
                 }
-                let node = node_at(tree, range.start);
-                if node.is_some_and(|n| is_identifier(n) && is_callee(n, *lang)) {
+                let byte = range.start;
+                let identifier = node_at(tree, byte).filter(|&node| is_identifier(node));
+                if identifier.is_some_and(|node| is_callee(node, *lang)) {
                     return Role::Call;
                 }
-                match field_at(fields, range.start) {
+                match field_at(fields, byte) {
                     SearchField::Comment => Role::Comment,
                     SearchField::StringLiteral => Role::StringLit,
-                    _ if node.is_some_and(|n| is_identifier(n) && below_import(n, *lang)) => {
+                    _ if identifier.is_some()
+                        && import_at(imports.get_or_init(|| import_ranges(tree, *lang)), byte) =>
+                    {
                         Role::Import
                     }
                     _ => Role::Ref,
@@ -1893,11 +1901,90 @@ fn is_method(decl: &Declaration, lang: Language, tree: &Tree) -> bool {
     }
 }
 
-/// Whether an ancestor of `node` (or `node`) is an import node of `lang`.
-fn below_import(node: Node<'_>, lang: Language) -> bool {
-    std::iter::successors(Some(node), |n| n.parent())
-        .take(MAX_IMPORT_HOPS)
-        .any(|n| is_import_node(n, lang))
+/// Whether `byte` lies in one of the sorted, disjoint import ranges.
+fn import_at(ranges: &[Range<usize>], byte: usize) -> bool {
+    let index = ranges.partition_point(|range| range.end <= byte);
+    ranges.get(index).is_some_and(|range| range.start <= byte)
+}
+
+struct ImportScope {
+    depth: usize,
+    end: usize,
+    included: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static IMPORT_WALK_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Collect the import ranges of the file in one cursor walk.
+/// Each scope starts at an import or at a subtree outside its import's limit.
+fn import_ranges(tree: &Tree, lang: Language) -> Vec<Range<usize>> {
+    if !matches!(
+        lang,
+        Language::Rust
+            | Language::Python
+            | Language::TypeScript
+            | Language::JavaScript
+            | Language::Go
+            | Language::Java
+            | Language::CSharp
+    ) {
+        return Vec::new();
+    }
+    // Labels::new admits only trees that fit these walk bounds.
+    let mut walk = AstWalkIter::new(tree.walk(), AstWalkConfig::default());
+    let mut scopes: Vec<ImportScope> = Vec::new();
+    let mut ranges = Vec::new();
+    let mut start = None;
+    let mut set_range = |byte, included| {
+        if included {
+            start = Some(byte);
+        } else if let Some(from) = start.take()
+            && from < byte
+        {
+            ranges.push(from..byte);
+        }
+    };
+    // The final empty item closes the scopes still open at the end of the file.
+    for item in walk.by_ref().map(Some).chain([None]) {
+        let depth = item.as_ref().map_or(0, |item| item.depth as usize);
+        for _ in 0..scopes.len() {
+            if scopes.last().is_some_and(|scope| scope.depth < depth) {
+                break;
+            }
+            if let Some(scope) = scopes.pop() {
+                let included = scopes.last().is_some_and(|parent| parent.included);
+                if scope.included != included {
+                    set_range(scope.end, included);
+                }
+            }
+        }
+        let Some(item) = item else { break };
+        let node = item.node;
+        let included = scopes.last().is_some_and(|scope| scope.included);
+        let is_import = is_import_node(node, lang);
+        let past_limit = scopes
+            .last()
+            .is_some_and(|scope| scope.included && depth - scope.depth >= MAX_IMPORT_HOPS);
+        if is_import || past_limit {
+            if is_import != included {
+                set_range(node.start_byte(), is_import);
+            }
+            scopes.push(ImportScope {
+                depth,
+                end: node.end_byte(),
+                included: is_import,
+            });
+        }
+    }
+    #[cfg(test)]
+    IMPORT_WALK_COUNTS.with(|counts| {
+        let (walks, nodes) = counts.get();
+        counts.set((walks + 1, nodes + walk.node_count() as usize));
+    });
+    ranges
 }
 
 fn is_import_node(node: Node<'_>, lang: Language) -> bool {

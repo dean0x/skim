@@ -276,7 +276,7 @@ the best role among its matches. Rule order for one match: `def` when the match 
 declaration; `call` when the identifier is in a callee position; `comment` or `string` from the classifier field;
 `import` when an ancestor is an import node; `ref` for any other code. A file with no grammar, and Markdown prose, is
 `text`. A hit with an identifier character before or after it, in an identifier query, is `partial` (decided from the
-line, no parse). `MAX_CALLEE_HOPS` = 8 and `MAX_IMPORT_HOPS` = 256 bound the ancestor walks.
+line, no parse). `MAX_CALLEE_HOPS` bounds the call rule. The import rule uses the file's import ranges.
 
 A Rust macro argument is a flat token tree with no call node. There `is_macro_argument_callee` labels an identifier
 `call` when the next token is a parenthesised group and the token before it is not a definition keyword (`fn`,
