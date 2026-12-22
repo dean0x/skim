@@ -739,8 +739,9 @@ The PATTERN is a literal. It gives one of two views.
                        the one definition of the name in their own file.
                        A plain call needs a free function and no import of that name.
                        A self, this or Self call needs a method.
-                       A call must be inside the scope of a block-scoped definition.
                        Rust, TypeScript, JavaScript, Python and Go only.
+                       In TypeScript, TSX and JavaScript, a call must also be inside the
+                       block of a nested function or function variable definition.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.
