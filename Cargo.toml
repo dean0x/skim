@@ -65,7 +65,6 @@ criterion = "0.5"
 proptest = "1.4"                 # property-based testing shared by #301 and #302
 serial_test = "3.0"
 libc = "0.2"
-filetime = "0.2"
 crossbeam-channel = "0.5"
 static_assertions = "1.1"
 trybuild = "1.0"

@@ -2387,7 +2387,6 @@ dependencies = [
  "crossbeam-channel",
  "crossterm",
  "dirs",
- "filetime",
  "gix",
  "globset",
  "ignore",

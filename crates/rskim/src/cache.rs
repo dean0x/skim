@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_cache_invalidation_on_content_change() {
-        use filetime::{FileTime, set_file_mtime};
+        use std::time::{Duration, SystemTime};
 
         let _cache_dir = TestCacheDir::new();
         let temp_file = NamedTempFile::new().unwrap();
@@ -1105,17 +1105,23 @@ mod tests {
         }
         let original = "fn value() -> u32 { 1 }";
         fs::write(path, original).unwrap();
-        let mtime = FileTime::from_last_modification_time(&fs::metadata(path).unwrap());
+        let modified = || fs::metadata(path).unwrap().modified().unwrap();
+        let set_modified = |time: SystemTime| {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        let mtime = modified();
         let read = || fs::read_to_string(path).unwrap();
         let snapshot = read();
         let original_key = cache_key(&key(path, &snapshot)).unwrap().hash;
         for updated in ["fn value() -> u32 { 20 }", "fn value() -> u32 { 2 }"] {
             fs::write(path, updated).unwrap();
-            set_file_mtime(path, mtime).unwrap();
-            assert_eq!(
-                FileTime::from_last_modification_time(&fs::metadata(path).unwrap()),
-                mtime
-            );
+            set_modified(mtime);
+            assert_eq!(modified(), mtime);
 
             // Simulate an edit between the source read and the cache write.
             write_cache(&CacheWriteParams {
@@ -1136,7 +1142,7 @@ mod tests {
         }
 
         fs::write(path, original).unwrap();
-        set_file_mtime(path, FileTime::from_unix_time(1_700_000_000, 0)).unwrap();
+        set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
         let unchanged = read();
         assert_eq!(
             cache_key(&key(path, &unchanged)).unwrap().hash,
