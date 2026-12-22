@@ -1922,7 +1922,6 @@ thread_local! {
 }
 
 /// Collect the import ranges of the file in one cursor walk.
-/// Each scope starts at an import or at a subtree outside its import's limit.
 fn import_ranges(tree: &Tree, lang: Language) -> Vec<Range<usize>> {
     if !matches!(
         lang,
@@ -1938,6 +1937,17 @@ fn import_ranges(tree: &Tree, lang: Language) -> Vec<Range<usize>> {
     }
     // Labels::new admits only trees that fit these walk bounds.
     let mut walk = AstWalkIter::new(tree.walk(), AstWalkConfig::default());
+    let ranges = collect_import_ranges(&mut walk, lang);
+    #[cfg(test)]
+    IMPORT_WALK_COUNTS.with(|counts| {
+        let (walks, nodes) = counts.get();
+        counts.set((walks + 1, nodes + walk.node_count() as usize));
+    });
+    ranges
+}
+
+/// Each scope starts at an import or at a subtree outside its import's limit.
+fn collect_import_ranges(walk: &mut AstWalkIter<'_>, lang: Language) -> Vec<Range<usize>> {
     let mut scopes: Vec<ImportScope> = Vec::new();
     let mut ranges = Vec::new();
     let mut start = None;
@@ -1951,17 +1961,15 @@ fn import_ranges(tree: &Tree, lang: Language) -> Vec<Range<usize>> {
         }
     };
     // The final empty item closes the scopes still open at the end of the file.
-    for item in walk.by_ref().map(Some).chain([None]) {
+    for item in walk.map(Some).chain([None]) {
         let depth = item.as_ref().map_or(0, |item| item.depth as usize);
         for _ in 0..scopes.len() {
-            if scopes.last().is_some_and(|scope| scope.depth < depth) {
+            let Some(scope) = scopes.pop_if(|scope| scope.depth >= depth) else {
                 break;
-            }
-            if let Some(scope) = scopes.pop() {
-                let included = scopes.last().is_some_and(|parent| parent.included);
-                if scope.included != included {
-                    set_range(scope.end, included);
-                }
+            };
+            let included = scopes.last().is_some_and(|parent| parent.included);
+            if scope.included != included {
+                set_range(scope.end, included);
             }
         }
         let Some(item) = item else { break };
@@ -1982,11 +1990,6 @@ fn import_ranges(tree: &Tree, lang: Language) -> Vec<Range<usize>> {
             });
         }
     }
-    #[cfg(test)]
-    IMPORT_WALK_COUNTS.with(|counts| {
-        let (walks, nodes) = counts.get();
-        counts.set((walks + 1, nodes + walk.node_count() as usize));
-    });
     ranges
 }
 
