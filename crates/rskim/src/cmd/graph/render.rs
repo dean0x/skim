@@ -1071,59 +1071,73 @@ impl WalkRender<'_, '_> {
                 other_chains(chain)
             ));
         }
-        if !self.found() && self.report.check.complete {
-            let files = self.report.graph.files.len();
-            let file_unit = counted_form(files == 1, "file", "files");
-            let definitions = self.report.graph.definitions;
-            let definition_unit = counted_form(definitions == 1, "definition", "definitions");
-            notices.push(match self.view {
-                View::Callers(flags) => format!(
-                    "no call of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
-                    escape_text(flags.name)
-                ),
-                View::Impact(_, ImpactTarget::Name(name)) => format!(
-                    "no use of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
-                    escape_text(name)
-                ),
-                View::Impact(_, ImpactTarget::Path { path, .. }) => {
-                    let path = quote_path(path);
-                    let kept = self.report.check.seed_loss.kept;
-                    if kept == 0 {
-                        format!("0 top-level declarations in {path}")
-                    } else {
-                        let unit = counted_form(kept == 1, "declaration", "declarations");
-                        format!("no use of {kept} top-level {unit} in {path}")
-                    }
-                }
-                View::Path(flags, _) => {
-                    let from = self.report.graph.from_definitions;
-                    let from_unit = counted_form(from == 1, "definition", "definitions");
-                    format!(
-                        "no chain from \"{}\" to \"{}\" within {MAX_DEPTH} hops in {files} parsed {file_unit} ({from} {from_unit} and {definitions} {definition_unit})",
-                        escape_text(flags.from),
-                        escape_text(flags.to)
-                    )
-                }
-            });
-        }
-        let locals = self.report.graph.from_local_definitions;
-        if !self.found()
-            && locals > 0
-            && let View::Path(flags, _) = self.view
-        {
-            let from = self.report.graph.from_definitions;
-            let name = escape_text(flags.from);
-            let kind = counted_form(locals == 1, "is a local function", "are local functions");
-            let owner = counted_form(
-                locals == 1,
-                "its calls show under the function or class around it",
-                "their calls show under the function or class around them",
-            );
-            notices.push(format!(
-                "{locals} of {from} definitions of \"{name}\" {kind}; {owner}, or at file scope"
-            ));
+        if !self.found() {
+            if self.report.check.complete {
+                notices.push(self.complete_miss());
+            }
+            if let Some(notice) = self.local_function_notice() {
+                notices.push(notice);
+            }
         }
         notices
+    }
+
+    fn complete_miss(&self) -> String {
+        let files = self.report.graph.files.len();
+        let file_unit = counted_form(files == 1, "file", "files");
+        let definitions = self.report.graph.definitions;
+        let definition_unit = counted_form(definitions == 1, "definition", "definitions");
+        match self.view {
+            View::Callers(flags) => format!(
+                "no call of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
+                escape_text(flags.name)
+            ),
+            View::Impact(_, ImpactTarget::Name(name)) => format!(
+                "no use of \"{}\" in {files} parsed {file_unit} ({definitions} {definition_unit})",
+                escape_text(name)
+            ),
+            View::Impact(_, ImpactTarget::Path { path, .. }) => {
+                let path = quote_path(path);
+                let kept = self.report.check.seed_loss.kept;
+                if kept == 0 {
+                    format!("0 top-level declarations in {path}")
+                } else {
+                    let unit = counted_form(kept == 1, "declaration", "declarations");
+                    format!("no use of {kept} top-level {unit} in {path}")
+                }
+            }
+            View::Path(flags, _) => {
+                let from = self.report.graph.from_definitions;
+                let from_unit = counted_form(from == 1, "definition", "definitions");
+                format!(
+                    "no chain from \"{}\" to \"{}\" within {MAX_DEPTH} hops in {files} parsed {file_unit} ({from} {from_unit} and {definitions} {definition_unit})",
+                    escape_text(flags.from),
+                    escape_text(flags.to)
+                )
+            }
+        }
+    }
+
+    /// Explain the holder rule on a path miss even if coverage is incomplete.
+    fn local_function_notice(&self) -> Option<String> {
+        let View::Path(flags, _) = self.view else {
+            return None;
+        };
+        let locals = self.report.graph.from_local_definitions;
+        if locals == 0 {
+            return None;
+        }
+        let from = self.report.graph.from_definitions;
+        let name = escape_text(flags.from);
+        let kind = counted_form(locals == 1, "is a local function", "are local functions");
+        let owner = counted_form(
+            locals == 1,
+            "its calls show under the function or class around it",
+            "their calls show under the function or class around them",
+        );
+        Some(format!(
+            "{locals} of {from} definitions of \"{name}\" {kind}; {owner}, or at file scope"
+        ))
     }
 
     /// Append only the notices that depend on the walk.

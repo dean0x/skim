@@ -926,6 +926,22 @@ fn callers_and_search_assign_the_same_local_definition_line() {
         .find(|site| site["role"] == "call")
         .expect("search call");
     assert_eq!(call["def_line"], edge["def_line"]);
+
+    repo.write(
+        "a.ts",
+        "function run() {\n  const target = () => {};\n  target();\n}\nimport { target } from './b';\n",
+    );
+    let graph = repo.graph(&["callers", "target", "--json"]).json(0);
+    let [edge] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected one call: {graph}");
+    };
+    assert_eq!(edge["line"], 3);
+    assert_eq!(edge["kind"], "name_only");
+    assert_eq!(edge.get("def_line"), Some(&Value::Null));
+    let search = repo.search(&["target"]);
+    assert_eq!(search.code, 0, "{search:?}");
+    assert!(search.lines().contains(&"a.ts:3: [run] target();"));
+    assert!(search.stdout.contains("calls are not split by definition"));
 }
 
 #[test]
@@ -943,17 +959,28 @@ fn callers_keep_the_outer_holder_of_calls_inside_local_function_variables() {
         ),
     );
 
-    let graph = repo.graph(&["callers", "target", "--json"]).json(0);
-    let [inside, callback] = graph["edges"].as_array().unwrap().as_slice() else {
-        panic!("expected two calls: {graph}");
+    repo.write("target.ts", "export function target() {}\n");
+    let holder = json!({"name":"outer", "first_line":1, "callable":true});
+    for args in [
+        ["callers", "target", "--json"],
+        ["impact", "target", "--json"],
+        ["impact", "target.ts", "--json"],
+    ] {
+        let graph = repo.graph(&args).json(0);
+        let [inside, callback] = graph["edges"].as_array().unwrap().as_slice() else {
+            panic!("expected two calls: {graph}");
+        };
+        assert_eq!(inside["line"], 2);
+        assert_eq!(inside["holder"], holder);
+        assert_eq!(callback["line"], 5);
+        assert_eq!(callback.get("holder"), Some(&Value::Null));
+    }
+    let path = repo.graph(&["path", "outer", "target", "--json"]).json(0);
+    let [hop] = path["chain"].as_array().unwrap().as_slice() else {
+        panic!("expected a direct call: {path}");
     };
-    assert_eq!(inside["line"], 2);
-    assert_eq!(
-        inside["holder"],
-        json!({"name":"outer", "first_line":1, "callable":true})
-    );
-    assert_eq!(callback["line"], 5);
-    assert_eq!(callback.get("holder"), Some(&Value::Null));
+    assert_eq!(hop["line"], 2);
+    assert_eq!(hop["holder"], holder);
 }
 
 #[test]
@@ -1131,6 +1158,7 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "-h, --help",
         "--            End flags.",
         "A call between files is name_only.",
+        "The walk stops at file scope or at a non-callable holder, such as a class or struct body.",
         "Skim includes tracked hidden and secret-bearing files. Their lines can print.",
         "A re-read checks at most 8192 overlap candidates per file.",
         "Above that bound, Skim counts the file as a match and reports the file count.",

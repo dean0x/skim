@@ -305,7 +305,7 @@ IMPACT:
     PATH impact does not list the files that import PATH.
     Two symbols with the same name both count.
     Only callable holders start the next hop.
-    The walk stops at file scope, variable initializers and class or struct bodies.
+    The walk stops at file scope or at a non-callable holder, such as a class or struct body.
     Use rows omit self, this, crate and predefined types.
     Use caps drop references and imports, not calls. Later files can use any allowance that remains.
     At walk bounds, hop-one calls take priority over references and imports. Page order does not change.
