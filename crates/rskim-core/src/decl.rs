@@ -68,6 +68,21 @@ pub struct Declaration {
     /// Byte range of the whole declaration. [`enclosing_declaration`] uses it
     /// to decide whether a byte lies inside.
     pub byte_range: Range<usize>,
+    /// Byte range of the nearest enclosing block for a nested TypeScript or
+    /// JavaScript function. `None` for other declarations.
+    pub scope: Option<Range<usize>>,
+}
+
+impl Declaration {
+    /// Whether this declaration can hold a byte within its range.
+    ///
+    /// Leaf declarations and local function variables do not hold bytes.
+    /// Holder lookup and the top-level sweep use the same rule.
+    #[must_use]
+    pub fn holds_bytes(&self) -> bool {
+        !(LEAF_KINDS.contains(&self.kind)
+            || self.scope.is_some() && self.kind == "variable_declarator")
+    }
 }
 
 /// The result of one declaration walk.
@@ -180,7 +195,7 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
     candidates
         .iter()
         .rev()
-        .find(|d| !LEAF_KINDS.contains(&d.kind) && d.byte_range.contains(&byte))
+        .find(|d| d.holds_bytes() && d.byte_range.contains(&byte))
 }
 
 /// Select declarations with no container and no enclosing declaration that holds sites.
@@ -188,7 +203,7 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
 /// This range sweep cannot see scopes absent from the declaration list. Use
 /// [`scan_top_level_declarations`] to check the tree for those scopes.
 /// Pass declarations in the order [`declarations`] returns. Their node ranges
-/// are disjoint or nested. Each non-leaf range goes on the stack once and
+/// are disjoint or nested. Each holder range goes on the stack once and
 /// comes off at most once, so the sweep takes linear time.
 fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
     decls: impl IntoIterator<Item = D>,
@@ -204,7 +219,7 @@ fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
             ends.pop();
         }
         let top_level = decl.container.is_none() && ends.is_empty();
-        if !LEAF_KINDS.contains(&decl.kind) && !decl.byte_range.is_empty() {
+        if decl.holds_bytes() && !decl.byte_range.is_empty() {
             ends.push(decl.byte_range.end);
         }
         top_level
@@ -235,11 +250,21 @@ fn push_declarations(node: Node<'_>, source: &str, lang: Language, out: &mut Vec
         return;
     }
 
-    let container = match placement(node, source, lang) {
-        Placement::Member(container) => container,
+    let (container, scope) = match placement(node, source, lang) {
+        Placement::Member(container) => (container, None),
         // A variable inside a function body is a local, not a declaration.
-        Placement::Nested if VARIABLE_KINDS.contains(&kind) => return,
-        Placement::Nested => None,
+        Placement::Nested(_) if VARIABLE_KINDS.contains(&kind) => return,
+        Placement::Nested(block) => {
+            let scope = (matches!(lang, Language::TypeScript | Language::JavaScript)
+                && matches!(
+                    kind,
+                    "function_declaration"
+                        | "generator_function_declaration"
+                        | "function_signature"
+                ))
+            .then_some(block);
+            (None, scope)
+        }
     };
 
     let start = node.start_position();
@@ -260,6 +285,7 @@ fn push_declarations(node: Node<'_>, source: &str, lang: Language, out: &mut Vec
         last_row,
         container: container.clone(),
         byte_range: node.byte_range(),
+        scope: scope.clone(),
     }));
 }
 
@@ -319,8 +345,8 @@ fn usable_name(node: Node<'_>, name: Node<'_>) -> bool {
 enum Placement {
     /// Directly in a container (or at the top level, with `None`).
     Member(Option<String>),
-    /// Inside a function body.
-    Nested,
+    /// Inside a scope, with the byte range of that scope's node.
+    Nested(Range<usize>),
 }
 
 /// What an ancestor node means for the declarations below it.
@@ -335,7 +361,7 @@ fn placement(node: Node<'_>, source: &str, lang: Language) -> Placement {
     for ancestor in std::iter::successors(node.parent(), |n| n.parent()).take(max_hops) {
         match ancestor_role(lang, ancestor.kind()) {
             Role::Container => return Placement::Member(container_name(ancestor, source)),
-            Role::Scope => return Placement::Nested,
+            Role::Scope => return Placement::Nested(ancestor.byte_range()),
             Role::Transparent => {}
         }
     }
@@ -555,6 +581,7 @@ mod top_level_tests {
                 last_row: start,
                 container: None,
                 byte_range: start..start + 1,
+                scope: None,
             })
             .inspect(|_| visits.set(visits.get() + 1));
         assert_eq!(top_level_declarations(decls).count(), 100_000);

@@ -766,6 +766,7 @@ fn impact_omits_a_call_at_a_declaration_name_range() {
         first_row: 0,
         last_row: 0,
         container: None,
+        scope: None,
     });
     let CallSites::Complete {
         sites,

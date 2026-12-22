@@ -183,6 +183,7 @@ pub fn markdown_sections(tree: &Tree, source: &str) -> DeclScan {
                 last_row: end_row - 1,
                 container: None,
                 byte_range: start_byte..end_byte,
+                scope: None,
             });
         }
         decls.reverse();

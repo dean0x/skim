@@ -231,6 +231,64 @@ fn typescript_declarations_have_name_kind_and_rows() {
 }
 
 #[test]
+fn nested_js_and_ts_functions_use_the_nearest_block_as_scope() {
+    let block = "{ function inner() {} function* generator() { yield 1; } }";
+    let src = format!("function outer() {{ if (ok) {block} }}");
+    let start = offset_of(&src, block);
+    for (lang, ext) in [
+        (Language::TypeScript, "ts"),
+        (Language::TypeScript, "tsx"),
+        (Language::JavaScript, "js"),
+    ] {
+        let scan = scan(lang, ext, &src);
+        for name in ["inner", "generator"] {
+            assert_eq!(find(&scan, name).scope, Some(start..start + block.len()));
+        }
+    }
+
+    let block = "{ function overloaded(x: string): void; function overloaded(x: unknown) {} }";
+    let src = format!("function outer() {block}");
+    let start = offset_of(&src, block);
+    let scan = scan(Language::TypeScript, "ts", &src);
+    let signature = scan
+        .decls
+        .iter()
+        .find(|d| d.name == "overloaded" && d.kind == "function_signature")
+        .expect("nested function signature");
+    assert_eq!(signature.scope, Some(start..start + block.len()));
+}
+
+#[test]
+fn only_nested_js_and_ts_functions_have_scope() {
+    for (lang, ext, src) in [
+        (Language::Rust, "rs", "fn outer() { fn inner() {} }"),
+        (
+            Language::Python,
+            "py",
+            "def outer():\n    def inner():\n        pass\n",
+        ),
+        (
+            Language::Go,
+            "go",
+            "package p\nfunc outer() { type inner int }",
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "function outer() { class inner { method() {} } type Local = string; }",
+        ),
+    ] {
+        let scan = scan(lang, ext, src);
+        assert_eq!(find(&scan, "outer").scope, None, "{ext}");
+        assert_eq!(find(&scan, "inner").scope, None, "{ext}");
+        if lang == Language::TypeScript {
+            assert_eq!(find(&scan, "method").scope, None, "{ext}");
+            assert_eq!(find(&scan, "Local").scope, None, "{ext}");
+        }
+    }
+}
+
+#[test]
 fn typescript_local_variables_and_destructuring_are_not_declarations() {
     let scan = scan(Language::TypeScript, "ts", TS_SRC);
 

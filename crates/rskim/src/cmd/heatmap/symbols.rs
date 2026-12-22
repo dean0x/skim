@@ -243,6 +243,7 @@ mod tests {
             first_row: 0,
             last_row: 0,
             byte_range: 0..6,
+            scope: None,
         };
         assert_eq!(
             symbol_row(&declaration),
