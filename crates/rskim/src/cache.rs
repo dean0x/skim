@@ -324,7 +324,8 @@ pub(crate) fn get_cache_dir() -> Result<PathBuf> {
 /// v17: minimal and pseudo keep every comment inside a function, also in a function
 /// with no block body and on the first line of a Ruby method (#742). A batch read
 /// does not key on the notice size, so a v16 entry can hold the old view.
-const CACHE_SCHEMA_VERSION: u32 = 17;
+/// v18: symbol reads include local TypeScript and JavaScript function variables (#657).
+const CACHE_SCHEMA_VERSION: u32 = 18;
 
 struct CacheKey {
     hash: String,
@@ -1180,8 +1181,8 @@ mod tests {
             .hash;
 
         assert_eq!(
-            CACHE_SCHEMA_VERSION, 17,
-            "minimal and pseudo views that keep every comment inside a function require cache schema 17"
+            CACHE_SCHEMA_VERSION, 18,
+            "symbol reads that include local function variables require cache schema 18"
         );
 
         // Simulate the pre-A1 hash: same inputs, NO version prefix.

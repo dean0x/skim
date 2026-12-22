@@ -259,6 +259,73 @@ fn nested_js_and_ts_functions_use_the_nearest_block_as_scope() {
 }
 
 #[test]
+fn local_function_variables_require_a_direct_function_value() {
+    let common = [
+        ("const f = 1;", false),
+        ("const f = useCallback(() => {});", false),
+        ("let f; f = () => {};", false),
+        ("const { f } = () => {};", false),
+        ("const [f] = () => {};", false),
+        ("const f = (() => {});", false),
+        ("const f = () => {};", true),
+        ("const f = function () {};", true),
+        ("const f = function* () {};", true),
+        ("const f = async () => {};", true),
+        ("const f = async function () {};", true),
+        ("const f = async function* () {};", true),
+    ];
+    let typed = [
+        ("const f = (() => {}) as T;", false),
+        ("const f = (() => {}) satisfies T;", false),
+        ("const f = (() => {})!;", false),
+    ];
+    for (lang, ext, extra) in [
+        (
+            Language::TypeScript,
+            "ts",
+            &[("const f = <T>(() => {});", false)][..],
+        ),
+        (Language::TypeScript, "tsx", &[][..]),
+        (Language::JavaScript, "js", &[][..]),
+    ] {
+        let mut parser = Parser::new_for_extension(lang, ext).unwrap();
+        let typed = if lang == Language::TypeScript {
+            &typed[..]
+        } else {
+            &[]
+        };
+        for &(statement, expected) in common.iter().chain(typed).chain(extra) {
+            let src = format!("function outer() {{ if (ok) {{ {statement} }} }}");
+            let tree = parser.parse(&src).unwrap();
+            assert!(!tree.root_node().has_error(), "{ext}: {statement}");
+            let scan = declarations(&tree, &src, lang);
+            let locals = &scan.decls[1..];
+            assert_eq!(locals.len(), usize::from(expected), "{ext}: {statement}");
+            if let [local] = locals {
+                assert_eq!(local.name, "f");
+                assert_eq!(local.kind, "variable_declarator");
+                let block_start = offset_of(&src, statement) - 2;
+                assert_eq!(local.scope, Some(block_start..src.len() - 2));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_local_function_range_covers_only_its_declarator() {
+    let src = "function outer() { const a = () => {}, b = 1; }";
+    let scan = scan(Language::TypeScript, "ts", src);
+    assert_eq!(
+        names_and_kinds(&scan),
+        [
+            ("outer", "function_declaration"),
+            ("a", "variable_declarator")
+        ]
+    );
+    assert_eq!(&src[find(&scan, "a").byte_range.clone()], "a = () => {}");
+}
+
+#[test]
 fn only_nested_js_and_ts_functions_have_scope() {
     for (lang, ext, src) in [
         (Language::Rust, "rs", "fn outer() { fn inner() {} }"),
@@ -603,6 +670,7 @@ class K {
 
     assert_eq!(holder(decls, src, "MARK_CLOSURE").as_deref(), Some("outer"));
     assert_eq!(holder(decls, src, "MARK_ARG").as_deref(), Some("outer"));
+    assert_eq!(find(&scan, "f").kind, "variable_declarator");
     assert_eq!(holder(decls, src, "MARK_METHOD").as_deref(), Some("m"));
     assert_eq!(holder(decls, src, "MARK_FIELD").as_deref(), Some("K"));
 }

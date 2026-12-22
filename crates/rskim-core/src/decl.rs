@@ -8,9 +8,9 @@
 //! of structural priority 4 or 5 (functions and type definitions) or priority 2
 //! (containers) that has a `name` field. A language whose declaring nodes carry
 //! no `name` field (for example the C family, whose function names sit under a
-//! `declarator` field) yields no declaration for those nodes. A variable
-//! declared in a function body (TypeScript, JavaScript, Go) is a local and
-//! yields no declaration.
+//! `declarator` field) yields no declaration for those nodes. A local variable
+//! yields no declaration unless its TypeScript or JavaScript value is directly
+//! a function. Such a variable declares a name but does not hold bytes.
 //!
 //! The walk uses [`AstWalkIter`] with the default caps. [`DeclScan::truncated`]
 //! tells the caller that a cap cut the walk, so a missing name may be missing
@@ -40,10 +40,21 @@ const LEAF_KINDS: &[&str] = &[
     "var_spec",
 ];
 
-/// Kinds that declare a variable. Inside a function body they declare a
-/// local, which is not a declaration: TS and JS `const`/`let`/`var`, and Go
-/// `var` and `const`.
+/// Kinds that declare a variable. Local variables require a direct function value.
 const VARIABLE_KINDS: &[&str] = &["variable_declarator", "var_spec", "const_spec"];
+
+/// Test for a TypeScript or JavaScript variable with a direct function value.
+/// Do not unwrap other expressions, such as parentheses or type assertions.
+#[must_use]
+pub fn is_function_variable(node: Node<'_>) -> bool {
+    node.kind() == "variable_declarator"
+        && node.child_by_field_name("value").is_some_and(|value| {
+            matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            )
+        })
+}
 
 /// One declared name and where it sits in the source.
 ///
@@ -252,18 +263,18 @@ fn push_declarations(node: Node<'_>, source: &str, lang: Language, out: &mut Vec
 
     let (container, scope) = match placement(node, source, lang) {
         Placement::Member(container) => (container, None),
-        // A variable inside a function body is a local, not a declaration.
-        Placement::Nested(_) if VARIABLE_KINDS.contains(&kind) => return,
         Placement::Nested(block) => {
-            let scope = (matches!(lang, Language::TypeScript | Language::JavaScript)
-                && matches!(
+            let scoped_function = matches!(lang, Language::TypeScript | Language::JavaScript)
+                && (matches!(
                     kind,
                     "function_declaration"
                         | "generator_function_declaration"
                         | "function_signature"
-                ))
-            .then_some(block);
-            (None, scope)
+                ) || is_function_variable(node));
+            if !scoped_function && VARIABLE_KINDS.contains(&kind) {
+                return;
+            }
+            (None, scoped_function.then_some(block))
         }
     };
 
@@ -537,6 +548,41 @@ mod top_level_tests {
                 "{ext}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn local_function_variables_do_not_hold_sites_or_hide_declarations_in_the_sweep()
+    -> crate::Result<()> {
+        let prefix = "run(() => { const local = () => { function inner() {} ";
+        let source = format!("{prefix}hit(); }}; }});");
+        let lang = Language::TypeScript;
+        let tree = Parser::new(lang)?.parse(&source)?;
+        assert!(!tree.root_node().has_error());
+        let scan = declarations(&tree, &source, lang);
+        let reference: Vec<_> = scan
+            .decls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, decl)| {
+                enclosing_declaration(&scan.decls[..index], decl.byte_range.start)
+                    .is_none()
+                    .then_some(decl.name.as_str())
+            })
+            .collect();
+        assert_eq!(reference, ["local", "inner"]);
+        assert_eq!(
+            top_level_declarations(&scan.decls)
+                .map(|decl| decl.name.as_str())
+                .collect::<Vec<_>>(),
+            reference
+        );
+        assert!(enclosing_declaration(&scan.decls, prefix.len()).is_none());
+        assert!(
+            scan_top_level_declarations(&tree, &source, lang)
+                .decls
+                .is_empty()
+        );
         Ok(())
     }
 
