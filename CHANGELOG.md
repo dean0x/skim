@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-22
+
+This release has updated git and TLS libraries. Your commands give the same results, and a damaged git index now gives a clear error in place of a crash.
+
 ### Changed
 
 - `gix` is at 0.90 (was 0.72) and `rustls` is at 0.23.46 (was 0.23.40). The results of `skim search`, `skim graph` and `skim heatmap` stay the same (#751).
 - `skim search` and `skim graph` no longer read the global and system git configuration to open the repository, so an error in those files does not stop them. The ignore rules that `core.excludesFile` names still apply (#751).
-- `skim search` and `skim graph` refuse a repository with a format version that they do not know, or with an extension that its format version does not permit, as git does (#751).
+- `skim search` and `skim graph` stop with exit code 2 for a repository with a format version that they do not know, as git does. They also stop when the repository has an `extensions.objectFormat` line but not format version 1. git also stops there if the format version is 0, but it reads a repository that has no format version line (#751).
 
 ### Fixed
 
