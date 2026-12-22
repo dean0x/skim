@@ -166,7 +166,19 @@ fn lookup_rule_has_the_transcript_kinds_and_anchored_name() {
             .map(|kind| serde_json::json!({"kind":kind}))
             .collect();
         if lang == Language::TypeScript {
-            expected.push(serde_json::json!({"all":[{"kind":"variable_declarator"},{"not":{"inside":{"kind":"statement_block","stopBy":"end"}}}]}));
+            expected.push(serde_json::json!({
+                "all": [
+                    {"kind": "variable_declarator"},
+                    {"any": [
+                        {"not": {"inside": {"kind": "statement_block", "stopBy": "end"}}},
+                        {"has": {"field": "value", "any": [
+                            {"kind": "arrow_function"},
+                            {"kind": "function_expression"},
+                            {"kind": "generator_function"}
+                        ]}}
+                    ]}
+                ]
+            }));
         }
         assert_eq!(all[0]["any"].as_array().unwrap(), &expected);
     }

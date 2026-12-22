@@ -552,7 +552,28 @@ function work() {
   inner;
 }
 // fetchAll
+function localValues() {
+  const helper = () => {
+    if (ready) {
+      const nestedHelper = function* () { fetchAll(); };
+      nestedHelper();
+    }
+  };
+  const number = 1;
+  const callback = useCallback(() => {});
+  let assigned; assigned = () => {};
+  const { objectBinding } = () => {};
+  const [arrayBinding] = () => {};
+  const parens = (() => {});
+  const cast = (() => {}) as Id;
+  const checked = (() => {}) satisfies Id;
+  const asserted = (() => {})!;
+  helper();
+}
 ";
+
+/// TSX does not accept angle-bracket type assertions.
+const TYPESCRIPT_TYPE_ASSERTION: &str = "function outer() { const cast = <T>(() => {}); }\n";
 
 /// Parsed with the TSX grammar only: the plain TypeScript grammar reads JSX as
 /// a type assertion, so the declarations after it would be lost.
@@ -582,6 +603,21 @@ export function save() {
 }
 // load
 const text = \"load\";
+function localValues() {
+  const helper = () => {
+    if (ready) {
+      const nestedHelper = function () { load(); };
+      nestedHelper();
+    }
+  };
+  const number = 1;
+  const callback = useCallback(() => {});
+  let assigned; assigned = () => {};
+  const { objectBinding } = () => {};
+  const [arrayBinding] = () => {};
+  const parens = (() => {});
+  helper();
+}
 ";
 
 const GO: &str = "\
@@ -655,6 +691,13 @@ fn fixtures() -> Vec<Fixture> {
             JAVASCRIPT,
         ),
         fixture("go", OracleLang::Go, Language::Go, "go", GO),
+        fixture(
+            "ts-assertion",
+            OracleLang::TypeScript,
+            Language::TypeScript,
+            "ts",
+            TYPESCRIPT_TYPE_ASSERTION,
+        ),
     ]
 }
 

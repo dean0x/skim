@@ -308,6 +308,10 @@ Escape the name for the regex and the serialized rule. Do not match a substring.
 | TypeScript | `function_declaration`, `generator_function_declaration`, `function_signature`, `class_declaration`, `abstract_class_declaration`, `interface_declaration`, `type_alias_declaration`, `enum_declaration`, `method_definition`, and the alternative below |
 
 For the TypeScript `variable_declarator` alternative, require `not: {inside: {kind: statement_block, stopBy: end}}`.
+
+2026-12-23: The TypeScript rule now also accepts a direct `value` of kind `arrow_function`, `function_expression` or `generator_function`.
+The template hash changes. With ast-grep 0.51.2 at the four corpus pins, all 40 frozen spans still match.
+
 Use the declaration kinds from `rskim-oracle/queries/roles/definition.{rust,python,typescript}.scm` as the coverage reference.
 Set `LANG` from the task language. Do not infer it from the query or an arm record.
 
