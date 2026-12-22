@@ -2,6 +2,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Component, Path};
 use std::sync::{Arc, mpsc};
 
@@ -10,7 +11,7 @@ use rskim_core::Language;
 
 use super::super::search::roles::{
     CallSites, GraphDeclaration, Labels, SpecifierKind, SpecifierRejection, SpecifierSite,
-    SpecifierTarget, Unlabelled, UseRole, unique_callable_declaration,
+    SpecifierTarget, Unlabelled, UseRole, scope_holds, unique_callable_declaration,
 };
 use super::super::search::scan::{
     MAX_NAME_BYTES, PER_FILE_PARSE_CAP, call_fits_definition, digest,
@@ -1081,6 +1082,7 @@ fn extract(
     };
     let mut indices = HashMap::new();
     for site in sites {
+        let name_start = site.name.start;
         let callee = source.get(site.name).ok_or(Unlabelled::ParseFailed)?;
         let Some(callee_index) =
             name_index(&mut indices, &mut result.names, callee, limits.name_bytes)
@@ -1100,8 +1102,10 @@ fn extract(
             .unique
             .get(callee)
             .copied()
-            .filter(|&(_, method)| call_fits_definition(site.shape, method, imports))
-            .map(|(line, _)| line);
+            .filter(|&(_, method, scope)| {
+                call_fits_definition(site.shape, method, imports) && scope_holds(scope, name_start)
+            })
+            .map(|(line, _, _)| line);
         let namespace = if site.is_macro {
             Namespace::Macro
         } else {
@@ -1217,8 +1221,10 @@ fn row_holder<'a>(
     }
 }
 
+/// Borrow each unique target's block for the call mark. No scope leaves the
+/// parse task: the result stores only the assigned definition line.
 struct DefinitionIndex<'a> {
-    unique: HashMap<&'a str, (u32, bool)>,
+    unique: HashMap<&'a str, (u32, bool, Option<&'a Range<usize>>)>,
     target_count: usize,
     from_count: usize,
 }
@@ -1256,7 +1262,10 @@ fn index_definitions<'a>(
             let bounds = decl.declaration.byte_range.start..decl.declaration.name_bytes.start;
             let prefix = source.get(bounds)?;
             let row = decl.declaration.first_row + prefix.bytes().filter(|&b| b == b'\n').count();
-            Some((name, (line(row), decl.is_method)))
+            Some((
+                name,
+                (line(row), decl.is_method, decl.declaration.scope.as_ref()),
+            ))
         })
         .collect();
     DefinitionIndex {

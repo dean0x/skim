@@ -865,6 +865,41 @@ fn assigned_edges_agree_with_search_on_separate_lines() {
 }
 
 #[test]
+fn callers_only_assign_calls_inside_the_nested_functions_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function run() {\n  function target() {}\n  target();\n}\nfunction outside() { target(); }\n",
+    );
+    let page = repo.graph(&["callers", "target", "--json"]).json(0);
+    let sites: Vec<_> = page["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                &edge["line"],
+                &edge["kind"],
+                &edge["def_line"],
+                &edge["holder"]["name"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            (&json!(3), &json!("assigned"), &json!(2), &json!("run")),
+            (
+                &json!(5),
+                &json!("name_only"),
+                &Value::Null,
+                &json!("outside")
+            ),
+        ]
+    );
+}
+
+#[test]
 fn mixed_call_shapes_keep_separate_edges_on_one_line() {
     let repo = SearchRepo::new();
     repo.write(
