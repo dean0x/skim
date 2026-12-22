@@ -493,7 +493,7 @@ impl Role {
 enum Capture {
     /// A declaration's name node.
     Name,
-    /// A declaration's name node, counted only outside every `statement_block`.
+    /// A variable name outside every block, or with a direct function value.
     NameOutsideBlock,
     /// An identifier in callee position.
     Callee,
@@ -513,7 +513,9 @@ impl Capture {
     fn is_definition(self, node: Node<'_>) -> bool {
         match self {
             Capture::Name => true,
-            Capture::NameOutsideBlock => !inside(node, BLOCK_KIND),
+            Capture::NameOutsideBlock => {
+                !inside(node, BLOCK_KIND) || node.parent().is_some_and(has_direct_function_value)
+            }
             _ => false,
         }
     }
@@ -600,8 +602,20 @@ pub(crate) fn visit_specifier_nodes(
     })
 }
 
-/// Node kind a `variable_declarator` must not sit inside to be a definition.
+/// Node kind that marks a local variable in the definition query.
 const BLOCK_KIND: &str = "statement_block";
+
+/// Test the direct value of a `variable_declarator`, without unwrapping it.
+/// Restate `is_function_variable` from `crates/rskim-core/src/decl.rs` so the
+/// oracle checks the same rule without a dependency on the engine.
+fn has_direct_function_value(node: Node<'_>) -> bool {
+    node.child_by_field_name("value").is_some_and(|value| {
+        matches!(
+            value.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        )
+    })
+}
 
 // ============================================================================
 // Compiled oracle
