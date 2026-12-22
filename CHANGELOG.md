@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A usage error of `skim search` now ends with the full command that works, for example `run: skim search -l foo -g 'src/**'` for `skim search -l foo src`. It covers a path after the pattern, `-l` or `-c` with a list of words, `-l` or `-c` with `--all`, `--full` or `-C`, and the `skim FILE` flags `--tokens`, `--max-lines`, `--last-lines`, `--mode` and `--line-numbers`. The command holds the arguments of the user, quoted for sh, bash and zsh. If skim cannot build a safe command that runs, the message does not change. The exit code stays 2 (#748).
+- An error of `skim heatmap` does the same for `--tokens` without `--map`, a folder (`--path DIR`), the repository root, `--root DIR FILE`, `-C DIR FILE` and `--file FILE`. The exit code stays 1 (#748, #700).
+- When a relative path is not in the history, `skim heatmap` says that the path resolves from the current folder. If HEAD has the file at the repository root, the error ends with the command that has the absolute path (#700).
+
 ## [3.9.4] - 2026-12-19
 
 ### Fixed

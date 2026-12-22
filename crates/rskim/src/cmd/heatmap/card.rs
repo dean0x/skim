@@ -175,8 +175,8 @@ pub(crate) enum TargetError {
         path: DisplayText,
         message: DisplayText,
     },
-    /// The path is a folder: at HEAD, or on disk.
-    Folder(DisplayText),
+    /// The path is a folder: at HEAD, or only on disk.
+    Folder { path: DisplayText, at_head: bool },
     /// The path is in no commit of HEAD or its history. `on_disk` is true
     /// when the disk has an entry at the path. `hint` is the one tracked
     /// path that is nearest by spelling, if any.
@@ -184,7 +184,42 @@ pub(crate) enum TargetError {
         path: DisplayText,
         on_disk: bool,
         hint: Option<DisplayText>,
+        from_cwd: Option<FromCwd>,
     },
+}
+
+/// A relative argument that skim joined to a cwd below the repository root
+/// (#700).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FromCwd {
+    typed: DisplayText,
+    /// The argument as a repo-relative path, when HEAD has a file there: the
+    /// reader most likely means that file.
+    pub(crate) at_root: Option<String>,
+}
+
+impl FromCwd {
+    /// `None` when `arg` is absolute, when the cwd is the repository root, or
+    /// when a `..` in `arg` leaves the cwd.
+    fn of(arg: &CardArg, tree: &HeadTree) -> Option<Self> {
+        let typed = fold_dots(&arg.typed);
+        let is_joined = !typed.starts_with('/')
+            && arg
+                .path
+                .strip_suffix(&typed)
+                .is_some_and(|prefix| prefix.ends_with('/'));
+        is_joined.then(|| Self {
+            typed: DisplayText::whole(&typed),
+            at_root: at_head(&typed, tree).then_some(typed),
+        })
+    }
+}
+
+/// True when HEAD has a file at the repo-relative `path`.
+fn at_head(path: &str, tree: &HeadTree) -> bool {
+    [git_quoted(path, true), git_quoted(path, false)]
+        .iter()
+        .any(|form| tree.contains_key(form))
 }
 
 impl TargetError {
@@ -194,7 +229,7 @@ impl TargetError {
             Self::Root(_) => "root",
             Self::NoRepository(_) => "no_repository",
             Self::Git { .. } => "git_error",
-            Self::Folder(_) => "folder",
+            Self::Folder { .. } => "folder",
             Self::NotCommitted { .. } => "not_committed",
         }
     }
@@ -207,11 +242,14 @@ impl std::fmt::Display for TargetError {
             Self::Root(shown) => write!(f, "'{shown}' names the repository root, not a file"),
             Self::NoRepository(path) => write!(f, "'{path}' is in no git repository"),
             Self::Git { path, message } => write!(f, "'{path}': {message}"),
-            Self::Folder(path) => write!(f, "'{path}' is a folder; a card takes one file"),
+            Self::Folder { path, .. } => {
+                write!(f, "'{path}' is a folder; a card takes one file")
+            }
             Self::NotCommitted {
                 path,
                 on_disk,
                 hint,
+                from_cwd,
             } => {
                 if *on_disk {
                     write!(
@@ -221,9 +259,14 @@ impl std::fmt::Display for TargetError {
                 } else {
                     write!(f, "'{path}' is not at HEAD or in the history of HEAD")?;
                 }
-                match hint {
-                    Some(hint) => write!(f, "; did you mean '{hint}'?"),
-                    None => Ok(()),
+                match (hint, from_cwd) {
+                    (Some(hint), _) => write!(f, "; did you mean '{hint}'?"),
+                    (None, Some(FromCwd { typed, .. })) => write!(
+                        f,
+                        "; '{typed}' resolves from the current folder: run from the \
+                         repository root or give an absolute path"
+                    ),
+                    (None, None) => Ok(()),
                 }
             }
         }
@@ -276,13 +319,13 @@ pub(crate) fn check_targets<'a>(
     let mut failed = Vec::new();
     for arg in args {
         let target = &arg.path;
-        let forms = [git_quoted(target, true), git_quoted(target, false)];
-        if forms.iter().any(|form| tree.contains_key(form)) {
+        if at_head(target, tree) {
             passed.push(target.clone());
             continue;
         }
         let folder = format!("{target}/");
-        let status = if tree.keys().any(|key| key.starts_with(&folder)) {
+        let folder_at_head = tree.keys().any(|key| key.starts_with(&folder));
+        let status = if folder_at_head {
             OffTreeTarget::Folder
         } else {
             off_tree(target)
@@ -293,12 +336,24 @@ pub(crate) fn check_targets<'a>(
                 passed.push(target.clone());
                 continue;
             }
-            OffTreeTarget::Folder => TargetError::Folder(shown()),
-            OffTreeTarget::OnDisk | OffTreeTarget::Missing => TargetError::NotCommitted {
+            OffTreeTarget::Folder => TargetError::Folder {
                 path: shown(),
-                on_disk: matches!(status, OffTreeTarget::OnDisk),
-                hint: nearest_path(target, tree).map(DisplayText::whole),
+                at_head: folder_at_head,
             },
+            OffTreeTarget::OnDisk | OffTreeTarget::Missing => {
+                let from_cwd = FromCwd::of(arg, tree);
+                // The exact file at the root is a better answer than a near
+                // spelling below the cwd.
+                let is_at_root = from_cwd.as_ref().is_some_and(|f| f.at_root.is_some());
+                TargetError::NotCommitted {
+                    path: shown(),
+                    on_disk: matches!(status, OffTreeTarget::OnDisk),
+                    hint: nearest_path(target, tree)
+                        .filter(|_| !is_at_root)
+                        .map(DisplayText::whole),
+                    from_cwd,
+                }
+            }
         };
         failed.push((arg, error));
     }
@@ -918,6 +973,7 @@ mod tests {
             path: DisplayText::whole(path),
             on_disk,
             hint: hint.map(DisplayText::whole),
+            from_cwd: None,
         })
     }
 
@@ -941,11 +997,17 @@ mod tests {
         // A folder at HEAD is found from the tree, before any disk check.
         assert_eq!(
             check("scripts", OffTreeTarget::InHistory),
-            Err(TargetError::Folder(DisplayText::whole("scripts")))
+            Err(TargetError::Folder {
+                path: DisplayText::whole("scripts"),
+                at_head: true
+            })
         );
         assert_eq!(
             check("build", OffTreeTarget::Folder),
-            Err(TargetError::Folder(DisplayText::whole("build")))
+            Err(TargetError::Folder {
+                path: DisplayText::whole("build"),
+                at_head: false
+            })
         );
         assert_eq!(
             check("notes.txt", OffTreeTarget::OnDisk)
@@ -1024,10 +1086,17 @@ mod tests {
                     TargetError::NotCommitted {
                         path: DisplayText::whole("x.rs"),
                         on_disk: true,
-                        hint: None
+                        hint: None,
+                        from_cwd: None
                     }
                 ),
-                (&args[2], TargetError::Folder(DisplayText::whole("y"))),
+                (
+                    &args[2],
+                    TargetError::Folder {
+                        path: DisplayText::whole("y"),
+                        at_head: false
+                    }
+                ),
             ]
         );
     }

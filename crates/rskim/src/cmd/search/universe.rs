@@ -373,13 +373,9 @@ fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
         .collect())
 }
 
-/// Add the files of the ignore-aware walk to `found`. A path the index
-/// already lists keeps its entry. A walk error counts as `unreadable`.
-fn walk_entries(
-    root: &Path,
-    found: &mut BTreeMap<PathBuf, CandidateKind>,
-    left_out: &mut LeftOutCounts,
-) {
+/// The ignore-aware walk of `root`: hidden and ignored files are skipped, and
+/// links are not followed.
+fn walk_builder(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(true)
@@ -390,7 +386,58 @@ fn walk_entries(
         .parents(true)
         .require_git(false)
         .follow_links(false);
-    for item in builder.build() {
+    builder
+}
+
+/// Most entries that [`first_listed`] walks.
+const MAX_PROBED_ENTRIES: usize = 100_000;
+
+/// One regular file that [`list_universe`] lists for `root` at or below the
+/// relative path `below`, or `None` when it lists none there. An empty `below`
+/// is the whole root.
+///
+/// It reads only the folders on the way to `below` and the ones below it, and
+/// it stops at the first file. `None` also when the repository state cannot be
+/// read, or after [`MAX_PROBED_ENTRIES`] walk entries.
+pub(super) fn first_listed(root: &Path, below: &Path, rules: &RootRules) -> Option<PathBuf> {
+    let source = match tracked_source(root, rules) {
+        Tracked::Repository(source) => Some(source),
+        Tracked::NoRepository => None,
+        Tracked::Unresolved(_) => return None,
+    };
+    if let Some(source) = source {
+        let (safe, _) = split_safe(tracked_entries(&source.top).ok()?);
+        let tracked = safe
+            .iter()
+            .filter(|entry| !entry.symlink)
+            .find_map(|entry| {
+                let rel = entry.path.strip_prefix(&source.prefix).ok()?;
+                (rel.starts_with(below) && root.join(rel).is_file()).then(|| rel.to_path_buf())
+            });
+        if tracked.is_some() {
+            return tracked;
+        }
+    }
+    let target = root.join(below);
+    walk_builder(root)
+        .filter_entry(move |entry| {
+            target.starts_with(entry.path()) || entry.path().starts_with(&target)
+        })
+        .build()
+        .take(MAX_PROBED_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .find_map(|entry| entry.path().strip_prefix(root).ok().map(Path::to_path_buf))
+}
+
+/// Add the files of the ignore-aware walk to `found`. A path the index
+/// already lists keeps its entry. A walk error counts as `unreadable`.
+fn walk_entries(
+    root: &Path,
+    found: &mut BTreeMap<PathBuf, CandidateKind>,
+    left_out: &mut LeftOutCounts,
+) {
+    for item in walk_builder(root).build() {
         let entry = match item {
             Ok(entry) => entry,
             Err(e) => {

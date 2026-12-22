@@ -170,7 +170,7 @@ pub(in crate::cmd) fn wants_json(args: &[String]) -> bool {
 
 /// A flag that takes a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueFlag {
+pub(super) enum ValueFlag {
     Glob,
     Type,
     Context,
@@ -180,7 +180,7 @@ enum ValueFlag {
 }
 
 impl ValueFlag {
-    fn from_long(name: &str) -> Option<Self> {
+    pub(super) fn from_long(name: &str) -> Option<Self> {
         match name {
             "glob" => Some(ValueFlag::Glob),
             "type" => Some(ValueFlag::Type),
@@ -192,7 +192,7 @@ impl ValueFlag {
         }
     }
 
-    fn from_short(letter: char) -> Option<Self> {
+    pub(super) fn from_short(letter: char) -> Option<Self> {
         match letter {
             'g' => Some(ValueFlag::Glob),
             't' => Some(ValueFlag::Type),
@@ -216,7 +216,7 @@ impl ValueFlag {
 
 /// A flag that takes no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SwitchFlag {
+pub(super) enum SwitchFlag {
     IgnoreCase,
     SmartCase,
     Word,
@@ -232,7 +232,7 @@ enum SwitchFlag {
 }
 
 impl SwitchFlag {
-    fn from_long(name: &str) -> Option<Self> {
+    pub(super) fn from_long(name: &str) -> Option<Self> {
         match name {
             "ignore-case" => Some(SwitchFlag::IgnoreCase),
             "smart-case" => Some(SwitchFlag::SmartCase),
@@ -250,7 +250,7 @@ impl SwitchFlag {
         }
     }
 
-    fn from_short(letter: char) -> Option<Self> {
+    pub(super) fn from_short(letter: char) -> Option<Self> {
         match letter {
             'i' => Some(SwitchFlag::IgnoreCase),
             'S' => Some(SwitchFlag::SmartCase),
@@ -388,8 +388,8 @@ impl Draft {
     ///   before the escape, in Debug quotes, with the byte-cut marker after the
     ///   closing quote).
     ///
-    /// The remedy is fixed text, and the argument never appears inside a
-    /// suggested command.
+    /// The remedy here is fixed text. When `suggest` can build a command that
+    /// runs, the caller adds it after this message.
     fn positional(&mut self, arg: &str, previous: Option<&str>) -> Result<(), UsageError> {
         if self.pattern.is_none() {
             self.pattern = Some(arg.to_owned());
@@ -683,7 +683,7 @@ pub(in crate::cmd) fn is_bare_identifier(text: &str) -> bool {
 /// A pattern given with `-E` or `-F` is one pattern as written. Otherwise an
 /// argument with ASCII whitespace is a list of words: split on whitespace, drop
 /// empty parts, keep the first copy of each. One word left is a pattern.
-fn query_shape(pattern: &str, explicit: bool) -> Result<QueryShape, UsageError> {
+pub(super) fn query_shape(pattern: &str, explicit: bool) -> Result<QueryShape, UsageError> {
     if pattern.is_empty() {
         return Err(UsageError::new("the pattern is empty"));
     }
