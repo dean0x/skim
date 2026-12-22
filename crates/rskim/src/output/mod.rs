@@ -170,6 +170,52 @@ pub(crate) fn shown_text(text: &str, truncated_bytes: u32, trim: bool) -> String
     shown
 }
 
+/// Most bytes of a command that a usage error prints.
+const MAX_COMMAND_BYTES: usize = 4096;
+
+/// The command `words args…` as one line that a user can paste into a POSIX
+/// shell, bash or zsh, or `None` when skim cannot write it safely.
+///
+/// The shell gives the program exactly `args`: nothing expands. `None` when an
+/// argument has no safe quoted form (see [`shell_quoted`]) or the line is
+/// longer than [`MAX_COMMAND_BYTES`]. A caller then prints no command.
+pub(crate) fn shell_command(words: &[&str], args: &[String]) -> Option<String> {
+    let mut line = words.join(" ");
+    for arg in args {
+        line.push(' ');
+        line.push_str(&shell_quoted(arg)?);
+        if line.len() > MAX_COMMAND_BYTES {
+            return None;
+        }
+    }
+    Some(line)
+}
+
+/// `arg` as one shell word.
+///
+/// An argument of plain characters stays as it is. Any other argument goes in
+/// single quotes, where the shell expands nothing, and each `'` in it becomes
+/// `'\''`.
+///
+/// `None` for an argument with a character that Rust Debug output escapes,
+/// other than a quote or a backslash: a control character (a line end too), a
+/// format or bidirectional control, or an invisible character. Such a
+/// character can change what the terminal shows, or end the line at the paste.
+/// `None` also for an argument that needs quotes on a platform other than
+/// unix, because `cmd.exe` does not read single quotes.
+fn shell_quoted(arg: &str) -> Option<Cow<'_, str>> {
+    let shows_as_is = |c: char| matches!(c, '\'' | '"' | '\\') || c.escape_debug().eq([c]);
+    if !arg.chars().all(shows_as_is) {
+        return None;
+    }
+    // zsh expands a word that starts with `=`.
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:,+@%=".contains(c);
+    if !arg.is_empty() && !arg.starts_with('=') && arg.chars().all(plain) {
+        return Some(Cow::Borrowed(arg));
+    }
+    cfg!(unix).then(|| Cow::Owned(format!("'{}'", arg.replace('\'', r"'\''"))))
+}
+
 // ============================================================================
 // ParseResult<T> — three-tier parse degradation
 // ============================================================================
@@ -2475,6 +2521,62 @@ mod tests {
         assert_eq!(shown_text("  context\t ", 0, false), "  context\t ");
         assert_eq!(shown_text("  λ\u{1b}[2J", 1, true), "λ\\x1B[2J…[+1 byte]");
         assert_eq!(shown_text("  λ\u{1b}[2J", 7, true), "λ\\x1B[2J…[+7 bytes]");
+    }
+
+    fn quoted(arg: &str) -> Option<String> {
+        shell_command(&["skim"], &[arg.to_owned()])
+            .map(|line| line.strip_prefix("skim ").expect("the program").to_owned())
+    }
+
+    #[test]
+    fn a_plain_argument_prints_without_quotes() {
+        for arg in ["src/a.rs", "--top=3", "-g", "@scope/pkg", "a,b:c+d%e"] {
+            assert_eq!(quoted(arg).as_deref(), Some(arg));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_special_argument_goes_in_single_quotes() {
+        for (arg, want) in [
+            ("", "''"),
+            ("two words", "'two words'"),
+            ("it's", r"'it'\''s'"),
+            ("$HOME `id` \"x\" \\", "'$HOME `id` \"x\" \\'"),
+            ("src/**", "'src/**'"),
+            ("!vendor", "'!vendor'"),
+            ("~/x", "'~/x'"),
+            ("=ls", "'=ls'"),
+            ("a;b|c&d", "'a;b|c&d'"),
+            ("café", "'café'"),
+        ] {
+            assert_eq!(quoted(arg).as_deref(), Some(want), "{arg:?}");
+        }
+    }
+
+    #[test]
+    fn an_argument_that_changes_the_terminal_or_the_paste_gives_no_command() {
+        for arg in [
+            "a\nb",
+            "a\rb",
+            "a\tb",
+            "\u{1b}[31m",
+            "\u{7f}",
+            "\u{9b}x",
+            "a\u{202e}b",
+            "a\u{200b}b",
+            "a\u{a0}b",
+            "\u{2028}",
+        ] {
+            assert_eq!(quoted(arg), None, "{arg:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_above_the_byte_limit_is_not_printed() {
+        let fits = "a".repeat(MAX_COMMAND_BYTES - "skim ".len());
+        assert!(quoted(&fits).is_some());
+        assert_eq!(quoted(&format!("{fits}a")), None);
     }
 
     #[test]

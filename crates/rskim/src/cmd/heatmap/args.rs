@@ -27,12 +27,12 @@ enum ValueFlagAction {
     Tokens,
 }
 
-struct ValueFlagSpec {
-    name: &'static str,
+pub(super) struct ValueFlagSpec {
+    pub(super) name: &'static str,
     action: ValueFlagAction,
 }
 
-const VALUE_FLAG_TABLE: &[ValueFlagSpec] = &[
+pub(super) const VALUE_FLAG_TABLE: &[ValueFlagSpec] = &[
     ValueFlagSpec {
         name: "--since",
         action: ValueFlagAction::Since,
@@ -279,7 +279,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
 ///
 /// Returns `Ok(true)` if the flag was recognised and applied, `Ok(false)` if
 /// the flag is unknown (caller falls through to the unknown-flag error).
-fn apply_boolean_flag(args: &mut HeatmapArgs, flag: &str) -> anyhow::Result<bool> {
+pub(super) fn apply_boolean_flag(args: &mut HeatmapArgs, flag: &str) -> anyhow::Result<bool> {
     match flag {
         "--json" => args.format_json = true,
         "--no-exclude" => args.no_exclude = true,
