@@ -1041,6 +1041,59 @@ fn every_run_time_exit_2_cause_prints_one_error_object_under_json() {
     }
 }
 
+/// The tracked files are those of the index in the git directory of the root.
+/// Neither the environment nor the repository configuration selects another.
+#[test]
+fn another_index_file_does_not_change_the_files_searched() {
+    let repo = launch_repo();
+    repo.write(".hidden.rs", "fn hidden() { launch_worker(); }\n");
+    repo.track_all();
+    let want = repo.search(&["-l", "launch_worker"]);
+    assert_eq!(want.code, 0, "{}", want.stderr);
+    assert!(want.stdout.contains(".hidden.rs"), "{}", want.stdout);
+
+    let other = launch_repo();
+    let other_index = other.canonical_root().join(".git/index");
+    for value in [other_index.as_os_str(), "missing".as_ref(), "".as_ref()] {
+        let mut cmd = repo.skim();
+        cmd.env("GIT_INDEX_FILE", value)
+            .args(["search", "-l", "launch_worker"]);
+        let run = finish(&mut cmd);
+        assert_eq!(run.stdout, want.stdout, "GIT_INDEX_FILE={value:?}");
+    }
+
+    let path = other_index.to_str().expect("a UTF-8 path");
+    repo.git(&["config", "gitoxide.core.indexFile", path]);
+    let configured = repo.search(&["-l", "launch_worker"]);
+    assert_eq!(configured.stdout, want.stdout, "gitoxide.core.indexFile");
+}
+
+/// The names of replace refs have no effect on the index, so no value of them
+/// stops a search.
+#[test]
+fn a_replace_ref_base_does_not_change_the_files_searched() {
+    let repo = launch_repo();
+    repo.write(".hidden.rs", "fn hidden() { launch_worker(); }\n");
+    repo.track_all();
+    let want = repo.search(&["-l", "launch_worker"]);
+    assert_eq!(want.code, 0, "{}", want.stderr);
+
+    for value in ["", "/abs", "../x"] {
+        let mut cmd = repo.skim();
+        cmd.env("GIT_REPLACE_REF_BASE", value)
+            .args(["search", "-l", "launch_worker"]);
+        let run = finish(&mut cmd);
+        assert_eq!(run.code, 0, "{value:?}: {}", run.stderr);
+        assert_eq!(run.stdout, want.stdout, "GIT_REPLACE_REF_BASE={value:?}");
+
+        repo.git(&["config", "gitoxide.objects.replaceRefBase", value]);
+        let configured = repo.search(&["-l", "launch_worker"]);
+        assert_eq!(configured.code, 0, "{value:?}: {}", configured.stderr);
+        assert_eq!(configured.stdout, want.stdout, "replaceRefBase={value:?}");
+        repo.git(&["config", "--unset", "gitoxide.objects.replaceRefBase"]);
+    }
+}
+
 /// Run `skim search ARGS` in a working folder that no longer exists. The shell
 /// enters a new folder, removes it, then replaces itself with `skim`, so the
 /// child starts with a working folder that the system cannot name.

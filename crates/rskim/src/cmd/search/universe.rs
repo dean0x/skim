@@ -338,6 +338,39 @@ fn split_safe(entries: Vec<TrackedEntry>) -> (Vec<TrackedEntry>, u64) {
     (safe, u64::try_from(rest.len()).unwrap_or(u64::MAX))
 }
 
+/// How to open a repository to read its own index, the `index` file in its git
+/// directory.
+///
+/// gix can take another index path from `GIT_INDEX_FILE` or from the
+/// configuration, and that index can list the files of another tree. So the
+/// environment (except the home folder, for `~` in a path) and the configuration
+/// outside the repository are not read. The overrides win over the configuration
+/// of the repository:
+/// - `indexFile`: gix resolves this relative path from the git directory.
+/// - `useReplaceRefs`: skim reads no objects here, and gix can panic on the
+///   name of a replace ref namespace.
+/// - `allocLimitIfReducedTrust`: with its default, gix refuses a large index
+///   when another user owns the repository. Without it, the size of the index
+///   file still bounds the entry count.
+fn own_index_options() -> gix::open::Options {
+    use gix::open::{Permissions, permissions};
+
+    gix::open::Options::default()
+        .permissions(Permissions {
+            env: permissions::Environment {
+                home: gix::sec::Permission::Allow,
+                ..permissions::Environment::isolated()
+            },
+            config: permissions::Config::isolated(),
+            attributes: permissions::Attributes::isolated(),
+        })
+        .config_overrides([
+            "gitoxide.core.indexFile=index",
+            "core.useReplaceRefs=false",
+            "gitoxide.objects.allocLimitIfReducedTrust=0",
+        ])
+}
+
 /// The entries of the git index of `root`, one per path, in index order.
 /// Gitlinks and skip-worktree entries are dropped.
 fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
@@ -346,7 +379,7 @@ fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
     let fail = |what: &str, e: &dyn std::fmt::Display| UniverseError::GitIndex {
         detail: format!("{what}: {e}"),
     };
-    let repo = gix::open(root).map_err(|e| fail("open", &e))?;
+    let repo = gix::open_opts(root, own_index_options()).map_err(|e| fail("open", &e))?;
     // A repository with nothing staged has no index file: that is an empty
     // universe of tracked files, not a failure.
     let index = repo

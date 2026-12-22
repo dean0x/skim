@@ -1,9 +1,9 @@
 mod common;
 
-use filetime::{FileTime, set_file_mtime};
 use std::fs;
 use std::path::Path;
 use std::process::Output;
+use std::time::SystemTime;
 use tempfile::TempDir;
 
 fn read(home: &Path, path: &Path, args: &[&str]) -> Output {
@@ -20,8 +20,17 @@ fn stdout(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn mtime(path: &Path) -> FileTime {
-    FileTime::from_last_modification_time(&fs::metadata(path).unwrap())
+fn mtime(path: &Path) -> SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+fn set_mtime(path: &Path, mtime: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
 }
 
 #[test]
@@ -43,7 +52,7 @@ fn signatures_follow_a_same_size_edit_with_the_same_mtime() {
     let updated = source.replace("alpha", "bravo");
     assert_eq!(source.len(), updated.len());
     fs::write(&path, updated).unwrap();
-    set_file_mtime(&path, modified).unwrap();
+    set_mtime(&path, modified);
     assert_eq!(mtime(&path), modified);
 
     let second = stdout(read(home.path(), &path, &args));
@@ -63,7 +72,7 @@ fn symbol_reads_follow_a_same_size_edit_with_the_same_mtime() {
 
     assert_eq!(stdout(read(home.path(), &path, &args)), source);
     fs::write(&path, updated).unwrap();
-    set_file_mtime(&path, modified).unwrap();
+    set_mtime(&path, modified);
     assert_eq!(mtime(&path), modified);
 
     assert_eq!(stdout(read(home.path(), &path, &args)), updated);
@@ -81,14 +90,14 @@ fn file_and_symbol_reads_reject_invalid_sources_after_a_cached_read() {
     }
 
     fs::write(&path, b"fn value() {\xff}\n").unwrap();
-    set_file_mtime(&path, modified).unwrap();
+    set_mtime(&path, modified);
     assert_read_errors(home.path(), &path, &modes, "valid UTF-8");
 
     fs::File::create(&path)
         .unwrap()
         .set_len(50 * 1024 * 1024 + 1)
         .unwrap();
-    set_file_mtime(&path, modified).unwrap();
+    set_mtime(&path, modified);
     assert_read_errors(home.path(), &path, &modes, "File too large");
 
     fs::remove_file(&path).unwrap();

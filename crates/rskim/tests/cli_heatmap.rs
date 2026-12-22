@@ -5898,8 +5898,13 @@ fn test_heatmap_map_with_markdown_matches_the_golden_file() {
     // The header uses the current UTC date, not the last commit date.
     // Accept both dates if the command runs across UTC midnight.
     let golden = include_str!("fixtures/markdown_section/heatmap.stdout");
-    let expected =
-        |time: Time| golden.replacen("..2026-11-29,", &format!("..{},", time.format(SHORT)), 1);
+    let expected = |time: Time| {
+        golden.replacen(
+            "..2026-11-29,",
+            &format!("..{},", time.format(SHORT).unwrap()),
+            1,
+        )
+    };
     if result.get_output().stdout != expected(before).as_bytes() {
         result.stdout(expected(after).into_bytes());
     }

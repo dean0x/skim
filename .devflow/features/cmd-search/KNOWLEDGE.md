@@ -208,6 +208,9 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   hidden or secret-bearing tracked files out, add a variant, change the constant and the match in the function, and
   update the help text, README, CHANGELOG and the scoreboard text universe together. `-g '!NAME'` leaves one file out
   today.
+- **Opening the repository.** `own_index_options` lets gix read the configuration of the repository only, and nothing
+  from the environment except the home folder. Its overrides fix the index path, switch replace refs off and remove the
+  gix memory limit for a repository of another user. The ignore rules of the walk still use `core.excludesFile`.
 - **Errors.** `UniverseError::GitIndex` when the root has a `.git` entry and its index cannot be read: exit 2.
   `UniverseError::Repository` when a repository holds the root but its state cannot be read (a `.git` entry that
   cannot be examined, a pointer or git directory that cannot be read, no readable `HEAD` file): exit 2, with
