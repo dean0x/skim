@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-22
+
 ### Changed
 
 - A usage error of `skim search` now ends with the full command that works, for example `run: skim search -l foo -g 'src/**'` for `skim search -l foo src`. It covers a path after the pattern, `-l` or `-c` with a list of words, `-l` or `-c` with `--all`, `--full` or `-C`, and the `skim FILE` flags `--tokens`, `--max-lines`, `--last-lines`, `--mode` and `--line-numbers`. The command holds the arguments of the user, quoted for sh, bash and zsh. If skim cannot build a safe command that runs, the message does not change. The exit code stays 2 (#748).
