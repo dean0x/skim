@@ -194,6 +194,8 @@ pub(super) struct LineHit {
     pub(super) holder: Option<Holder>,
     /// For a `def`: the 1-based first and last line of the declaration.
     pub(super) def_lines: Option<(u32, u32)>,
+    /// Whether the definition has a block scope.
+    pub(super) def_scoped: bool,
 }
 
 /// The labels of one file, or the reason it has none.
@@ -625,7 +627,8 @@ impl Labels {
         result
     }
 
-    /// Read callable declarations from the complete declaration scan.
+    /// Read callable declarations that can hold bytes from the complete scan.
+    /// Local function variables cannot be link targets or consume the quota.
     /// Byte and site cuts are separate; a long name consumes no site quota.
     pub(super) fn word_declarations(
         &self,
@@ -640,7 +643,7 @@ impl Labels {
             return result;
         };
         for decl in decls {
-            if !callable_kind(decl, *lang, tree) || !test(&decl.name) {
+            if !decl.holds_bytes() || !callable_kind(decl, *lang, tree) || !test(&decl.name) {
                 continue;
             }
             if decl.name.len() > cap.bytes {
@@ -790,14 +793,13 @@ impl Labels {
         })
     }
 
-    /// The 1-based first and last line of the declaration whose name is
-    /// exactly `range`.
-    pub(super) fn def_lines(&self, range: &Range<usize>) -> Option<(u32, u32)> {
+    /// Look up the declaration whose name is exactly `range`. Use the same
+    /// declaration for the line range and the quota priority.
+    fn definition_at(&self, range: &Range<usize>) -> Option<&Declaration> {
         let Parts::Code { decls, names, .. } = &self.parts else {
             return None;
         };
-        let decl = decls.get(*names.get(&(range.start, range.end))?)?;
-        Some((row_to_line(decl.first_row), row_to_line(decl.last_row)))
+        decls.get(*names.get(&(range.start, range.end))?)
     }
 }
 
@@ -1618,11 +1620,11 @@ impl Labelling {
         }
         let (role, range) = best?;
         let absolute = line_start + range.start..line_start + range.end;
-        let (holder, def_lines) = match self {
+        let (holder, def) = match self {
             Labelling::Labelled(labels) if role != Role::Partial => (
                 labels.holder(absolute.start),
                 (role == Role::Def)
-                    .then(|| labels.def_lines(&absolute))
+                    .then(|| labels.definition_at(&absolute))
                     .flatten(),
             ),
             _ => (None, None),
@@ -1631,7 +1633,8 @@ impl Labelling {
             role,
             column: range.start,
             holder,
-            def_lines,
+            def_lines: def.map(|d| (row_to_line(d.first_row), row_to_line(d.last_row))),
+            def_scoped: def.is_some_and(|d| d.scope.is_some()),
         })
     }
 }

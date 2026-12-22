@@ -2132,8 +2132,11 @@ fn a_declared_name_is_a_def_only_when_the_match_is_the_whole_name() {
         Role::Ref,
         "part of the name is not the name"
     );
-    assert_eq!(labels.def_lines(&(3..16)), Some((1, 1)));
-    assert_eq!(labels.def_lines(&(3..9)), None);
+    let labelling = Labelling::Labelled(labels);
+    for (range, expected) in [(3..16, Some((1, 1))), (3..9, None)] {
+        let hit = labelling.classify_line(rust, 0, [range], false).unwrap();
+        assert_eq!(hit.def_lines, expected);
+    }
 }
 
 #[test]

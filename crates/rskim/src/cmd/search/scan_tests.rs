@@ -1175,6 +1175,35 @@ fn the_per_file_definition_cap_comes_from_the_limits() {
 }
 
 #[test]
+fn the_per_file_quota_keeps_file_level_definitions_before_scoped_ones() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function first() {\n  function foo() {}\n}\n\
+         function second() {\n  function foo() {}\n}\n\
+         export function foo() {}\n",
+    );
+    let limits = Limits {
+        max_def_sites_per_file: 2,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &pattern("foo", true), limits, 0);
+    let f = file(&out, "a.ts");
+
+    assert_eq!(f.roles.get(Role::Def), 3);
+    let lines: Vec<_> = f.defs.iter().map(|record| record.line).collect();
+    assert_eq!(lines, [2, 7]);
+    let shown = rendered(&out, "foo", limits, 0);
+    assert!(
+        shown.stdout.contains(
+            "note: 1 line in 1 file is counted, not listed (per-file definition cap 2)\n"
+        ),
+        "{}",
+        shown.stdout
+    );
+}
+
+#[test]
 fn the_whole_result_definition_cap_is_recorded_where_it_cuts() {
     let tree = Tree::new();
     tree.write("src/a.rs", "fn foo() {}\nfn foo() {}\n");

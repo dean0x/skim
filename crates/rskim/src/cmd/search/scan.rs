@@ -1185,8 +1185,9 @@ struct LineQuota {
 }
 
 /// Decide the role of every matching line of `text`, count the roles, and keep
-/// the line records up to `quota` (definitions are kept apart). Returns the
-/// caps that cut a line of this file.
+/// the line records up to `quota` (definitions are kept apart). Give unscoped
+/// definitions priority. Drop the last scoped definition to keep source order.
+/// Return the caps that cut a line of this file.
 fn collect_lines(
     text: &str,
     labelling: &Labelling,
@@ -1197,6 +1198,7 @@ fn collect_lines(
 ) -> CapsHit {
     let mut caps = CapsHit::default();
     let mut other_lines = 0usize;
+    let mut scoped_defs = Vec::new();
     let target = match (&query.plan, query.identifier, labelling) {
         (QueryPlan::Pattern(matcher), true, Labelling::Labelled(labels)) => {
             labels.single_callable_def(|name| matcher.matches(name).any(|r| r == (0..name.len())))
@@ -1240,20 +1242,25 @@ fn collect_lines(
         }
         let is_def = hit.role == Role::Def;
         other_lines += usize::from(!is_def);
-        let room = if is_def {
-            let room = file.defs.len() < quota.defs;
-            caps.file_defs |= !room;
-            room
-        } else {
-            match select {
+        if is_def && file.defs.len() == quota.defs {
+            caps.file_defs = true;
+            if hit.def_scoped {
+                continue;
+            }
+            let Some(index) = scoped_defs.pop() else {
+                continue;
+            };
+            file.defs.remove(index);
+        }
+        let room = is_def
+            || match select {
                 Select::First => file.records.len() < quota.records,
                 Select::BestWords => {
                     quota.records > 0
                         && (file.records.len() < quota.records
                             || file.records.iter().any(|r| r.distinct_words < distinct))
                 }
-            }
-        };
+            };
         if !room {
             continue;
         }
@@ -1271,6 +1278,9 @@ fn collect_lines(
             distinct_words: distinct,
         };
         if is_def {
+            if hit.def_scoped {
+                scoped_defs.push(file.defs.len());
+            }
             file.defs.push(record);
         } else if select == Select::BestWords {
             keep_best_words(&mut file.records, record, quota.records);
