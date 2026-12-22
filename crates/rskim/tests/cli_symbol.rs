@@ -303,6 +303,45 @@ fn two_declarations_with_one_name_print_both_with_k_of_n_headers() {
     );
 }
 
+#[test]
+fn a_local_arrow_prints_its_exact_source_lines_in_ts_tsx_and_js() {
+    let home = TempDir::new().unwrap();
+    for (path, value) in [("a.ts", "1"), ("a.tsx", "<div />"), ("a.js", "2")] {
+        let expected = format!("  const local = () => {{\n    return {value};\n  }};\n");
+        put(
+            home.path(),
+            path,
+            &format!("function outer() {{\n{expected}}}\n"),
+        );
+
+        let out = run(home.path(), &[path, "--symbol", "local"]);
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        assert_eq!(out.stdout, expected, "{path}");
+    }
+}
+
+#[test]
+fn a_file_level_and_local_function_with_one_name_print_two_blocks() {
+    let home = TempDir::new().unwrap();
+    put(
+        home.path(),
+        "a.ts",
+        "export function target() {}\nfunction outer() {\n  const target = () => {};\n}\n",
+    );
+
+    let out = run(home.path(), &["a.ts", "--symbol", "target"]);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "==> a.ts:1-1 target (1 of 2) <==\n",
+            "export function target() {}\n\n",
+            "==> a.ts:3-3 target (2 of 2) <==\n",
+            "  const target = () => {};\n",
+        )
+    );
+}
+
 // ============================================================================
 // A source line is printed once, so stdout stays near the file size
 // ============================================================================

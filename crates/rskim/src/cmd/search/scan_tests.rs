@@ -249,6 +249,25 @@ fn the_word_view_stores_callable_definitions_up_to_the_per_file_and_all_files_ca
 }
 
 #[test]
+fn a_local_function_does_not_spend_the_word_definition_quota() {
+    let tree = Tree::new();
+    tree.write(
+        "src/a.ts",
+        "function outer() { const lockLocal = () => {}; }\nexport const lockPublic = () => {};\n",
+    );
+    let limits = Limits {
+        max_word_defs_per_file: 1,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &words(&["lock", "none"]), limits, 0);
+    let links = &file(&out, "src/a.ts").links;
+    assert_eq!(links.defs.len(), 1);
+    assert_eq!(links.defs[0].name, "lockPublic");
+    assert_eq!(links.defs_dropped, 0);
+    assert!(!out.caps.file_word_defs);
+}
+
+#[test]
 fn a_name_above_the_name_cap_is_counted_and_not_stored() {
     let tree = Tree::new();
     let long = format!("lock_{}", "x".repeat(1995));

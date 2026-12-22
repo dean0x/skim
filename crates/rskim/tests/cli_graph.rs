@@ -900,6 +900,63 @@ fn callers_only_assign_calls_inside_the_nested_functions_block() {
 }
 
 #[test]
+fn callers_and_search_assign_the_same_local_definition_line() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function run() {\n  const target = () => {};\n  target();\n}\n",
+    );
+    repo.write("b.ts", "export function target() {}\n");
+
+    let graph = repo.graph(&["callers", "target", "--json"]).json(0);
+    assert_eq!(graph["query"]["definitions"], 2);
+    let [edge] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected one call: {graph}");
+    };
+    assert_eq!(edge["line"], 3);
+    assert_eq!(edge["kind"], "assigned");
+    assert_eq!(edge["def_line"], 2);
+    let search = repo.search(&["target", "--json"]).json(0);
+    assert_eq!(search["definitions"]["count"], 2);
+    let call = search["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|file| file["occurrences"].as_array().unwrap())
+        .find(|site| site["role"] == "call")
+        .expect("search call");
+    assert_eq!(call["def_line"], edge["def_line"]);
+}
+
+#[test]
+fn callers_keep_the_outer_holder_of_calls_inside_local_function_variables() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        concat!(
+            "function outer() {\n",
+            "  const named = () => target();\n",
+            "}\n",
+            "test(() => {\n",
+            "  const unnamed = () => target();\n",
+            "});\n",
+        ),
+    );
+
+    let graph = repo.graph(&["callers", "target", "--json"]).json(0);
+    let [inside, callback] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected two calls: {graph}");
+    };
+    assert_eq!(inside["line"], 2);
+    assert_eq!(
+        inside["holder"],
+        json!({"name":"outer", "first_line":1, "callable":true})
+    );
+    assert_eq!(callback["line"], 5);
+    assert_eq!(callback.get("holder"), Some(&Value::Null));
+}
+
+#[test]
 fn mixed_call_shapes_keep_separate_edges_on_one_line() {
     let repo = SearchRepo::new();
     repo.write(
@@ -1263,6 +1320,37 @@ fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
             {"path":"a.rs", "path_lossy":false, "name":"start", "first_line":3}
         ])
     );
+}
+
+#[test]
+fn a_file_level_and_local_function_with_one_name_leave_the_chain_name_only() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function leaf() {}\nfunction mid() { leaf(); }\nfunction user() {\n  const mid = () => {};\n  mid();\n}\n",
+    );
+
+    let search = repo.search(&["mid"]);
+    assert_eq!(search.code, 0, "{search:?}");
+    assert!(
+        search.lines().contains(&"a.ts:5: [user] mid();"),
+        "{search:?}"
+    );
+    assert!(
+        search
+            .stdout
+            .contains("note: 2 definitions of mid; calls are not split by definition")
+    );
+    let graph = repo.graph(&["path", "user", "leaf", "--json"]).json(0);
+    let [first, last] = graph["chain"].as_array().unwrap().as_slice() else {
+        panic!("expected two hops: {graph}");
+    };
+    assert_eq!(graph["chain_name_only"], true);
+    assert_eq!(first["callee"], "mid");
+    assert_eq!(first["line"], 5);
+    assert_eq!(first["kind"], "name_only");
+    assert_eq!(first.get("def_line"), Some(&Value::Null));
+    assert_eq!(last["callee"], "leaf");
 }
 
 #[test]
@@ -1653,6 +1741,26 @@ fn a_closed_stderr_pipe_preserves_the_exit_and_the_incomplete_answer() {
         assert_eq!(closed.status.code(), Some(open.code), "{closed:?}");
         assert_eq!(closed.stdout, open.stdout.as_bytes());
     }
+}
+
+#[test]
+fn impact_counts_a_local_definition_and_lists_only_its_uses() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function outer() {\n  const target = () => {};\n  const alias = target;\n  target();\n}\n",
+    );
+
+    let graph = repo.graph(&["impact", "target", "--json"]).json(0);
+    assert_eq!(graph["query"]["definitions"], 1);
+    let [call, reference] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected two uses: {graph}");
+    };
+    assert_eq!(call["line"], 4);
+    assert_eq!(call["role"], "call");
+    assert_eq!(reference["line"], 3);
+    assert_eq!(reference["role"], "ref");
+    assert_eq!(graph["files"][0]["ref"], 1);
 }
 
 #[test]

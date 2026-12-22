@@ -32,7 +32,7 @@ use std::sync::OnceLock;
 
 use rskim_core::{
     AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
-    scan_top_level_declarations,
+    is_function_variable, scan_top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -1870,7 +1870,7 @@ fn declaration_node<'a>(decl: &Declaration, tree: &'a Tree) -> Option<Node<'a>> 
 }
 
 /// Callable subset of the declaration-kind tables in rskim-core/src/decl.rs.
-/// A variable declaration counts only when its value is a function expression.
+/// The declaration rule also decides which variable values are callable.
 fn callable_kind(decl: &Declaration, lang: Language, tree: &Tree) -> bool {
     match lang {
         Language::Rust => matches!(decl.kind, "function_item" | "function_signature_item"),
@@ -1879,14 +1879,7 @@ fn callable_kind(decl: &Declaration, lang: Language, tree: &Tree) -> bool {
             | "generator_function_declaration"
             | "function_signature"
             | "method_definition" => true,
-            "variable_declarator" => declaration_node(decl, tree)
-                .and_then(|n| n.child_by_field_name("value"))
-                .is_some_and(|n| {
-                    matches!(
-                        n.kind(),
-                        "arrow_function" | "function_expression" | "generator_function"
-                    )
-                }),
+            "variable_declarator" => declaration_node(decl, tree).is_some_and(is_function_variable),
             _ => false,
         },
         Language::Python => decl.kind == "function_definition",
