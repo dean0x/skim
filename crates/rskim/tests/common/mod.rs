@@ -20,6 +20,7 @@
 //! every helper will trigger an "unused" warning without this attribute.
 #![allow(dead_code)]
 
+pub mod printed_command;
 pub mod search_repo;
 
 /// Build a `skim` command with analytics disabled — the safe default.
