@@ -1108,7 +1108,7 @@ fn graph_bytes(graph: &Graph) -> Vec<u8> {
                 graph.long_import_names,
                 graph.edge_count,
                 graph.definitions,
-                graph.from_definitions,
+                (graph.from_definitions, graph.from_local_definitions),
                 graph.parsed_bytes,
                 graph.bytes_read_1,
                 graph.bytes_read_2,

@@ -271,6 +271,8 @@ OPERATIONS:
     impact NAME   List calls, references and imports of NAME.
     path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
                   Ties go to the first sequence of (path, line) pairs from A. Skim counts up to {MAX_CHAINS_COUNTED} shortest chains in total.
+                  Calls inside a local function variable show under the function around it, or at file scope.
+                  If no chain starts at A and A has a local function variable, Skim prints a notice.
     cycles        List static import cycles in TypeScript, JavaScript and Python.
 
 FLAGS (--depth, --limit and --offset apply only to callers and impact):

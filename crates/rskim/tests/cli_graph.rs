@@ -1121,6 +1121,8 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "callers NAME  List calls of NAME.",
         "path A B",
         "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
+        "Calls inside a local function variable show under the function around it, or at file scope.",
+        "If no chain starts at A and A has a local function variable, Skim prints a notice.",
         "--depth N     Walk 1 to 3 hops (default 1).",
         "--limit N     List 1 to 1000000 edges (default 100).",
         "--offset N    Skip 0 to 4294967295 edges (default 0).",
@@ -1462,6 +1464,113 @@ fn path_finds_three_hops_but_reports_a_complete_miss_at_four() {
     assert_eq!(value["nodes"], json!([]));
     assert_eq!(value["hops"].as_array().unwrap().len(), 3);
     assert_eq!(value["notices"], json!([note]));
+}
+
+#[test]
+fn path_explains_a_local_function_miss_with_or_without_complete_coverage() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function target() {}\nfunction outer() { const helper = () => target(); }\n",
+    );
+    for complete in [true, false] {
+        if !complete {
+            repo.write("cut.rs", format!("// target\n// {}\n", "x".repeat(1 << 20)));
+        }
+        for (total, source) in [(1, "const helper = 1;\n"), (2, "function helper() {}\n")] {
+            repo.write("b.ts", source);
+            let local = format!(
+                "1 of {total} definitions of \"helper\" is a local function; its calls show under the function around it, or at file scope"
+            );
+            let unit = if total == 1 {
+                "definition"
+            } else {
+                "definitions"
+            };
+            let miss = if complete {
+                format!(
+                    "no chain from \"helper\" to \"target\" within 3 hops in 2 parsed files ({total} {unit} and 1 definition)"
+                )
+            } else {
+                "coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph"
+                    .into()
+            };
+            let text = repo.graph(&["path", "helper", "target"]);
+            assert_eq!(text.code, 1, "{text:?}");
+            assert_eq!(text.stdout, format!("complete: {complete}\n"));
+            assert_eq!(
+                text.stderr,
+                format!("skim graph: {miss}\nskim graph: {local}\n")
+            );
+
+            let run = repo.graph(&["path", "helper", "target", "--json"]);
+            let value = run.json(1);
+            assert_eq!(run.stderr, text.stderr);
+            assert_eq!(value["complete"], complete);
+            assert_eq!(value["chain"], json!([]));
+            assert_eq!(value["notices"], json!([miss, local]));
+            assert_eq!(
+                value["query"],
+                json!({
+                    "from": "helper", "to": "target", "max_depth": 3,
+                    "from_definitions": total, "to_definitions": 1,
+                })
+            );
+            let mut keys: Vec<_> = value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "bounds",
+                    "chain",
+                    "chain_name_only",
+                    "complete",
+                    "cost",
+                    "duration_ms",
+                    "hops",
+                    "left_out",
+                    "nodes",
+                    "notices",
+                    "op",
+                    "other_chains",
+                    "other_chains_capped",
+                    "parse",
+                    "query",
+                    "version",
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn path_omits_the_local_notice_for_a_chain_or_a_file_level_miss() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function target() {}\nfunction start() { target(); }\nconst solo = () => {};\nfunction outer() { const start = () => {}; }\n",
+    );
+    let miss = "no chain from \"solo\" to \"target\" within 3 hops in 1 parsed file (1 definition and 1 definition)";
+    for (from, code, hops, notices) in [("start", 0, 1, &[][..]), ("solo", 1, 0, &[miss][..])] {
+        let stderr: String = notices
+            .iter()
+            .map(|note| format!("skim graph: {note}\n"))
+            .collect();
+        let text = repo.graph(&["path", from, "target"]);
+        assert_eq!(text.code, code, "{text:?}");
+        assert_eq!(text.stderr, stderr);
+
+        let run = repo.graph(&["path", from, "target", "--json"]);
+        let value = run.json(code);
+        assert_eq!(run.stderr, stderr);
+        assert_eq!(value["chain"].as_array().unwrap().len(), hops);
+        assert_eq!(value["notices"], json!(notices));
+    }
 }
 
 #[test]

@@ -1106,6 +1106,23 @@ impl WalkRender<'_, '_> {
                 }
             });
         }
+        let locals = self.report.graph.from_local_definitions;
+        if !self.found()
+            && locals > 0
+            && let View::Path(flags, _) = self.view
+        {
+            let from = self.report.graph.from_definitions;
+            let name = escape_text(flags.from);
+            let kind = counted_form(locals == 1, "is a local function", "are local functions");
+            let owner = counted_form(
+                locals == 1,
+                "its calls show under the function around it",
+                "their calls show under the function around them",
+            );
+            notices.push(format!(
+                "{locals} of {from} definitions of \"{name}\" {kind}; {owner}, or at file scope"
+            ));
+        }
         notices
     }
 
