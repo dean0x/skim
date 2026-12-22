@@ -41,8 +41,9 @@ version: 14
 - **KB-INV-5** Roles come from syntax. The `def` role reuses the `rskim-core` declaration rule (`Declaration.name_bytes`,
   `DeclScan.truncated`, `enclosing_declaration`). The parse is a plain `parse` with no time bound
   (`Parser::parse_bounded` has no search caller); the parse budget counts files and bytes. A call is a hit in callee position.
-  In the identifier view, a call can name the one definition in its own file if the shape and import rule permit it.
-  Reuse `scan::call_fits_definition` for this rule (see Roles).
+  A function variable inside a block can be a definition in TypeScript, TSX and JavaScript, but never a holder.
+  In the identifier view, a call can name the one definition in its file if the shape, import and block rules permit it.
+  Reuse `scan::call_fits_definition` for the shape and import rules and `roles::scope_holds` for the block test.
   The other calls are not split; a name with two or more definitions gets a note that counts both groups.
 - **KB-INV-6** A tracked path and the work tree are untrusted. `Containment` canonicalizes each parent folder once, before
   any file is read, and requires it to stay inside the canonical root. It then reads the file by that canonical parent
@@ -292,18 +293,18 @@ A plain call needs a non-method and no import of that name. A `self.`, `this.` o
 An import does not prevent a method assignment. Macros, macro arguments, generic calls, `Type::name` and other receivers do not fit.
 
 Search counts import-role lines. `assigned_call_line` collects a distinct shape mask for all call matches on a line.
-A different callee name rejects the line. `collect_lines` counts each eligible line in `call_shape_counts` before the stored-line quota check.
+A different callee name or a call outside the definition's scope rejects the line. `collect_lines` counts each eligible line in `call_shape_counts` before the stored-line quota check.
 After the file scan, `collect_lines` uses the final import count to test the shapes with the shared predicate.
 It counts a mask only if all its shapes fit. Thus the clash note includes lines with no stored record.
 Graph counts import identifier occurrences by name. It tests each site, so a mixed-shape line can give one assigned edge but no search assignment.
-Any cut that removes the definition record clears the file's assignments.
-There is no scope or container check: another class or impl in the file, or an unseen local name, can make the assignment wrong.
+Any cut that removes the definition record clears the file's assignments. The per-file quota gives definitions without `scope` priority and keeps the retained records in source order. The global quota still cuts in source order.
+`Declaration.scope` tests the nearest block for a nested function or function variable in TypeScript, TSX and JavaScript. There is no name or container resolution. A shadow that the declaration scan does not see can still give a wrong mark.
 
 **Word-view name links** use `name_holds_word`: whole tokens, compared with `eq_ignore_ascii_case`.
 Separators, lower-to-upper case, acronym ends and letter/digit boundaries split tokens. There is no plural rule or substring match.
-`called_names` collects any `is_callee` shape; `word_declarations` keeps only callable declarations whose name holds a query word.
+`called_names` collects any `is_callee` shape. `word_declarations` keeps only callable declarations that hold bytes and whose name holds a query word.
 Callable kinds include Rust functions and signatures; TS/JS functions, generators, methods and function-valued variable declarations;
-Python functions; Go functions and methods; and function or method kinds in other languages. Fields, variants and type aliases do not count.
+Python functions; Go functions and methods; and function or method kinds in other languages. A function variable inside a block is not a link target and uses no link quota. Fields, variants and type aliases do not count.
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.
 

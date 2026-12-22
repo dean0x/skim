@@ -128,10 +128,10 @@ Freeze whole-word site sets with `git grep -nw` at the pin and a hand read of ea
 the sets against the oracle, so a missing or an extra site cannot move the target. The oracle reads `-w` as `rg -w`
 does; `git grep -w` takes each byte from 0x80 up as a non-word character, so a site that git froze next to a mark or a
 connector character fails integrity and is settled by hand. Each corpus holds 3+ `[[refs]]`
-(ids `<corpus>-R<nn>`), 1 `[[clash]]` (`-D<nn>`; skim's is `run_parsed_command`, two definitions), 2 concept entries with
-`first`, and 17 `[[stakes]]` (`-Q01` a zero-hit query with `exit = 1`; `-Q02` a match with `exit = 0`; `-Q03` the
+(ids `<corpus>-R<nn>`), at least one `[[clash]]` (`-D<nn>`), 2 concept entries with `first`, and 17 `[[stakes]]` (`-Q01` a zero-hit query with `exit = 1`; `-Q02` a match with `exit = 0`; `-Q03` the
 conflicting flags `-F -E` with `exit = 2`; `-Q04`..`-Q17` flag cases that expect `files`, `lines` or `counts`, built
 from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of stakes ids is the same on every corpus.
+Zod's `zod-D02` freezes three definitions for a block-local name and grades the call marks. `zod-U11` freezes the exact source range of a function variable inside a block. The role oracle and the TypeScript rival rule test the direct function value without an engine dependency.
 
 | Table / field | Checks | Class |
 |---|---|---|
@@ -155,7 +155,7 @@ from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of 
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
 - **Lookup data** (`golden.rs`): each `[[lookup]]` has `id`, `query`, `def {path, line, first_line, end_line}` and
-  `origin` (`seed`, `curated` or `generated`). Each corpus has 10 curated entries for names with one definition.
+  `origin` (`seed`, `curated` or `generated`). The curated entries use names with one definition.
   Freeze the definition range by hand at the pin. The path is relative to the repository. Line numbers start at 1;
   `line` is the name line and the range from `first_line` to `end_line` is inclusive.
 - **Lookup integrity** (`check_ids`, `check_lookup`): `<corpus>-Uxx` ends in two ASCII digits. IDs are unique across
