@@ -133,6 +133,13 @@ fn the_help_text_states_the_called_definitions_the_name_rank_and_the_call_assign
         "plain call needs a free function and no import of that name",
         "self, this or Self call needs a method",
         "Rust, TypeScript, JavaScript, Python and Go only",
+        "A function variable inside a block counts as a definition",
+        "direct arrow, function or generator value",
+        "the named function or class around it",
+        "not the variable. If none holds the call, it has no holder.",
+        "A call must be inside the scope of a block-scoped definition.",
+        "Function variables inside blocks are not link targets.",
+        "If a name has more than one definition, use -g to narrow the search.",
         "If any call line is assigned, the clash note counts assigned and other",
         "call lines, not individual calls",
     ]

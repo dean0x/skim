@@ -307,7 +307,7 @@ Symbol rows have the form `kind name:line`, with the tree-sitter kind and a 1-ba
 |----------|-------------|
 | Rust | Functions, methods, trait function declarations, structs, enums, unions, traits, modules and macros. No constants, statics, type aliases, fields or enum variants. |
 | Go | Functions, methods and named types (`type_spec`). No constants or variables. |
-| TypeScript (with TSX) and JavaScript (with JSX) | Functions, classes and methods, plus TypeScript interfaces and enums. A top-level `const`, `let` or `var` with one identifier gives a `variable_declarator` row. No function-local variables, destructured names, computed method keys or type aliases. |
+| TypeScript (with TSX) and JavaScript (with JSX) | Functions, classes and methods, plus TypeScript interfaces and enums. A top-level `const`, `let` or `var` with one identifier gives a `variable_declarator` row. No local variables, even if they hold a function. No destructured names, computed method keys or type aliases. |
 | Python | Functions, methods and classes. |
 | Other tree-sitter languages | Named functions, type definitions and containers when the grammar gives the node a `name` field. For example, C and C++ function nodes use `declarator` instead, so these nodes give no rows. |
 | JSON, YAML, TOML and unsupported formats | No symbol rows. The map can still show file stats. |

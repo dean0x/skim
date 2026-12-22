@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `skim search NAME`, `skim search NAME --def` and `skim FILE --symbol NAME` find function variables inside blocks in TypeScript, TSX and JavaScript.
-- If `skim graph path` finds no chain and the start name has a function variable definition inside a block, it reports that count.
+- If `skim graph path` finds no chain and the start name has function variable definitions inside blocks, it reports their count. The notice says their calls show under the function or class around them, or at file scope.
 
 ### Changed
 

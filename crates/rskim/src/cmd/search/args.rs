@@ -726,14 +726,20 @@ there is no index to build.
 
 The PATTERN is a literal. It gives one of two views.
   One bare identifier  The labelled view. The definition comes first, with its
-                       line range. The calls follow, each with the function that
-                       holds it. Imports, strings, comments and other lines are
+                       line range. The calls follow, each with its holder if it
+                       has one. Imports, strings, comments and other lines are
                        counted (--all lists them).
+                       A function variable inside a block counts as a definition
+                       in TypeScript, TSX and JavaScript. It must have one name and a
+                       direct arrow, function or generator value.
+                       A call inside that value shows under the named function or class around it,
+                       not the variable. If none holds the call, it has no holder.
                        With two or more definitions, assigned call lines show
                        (def N); N is the definition's name line. Calls must fit
                        the one definition of the name in their own file.
                        A plain call needs a free function and no import of that name.
                        A self, this or Self call needs a method.
+                       A call must be inside the scope of a block-scoped definition.
                        Rust, TypeScript, JavaScript, Python and Go only.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
@@ -745,6 +751,7 @@ The PATTERN is a literal. It gives one of two views.
                        The called-definitions block lists, by name, callable definitions
                        that listed source files call when the name holds a query word.
                        It uses only files already parsed and skips definitions in listed files.
+                       Function variables inside blocks are not link targets.
                        These are name links, not resolved calls.
 Any other pattern, and every -E pattern, gives the labelled view with --all.
 
@@ -787,6 +794,7 @@ Output:
                           -C, --all and --full apply to the labelled view
                           only. The word view exits 2 with them.
   --def                   Print the body of one definition for a bare identifier
+                          If a name has more than one definition, use -g to narrow the search.
   --json                  Print one JSON object on one line
   --limit N               List the first N files in rank order (1 to 1000000)
   --offset N              Skip the first N files
