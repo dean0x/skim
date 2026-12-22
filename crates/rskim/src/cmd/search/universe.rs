@@ -338,6 +338,29 @@ fn split_safe(entries: Vec<TrackedEntry>) -> (Vec<TrackedEntry>, u64) {
     (safe, u64::try_from(rest.len()).unwrap_or(u64::MAX))
 }
 
+/// How to open a repository to read its own index, the `index` file in its git
+/// directory.
+///
+/// gix can take another index path from `GIT_INDEX_FILE` or from the
+/// configuration, and that index can list the files of another tree. So `GIT_*`
+/// variables and the configuration outside the repository are not read, and the
+/// override wins over the configuration of the repository. gix resolves its
+/// relative path from the git directory.
+fn own_index_options() -> gix::open::Options {
+    use gix::open::{Permissions, permissions};
+
+    gix::open::Options::default()
+        .permissions(Permissions {
+            env: permissions::Environment {
+                git_prefix: gix::sec::Permission::Deny,
+                ..permissions::Environment::all()
+            },
+            config: permissions::Config::isolated(),
+            attributes: permissions::Attributes::isolated(),
+        })
+        .config_overrides(["gitoxide.core.indexFile=index"])
+}
+
 /// The entries of the git index of `root`, one per path, in index order.
 /// Gitlinks and skip-worktree entries are dropped.
 fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
@@ -346,7 +369,7 @@ fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
     let fail = |what: &str, e: &dyn std::fmt::Display| UniverseError::GitIndex {
         detail: format!("{what}: {e}"),
     };
-    let repo = gix::open(root).map_err(|e| fail("open", &e))?;
+    let repo = gix::open_opts(root, own_index_options()).map_err(|e| fail("open", &e))?;
     // A repository with nothing staged has no index file: that is an empty
     // universe of tracked files, not a failure.
     let index = repo

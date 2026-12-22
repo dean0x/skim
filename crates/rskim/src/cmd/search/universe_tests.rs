@@ -267,6 +267,44 @@ fn an_unreadable_git_index_fails_with_no_partial_universe() {
     assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
 }
 
+#[test]
+fn a_git_index_shorter_than_its_checksum_fails_with_no_partial_universe() {
+    for content in [&b""[..], b"DIRC"] {
+        let repo = Repo::new();
+        repo.track("a.rs", b"fn a() {}\n");
+        fs::write(repo.root.join(".git/index"), content).unwrap();
+
+        let err = list_universe(&repo.root).unwrap_err();
+
+        assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
+        assert_eq!(err.to_string().lines().count(), 1, "{err}");
+    }
+}
+
+#[test]
+fn a_split_index_without_its_shared_part_fails_with_no_partial_universe() {
+    let repo = Repo::new();
+    repo.track(".hidden.rs", b"fn a() {}\n");
+    git(&repo.root, &["update-index", "--split-index"]);
+    assert_eq!(names(&list_universe(&repo.root).unwrap()), [".hidden.rs"]);
+
+    let git_dir = repo.root.join(".git");
+    let shared: Vec<PathBuf> = fs::read_dir(&git_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("sharedindex."))
+        })
+        .collect();
+    assert_eq!(shared.len(), 1, "{shared:?}");
+    fs::remove_file(&shared[0]).unwrap();
+
+    let err = list_universe(&repo.root).unwrap_err();
+
+    assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
+}
+
 /// A repository with a tracked hidden file below `sub`, and `sub` as the root.
 fn repo_with_hidden_file_below_sub() -> (Repo, PathBuf) {
     let repo = Repo::new();
