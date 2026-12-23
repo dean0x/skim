@@ -378,7 +378,7 @@ const GIT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["git", "show"],
         rewrite_to: &["skim", "git", "show"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--output"],
         category: RewriteCategory::Git,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -581,7 +581,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["gofmt", "-l"],
         rewrite_to: &["skim", "gofmt", "-l"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w"],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w", "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -594,7 +594,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["gofmt", "-d"],
         rewrite_to: &["skim", "gofmt", "-d"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w"],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w", "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -603,7 +603,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["gofmt"],
         rewrite_to: &["skim", "gofmt"],
-        skip_if_flag_prefix: &["-w", BEFORE_RUN_ONLY_FLAGS, "-w"],
+        skip_if_flag_prefix: &["-w", BEFORE_RUN_ONLY_FLAGS, "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -613,7 +613,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome", "check"],
         rewrite_to: &["skim", "biome", "check"],
-        skip_if_flag_prefix: &["--reporter", BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -622,7 +629,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome", "check"],
         rewrite_to: &["skim", "biome", "check"],
-        skip_if_flag_prefix: &["--reporter", BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -631,7 +645,13 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome", "format"],
         rewrite_to: &["skim", "biome", "format"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -640,7 +660,13 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome", "format"],
         rewrite_to: &["skim", "biome", "format"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -649,7 +675,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome", "lint"],
         rewrite_to: &["skim", "biome", "lint"],
-        skip_if_flag_prefix: &["--reporter", BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -658,7 +691,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome", "lint"],
         rewrite_to: &["skim", "biome", "lint"],
-        skip_if_flag_prefix: &["--reporter", BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -667,7 +707,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome"],
         rewrite_to: &["skim", "biome"],
-        skip_if_flag_prefix: &["--reporter", BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -676,7 +723,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome"],
         rewrite_to: &["skim", "biome"],
-        skip_if_flag_prefix: &["--reporter", BEFORE_RUN_ONLY_FLAGS, "--write", "--fix"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],

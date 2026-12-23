@@ -293,13 +293,7 @@ fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
     use crate::cmd::lint::{biome, dprint, golangci, needs_raw_subcommand, ruff};
 
     match prefix {
-        ["aws"] => match tail {
-            ["s3", "ls", ..] => true,
-            [service, verb, ..] if !service.starts_with('-') => ["describe-", "list-", "get-"]
-                .iter()
-                .any(|read| verb.starts_with(read) && verb.len() > read.len()),
-            _ => false,
-        },
+        ["aws"] => aws_reads_only(tail),
         ["gh", "api"] => gh_api_reads_only(tail),
         ["biome"] | ["npx", "biome"] => {
             !needs_raw_subcommand(tail, biome::PARSED_SUBCOMMANDS, biome::UNPARSED_SUBCOMMANDS)
@@ -321,17 +315,64 @@ fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
             golangci::PARSED_SUBCOMMANDS,
             golangci::UNPARSED_SUBCOMMANDS,
         ),
-        ["cargo", "audit"] | ["npm", "audit"] => tail.first() != Some(&"fix"),
+        ["cargo", "audit"] | ["npm", "audit"] => !tail.contains(&"fix"),
         _ => true,
     }
 }
 
+/// Find the AWS operation only after a known set of global options.
+/// `s3api get-object` and `get-object-torrent` write a local file.
+fn aws_reads_only(tail: &[&str]) -> bool {
+    const VALUE_FLAGS: &[&str] = &[
+        "--profile",
+        "--region",
+        "--output",
+        "--query",
+        "--endpoint-url",
+    ];
+    const SWITCHES: &[&str] = &["--no-cli-pager", "--no-paginate", "--debug"];
+
+    let mut args = tail.iter().copied();
+    for _ in 0..tail.len() {
+        let Some(arg) = args.next() else {
+            return false;
+        };
+        if !arg.starts_with('-') {
+            let Some(verb) = args.next() else {
+                return false;
+            };
+            return match (arg, verb) {
+                ("s3", "ls") => true,
+                ("s3api", "get-object" | "get-object-torrent") => false,
+                _ => ["describe-", "list-", "get-"]
+                    .iter()
+                    .any(|read| verb.starts_with(read) && verb.len() > read.len()),
+            };
+        }
+        if let Some((flag, value)) = arg.split_once('=') {
+            if !VALUE_FLAGS.contains(&flag) || value.is_empty() {
+                return false;
+            }
+        } else if VALUE_FLAGS.contains(&arg) {
+            if args.next().is_none_or(|value| value.starts_with('-')) {
+                return false;
+            }
+        } else if !SWITCHES.contains(&arg) {
+            return false;
+        }
+    }
+    false
+}
+
 fn gh_api_reads_only(tail: &[&str]) -> bool {
     for (index, arg) in tail.iter().enumerate() {
-        if arg.starts_with("-f")
-            || arg.starts_with("-F")
-            || should_skip_by_flag(&[arg], &["--field", "--raw-field", "--input"])
-        {
+        // A standalone -X is handled below. Decline a short cluster if it
+        // can select a method or supply a field.
+        let short_write_flag = arg.strip_prefix('-').is_some_and(|short| {
+            !short.starts_with(['-', 'X'])
+                && short.bytes().any(|byte| matches!(byte, b'X' | b'f' | b'F'))
+        });
+        if short_write_flag || should_skip_by_flag(&[arg], &["--field", "--raw-field", "--input"]) {
             return false;
         }
         let method = match *arg {

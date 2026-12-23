@@ -635,6 +635,57 @@ const MUTATING_COMMANDS: &[&str] = &[
 ];
 
 #[test]
+fn hook_leaves_write_options_and_preserves_aws_reads() {
+    let rig = Rig::new("");
+    for row in rows() {
+        rig.install_row(&row);
+    }
+    let mut failures = Vec::new();
+    for command in [
+        "git show --output f",
+        "gofmt -l --w a.go",
+        "gofmt -l --w=true a.go",
+        "gofmt -d --w a.go",
+        "gofmt --w a.go",
+        "gh api -iXPOST route",
+        "gh api -if x=y route",
+        "gh api -iF x=y route",
+        "aws s3api get-object f",
+        "aws s3api get-object-torrent f",
+        "aws --region r s3api get-object f",
+        "aws --unknown ec2 describe-instances",
+        "npm audit --verbose fix",
+        "cargo audit --verbose fix",
+    ] {
+        if !rig.before_run("claude-code", command).stdout.is_empty() {
+            failures.push(format!("FAIL changed {command}"));
+        }
+    }
+    for launcher in ["", "npx "] {
+        for subcommand in ["check", "lint", "format", "ci"] {
+            for flag in ["--apply", "--apply-unsafe"] {
+                let command = format!("{launcher}biome {subcommand} {flag} src");
+                if !rig.before_run("claude-code", &command).stdout.is_empty() {
+                    failures.push(format!("FAIL changed {command}"));
+                }
+            }
+        }
+    }
+    for command in [
+        "aws --region r ec2 describe-instances",
+        "aws --profile p s3 ls",
+        "aws --no-cli-pager --no-paginate --region=r ec2 describe-instances",
+        "npm audit -- fix",
+        "cargo audit -- fix",
+    ] {
+        if rig.before_run("claude-code", command).stdout.is_empty() {
+            failures.push(format!("FAIL did not change {command}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn mutating_commands_have_no_before_run_change() {
     let rig = Rig::new("");
     for row in rows() {
