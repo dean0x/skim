@@ -476,6 +476,11 @@ fn a_plain_call_goes_to_the_one_free_function_of_its_file() {
         ("a.rs", "fn\nping() {}\nfn run() { ping(); }\n", 2),
         ("a.ts", "const ping = () => 1;\nping();\n", 1),
         ("a.js", "function ping() {}\nping();\n", 1),
+        (
+            "global.ts",
+            "declare global {\n  function ping(): void;\n}\nexport function run() {\n  ping();\n}\n",
+            2,
+        ),
         ("a.py", "def ping(): pass\nping()\n", 1),
         (
             "a.go",
@@ -590,17 +595,20 @@ fn only_calls_inside_a_nested_functions_block_get_a_mark() {
     let tree = Tree::new();
     tree.write(
         "a.ts",
-        "function run() {\n  function ping() {}\n  ping();\n}\nping();\n",
+        "ping();\nfunction outer(a = ping()) {\n  const ping = () => {};\n  ping();\n}ping();\n",
     );
     tree.write("b.ts", "function ping() {}\n");
     let limits = Limits::default();
     let out = scan(&tree, &pattern("ping", true), limits, 0);
 
-    assert_eq!(assignments(file(&out, "a.ts")), [(3, Some(2)), (5, None)]);
+    assert_eq!(
+        assignments(file(&out, "a.ts")),
+        [(1, None), (2, None), (4, Some(3)), (5, None)]
+    );
     let shown = rendered(&out, "ping", limits, 0);
     assert!(shown.stdout.contains(
         "note: 2 definitions of ping; call lines assigned to the one definition in their file: 1; \
-         call lines not split by definition: 1\n"
+         call lines not split by definition: 3\n"
     ));
 }
 
