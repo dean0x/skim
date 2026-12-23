@@ -1,6 +1,6 @@
 //! Declarative rewrite rule table.
 //!
-//! 121 rules grouped into 8 category arrays.
+//! 123 rules grouped into 8 category arrays.
 //! Only `engine.rs` consumes `all_rules()`.
 //!
 //! v2.8.0: Flat dispatch — `rewrite_to` uses tool names directly
@@ -26,7 +26,7 @@ use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteCategory, Rewri
 use crate::runner::NpxTool;
 
 // ============================================================================
-// TEST rules (14)
+// TEST rules (16)
 // ============================================================================
 
 const TEST_RULES: &[RewriteRule] = &[
@@ -314,7 +314,7 @@ const BUILD_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// GIT rules (4)
+// GIT rules (5)
 // ============================================================================
 
 const GIT_RULES: &[RewriteRule] = &[
@@ -396,7 +396,7 @@ const GIT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// LINT rules (35)
+// LINT rules (30)
 // ============================================================================
 
 const LINT_RULES: &[RewriteRule] = &[
@@ -458,22 +458,7 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["ruff", "check"],
-        rewrite_to: &["skim", "ruff"],
-        skip_if_flag_prefix: &[
-            "--output-format",
-            BEFORE_RUN_ONLY_FLAGS,
-            "--fix",
-            "--fix-only",
-            "--add-noqa",
-        ],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["ruff"],
-        rewrite_to: &["skim", "ruff"],
+        rewrite_to: &["skim", "ruff", "check"],
         skip_if_flag_prefix: &[
             "--output-format",
             BEFORE_RUN_ONLY_FLAGS,
@@ -518,16 +503,7 @@ const LINT_RULES: &[RewriteRule] = &[
     // KNOWN_SUBCOMMANDS entry and wrapper symlink name)
     RewriteRule {
         prefix: &["golangci-lint", "run"],
-        rewrite_to: &["skim", "golangci-lint"],
-        skip_if_flag_prefix: &["--out-format", BEFORE_RUN_ONLY_FLAGS, "--fix"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["golangci-lint"],
-        rewrite_to: &["skim", "golangci-lint"],
+        rewrite_to: &["skim", "golangci-lint", "run"],
         skip_if_flag_prefix: &["--out-format", BEFORE_RUN_ONLY_FLAGS, "--fix"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -736,19 +712,9 @@ const LINT_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // dprint (longest prefix first)
     RewriteRule {
         prefix: &["dprint", "check"],
         rewrite_to: &["skim", "dprint", "check"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["dprint"],
-        rewrite_to: &["skim", "dprint"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -855,7 +821,7 @@ const LINT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// PKG rules (13)
+// PKG rules (14)
 // ============================================================================
 
 const PKG_RULES: &[RewriteRule] = &[
@@ -991,7 +957,7 @@ const PKG_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// INFRA rules (25)
+// INFRA rules (28)
 // ============================================================================
 
 /// Docker global value-consuming flags used by all seven docker rules.
@@ -1780,8 +1746,11 @@ mod tests {
     // npx local-bin table (skim#587)
     // ========================================================================
 
-    fn npx_rules() -> impl Iterator<Item = &'static RewriteRule> {
-        all_rules().filter(|rule| rule.prefix.first() == Some(&"npx"))
+    fn npx_rewrite_rules() -> impl Iterator<Item = &'static RewriteRule> {
+        all_rules().filter(|rule| {
+            rule.prefix.first() == Some(&"npx")
+                && rule.skip_if_flag_prefix.first() != Some(&AFTER_RUN_ONLY)
+        })
     }
 
     fn is_local_bin(prefix: &[&str]) -> bool {
@@ -1790,7 +1759,7 @@ mod tests {
 
     #[test]
     fn test_every_npx_rule_starts_the_local_bin() {
-        let rules: Vec<_> = npx_rules().map(|rule| rule.prefix).collect();
+        let rules: Vec<_> = npx_rewrite_rules().map(|rule| rule.prefix).collect();
         assert_eq!(rules.len(), NPX_LOCAL_BIN_RULES.len());
         for prefix in NPX_LOCAL_BIN_RULES {
             assert_eq!(
@@ -1806,7 +1775,7 @@ mod tests {
     #[test]
     fn test_local_bin_rules_rewrite_to_the_tool_their_prefix_names() {
         let mut tools_seen = Vec::new();
-        for rule in npx_rules().filter(|rule| is_local_bin(rule.prefix)) {
+        for rule in npx_rewrite_rules().filter(|rule| is_local_bin(rule.prefix)) {
             assert_eq!(rule.rewrite_to.first(), Some(&"skim"), "{:?}", rule.prefix);
             assert_eq!(
                 rule.rewrite_to.get(1),
@@ -1865,10 +1834,7 @@ mod tests {
         assert_eq!(npx_flag_tails(NpxTool::Tsc), vec![empty]);
         assert_eq!(npx_flag_tails(NpxTool::Eslint), vec![empty]);
         assert_eq!(npx_flag_tails(NpxTool::Oxlint), vec![empty]);
-        assert_eq!(
-            npx_flag_tails(NpxTool::Prettier),
-            vec![&["--write"][..], &["-w"][..], empty]
-        );
+        assert_eq!(npx_flag_tails(NpxTool::Prettier), vec![empty]);
         assert_eq!(
             npx_flag_tails(NpxTool::Biome),
             vec![&["check"][..], &["format"][..], &["lint"][..], empty]
@@ -1876,7 +1842,7 @@ mod tests {
     }
 
     /// Expected number of rows across all category arrays.
-    const EXPECTED_RULE_COUNT: usize = 14 + 12 + 4 + 35 + 13 + 25 + 3 + 15;
+    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 28 + 3 + 15;
 
     #[test]
     fn test_rule_count_matches_expected() {

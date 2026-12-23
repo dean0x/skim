@@ -35,9 +35,9 @@
 //! | npx vitest               | skim vitest             | yes (text)            |
 //! | cargo build              | skim cargo build        | no (runs real cmd)    |
 //! | eslint .                 | skim eslint .           | yes (JSON/text)       |
-//! | ruff check .             | skim ruff .             | yes (JSON/text)       |
+//! | ruff check .             | skim ruff check .       | yes (JSON/text)       |
 //! | mypy .                   | skim mypy .             | yes (JSON/text)       |
-//! | golangci-lint run ./...  | skim golangci-lint ./... | yes (JSON/text)       |
+//! | golangci-lint run ./...  | skim golangci-lint run ./... | yes (JSON/text)   |
 //! | npm audit                | skim npm audit          | yes (JSON)            |
 //! | npm install express      | skim npm install        | yes (JSON/text)       |
 //! | pip install flask        | skim pip install        | yes (text)            |
@@ -218,8 +218,7 @@ fn test_alignment_eslint_rewrite_and_handler() {
         .stdout(predicate::str::contains("eslint"));
 }
 
-/// Verify `ruff check .` rewrites to `skim ruff .` AND the handler
-/// processes ruff JSON output.
+/// Verify that the rewrite keeps `ruff check` and the handler parses Ruff JSON.
 #[test]
 fn test_alignment_ruff_rewrite_and_handler() {
     skim_cmd()
@@ -254,11 +253,7 @@ fn test_alignment_mypy_rewrite_and_handler() {
         .stdout(predicate::str::contains("mypy"));
 }
 
-/// Verify `golangci-lint run ./...` rewrites to `skim golangci-lint ./...`
-/// AND the handler processes golangci JSON output.
-///
-/// D1: rewrite target updated from "golangci" to "golangci-lint" to match the
-/// actual binary name. Handler dispatch also uses the canonical "golangci-lint".
+/// Verify that the rewrite keeps `golangci-lint run` and the handler parses its JSON.
 #[test]
 fn test_alignment_golangci_rewrite_and_handler() {
     skim_cmd()

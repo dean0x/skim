@@ -360,15 +360,15 @@ fn kept<T: AsRef<str>>(parsed: ParseResult<T>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::super::compound::{split_compound, try_rewrite_compound};
-    use super::super::engine::{rewrites_to_masking_tool, try_rewrite};
+    use super::super::engine::rewrites_to_masking_tool;
     use super::super::rules;
     use super::super::types::{CompoundSplitResult, RewriteCategory};
     use super::*;
 
-    /// The rewrite the engine finds for a simple command line.
+    /// The rule the engine finds for captured output from a simple command.
     fn rewrite_of(command: &str) -> Option<RewriteResult> {
         let tokens: Vec<&str> = command.split_whitespace().collect();
-        try_rewrite(&tokens)
+        try_rewrite_for(&tokens, Purpose::AfterRun)
     }
 
     fn post_tool_of(command: &str) -> Option<PostTool> {
@@ -485,8 +485,7 @@ mod tests {
         }
     }
 
-    /// Commands that share a rewrite target with an allow-listed prefix, or that
-    /// the engine rewrites for another tool, stay off the list.
+    /// A command outside the allow-list gets no view, even if a rule matches.
     #[test]
     fn lookup_gives_none_for_commands_off_the_allow_list() {
         for command in [
@@ -507,7 +506,6 @@ mod tests {
             "head -5 src/lib.rs",
             "tail src/lib.rs",
         ] {
-            assert!(rewrite_of(command).is_some(), "{command:?} must rewrite");
             assert_eq!(post_tool_of(command), None, "{command:?}");
         }
     }

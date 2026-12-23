@@ -1270,7 +1270,7 @@ fn test_rewrite_ruff_check() {
         .args(["rewrite", "ruff", "check", "."])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim ruff ."));
+        .stdout("skim ruff check .\n");
 }
 
 #[test]
@@ -1278,8 +1278,8 @@ fn test_rewrite_ruff_bare() {
     skim_cmd()
         .args(["rewrite", "ruff", "."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim ruff ."));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1327,25 +1327,22 @@ fn test_rewrite_python3_m_mypy() {
         .stdout("");
 }
 
-/// D1: rewrite target updated from "golangci" to "golangci-lint" to match
-/// the real binary name (`golangci-lint`, not `golangci`).
 #[test]
 fn test_rewrite_golangci_lint_run() {
     skim_cmd()
         .args(["rewrite", "golangci-lint", "run", "./..."])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim golangci-lint ./..."));
+        .stdout("skim golangci-lint run ./...\n");
 }
 
-/// D1: rewrite target updated from "golangci" to "golangci-lint".
 #[test]
 fn test_rewrite_golangci_lint_bare() {
     skim_cmd()
         .args(["rewrite", "golangci-lint", "./..."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim golangci-lint ./..."));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -2405,8 +2402,8 @@ fn test_rewrite_dprint_bare() {
     skim_cmd()
         .args(["rewrite", "dprint"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim dprint"));
+        .failure()
+        .stdout("");
 }
 
 #[test]

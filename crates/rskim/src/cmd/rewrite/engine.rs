@@ -290,31 +290,12 @@ pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<Rewri
 
 /// Rules with a positional condition cannot use the flag skip list.
 fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
-    use crate::cmd::lint::{biome, dprint, golangci, needs_raw_subcommand, ruff};
-
     match prefix {
         ["aws"] => aws_reads_only(tail),
         ["gh", "api"] => gh_api_reads_only(tail),
-        ["biome"] | ["npx", "biome"] => {
-            !needs_raw_subcommand(tail, biome::PARSED_SUBCOMMANDS, biome::UNPARSED_SUBCOMMANDS)
-        }
-        ["ruff"] => {
-            tail.first() != Some(&"format")
-                && !needs_raw_subcommand(tail, ruff::PARSED_SUBCOMMANDS, ruff::UNPARSED_SUBCOMMANDS)
-        }
-        ["dprint"] => {
-            tail.first() != Some(&"fmt")
-                && !needs_raw_subcommand(
-                    tail,
-                    dprint::PARSED_SUBCOMMANDS,
-                    dprint::UNPARSED_SUBCOMMANDS,
-                )
-        }
-        ["golangci-lint"] => !needs_raw_subcommand(
-            tail,
-            golangci::PARSED_SUBCOMMANDS,
-            golangci::UNPARSED_SUBCOMMANDS,
-        ),
+        ["biome"] | ["npx", "biome"] => tail.first().is_some_and(|subcommand| {
+            crate::cmd::lint::biome::PARSED_SUBCOMMANDS.contains(subcommand)
+        }),
         ["cargo", "audit"] | ["npm", "audit"] => !tail.contains(&"fix"),
         _ => true,
     }
@@ -1049,8 +1030,10 @@ mod tests {
                 // where extended_arg = skip + "x" (e.g., "--stat" -> "--statx")
                 let extended = format!("{skip}x");
                 let mut tokens: Vec<&str> = rule.prefix.to_vec();
-                if rule.prefix == ["aws"] {
-                    tokens.extend(["s3", "ls"]);
+                match rule.prefix {
+                    ["aws"] => tokens.extend(["s3", "ls"]),
+                    ["biome"] | ["npx", "biome"] => tokens.push("ci"),
+                    _ => {}
                 }
                 tokens.push(&extended);
 

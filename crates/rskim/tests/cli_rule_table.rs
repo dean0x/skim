@@ -59,13 +59,10 @@ impl<'a> Row<'a> {
         match self.prefix.as_slice() {
             ["aws"] => return vec!["aws", "s3", "ls"],
             ["env"] => return vec!["env"],
-            ["ruff"] => return vec!["ruff", "rule", "F401"],
-            ["golangci-lint"] => return vec!["golangci-lint", "linters"],
             ["biome"] | ["npx", "biome"] => {
                 words.extend(["ci", "./sample.txt"]);
                 return words;
             }
-            ["dprint"] => return vec!["dprint", "output-file-paths"],
             ["gofmt"] => words.push("-e"),
             _ => {}
         }
@@ -386,6 +383,8 @@ fn lint_subcommands_after_flags_stay_as_typed() {
         &[
             &["ruff", "--config", "r.toml", "clean"],
             &["ruff", "--config", "r.toml", "check"],
+            &["ruff", "check", "--config", "r.toml", "clean"],
+            &["golangci-lint", "run", "-v", "fmt"],
             &["golangci-lint", "-v", "fmt"],
             &["golangci-lint", "-v", "run"],
             &["dprint", "--config", "d.json", "fmt"],
@@ -395,6 +394,45 @@ fn lint_subcommands_after_flags_stay_as_typed() {
         ],
         "",
     );
+}
+
+#[test]
+fn hook_requires_an_explicit_parsed_lint_subcommand() {
+    let rig = Rig::new("");
+    for row in rows() {
+        rig.install_row(&row);
+    }
+    let mut failures = Vec::new();
+    for (accept, command) in [
+        (false, "ruff ."),
+        (false, "ruff --verbose ."),
+        (false, "ruff format ."),
+        (false, "golangci-lint ./..."),
+        (false, "biome src"),
+        (false, "npx biome src"),
+        (false, "dprint"),
+        (false, "dprint src"),
+        (true, "ruff check ."),
+        (true, "ruff format --check ."),
+        (true, "golangci-lint run ./..."),
+        (true, "biome check src"),
+        (true, "biome lint src"),
+        (true, "biome format src"),
+        (true, "biome ci src"),
+        (true, "npx biome ci src"),
+        (true, "dprint check src"),
+    ] {
+        let answer = rig.hook(&command.split_ascii_whitespace().collect::<Vec<_>>());
+        if answer.is_some() != accept {
+            failures.push(format!("FAIL {command}: {answer:?}"));
+        }
+    }
+    let (calls, output) = rig.run(&common::skim_bin(), &["ruff", "."]);
+    assert!(output.status.success());
+    assert!(
+        matches!(calls.as_slice(), [call] if call.starts_with(&["ruff".into(), "check".into(), ".".into()]))
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
