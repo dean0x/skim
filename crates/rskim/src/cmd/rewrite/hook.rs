@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use crate::cmd::session::AgentKind;
 
 use crate::cmd::hooks::claude::POST_TOOL_USE_EVENT;
+use crate::cmd::hooks::user_rules::Verdict;
+use crate::cmd::hooks::{Decision, HookProtocol};
 
 use super::compound::{command_needs_passthrough, split_compound, try_rewrite_compound_with};
 use super::engine::try_rewrite;
@@ -744,9 +746,24 @@ pub(super) fn run_hook_mode(agent: Option<AgentKind>) -> anyhow::Result<ExitCode
             // The skim child process resolves session attribution via the sidecar
             // ancestry walk (read_session_id) or SKIM_SESSION_ID env var.
             let final_cmd = result.tokens.join(" ");
-            audit_hook(&command, true, &final_cmd);
-            let response = protocol.format_response(json.get("tool_input"), &final_cmd);
-            write_hook_response(&response)?;
+            let rules = protocol.user_rules(hook_cwd(&json).as_deref());
+            if let Some(path) = rules.unknown() {
+                log_unknown_rules(agent_kind, path);
+            }
+            let response = respond(
+                protocol.as_ref(),
+                json.get("tool_input"),
+                rules.verdict(&command),
+                result.masks_output,
+                &final_cmd,
+            );
+            match response {
+                Some(response) => {
+                    audit_hook(&command, true, &final_cmd);
+                    write_hook_response(&response)?;
+                }
+                None => audit_hook(&command, false, ""),
+            }
         }
         None => {
             audit_hook(&command, false, "");
@@ -754,6 +771,42 @@ pub(super) fn run_hook_mode(agent: Option<AgentKind>) -> anyhow::Result<ExitCode
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// The hook response for a rewrite, given what the user's own rules say about
+/// the typed command. `None`: the command runs as typed and the host decides.
+///
+/// A command whose output skim must mask keeps the rewrite, because the masking
+/// runs only inside skim. The hook then passes the answer of the rules on.
+fn respond(
+    protocol: &dyn HookProtocol,
+    tool_input: Option<&serde_json::Value>,
+    verdict: Verdict,
+    masks_output: bool,
+    rewritten_command: &str,
+) -> Option<serde_json::Value> {
+    match verdict {
+        Verdict::Clear => Some(protocol.format_response(tool_input, rewritten_command)),
+        _ if !masks_output => None,
+        Verdict::Ask => protocol.format_decision(tool_input, Decision::Ask { rewritten_command }),
+        Verdict::Deny => protocol.format_decision(tool_input, Decision::Deny),
+    }
+}
+
+/// Record a rules file that skim cannot read, at most once a day: commands then
+/// run as typed. It goes to hook.log and never to stderr.
+fn log_unknown_rules(agent: AgentKind, path: &std::path::Path) {
+    if let Some(dir) = crate::cmd::resolve_cache_dir() {
+        warn_once_daily(
+            &dir,
+            "rules",
+            agent.cli_name(),
+            &format!(
+                "permission rules not readable, commands run as typed: {}",
+                path.display()
+            ),
+        );
+    }
 }
 
 /// Resolve the hook config directory for the given agent.

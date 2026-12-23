@@ -30,6 +30,9 @@
 //! **No-verb doctrine**: skim emits a permission verb (`allow`/`deny`) only where the
 //! host protocol forces a decision field. Claude Code and Copilot CLI are in the
 //! no-verb column — they receive `modifiedArgs` or `hookSpecificOutput` only.
+//! One exception: for a command whose output skim must mask, Claude Code gets the
+//! `ask` or `deny` of the user's own rules (`format_decision`). It never gets
+//! `allow`.
 
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -37,9 +40,11 @@ pub(crate) mod copilot;
 pub(crate) mod crush;
 pub(crate) mod cursor;
 pub(crate) mod gemini;
+pub(crate) mod user_rules;
 
 use super::session::AgentKind;
 use crate::cmd::integrity::ScriptIntegrity;
+use user_rules::UserRules;
 
 /// Whether an agent supports real hooks or awareness-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +65,15 @@ pub(crate) struct HookInput {
     pub(crate) command: String,
     /// AD-HK-1: Originating agent session ID, if present in the hook JSON.
     pub(crate) session_id: Option<String>,
+}
+
+/// A permission decision that the hook passes on from the user's own rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision<'a> {
+    /// Ask the user before the changed command runs.
+    Ask { rewritten_command: &'a str },
+    /// Refuse the command.
+    Deny,
 }
 
 /// Result of a hook installation.
@@ -112,6 +126,28 @@ pub(crate) trait HookProtocol {
         tool_input: Option<&serde_json::Value>,
         rewritten_command: &str,
     ) -> serde_json::Value;
+
+    /// The user's own ask and deny rules for the shell tool, read from the
+    /// files of this host. `cwd` is the folder of the command, `None` when it is
+    /// not known.
+    ///
+    /// Default: no rules.
+    fn user_rules(&self, _cwd: Option<&std::path::Path>) -> UserRules {
+        UserRules::default()
+    }
+
+    /// Build a hook response that carries a permission decision.
+    ///
+    /// Only for a command whose output skim must mask: there the host sees a
+    /// changed command, so the hook passes the answer of the user's rules on.
+    /// Default: `None`, the host has no such answer.
+    fn format_decision(
+        &self,
+        _tool_input: Option<&serde_json::Value>,
+        _decision: Decision<'_>,
+    ) -> Option<serde_json::Value> {
+        None
+    }
 
     /// Render this agent's hook script in the DEFAULT (strict) install mode.
     ///
