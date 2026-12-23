@@ -76,12 +76,17 @@ pub(super) fn print_help() {
     println!("Examples:");
     println!("  skim rewrite cargo test -- --nocapture");
     println!("  skim rewrite git status");
-    println!("  skim rewrite cat src/main.rs");
+    println!("  skim rewrite head -20 src/main.rs");
     println!("  echo \"pytest -v\" | skim rewrite --suggest");
     println!();
     println!("Hook mode:");
     println!("  Reads agent PreToolUse JSON from stdin, rewrites command if matched,");
     println!("  and emits agent-specific hook-protocol JSON (see --agent flag).");
+    println!();
+    println!("File reads:");
+    println!("  cat of a code file is not rewritten: the output is the exact file.");
+    println!("  cat of declaration files (.d.ts, .pyi) becomes a structure view.");
+    println!("  head and tail become bounded reads of the exact lines.");
     println!();
     println!("Exit codes:");
     println!("  0  Rewrite found (or --suggest/--hook mode)");

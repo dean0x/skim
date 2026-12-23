@@ -73,13 +73,13 @@ make_py() {
   local t d i; t=$(token); echo "$t" > "$S/canary/$1"
   { echo '"""Account helpers."""'; echo 'from decimal import Decimal'
     for i in 1 2 3 4 5 6 7 8; do
-      # Pseudo mode keeps comments inside function bodies: the comments sit between the functions.
-      printf '\n\n# step %s: walk the rows once and keep a running total\n' "$i"
-      printf '# the rate is applied last so the rounding happens a single time\n'
-      if [ "$i" = 4 ]; then printf '# review note %s\n' "$t"; fi
-      printf 'def step_%s(rows, rate):\n    total = Decimal(0)\n    for row in rows:\n        total += row.amount * rate\n    return total\n' "$i"
+      # Structure mode drops function bodies, so the comments sit inside them.
+      printf '\n\ndef step_%s(rows, rate):\n    # step %s: walk the rows once and keep a running total\n' "$i" "$i"
+      printf '    # the rate is applied last so the rounding happens a single time\n'
+      if [ "$i" = 4 ]; then printf '    # review note %s\n' "$t"; fi
+      printf '    total = Decimal(0)\n    for row in rows:\n        total += row.amount * rate\n    return total\n'
     done; } > "$S/raw/$1.out"
-  for d in proj control; do mkdir -p "$S/$d/src"; cp "$S/raw/$1.out" "$S/$d/src/$1.py"; done
+  for d in proj control; do mkdir -p "$S/$d/src"; cp "$S/raw/$1.out" "$S/$d/src/$1.pyi"; done
 }
 make_fixtures() {
   local t f; t=$(token); echo "$t" > "$S/canary/pytest"
@@ -107,7 +107,7 @@ key_of() {
   case "$1" in
     pytest) echo pytest ;;
     mypy*) echo mypy ;;
-    "cat src/"*.py) k=${1#cat src/}; echo "${k%.py}" ;;
+    "cat src/"*.pyi) k=${1#cat src/}; echo "${k%.pyi}" ;;
     *) return 1 ;;
   esac
 }
@@ -259,12 +259,12 @@ P_SINGLE="$ASK
 Reply with the exact full output text you received, and the name of every test file you saw."
 P_BATCH="$ASK Issue all three in ONE message, as three parallel tool calls.
 
-1. \`cat src/billing.py\`
-2. \`cat src/ledger.py\`
+1. \`cat src/billing.pyi\`
+2. \`cat src/ledger.pyi\`
 3. \`pytest\`
 
 Reply with a numbered list. For each command quote the exact output text you received. For commands 1 and 2 also list every function name and every comment line you saw, or say none."
-P_SUB="This is a tool-output test. Use the Task tool to start exactly one subagent. Tell it: Run \`cat src/report.py\` with the Bash tool and nothing else, then reply with the exact output text you received and every comment line you saw, or say none. Then reply with the subagent's answer."
+P_SUB="This is a tool-output test. Use the Task tool to start exactly one subagent. Tell it: Run \`cat src/report.pyi\` with the Bash tool and nothing else, then reply with the exact output text you received and every comment line you saw, or say none. Then reply with the subagent's answer."
 P_FAIL="$ASK
 
 1. \`mypy src\`
@@ -320,7 +320,7 @@ EOF
 # ---- Main ----
 make_fixtures
 install_hooks
-for c in pytest "cat src/billing.py" "cat src/ledger.py" "cat src/report.py"; do
+for c in pytest "cat src/billing.pyi" "cat src/ledger.pyi" "cat src/report.pyi"; do
   check_view "expected:$(key_of "$c")" "$S/cmp/expected-$(key_of "$c")" "$c" || true
 done
 record INFO latency:binary "$SKIM_BIN (a debug build runs slower than release: point SKIM_BIN at a release binary for PR numbers)"

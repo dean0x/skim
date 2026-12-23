@@ -78,14 +78,14 @@ SKIM_PASSTHROUGH=1 skim file.ts      # Raw file bytes
 - `signatures` - Function signatures only (85-92% reduction)
 - `types` - Type definitions only (90-95% reduction)
 - `full` - No transformation (0% reduction)
-- `minimal` - Strip non-doc comments, keep all code (reduction unverified)
-- `pseudo` - Strip syntactic noise, keep logic flow (reduction unverified)
+- `minimal` - Strip non-doc comments, keep all code (1.7% reduction)
+- `pseudo` - Strip syntactic noise, keep logic flow (2.0% reduction)
 
 Structure mode's only measured figure is 60.3%, on the production TypeScript
 codebase in the repository README's reduction tables; the range is stated wide
-enough to contain it. `minimal` and `pseudo` state no figure because none has
-been measured — ADR-008 traces the `15-30%` and `30-50%` targets that once
-circulated for them to an unsourced copy in 04b5f9f that was never re-derived.
+enough to contain it. The `minimal` and `pseudo`
+figures are the saving over all tokens of 2,468 code files; the median file
+saves 0% ([details](modes.md#mode-comparison)).
 No CI gate defends any of these numbers — the only reduction ratio the test
 suite asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
 

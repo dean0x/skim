@@ -10,7 +10,7 @@
 //! This module also owns the allow-list of commands whose output it may
 //! compress. A command is on it when the rewrite engine matched one of the rule
 //! prefixes in [`POST_COMPRESS_RULES`], or matched the `cat` handler on exactly
-//! one code file.
+//! one declaration file.
 //!
 //! The list keys on the rule *prefix*, never on the rewrite target: `ruff check`
 //! and bare `ruff` share one target, as do `golangci-lint run` and bare
@@ -67,11 +67,8 @@ pub(super) enum PostTool {
     /// `biome check` and `biome lint`, with or without `npx`.
     BiomeCheck,
     Swiftlint,
-    /// One code file read with `cat`. `structure` is true for declaration files
-    /// (`.d.ts`, `.d.mts`, `.d.cts`, `.pyi`) and false for every other code file.
-    Cat {
-        structure: bool,
-    },
+    /// One declaration file (`.d.ts`, `.d.mts`, `.d.cts`, `.pyi`) read with `cat`.
+    Cat,
 }
 
 /// The rule prefixes the post-run hook compresses, each with its tool.
@@ -120,37 +117,23 @@ pub(super) fn post_tool_for(result: &RewriteResult) -> Option<PostTool> {
         .map(|(_, tool)| *tool)
 }
 
-/// The tool for a `cat` rewrite of exactly one tree-sitter code file.
+/// The tool for a `cat` rewrite of exactly one declaration file.
 ///
 /// The cat handler builds `[<origin tag>, skim, <file>, <mode>]` for one file.
 /// Two or more files give five or more tokens, and caller env vars add leading
 /// tokens, so both give a different token count and are refused. A glob, brace or `$`
 /// in the one argument can expand to several files in the shell, so it is
-/// refused too. The cat rewrite also accepts Markdown and the serde data
-/// formats; this path does not.
+/// refused too. The cat handler gives `--mode=structure` to declaration files
+/// only, so prose and data files are refused by their mode.
 fn cat_post_tool(tokens: &[String]) -> Option<PostTool> {
     let [origin, skim, file, mode] = tokens else {
         return None;
     };
-    if !origin.starts_with(REWRITE_ORIGIN_ENV)
-        || skim != "skim"
-        || file.contains(['*', '?', '[', '{', '$'])
-        || !is_code_language(file)
-    {
-        return None;
-    }
-    match mode.as_str() {
-        "--mode=structure" => Some(PostTool::Cat { structure: true }),
-        "--mode=pseudo" => Some(PostTool::Cat { structure: false }),
-        _ => None,
-    }
-}
-
-/// Whether the extension of `path` names a tree-sitter code language: not
-/// Markdown, and not JSON, YAML or TOML.
-fn is_code_language(path: &str) -> bool {
-    rskim_core::Language::from_path(Path::new(path))
-        .is_some_and(|lang| lang != rskim_core::Language::Markdown && !lang.is_serde_based())
+    (origin.starts_with(REWRITE_ORIGIN_ENV)
+        && skim == "skim"
+        && !file.contains(['*', '?', '[', '{', '$'])
+        && mode == "--mode=structure")
+        .then_some(PostTool::Cat)
 }
 
 // ============================================================================
@@ -247,11 +230,7 @@ pub(in crate::cmd) fn served_view_with_tokenizer(
     }
     let (served, marker) = match tool {
         // The cat handler copied its one file argument to the third token.
-        PostTool::Cat { structure } => cat_view(
-            stdout,
-            rewrite.tokens.get(2).ok_or(ViewDecline::View)?,
-            structure,
-        ),
+        PostTool::Cat => cat_view(stdout, rewrite.tokens.get(2).ok_or(ViewDecline::View)?),
         // The label is the rule prefix, a fixed string from the rule table.
         parser => parsed_view(
             parser,
@@ -314,14 +293,10 @@ fn stdout_is_clean(stdout: &str, stderr: &str) -> bool {
 /// The view of a one-file `cat` and its marker. The language comes from the
 /// path the command named. The file is never opened: the text is what `cat`
 /// printed, so a control byte inside a string literal survives.
-fn cat_view(raw: &str, path: &str, structure: bool) -> Option<(String, String)> {
-    let (mode, name) = if structure {
-        (rskim_core::Mode::Structure, "structure")
-    } else {
-        (rskim_core::Mode::Pseudo, "pseudo")
-    };
-    let served = rskim_core::transform_auto(raw, Path::new(path), mode).ok()?;
-    Some((served, lossy_view_marker(Some("cat"), name, 1, 1)?))
+fn cat_view(raw: &str, path: &str) -> Option<(String, String)> {
+    let served =
+        rskim_core::transform_auto(raw, Path::new(path), rskim_core::Mode::Structure).ok()?;
+    Some((served, lossy_view_marker(Some("cat"), "structure", 1, 1)?))
 }
 
 /// The parsed summary of a tool's output and its marker. The parser gets the
@@ -345,7 +320,7 @@ fn parsed_view(tool: PostTool, label: &str, raw: &str) -> Option<(String, String
         PostTool::Oxlint => kept(oxlint::parse_impl(&output)),
         PostTool::BiomeCheck => kept(biome::parse_check_impl(&output)),
         PostTool::Swiftlint => kept(swiftlint::parse_impl(&output)),
-        PostTool::Cat { .. } => None,
+        PostTool::Cat => None,
     }?;
     let marker = post_parsed_view_marker(label, raw.len(), served.len());
     Some((served, marker))
@@ -542,43 +517,35 @@ mod tests {
     // cat
     // ------------------------------------------------------------------
 
+    /// #757: `cat` of a code file stays raw, so it has no rewrite and no view.
     #[test]
-    fn lookup_gives_pseudo_for_one_code_file() {
-        for command in ["cat src/lib.rs", "cat app.ts", "cat -s tool.py"] {
-            assert_eq!(
-                post_tool_of(command),
-                Some(PostTool::Cat { structure: false }),
-                "{command:?}"
-            );
+    fn lookup_gives_none_for_cat_of_a_code_file() {
+        for command in ["cat src/lib.rs", "cat app.ts", "cat -s tool.py", "cat *.go"] {
+            assert!(rewrite_of(command).is_none(), "{command:?}");
         }
     }
 
     #[test]
-    fn lookup_gives_structure_for_one_declaration_file() {
+    fn lookup_gives_cat_for_one_declaration_file() {
         for command in [
             "cat types/index.d.ts",
             "cat types/index.d.mts",
             "cat types/index.d.cts",
             "cat stubs/api.pyi",
         ] {
-            assert_eq!(
-                post_tool_of(command),
-                Some(PostTool::Cat { structure: true }),
-                "{command:?}"
-            );
+            assert_eq!(post_tool_of(command), Some(PostTool::Cat), "{command:?}");
         }
     }
 
     #[test]
     fn lookup_gives_none_for_cat_of_several_files() {
         for command in [
-            "cat a.rs b.rs",
             "cat a.d.ts b.d.ts",
-            "cat src/*.rs",
-            "cat src/{a,b}.rs",
-            "cat src/?.rs",
-            "cat src/[ab].rs",
-            "cat $F.rs",
+            "cat src/*.d.ts",
+            "cat src/{a,b}.d.ts",
+            "cat src/?.d.ts",
+            "cat src/[ab].d.ts",
+            "cat $F.d.ts",
         ] {
             assert!(rewrite_of(command).is_some(), "{command:?} must rewrite");
             assert_eq!(post_tool_of(command), None, "{command:?}");
@@ -603,7 +570,7 @@ mod tests {
 
     #[test]
     fn lookup_gives_none_for_cat_with_an_env_prefix() {
-        let command = "FOO=1 cat src/lib.rs";
+        let command = "FOO=1 cat src/lib.d.ts";
         assert!(rewrite_of(command).is_some(), "{command:?} must rewrite");
         assert_eq!(post_tool_of(command), None);
     }
@@ -613,12 +580,19 @@ mod tests {
     fn lookup_gives_none_for_a_cat_result_it_cannot_read() {
         let origin = format!("{REWRITE_ORIGIN_ENV}=cat");
         for tokens in [
-            vec![origin.as_str(), "skim", "a.rs", "--mode=full"],
-            vec![origin.as_str(), "skim", "a.rs"],
-            vec!["skim", "a.rs", "--mode=pseudo"],
-            vec!["FOO=1", "skim", "a.rs", "--mode=pseudo"],
-            vec![origin.as_str(), "other", "a.rs", "--mode=pseudo"],
-            vec![origin.as_str(), "skim", "a.rs", "b.rs", "--mode=pseudo"],
+            vec![origin.as_str(), "skim", "a.pyi", "--mode=full"],
+            vec![origin.as_str(), "skim", "a.pyi", "--mode=pseudo"],
+            vec![origin.as_str(), "skim", "a.pyi"],
+            vec!["skim", "a.pyi", "--mode=structure"],
+            vec!["FOO=1", "skim", "a.pyi", "--mode=structure"],
+            vec![origin.as_str(), "other", "a.pyi", "--mode=structure"],
+            vec![
+                origin.as_str(),
+                "skim",
+                "a.pyi",
+                "b.pyi",
+                "--mode=structure",
+            ],
         ] {
             let result = result_with(&tokens, false, Some(CAT_HANDLER_PREFIX));
             assert_eq!(post_tool_for(&result), None, "{tokens:?}");
@@ -672,18 +646,18 @@ mod tests {
         &response["hookSpecificOutput"]["updatedToolOutput"]
     }
 
-    /// A module header, then non-doc comments, which pseudo mode removes, and an
-    /// ESC byte in a literal.
-    fn rust_source() -> String {
+    /// Functions with bodies, which structure mode removes, then a constant that
+    /// holds an ESC byte.
+    fn declaration_source() -> String {
         let steps: String = (0..12)
             .map(|n| {
                 format!(
-                    "// A comment that explains step {n} at some length.\n\
-                     fn step_{n}() -> &'static str {{ \"\u{1b}[31m\" }}\n"
+                    "export function step_{n}(value: number): number {{\n  \
+                     const doubled = value * 2;\n  return doubled + {n};\n}}\n"
                 )
             })
             .collect();
-        format!("//! Module header.\n\n{steps}")
+        format!("{steps}export const RED = \"\u{1b}[31m\";\n")
     }
 
     #[test]
@@ -742,16 +716,7 @@ mod tests {
                     r#"SKIM_PASSTHROUGH=1 for full output","interrupted":false,"isImage":false,"noOutputExpected":false}}}"#,
                 )),
             ),
-            (
-                "cat",
-                call("cat lib.rs", &rust),
-                Some(concat!(
-                    r#"{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"#,
-                    r#""stdout":"//! Module header.\n\nfn f() {}\n","stderr":"   Compiling skim v1.0.0\n"#,
-                    r#"[skim] transformed view (cat → skim --mode=pseudo): non-doc comments outside functions "#,
-                    r#"and the module header, and any syntax noise removed — SKIM_PASSTHROUGH=1 for full output","interrupted":false,"isImage":false,"noOutputExpected":false}}}"#,
-                )),
-            ),
+            ("code file", call("cat lib.rs", &rust), None),
             (
                 "declaration",
                 call("cat f.d.ts", &declaration),
@@ -790,8 +755,8 @@ mod tests {
             (
                 "no saving",
                 call(
-                    "cat main.rs",
-                    "fn main() {}\n// a short comment below the code\nfn other() {}\n",
+                    "cat main.d.ts",
+                    "export function f(): number {\n  return 1 + 2 + 3;\n}\n",
                 ),
                 None,
             ),
@@ -817,8 +782,8 @@ mod tests {
             ),
             ("cargo test", "no tests here\n", true, ViewDecline::View),
             (
-                "cat main.rs",
-                "fn main() {}\n// a short comment below the code\nfn other() {}\n",
+                "cat main.d.ts",
+                "export function f(): number {\n  return 1 + 2 + 3;\n}\n",
                 true,
                 ViewDecline::NoSaving,
             ),
@@ -837,7 +802,7 @@ mod tests {
     fn served_view_matches_the_hook_for_allow_listed_commands() {
         for (command, stdout) in [
             ("cargo test", cargo_stdout()),
-            ("cat lib.rs", rust_source()),
+            ("cat lib.d.ts", declaration_source()),
         ] {
             let input = call(command, &stdout);
             let stderr = input["tool_response"]["stderr"].as_str().expect("stderr");
@@ -1009,32 +974,21 @@ mod tests {
     }
 
     #[test]
-    fn cat_of_one_code_file_compresses_the_given_text_and_never_opens_the_path() {
-        let source = rust_source();
-        let response = respond(&call("cat no/such/dir/lib.rs", &source)).expect("must compress");
+    fn cat_of_one_declaration_file_compresses_the_given_text_and_never_opens_the_path() {
+        let source = declaration_source();
+        let response = respond(&call("cat no/such/dir/lib.d.ts", &source)).expect("must compress");
         let stdout = updated(&response)["stdout"].as_str().expect("stdout");
         assert!(stdout.len() < source.len());
-        assert!(!stdout.contains("A comment that explains"), "{stdout:?}");
+        assert!(stdout.contains("step_3"), "{stdout:?}");
+        assert!(!stdout.contains("doubled"), "{stdout:?}");
         assert!(
             stdout.contains('\u{1b}'),
             "an ESC byte in a literal survives"
         );
         let stderr = updated(&response)["stderr"].as_str().expect("stderr");
         assert!(
-            stderr.contains("[skim] transformed view (cat \u{2192} skim --mode=pseudo)"),
+            stderr.contains("[skim] transformed view (cat \u{2192} skim --mode=structure)"),
             "{stderr:?}"
-        );
-    }
-
-    #[test]
-    fn cat_view_uses_the_mode_the_allow_list_chose() {
-        let source = "export function f(a: number): number {\n  return a + 1;\n}\n";
-        let (served, marker) = cat_view(source, "types/f.d.ts", true).expect("structure view");
-        assert!(!served.contains("return a + 1"), "{served:?}");
-        assert!(marker.contains("--mode=structure"), "{marker:?}");
-        assert!(
-            cat_view(source, "notes.txt", false).is_none(),
-            "unknown language"
         );
     }
 
@@ -1042,14 +996,14 @@ mod tests {
     /// marker's own cost, gives no output.
     #[test]
     fn a_view_that_saves_less_than_its_marker_costs_gives_no_output() {
-        let source = "fn main() {}\n// a short comment below the code\nfn other() {}\n";
-        let (served, marker) = cat_view(source, "main.rs", false).expect("view");
+        let source = "export function f(): number {\n  return 1 + 2 + 3;\n}\n";
+        let (served, marker) = cat_view(source, "main.d.ts").expect("view");
         assert!(served.len() < source.len(), "the view alone is smaller");
         assert!(
             served.len() + marker.len() >= source.len(),
             "the marker eats the saving"
         );
-        assert!(respond(&call("cat main.rs", source)).is_none());
+        assert!(respond(&call("cat main.d.ts", source)).is_none());
     }
 
     #[test]

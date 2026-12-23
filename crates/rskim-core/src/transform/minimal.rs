@@ -5,21 +5,9 @@
 //!
 //! # Token reduction
 //!
-//! There is no figure for this mode, because none has been measured. The "15-30%"
-//! target this header used to state was never derived from a measurement, and nothing
-//! defends it: no test asserts a percentage for minimal mode (the only ratio
-//! assertions in the suite are two structure-mode checks on the JSON and YAML
-//! fixtures, and the minimal-mode tests assert only that the output is smaller than
-//! the input). ADR-007 and ADR-008 record the same provenance for pseudo's companion
-//! "30-50%" — an unsourced target copied out of an early commit and never re-derived.
-//!
-//! It also has a known counter-example. A file whose only comments are its module
-//! header now reduces by 0%, because #476 preserves that header in every language
-//! rather than in four; `tests/fixtures/sql/simple.sql` is exactly that file, which is
-//! why `test_sql_minimal_reduces_tokens` had to be repointed at `comments.sql`.
-//!
-//! Do not restate a number here until one exists and something that runs in CI
-//! defends it; a target nothing measures reads as a measurement.
+//! 1.7% over all tokens of 2,468 code files, median 0% (`docs/modes.md`). A file
+//! whose only comments are its module header reduces by 0%, because that header is
+//! kept in every language (#476); `tests/fixtures/sql/simple.sql` is such a file.
 
 use crate::transform::literals::{
     collect_literal_ranges, in_protected, map_ranges_to_output, merge_ranges,

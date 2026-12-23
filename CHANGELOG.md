@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- When an agent runs `cat` on a code file, it now gets the exact bytes of the file (#757).
+  Before, the hook showed the `pseudo` view, which leaves out some types, decorators, semicolons and comments.
+  Text that an agent copied from that view did not always match the file.
+  The view saved 2.0% of the tokens on 2,468 code files.
+  This applies to the rewrite hook of Claude Code, Cursor, Gemini CLI, Copilot CLI and Crush, and to the after-run hook of Claude Code.
+  A `cat` command that names a code file and other files also stays raw.
+- These reads do not change: `skim FILE --mode=pseudo`, `head`, `tail`, and `cat` of declaration files only (`.d.ts`, `.pyi`).
+- The installed instruction text states the new `cat` behavior. Run `skim init` again to update it.
+- The docs state measured reductions for `pseudo` (2.0%) and `minimal` (1.7%). They replace the targets 30-50% and 15-30%.
 - The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy. The release binaries are smaller.
   `skim proxy` exits with code `1` and reports `'proxy' requires a build with --features proxy`.
   Shell completions do not list `proxy`. `skim log` works as before.

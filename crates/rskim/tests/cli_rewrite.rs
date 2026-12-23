@@ -560,51 +560,52 @@ fn test_rewrite_stdin_cargo_test() {
 // cat / head / tail
 // ============================================================================
 
+/// #757: `cat` of a code file has no rewrite, so the agent gets the exact bytes.
+/// The other segments of a compound still rewrite.
 #[test]
-fn test_rewrite_cat_code_file() {
+fn test_rewrite_cat_code_file_is_not_rewritten() {
+    for command in [
+        "cat src/main.rs",
+        "cat -s file.ts",
+        "cat b.ts a.ts",
+        "cat README.md file.ts",
+        "cat file.ts | cat",
+        "FOO=1 cat file.ts",
+    ] {
+        skim_cmd()
+            .args(["rewrite", command])
+            .assert()
+            .failure()
+            .stdout("");
+    }
     skim_cmd()
-        .args(["rewrite", "cat", "src/main.rs"])
+        .args(["rewrite", "cat file.ts && git status"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim src/main.rs --mode=pseudo"));
+        .stdout("cat file.ts && skim git status\n");
 }
 
-/// Phase 1 (transparency): cat rewrite must include the SKIM_REWRITTEN_FROM origin tag
-/// so the execution path can emit a transparency marker when the view differs from raw bytes.
+/// A rewritten `cat` keeps the origin tag, so the execution path can emit a
+/// transparency marker when the view differs from raw bytes. Several files keep
+/// their typed mode, so no default output bound applies.
 #[test]
-fn test_rewrite_cat_includes_origin_tag() {
-    skim_cmd()
-        .args(["rewrite", "cat", "src/main.rs"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("SKIM_REWRITTEN_FROM=cat"));
-}
-
-/// `cat a b` prints the files with nothing between them. The rewrite keeps
-/// the `// path` header of each file, so the reader can tell where each file
-/// starts, and keeps the typed mode, so no default output bound applies.
-#[test]
-fn test_rewrite_cat_two_code_files_keeps_the_headers() {
-    let output = skim_cmd()
-        .args(["rewrite", "cat", "b.ts", "a.ts"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    assert_eq!(
-        String::from_utf8(output).unwrap().trim_end(),
-        "SKIM_REWRITTEN_FROM=cat skim b.ts a.ts --mode=pseudo"
-    );
-}
-
-#[test]
-fn test_rewrite_cat_squeeze_blanks() {
-    skim_cmd()
-        .args(["rewrite", "cat", "-s", "file.ts"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("--mode=pseudo"));
+fn test_rewrite_cat_keeps_declaration_prose_and_data_reads() {
+    for (command, expected) in [
+        (
+            "cat types.d.ts",
+            "SKIM_REWRITTEN_FROM=cat skim types.d.ts --mode=structure\n",
+        ),
+        (
+            "cat -s b.md a.json",
+            "SKIM_REWRITTEN_FROM=cat skim b.md a.json --mode=pseudo\n",
+        ),
+    ] {
+        skim_cmd()
+            .args(["rewrite", command])
+            .assert()
+            .success()
+            .stdout(expected);
+    }
 }
 
 #[test]

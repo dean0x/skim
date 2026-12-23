@@ -201,12 +201,12 @@ fn hook_rewritten_cat_of_a_large_file_puts_the_notice_first() {
     let dir = TempDir::new().unwrap();
     let source = python_source(400);
     assert!(source.len() > 30_000, "fixture must model a large read");
-    fs::write(dir.path().join("big.py"), source).unwrap();
+    fs::write(dir.path().join("big.pyi"), source).unwrap();
 
-    // The hook rewrites `cat big.py` to `skim big.py --mode=pseudo`.
+    // The hook rewrites `cat big.pyi` to `skim big.pyi --mode=structure`.
     let runs = run_file_read(
         dir.path(),
-        &["big.py", "--mode=pseudo"],
+        &["big.pyi", "--mode=structure"],
         &[("SKIM_REWRITTEN_FROM", "cat")],
     );
     assert!(
