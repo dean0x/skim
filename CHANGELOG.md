@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cargo fmt --check` reports unformatted code again.
 - Skim runs the typed subcommand of `npm`, `yarn`, `pnpm`, `ruff`, `golangci-lint`, `biome` and `dprint`.
 - Skim shows stderr text when the tool produces no stdout and there is no summary to show.
+- `git log` shows the patch for `-p`, `-U<n>`, `--cc` and `-L`. Options that skim does not know now give the output of Git.
+- `git diff` and `git show` keep all content with `--word-diff` and `--output-indicator-new`, `-old` and `-context`.
+- A wrapper link without arguments runs the tool. It does not show the help of skim.
 - Failed lint commands show diagnostics, not an OK summary. Skim keeps `pytest` exit codes 1 to 5.
 
 ## [3.12.0] - 2026-12-23

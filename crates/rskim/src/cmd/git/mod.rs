@@ -217,6 +217,14 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
     // cannot know what reshaping them destroys.  Hoisted from `log.rs`.
     "--format",
     "--pretty",
+    // Diff markup that the hunk renderer does not read. Words that changed sit
+    // inside one line (`[-old-]{+new+}`), or the line prefix is not `+`, `-` or
+    // a space, so the renderer drops the content.
+    "--word-diff",
+    "--word-diff-regex",
+    "--output-indicator-new",
+    "--output-indicator-old",
+    "--output-indicator-context",
 ];
 
 /// Short option characters that make the output a machine contract when they
@@ -1452,7 +1460,7 @@ mod tests {
     fn contract_flag_set_is_mirrored_by_the_integration_test() {
         assert_eq!(
             MACHINE_CONTRACT_FLAGS.len(),
-            15,
+            20,
             "MACHINE_CONTRACT_FLAGS changed size.  Mirror the change in \
              crates/rskim/tests/cli_git_contract_flags.rs::CONTRACT_FLAGS, decide \
              whether the new flag belongs in log.rs::COMMIT_SHAPE_BREAKING_FLAGS \
