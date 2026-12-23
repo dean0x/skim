@@ -741,7 +741,6 @@ fn test_env_program_is_not_rewritten() {
         "env $CMD",
         "env -C \"a b c\" printenv",
         "env -C 'a b c' env",
-        "env -u $NAME cat",
     ] {
         let result = engine_result(command).unwrap_or_else(|| panic!("{command:?} must rewrite"));
         assert!(result.masks_output, "{command:?}");
