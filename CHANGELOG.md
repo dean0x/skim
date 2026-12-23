@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Your own ask and deny rules now also hold for commands that skim changes (Claude Code).
+  When one of your rules matches the command that you or the agent typed, skim leaves the command as typed.
+  Deny rules for file paths, such as `Read(./private/**)`, also hold for `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `ls`, `find` and `git diff`.
+  Rules from command line flags or a server are not visible to skim.
+
 ## [3.13.0] - 2026-12-23
 
 Commands such as `git push`, `npm install` and `cargo fmt` now run exactly as you typed them. The rewrite hook does not change them. When an agent runs `cat` on a code file, it gets the exact file.

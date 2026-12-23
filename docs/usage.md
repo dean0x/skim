@@ -12,6 +12,11 @@ The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
 It can still wrap `git status`, `eslint .` or `black --check src/`.
 
+Your own ask and deny rules in Claude Code also hold for commands that skim changes.
+When a rule matches the typed command, the hook leaves the command as typed.
+If skim cannot read a settings file with rules, it also leaves the command as typed.
+Rules from command line flags or a server are not visible to skim.
+
 Use an explicit `skim <tool>` command to request its output view.
 The before-run rule does not remove explicit commands or wrapper links.
 In Claude Code auto mode, a supported command can get an output view after it runs as typed.
