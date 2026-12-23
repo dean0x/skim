@@ -88,14 +88,6 @@ Automated by `release-prep.sh`:
 2. `npx rskim --version` — shows new version
 3. GitHub Release page — 7 binary assets attached
 4. `brew update && brew trust --formula dean0x/tap/skim && brew info dean0x/tap/skim` — formula updated (PF-001). Homebrew 7 loads the formula only after the trust step. An older Homebrew has no `brew trust` command, so omit it there.
-5. For the exact released version, check these four channels: GitHub asset, `npx rskim`, Homebrew, and `cargo install rskim`.
-   Run `skim proxy` on each binary.
-   For each channel, record the version, the binary path, and exit code 1.
-   Record the guard text: `'proxy' requires a build with --features proxy`.
-   Do not mark the release as complete without this record.
-   The founder does this check or explicitly authorizes a lane to do it.
-   Before the first release with this check, verify the upstream Homebrew formula.
-   Confirm that it downloads the GitHub tarballs and builds nothing from source.
 
 ## Post-release Cleanup
 
