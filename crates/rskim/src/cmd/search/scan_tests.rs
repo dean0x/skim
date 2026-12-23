@@ -249,6 +249,25 @@ fn the_word_view_stores_callable_definitions_up_to_the_per_file_and_all_files_ca
 }
 
 #[test]
+fn a_local_function_does_not_spend_the_word_definition_quota() {
+    let tree = Tree::new();
+    tree.write(
+        "src/a.ts",
+        "function outer() { const lockLocal = () => {}; }\nexport const lockPublic = () => {};\n",
+    );
+    let limits = Limits {
+        max_word_defs_per_file: 1,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &words(&["lock", "none"]), limits, 0);
+    let links = &file(&out, "src/a.ts").links;
+    assert_eq!(links.defs.len(), 1);
+    assert_eq!(links.defs[0].name, "lockPublic");
+    assert_eq!(links.defs_dropped, 0);
+    assert!(!out.caps.file_word_defs);
+}
+
+#[test]
 fn a_name_above_the_name_cap_is_counted_and_not_stored() {
     let tree = Tree::new();
     let long = format!("lock_{}", "x".repeat(1995));
@@ -457,6 +476,16 @@ fn a_plain_call_goes_to_the_one_free_function_of_its_file() {
         ("a.rs", "fn\nping() {}\nfn run() { ping(); }\n", 2),
         ("a.ts", "const ping = () => 1;\nping();\n", 1),
         ("a.js", "function ping() {}\nping();\n", 1),
+        (
+            "global.ts",
+            "declare global {\n  function ping(): void;\n}\nexport function run() {\n  ping();\n}\n",
+            2,
+        ),
+        (
+            "global_export.ts",
+            "export {};\ndeclare global {\n  export function ping(): void;\n}\nping();\n",
+            3,
+        ),
         ("a.py", "def ping(): pass\nping()\n", 1),
         (
             "a.go",
@@ -564,6 +593,57 @@ fn a_line_with_a_second_call_of_another_shape_stays_not_split() {
     let f = file(&out, "a.rs");
     assert_eq!(assignments(f), [(4, None), (5, Some(2))]);
     assert_eq!(f.assigned_calls, 1);
+}
+
+#[test]
+fn only_calls_inside_a_nested_functions_block_get_a_mark() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "ping();\nfunction outer(a = ping()) {\n  const ping = () => {};\n  ping();\n}ping();\n",
+    );
+    tree.write("b.ts", "function ping() {}\n");
+    let limits = Limits::default();
+    let out = scan(&tree, &pattern("ping", true), limits, 0);
+
+    assert_eq!(
+        assignments(file(&out, "a.ts")),
+        [(1, None), (2, None), (4, Some(3)), (5, None)]
+    );
+    let shown = rendered(&out, "ping", limits, 0);
+    assert!(shown.stdout.contains(
+        "note: 2 definitions of ping; call lines assigned to the one definition in their file: 1; \
+         call lines not split by definition: 3\n"
+    ));
+}
+
+#[test]
+fn a_line_with_calls_inside_and_outside_the_block_gets_no_mark() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() {\n  function ping() {}\n  ping(); ping();\n  ping(); } ping();\n",
+    );
+    let out = scan(&tree, &pattern("ping", true), Limits::default(), 0);
+    let f = file(&out, "a.ts");
+
+    assert_eq!(assignments(f), [(3, Some(2)), (4, None)]);
+    assert_eq!(f.assigned_calls, 1);
+}
+
+#[test]
+fn an_import_stops_the_mark_even_inside_the_nested_functions_block() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() {\n  function ping() {}\n  ping();\n}\nimport { ping } from './other';\n",
+    );
+    let out = scan(&tree, &pattern("ping", true), Limits::default(), 0);
+    let f = file(&out, "a.ts");
+
+    assert_eq!(f.roles.get(Role::Import), 1);
+    assert_eq!(assignments(f), [(3, None)]);
+    assert_eq!(f.assigned_calls, 0);
 }
 
 #[test]
@@ -1123,6 +1203,35 @@ fn the_per_file_definition_cap_comes_from_the_limits() {
             file_defs: true,
             ..CapsHit::default()
         }
+    );
+}
+
+#[test]
+fn the_per_file_quota_keeps_file_level_definitions_before_scoped_ones() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function first() {\n  function foo() {}\n}\n\
+         function second() {\n  function foo() {}\n}\n\
+         export function foo() {}\n",
+    );
+    let limits = Limits {
+        max_def_sites_per_file: 2,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &pattern("foo", true), limits, 0);
+    let f = file(&out, "a.ts");
+
+    assert_eq!(f.roles.get(Role::Def), 3);
+    let lines: Vec<_> = f.defs.iter().map(|record| record.line).collect();
+    assert_eq!(lines, [2, 7]);
+    let shown = rendered(&out, "foo", limits, 0);
+    assert!(
+        shown.stdout.contains(
+            "note: 1 line in 1 file is counted, not listed (per-file definition cap 2)\n"
+        ),
+        "{}",
+        shown.stdout
     );
 }
 

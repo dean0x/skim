@@ -1005,6 +1005,40 @@ fn path_escapes_names_paths_and_usage_and_clips_without_splitting_characters() {
 }
 
 #[test]
+fn path_escapes_controls_in_the_local_function_notice() {
+    // CLI name validation rejects DEL. Exercise the renderer below that guard.
+    let from = "hel\x7Fper";
+    let source = format!(
+        "function outer() {{ const {from} = () => target(); }}\n\
+         function other() {{ const {from} = () => target(); }}\n"
+    );
+    let paths = [Path::new("a.js")];
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let graph = build::build(
+        &paths,
+        &|_| Read::Text(source.clone()),
+        build::Extract::Calls(build::QueryNames::path(from, "target")),
+        build::Limits::default(),
+        &pool,
+    );
+    let miss = r#"no chain from "hel\x7Fper" to "target" within 3 hops in 1 parsed file (2 definitions and 0 definitions)"#;
+    let local = r#"2 of 2 definitions of "hel\x7Fper" are function variables inside blocks; their calls show under the function or class around them, or at file scope"#;
+    with_path_report(&graph, context(&paths), from, false, |report| {
+        let (text, notices) = collect(report, |_| unreachable!("no chain"));
+        assert_eq!(text, "complete: true\n");
+        assert_eq!(notices, [miss, local]);
+    });
+    with_path_report(&graph, context(&paths), from, true, |report| {
+        let (json, notices) = json_view(report, |_| unreachable!("no chain"));
+        assert_eq!(json["notices"], json!([miss, local]));
+        assert_eq!(notices, [miss, local]);
+    });
+}
+
+#[test]
 fn path_discloses_a_capped_count_with_the_exact_lower_bound() {
     let cap = walk::MAX_CHAINS_COUNTED;
     let source = format!("fn start() {{\n{}}}", "    target();\n".repeat(cap + 1));

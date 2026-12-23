@@ -1370,6 +1370,104 @@ fn a_typescript_call_names_the_exported_arrow_definition_in_its_file() {
     );
 }
 
+#[test]
+fn search_lists_the_local_function_range_and_prints_its_body_only_when_unique() {
+    let repo = SearchRepo::new();
+    let body = "  const target = () => {\n    return 42;\n  };\n";
+    repo.write(
+        "a.ts",
+        format!("function run() {{\n{body}  target();\n}}\n"),
+    );
+
+    let plain = repo.search(&["target"]);
+    assert_eq!(plain.code, 0, "{plain:?}");
+    assert_eq!(plain.lines()[0], "def a.ts:2-4: const target = () => {");
+    let def = repo.search(&["target", "--def"]);
+    assert_eq!(def.code, 0, "{def:?}");
+    assert!(
+        def.stdout.starts_with(&format!("def a.ts:2-4:\n{body}")),
+        "{def:?}"
+    );
+    assert!(def.stderr.is_empty(), "{def:?}");
+
+    repo.write("b.ts", "export function target() {}\n");
+    let plain = repo.search(&["target"]);
+    let clash = repo.search(&["target", "--def"]);
+    assert_eq!(clash.code, 0, "{clash:?}");
+    assert_eq!(clash.stdout, plain.stdout);
+    assert_eq!(
+        clash.stderr,
+        "skim search: --def prints no definition text: 2 definitions (needs exactly 1)\n"
+    );
+    assert!(
+        clash.lines().contains(&"a.ts:5: [run] (def 2) target();"),
+        "{clash:?}"
+    );
+    assert!(clash.stdout.contains("note: 2 definitions of target; call lines assigned to the one definition in their file: 1; call lines not split by definition: 0"));
+}
+
+#[test]
+fn search_escapes_a_control_character_in_a_local_function_name() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.js",
+        "function run() {\n  const hel\x7Fper = () => {};\n}\n",
+    );
+
+    let run = repo.search(&["-F", "hel\x7Fper"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        run.lines()[0],
+        r"def a.js:2-2: const hel\x7Fper = () => {};"
+    );
+    assert!(!run.stdout.contains('\x7F'), "{run:?}");
+}
+
+#[test]
+fn search_keeps_the_outer_holder_of_calls_inside_local_function_variables() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        concat!(
+            "function outer() {\n",
+            "  const named = () => target();\n",
+            "}\n",
+            "test(() => {\n",
+            "  const unnamed = () => target();\n",
+            "});\n",
+        ),
+    );
+
+    let run = repo.search(&["target"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.lines()
+            .contains(&"a.ts:2: [outer] const named = () => target();"),
+        "{run:?}"
+    );
+    assert!(
+        run.lines()
+            .contains(&"a.ts:5: [top] const unnamed = () => target();"),
+        "{run:?}"
+    );
+    let run = repo.search(&["target", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let json = json_of(&run);
+    let [inside, callback] = json["files"][0]["occurrences"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("expected two calls: {json}");
+    };
+    assert_eq!(inside["line"], 2);
+    assert_eq!(inside["role"], "call");
+    assert_eq!(inside["holder"], "outer");
+    assert_eq!(callback["line"], 5);
+    assert_eq!(callback["role"], "call");
+    assert_eq!(callback.get("holder"), Some(&Value::Null));
+}
+
 /// One file per language, each with a definition that spans several lines.
 const SYMBOL_FIXTURES: [(&str, &str, &str); 6] = [
     (

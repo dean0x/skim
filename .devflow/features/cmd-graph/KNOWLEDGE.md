@@ -73,8 +73,8 @@ It checks `TaskResult` field types against an allow-list of `Name`, `Reason`, in
 - The build borrows the `SeedSet`. The shared `walk_layers` takes it by move and returns it in `Walk`.
   The seed constructor returns a usage error if the name exceeds the byte limit. It does not return an empty set.
   Completeness reads the seeds first, even if no key exists. The report reads the same seeds.
-- `assigned` adds the same-file definition line if the unique declaration and shared shape and import rules permit it (cmd-search KB-INV-5).
-  Every other edge is `name_only`. A link between files never resolves an import or a type.
+- `assigned` adds the same-file definition line if the unique declaration and shared shape, import and block rules permit it (cmd-search KB-INV-5).
+  If the declaration has `scope`, the callee must lie inside it. Every other edge is `name_only`. A link between files never resolves an import or a type.
 - In NAME mode, each seed name starts all matching family and namespace keys, even keys with only hidden long-holder edges.
   PATH mode starts only eligible keys (see Impact PATH).
   Only a callable holder can start the next hop, with a function key in the same family. A container or file-scope edge is terminal.
@@ -99,16 +99,16 @@ The parser refuses unknown flags and out-of-range numbers; it does not clamp the
 
 `callers` walks one hop by default. `--depth` accepts 1 to `MAX_DEPTH` (3).
 `--limit` accepts 1 to search's `MAX_LIMIT` (1,000,000), with a default of 100. `--offset` accepts 0 to `u32::MAX`.
-After hop 1, a local assignment must match a callable holder from the preceding hop in that file. The renderer orders each hop by assigned edges first, then path, line, column and key.
+After hop 1, a local assignment must match a callable holder from the preceding hop in that file. A function variable inside a block is a call target, not a holder. Its calls show under an enclosing named function or container, or at file scope if neither holds them. The renderer orders each hop by assigned edges first, then path, line, column and key.
 The page spans the hops. JSON `nodes` lists only holders on the page; `hops` and `bounds` account for the rest.
 An offset can leave an empty page after a successful walk. The exit code depends on the unpaged result.
 
 ### Impact NAME
 
 `impact NAME` uses the callers depth and page rules. It starts in every family and namespace that has a matching key.
-Hop 1 gives a call, reference or import for each non-definition use. Two symbols with the same name both count.
+Hop 1 gives a call, reference or import for each non-definition use. A function variable's declared name is not a reference. Two symbols with the same name both count.
 Hop 2 and later use the callers walk from the callable holders in the preceding hop. These keys stay in the same family.
-File scope, variable initializers and class or struct bodies stop the walk. A file-scope use has `holder: null`.
+File scope and non-callable holders stop the walk. A file-scope use has `holder: null`.
 If a holder is not callable, the JSON holder has `callable: false`. A ref or import has `definition: null`.
 
 The text groups rows by hop and path, then lists assigned rows first, then sorts by line and byte column.
@@ -126,7 +126,7 @@ Use `--` before a PATH that starts with a dash. A subfolder `--root` limits the 
 Barrel re-exports, anonymous default exports and members do not supply seeds. Use `impact NAME` for a member.
 PATH impact does not list the files that import PATH.
 Two symbols with the same name both count. Skim does not resolve imports or types.
-Only callable holders start the next hop. The walk stops at file scope, variable initializers and class or struct bodies.
+Only callable holders start the next hop. The walk stops at file scope or at a non-callable holder, such as a class or struct body.
 
 **Lookup.** `GraphSource::target` checks `MAX_TARGET_PATH_BYTES`, then refuses control characters and invalid path components.
 It searches the listed code and non-code paths. It requires an exact byte match after the initial `./` strip.
@@ -178,6 +178,7 @@ The `--depth`, `--limit` and `--offset` flags each exit 2 for `path`. It uses `M
 The walk starts at all keys for B. It stops after the first full layer that contains a visible holder named A in that family's walk.
 The selected chain runs from A to B. Its hop numbers still refer to the distance from B, so they decrease in `chain`.
 The walk does not cross families. Each intermediate holder must be callable.
+A function variable inside a block cannot start a chain as a holder. If no chain exists and A has such a definition, exit 1 and report the local count out of all callable definitions of A. The notice explains the holder rule. It appears on stderr and in JSON `notices`, even if `complete` is false.
 
 If several shortest chains exist, compare their `(path, line)` sequences from A. Select the first sequence, then use walk order if the sequences match.
 The chain is `name_only` if any hop is `name_only`. A hop to a holder in another file cannot use a local definition of that name. The result does not prove the calls resolve at run time.

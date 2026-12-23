@@ -271,6 +271,8 @@ OPERATIONS:
     impact NAME   List calls, references and imports of NAME.
     path A B      Find one shortest call chain within {MAX_DEPTH} hops. A and B must differ.
                   Ties go to the first sequence of (path, line) pairs from A. Skim counts up to {MAX_CHAINS_COUNTED} shortest chains in total.
+                  Calls in the value of a function variable inside a block show under the function or class that holds them, never under the variable, or at file scope.
+                  If no chain starts at A and A has a function variable inside a block, Skim prints a notice.
     cycles        List static import cycles in TypeScript, JavaScript and Python.
 
 FLAGS (--depth, --limit and --offset apply only to callers and impact):
@@ -303,7 +305,7 @@ IMPACT:
     PATH impact does not list the files that import PATH.
     Two symbols with the same name both count.
     Only callable holders start the next hop.
-    The walk stops at file scope, variable initializers and class or struct bodies.
+    The walk stops at file scope or at a non-callable holder, such as a class or struct body.
     Use rows omit self, this, crate and predefined types.
     Use caps drop references and imports, not calls. Later files can use any allowance that remains.
     At walk bounds, hop-one calls take priority over references and imports. Page order does not change.

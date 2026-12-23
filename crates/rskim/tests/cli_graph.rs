@@ -865,6 +865,159 @@ fn assigned_edges_agree_with_search_on_separate_lines() {
 }
 
 #[test]
+fn callers_only_assign_calls_inside_the_nested_functions_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function run() {\n  function target() {}\n  target();\n}\nfunction outside() { target(); }\n",
+    );
+    let page = repo.graph(&["callers", "target", "--json"]).json(0);
+    let sites: Vec<_> = page["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                &edge["line"],
+                &edge["kind"],
+                &edge["def_line"],
+                &edge["holder"]["name"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            (&json!(3), &json!("assigned"), &json!(2), &json!("run")),
+            (
+                &json!(5),
+                &json!("name_only"),
+                &Value::Null,
+                &json!("outside")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn callers_only_assign_the_call_between_the_block_bounds() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "ping();\nfunction outer(a = ping()) {\n  const ping = () => {};\n  ping();\n}ping();\n",
+    );
+    repo.write("b.ts", "function ping() {}\n");
+
+    let graph = repo.graph(&["callers", "ping", "--json"]).json(0);
+    let mut sites: Vec<_> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["line"].as_u64().unwrap(),
+                edge["kind"].as_str().unwrap(),
+                edge["def_line"].as_u64(),
+            )
+        })
+        .collect();
+    sites.sort_unstable();
+    assert_eq!(
+        sites,
+        [
+            (1, "name_only", None),
+            (2, "name_only", None),
+            (4, "assigned", Some(3)),
+            (5, "name_only", None),
+        ]
+    );
+}
+
+#[test]
+fn callers_and_search_assign_the_same_local_definition_line() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function run() {\n  const target = () => {};\n  target();\n}\n",
+    );
+    repo.write("b.ts", "export function target() {}\n");
+
+    let graph = repo.graph(&["callers", "target", "--json"]).json(0);
+    assert_eq!(graph["query"]["definitions"], 2);
+    let [edge] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected one call: {graph}");
+    };
+    assert_eq!(edge["line"], 3);
+    assert_eq!(edge["kind"], "assigned");
+    assert_eq!(edge["def_line"], 2);
+    let search = repo.search(&["target", "--json"]).json(0);
+    assert_eq!(search["definitions"]["count"], 2);
+    let call = search["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|file| file["occurrences"].as_array().unwrap())
+        .find(|site| site["role"] == "call")
+        .expect("search call");
+    assert_eq!(call["def_line"], edge["def_line"]);
+
+    repo.write(
+        "a.ts",
+        "function run() {\n  const target = () => {};\n  target();\n}\nimport { target } from './b';\n",
+    );
+    let graph = repo.graph(&["callers", "target", "--json"]).json(0);
+    let [edge] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected one call: {graph}");
+    };
+    assert_eq!(edge["line"], 3);
+    assert_eq!(edge["kind"], "name_only");
+    assert_eq!(edge.get("def_line"), Some(&Value::Null));
+    let search = repo.search(&["target"]);
+    assert_eq!(search.code, 0, "{search:?}");
+    assert!(search.lines().contains(&"a.ts:3: [run] target();"));
+    assert!(search.stdout.contains("calls are not split by definition"));
+}
+
+#[test]
+fn callers_keep_the_outer_holder_of_calls_inside_local_function_variables() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        concat!(
+            "function outer() {\n",
+            "  const named = () => target();\n",
+            "}\n",
+            "test(() => {\n",
+            "  const unnamed = () => target();\n",
+            "});\n",
+        ),
+    );
+
+    repo.write("target.ts", "export function target() {}\n");
+    let holder = json!({"name":"outer", "first_line":1, "callable":true});
+    for args in [
+        ["callers", "target", "--json"],
+        ["impact", "target", "--json"],
+        ["impact", "target.ts", "--json"],
+    ] {
+        let graph = repo.graph(&args).json(0);
+        let [inside, callback] = graph["edges"].as_array().unwrap().as_slice() else {
+            panic!("expected two calls: {graph}");
+        };
+        assert_eq!(inside["line"], 2);
+        assert_eq!(inside["holder"], holder);
+        assert_eq!(callback["line"], 5);
+        assert_eq!(callback.get("holder"), Some(&Value::Null));
+    }
+    let path = repo.graph(&["path", "outer", "target", "--json"]).json(0);
+    let [hop] = path["chain"].as_array().unwrap().as_slice() else {
+        panic!("expected a direct call: {path}");
+    };
+    assert_eq!(hop["line"], 2);
+    assert_eq!(hop["holder"], holder);
+}
+
+#[test]
 fn mixed_call_shapes_keep_separate_edges_on_one_line() {
     let repo = SearchRepo::new();
     repo.write(
@@ -1029,6 +1182,8 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "callers NAME  List calls of NAME.",
         "path A B",
         "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
+        "Calls in the value of a function variable inside a block show under the function or class that holds them, never under the variable, or at file scope.",
+        "If no chain starts at A and A has a function variable inside a block, Skim prints a notice.",
         "--depth N     Walk 1 to 3 hops (default 1).",
         "--limit N     List 1 to 1000000 edges (default 100).",
         "--offset N    Skip 0 to 4294967295 edges (default 0).",
@@ -1037,6 +1192,7 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "-h, --help",
         "--            End flags.",
         "A call between files is name_only.",
+        "The walk stops at file scope or at a non-callable holder, such as a class or struct body.",
         "Skim includes tracked hidden and secret-bearing files. Their lines can print.",
         "A re-read checks at most 8192 overlap candidates per file.",
         "Above that bound, Skim counts the file as a match and reports the file count.",
@@ -1231,6 +1387,37 @@ fn path_prints_the_first_shortest_chain_in_caller_to_target_order() {
 }
 
 #[test]
+fn a_file_level_and_local_function_with_one_name_leave_the_chain_name_only() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function leaf() {}\nfunction mid() { leaf(); }\nfunction user() {\n  const mid = () => {};\n  mid();\n}\n",
+    );
+
+    let search = repo.search(&["mid"]);
+    assert_eq!(search.code, 0, "{search:?}");
+    assert!(
+        search.lines().contains(&"a.ts:5: [user] mid();"),
+        "{search:?}"
+    );
+    assert!(
+        search
+            .stdout
+            .contains("note: 2 definitions of mid; calls are not split by definition")
+    );
+    let graph = repo.graph(&["path", "user", "leaf", "--json"]).json(0);
+    let [first, last] = graph["chain"].as_array().unwrap().as_slice() else {
+        panic!("expected two hops: {graph}");
+    };
+    assert_eq!(graph["chain_name_only"], true);
+    assert_eq!(first["callee"], "mid");
+    assert_eq!(first["line"], 5);
+    assert_eq!(first["kind"], "name_only");
+    assert_eq!(first.get("def_line"), Some(&Value::Null));
+    assert_eq!(last["callee"], "leaf");
+}
+
+#[test]
 fn a_cross_file_path_join_does_not_claim_an_unrelated_local_definition() {
     let repo = SearchRepo::new();
     repo.write("a.rs", "fn bridge() {}\nfn start() { bridge(); }\n");
@@ -1339,6 +1526,163 @@ fn path_finds_three_hops_but_reports_a_complete_miss_at_four() {
     assert_eq!(value["nodes"], json!([]));
     assert_eq!(value["hops"].as_array().unwrap().len(), 3);
     assert_eq!(value["notices"], json!([note]));
+}
+
+#[test]
+fn path_explains_a_local_function_miss_with_or_without_complete_coverage() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function target() {}\nfunction outer() { const helper = () => target(); }\n",
+    );
+    for complete in [true, false] {
+        if !complete {
+            repo.write("cut.rs", format!("// target\n// {}\n", "x".repeat(1 << 20)));
+        }
+        for (total, source) in [(1, "const helper = 1;\n"), (2, "function helper() {}\n")] {
+            repo.write("b.ts", source);
+            let local = format!(
+                "1 of {total} definitions of \"helper\" is a function variable inside a block; its calls show under the function or class around it, or at file scope"
+            );
+            let unit = if total == 1 {
+                "definition"
+            } else {
+                "definitions"
+            };
+            let miss = if complete {
+                format!(
+                    "no chain from \"helper\" to \"target\" within 3 hops in 2 parsed files ({total} {unit} and 1 definition)"
+                )
+            } else {
+                "coverage: complete false; parse_cap: 1 file, 1 matched — use --root to narrow the graph"
+                    .into()
+            };
+            let text = repo.graph(&["path", "helper", "target"]);
+            assert_eq!(text.code, 1, "{text:?}");
+            assert_eq!(text.stdout, format!("complete: {complete}\n"));
+            assert_eq!(
+                text.stderr,
+                format!("skim graph: {miss}\nskim graph: {local}\n")
+            );
+
+            let run = repo.graph(&["path", "helper", "target", "--json"]);
+            let value = run.json(1);
+            assert_eq!(run.stderr, text.stderr);
+            assert_eq!(value["complete"], complete);
+            assert_eq!(value["chain"], json!([]));
+            assert_eq!(value["notices"], json!([miss, local]));
+            assert_eq!(
+                value["query"],
+                json!({
+                    "from": "helper", "to": "target", "max_depth": 3,
+                    "from_definitions": total, "to_definitions": 1,
+                })
+            );
+            let mut keys: Vec<_> = value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "bounds",
+                    "chain",
+                    "chain_name_only",
+                    "complete",
+                    "cost",
+                    "duration_ms",
+                    "hops",
+                    "left_out",
+                    "nodes",
+                    "notices",
+                    "op",
+                    "other_chains",
+                    "other_chains_capped",
+                    "parse",
+                    "query",
+                    "version",
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn path_counts_block_function_variables_in_misses() {
+    let repo = SearchRepo::new();
+    for (source, total, unit) in [
+        (
+            "function target() {}\nfunction o3() { function helper() { return 1; } helper(); }\nfunction o4() { const helper = () => target(); helper(); }\n",
+            2,
+            "definitions",
+        ),
+        (
+            "namespace N {\n  export const helper = () => { target(); };\n}\nN.helper();\nfunction target() {}\n",
+            1,
+            "definition",
+        ),
+    ] {
+        repo.write("a.ts", source);
+        let miss = format!(
+            "no chain from \"helper\" to \"target\" within 3 hops in 1 parsed file ({total} {unit} and 1 definition)"
+        );
+        let notice = format!(
+            "1 of {total} definitions of \"helper\" is a function variable inside a block; its calls show under the function or class around it, or at file scope"
+        );
+        let text = repo.graph(&["path", "helper", "target"]);
+        assert_eq!(text.code, 1, "{source}");
+        assert_eq!(
+            text.stderr,
+            format!("skim graph: {miss}\nskim graph: {notice}\n")
+        );
+        let value = repo.graph(&["path", "helper", "target", "--json"]).json(1);
+        assert_eq!(value["notices"], json!([miss, notice]));
+    }
+}
+
+#[test]
+fn path_explains_a_local_function_miss_in_a_class_static_block() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function target() {}\nfunction helper() {}\nclass Enclosure {\n  static {\n    const helper = () => target();\n  }\n}\n",
+    );
+    for run in [repo.search(&["target"]), repo.graph(&["callers", "target"])] {
+        assert_eq!(run.code, 0, "{run:?}");
+        assert!(run.stdout.contains("a.ts:5: [Enclosure]"), "{run:?}");
+    }
+    let path = repo.graph(&["path", "helper", "target"]);
+    assert_eq!(path.code, 1, "{path:?}");
+    let notice = "skim graph: 1 of 2 definitions of \"helper\" is a function variable inside a block; its calls show under the function or class around it, or at file scope";
+    assert!(path.stderr.lines().any(|line| line == notice), "{path:?}");
+}
+
+#[test]
+fn path_omits_the_local_notice_for_a_chain_or_a_file_level_miss() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function target() {}\nfunction start() { target(); }\nconst solo = () => {};\nfunction outer() { const start = () => {}; }\n",
+    );
+    let miss = "no chain from \"solo\" to \"target\" within 3 hops in 1 parsed file (1 definition and 1 definition)";
+    for (from, code, hops, notices) in [("start", 0, 1, &[][..]), ("solo", 1, 0, &[miss][..])] {
+        let stderr: String = notices
+            .iter()
+            .map(|note| format!("skim graph: {note}\n"))
+            .collect();
+        let text = repo.graph(&["path", from, "target"]);
+        assert_eq!(text.code, code, "{text:?}");
+        assert_eq!(text.stderr, stderr);
+
+        let run = repo.graph(&["path", from, "target", "--json"]);
+        let value = run.json(code);
+        assert_eq!(run.stderr, stderr);
+        assert_eq!(value["chain"].as_array().unwrap().len(), hops);
+        assert_eq!(value["notices"], json!(notices));
+    }
 }
 
 #[test]
@@ -1618,6 +1962,26 @@ fn a_closed_stderr_pipe_preserves_the_exit_and_the_incomplete_answer() {
         assert_eq!(closed.status.code(), Some(open.code), "{closed:?}");
         assert_eq!(closed.stdout, open.stdout.as_bytes());
     }
+}
+
+#[test]
+fn impact_counts_a_local_definition_and_lists_only_its_uses() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "function outer() {\n  const target = () => {};\n  const alias = target;\n  target();\n}\n",
+    );
+
+    let graph = repo.graph(&["impact", "target", "--json"]).json(0);
+    assert_eq!(graph["query"]["definitions"], 1);
+    let [call, reference] = graph["edges"].as_array().unwrap().as_slice() else {
+        panic!("expected two uses: {graph}");
+    };
+    assert_eq!(call["line"], 4);
+    assert_eq!(call["role"], "call");
+    assert_eq!(reference["line"], 3);
+    assert_eq!(reference["role"], "ref");
+    assert_eq!(graph["files"][0]["ref"], 1);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "golden_sha256": "35765ed8bafb913e4e25a84dc56c0e30fee2a0f8cf2ec853b90a1d3300dd79f1",
+  "golden_sha256": "61756510fee1c177ddbf436c0fec9b8f7796b54760113e26409038f2bbadb320",
   "corpora": {
     "flask": {
       "commit": "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392",
@@ -2084,7 +2084,7 @@
     },
     "zod": {
       "commit": "bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5",
-      "golden_sha256": "84b42b17387183a4dd20eea193139f78c05c4cec55aaf1184613553eb0bbd063",
+      "golden_sha256": "53996af76cac604c1e7a20c14e7522da582c4206b0983b02ca4100e10ed6d779",
       "hard": {
         "zod-C01": {
           "lexical.precision": "pass",
@@ -2145,6 +2145,13 @@
           "results.unique_paths": "pass"
         },
         "zod-D01": {
+          "clash.calls_recall": "pass",
+          "clash.def_count": "pass",
+          "clash.defs_complete": "pass",
+          "clash.split_right": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-D02": {
           "clash.calls_recall": "pass",
           "clash.def_count": "pass",
           "clash.defs_complete": "pass",
@@ -2630,6 +2637,9 @@
         "zod-U10": {
           "lookup.def_text": "pass"
         },
+        "zod-U11": {
+          "lookup.def_text": "pass"
+        },
         "zod-X01": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
@@ -2711,7 +2721,7 @@
         "bytes.rg_text_p90": 26252.0,
         "bytes.text_median": 1213.0,
         "bytes.text_p90": 3529.0,
-        "clash.split_assigned": 6.0,
+        "clash.split_assigned": 9.0,
         "concept.p10": 0.8,
         "concept.p10.baseline_alpha": 0.5875,
         "concept.p10.baseline_count": 0.825,
@@ -2760,14 +2770,14 @@
     "bytes.rg_text_p90": 17802.0,
     "bytes.text_median": 1198.0,
     "bytes.text_p90": 3534.0,
-    "clash.split_assigned": 10.0,
+    "clash.split_assigned": 13.0,
     "concept.p10": 0.767,
     "concept.p10.baseline_alpha": 0.6876,
     "concept.p10.baseline_count": 0.8405,
     "concept.p5": 0.8294,
     "concept.p5.baseline_alpha": 0.6765,
     "concept.p5.baseline_count": 0.8941,
-    "cost.bytes_parsed_median": 399340.0,
+    "cost.bytes_parsed_median": 396084.0,
     "cost.bytes_read_median": 3110670.0,
     "cost.cycles_bytes_parsed": 45274.0,
     "cost.cycles_files_parsed": 19.0,

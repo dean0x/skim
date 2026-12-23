@@ -396,7 +396,8 @@ REPOSITORY MAP:
     Up to 12 symbol rows per file show kind name:line in source order.
     Lines start at 1. A +N more line counts extra names from the scan.
     Rust and Go show functions, methods and named types, not fields or constants.
-    TypeScript and JavaScript also show top-level const names, not local variables.
+    TypeScript and JavaScript also show top-level const names.
+    Local variables stay out even if they hold a function.
     Python shows classes, methods and functions. Other grammars show named
     functions, types and containers. JSON, YAML and TOML have no symbol rows.
     The cl100k budget covers the header, warnings, whole file blocks and trailer.

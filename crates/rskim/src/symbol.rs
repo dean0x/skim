@@ -509,6 +509,7 @@ fn norm(p: &Point) -> i32 {
             last_row: 0,
             container: None,
             byte_range: 0..1,
+            scope: None,
         };
         let decls = [decl("sales.orders"), decl("orders")];
         let found = select(&decls, "sales.orders");
@@ -813,6 +814,7 @@ fn f() {} fn f() {
                 last_row: 0,
                 container: None,
                 byte_range: 0..1,
+                scope: None,
             }],
             truncated: false,
         };

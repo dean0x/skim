@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn typescript_keeps_top_level_const_but_not_local_const() {
-        let ts = "const visible = 6;\nfunction greet(name = 'default') { const local = 1; }\n";
+        let ts = "const visible = 6;\nfunction greet(name = 'default') { const local = 1; const helper = () => name; }\n";
         assert_eq!(
             read("greet.ts", ts).rows,
             [
@@ -202,6 +202,20 @@ mod tests {
                 row("function_declaration", "greet", 2),
             ]
         );
+    }
+
+    #[test]
+    fn local_functions_use_no_symbol_slots_and_do_not_count_as_more() {
+        let mut source = String::from("run(() => {\n");
+        for i in 0..13 {
+            source.push_str(&format!("  const local{i} = () => {{}};\n"));
+        }
+        source.push_str("});\nexport function visible() {}\n");
+
+        let found = read("greet.ts", &source);
+        assert_eq!(found.rows, [row("function_declaration", "visible", 16)]);
+        assert_eq!(found.more, 0);
+        assert_eq!(found.reason, None);
     }
 
     #[test]
@@ -243,6 +257,7 @@ mod tests {
             first_row: 0,
             last_row: 0,
             byte_range: 0..6,
+            scope: None,
         };
         assert_eq!(
             symbol_row(&declaration),

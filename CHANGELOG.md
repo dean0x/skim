@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `skim search NAME`, `skim search NAME --def` and `skim FILE --symbol NAME` find function variables inside blocks in TypeScript, TSX and JavaScript.
+- For calls inside the block, `skim search` and `skim graph callers` can show a function variable's definition line. The file must have one definition of the name. Search requires two or more definitions across all files.
+- If `skim graph path` finds no chain and the start name has function variable definitions inside blocks, it reports their count. The notice says their calls show under the function or class around them, or at file scope.
+
+### Changed
+
+- Search is faster in files with many local functions.
+- A name that had one definition can now have two, so `--def` does not print the body. If the definitions are in different files, use `-g FILE` to select one.
+- `skim graph impact` does not list the declared name of a function variable inside a block as a reference.
+- Search and graph do not mark a call with a nested `function` definition if the call lies outside that definition's block in TypeScript, TSX or JavaScript.
+- `rskim-core` adds the public field `Declaration.scope`. Add `scope` to `Declaration` struct literals. `declarations()` now also returns function variables inside blocks in TypeScript, TSX and JavaScript.
+
 ## [3.11.0] - 2026-12-22
 
 This release has updated git and TLS libraries. Your commands give the same results, and a damaged git index now gives a clear error in place of a crash.

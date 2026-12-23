@@ -28,10 +28,11 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use rskim_core::{
     AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
-    scan_top_level_declarations,
+    is_function_variable, scan_top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
 
@@ -193,6 +194,8 @@ pub(super) struct LineHit {
     pub(super) holder: Option<Holder>,
     /// For a `def`: the 1-based first and last line of the declaration.
     pub(super) def_lines: Option<(u32, u32)>,
+    /// Whether the definition has a block scope.
+    pub(super) def_scoped: bool,
 }
 
 /// The labels of one file, or the reason it has none.
@@ -227,6 +230,12 @@ pub(super) struct SingleDef<'a> {
     pub(super) name: &'a str,
     pub(super) line: u32,
     pub(super) is_method: bool,
+    pub(super) scope: Option<&'a Range<usize>>,
+}
+
+/// A scoped declaration can only mark a call inside its block.
+pub(crate) fn scope_holds(scope: Option<&Range<usize>>, byte: usize) -> bool {
+    scope.is_none_or(|range| range.contains(&byte))
 }
 
 /// Count and byte bounds for name evidence from one labelled file.
@@ -392,7 +401,84 @@ enum Parts {
         /// `(start, end)` of each declared name, to its index in `decls`.
         names: HashMap<(usize, usize), usize>,
         fields: Vec<(Range<usize>, SearchField)>,
+        /// The import ranges of the file, collected in one walk on first use.
+        imports: OnceLock<Vec<Range<usize>>>,
+        /// The holder segments of the file, collected on first use.
+        holders: OnceLock<HolderIndex>,
     },
+}
+
+#[derive(Default)]
+struct HolderIndex {
+    /// At each start byte, the index in `decls` of the active holder, if any.
+    segments: Vec<(usize, Option<usize>)>,
+}
+
+impl HolderIndex {
+    /// Sweep the disjoint or nested declaration ranges in source order. Each
+    /// holder goes on and off the stack once. The last declaration wins at
+    /// equal starts, even if its range equals that of another holder.
+    fn new(decls: &[Declaration]) -> Self {
+        let mut index = Self::default();
+        let mut open = Vec::new();
+        #[cfg(test)]
+        HOLDER_WORK.with(|work| {
+            let (builds, visits, steps) = work.get();
+            work.set((builds + 1, visits, steps));
+        });
+        for (i, decl) in decls.iter().enumerate() {
+            #[cfg(test)]
+            HOLDER_WORK.with(|work| {
+                let (builds, visits, steps) = work.get();
+                work.set((builds, visits + 1, steps));
+            });
+            let range = &decl.byte_range;
+            if range.is_empty() || !decl.holds_bytes() {
+                continue;
+            }
+            index.close_through(&mut open, range.start);
+            debug_assert!(open.last().is_none_or(|&(end, _)| range.end <= end));
+            open.push((range.end, i));
+            index.set_at(range.start, Some(i));
+        }
+        index.close_through(&mut open, usize::MAX);
+        index
+    }
+
+    fn close_through(&mut self, open: &mut Vec<(usize, usize)>, byte: usize) {
+        for _ in 0..open.len() {
+            let Some((end, _)) = open.pop_if(|entry| entry.0 <= byte) else {
+                break;
+            };
+            self.set_at(end, open.last().map(|&(_, i)| i));
+        }
+    }
+
+    fn set_at(&mut self, start: usize, holder: Option<usize>) {
+        // A boundary can close several holders and open another. Keep only
+        // the final holder at the byte because all ranges are half-open.
+        if let Some((last_start, last_holder)) = self.segments.last_mut()
+            && *last_start == start
+        {
+            *last_holder = holder;
+        } else {
+            debug_assert!(self.segments.last().is_none_or(|&(byte, _)| byte < start));
+            self.segments.push((start, holder));
+        }
+    }
+
+    /// One binary search finds the last boundary at or before `byte`.
+    fn at(&self, byte: usize) -> Option<usize> {
+        let next = self.segments.partition_point(|&(start, _)| {
+            #[cfg(test)]
+            HOLDER_WORK.with(|work| {
+                let (builds, visits, steps) = work.get();
+                work.set((builds, visits, steps + 1));
+            });
+            start <= byte
+        });
+        self.segments.get(next.checked_sub(1)?)?.1
+    }
 }
 
 pub(in crate::cmd) struct SeedDecls {
@@ -552,6 +638,8 @@ impl Labels {
                 decls: scan.decls,
                 names,
                 fields,
+                imports: OnceLock::new(),
+                holders: OnceLock::new(),
             },
         })
     }
@@ -615,7 +703,8 @@ impl Labels {
         result
     }
 
-    /// Read callable declarations from the complete declaration scan.
+    /// Read callable declarations that can hold bytes from the complete scan.
+    /// Function variables inside blocks cannot be link targets or consume the quota.
     /// Byte and site cuts are separate; a long name consumes no site quota.
     pub(super) fn word_declarations(
         &self,
@@ -630,7 +719,7 @@ impl Labels {
             return result;
         };
         for decl in decls {
-            if !callable_kind(decl, *lang, tree) || !test(&decl.name) {
+            if !decl.holds_bytes() || !callable_kind(decl, *lang, tree) || !test(&decl.name) {
                 continue;
             }
             if decl.name.len() > cap.bytes {
@@ -723,6 +812,7 @@ impl Labels {
             name: &decl.name,
             line: row_to_line(node_at(tree, decl.name_bytes.start)?.start_position().row),
             is_method: is_method(decl, *lang, tree),
+            scope: decl.scope.as_ref(),
         })
     }
 
@@ -741,19 +831,23 @@ impl Labels {
                 tree,
                 names,
                 fields,
+                imports,
                 ..
             } => {
                 if names.contains_key(&(range.start, range.end)) {
                     return Role::Def;
                 }
-                let node = node_at(tree, range.start);
-                if node.is_some_and(|n| is_identifier(n) && is_callee(n, *lang)) {
+                let byte = range.start;
+                let identifier = node_at(tree, byte).filter(|&node| is_identifier(node));
+                if identifier.is_some_and(|node| is_callee(node, *lang)) {
                     return Role::Call;
                 }
-                match field_at(fields, range.start) {
+                match field_at(fields, byte) {
                     SearchField::Comment => Role::Comment,
                     SearchField::StringLiteral => Role::StringLit,
-                    _ if node.is_some_and(|n| is_identifier(n) && below_import(n, *lang)) => {
+                    _ if identifier.is_some()
+                        && import_at(imports.get_or_init(|| import_ranges(tree, *lang)), byte) =>
+                    {
                         Role::Import
                     }
                     _ => Role::Ref,
@@ -764,10 +858,11 @@ impl Labels {
 
     /// The innermost function or container that holds `byte`.
     pub(super) fn holder(&self, byte: usize) -> Option<Holder> {
-        let Parts::Code { decls, .. } = &self.parts else {
+        let Parts::Code { decls, holders, .. } = &self.parts else {
             return None;
         };
-        let decl = enclosing_declaration(decls, byte)?;
+        let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
+        let decl = &decls[index];
         Some(Holder {
             name: decl.name.clone(),
             first_line: row_to_line(decl.first_row),
@@ -775,14 +870,13 @@ impl Labels {
         })
     }
 
-    /// The 1-based first and last line of the declaration whose name is
-    /// exactly `range`.
-    pub(super) fn def_lines(&self, range: &Range<usize>) -> Option<(u32, u32)> {
+    /// Look up the declaration whose name is exactly `range`. Use the same
+    /// declaration for the line range and the quota priority.
+    fn definition_at(&self, range: &Range<usize>) -> Option<&Declaration> {
         let Parts::Code { decls, names, .. } = &self.parts else {
             return None;
         };
-        let decl = decls.get(*names.get(&(range.start, range.end))?)?;
-        Some((row_to_line(decl.first_row), row_to_line(decl.last_row)))
+        decls.get(*names.get(&(range.start, range.end))?)
     }
 }
 
@@ -1603,11 +1697,11 @@ impl Labelling {
         }
         let (role, range) = best?;
         let absolute = line_start + range.start..line_start + range.end;
-        let (holder, def_lines) = match self {
+        let (holder, def) = match self {
             Labelling::Labelled(labels) if role != Role::Partial => (
                 labels.holder(absolute.start),
                 (role == Role::Def)
-                    .then(|| labels.def_lines(&absolute))
+                    .then(|| labels.definition_at(&absolute))
                     .flatten(),
             ),
             _ => (None, None),
@@ -1616,7 +1710,8 @@ impl Labelling {
             role,
             column: range.start,
             holder,
-            def_lines,
+            def_lines: def.map(|d| (row_to_line(d.first_row), row_to_line(d.last_row))),
+            def_scoped: def.is_some_and(|d| d.scope.is_some()),
         })
     }
 }
@@ -1852,7 +1947,7 @@ fn declaration_node<'a>(decl: &Declaration, tree: &'a Tree) -> Option<Node<'a>> 
 }
 
 /// Callable subset of the declaration-kind tables in rskim-core/src/decl.rs.
-/// A variable declaration counts only when its value is a function expression.
+/// The declaration rule also decides which variable values are callable.
 fn callable_kind(decl: &Declaration, lang: Language, tree: &Tree) -> bool {
     match lang {
         Language::Rust => matches!(decl.kind, "function_item" | "function_signature_item"),
@@ -1861,14 +1956,7 @@ fn callable_kind(decl: &Declaration, lang: Language, tree: &Tree) -> bool {
             | "generator_function_declaration"
             | "function_signature"
             | "method_definition" => true,
-            "variable_declarator" => declaration_node(decl, tree)
-                .and_then(|n| n.child_by_field_name("value"))
-                .is_some_and(|n| {
-                    matches!(
-                        n.kind(),
-                        "arrow_function" | "function_expression" | "generator_function"
-                    )
-                }),
+            "variable_declarator" => declaration_node(decl, tree).is_some_and(is_function_variable),
             _ => false,
         },
         Language::Python => decl.kind == "function_definition",
@@ -1893,11 +1981,94 @@ fn is_method(decl: &Declaration, lang: Language, tree: &Tree) -> bool {
     }
 }
 
-/// Whether an ancestor of `node` (or `node`) is an import node of `lang`.
-fn below_import(node: Node<'_>, lang: Language) -> bool {
-    std::iter::successors(Some(node), |n| n.parent())
-        .take(MAX_IMPORT_HOPS)
-        .any(|n| is_import_node(n, lang))
+/// Whether `byte` lies in one of the sorted, disjoint import ranges.
+fn import_at(ranges: &[Range<usize>], byte: usize) -> bool {
+    let index = ranges.partition_point(|range| range.end <= byte);
+    ranges.get(index).is_some_and(|range| range.start <= byte)
+}
+
+struct ImportScope {
+    depth: usize,
+    end: usize,
+    included: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static IMPORT_WALK_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static HOLDER_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// Collect the import ranges of the file in one cursor walk.
+fn import_ranges(tree: &Tree, lang: Language) -> Vec<Range<usize>> {
+    if !matches!(
+        lang,
+        Language::Rust
+            | Language::Python
+            | Language::TypeScript
+            | Language::JavaScript
+            | Language::Go
+            | Language::Java
+            | Language::CSharp
+    ) {
+        return Vec::new();
+    }
+    // Labels::new admits only trees that fit these walk bounds.
+    let mut walk = AstWalkIter::new(tree.walk(), AstWalkConfig::default());
+    let ranges = collect_import_ranges(&mut walk, lang);
+    #[cfg(test)]
+    IMPORT_WALK_COUNTS.with(|counts| {
+        let (walks, nodes) = counts.get();
+        counts.set((walks + 1, nodes + walk.node_count() as usize));
+    });
+    ranges
+}
+
+/// Each scope starts at an import or at a subtree outside its import's limit.
+fn collect_import_ranges(walk: &mut AstWalkIter<'_>, lang: Language) -> Vec<Range<usize>> {
+    let mut scopes: Vec<ImportScope> = Vec::new();
+    let mut ranges = Vec::new();
+    let mut start = None;
+    let mut set_range = |byte, included| {
+        if included {
+            start = Some(byte);
+        } else if let Some(from) = start.take()
+            && from < byte
+        {
+            ranges.push(from..byte);
+        }
+    };
+    // The final empty item closes the scopes still open at the end of the file.
+    for item in walk.map(Some).chain([None]) {
+        let depth = item.as_ref().map_or(0, |item| item.depth as usize);
+        for _ in 0..scopes.len() {
+            let Some(scope) = scopes.pop_if(|scope| scope.depth >= depth) else {
+                break;
+            };
+            let included = scopes.last().is_some_and(|parent| parent.included);
+            if scope.included != included {
+                set_range(scope.end, included);
+            }
+        }
+        let Some(item) = item else { break };
+        let node = item.node;
+        let included = scopes.last().is_some_and(|scope| scope.included);
+        let is_import = is_import_node(node, lang);
+        let past_limit = scopes
+            .last()
+            .is_some_and(|scope| scope.included && depth - scope.depth >= MAX_IMPORT_HOPS);
+        if is_import || past_limit {
+            if is_import != included {
+                set_range(node.start_byte(), is_import);
+            }
+            scopes.push(ImportScope {
+                depth,
+                end: node.end_byte(),
+                included: is_import,
+            });
+        }
+    }
+    ranges
 }
 
 fn is_import_node(node: Node<'_>, lang: Language) -> bool {

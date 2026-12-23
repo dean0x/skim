@@ -6341,6 +6341,9 @@ fn test_heatmap_help_describes_the_map_budget_and_symbol_rows() {
         .stdout(predicate::str::contains("+N more"))
         .stdout(predicate::str::contains("top-level const names"))
         .stdout(predicate::str::contains(
+            "Local variables stay out even if they hold a function.",
+        ))
+        .stdout(predicate::str::contains(
             "JSON, YAML and TOML have no symbol rows",
         ));
 }

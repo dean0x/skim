@@ -6,8 +6,8 @@
 ; variable_declarator whose name is an identifier. (It has no
 ; function_signature, abstract_class_declaration, interface_declaration,
 ; type_alias_declaration or enum_declaration.) A variable_declarator is a
-; declaration only outside every statement_block, which a query cannot say;
-; its capture has its own name and the code checks the ancestors.
+; declaration outside every statement_block or when it has a direct function
+; value. The code checks the ancestors and the value of the captured declarator.
 ;
 ; Captures: @name, the declared identifier; @name.outside_block, the name of
 ; a variable_declarator.

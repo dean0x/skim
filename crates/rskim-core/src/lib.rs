@@ -47,7 +47,8 @@ pub use ast_walk::{
 };
 
 pub use decl::{
-    DeclScan, Declaration, declarations, enclosing_declaration, scan_top_level_declarations,
+    DeclScan, Declaration, declarations, enclosing_declaration, is_function_variable,
+    scan_top_level_declarations,
 };
 pub use markdown_section::markdown_sections;
 pub use parser::grammar_limits::MARKDOWN_NESTING_WHAT;

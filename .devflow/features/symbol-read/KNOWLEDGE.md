@@ -14,8 +14,8 @@ updated: 2026-11-29
 
 - **KB-INV-1** The cache key of a symbol read holds `symbol:<byte length>:<name>|` between the schema version and the path. With `--language`, `language:<canonical language>|` follows the symbol name segment. Whole-file reads and symbol reads without `--language` keep their keys. A default whole-file read adds `|char_budget:<limit>`; a typed mode and `--symbol` have no character budget. A schema change gives every read a new key. Schema 4 invalidated older entries because token cuts with line numbers keep their cut and marker. Schema 5 invalidates schema 4 entries because the transform modes parse a `.tsx` file with the TSX grammar. Schema 6 invalidates schema 5 entries because skim prints Markdown unchanged when its nesting estimate reaches the limit. Schema 7 skips schema 6 entries because tree-sitter-md 0.5.4 can change Markdown output.
 - **KB-INV-2** A successful symbol read prints its stderr notice on every run, warm or cold, because the reader sees part of the file. The notice is stored in the cache entry, and the read records no analytics row.
-- **KB-INV-3** A variable declared in a function body (TypeScript, JavaScript, Go) is a local and is not a declaration. A variable at the top level is a declaration.
-- **KB-INV-4** The search engine reuses `Declaration.name_bytes`, `enclosing_declaration`, `DeclScan.truncated` and `Parser::new_for_extension`. Keep their signatures and meaning. Search parses with plain `parse` and has no time bound.
+- **KB-INV-3** A function variable inside a block is a declaration in TypeScript, TSX and JavaScript. It must have one name and a direct function value. Other local variables stay out, as do Go locals. Top-level variable declarations follow the existing language rules.
+- **KB-INV-4** The search engine reuses `Declaration.name_bytes`, `DeclScan.truncated` and `Parser::new_for_extension`. Its holder index agrees with `enclosing_declaration`. Keep these signatures and their meaning. Search parses with plain `parse` and has no time bound.
 - **KB-INV-5** Keep Markdown sections out of `declarations`. Share the heading walk with the Markdown transform views, not the section ranges.
 - **KB-AP-1** Never treat a name that is missing from `DeclScan.decls` as absent from the file when `DeclScan.truncated` is true. The walk may not have reached it.
 - **KB-AP-2** Do not expect a declaration for a C or C++ function. Its name sits under the `declarator` field, the generic rule needs a `name` field, so the scan finds nothing.
@@ -34,9 +34,10 @@ No mode transform runs. The output is the lines `git show` would show for that r
 ### API
 
 - `declarations(&Tree, &str, Language) -> DeclScan`. It returns declarations in source order. An outer declaration comes before the declarations nested in it. A declaration whose name range lies outside `source` is dropped. A wrong source gives fewer results, not a wrong name.
-- `Declaration` fields: `name`, `kind` (the tree-sitter node kind), `name_bytes` (range of the name), `first_row`, `last_row` (0-based; a node that ends at column 0 of the next row does not count that row), `container` (name of the holding impl type, trait, module, struct, enum, class or interface; `None` at the top level and in a function body), `byte_range` (range of the whole declaration).
+- `Declaration` fields: `name`, `kind` (the tree-sitter node kind), `name_bytes` (range of the name), `first_row`, `last_row` (0-based; a node that ends at column 0 of the next row does not count that row), `container` (name of the holding impl type, trait, module, struct, enum, class or interface; `None` at the top level and in a function body), `byte_range` (range of the whole declaration), `scope` (the nearest enclosing block's byte range for a block-scoped function declaration or function variable in TypeScript, TSX or JavaScript; `None` otherwise).
+- A direct function declaration or signature in TypeScript `declare global`, with or without `export`, has `scope: None`. It is not a top-level seed.
 - `DeclScan { decls, truncated }`. `truncated` is true when the depth cap or the node cap cut the walk. The walk uses `AstWalkConfig::default()` (`DEFAULT_MAX_DEPTH`, `DEFAULT_MAX_NODES`). It walks one node past the node cap, so a tree of exactly the cap size is complete. Tests `declarations_above_the_node_cap_are_truncated`, `declarations_below_the_depth_cap_are_not_truncated` and the matching pair pin the edges.
-- `enclosing_declaration(&[Declaration], byte) -> Option<&Declaration>`. It returns the innermost function or container that holds the byte. `decls` must be in `declarations` order, because the function uses `partition_point` on `byte_range.start`. `byte_range` is half-open. The function skips `LEAF_KINDS` (constant, static, type alias, field, enum variant, const and var specs): the function or container around them holds the byte.
+- `enclosing_declaration(&[Declaration], byte) -> Option<&Declaration>`. It returns the innermost function or container that holds the byte. `decls` must be in `declarations` order, because the function uses `partition_point` on `byte_range.start`. `byte_range` is half-open. The function uses `Declaration::holds_bytes()`. It skips leaf kinds and function variables inside blocks. The named function or container around them can hold the byte.
 
 ### Kinds by language
 
@@ -50,9 +51,9 @@ No mode transform runs. The output is the lines `git show` would show for that r
 
 ### The local-variable rule
 
-The scan finds the nearest ancestor that is a container or a scope. A container gives `Placement::Member(name)`. A scope gives `Placement::Nested`. A nested declaration of kind `variable_declarator`, `var_spec` or `const_spec` is a local, so the scan drops it. Other nested declarations stay, with `container: None` (for example a Rust function in a function, a Python function in a function). A destructuring pattern (`const { a, b } = x`) has no single name, so it gives nothing.
+The scan finds the nearest ancestor that is a container or a scope. A container gives `Placement::Member(name)`. A scope gives `Placement::Nested(block)`, except for a direct function in TypeScript `declare global`, which gives `Placement::Member(None)`. The scan drops a nested `variable_declarator`, `var_spec` or `const_spec` unless it is a function variable inside a block. Other nested declarations stay, with `container: None`.
 
-Top-level `const f = () => {}` in TypeScript is a declaration. A Go `var` or `const` outside a function body is a declaration.
+`is_function_variable` tests the direct `value` for `arrow_function`, `function_expression` or `generator_function` in the TypeScript and JavaScript declaration rule. The test does not unwrap parentheses, `as`, `satisfies`, `!`, angle-bracket type assertions or call results. A later assignment does not set the declaration's value. A destructured name does not qualify. Top-level variable rules and Go's rule stay the same.
 
 ## Markdown sections (`markdown_section.rs`)
 
@@ -137,7 +138,7 @@ The generic rule needs `child_by_field_name("name")`. In C and C++ the function 
 
 - **KB-INV-1**: `--language` separates cache entries for symbol reads of the same file. The key also includes the SHA-256 of the source bytes, the line-number flag, and the truncation options. Test cache key changes at the CLI: a wrong key serves another read's stdout without an error.
 - **KB-INV-2**: the notice is loss-bearing, so it is unconditional and is not behind the debug gate. A lossless notice would be debug-gated, but this one never is. Do not move it behind `debug_log!`. Tests drive the real binary through `common::skim_sandboxed`, which gives each child its own parser cache and turns analytics off. A test that passes warm and fails cold is a cache-state problem: isolate the cache.
-- **KB-INV-3**: the local rule uses the nearest ancestor, so a variable in a nested block of a function body is a local, and so is a variable in an arrow function body. A `const` at the top level of a module is not.
+- **KB-INV-3**: a block in an arrow function body can supply the scope for a nested function variable. The variable itself never holds a call. An enclosing named function or container can hold the call. Without such a holder, the call has no holder. Cache schema 18 invalidates old symbol results without a user step.
 - Code walk stop: `not_found` and the match notice both name the "syntax-node or depth cap", because `DeclScan.truncated` is true for either cap. Test `no_match_in_a_file_deeper_than_the_depth_cap_does_not_blame_only_the_node_cap` pins the depth case.
 - `--max-lines` and `--last-lines` notice: the notice is built before the bounds run, so it states the whole selected range (for example "lines 3-8 shown") even when the bound hid some of those lines. The marker in stdout gives the number of cut lines.
 - `SKIM_PASSTHROUGH=1` ignores `--symbol` and prints the whole file.

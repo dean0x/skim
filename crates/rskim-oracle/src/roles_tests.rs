@@ -199,7 +199,7 @@ const TYPESCRIPT_TABLE: &[Row] = &[
     ("total", &[16], &[], &[]),
     ("items", &[17], &[], &[]),
     ("work", &[18], &[], &[]),
-    // Inside a function body, a declarator is not a definition.
+    // Inside a function body, a declarator with no function value is not a definition.
     ("inner", &[], &[], &[]),
     ("util", &[], &[], &[2]),
     // Enum members and property signatures are not declaration kinds.
@@ -254,7 +254,7 @@ const JAVASCRIPT_TABLE: &[Row] = &[
     ("save", &[8], &[], &[]),
     ("Store", &[4], &[10], &[]),
     ("text", &[14], &[], &[]),
-    // Inside a function body, a declarator is not a definition.
+    // Inside a function body, a declarator with no function value is not a definition.
     ("local", &[], &[], &[]),
     ("fs", &[], &[], &[1]),
     ("rf", &[], &[], &[1, 2]),
@@ -902,6 +902,73 @@ const JS_FAMILY: [OracleLang; 3] = [
 ];
 
 #[test]
+fn js_family_direct_function_variables_are_local_definitions() {
+    let source = "function outer() {\n\
+        const number = 1;\n\
+        const arrow = () => {};\n\
+        const expression = function () {};\n\
+        const generator = function* () {};\n\
+        }\n";
+    for lang in JS_FAMILY {
+        for (name, lines) in [
+            ("number", &[][..]),
+            ("arrow", &[3][..]),
+            ("expression", &[4][..]),
+            ("generator", &[5][..]),
+        ] {
+            assert_eq!(
+                role_sites(lang, source, name).unwrap().defs,
+                lines,
+                "{lang}: {name}"
+            );
+        }
+        assert_eq!(
+            file_scope_names(lang, source).unwrap(),
+            BTreeSet::from(["outer"]),
+            "{lang}"
+        );
+    }
+}
+
+#[test]
+fn js_family_local_bindings_with_no_direct_function_value_are_not_definitions() {
+    let common = [
+        "const f = 1;",
+        "const f = useCallback(() => {});",
+        "let f; f = () => {};",
+        "const { f } = () => {};",
+        "const [f] = () => {};",
+        "const f = (() => {});",
+    ];
+    let typed = [
+        "const f = (() => {}) as T;",
+        "const f = (() => {}) satisfies T;",
+        "const f = (() => {})!;",
+    ];
+    for lang in JS_FAMILY {
+        let typed = if lang == OracleLang::JavaScript {
+            &[][..]
+        } else {
+            &typed[..]
+        };
+        let assertions = if lang == OracleLang::TypeScript {
+            &["const f = <T>(() => {});"][..]
+        } else {
+            &[][..]
+        };
+        for statement in common.iter().chain(typed).chain(assertions) {
+            let source = format!("function outer() {{ if (ready) {{ {statement} }} }}");
+            let sites = role_sites(lang, &source, "f").unwrap();
+            assert!(
+                sites.defs.is_empty(),
+                "{lang}: {statement}: {:?}",
+                sites.defs
+            );
+        }
+    }
+}
+
+#[test]
 fn js_family_top_level_arrow_const_holds_calls_but_file_scope_does_not() {
     let source = "const run = () => {\n    start();\n};\nfinish();\n";
     for lang in JS_FAMILY {
@@ -931,6 +998,7 @@ fn js_family_block_local_variables_never_hold_calls() {
         "    function inner() {\n",
         "        const local = task();\n",
         "    }\n",
+        "    const helper = () => step();\n",
         "}\n",
         "{\n",
         "    const local = setup();\n",
@@ -942,7 +1010,8 @@ fn js_family_block_local_variables_never_hold_calls() {
             source,
             &[
                 ("task", 3, 22, Some(("inner", 2, 4))),
-                ("setup", 7, 18, None),
+                ("step", 5, 25, Some(("outer", 1, 6))),
+                ("setup", 8, 18, None),
             ],
         );
     }
