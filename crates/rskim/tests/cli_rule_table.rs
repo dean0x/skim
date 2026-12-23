@@ -1,0 +1,339 @@
+//! Compare the command a tool receives on each surface with the typed command.
+#![cfg(unix)]
+
+mod common;
+
+use regex::Regex;
+use serde_json::json;
+use std::fs;
+use std::io::{Seek, Write};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use tempfile::TempDir;
+
+struct Row<'a> {
+    prefix: Vec<&'a str>,
+    required: Vec<&'a str>,
+}
+
+fn rows() -> Vec<Row<'static>> {
+    let source = include_str!("../src/cmd/rewrite/rules.rs");
+    let source = source.split("#[cfg(test)]\nmod ").next().unwrap();
+    let blocks = Regex::new(r"(?ms)^    RewriteRule \{(.*?)^    \},").unwrap();
+    let fields = Regex::new(r"(?m)^\s*(prefix|require_flag):\s*&\[([^\]]*)\]").unwrap();
+    let words = Regex::new(r#""([^"]*)""#).unwrap();
+    let rows: Vec<_> = blocks
+        .captures_iter(source)
+        .map(|block| {
+            let field = |name| {
+                let value = fields
+                    .captures_iter(block.get(1).unwrap().as_str())
+                    .find(|capture| capture.get(1).unwrap().as_str() == name)
+                    .unwrap();
+                words
+                    .captures_iter(value.get(2).unwrap().as_str())
+                    .map(|word| word.get(1).unwrap().as_str())
+                    .collect()
+            };
+            Row {
+                prefix: field("prefix"),
+                required: field("require_flag"),
+            }
+        })
+        .collect();
+    assert_eq!(
+        rows.len(),
+        source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("prefix:"))
+            .count(),
+        "test each table row"
+    );
+    rows
+}
+
+impl<'a> Row<'a> {
+    fn command(&self) -> Vec<&'a str> {
+        let mut words = self.prefix.clone();
+        match words.as_slice() {
+            ["aws"] => words.extend(["s3", "ls"]),
+            ["ruff" | "golangci-lint" | "biome" | "dprint"] | ["npx", "biome"] => {
+                // Use an explicit path to distinguish it from a tool subcommand.
+            }
+            _ => {}
+        }
+        if let Some(flag) = self.required.first() {
+            words.extend([*flag, "sample"]);
+        } else if words == ["git", "commit"] {
+            words.extend(["-m", "sample"]);
+        } else {
+            words.push("./sample.txt");
+        }
+        words
+    }
+}
+
+const RECORDER: &str = r#"
+{ printf '%s' "${0##*/}"; for arg in "$@"; do printf '\037%s' "$arg"; done; printf '\n'; } >> "$TABLE_RECORD"
+"#;
+
+struct Rig {
+    root: TempDir,
+    project: PathBuf,
+    bin: PathBuf,
+    local: PathBuf,
+    wrappers: PathBuf,
+    record: PathBuf,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let project = root.path().join("project");
+        let local = project.join("node_modules/.bin");
+        let bin = root.path().join("bin");
+        let wrappers = root.path().join("wrappers");
+        let record = root.path().join("record");
+        for dir in [&local, &bin, &wrappers, &root.path().join("home")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::create_dir(project.join(".git")).unwrap();
+        Self {
+            root,
+            project,
+            bin,
+            local,
+            wrappers,
+            record,
+        }
+    }
+
+    fn install(&self, name: &str) {
+        let (dir, name) = name
+            .strip_prefix("./")
+            .map_or((&self.bin, name), |name| (&self.project, name));
+        common::write_stub_script(dir, name, &format!("#!/bin/sh\n{RECORDER}exit 0\n"));
+    }
+
+    fn install_row(&self, row: &Row<'_>) {
+        self.install(row.prefix[0]);
+        if let ["npx", tool, ..] = row.prefix.as_slice() {
+            self.install(tool);
+            common::write_stub_script(&self.local, tool, &format!("#!/bin/sh\n{RECORDER}exit 0\n"));
+        }
+    }
+
+    fn command(&self, program: &Path, words: &[&str]) -> Command {
+        let mut cmd = common::skim_sandboxed_std(&self.root.path().join("home"), program);
+        cmd.args(words)
+            .current_dir(&self.project)
+            .env("PATH", &self.bin)
+            .env("TABLE_RECORD", &self.record);
+        cmd
+    }
+
+    fn hook(&self, words: &[&str]) -> Option<String> {
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "permission_mode": "default",
+            "tool_name": "Bash",
+            "tool_input": {"command": words.join(" ")},
+            "cwd": self.project,
+            "session_id": "rule-table",
+        });
+        let mut file = tempfile::tempfile_in(self.root.path()).unwrap();
+        write!(file, "{input}").unwrap();
+        file.rewind().unwrap();
+        let mut cmd = self.command(
+            &common::skim_bin(),
+            &["rewrite", "--hook", "--agent", "claude-code"],
+        );
+        cmd.stdin(file);
+        let out = common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT);
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{words:?}: {out:?}"
+        );
+        if out.stdout.is_empty() {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        Some(
+            value["hookSpecificOutput"]["updatedInput"]["command"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    }
+
+    fn run(&self, program: &Path, words: &[&str]) -> (Vec<Vec<String>>, Output) {
+        fs::write(&self.record, "").unwrap();
+        let out = common::run_bounded(self.command(program, words));
+        let calls = fs::read_to_string(&self.record)
+            .unwrap()
+            .lines()
+            .map(|line| line.split('\u{1f}').map(str::to_owned).collect())
+            .collect();
+        (calls, out)
+    }
+
+    fn raw(&self, words: &[&str]) -> (Vec<Vec<String>>, Output) {
+        self.run(Path::new(words[0]), &words[1..])
+    }
+}
+
+/// Output flags may change the representation, not the requested operation.
+fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
+    match command {
+        ["aws", ..] | ["mypy", ..] => &[&["--output", "json"]],
+        ["biome", ..] => &[&["--reporter=json"]],
+        ["cargo", "build" | "check" | "clippy" | "test", ..] => &[&["--message-format=json"]],
+        ["cypress", ..] | ["swiftlint", ..] => &[&["--reporter", "json"]],
+        ["docker", "images" | "ps", ..] | ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
+        ["dotnet", "test", ..] => &[&["--logger", "trx"]],
+        ["dprint", ..] => &[&["--list-different"]],
+        ["gh", "issue", "list", ..] => &[&["--json", "number,title,state,labels"]],
+        ["gh", "issue", "view", ..] => &[&[
+            "--json",
+            "number,title,state,body,labels,assignees,author,milestone,comments",
+        ]],
+        ["gh", "pr", "list", ..] => &[&["--json", "number,title,state,author"]],
+        ["gh", "pr", "view", ..] => &[&[
+            "--json",
+            "number,title,state,body,labels,assignees,author,headRefName,baseRefName,additions,deletions,changedFiles,comments,isDraft,mergeable,statusCheckRollup",
+        ]],
+        ["gh", "release", "view", ..] => &[&[
+            "--json",
+            "tagName,name,body,isDraft,isPrerelease,publishedAt,assets,author",
+        ]],
+        ["gh", "run", "list", ..] => &[&[
+            "--json",
+            "databaseId,displayTitle,status,conclusion,workflowName,headBranch,event,startedAt,updatedAt",
+        ]],
+        ["gh", "run", "view", ..] => &[&["--json", "name,status,conclusion,event,jobs,databaseId"]],
+        ["git", "diff" | "show", ..] => &[&["--no-color"]],
+        ["git", "log", ..] => &[&["--format=%h %s (%cr) <%an>"]],
+        ["git", "push", ..] => &[&["--porcelain"]],
+        ["go", "test", ..] => &[&["-json"]],
+        ["golangci-lint", ..] => &[&["--out-format", "json"]],
+        ["jest", ..] => &[&["--json"]],
+        ["kubectl", "get", ..] => &[&["-o", "json"]],
+        ["oxlint", ..] => &[&["--format=json"]],
+        ["playwright", ..] => &[&["--reporter=json"]],
+        ["pytest", ..] => &[&["--tb=short"], &["-q"]],
+        ["ruff", ..] => &[&["--output-format", "json"]],
+        ["sqlite3", ..] => &[&["-header"], &["-separator", "|"]],
+        ["tree", ..] => &[&["--charset=ascii"]],
+        _ => &[],
+    }
+}
+
+fn matches_with_flags(typed: &[&str], actual: &[&str]) -> bool {
+    let mut remaining = actual;
+    let mut used = vec![false; output_flags(typed).len()];
+    for expected in typed.iter().copied().map(Some).chain([None]) {
+        while remaining.first().copied() != expected {
+            let Some((index, flags)) = output_flags(typed)
+                .iter()
+                .enumerate()
+                .find(|(index, flags)| !used[*index] && remaining.starts_with(flags))
+            else {
+                return false;
+            };
+            used[index] = true;
+            remaining = &remaining[flags.len()..];
+        }
+        if expected.is_some() {
+            remaining = &remaining[1..];
+        }
+    }
+    true
+}
+
+fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
+    let mut typed = typed.to_vec();
+    typed[0] = typed[0].strip_prefix("./").unwrap_or(typed[0]);
+    let args = |index: usize| calls[index].iter().map(String::as_str).collect::<Vec<_>>();
+    if typed.starts_with(&["git", "status"]) && calls.len() == 2 {
+        let mut query = vec!["git", "status", "--porcelain=v2", "--branch"];
+        query.extend(&typed[2..]);
+        return args(0) == typed && args(1) == query;
+    }
+    if calls.len() != 1 {
+        return false;
+    }
+    let actual = args(0);
+    if let (["npx", tool, tail @ ..], ["npx", "--no-install", actual_tool, actual_tail @ ..]) =
+        (typed.as_slice(), actual.as_slice())
+    {
+        let tool_command = [*tool]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .collect::<Vec<_>>();
+        let actual_command = [*actual_tool]
+            .into_iter()
+            .chain(actual_tail.iter().copied())
+            .collect::<Vec<_>>();
+        return matches_with_flags(&tool_command, &actual_command);
+    }
+    matches_with_flags(&typed, &actual)
+}
+
+/// These names have no explicit skim command or installed wrapper. The hook
+/// must either preserve the whole command or leave the original tool to run.
+fn hook_only(program: &str) -> bool {
+    matches!(
+        program,
+        "npx" | "python" | "python3" | "bundle" | "pip3" | "gmake"
+    )
+}
+
+#[test]
+fn rule_table_preserves_program_and_arguments() {
+    let rig = Rig::new();
+    let rows = rows();
+    for row in &rows {
+        rig.install_row(row);
+    }
+    // Cover the old spellings too. A wrong dispatch must hit a stub, not PATH.
+    for tool in ["make", "pip", "pytest", "mypy", "printenv", "rustfmt"] {
+        rig.install(tool);
+    }
+    let skim = common::skim_bin();
+    let mut failures = Vec::new();
+    for row in rows {
+        let typed = row.command();
+        let program = typed[0];
+        let mut runs = Vec::new();
+        let answer = rig.hook(&typed);
+        if let Some(answer) = &answer {
+            // The table samples contain only literal words (no shell syntax).
+            let mut words = answer.split_ascii_whitespace();
+            assert_eq!(words.next(), Some("skim"), "{typed:?}: {answer}");
+            runs.push(("hook", rig.run(&skim, &words.collect::<Vec<_>>())));
+        } else {
+            runs.push(("hook", rig.raw(&typed)));
+        }
+        if !hook_only(program) {
+            let name = program.strip_prefix("./").unwrap_or(program);
+            let mut explicit = typed.clone();
+            explicit[0] = name;
+            runs.push(("explicit", rig.run(&skim, &explicit)));
+            let link = rig.wrappers.join(name);
+            if !link.exists() {
+                symlink(&skim, &link).unwrap();
+            }
+            runs.push(("wrapper", rig.run(&link, &typed[1..])));
+        }
+        for (surface, (calls, out)) in runs {
+            if !out.status.success() || !exact_call(&typed, &calls) {
+                failures.push(format!(
+                    "FAIL {surface} {typed:?}: {calls:?}, exit {:?}",
+                    out.status.code()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
