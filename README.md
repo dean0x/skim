@@ -418,11 +418,14 @@ Read `parse` and `bounds` for coverage counts. Read `counts` for specifier outco
 A closed stderr pipe does not change the exit code. To read a file named `graph`, use `skim ./graph`.
 
 ### LLM Proxy (`skim proxy`)
-- Resident loopback HTTP/1.1 reverse proxy that sits between your agent and the LLM API
-- **Availability**: prebuilt release binaries (GitHub Releases, npm, Homebrew) include `skim proxy`.
-  Source builds opt in: `cargo build -p rskim --features proxy` or
-  `cargo install --path crates/rskim --features proxy`. Default source builds are HTTP/TLS-free.
-  Note: `cargo install rskim` (crates.io) does not currently include the proxy subcommand (tracked in #453).
+
+The proxy and its compression layer are on hold.
+Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
+For later versions, the binaries from GitHub Releases, npm, and Homebrew do not include the proxy.
+If you set an agent to use `skim proxy`, remove that setting before you upgrade.
+Source builds with `--features proxy` are for development only.
+
+- The HTTP/1.1 reverse proxy runs on loopback between your agent and the LLM API.
 - **Lossless-only egress guarantee** — all compression on the proxy path is information-preserving:
   - JSON minification (structural whitespace removal; value-equivalent, dup-key-safe)
   - Log deduplication with ×N counts and timestamp min–max ranges (all unique content preserved)

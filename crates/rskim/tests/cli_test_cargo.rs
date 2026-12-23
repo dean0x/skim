@@ -189,21 +189,26 @@ fn test_skim_cargo_t_alias_stdin_json() {
         .stdout(predicate::str::contains("fail: 0"));
 }
 
-/// `skim cargo b` is an alias for `skim cargo build`.
-///
-/// Build commands always spawn the real executable (no stdin path), so the
-/// alias is verified by running real `cargo build` on this repo.
-/// Since the repo is already built, incremental compilation is fast.
+/// Build a separate crate so Cargo does not replace the `skim` binary under test.
+/// Require Skim's summary because Cargo also accepts `b` as an alias.
 #[test]
 fn test_skim_cargo_b_alias_dispatches_to_build() {
+    let dir = common::trivial_cargo_project();
     common::skim()
         .args(["cargo", "b"])
-        // Must not produce an error about unknown subcommand
+        .current_dir(dir.path())
         .assert()
         .success()
+        .stdout(predicate::str::contains("OK warnings:"))
         .stderr(predicate::str::contains("unknown subcommand").not())
-        // Must also not show "missing subcommand" (the alias was recognised)
         .stderr(predicate::str::contains("missing subcommand").not());
+
+    #[cfg(feature = "proxy")]
+    common::skim()
+        .args(["proxy", "--help"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("HTTP reverse proxy"));
 }
 
 // ============================================================================

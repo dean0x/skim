@@ -97,6 +97,9 @@ jobs:
       - name: Run release credential check tests
         run: bash scripts/ci/test-release-credentials.sh
 
+      - name: Run proxy absence check tests
+        run: bash scripts/ci/test-check-proxy-absent.sh
+
   lint:
     name: Lint & Format
     runs-on: ubuntu-latest
@@ -180,11 +183,14 @@ jobs:
 
           echo "=== skim binary default-features tree ==="
           cargo tree -p rskim -e normal 2>&1 | tee /tmp/rskim-tree.txt
-          if grep -qE 'ureq|reqwest|hyper|rustls|native-tls|openssl' /tmp/rskim-tree.txt; then
-            echo "FAIL: HTTP/TLS dependency found in skim binary default build"
+          if /usr/bin/grep -qE 'ureq|reqwest|hyper|rustls|native-tls|openssl|tokio|rskim-proxy' /tmp/rskim-tree.txt; then
+            echo "FAIL: HTTP/TLS, tokio or rskim-proxy dependency found in skim binary default build"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "FAIL: could not check the skim binary default dependency tree"
             exit 1
           fi
-          echo "PASS: no HTTP/TLS in skim binary default build"
+          echo "PASS: no HTTP/TLS, tokio or rskim-proxy in skim binary default build"
 
           echo "=== rskim-compress transitive dep gate (AC26/AC9) ==="
           # AC26: rskim-compress MUST NOT pull in hyper/tokio/axum/rskim-proxy directly
@@ -259,13 +265,13 @@ jobs:
           key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build release binary
-        run: cargo build --release -p rskim --features proxy
+        run: cargo build --release -p rskim
 
       - name: Smoke test
         run: |
           ./target/release/skim --version
           echo "fn main() {}" | ./target/release/skim - --language=rust
-          grep -q "HTTP reverse proxy" <<< "$(./target/release/skim proxy --help 2>&1)"
+          bash scripts/ci/check-proxy-absent.sh ./target/release/skim
 
       # Hand the release binary to the Search Scoreboard job (#203). Artifacts
       # drop the exec bit, so the consumer restores it. `overwrite`: a re-run

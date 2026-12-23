@@ -60,31 +60,23 @@ fn test_skim_cargo_unknown_subcmd_exits_nonzero() {
 // Cargo build integration (real execution)
 // ============================================================================
 
-/// Run a real `cargo build` on this repository.
-///
-/// Since we are running inside the skim repo which is already built,
-/// this should succeed quickly with cached artifacts.
+/// Build a separate crate so Cargo does not replace the `skim` binary under test.
 #[test]
-fn test_skim_cargo_build_in_repo() {
+fn test_skim_cargo_build_preserves_the_test_binary() {
+    let dir = common::trivial_cargo_project();
     common::skim()
-        .arg("cargo")
-        .arg("build")
+        .args(["cargo", "build"])
+        .current_dir(dir.path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("OK warnings:"));
-}
-
-// ============================================================================
-// Cargo build dispatches through parser
-// ============================================================================
-
-#[test]
-fn test_skim_cargo_build_dispatches() {
-    // Running `skim cargo build` should NOT show "not yet implemented"
-    common::skim()
-        .arg("cargo")
-        .arg("build")
-        .assert()
+        .stdout(predicate::str::contains("OK warnings:"))
         .stdout(predicate::str::contains("not yet implemented").not())
         .stderr(predicate::str::contains("not yet implemented").not());
+
+    #[cfg(feature = "proxy")]
+    common::skim()
+        .args(["proxy", "--help"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("HTTP reverse proxy"));
 }

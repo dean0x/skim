@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy. The release binaries are smaller.
+  `skim proxy` exits with code `1` and reports `'proxy' requires a build with --features proxy`.
+  Shell completions do not list `proxy`. `skim log` works as before.
+  Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
+  If you set an agent to use `skim proxy`, remove that setting before you upgrade.
+  Otherwise the agent still sends its requests to the old address.
+- For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
+
 ## [3.12.0] - 2026-12-23
 
 Skim now finds functions that are declared inside other functions, for example `const addTax = (price) => { … }` in the body of `checkout`. This applies to functions that a variable holds, in TypeScript, TSX and JavaScript. Skim found nested `function name() {}` declarations before.

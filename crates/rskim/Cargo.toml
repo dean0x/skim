@@ -62,9 +62,8 @@ gix = { workspace = true }
 toml = { workspace = true }
 
 [features]
-# Non-default gate for the `skim proxy` subcommand (#352). Enabling pulls
-# tokio/hyper/rustls into the tree. Default builds have no proxy subcommand
-# (AC9: HTTP/TLS-free default tree). Release binaries enable it (release.yml).
+# Opt-in feature for `skim proxy` (#352). It adds tokio, hyper and rustls.
+# Release binaries do not enable it (on hold, #746).
 proxy = ["dep:rskim-proxy", "dep:rskim-contract"]
 
 [target.'cfg(unix)'.dependencies]

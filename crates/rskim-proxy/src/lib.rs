@@ -51,7 +51,9 @@
 //! changes to proxy internals do not re-link all other crates. `rskim` gates this
 //! dep behind a non-default `proxy` cargo feature (#352): default builds contain no
 //! proxy subcommand and no tokio/hyper/rustls in the dependency tree (AC9:
-//! HTTP/TLS-free default tree); release binaries are built with `--features proxy`.
+//! HTTP/TLS-free default tree). The proxy and its compression layer are on hold.
+//! Skim release binaries do not enable `proxy`. This crate stays on crates.io,
+//! and `cargo install rskim --features proxy` still builds the proxy for development.
 //! The crate depends on `rskim-core`/`rskim-contract` without changing their APIs.
 //!
 //! ## Public API surface
@@ -176,7 +178,7 @@ use std::sync::Arc;
 /// incremental-rebuild churn from proxy-internal changes. `rskim` gates this
 /// dep behind a non-default `proxy` cargo feature (#352): default builds
 /// contain no proxy subcommand and no tokio/hyper/rustls in the dependency
-/// tree; release binaries are built with `--features proxy`.
+/// tree. The proxy is on hold, and Skim release binaries do not enable `proxy`.
 pub fn serve(config: config::ProxyConfig) -> Result<(), errors::ProxyError> {
     // Initialise structured JSON logging (AC13). Safe to call multiple times.
     logging::init_logging();
