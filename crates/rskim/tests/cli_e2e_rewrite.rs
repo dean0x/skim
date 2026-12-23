@@ -1,9 +1,7 @@
 //! E2E tests for untested rewrite rules, compound commands, and hook mode (#54).
 //!
 //! Covers rewrite rules that have unit tests but NO previous CLI-level tests:
-//! - python3 -m pytest -> skim pytest
 //! - python -m pytest -> skim pytest
-//! - npx vitest -> skim vitest
 //! - npx tsc -> skim tsc
 //! - vitest (bare) -> skim vitest
 //! - tsc (bare) -> skim tsc
@@ -99,8 +97,8 @@ fn test_rewrite_python3_m_pytest() {
     skim_cmd()
         .args(["rewrite", "python3", "-m", "pytest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -108,8 +106,8 @@ fn test_rewrite_python3_m_pytest_with_args() {
     skim_cmd()
         .args(["rewrite", "python3", "-m", "pytest", "-v", "tests/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest -v tests/"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -117,8 +115,8 @@ fn test_rewrite_python_m_pytest() {
     skim_cmd()
         .args(["rewrite", "python", "-m", "pytest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -126,8 +124,8 @@ fn test_rewrite_python_m_pytest_with_args() {
     skim_cmd()
         .args(["rewrite", "python", "-m", "pytest", "--tb=short"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest --tb=short"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -139,8 +137,8 @@ fn test_rewrite_npx_vitest() {
     skim_cmd()
         .args(["rewrite", "npx", "vitest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim vitest"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -148,10 +146,8 @@ fn test_rewrite_npx_vitest_with_args() {
     skim_cmd()
         .args(["rewrite", "npx", "vitest", "--reporter=json", "--run"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "skim vitest --reporter=json --run",
-        ));
+        .failure()
+        .stdout("");
 }
 
 // The five `npx <tool>` rules that start the project's own copy carry
@@ -1318,8 +1314,8 @@ fn test_rewrite_python_m_mypy() {
     skim_cmd()
         .args(["rewrite", "python", "-m", "mypy", "."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim mypy ."));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1327,8 +1323,8 @@ fn test_rewrite_python3_m_mypy() {
     skim_cmd()
         .args(["rewrite", "python3", "-m", "mypy", "src/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim mypy src/"));
+        .failure()
+        .stdout("");
 }
 
 /// D1: rewrite target updated from "golangci" to "golangci-lint" to match
@@ -1397,8 +1393,8 @@ fn test_rewrite_pip3_check() {
     skim_cmd()
         .args(["rewrite", "pip3", "check"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip check"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1505,8 +1501,8 @@ fn test_rewrite_pip3_list() {
     skim_cmd()
         .args(["rewrite", "pip3", "list"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip list"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -1763,12 +1759,11 @@ fn test_rewrite_jest_roundtrip() {
 
 #[test]
 fn test_rewrite_npx_jest_roundtrip() {
-    // `npx jest src/` should rewrite to `skim jest src/` (v2.8.0 flat dispatch)
     skim_cmd()
         .args(["rewrite", "npx", "jest", "src/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim jest src/"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================

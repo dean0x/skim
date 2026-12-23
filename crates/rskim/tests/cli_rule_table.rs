@@ -56,11 +56,17 @@ fn rows() -> Vec<Row<'static>> {
 impl<'a> Row<'a> {
     fn command(&self) -> Vec<&'a str> {
         let mut words = self.prefix.clone();
-        match words.as_slice() {
-            ["aws"] => words.extend(["s3", "ls"]),
-            ["ruff" | "golangci-lint" | "biome" | "dprint"] | ["npx", "biome"] => {
-                // Use an explicit path to distinguish it from a tool subcommand.
+        match self.prefix.as_slice() {
+            ["aws"] => return vec!["aws", "s3", "ls"],
+            ["env"] => return vec!["env"],
+            ["ruff"] => return vec!["ruff", "rule", "F401"],
+            ["golangci-lint"] => return vec!["golangci-lint", "linters"],
+            ["biome"] | ["npx", "biome"] => {
+                words.extend(["ci", "./sample.txt"]);
+                return words;
             }
+            ["dprint"] => return vec!["dprint", "output-file-paths"],
+            ["gofmt"] => words.push("-e"),
             _ => {}
         }
         if let Some(flag) = self.required.first() {
@@ -292,6 +298,20 @@ fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
     matches_with_flags(&typed, &actual)
 }
 
+/// Pin the two rule forms that dispatch to a different program by design.
+/// This is not an output-flag allowance.
+fn existing_program_route(surface: &str, typed: &[&str], calls: &[Vec<String>]) -> bool {
+    match (surface, typed, calls) {
+        (_, ["env"], [call]) => call == &["printenv"],
+        ("hook", ["cargo", "fmt", "--check", rest @ ..], [call]) => {
+            let mut expected = vec!["rustfmt", "--check"];
+            expected.extend_from_slice(rest);
+            *call == expected
+        }
+        _ => false,
+    }
+}
+
 /// These names have no explicit skim command or installed wrapper. The hook
 /// must either preserve the whole command or leave the original tool to run.
 fn hook_only(program: &str) -> bool {
@@ -324,6 +344,12 @@ fn package_and_lint_subcommands_stay_as_typed() {
     verify_commands(
         &rows,
         &[
+            &["npm", "i", "sample"],
+            &["npm", "ci"],
+            &["pnpm", "i"],
+            &["yarn", "add", "sample"],
+            &["yarn", "remove", "sample"],
+            &["yarn", "i"],
             &["golangci-lint", "fmt"],
             &["golangci-lint", "cache", "clean"],
             &["ruff", "clean"],
@@ -393,7 +419,9 @@ fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]], stderr: &'static str) {
                         "FAIL {surface} {typed:?}: stderr count {count}; stdout {stdout:?}; stderr {stderr_out:?}; exit {:?}", out.status.code()
                     ));
                 }
-            } else if !out.status.success() || !exact_call(&typed, &calls) {
+            } else if !out.status.success()
+                || !(exact_call(&typed, &calls) || existing_program_route(surface, &typed, &calls))
+            {
                 failures.push(format!(
                     "FAIL {surface} {typed:?}: {calls:?}, exit {:?}",
                     out.status.code()

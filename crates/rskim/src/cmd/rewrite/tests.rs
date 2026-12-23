@@ -258,12 +258,11 @@ fn test_would_rewrite_jest_rewrites() {
 }
 
 #[test]
-fn test_would_rewrite_npx_jest_rewrites() {
-    assert_eq!(
+fn test_would_rewrite_npx_jest_leaves_command_alone() {
+    assert!(matches!(
         classify_command("npx jest src/"),
-        CommandClassification::Rewritten("skim jest src/".to_string()),
-        "npx jest should rewrite to skim jest"
-    );
+        CommandClassification::Unhandled
+    ));
 }
 
 /// Regression test for mixed-compound semantics (regression-2 / AD-RW-2).

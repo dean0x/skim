@@ -1,6 +1,6 @@
 //! Declarative rewrite rule table.
 //!
-//! 128 rules grouped into 8 category arrays.
+//! 121 rules grouped into 8 category arrays.
 //! Only `engine.rs` consumes `all_rules()`.
 //!
 //! v2.8.0: Flat dispatch — `rewrite_to` uses tool names directly
@@ -22,11 +22,11 @@
 
 use std::sync::LazyLock;
 
-use super::types::{BEFORE_RUN_ONLY_FLAGS, RewriteCategory, RewriteRule};
+use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteCategory, RewriteRule};
 use crate::runner::NpxTool;
 
 // ============================================================================
-// TEST rules (18)
+// TEST rules (14)
 // ============================================================================
 
 const TEST_RULES: &[RewriteRule] = &[
@@ -56,7 +56,7 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python3", "-m", "pytest"],
         rewrite_to: &["skim", "pytest"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -65,26 +65,7 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python", "-m", "pytest"],
         rewrite_to: &["skim", "pytest"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // npx
-    RewriteRule {
-        prefix: &["npx", "vitest"],
-        rewrite_to: &["skim", "vitest"],
-        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-u", "--update"],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["npx", "jest"],
-        rewrite_to: &["skim", "jest"],
-        skip_if_flag_prefix: &["--debug", BEFORE_RUN_ONLY_FLAGS, "-u", "--updateSnapshot"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -127,22 +108,6 @@ const TEST_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // playwright (longest prefix first: npx playwright test, playwright test)
-    RewriteRule {
-        prefix: &["npx", "playwright", "test"],
-        rewrite_to: &["skim", "playwright"],
-        skip_if_flag_prefix: &[
-            "--reporter",
-            "--debug",
-            BEFORE_RUN_ONLY_FLAGS,
-            "--update-snapshots",
-            "-u",
-        ],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
     RewriteRule {
         prefix: &["playwright", "test"],
         rewrite_to: &["skim", "playwright"],
@@ -153,16 +118,6 @@ const TEST_RULES: &[RewriteRule] = &[
             "--update-snapshots",
             "-u",
         ],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // cypress (longest prefix first: npx cypress run, cypress run)
-    RewriteRule {
-        prefix: &["npx", "cypress", "run"],
-        rewrite_to: &["skim", "cypress"],
-        skip_if_flag_prefix: &["--reporter"],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -219,7 +174,7 @@ const TEST_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// BUILD rules (13)
+// BUILD rules (12)
 // ============================================================================
 
 const BUILD_RULES: &[RewriteRule] = &[
@@ -264,16 +219,6 @@ const BUILD_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["tsc"],
         rewrite_to: &["skim", "tsc"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Build,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // gmake (GNU make alias, common on BSD systems)
-    RewriteRule {
-        prefix: &["gmake"],
-        rewrite_to: &["skim", "make"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Build,
         skip_if_middle_contains_eq: false,
@@ -528,7 +473,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python3", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -537,7 +482,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -799,6 +744,7 @@ const LINT_RULES: &[RewriteRule] = &[
         prefix: &["bundle", "exec", "rubocop"],
         rewrite_to: &["skim", "rubocop"],
         skip_if_flag_prefix: &[
+            AFTER_RUN_ONLY,
             "--format",
             "-f",
             "-a",
@@ -839,7 +785,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["bundle", "exec", "swiftlint"],
         rewrite_to: &["skim", "swiftlint"],
-        skip_if_flag_prefix: &["--reporter", "--fix", "--autocorrect"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--reporter", "--fix", "--autocorrect"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -857,7 +803,7 @@ const LINT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// PKG rules (15)
+// PKG rules (13)
 // ============================================================================
 
 const PKG_RULES: &[RewriteRule] = &[
@@ -956,24 +902,6 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["pip", "list"],
-        rewrite_to: &["skim", "pip", "list"],
-        skip_if_flag_prefix: &["--format"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["pip3", "check"],
-        rewrite_to: &["skim", "pip", "check"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["pip3", "list"],
         rewrite_to: &["skim", "pip", "list"],
         skip_if_flag_prefix: &["--format"],
         category: RewriteCategory::Pkg,
@@ -1730,21 +1658,6 @@ pub(crate) const NPX_LOCAL_BIN_RULES: &[&[&str]] = &[
     &["npx", "oxlint"],
 ];
 
-/// The other `npx <tool>` rules, each with the reason it is not in
-/// [`NPX_LOCAL_BIN_RULES`]. The table test requires every `npx` rule to be in
-/// exactly one of the two lists, so a new `npx` rule cannot be added without a
-/// decision.
-#[cfg(test)]
-const NPX_RULES_NOT_LOCAL_BIN: &[(&[&str], &str)] = &[
-    (&["npx", "vitest"], TEST_FAMILY_REASON),
-    (&["npx", "jest"], TEST_FAMILY_REASON),
-    (&["npx", "playwright", "test"], TEST_FAMILY_REASON),
-    (&["npx", "cypress", "run"], TEST_FAMILY_REASON),
-];
-
-#[cfg(test)]
-const TEST_FAMILY_REASON: &str = "spawned via run_with_node_fallback";
-
 /// The tool a rule starts through npx, or `None` when `prefix` is not one of
 /// [`NPX_LOCAL_BIN_RULES`].
 pub(crate) fn npx_local_tool(prefix: &[&str]) -> Option<NpxTool> {
@@ -1787,38 +1700,16 @@ mod tests {
         NPX_LOCAL_BIN_RULES.contains(&prefix)
     }
 
-    fn is_excluded(prefix: &[&str]) -> bool {
-        NPX_RULES_NOT_LOCAL_BIN.iter().any(|(p, _)| *p == prefix)
-    }
-
-    /// Every `npx` rule is a decision: in the local-bin list, or in the
-    /// exclusion list with a reason, never both and never neither.
     #[test]
-    fn test_every_npx_rule_is_in_exactly_one_list() {
-        let mut seen = 0;
-        for rule in npx_rules() {
-            seen += 1;
-            let (local, excluded) = (is_local_bin(rule.prefix), is_excluded(rule.prefix));
-            assert!(
-                local != excluded,
-                "npx rule {:?} must be in exactly one of NPX_LOCAL_BIN_RULES and \
-                 NPX_RULES_NOT_LOCAL_BIN (local={local}, excluded={excluded})",
-                rule.prefix
+    fn test_every_npx_rule_starts_the_local_bin() {
+        let rules: Vec<_> = npx_rules().map(|rule| rule.prefix).collect();
+        assert_eq!(rules.len(), NPX_LOCAL_BIN_RULES.len());
+        for prefix in NPX_LOCAL_BIN_RULES {
+            assert_eq!(
+                rules.iter().filter(|rule| *rule == prefix).count(),
+                1,
+                "{prefix:?}"
             );
-        }
-        assert_eq!(
-            seen,
-            NPX_LOCAL_BIN_RULES.len() + NPX_RULES_NOT_LOCAL_BIN.len(),
-            "a list names an npx rule that does not exist"
-        );
-        assert_eq!(NPX_LOCAL_BIN_RULES.len(), 10);
-        assert_eq!(NPX_RULES_NOT_LOCAL_BIN.len(), 4);
-    }
-
-    #[test]
-    fn test_every_exclusion_has_a_reason() {
-        for (prefix, reason) in NPX_RULES_NOT_LOCAL_BIN {
-            assert!(!reason.trim().is_empty(), "no reason for {prefix:?}");
         }
     }
 
@@ -1897,7 +1788,7 @@ mod tests {
     }
 
     /// Expected number of rows across all category arrays.
-    const EXPECTED_RULE_COUNT: usize = 18 + 13 + 4 + 35 + 15 + 25 + 3 + 15;
+    const EXPECTED_RULE_COUNT: usize = 14 + 12 + 4 + 35 + 13 + 25 + 3 + 15;
 
     #[test]
     fn test_rule_count_matches_expected() {

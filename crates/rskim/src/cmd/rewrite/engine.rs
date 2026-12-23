@@ -2,7 +2,7 @@
 
 use super::handlers::{try_rewrite_cat, try_rewrite_head, try_rewrite_tail};
 use super::rules;
-use super::types::{BEFORE_RUN_ONLY_FLAGS, RewriteResult};
+use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteResult};
 use crate::output::REWRITE_ORIGIN_ENV;
 use crate::runner::VIA_NPX_FLAG;
 
@@ -168,7 +168,8 @@ pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<Rewri
         let all_surfaces = flags.next().unwrap_or_default();
         let before_run_only = flags.next().unwrap_or_default();
         if purpose == Purpose::BeforeRun
-            && (should_skip_by_flag(middle, before_run_only)
+            && (all_surfaces.first() == Some(&AFTER_RUN_ONLY)
+                || should_skip_by_flag(middle, before_run_only)
                 || !allows_before_run(rule.prefix, middle))
         {
             // A narrower match that refuses the command blocks every fallback.
@@ -981,11 +982,13 @@ mod tests {
     /// closure, so it will catch regressions in `try_table_match` directly.
     #[test]
     fn test_strict_skip_no_false_prefix_collisions() {
-        for rule in super::super::rules::all_rules() {
+        for rule in super::super::rules::all_rules()
+            .filter(|rule| rule.skip_if_flag_prefix.first() != Some(&AFTER_RUN_ONLY))
+        {
             for &skip in rule
                 .skip_if_flag_prefix
                 .iter()
-                .filter(|&&flag| flag != BEFORE_RUN_ONLY_FLAGS)
+                .filter(|&&flag| !matches!(flag, BEFORE_RUN_ONLY_FLAGS | AFTER_RUN_ONLY))
             {
                 // Build a command: rule.prefix ++ [extended_arg]
                 // where extended_arg = skip + "x" (e.g., "--stat" -> "--statx")
@@ -1368,16 +1371,6 @@ mod tests {
                 "skim eslint --via-npx src/",
             ),
             (
-                vec!["npx", "prettier", "--write", "src/"],
-                NpxTool::Prettier,
-                "skim prettier --write --via-npx src/",
-            ),
-            (
-                vec!["npx", "prettier", "-w", "src/"],
-                NpxTool::Prettier,
-                "skim prettier -w --via-npx src/",
-            ),
-            (
                 vec!["npx", "prettier", "--check", "src/"],
                 NpxTool::Prettier,
                 "skim prettier --via-npx src/",
@@ -1416,16 +1409,12 @@ mod tests {
     }
 
     /// A rewrite that does not start a project-local bin through npx carries no
-    /// requirement and no flag: bare tool names, the test-family `npx` rules
-    /// (they have their own npx fallback) and the file handlers.
+    /// requirement and no flag: bare tool names and the file handlers.
     #[test]
     fn test_other_rewrites_carry_no_npx_tool() {
         for tokens in [
             vec!["tsc", "--noEmit"],
             vec!["eslint", "src/"],
-            vec!["prettier", "--write", "src/"],
-            vec!["npx", "vitest", "run"],
-            vec!["npx", "jest", "src/"],
             vec!["cargo", "test"],
             vec!["cat", "file.ts"],
             vec!["head", "-n", "5", "file.ts"],
@@ -1449,12 +1438,7 @@ mod tests {
         assert_eq!(result.npx_tool, Some(NpxTool::Eslint));
         assert_eq!(result.tokens.join(" "), "CI=1 skim eslint --via-npx .");
 
-        let result =
-            try_rewrite(&["CI=1", "npx", "prettier", "--write", "."]).expect("must rewrite");
-        assert_eq!(
-            result.tokens.join(" "),
-            "CI=1 skim prettier --write --via-npx ."
-        );
+        assert!(try_rewrite(&["CI=1", "npx", "prettier", "--write", "."]).is_none());
     }
 
     /// The flag goes before the user's arguments and before a `--` separator,
