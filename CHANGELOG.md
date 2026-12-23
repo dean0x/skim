@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `cargo fmt --check` reports unformatted code again.
 - Skim keeps the typed package subcommand and the typed lint flags. It runs unparsed lint subcommands as typed.
 - Output on stderr reaches the reader when the tool produces no stdout and skim has no summary to show.
 

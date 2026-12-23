@@ -317,16 +317,6 @@ const GIT_RULES: &[RewriteRule] = &[
     // `run_passthrough`, so output is byte-identical to raw git. This also
     // fixes the `--staged` collision (previously eaten by loose `--stat`
     // prefix matching).
-    //
-    // Extension (AD-RW-11, see rewrite/acknowledge.rs): lint tools whose raw
-    // output is already minimal (`prettier --check`, `rustfmt --check`,
-    // `cargo fmt --check`) are acknowledged via ACK prefix patterns in
-    // acknowledge.rs and short-circuit before the rule table. The prettier
-    // and rustfmt entries further down in this table are therefore dead code
-    // kept only to document the historical mapping — the ACK path in
-    // engine.rs runs first. Removing them entirely is out of scope per the
-    // "don't refactor rewrite engine" rule; the ACK tests in
-    // cli_e2e_rewrite_alignment.rs prove they are unreachable.
     RewriteRule {
         prefix: &["git", "diff"],
         rewrite_to: &["skim", "git", "diff"],
@@ -530,25 +520,6 @@ const LINT_RULES: &[RewriteRule] = &[
         prefix: &["prettier", "--check"],
         rewrite_to: &["skim", "prettier"],
         skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "-w"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // rustfmt (longest prefix first)
-    RewriteRule {
-        prefix: &["cargo", "fmt", "--", "--check"],
-        rewrite_to: &["skim", "rustfmt"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["cargo", "fmt", "--check"],
-        rewrite_to: &["skim", "rustfmt"],
-        skip_if_flag_prefix: &[],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -2115,18 +2086,6 @@ mod tests {
                 &["rustfmt", "--check"],
                 "cmd/lint/rustfmt.rs:prepare_check_args — injects --check when absent",
             ),
-            // cargo fmt --check: same rustfmt handler via dispatch.
-            (
-                &["cargo", "fmt", "--check"],
-                "cmd/lint/rustfmt.rs:prepare_check_args — injects --check when absent",
-            ),
-            // cargo fmt -- --check: `--` is a separator token that starts with
-            // `-`; it is not a meaningful flag.  The `--check` is compensated by
-            // prepare_check_args as above.
-            (
-                &["cargo", "fmt", "--", "--check"],
-                "cmd/lint/rustfmt.rs:prepare_check_args — injects --check; -- is a separator",
-            ),
         ];
 
         for rule in all_rules() {
@@ -2213,12 +2172,6 @@ mod tests {
                 prettier::INJECTS,
             ),
             (&["rustfmt", "--check"], "--check", rustfmt::INJECTS),
-            (&["cargo", "fmt", "--check"], "--check", rustfmt::INJECTS),
-            (
-                &["cargo", "fmt", "--", "--check"],
-                "--check",
-                rustfmt::INJECTS,
-            ),
         ];
 
         for (prefix, dropped_flag, handler_injects) in cases {

@@ -298,18 +298,9 @@ fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
     matches_with_flags(&typed, &actual)
 }
 
-/// Pin the two rule forms that dispatch to a different program by design.
-/// This is not an output-flag allowance.
-fn existing_program_route(surface: &str, typed: &[&str], calls: &[Vec<String>]) -> bool {
-    match (surface, typed, calls) {
-        (_, ["env"], [call]) => call == &["printenv"],
-        ("hook", ["cargo", "fmt", "--check", rest @ ..], [call]) => {
-            let mut expected = vec!["rustfmt", "--check"];
-            expected.extend_from_slice(rest);
-            *call == expected
-        }
-        _ => false,
-    }
+/// The `env` handler reads and redacts output from `printenv`.
+fn existing_program_route(typed: &[&str], calls: &[Vec<String>]) -> bool {
+    matches!((typed, calls), (["env"], [call]) if call == &["printenv"])
 }
 
 /// These names have no explicit skim command or installed wrapper. The hook
@@ -324,6 +315,31 @@ fn hook_only(program: &str) -> bool {
 #[test]
 fn rule_table_preserves_program_and_arguments() {
     verify_commands(&rows(), &[], "");
+}
+
+#[test]
+fn cargo_fmt_stays_as_typed() {
+    let rig = Rig::new("");
+    rig.install("cargo");
+    rig.install("rustfmt");
+    let failures: Vec<_> = [
+        "cargo fmt",
+        "cargo fmt --check",
+        "cargo fmt --check -p x",
+        "cargo fmt --all --check",
+        "cargo fmt -- --check",
+    ]
+    .into_iter()
+    .filter_map(|command| {
+        rig.hook(&command.split_ascii_whitespace().collect::<Vec<_>>())
+            .map(|answer| format!("FAIL {command}: {answer}"))
+    })
+    .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        rig.hook(&["rustfmt", "--check", "a.rs"]).as_deref(),
+        Some("skim rustfmt a.rs")
+    );
 }
 
 #[test]
@@ -420,7 +436,7 @@ fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]], stderr: &'static str) {
                     ));
                 }
             } else if !out.status.success()
-                || !(exact_call(&typed, &calls) || existing_program_route(surface, &typed, &calls))
+                || !(exact_call(&typed, &calls) || existing_program_route(&typed, &calls))
             {
                 failures.push(format!(
                     "FAIL {surface} {typed:?}: {calls:?}, exit {:?}",

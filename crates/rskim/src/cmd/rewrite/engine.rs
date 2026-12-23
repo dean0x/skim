@@ -89,13 +89,9 @@ pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<Rewri
     // Step 2: Bail on a rustup toolchain override (`cargo +nightly test`).
     //
     // rustup accepts `+toolchain` only as cargo's first argument, and no rewrite
-    // can put it back there: the rule table keys on the subcommand, and two rules
-    // (`cargo fmt --check`, `cargo fmt -- --check`) rewrite to `skim rustfmt` —
-    // a command line with no `cargo` token at all, where the token has no valid
-    // position and reads as a file path.  Anywhere after the subcommand,
-    // `cargo test` takes it as the `[TESTNAME]` filter and exits 0 having run
-    // nothing.  #317 requires byte-faithful reconstruction or a bail, so bail:
-    // the real command runs untouched, at the cost of compression for this shape.
+    // can put it back there: the rule table keys on the subcommand. After the
+    // subcommand, `cargo test` treats it as a test filter, not a toolchain.
+    // Leave the command as typed.
     if has_cargo_toolchain_override(command_tokens) {
         return None;
     }
