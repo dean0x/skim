@@ -481,8 +481,11 @@ enum Valued {
 }
 
 /// Where the program of `env ARGS` starts in `args` (see [`EnvRoute::Exec`]),
-/// or `None` for an env view.
-pub(super) fn program_start(args: &[String]) -> Option<usize> {
+/// or `None` for an env view and for any other tool.
+pub(crate) fn program_start(tool: &str, args: &[String]) -> Option<usize> {
+    if tool != "env" {
+        return None;
+    }
     match env_route(args) {
         EnvRoute::Exec { start, .. } => Some(start),
         EnvRoute::View(_) => None,
@@ -492,15 +495,16 @@ pub(super) fn program_start(args: &[String]) -> Option<usize> {
 /// Whether `env ARGS`, as typed in a shell command, surely starts a program
 /// that is not an env view.
 ///
-/// The shell can change a word with a quote, an expansion or a glob
-/// (`env "printenv"`), so such a word gives `false`.
+/// The shell can change, split or join a word with a quote, an expansion or a
+/// glob (`env "printenv"`, `env -C "a b c" printenv`), so such a word up to the
+/// program gives `false`.
 pub(crate) fn surely_starts_program(args: &[&str]) -> bool {
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    program_start(&args).is_some_and(|start| {
-        let word = &args[start];
-        !word.starts_with('-')
-            && word
-                .chars()
+    program_start("env", &args).is_some_and(|start| {
+        !args[start].starts_with('-')
+            && args[..=start]
+                .iter()
+                .flat_map(|word| word.chars())
                 .all(|c| c.is_ascii_alphanumeric() || "_-./+@:".contains(c))
     })
 }
@@ -1927,8 +1931,9 @@ mod tests {
             (&["-0"], None),
             (&[], None),
         ] {
-            assert_eq!(program_start(&strings(args)), start, "env {args:?}");
+            assert_eq!(program_start("env", &strings(args)), start, "env {args:?}");
         }
+        assert_eq!(program_start("printenv", &strings(&["HOME"])), None);
     }
 
     #[test]
@@ -1936,6 +1941,7 @@ mod tests {
         for args in [
             &["node", "a.js"][..],
             &["./run.sh"],
+            &["-C", "/tmp", "node"],
             &["--", "echo", "\"hi\""],
         ] {
             assert!(surely_starts_program(args), "env {args:?}");
@@ -1953,6 +1959,16 @@ mod tests {
             "--split-string",
         ] {
             assert!(!surely_starts_program(&[child, "x"]), "env {child}");
+        }
+        // The program word is safe, but a word before it is not.
+        for args in [
+            &["-C", "\"a", "b", "c\"", "printenv"][..],
+            &["-C", "'a", "b", "c'", "env"],
+            &["-C", "a\\", "b", "printenv"],
+            &["-u", "$NAME", "cat"],
+            &["-P", "$DIRS", "cat"],
+        ] {
+            assert!(!surely_starts_program(args), "env {args:?}");
         }
         assert!(!surely_starts_program(&[]));
     }

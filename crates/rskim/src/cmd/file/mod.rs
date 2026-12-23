@@ -292,10 +292,10 @@ pub(crate) fn run(
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
     // The arguments of a program that `env` starts belong to that program.
-    let program_start = match args.split_first() {
-        Some((tool, rest)) if tool == "env" => env::program_start(rest).map(|start| start + 1),
-        _ => None,
-    };
+    let program_start = args
+        .split_first()
+        .and_then(|(tool, rest)| env::program_start(tool, rest))
+        .map(|start| start + 1);
     let (args, program_args) = args.split_at(program_start.unwrap_or(args.len()));
 
     if args.is_empty()
@@ -335,7 +335,8 @@ pub(crate) fn run(
         // options or assignments), or no child at all, is an env view and
         // goes to the env handler.  Only another child program
         // (`env node a.js`, `env FOO=1 npm test`) runs through the real `env`
-        // binary.
+        // binary, on the streams of this process: skim shows the program's
+        // output unchanged, so the program keeps the terminal and live output.
         //
         // ACCEPTED LIMITATION: for `env FOO=1 sh -c env` the child is `sh`,
         // and skim cannot inspect what an arbitrary child prints.  This shape
@@ -347,7 +348,9 @@ pub(crate) fn run(
         // `redaction_is_mandatory` and so covers BOTH spellings.
         "env" => match env::env_route(tool_args) {
             env::EnvRoute::View(view) => env::run_view(&view, &ctx),
-            env::EnvRoute::Exec { words, .. } => super::run_raw_passthrough("env", &words, &[]),
+            env::EnvRoute::Exec { words, .. } => {
+                Ok(super::run_inherited_passthrough("env", &words))
+            }
         },
         "printenv" => env::run(tool_args, &ctx),
         "find" => find::run(tool_args, &ctx),

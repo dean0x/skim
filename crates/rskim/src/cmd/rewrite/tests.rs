@@ -685,8 +685,7 @@ fn test_non_passthrough_env_still_rewrites() {
 
 /// `env LANG=C sort file.txt` must NOT be rewritten: the `LANG=C` token is a
 /// per-invocation env-var assignment passed to `sort`, not printenv output.
-/// Rewriting to `skim env LANG=C sort file.txt` would execute printenv instead
-/// of setting LANG and running sort.
+/// `skim env LANG=C sort file.txt` runs the real `env`, so a rewrite saves nothing.
 #[test]
 fn test_env_var_assignment_arg_skips_rewrite() {
     assert_eq!(
@@ -740,15 +739,17 @@ fn test_env_program_is_not_rewritten() {
         "env env",
         "env \"printenv\"",
         "env $CMD",
+        "env -C \"a b c\" printenv",
+        "env -C 'a b c' env",
+        "env -u $NAME cat",
     ] {
         let result = engine_result(command).unwrap_or_else(|| panic!("{command:?} must rewrite"));
         assert!(result.masks_output, "{command:?}");
     }
 }
 
-/// `env -i CMD` (with only flag args, no VAR=val) still rewrites.
-/// Note: `-i` is in skip_if_flag_prefix, so this is unhandled via the
-/// existing flag-skip path — not the new eq-guard path.
+/// `env -i CMD` (with only flag args, no VAR=val) must NOT be rewritten: `-i` is
+/// in `skip_if_flag_prefix`.
 #[test]
 fn test_env_minus_i_skips_via_flag_guard() {
     assert_eq!(
