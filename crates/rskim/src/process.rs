@@ -867,12 +867,24 @@ pub(crate) fn raw_line_cut(
     text: &str,
     language: Option<Language>,
     min_lines: usize,
+    fits: impl FnMut(&str) -> bool,
+) -> String {
+    raw_line_cut_of(text, language, None, min_lines, fits)
+}
+
+/// [`raw_line_cut`] for a text that a line bound already cut. The marker counts
+/// from `total`, the lines of the text before that bound.
+pub(crate) fn raw_line_cut_of(
+    text: &str,
+    language: Option<Language>,
+    total: Option<usize>,
+    min_lines: usize,
     mut fits: impl FnMut(&str) -> bool,
 ) -> String {
     assert!(min_lines <= 1, "raw line-cut floor must be zero or one");
     let mut lo = min_lines;
-    let total = line_segments(text).count();
-    let mut hi = total;
+    let mut hi = line_segments(text).count();
+    let total = total.map_or(hi, |total| total.max(hi));
     for _ in 0..64 {
         if lo >= hi {
             break;

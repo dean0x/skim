@@ -990,3 +990,71 @@ fn partly_empty_cut_keeps_the_exact_pass_one_body_or_omits_it() {
         );
     }
 }
+
+/// Files whose cheap views are empty, unknown files and small files, in path order.
+fn mixed_home() -> TempDir {
+    let callables = (0..30)
+        .map(|i| format!("pub fn callable_{i}(value: usize) -> usize {{\n    value + {i}\n}}\n"))
+        .collect::<String>();
+    let constants = (0..40)
+        .map(|i| format!("pub const LIMIT_{i}: usize = {i};\n"))
+        .collect::<String>();
+    let notes = (0..60)
+        .map(|i| format!("plain note number {i}\n"))
+        .collect::<String>();
+    home(&[
+        ("a_callables.rs", callables.clone()),
+        ("b_notes.unknown", notes),
+        ("c_records.rs", rust_source(3)),
+        ("d_constants.rs", constants),
+        ("e_small.rs", "pub fn small() {}\n".into()),
+        ("f_callables.rs", callables),
+        ("g_records.rs", rust_source(7)),
+    ])
+}
+
+/// Small steps where few files fit, then larger steps up to a full view.
+fn assert_files_never_fall(args: &[&str]) {
+    let home = mixed_home();
+    let mut falls = Vec::new();
+    let mut before = (0, 0);
+    for n in (30..400).step_by(23).chain((400..2600).step_by(110)) {
+        let budget = n.to_string();
+        let output = run(&home, &[args, &["--tokens", &budget]].concat());
+        let shown = blocks(stdout(&output)).len();
+        if shown > 0 {
+            bounded(&output, n);
+        }
+        if shown < before.1 {
+            falls.push(format!("{} -> {n}: {} -> {shown}", before.0, before.1));
+        }
+        before = (n, shown);
+    }
+    assert!(falls.is_empty(), "{args:?}: {falls:?}");
+    assert_eq!(before.1, 7, "the largest budget must show every file");
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files() {
+    assert_files_never_fall(&["input"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_in_types_mode() {
+    assert_files_never_fall(&["input", "--mode", "types"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_in_full_mode() {
+    assert_files_never_fall(&["input", "--mode", "full"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_with_max_lines() {
+    assert_files_never_fall(&["input", "--max-lines", "30"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_with_last_lines() {
+    assert_files_never_fall(&["input", "--last-lines", "30"]);
+}

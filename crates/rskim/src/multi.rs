@@ -341,8 +341,7 @@ fn pass_one_set<'a>(files: &[RunFile<'a>], budget: RunBudget, count: &Counter<'_
                 make_piece(
                     f.prefix.clone(),
                     Cow::Borrowed(&f.pass_1.output),
-                    None,
-                    true,
+                    CutRule::Never,
                     budget,
                     files.get(idx + 1).map(|next| next.prefix.as_str()),
                     count,
@@ -401,12 +400,23 @@ fn piece_count(prefix: &str, body: &str, budget: RunBudget, count: &Counter<'_>)
     }
 }
 
+/// How the planner can shorten a body that is over its share.
+#[derive(Clone, Copy)]
+enum CutRule {
+    /// Show the body whole, or do not show the file.
+    Never,
+    /// Cut whole lines. `total` is [`Piece::cut_total`].
+    Lines {
+        language: Option<Language>,
+        total: Option<usize>,
+    },
+}
+
 /// The floor includes a separator when its whole body or marker needs one.
 fn make_piece<'a>(
     prefix: String,
     output: Cow<'a, str>,
-    language: Option<Language>,
-    fixed: bool,
+    rule: CutRule,
     budget: RunBudget,
     next_prefix: Option<&str>,
     count: &Counter<'_>,
@@ -419,37 +429,42 @@ fn make_piece<'a>(
         })
     };
     let whole_floor = cost.saturating_add(join(&output));
-    let floor = if fixed {
-        whole_floor
-    } else {
-        let chars = matches!(budget, RunBudget::Chars(_));
-        let raw = chars && language.is_none();
-        // Raw cuts keep the hint and always end the marker with a newline.
-        let mut marker = elision_marker_line(
-            language,
-            if raw {
-                line_segments(&output).count()
-            } else {
-                output.lines().count()
-            },
-            ElidedSide::Truncated,
-            raw.then_some(ELISION_HINT),
-        );
-        if chars && (raw || output.ends_with('\n')) {
-            marker.push('\n');
-        }
-        whole_floor.min(piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker)))
+    let CutRule::Lines { language, total } = rule else {
+        return Piece {
+            prefix,
+            body: Body::Fixed(output),
+            cut_language: None,
+            cut_total: None,
+            count: cost,
+            floor: whole_floor,
+        };
     };
+    let chars = matches!(budget, RunBudget::Chars(_));
+    let raw = language.is_none();
+    let lines = if raw {
+        line_segments(&output).count()
+    } else {
+        output.lines().count()
+    };
+    let total = total.map(|total| total.max(lines));
+    // Raw cuts keep the hint and always end the marker with a newline.
+    let mut marker = elision_marker_line(
+        language,
+        total.unwrap_or(lines),
+        ElidedSide::Truncated,
+        raw.then_some(ELISION_HINT),
+    );
+    if raw || (chars && output.ends_with('\n')) {
+        marker.push('\n');
+    }
+    let marker_floor = piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker));
     Piece {
         prefix,
-        body: if fixed {
-            Body::Fixed(output)
-        } else {
-            Body::Whole(output)
-        },
+        body: Body::Whole(output),
         cut_language: language,
+        cut_total: total,
         count: cost,
-        floor,
+        floor: whole_floor.min(marker_floor),
     }
 }
 
@@ -463,7 +478,7 @@ fn precut_piece<'a>(
     if let (Body::Whole(text), Some(language)) = (&piece.body, piece.cut_language) {
         let body_count = count(text).unwrap_or(usize::MAX);
         if body_count > n {
-            let total_view_lines = text.lines().count();
+            let total_view_lines = piece.cut_total.unwrap_or_else(|| text.lines().count());
             let mut kept = truncate_with_count_source(
                 text,
                 language,
@@ -471,7 +486,7 @@ fn precut_piece<'a>(
                 |s| count(s).unwrap_or(usize::MAX),
                 Some(body_count),
                 Some(ELISION_HINT),
-                TruncationCountSource::ViewLines,
+                TruncationCountSource::SourceTotal(total_view_lines),
             )
             .unwrap_or_else(|_| {
                 elision_marker_line(
@@ -500,9 +515,74 @@ fn precut_piece<'a>(
     piece
 }
 
+/// The body that a token run shows for a file with no view at this rung.
+///
+/// `emptied` files show their next fuller view, and at last the raw text, as
+/// `cascade_for_token_budget` does for one file. A file with no language or
+/// with a failed transform shows the requested view. No body comes from
+/// pass 1: that body depends on N, so a larger N could make it too large for
+/// the run (#760).
+fn fuller_view(
+    file: &RunFile<'_>,
+    rung: Mode,
+    emptied: bool,
+    opts: ProcessOptions,
+    transform: &Transform<'_>,
+) -> Option<(Mode, ProcessResult)> {
+    let view = |mode| {
+        transform(file.path, ProcessOptions { mode, ..opts })
+            .ok()
+            .filter(|pr| !pr.output.trim().is_empty())
+            .map(|pr| (mode, pr))
+    };
+    if !emptied {
+        return view(opts.mode);
+    }
+    opts.mode
+        .cascade_from_here()
+        .iter()
+        .rev()
+        .skip_while(|&&mode| mode != rung)
+        .skip(1)
+        .copied()
+        .chain([Mode::Full])
+        .find_map(view)
+}
+
+/// The lines of the view of `path` without `--max-lines` ([`Piece::cut_total`]).
+/// A tail bound has its own marker for the lines above, so it needs no total.
+fn unbounded_view_lines(
+    path: &Path,
+    mode: Mode,
+    language: Option<Language>,
+    opts: ProcessOptions,
+    transform: &Transform<'_>,
+) -> Option<usize> {
+    opts.trunc.max_lines?;
+    let trunc = crate::cascade::TruncationOptions {
+        max_lines: None,
+        ..opts.trunc
+    };
+    let full = transform(
+        path,
+        ProcessOptions {
+            mode,
+            trunc,
+            ..opts
+        },
+    )
+    .ok()?;
+    Some(if language.is_none() {
+        line_segments(&full.output).count()
+    } else {
+        full.output.lines().count()
+    })
+}
+
 /// Keep pass 1, at most two probes (about 2N each plus one in-flight body per
-/// worker), one cut base, and one transient file per worker. Rungs borrow
-/// retained pass-1 bodies until the planner selects or cuts them.
+/// worker), one cut base, and one transient file per worker. Rungs of a
+/// character run borrow retained pass-1 bodies until the planner selects or
+/// cuts them. Rungs of a token run make a [`fuller_view`] instead.
 fn run_rung<'a>(
     files: &[RunFile<'a>],
     mode: Mode,
@@ -516,9 +596,8 @@ fn run_rung<'a>(
         RungKind::Probe => stage.limits.rung,
         RungKind::CutBase => stage.limits.cut,
     };
-    let has_line_bound = opts.trunc.max_lines.is_some() || opts.trunc.last_lines.is_some();
     let tokens = matches!(stage.budget, RunBudget::Tokens(_));
-    debug_assert!(tokens || !has_line_bound);
+    debug_assert!(tokens || opts.trunc.max_lines.or(opts.trunc.last_lines).is_none());
     let stop = AtomicBool::new(false);
     let sum = AtomicUsize::new(0);
     let workers: Vec<_> = files
@@ -528,40 +607,46 @@ fn run_rung<'a>(
             let language = opts
                 .explicit_lang
                 .or_else(|| detect_language_from_path(file.path));
-            let mut rung_opts = opts;
+            let mut plain_opts = opts;
+            plain_opts.trunc.token_budget = None;
+            plain_opts.show_stats = false;
+            let mut rung_opts = plain_opts;
             rung_opts.mode =
                 if language.is_some_and(|l| l.is_serde_based()) && serde_rungs(mode).len() == 1 {
                     Mode::Structure
                 } else {
                     mode
                 };
-            rung_opts.trunc.token_budget = None;
-            rung_opts.show_stats = false;
             let rung = language.and_then(|_| transform(file.path, rung_opts).ok());
             let emptied = rung.as_ref().is_some_and(|pr| {
                 !file.pass_1.output.trim().is_empty() && pr.output.trim().is_empty()
             });
             let kept_pass_1 = rung.is_none() || emptied;
-            // Token runs preserve retained pass-1 bytes and source-line markers as a unit.
-            let fixed = tokens && (kept_pass_1 || has_line_bound);
-            let (output, differs) = match rung {
-                Some(pr) if !emptied => (Cow::Owned(pr.output), pr.view_differs),
-                _ => (
+            let (view_mode, view) = match rung {
+                Some(pr) if !emptied => (rung_opts.mode, Some(pr)),
+                _ => tokens
+                    .then(|| fuller_view(file, mode, emptied, plain_opts, transform))
+                    .flatten()
+                    .map_or((opts.mode, None), |(mode, pr)| (mode, Some(pr))),
+            };
+            let (output, differs) = view.map_or(
+                (
                     Cow::Borrowed(file.pass_1.output.as_str()),
                     file.pass_1.view_differs,
                 ),
-            };
+                |pr| (Cow::Owned(pr.output), pr.view_differs),
+            );
             let is_empty = file.pass_1.output.trim().is_empty() || emptied;
             // Every worker transforms even after the stop, so emptiness is complete
             // and independent of the pool size. Dropped bodies cannot pass fitting.
             if matches!(kind, RungKind::Probe) && stop.load(Ordering::Relaxed) {
                 return (None, differs, kept_pass_1, is_empty);
             }
+            let total = unbounded_view_lines(file.path, view_mode, language, plain_opts, transform);
             let mut piece = make_piece(
                 file.prefix.clone(),
                 output,
-                language,
-                fixed,
+                CutRule::Lines { language, total },
                 stage.budget,
                 files.get(idx + 1).map(|next| next.prefix.as_str()),
                 count,
