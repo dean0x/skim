@@ -606,7 +606,7 @@ mod argv0_dispatch {
     }
 
     // ========================================================================
-    // Tests: B2 (skip_if_middle_contains_eq) and B3 (require_flag) wrapper gaps
+    // Tests: B2 (skip_if_middle_contains_eq) and B3 (require_flag) on the wrapper
     //
     // The rewrite engine has two predicates that prevent certain commands from
     // being rewritten to `skim <tool>`:
@@ -614,25 +614,17 @@ mod argv0_dispatch {
     //   B2  `skip_if_middle_contains_eq` (engine.rs ~:132-139): `env LANG=C sort`
     //       contains an `=`-bearing middle token signalling env-var assignment for a
     //       child process, not printenv-style output.  The env rewrite rule sets this
-    //       flag (rules.rs ~:1787).  On the wrapper surface, `dispatch_for_wrapper`
-    //       currently has no equivalent check — `env FOO=bar printf %s x` falls
-    //       through to `dispatch("env", …)`, which routes to skim's env handler.
-    //       The handler runs `printenv FOO=bar printf %s x` instead of the real
-    //       `env` binary, producing wrong output.
+    //       flag (rules.rs ~:1787).  On the wrapper surface, `env_route`
+    //       (cmd/file/env.rs) sends `env FOO=bar printf %s x` to the real `env`.
     //
     //   B3  `require_flag` (engine.rs ~:145-161): `psql` requires `-c`/`--command`
     //       and `mysql` requires `-e`/`--execute` — without them the tool opens an
-    //       interactive session that should not be intercepted.  The wrapper surface
-    //       currently has no equivalent check.
-    //
-    // The fix (not yet applied) will add both checks to `dispatch_for_wrapper` so
-    // those shapes reach `run_raw_passthrough` instead of skim's handlers.
+    //       interactive session that should not be intercepted.  On the wrapper
+    //       surface, gate D5 in `dispatch_inner` runs the real tool.
     //
     // Observation technique (all five tests):
-    //   — B2 (tests 1-2): The env handler always runs `printenv` regardless of args.
-    //     Real `env FOO=bar prog` executes `prog`; skim's handler runs `printenv`
-    //     instead and produces wrong (or empty) output.  stdout exactness proves
-    //     which path ran.
+    //   — B2 (tests 1-2): real `env FOO=bar prog` executes `prog`; an env view
+    //     prints variables.  stdout exactness proves which path ran.
     //   — B3 (tests 3-5): skim's db handlers set tool-specific env overrides
     //     (`PGPAGER=cat` for psql, `MYSQL_PAGER=cat` for mysql) before spawning the
     //     child binary.  A raw passthrough does NOT inject these overrides.  A fake
@@ -665,15 +657,10 @@ mod argv0_dispatch {
 
     /// B2 — `=`-argument passthrough (RED at b79e287^; GREEN since b79e287).
     ///
-    /// `env FOO=bar /usr/bin/printf %s x` on the wrapper surface: the handler
-    /// in `cmd/file/mod.rs` detects any `=`-containing arg and calls
-    /// `run_raw_passthrough("env", …)` directly.  The real `env` binary sets
-    /// `FOO=bar` and exec's `/usr/bin/printf %s x`.  stdout = `"x"`, exit 0.
-    ///
-    /// The wrapper surface needs no D5-style interactivity gate here — the
-    /// shape is detected by arg content (contains `'='`) inside the env branch
-    /// of `dispatch_inner`, consistent with `skip_if_middle_contains_eq` on
-    /// the rewrite surface.
+    /// `env FOO=bar /usr/bin/printf %s x` on the wrapper surface: `env_route`
+    /// finds a program, so the handler in `cmd/file/mod.rs` starts the real
+    /// `env`, which sets `FOO=bar` and exec's `/usr/bin/printf %s x`.
+    /// stdout = `"x"`, exit 0.
     ///
     /// Observable: exit 0, stdout exactly `"x"`.
     #[test]
@@ -694,7 +681,7 @@ mod argv0_dispatch {
         );
 
         // argv[0]="env", args: an assignment token + child program + its args.
-        // skim detects the '=' token and calls run_raw_passthrough("env", …).
+        // skim finds the program and starts the real env.
         // Real env executes: env FOO=bar /usr/bin/printf %s x → stdout "x".
         let output = std::process::Command::new(&skim)
             .arg0("env")

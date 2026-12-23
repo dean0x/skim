@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git diff` and `git show` keep all content with `--word-diff` and `--output-indicator-new`, `-old` and `-context`.
 - A wrapper link without arguments runs the tool. It does not show the help of skim.
 - Failed lint commands show diagnostics, not an OK summary. Skim keeps `pytest` exit codes 1 to 5.
+- `env PROGRAM ARGS` runs the program again (#758).
+  Before, the rewrite hook changed `env node a.js` to `skim env node a.js`, which did not start `node`: the output was empty and the exit code was 1.
+  The hook does not rewrite this form now, except when the shell can still change a word up to the program, as in `env "$TOOL" a.js`. That form also runs the program.
+  A typed `skim env PROGRAM ARGS` runs the program with all its arguments, also `--json`, `--show-stats` and `--help`. The program keeps the terminal, and its output is live.
+  `env`, `printenv` and `printenv NAME` do not change. For the value of one variable, use `printenv NAME`: `skim env NAME` reads NAME as a program, as `env` does.
 
 ## [3.12.0] - 2026-12-23
 

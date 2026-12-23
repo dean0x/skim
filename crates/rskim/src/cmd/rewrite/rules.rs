@@ -1589,9 +1589,9 @@ const FILE_OPS_RULES: &[RewriteRule] = &[
         rewrite_to: &["skim", "env"],
         skip_if_flag_prefix: &["--help", "--version", "-i", "-u", "-S"],
         category: RewriteCategory::FileOps,
-        // `env VAR=val cmd` passes VAR=val to the child process; rewriting
-        // would route to `skim env` which only handles printenv-style output.
-        // Bare `env` (no `=` args) is still rewritten.  SEE: issue batch-b.
+        // `env VAR=val cmd` passes VAR=val to the child process, so its output
+        // is not an env listing.  The engine also skips this rule for
+        // `env PROGRAM` (#758).  Bare `env` is still rewritten.
         skip_if_middle_contains_eq: true,
         global_value_flags: &[],
         require_flag: &[],

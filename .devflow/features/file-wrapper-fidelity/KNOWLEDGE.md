@@ -161,6 +161,7 @@ Two public entry points gate access to the shared `dispatch_inner(Surface, …)`
 
 **Wrapper gates D3/D4/D5** (all inside `dispatch_inner`, gated on `if surface == Surface::Wrapper`):
 - **D3** checks `--help`, `-h`, `--version` and `-V` before `--` for raw tool help or version output. For `env` and `printenv`, only a help flag as the first argument can take this route.
+- **`env` with a program**: `env_route` (`cmd/file/env.rs`) sends `env PROGRAM ARGS` to the real `env` on both surfaces, with inherited stdio, and skim reads or strips no flag from the program name on (`program_start`). The rewrite engine leaves this form alone, except when the shell can change a word up to the program (`env "printenv"`, `env -C "a b c" printenv`): that form still goes to skim, which masks an env view and runs any other program.
 - **D4** (via `arg_matches_flag` + `skip_flags_for_tool`): tool-owned flags skim must not intercept (e.g., `rg --json`). `redaction_is_mandatory(subcommand)` blocks this gate for `env`/`printenv` — skipping it would serve unredacted credentials.
 - **D5** (interactive-tool gate, via `interactive_tool_for` + `require_flags_for_tool`): if `interactive_tool_for(subcommand)` returns true and no required flags are present, exec via `run_inherited_passthrough` with inherited stdio so TTY line-editing works. `interactive_tool_for` asks "would this tool open a readline session?"; `require_flags_for_tool` asks "does the rewrite rule need this flag?" — both D4 and D5 use `arg_matches_flag` for consistent flag parsing.
 

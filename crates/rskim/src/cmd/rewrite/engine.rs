@@ -188,6 +188,13 @@ pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<Rewri
             continue;
         }
 
+        // Guard: `env PROGRAM ARGS` starts a program, so its output is not an
+        // env listing (#758).
+        if rule.prefix == ["env"] && crate::cmd::env_surely_starts_program(&command_tokens[1..]) {
+            skipped = true;
+            continue;
+        }
+
         // Fix 4: require_flag guard — at least one of the required flags must
         // be present somewhere after the prefix.  Used to distinguish
         // `psql -c "SQL"` (batch, safe to rewrite) from `psql -h host -d db`
