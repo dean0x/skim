@@ -280,8 +280,8 @@ mod via_npx {
             tool: "eslint",
         },
         ToolCase {
-            words: &["prettier", "--write"],
-            rest: &["src"],
+            words: &["prettier"],
+            rest: &["--write", "src"],
             tool: "prettier",
         },
         ToolCase {
@@ -647,18 +647,12 @@ mod via_npx {
     /// The node tools that have an `npx` rule.
     const NPX_TOOLS: [&str; 5] = ["tsc", "eslint", "prettier", "biome", "oxlint"];
 
-    /// The ten `npx <tool>` rules: a typed command, and the line the hook gives
+    /// A typed command and the line the hook gives
     /// when the project holds the tool. The flag sits after every word the rule
-    /// rewrites to (so `skim prettier --write` and `skim biome check` keep
-    /// matching a permission rule) and before the user's own arguments.
+    /// rewrites to, and before the user's own arguments.
     const HOOK_RULES: &[(&str, &str)] = &[
         ("npx tsc --noEmit", "skim tsc --via-npx --noEmit"),
         ("npx eslint src", "skim eslint --via-npx src"),
-        (
-            "npx prettier --write src",
-            "skim prettier --write --via-npx src",
-        ),
-        ("npx prettier -w src", "skim prettier -w --via-npx src"),
         ("npx prettier --check src", "skim prettier --via-npx src"),
         ("npx biome check src", "skim biome check --via-npx src"),
         ("npx biome format src", "skim biome format --via-npx src"),

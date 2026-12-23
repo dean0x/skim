@@ -140,27 +140,7 @@ impl Rig {
     }
 
     fn hook(&self, words: &[&str]) -> Option<String> {
-        let input = json!({
-            "hook_event_name": "PreToolUse",
-            "permission_mode": "default",
-            "tool_name": "Bash",
-            "tool_input": {"command": words.join(" ")},
-            "cwd": self.project,
-            "session_id": "rule-table",
-        });
-        let mut file = tempfile::tempfile_in(self.root.path()).unwrap();
-        write!(file, "{input}").unwrap();
-        file.rewind().unwrap();
-        let mut cmd = self.command(
-            &common::skim_bin(),
-            &["rewrite", "--hook", "--agent", "claude-code"],
-        );
-        cmd.stdin(file);
-        let out = common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT);
-        assert!(
-            out.status.success() && out.stderr.is_empty(),
-            "{words:?}: {out:?}"
-        );
+        let out = self.before_run("claude-code", &words.join(" "));
         if out.stdout.is_empty() {
             return None;
         }
@@ -171,6 +151,32 @@ impl Rig {
                 .unwrap()
                 .to_owned(),
         )
+    }
+
+    fn before_run(&self, agent: &str, command: &str) -> Output {
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "permission_mode": "default",
+            "tool_name": if agent == "gemini" { "shell" } else { "Bash" },
+            "tool_input": {"command": command},
+            "command": command,
+            "cwd": self.project,
+            "session_id": "rule-table",
+        });
+        let mut file = tempfile::tempfile_in(self.root.path()).unwrap();
+        write!(file, "{input}").unwrap();
+        file.rewind().unwrap();
+        let mut cmd = self.command(
+            &common::skim_bin(),
+            &["rewrite", "--hook", "--agent", agent],
+        );
+        cmd.stdin(file);
+        let out = common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT);
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{agent} {command}: {out:?}"
+        );
+        out
     }
 
     fn run(&self, program: &Path, words: &[&str]) -> (Vec<Vec<String>>, Output) {
@@ -392,6 +398,153 @@ fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]], stderr: &'static str) {
                     "FAIL {surface} {typed:?}: {calls:?}, exit {:?}",
                     out.status.code()
                 ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+const MUTATING_COMMANDS: &[&str] = &[
+    "git commit -m sample",
+    "git push",
+    "git fetch",
+    "git diff --output report",
+    "git log --output=report",
+    "cargo fmt",
+    "black src",
+    "ruff format src",
+    "ruff clean",
+    "dprint fmt",
+    "dprint init",
+    "dprint config update",
+    "prettier --write src",
+    "prettier -w src",
+    "npx prettier --write src",
+    "npx prettier -w src",
+    "biome init",
+    "biome migrate",
+    "npx biome init",
+    "npx biome migrate",
+    "eslint --fix src",
+    "eslint --init",
+    "eslint -o report src",
+    "eslint --output-file=report src",
+    "npx eslint --fix src",
+    "npx eslint --init",
+    "npx eslint -o report src",
+    "npx eslint --output-file=report src",
+    "oxlint --fix src",
+    "oxlint --fix-suggestions src",
+    "oxlint --fix-dangerously src",
+    "oxlint --init",
+    "npx oxlint --fix src",
+    "npx oxlint --fix-suggestions src",
+    "npx oxlint --fix-dangerously src",
+    "npx oxlint --init",
+    "golangci-lint run --fix",
+    "golangci-lint --fix",
+    "golangci-lint fmt",
+    "golangci-lint cache clean",
+    "ruff check --fix src",
+    "ruff check --fix-only src",
+    "ruff check --add-noqa src",
+    "ruff --fix src",
+    "cargo clippy --fix",
+    "cargo audit fix",
+    "mypy --install-types",
+    "gofmt -w main.go",
+    "gofmt -l -w main.go",
+    "gofmt -d main.go -w",
+    "rubocop -x",
+    "rubocop --fix-layout",
+    "rubocop --auto-gen-config",
+    "rubocop --regenerate-todo",
+    "jest -u",
+    "jest --updateSnapshot",
+    "vitest -u run",
+    "vitest run --update",
+    "playwright test --update-snapshots",
+    "playwright test -u",
+    "find . -execdir echo sample",
+    "find . -ok echo sample",
+    "find . -okdir echo sample",
+    "find . -fprint report",
+    "find . -fprint0 report",
+    "find . -fprintf report sample",
+    "find . -fls report",
+    "tree -o report",
+    "terraform apply",
+    "terraform plan -out plan",
+    "terraform plan -out=plan",
+    "docker build .",
+    "wget example.invalid",
+    "gh api route -X POST",
+    "gh api route -XPOST",
+    "gh api route --method POST",
+    "gh api route --method=DELETE",
+    "gh api route -f x=y",
+    "gh api route -F x=y",
+    "gh api route --field x=y",
+    "gh api route --raw-field x=y",
+    "gh api route --input file",
+    "aws s3 cp a b",
+    "aws ec2 run-instances",
+    "aws s3 rm a",
+    "aws iam create-user",
+    "npm install x",
+    "npm i x",
+    "npm ci",
+    "npm audit fix",
+    "pnpm install",
+    "pnpm i",
+    "pnpm audit --fix",
+    "yarn install",
+    "yarn i",
+    "yarn add x",
+    "yarn remove x",
+    "pip install x",
+    "pip3 install x",
+];
+
+#[test]
+fn mutating_commands_have_no_before_run_change() {
+    let rig = Rig::new("");
+    for row in rows() {
+        rig.install_row(&row);
+    }
+    let biome_commands = ["", "npx "]
+        .into_iter()
+        .flat_map(|launcher| {
+            ["check", "lint", "format"]
+                .into_iter()
+                .flat_map(move |subcommand| {
+                    ["--fix", "--write"]
+                        .into_iter()
+                        .map(move |flag| format!("{launcher}biome {subcommand} {flag} src"))
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut failures = Vec::new();
+    for agent in ["claude-code", "cursor", "gemini", "copilot", "crush"] {
+        for command in MUTATING_COMMANDS
+            .iter()
+            .copied()
+            .chain(biome_commands.iter().map(String::as_str))
+        {
+            if !rig.before_run(agent, command).stdout.is_empty() {
+                failures.push(format!("FAIL {agent} changed {command}"));
+            }
+        }
+        for command in [
+            "black --check src",
+            "eslint .",
+            "aws s3 ls",
+            "gh api route",
+            "gh api route -XGET",
+            "eslint --fix-dry-run src",
+        ] {
+            if rig.before_run(agent, command).stdout.is_empty() {
+                failures.push(format!("FAIL {agent} did not change {command}"));
             }
         }
     }

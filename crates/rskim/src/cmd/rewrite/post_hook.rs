@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use super::engine::{strip_env_vars, try_rewrite};
+use super::engine::{Purpose, strip_env_vars, try_rewrite_for};
 use super::handlers::CAT_HANDLER_PREFIX;
 use super::hook::{AUTO_PERMISSION_MODE, command_gates, write_hook_response};
 use super::types::RewriteResult;
@@ -237,7 +237,7 @@ pub(in crate::cmd) fn served_view_with_tokenizer(
     if has_operator_chars || !command_is_plain(command, &tokens) {
         return Err(ViewDecline::Shape);
     }
-    let rewrite = try_rewrite(&tokens).ok_or(ViewDecline::NoParser)?;
+    let rewrite = try_rewrite_for(&tokens, Purpose::AfterRun).ok_or(ViewDecline::NoParser)?;
     let tool = post_tool_for(&rewrite).ok_or(ViewDecline::NoParser)?;
     if !stdout_is_clean(stdout, stderr) {
         return Err(ViewDecline::Text);

@@ -218,7 +218,12 @@ pub(crate) fn interactive_tool_for(tool_name: &str) -> bool {
 pub(crate) fn skip_flags_for_tool(tool_name: &str) -> Vec<&'static str> {
     rules::all_rules()
         .filter(|r| r.prefix.first().copied() == Some(tool_name))
-        .flat_map(|r| r.skip_if_flag_prefix.iter().copied())
+        .flat_map(|r| {
+            r.skip_if_flag_prefix
+                .iter()
+                .copied()
+                .take_while(|&flag| flag != types::BEFORE_RUN_ONLY_FLAGS)
+        })
         .filter(|&f| !matches!(f, "--help" | "-h" | "--version" | "-V"))
         .collect()
 }

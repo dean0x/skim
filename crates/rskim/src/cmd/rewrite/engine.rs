@@ -2,7 +2,7 @@
 
 use super::handlers::{try_rewrite_cat, try_rewrite_head, try_rewrite_tail};
 use super::rules;
-use super::types::RewriteResult;
+use super::types::{BEFORE_RUN_ONLY_FLAGS, RewriteResult};
 use crate::output::REWRITE_ORIGIN_ENV;
 use crate::runner::VIA_NPX_FLAG;
 
@@ -53,6 +53,16 @@ pub(super) fn rewrites_to_masking_tool(rewrite_to: &[&str]) -> bool {
 /// only when its program resolves (Step 2b, see
 /// [`target_program_is_unresolvable`]).
 pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
+    try_rewrite_for(tokens, Purpose::BeforeRun)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    BeforeRun,
+    AfterRun,
+}
+
+pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<RewriteResult> {
     if tokens.is_empty() {
         return None;
     }
@@ -152,7 +162,19 @@ pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
             global_middle.unwrap_or(&[])
         };
 
-        if should_skip_by_flag(middle, rule.skip_if_flag_prefix) {
+        let mut flags = rule
+            .skip_if_flag_prefix
+            .splitn(2, |flag| *flag == BEFORE_RUN_ONLY_FLAGS);
+        let all_surfaces = flags.next().unwrap_or_default();
+        let before_run_only = flags.next().unwrap_or_default();
+        if purpose == Purpose::BeforeRun
+            && (should_skip_by_flag(middle, before_run_only)
+                || !allows_before_run(rule.prefix, middle))
+        {
+            // A narrower match that refuses the command blocks every fallback.
+            return None;
+        }
+        if should_skip_by_flag(middle, all_surfaces) {
             // Skip this rule but continue iterating so a catch-all rule can
             // still report its pipe_excluded value (AD-RW-2 asymmetry).
             skipped = true;
@@ -267,6 +289,47 @@ pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
     }
 
     Some(rewrite)
+}
+
+/// Rules with a positional condition cannot use the flag skip list.
+fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
+    match prefix {
+        ["aws"] => match tail {
+            ["s3", "ls", ..] => true,
+            [service, verb, ..] if !service.starts_with('-') => ["describe-", "list-", "get-"]
+                .iter()
+                .any(|read| verb.starts_with(read) && verb.len() > read.len()),
+            _ => false,
+        },
+        ["gh", "api"] => gh_api_reads_only(tail),
+        ["biome"] | ["npx", "biome"] => !matches!(tail.first(), Some(&("init" | "migrate"))),
+        ["ruff"] => !matches!(tail.first(), Some(&("format" | "clean"))),
+        ["dprint"] => !matches!(tail.first(), Some(&("fmt" | "init" | "config"))),
+        ["golangci-lint"] => !matches!(tail.first(), Some(&("fmt" | "cache"))),
+        ["cargo", "audit"] | ["npm", "audit"] => tail.first() != Some(&"fix"),
+        _ => true,
+    }
+}
+
+fn gh_api_reads_only(tail: &[&str]) -> bool {
+    for (index, arg) in tail.iter().enumerate() {
+        if arg.starts_with("-f")
+            || arg.starts_with("-F")
+            || should_skip_by_flag(&[arg], &["--field", "--raw-field", "--input"])
+        {
+            return false;
+        }
+        let method = match *arg {
+            "-X" | "--method" => Some(tail.get(index + 1).copied().unwrap_or_default()),
+            _ => arg
+                .strip_prefix("--method=")
+                .or_else(|| arg.strip_prefix("-X")),
+        };
+        if method.is_some_and(|method| method != "GET") {
+            return false;
+        }
+    }
+    true
 }
 
 /// Skip global flags in a token slice to find the subcommand index.
@@ -919,11 +982,18 @@ mod tests {
     #[test]
     fn test_strict_skip_no_false_prefix_collisions() {
         for rule in super::super::rules::all_rules() {
-            for &skip in rule.skip_if_flag_prefix {
+            for &skip in rule
+                .skip_if_flag_prefix
+                .iter()
+                .filter(|&&flag| flag != BEFORE_RUN_ONLY_FLAGS)
+            {
                 // Build a command: rule.prefix ++ [extended_arg]
                 // where extended_arg = skip + "x" (e.g., "--stat" -> "--statx")
                 let extended = format!("{skip}x");
                 let mut tokens: Vec<&str> = rule.prefix.to_vec();
+                if rule.prefix == ["aws"] {
+                    tokens.extend(["s3", "ls"]);
+                }
                 tokens.push(&extended);
 
                 let result = try_rewrite(&tokens);
@@ -964,33 +1034,12 @@ mod tests {
     // Glued short-flag behavior (regression-1 / AD-RW-1 side effect)
     // ========================================================================
 
-    /// Strict-match fix (AD-RW-1) side effect: glued short flags like `-qverbose`
-    /// do NOT match the skip prefix `-q` (strict match requires exact equality or
-    /// `flag=value`).  This means `git fetch -qverbose` is NOT suppressed by the
-    /// `-q` skip rule — it rewrites, passing `-qverbose` through to the skim
-    /// wrapper unchanged.  This is intentional and correct: the skim wrapper
-    /// receives the user's flag verbatim.
     #[test]
     fn test_strict_match_glued_short_flag_rewrites() {
-        // `-q` is in the `git fetch` skip list.  A glued flag `-qverbose` must
-        // NOT trigger the skip — the rule should still fire.
-        let result = try_rewrite(&["git", "fetch", "-qverbose"]);
-        assert!(
-            result.is_some(),
-            "git fetch -qverbose must rewrite: glued short flag must not match the -q skip prefix"
-        );
-        let rewritten = result.unwrap().tokens.join(" ");
-        assert!(
-            rewritten.contains("-qverbose"),
-            "Glued flag must be preserved verbatim in output: {rewritten}"
-        );
-
-        // Sanity: the exact `-q` flag IS still skipped.
-        let skipped = try_rewrite(&["git", "fetch", "-q"]);
-        assert!(
-            skipped.is_none(),
-            "git fetch -q must still be skipped (exact match)"
-        );
+        let result = try_rewrite(&["gh", "pr", "view", "-qexpression"])
+            .expect("a joined flag does not match the exact flag");
+        assert!(result.tokens.iter().any(|word| word == "-qexpression"));
+        assert!(try_rewrite(&["gh", "pr", "view", "-q", "expression"]).is_none());
     }
 
     // ========================================================================

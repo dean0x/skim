@@ -1458,18 +1458,11 @@ mod tests {
         );
     }
 
-    /// The flag follows ALL the rewritten tool words, so the `skim prettier
-    /// --write` and `skim biome check` prefixes keep matching permission rules.
+    /// The flag follows all the rewritten tool words.
     #[test]
     fn test_take_via_npx_accepts_the_flag_after_the_rewritten_tool_words() {
-        assert_eq!(
-            taken("prettier", &["--write", "--via-npx", "src"]),
-            Some((NpxTool::Prettier, sv(&["--write", "src"])))
-        );
-        assert_eq!(
-            taken("prettier", &["-w", "--via-npx", "src"]),
-            Some((NpxTool::Prettier, sv(&["-w", "src"])))
-        );
+        assert_eq!(taken("prettier", &["--write", "--via-npx", "src"]), None);
+        assert_eq!(taken("prettier", &["-w", "--via-npx", "src"]), None);
         assert_eq!(
             taken("prettier", &["--via-npx", "src"]),
             Some((NpxTool::Prettier, sv(&["src"]))),
