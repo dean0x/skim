@@ -22,7 +22,8 @@ pub(super) enum RewriteCategory {
 /// This marker cannot be an argument to a shell command.
 pub(super) const BEFORE_RUN_ONLY_FLAGS: &str = "\0before-run";
 
-/// This row describes a view of the typed tool's captured output only.
+/// This row never changes the command before it runs.
+/// It holds the wrapper's passthrough flags and can supply an after-run view.
 pub(super) const AFTER_RUN_ONLY: &str = "\0after-run";
 
 pub(super) struct RewriteRule {

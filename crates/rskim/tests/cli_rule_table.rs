@@ -380,6 +380,56 @@ fn package_and_lint_subcommands_stay_as_typed() {
 }
 
 #[test]
+fn wrapper_skip_flags_preserve_tool_streams() {
+    let rig = Rig::new(STDERR_TEXT);
+    let skim = common::skim_bin();
+    let cases: &[(&str, &[&str], &str)] = &[
+        (
+            "wget",
+            &["-q", "-O f", "--quiet", "--debug", "-d"],
+            "HTTP request sent, awaiting response... 200 OK\nSaving to: 'sample'\n'sample' saved [10/10]\n",
+        ),
+        (
+            "docker",
+            &["build --push", "build --load", "build --debug"],
+            "Step 1/1 : FROM scratch\nSuccessfully built abc123\nSuccessfully tagged example:latest\n",
+        ),
+        (
+            "terraform",
+            &["apply -auto-approve", "apply -destroy"],
+            "Apply complete! Resources: 1 added, 0 changed, 0 destroyed.\n",
+        ),
+        (
+            "git",
+            &["fetch --dry-run", "fetch -q", "fetch --quiet"],
+            "From git.example.invalid:owner/repo\n * [new branch]      main -> origin/main\n",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for &(tool, forms, stdout) in cases {
+        let link = rig.wrappers.join(tool);
+        symlink(&skim, &link).unwrap();
+        common::write_stub_script(
+            &rig.bin,
+            tool,
+            &format!("#!/bin/sh\n{RECORDER}printf '%s' \"$TABLE_STDOUT\"\n"),
+        );
+        for form in forms {
+            let mut cmd = rig.command(&link, &form.split_ascii_whitespace().collect::<Vec<_>>());
+            cmd.env("TABLE_STDOUT", stdout);
+            let output = common::run_bounded(cmd);
+            if !output.status.success()
+                || output.stdout != stdout.as_bytes()
+                || output.stderr != format!("{STDERR_TEXT}\n").as_bytes()
+            {
+                failures.push(format!("FAIL wrapper {tool} {form}: {output:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn rule_table_does_not_lose_stderr_only_output() {
     verify_commands(&rows(), &[], STDERR_TEXT);
 }

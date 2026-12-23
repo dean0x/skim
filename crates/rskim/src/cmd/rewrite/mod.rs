@@ -224,7 +224,12 @@ pub(crate) fn skip_flags_for_tool(tool_name: &str) -> Vec<&'static str> {
                 .copied()
                 .take_while(|&flag| flag != types::BEFORE_RUN_ONLY_FLAGS)
         })
-        .filter(|&f| !matches!(f, "--help" | "-h" | "--version" | "-V"))
+        .filter(|&f| {
+            !matches!(
+                f,
+                types::AFTER_RUN_ONLY | "--help" | "-h" | "--version" | "-V"
+            )
+        })
         .collect()
 }
 
