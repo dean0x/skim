@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This applies to the rewrite hook of Claude Code, Cursor, Gemini CLI, Copilot CLI and Crush, and to the after-run hook of Claude Code.
   A `cat` command that names a code file and other files also stays raw.
 - These reads do not change: `skim FILE --mode=pseudo`, `head`, `tail`, and `cat` of declaration files only (`.d.ts`, `.pyi`).
+- `skim discover` gives a `cat` that is not rewritten the status `raw by design`, and counts no possible saving for it.
 - The installed instruction text states the new `cat` behavior. Run `skim init` again to update it.
 - The docs state measured reductions for `pseudo` (2.0%) and `minimal` (1.7%). They replace the targets 30-50% and 15-30%.
 - The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy. The release binaries are smaller.

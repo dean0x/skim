@@ -74,6 +74,10 @@ pub(super) fn label_command(command: &str) -> CommandLabel {
         match classify_command(command) {
             CommandClassification::Rewritten(_) => CommandStatus::Rewritable,
             CommandClassification::AlreadyCompact => CommandStatus::AlreadyCompact,
+            // A `cat` that is not rewritten shows the exact file on purpose.
+            CommandClassification::Unhandled if head.as_deref() == Some("cat") => {
+                CommandStatus::RawByDesign
+            }
             CommandClassification::Unhandled => CommandStatus::Unhandled,
         }
     };
@@ -530,6 +534,19 @@ mod tests {
             let item = label_command(&format!("VAR=example {head} --fixture"));
             assert_eq!(item.head.as_deref(), Some(head));
             assert_eq!(item.status, CommandStatus::RawByDesign);
+        }
+    }
+
+    #[test]
+    fn cat_is_raw_by_design_unless_the_hook_rewrites_it() {
+        for (command, status) in [
+            ("cat src/main.rs", CommandStatus::RawByDesign),
+            ("cat -n src/main.rs", CommandStatus::RawByDesign),
+            ("cat types.d.ts", CommandStatus::Rewritable),
+        ] {
+            let item = label_command(command);
+            assert_eq!(item.label, "cat");
+            assert_eq!(item.status, status, "{command}");
         }
     }
 
