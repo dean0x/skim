@@ -3,6 +3,7 @@
 //! These handlers are called when the declarative rule table doesn't match,
 //! because cat/head/tail require argument inspection (file extension checks).
 
+use super::engine::strip_env_vars;
 use super::types::{RewriteCategory, RewriteResult};
 
 /// The name [`try_rewrite_cat`] gives itself in `RewriteResult::matched_prefix`.
@@ -11,24 +12,26 @@ use super::types::{RewriteCategory, RewriteResult};
 /// for a rule match. `head` and `tail` carry no marker.
 pub(super) const CAT_HANDLER_PREFIX: &[&str] = &["cat"];
 
-/// Check if a file path has a known code extension.
+/// The language that the extension of `path` names.
 ///
-/// Extracts the extension from the path and checks against `Language::from_extension`.
 /// Does NOT check if the file exists on disk — this is pure string analysis.
-pub(super) fn is_code_file(path: &str) -> bool {
+fn extension_language(path: &str) -> Option<rskim_core::Language> {
     std::path::Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
         .and_then(rskim_core::Language::from_extension)
-        .is_some()
+}
+
+/// Check if a file path has an extension that skim knows, prose and data included.
+pub(super) fn is_code_file(path: &str) -> bool {
+    extension_language(path).is_some()
 }
 
 /// Check if a file path is a declaration file — a file that is ALL signal
 /// and no implementation (#317).
 ///
-/// `--mode=pseudo` strips a `.d.ts` file to nothing (the whole file is type
-/// declarations) and `signatures` loses `.pyi` constants; `structure`
-/// preserves both byte-for-byte (verified empirically). Uses full-filename
+/// `signatures` loses `.pyi` constants; `structure` keeps the declarations of
+/// both kinds. Uses full-filename
 /// `ends_with` because `Path::extension()` only sees the final `.ts` of
 /// `.d.ts`.
 pub(super) fn is_declaration_file(path: &str) -> bool {
@@ -42,35 +45,56 @@ pub(super) fn is_declaration_file(path: &str) -> bool {
         || name.ends_with(".pyi")
 }
 
-/// Select the skim mode for a `cat` rewrite over `files` (ADR-007).
+/// Whether the extension of `path` names Markdown, JSON, YAML or TOML.
+fn is_prose_or_data_file(path: &str) -> bool {
+    extension_language(path)
+        .is_some_and(|lang| lang == rskim_core::Language::Markdown || lang.is_serde_based())
+}
+
+/// Select the skim mode for a `cat` rewrite over `files`.
 ///
-/// - all declaration files → `--mode=structure` (preserves the full signal)
-/// - all regular code files → `--mode=pseudo` (strips implementation noise)
-/// - mixed → `None`: no single mode preserves both, so the rewrite bails (#317)
+/// - all declaration files → `--mode=structure` (keeps the declarations)
+/// - all Markdown, JSON, YAML or TOML files → `--mode=pseudo` (these bodies pass
+///   through unchanged)
+/// - any other set → `None`: a reader who runs `cat` on a code file wants its
+///   exact bytes, so the real `cat` runs (#757)
 ///
 /// `head`/`tail` do not consult this: a line slice is served verbatim in
 /// `--mode=full`, which is byte-exact for every file class (see
 /// [`try_rewrite_head_tail`]).
 fn mode_for_files(files: &[&str]) -> Option<&'static str> {
-    let declaration_count = files.iter().filter(|f| is_declaration_file(f)).count();
-    if declaration_count == 0 {
-        Some("--mode=pseudo")
-    } else if declaration_count == files.len() {
+    if files.iter().all(|f| is_declaration_file(f)) {
         Some("--mode=structure")
+    } else if files.iter().all(|f| is_prose_or_data_file(f)) {
+        Some("--mode=pseudo")
     } else {
         None
     }
 }
 
+/// Whether a segment is a `cat` that names a code file, so its raw output is the
+/// design and not a compression gap (#757). A redirect target is not a file it reads.
+pub(super) fn is_raw_code_cat(tokens: &[&str]) -> bool {
+    let command = &tokens[strip_env_vars(tokens)..];
+    command.first() == Some(&"cat")
+        && command
+            .iter()
+            .skip(1)
+            .take_while(|word| !word.starts_with(['<', '>']))
+            .any(|word| {
+                is_code_file(word) && !is_declaration_file(word) && !is_prose_or_data_file(word)
+            })
+}
+
 /// Rewrite `cat` command.
 ///
 /// Rules:
-/// - `cat file.ts` → `skim file.ts --mode=pseudo`
-/// - `cat -s file.ts` → `skim file.ts --mode=pseudo` (-s squeeze blanks: pseudo is better)
-/// - `cat -n file.ts` → None (line numbers)
-/// - `cat -b/-v/-e/-t/-A` → None (display flags)
-/// - `cat file1.ts file2.py` → `skim file1.ts file2.py --mode=pseudo` (one `// path`
-///   header per file, so the reader can tell where each file starts)
+/// - `cat file.ts` → None, also beside other files (exact bytes)
+/// - `cat types.d.ts` → `skim types.d.ts --mode=structure`
+/// - `cat a.md b.json` → `skim a.md b.json --mode=pseudo` (one `// path` header per
+///   file, so the reader can tell where each file starts)
+/// - `cat -s` → as without the flag
+/// - `cat -n/-b/-v/-e/-t/-A` → None (line numbers and display flags)
 /// - `cat` (no file arg) → None
 /// - `cat non-code.txt` → None
 pub(super) fn try_rewrite_cat(args: &[&str]) -> Option<RewriteResult> {
@@ -97,7 +121,7 @@ pub(super) fn try_rewrite_cat(args: &[&str]) -> Option<RewriteResult> {
         return None;
     }
 
-    // All files must be code files
+    // Every file must have an extension that skim knows
     if !files.iter().all(|f| is_code_file(f)) {
         return None;
     }
@@ -195,8 +219,8 @@ pub(super) fn parse_line_count_and_files<'a>(
 ///   supposed to reproduce (`pseudo` strips a trailing `;`, `structure` drops
 ///   implementation lines) and puts the elision count in transformed-line
 ///   space rather than source-line space. Because `full` is byte-exact for
-///   every class, [`mode_for_files`] and its mixed-set bail are unnecessary
-///   here; `cat` keeps them (ADR-007). Measured on a 1219-line file, `pseudo`
+///   every class, [`mode_for_files`] is unnecessary here. Measured on a
+///   1219-line file, `pseudo`
 ///   saved ~2% of bytes over `full` on such a slice — far less than the
 ///   fidelity it cost.
 /// - **The bound is always emitted** — a countless `head file.rs` is a
@@ -299,7 +323,6 @@ mod tests {
 
     #[test]
     fn test_cat_declaration_file_uses_structure_mode() {
-        // --mode=pseudo strips a .d.ts to nothing; structure preserves it.
         let result = try_rewrite_cat(&["types.d.ts"]).expect("must rewrite");
         let joined = result.tokens.join(" ");
         assert!(
@@ -315,16 +338,37 @@ mod tests {
         assert!(result.tokens.join(" ").contains("--mode=structure"));
     }
 
+    /// #757: a code file anywhere in the list keeps the whole command raw.
     #[test]
-    fn test_cat_regular_file_keeps_pseudo_mode() {
-        let result = try_rewrite_cat(&["main.ts"]).expect("must rewrite");
-        assert!(result.tokens.join(" ").contains("--mode=pseudo"));
+    fn test_cat_with_a_code_file_is_not_rewritten() {
+        for args in [
+            &["main.ts"][..],
+            &["-s", "main.ts"],
+            &["a.rs", "b.py"],
+            &["*.ts"],
+            &["README.md", "main.ts"],
+            &["main.ts", "data.json"],
+            &["types.d.ts", "main.ts"],
+        ] {
+            assert!(try_rewrite_cat(args).is_none(), "{args:?}");
+        }
     }
 
     #[test]
-    fn test_cat_mixed_declaration_and_regular_bails() {
-        // No single mode preserves both — the rewrite must bail (#317).
-        assert!(try_rewrite_cat(&["types.d.ts", "main.ts"]).is_none());
+    fn test_cat_of_prose_and_data_files_keeps_its_rewrite() {
+        for args in [
+            &["README.md"][..],
+            &["-s", "../README.md"],
+            &["a.json", "b.yaml", "c.yml", "d.toml"],
+        ] {
+            let result = try_rewrite_cat(args).unwrap_or_else(|| panic!("must rewrite {args:?}"));
+            assert_eq!(result.tokens.last().unwrap(), "--mode=pseudo", "{args:?}");
+        }
+    }
+
+    #[test]
+    fn test_cat_mixed_declaration_and_prose_bails() {
+        assert!(try_rewrite_cat(&["types.d.ts", "README.md"]).is_none());
     }
 
     /// E4.1: bare-number line count (`-20`) must produce a rewrite for markdown
@@ -652,33 +696,5 @@ mod tests {
                 "signed count must bail: {args:?}"
             );
         }
-    }
-
-    // ========================================================================
-    // Controls — GREEN today, must remain GREEN after the fix
-    // ========================================================================
-
-    /// GREEN at 167e73f: `cat f.rs` → `--mode=pseudo`.
-    /// The fix changes head/tail only; cat is unchanged (ADR-007).
-    #[test]
-    fn test_cat_regular_code_control_still_pseudo() {
-        let result = try_rewrite_cat(&["f.rs"]).expect("cat must rewrite");
-        let joined = result.tokens.join(" ");
-        assert!(
-            joined.contains("--mode=pseudo"),
-            "cat on regular code must stay pseudo after fix: {joined}"
-        );
-    }
-
-    /// GREEN at 167e73f: `cat types.d.ts` → `--mode=structure`.
-    /// The fix changes head/tail only; cat declaration handling is unchanged (ADR-007).
-    #[test]
-    fn test_cat_declaration_control_still_structure() {
-        let result = try_rewrite_cat(&["types.d.ts"]).expect("cat must rewrite");
-        let joined = result.tokens.join(" ");
-        assert!(
-            joined.contains("--mode=structure"),
-            "cat on declaration file must stay structure after fix: {joined}"
-        );
     }
 }

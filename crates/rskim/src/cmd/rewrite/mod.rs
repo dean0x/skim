@@ -42,6 +42,7 @@ use compound::{
     splice_redirects_back, split_compound, try_rewrite_compound,
 };
 use engine::try_rewrite;
+use handlers::is_raw_code_cat;
 use hook::{parse_agent_flag, run_hook_mode};
 use suggest::{print_help, print_suggest};
 use types::{CommandSegment, CompoundOp, CompoundSplitResult, RewriteCategory, RewriteResult};
@@ -79,6 +80,8 @@ pub(crate) enum CommandClassification {
     Rewritten(String),
     /// Command is intentionally left alone — its output is already near-optimal.
     AlreadyCompact,
+    /// The reader gets the exact bytes on purpose: `cat` of a code file (#757).
+    RawByDesign,
     /// No rule matched and no acknowledgement exists — this is a compression gap.
     Unhandled,
 }
@@ -287,6 +290,8 @@ pub(super) enum SegmentClassification {
     Rewritten(Vec<String>),
     /// Segment is acknowledged compact — store original tokens for passthrough.
     AlreadyCompact(Vec<String>),
+    /// `cat` of a code file — store original tokens for passthrough.
+    RawByDesign(Vec<String>),
     /// No rule matched. Carries no payload: callers that reach this branch
     /// return `Unhandled` immediately without inspecting the tokens.
     NoMatch,
@@ -299,6 +304,7 @@ fn classify_segment(tokens: &[&str]) -> CommandClassification {
     }
     match try_rewrite(tokens) {
         Some(r) => CommandClassification::Rewritten(r.tokens.join(" ")),
+        None if is_raw_code_cat(tokens) => CommandClassification::RawByDesign,
         None => CommandClassification::Unhandled,
     }
 }
@@ -317,6 +323,9 @@ fn classify_segment_fine(tokens: &[&str]) -> SegmentClassification {
     }
     match try_rewrite(tokens) {
         Some(r) => SegmentClassification::Rewritten(r.tokens),
+        None if is_raw_code_cat(tokens) => {
+            SegmentClassification::RawByDesign(tokens.iter().map(|s| s.to_string()).collect())
+        }
         None => SegmentClassification::NoMatch,
     }
 }
@@ -331,8 +340,9 @@ type ClassifiedSegment<'a> = (SegmentClassification, Option<CompoundOp>, &'a [St
 ///
 /// Rules (per AD-RW-2):
 /// - Any `NoMatch` segment → `Unhandled` (a compression gap exists).
+/// - Any `Rewritten` segment → `Rewritten(reconstructed)`.
+/// - Else any `RawByDesign` segment → `RawByDesign`.
 /// - All `AlreadyCompact` → `AlreadyCompact`.
-/// - Mix of `Rewritten` + `AlreadyCompact` → `Rewritten(reconstructed)`.
 ///
 /// Pipe policy (mirrors `try_rewrite_compound_pipe`): only the first segment
 /// of a pipe expression is classified for rewriting. Subsequent pipe stages
@@ -381,14 +391,22 @@ fn classify_compound(segments: &[CommandSegment]) -> CommandClassification {
         .any(|(c, _, _)| matches!(c, SegmentClassification::Rewritten(_)));
 
     if !any_rewritten {
-        return CommandClassification::AlreadyCompact;
+        let any_raw = classified
+            .iter()
+            .any(|(c, _, _)| matches!(c, SegmentClassification::RawByDesign(_)));
+        return if any_raw {
+            CommandClassification::RawByDesign
+        } else {
+            CommandClassification::AlreadyCompact
+        };
     }
 
     let mut parts: Vec<String> = Vec::new();
     for (classification, op, redirects) in classified {
         let segment_text = match classification {
             SegmentClassification::Rewritten(mut tokens)
-            | SegmentClassification::AlreadyCompact(mut tokens) => {
+            | SegmentClassification::AlreadyCompact(mut tokens)
+            | SegmentClassification::RawByDesign(mut tokens) => {
                 // Splice stripped redirects back so they are not silently lost.
                 // Mirrors the pattern in `try_rewrite_compound` / compound.rs.
                 // SEE: AD-RW-2 (Issue #2).
@@ -436,6 +454,7 @@ fn classify_compound_pipe(segments: &[CommandSegment]) -> CommandClassification 
                 CommandClassification::Rewritten(format!("{} | cat", tokens.join(" ")))
             }
             SegmentClassification::AlreadyCompact(_) => CommandClassification::AlreadyCompact,
+            SegmentClassification::RawByDesign(_) => CommandClassification::RawByDesign,
             SegmentClassification::NoMatch => CommandClassification::Unhandled,
         };
     }

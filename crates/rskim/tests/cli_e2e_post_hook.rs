@@ -204,13 +204,11 @@ fn source(comment: &str, function: &str) -> String {
         .collect()
 }
 
-fn rust_source() -> String {
-    source("//", "fn step_{n}() -> u32 { {n} }")
-}
-
-fn cat_case(path: &str, comment: &str, function: &str) -> Case {
-    let input = call(&format!("cat {path}"), &source(comment, function));
-    (input, vec!["step_3".into()])
+fn declaration_source() -> String {
+    source(
+        "//",
+        "export function step_{n}(): number {\n  const inner = {n};\n  return inner;\n}",
+    )
 }
 
 /// A lint run with nine diagnostics over three files (`files` has `{n}` for the
@@ -311,9 +309,11 @@ compresses! {
     compresses_swiftlint => lint("swiftlint lint", "/work/Sources/mod_{n}.swift", ["", "",
         "{f}:{l}:1: warning: Line Length Violation: Line should be 120 characters or less; currently it is 135 characters (line_length)\n",
         "Done linting! Found 9 violations, 0 serious in 3 files.\n"]),
-    compresses_cat_of_a_rust_file => cat_case("src/never_created/lib.rs", "//", "fn step_{n}() -> u32 { {n} }"),
-    compresses_cat_of_a_typescript_file => cat_case("src/never_created/app.ts", "//", "export function step_{n}(): number { return {n}; }"),
-    compresses_cat_of_a_python_file => cat_case("src/never_created/tool.py", "#", "def step_{n}():\n    return {n}"),
+    compresses_cat_of_a_typescript_declaration_file => (
+        call("cat src/never_created/app.d.ts", &declaration_source()), vec!["step_3".into()]),
+    compresses_cat_of_a_python_stub_file => (
+        call("cat src/never_created/tool.pyi", &source("#", "def step_{n}():\n    total = {n} * 2\n    return total")),
+        vec!["step_3".into()]),
 }
 
 fn bounded_hook_for(input: &Value) -> Option<Value> {
@@ -623,7 +623,7 @@ fn a_closed_stdout_exits_quietly() {
 #[test]
 fn deeply_nested_code_exits_quietly_with_no_output() {
     #[rustfmt::skip]
-    let files = [("deep.rs", "fn f() ", "{", "}", ""), ("deep.ts", "function f() ", "{", "}", ""), ("deep.py", "x = ", "(", ")", "1")];
+    let files = [("deep.d.ts", "function f() ", "{", "}", ""), ("deep.pyi", "x = ", "(", ")", "1")];
     for (path, head, open, close, core) in files {
         let (open, close) = (open.repeat(14_000), close.repeat(14_000));
         let text = format!("{head}{open}{core}{close}\n");
@@ -638,48 +638,39 @@ fn deeply_nested_code_exits_quietly_with_no_output() {
 #[test]
 fn cat_compresses_the_given_text_not_the_file_and_keeps_escape_bytes() {
     let dir = tempfile::tempdir().expect("dir");
-    let locked = dir.path().join("locked.rs");
-    fs::write(&locked, "fn on_disk() {}\n").expect("write");
+    let locked = dir.path().join("locked.d.ts");
+    fs::write(&locked, "export const on_disk = 1;\n").expect("write");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod");
     let text = format!(
-        "{}fn escape() -> &'static str {{ \"\u{1b}[31m\" }}\n",
-        rust_source()
+        "{}export const RED = \"\u{1b}[31m\";\n",
+        declaration_source()
     );
-    for path in ["no/such/dir/lib.rs", locked.to_str().expect("UTF-8 path")] {
+    for path in ["no/such/dir/lib.d.ts", locked.to_str().expect("UTF-8 path")] {
         let response = post(&call(&format!("cat {path}"), &text)).expect("must compress");
         let after = &response["hookSpecificOutput"]["updatedToolOutput"];
         let served = after["stdout"].as_str().unwrap();
         assert!(served.contains("step_3"), "{path}");
         assert!(served.contains('\u{1b}'), "{path}: the escape byte is kept");
         assert!(!served.contains("on_disk"), "{path}: the file is not read");
-        // The first comment is the module header, which pseudo mode keeps.
-        assert!(
-            !served.contains("Explain step 5"),
-            "{path}: comments are gone"
-        );
+        assert!(!served.contains("inner"), "{path}: bodies are gone");
     }
-    assert!(post(&call("cat a.rs b.rs", &rust_source())).is_none());
+    assert!(post(&call("cat a.d.ts b.d.ts", &declaration_source())).is_none());
 }
 
+/// #757: the text that `cat` of a code file printed stays as it is.
 #[test]
-fn cat_of_a_tsx_file_serves_the_tsx_view() {
-    let text = include_str!("../../../tests/fixtures/typescript/component.tsx");
-
-    let response = post(&call("cat src/component.tsx", text)).expect("must compress");
-
-    let served = response["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
-        .as_str()
-        .unwrap();
-    // The declarations after the JSX of `Button` keep their text, and the
-    // comments between them go. The TypeScript grammar drops the semicolon in
-    // the type literal and the return type of `ItemList`.
-    for kept in [
-        "type Item = { id: number; name: string }",
-        "export function ItemList({ items }: { items: Item[] }): JSX.Element",
+fn cat_of_a_code_file_stays_raw() {
+    let rust = source("//", "fn step_{n}() -> u32 { {n} }");
+    let python = source("#", "@cache\ndef step_{n}(self, a: int):\n    return {n}");
+    let tsx = include_str!("../../../tests/fixtures/typescript/component.tsx");
+    for (command, stdout) in [
+        ("cat src/lib.rs", rust.as_str()),
+        ("cat src/tool.py", &python),
+        ("cat src/component.tsx", tsx),
+        ("cat -s src/app.ts", tsx),
     ] {
-        assert!(served.contains(kept), "lost {kept:?}:\n{served}");
+        assert!(post(&call(command, stdout)).is_none(), "{command:?}");
     }
-    assert!(!served.contains("The footer closes every page"), "{served}");
 }
 
 // ---- TP-9: the pre-run path is unchanged ----

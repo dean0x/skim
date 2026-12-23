@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn test_read_category_for_cat() {
-        let result = try_rewrite(&["cat", "file.ts"]).unwrap();
+        let result = try_rewrite(&["cat", "file.d.ts"]).unwrap();
         assert!(matches!(result.category, RewriteCategory::Read));
     }
 
@@ -904,16 +904,17 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_cat_code_file() {
-        let result = try_rewrite(&["cat", "file.rs"]).unwrap();
+    fn test_cat_declaration_file() {
+        assert!(try_rewrite(&["cat", "file.rs"]).is_none());
+        let result = try_rewrite(&["cat", "file.d.ts"]).unwrap();
         // Origin tag is injected before the skim binary token (ADR-008 out-of-band channel).
         assert_eq!(
             result.tokens,
             vec![
                 "SKIM_REWRITTEN_FROM=cat",
                 "skim",
-                "file.rs",
-                "--mode=pseudo"
+                "file.d.ts",
+                "--mode=structure"
             ]
         );
     }
@@ -944,8 +945,8 @@ mod tests {
 
     #[test]
     fn test_cat_origin_tag_env_ordering_with_caller_env() {
-        // FOO=1 cat f.ts → ["FOO=1", "SKIM_REWRITTEN_FROM=cat", "skim", ...]
-        let result = try_rewrite(&["FOO=1", "cat", "file.ts"]).unwrap();
+        // FOO=1 cat f.d.ts → ["FOO=1", "SKIM_REWRITTEN_FROM=cat", "skim", ...]
+        let result = try_rewrite(&["FOO=1", "cat", "file.d.ts"]).unwrap();
         let tokens = &result.tokens;
         assert_eq!(tokens[0], "FOO=1", "caller env must stay first");
         assert_eq!(
@@ -1235,7 +1236,7 @@ mod tests {
             vec!["git", "status"],
             vec!["cargo", "test"],
             vec!["grep", "-rn", "pattern"],
-            vec!["cat", "file.ts"],
+            vec!["cat", "file.d.ts"],
             vec!["head", "-n", "20", "file.py"],
             vec!["RUST_LOG=debug", "cargo", "test"],
         ] {
@@ -1366,7 +1367,7 @@ mod tests {
             (vec!["rg", "-n", "x", "src/"], "rg"),
             (vec!["git", "status"], "git"),
             (vec!["RUST_LOG=debug", "cargo", "test"], "cargo"),
-            (vec!["cat", "file.ts"], "cat"),
+            (vec!["cat", "file.d.ts"], "cat"),
             (vec!["tail", "-n", "20", "file.py"], "tail"),
             (vec!["./gradlew", "build"], "./gradlew"),
         ] {
@@ -1454,7 +1455,7 @@ mod tests {
             vec!["tsc", "--noEmit"],
             vec!["eslint", "src/"],
             vec!["cargo", "test"],
-            vec!["cat", "file.ts"],
+            vec!["cat", "file.d.ts"],
             vec!["head", "-n", "5", "file.ts"],
         ] {
             let result = try_rewrite(&tokens).unwrap_or_else(|| panic!("{tokens:?} must rewrite"));
