@@ -1141,7 +1141,7 @@ fn test_masks_output_false_for_other_rewrites() {
     for shape in [
         "cargo test",
         "git status",
-        "cat src/main.rs",
+        "cat src/main.d.ts",
         "head -n 5 src/main.rs",
         "tail -n 5 src/main.rs",
         "dig example.com",

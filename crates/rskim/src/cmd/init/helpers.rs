@@ -223,8 +223,7 @@ output. Seeing `skim ls` run in place of `ls` is expected behavior, not
 an error.
 `cat` of a code file is not rewritten: the output is the exact file.
 `cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.
-`head` and `tail` on code files become direct skim reads of the exact lines
-(example: `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20`).
+`head` and `tail` on code files become skim reads of the exact lines.
 Seeing `skim` run in place of the original command is expected.
 Hook file rewrites select modes or line limits, so the default character bound does not apply.
 
@@ -806,16 +805,14 @@ mod tests {
         );
         // No rskim mention in guidance body
         assert!(!content.contains("rskim"));
-        // cat/head/tail file reads are described as rewritten into direct skim reads
-        assert!(
-            content.contains("`cat`, `head`, `tail`"),
-            "Guidance must mention cat/head/tail file reads"
-        );
-        // Wording must convey that output is not raw file contents
-        assert!(
-            content.contains("not") && content.contains("raw"),
-            "Guidance must explain that rewritten file reads are not raw file contents"
-        );
+        // #757: `cat` of a code file is raw; the other file reads are rewritten
+        for fact in [
+            "`cat` of a code file is not rewritten: the output is the exact file.",
+            "`cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.",
+            "`head` and `tail` on code files become skim reads of the exact lines.",
+        ] {
+            assert!(content.contains(fact), "Guidance must say {fact:?}");
+        }
         // stderr notice described
         assert!(
             content.contains("stderr notice"),
