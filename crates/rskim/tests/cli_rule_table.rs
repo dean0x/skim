@@ -452,7 +452,7 @@ fn hook_leaves_lint_subcommands_without_a_parser_as_typed() {
 }
 
 #[test]
-fn bare_wrapper_invokes_the_tool_without_arguments() {
+fn bare_wrapper_runs_the_typed_tool_and_never_shows_skim_help() {
     let rig = Rig::new("");
     let skim = common::skim_bin();
     let source = include_str!("../src/cmd/registry.rs");
@@ -474,6 +474,16 @@ fn bare_wrapper_invokes_the_tool_without_arguments() {
     let meta = registry_list("const META_SUBCOMMANDS:");
     assert!(known.len() > meta.len());
     assert!(known.contains(&"yarn"));
+    let report_tools: Vec<_> = include_str!("../src/cmd/dispatch.rs")
+        .split_once("const BARE_REPORT_TOOLS:")
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .expect("the list of report tools must exist")
+        .0
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .collect();
+    assert!(report_tools.contains(&"pytest") && report_tools.iter().all(|t| known.contains(t)));
 
     let mut failures = Vec::new();
     for tool in known.into_iter().filter(|tool| !meta.contains(tool)) {
@@ -497,6 +507,14 @@ fn bare_wrapper_invokes_the_tool_without_arguments() {
             &format!("#!/bin/sh\n{RECORDER}printf 'sample\\n'\nexit 23\n"),
         );
         let (calls, out) = rig.run(&link, &[]);
+        if report_tools.contains(&tool) {
+            let one_run = matches!(calls.as_slice(), [call]
+                if call[0] == tool && call[1..].iter().all(|arg| arg.starts_with('-') || arg == "json"));
+            if !one_run || out.stdout.starts_with(b"skim ") {
+                failures.push(format!("FAIL bare {tool}: {calls:?}, {out:?}"));
+            }
+            continue;
+        }
         if calls != [[tool]] || out.status.code() != Some(23) || out.stdout != b"sample\n" {
             failures.push(format!("FAIL bare {tool}: {calls:?}, {out:?}"));
         }

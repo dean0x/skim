@@ -1062,6 +1062,31 @@ pub(crate) fn dispatch_for_wrapper(
     dispatch_inner(Surface::Wrapper, name, args, analytics)
 }
 
+/// Tools that do a full run without arguments, and whose handler runs that same
+/// command. Their bare wrapper form keeps its view. Every other bare wrapper
+/// gives the output of the tool.
+const BARE_REPORT_TOOLS: &[&str] = &[
+    "df",
+    "du",
+    "eslint",
+    "find",
+    "gradle",
+    "gradlew",
+    "jest",
+    "ls",
+    "make",
+    "mvn",
+    "mvnw",
+    "mypy",
+    "oxlint",
+    "ps",
+    "pytest",
+    "rubocop",
+    "swiftlint",
+    "tree",
+    "tsc",
+];
+
 /// Dispatch a subcommand by name. Returns the process exit code.
 ///
 /// v2.8.0: Flat dispatch — tool names are top-level subcommands.
@@ -1097,8 +1122,13 @@ fn dispatch_inner(
     // this slice once for all three gates.
     if surface == Surface::Wrapper {
         // A bare tool has its own default action. Skim help belongs to the
-        // explicit surface. Keep redaction enabled for bare env/printenv.
-        if args.is_empty() && !is_meta && !redaction_is_mandatory(subcommand) {
+        // explicit surface, and a handler can add a subcommand (`biome check`).
+        // Keep redaction enabled for bare env/printenv.
+        if args.is_empty()
+            && !is_meta
+            && !redaction_is_mandatory(subcommand)
+            && !BARE_REPORT_TOOLS.contains(&subcommand)
+        {
             return Ok(run_inherited_passthrough(subcommand, args));
         }
         let pre_sep = args_before_separator(args);
