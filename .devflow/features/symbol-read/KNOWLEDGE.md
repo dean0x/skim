@@ -35,7 +35,7 @@ No mode transform runs. The output is the lines `git show` would show for that r
 
 - `declarations(&Tree, &str, Language) -> DeclScan`. It returns declarations in source order. An outer declaration comes before the declarations nested in it. A declaration whose name range lies outside `source` is dropped. A wrong source gives fewer results, not a wrong name.
 - `Declaration` fields: `name`, `kind` (the tree-sitter node kind), `name_bytes` (range of the name), `first_row`, `last_row` (0-based; a node that ends at column 0 of the next row does not count that row), `container` (name of the holding impl type, trait, module, struct, enum, class or interface; `None` at the top level and in a function body), `byte_range` (range of the whole declaration), `scope` (the nearest enclosing block's byte range for a block-scoped function declaration or function variable in TypeScript, TSX or JavaScript; `None` otherwise).
-- A direct function declaration or signature in TypeScript `declare global` has `scope: None`. Its symbol range and top-level seed status do not change.
+- A direct function declaration or signature in TypeScript `declare global`, with or without `export`, has `scope: None`. It is not a top-level seed.
 - `DeclScan { decls, truncated }`. `truncated` is true when the depth cap or the node cap cut the walk. The walk uses `AstWalkConfig::default()` (`DEFAULT_MAX_DEPTH`, `DEFAULT_MAX_NODES`). It walks one node past the node cap, so a tree of exactly the cap size is complete. Tests `declarations_above_the_node_cap_are_truncated`, `declarations_below_the_depth_cap_are_not_truncated` and the matching pair pin the edges.
 - `enclosing_declaration(&[Declaration], byte) -> Option<&Declaration>`. It returns the innermost function or container that holds the byte. `decls` must be in `declarations` order, because the function uses `partition_point` on `byte_range.start`. `byte_range` is half-open. The function uses `Declaration::holds_bytes()`. It skips leaf kinds and function variables inside blocks. The named function or container around them can hold the byte.
 
@@ -51,7 +51,7 @@ No mode transform runs. The output is the lines `git show` would show for that r
 
 ### The local-variable rule
 
-The scan finds the nearest ancestor that is a container or a scope. A container gives `Placement::Member(name)`. A scope gives `Placement::Nested(block)`. The scan drops a nested `variable_declarator`, `var_spec` or `const_spec` unless it is a function variable inside a block. Other nested declarations stay, with `container: None`.
+The scan finds the nearest ancestor that is a container or a scope. A container gives `Placement::Member(name)`. A scope gives `Placement::Nested(block)`, except for a direct function in TypeScript `declare global`, which gives `Placement::Member(None)`. The scan drops a nested `variable_declarator`, `var_spec` or `const_spec` unless it is a function variable inside a block. Other nested declarations stay, with `container: None`.
 
 `is_function_variable` tests the direct `value` for `arrow_function`, `function_expression` or `generator_function` in the TypeScript and JavaScript declaration rule. The test does not unwrap parentheses, `as`, `satisfies`, `!`, angle-bracket type assertions or call results. A later assignment does not set the declaration's value. A destructured name does not qualify. Top-level variable rules and Go's rule stay the same.
 

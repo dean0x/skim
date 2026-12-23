@@ -704,7 +704,7 @@ impl Labels {
     }
 
     /// Read callable declarations that can hold bytes from the complete scan.
-    /// Local function variables cannot be link targets or consume the quota.
+    /// Function variables inside blocks cannot be link targets or consume the quota.
     /// Byte and site cuts are separate; a long name consumes no site quota.
     pub(super) fn word_declarations(
         &self,

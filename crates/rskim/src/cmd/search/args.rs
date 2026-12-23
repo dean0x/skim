@@ -742,6 +742,7 @@ The PATTERN is a literal. It gives one of two views.
                        Rust, TypeScript, JavaScript, Python and Go only.
                        In TypeScript, TSX and JavaScript, if the definition is a nested function
                        or a function variable inside a block, the call must be inside that block.
+                       A direct function in TypeScript `declare global` has no such limit.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.

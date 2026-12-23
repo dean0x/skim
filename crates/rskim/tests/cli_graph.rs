@@ -1182,7 +1182,7 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "callers NAME  List calls of NAME.",
         "path A B",
         "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
-        "Calls in the value of a function variable inside a block show under the function or class around it, or at file scope.",
+        "Calls in the value of a function variable inside a block show under the function or class that holds them, never under the variable, or at file scope.",
         "If no chain starts at A and A has a function variable inside a block, Skim prints a notice.",
         "--depth N     Walk 1 to 3 hops (default 1).",
         "--limit N     List 1 to 1000000 edges (default 100).",

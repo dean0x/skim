@@ -88,7 +88,7 @@ pub struct Declaration {
 impl Declaration {
     /// Whether this declaration can hold a byte within its range.
     ///
-    /// Leaf declarations and local function variables do not hold bytes.
+    /// Leaf declarations and function variables inside blocks do not hold bytes.
     /// Holder lookup and the top-level sweep use the same rule.
     #[must_use]
     pub fn holds_bytes(&self) -> bool {
@@ -370,17 +370,21 @@ enum Role {
 
 /// In TypeScript, only `declare global` has a `statement_block` directly
 /// under `ambient_declaration`. A direct function declaration or signature
-/// in that block has global scope. Do not pass this rule to deeper blocks.
+/// in that block, with or without `export`, has global scope. Do not pass this
+/// rule to deeper blocks.
 fn placement(node: Node<'_>, source: &str, lang: Language) -> Placement {
     let max_hops = AstWalkConfig::DEFAULT_MAX_DEPTH as usize;
     let parent = node.parent();
+    let statement_parent = parent
+        .filter(|n| n.kind() == "export_statement")
+        .map_or(parent, |export| export.parent());
     for ancestor in std::iter::successors(parent, |n| n.parent()).take(max_hops) {
         match ancestor_role(lang, ancestor.kind()) {
             Role::Container => return Placement::Member(container_name(ancestor, source)),
             Role::Scope => {
                 if lang == Language::TypeScript
                     && matches!(node.kind(), "function_declaration" | "function_signature")
-                    && Some(ancestor) == parent
+                    && Some(ancestor) == statement_parent
                     && ancestor
                         .parent()
                         .is_some_and(|n| n.kind() == "ambient_declaration")
@@ -609,9 +613,11 @@ export {};
     declare global /* comment */ {
         function signature(): void;
         function implementation() { function inner() {} }
+        export function exported(): void;
+        export default function fallback(): void;
         const variable = () => {};
         let ordinary: number;
-        namespace N { function member(): void; }
+        namespace N { export function member(): void; }
     }
     declare namespace Other { function unrelated(): void; }
     function outside() {}
@@ -628,6 +634,8 @@ export {};
                     "signature",
                     "implementation",
                     "inner",
+                    "exported",
+                    "fallback",
                     "variable",
                     "member",
                     "unrelated",
@@ -640,7 +648,7 @@ export {};
                     decl.scope.is_none(),
                     matches!(
                         decl.name.as_str(),
-                        "signature" | "implementation" | "outside"
+                        "signature" | "implementation" | "exported" | "fallback" | "outside"
                     ),
                     "{ext}: {}",
                     decl.name

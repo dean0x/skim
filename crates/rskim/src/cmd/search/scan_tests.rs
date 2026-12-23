@@ -481,6 +481,11 @@ fn a_plain_call_goes_to_the_one_free_function_of_its_file() {
             "declare global {\n  function ping(): void;\n}\nexport function run() {\n  ping();\n}\n",
             2,
         ),
+        (
+            "global_export.ts",
+            "export {};\ndeclare global {\n  export function ping(): void;\n}\nping();\n",
+            3,
+        ),
         ("a.py", "def ping(): pass\nping()\n", 1),
         (
             "a.go",
