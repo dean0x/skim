@@ -57,7 +57,7 @@ pub(crate) fn run(
 /// Inject `--format=json` if no `--format` flag is present.
 fn prepare_args(cmd_args: &mut Vec<String>) {
     if !user_has_flag(cmd_args, &["--format"]) {
-        cmd_args.push("--format=json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--format=json");
     }
 }
 

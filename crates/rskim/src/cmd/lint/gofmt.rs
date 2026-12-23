@@ -15,7 +15,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
@@ -53,14 +52,11 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
-}
-
-/// Select list output only when the user did not select an output mode.
-fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["-l", "-d", "-w", "-e"]) {
-        cmd_args.insert(0, "-l".to_string());
+    if let Some(result) = super::raw_without_mode(CONFIG.program, args, &["-l", "--l", "-d", "--d"])
+    {
+        return result;
     }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_impl)
 }
 
 /// Three-tier parse function for gofmt output.

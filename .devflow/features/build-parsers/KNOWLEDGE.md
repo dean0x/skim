@@ -605,9 +605,7 @@ The before-run hook leaves `python3 -m pytest`, `python -m pytest`, `python3 -m 
 The after-run hook can supply a view of their output.
 The before-run hook also leaves all `cargo fmt` commands as typed.
 
-**`WRAPPER_REINJECTS` allowlist** — these wrappers supply a flag that `rewrite_to` omits:
-- `prettier --check` / `npx prettier --check` — `cmd/lint/prettier.rs:prepare_check_args` injects `--check` when absent
-- `rustfmt --check` — `cmd/lint/rustfmt.rs:prepare_check_args` injects `--check` when absent
+**`WRAPPER_REINJECTS` allowlist** — only the `python -m` rows, which give an after-run view. Each other rule keeps its flags in `rewrite_to`, because a formatter handler adds no mode flag.
 
 **Affected rules corrected**:
 - `grep -rn` → `rewrite_to: ["skim", "grep", "-rn"]`

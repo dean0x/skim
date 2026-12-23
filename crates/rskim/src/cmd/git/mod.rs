@@ -192,6 +192,9 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
     "--numstat",
     "--name-only",
     "--name-status",
+    // A patch with one of the blocks above in front.
+    "--patch-with-stat",
+    "--patch-with-raw",
     // git's diff *record* format, `:100644 100644 <pre> <post> M\tpath` —
     // colon-prefixed, tab-delimited, fixed field order, a format that exists to
     // be split on.  `cmd/git/show.rs`'s `PASSTHROUGH_FLAGS` has always carried
@@ -1460,7 +1463,7 @@ mod tests {
     fn contract_flag_set_is_mirrored_by_the_integration_test() {
         assert_eq!(
             MACHINE_CONTRACT_FLAGS.len(),
-            20,
+            22,
             "MACHINE_CONTRACT_FLAGS changed size.  Mirror the change in \
              crates/rskim/tests/cli_git_contract_flags.rs::CONTRACT_FLAGS, decide \
              whether the new flag belongs in log.rs::COMMIT_SHAPE_BREAKING_FLAGS \

@@ -300,6 +300,7 @@ fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
     match prefix {
         ["aws"] => aws_reads_only(tail),
         ["gh", "api"] => gh_api_reads_only(tail),
+        ["curl"] => curl_reads_only(tail),
         ["biome"] | ["npx", "biome"] => tail.first().is_some_and(|subcommand| {
             crate::cmd::lint::biome::PARSED_SUBCOMMANDS.contains(subcommand)
         }),
@@ -309,7 +310,8 @@ fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
 }
 
 /// Find the AWS operation only after a known set of global options.
-/// `s3api get-object` and `get-object-torrent` write a local file.
+/// A `get-` operation with a positional argument writes that local file, as in
+/// `s3api get-object --bucket b --key k FILE`.
 fn aws_reads_only(tail: &[&str]) -> bool {
     const VALUE_FLAGS: &[&str] = &[
         "--profile",
@@ -331,8 +333,11 @@ fn aws_reads_only(tail: &[&str]) -> bool {
             };
             return match (arg, verb) {
                 ("s3", "ls") => true,
-                ("s3api", "get-object" | "get-object-torrent") => false,
-                _ => ["describe-", "list-", "get-"]
+                (_, verb) if verb.starts_with("get-") => {
+                    verb.len() > "get-".len()
+                        && !has_positional(&tail[tail.len() - args.len()..], SWITCHES)
+                }
+                _ => ["describe-", "list-"]
                     .iter()
                     .any(|read| verb.starts_with(read) && verb.len() > read.len()),
             };
@@ -350,6 +355,42 @@ fn aws_reads_only(tail: &[&str]) -> bool {
         }
     }
     false
+}
+
+/// Whether a word is neither an option nor the first value of an option.
+fn has_positional(args: &[&str], switches: &[&str]) -> bool {
+    let takes_value = |arg: &str| arg.starts_with('-') && !arg.contains('=');
+    args.iter().enumerate().any(|(index, arg)| {
+        !arg.starts_with('-')
+            && !index.checked_sub(1).is_some_and(|before| {
+                takes_value(args[before]) && !switches.contains(&args[before])
+            })
+    })
+}
+
+/// Decline a `curl` command that sends data, selects a method or writes a file.
+/// The value of a short option can be in the same word (`-XDELETE`), so any
+/// such letter in a short word counts. An error costs only compression.
+fn curl_reads_only(tail: &[&str]) -> bool {
+    const LONG: &[&str] = &[
+        "--config",
+        "--cookie-jar",
+        "--data",
+        "--dump-header",
+        "--form",
+        "--json",
+        "--output",
+        "--quote",
+        "--remote-name",
+        "--request",
+        "--upload-file",
+    ];
+    !tail.iter().any(|arg| match arg.strip_prefix("--") {
+        Some(_) => LONG.iter().any(|flag| arg.starts_with(flag)),
+        None => arg.strip_prefix('-').is_some_and(|short| {
+            short.contains(['c', 'd', 'D', 'F', 'J', 'K', 'o', 'O', 'Q', 'T', 'X'])
+        }),
+    })
 }
 
 fn gh_api_reads_only(tail: &[&str]) -> bool {

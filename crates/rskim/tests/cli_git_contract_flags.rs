@@ -708,7 +708,7 @@ fn log_selection_options_keep_the_short_view() {
 
 /// Diff markup that the hunk renderer does not read gives git's own output.
 #[test]
-fn diff_and_show_word_diff_are_byte_identical_to_git() {
+fn diff_and_show_markup_flags_are_byte_identical_to_git() {
     let (_dir, repo) = contract_repo();
     for flag in [
         "--word-diff",
@@ -716,6 +716,8 @@ fn diff_and_show_word_diff_are_byte_identical_to_git() {
         "--output-indicator-new=>",
         "--output-indicator-old=<",
         "--output-indicator-context=|",
+        "--patch-with-stat",
+        "--patch-with-raw",
     ] {
         assert_byte_identical(&repo, &["diff", flag, "HEAD~1", "HEAD"]);
         assert_byte_identical(&repo, &["show", flag, "HEAD"]);
@@ -1528,6 +1530,8 @@ const CONTRACT_FLAGS: &[&str] = &[
     "--output-indicator-new=>",
     "--output-indicator-old=<",
     "--output-indicator-context=|",
+    "--patch-with-stat",
+    "--patch-with-raw",
 ];
 
 /// The `log` contract flags whose payload `parse_log` provably cannot read.

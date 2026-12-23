@@ -3018,7 +3018,7 @@ fn test_rewrite_npm_t_alias() {
         .args(["rewrite", "npm", "t"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim npm test"));
+        .stdout(predicate::str::contains("skim npm t"));
 }
 
 #[test]

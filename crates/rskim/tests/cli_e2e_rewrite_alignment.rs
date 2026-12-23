@@ -32,15 +32,15 @@
 //! |--------------------------|-------------------------|-----------------------|
 //! | cargo test               | skim cargo test         | yes (JSON/text)       |
 //! | pytest                   | skim pytest             | yes (text)            |
-//! | npx vitest               | skim vitest             | yes (text)            |
+//! | npx vitest               | as typed                | yes (text)            |
 //! | cargo build              | skim cargo build        | no (runs real cmd)    |
 //! | eslint .                 | skim eslint .           | yes (JSON/text)       |
 //! | ruff check .             | skim ruff check .       | yes (JSON/text)       |
 //! | mypy .                   | skim mypy .             | yes (JSON/text)       |
 //! | golangci-lint run ./...  | skim golangci-lint run ./... | yes (JSON/text)   |
 //! | npm audit                | skim npm audit          | yes (JSON)            |
-//! | npm install express      | skim npm install        | yes (JSON/text)       |
-//! | pip install flask        | skim pip install        | yes (text)            |
+//! | npm install express      | as typed                | yes (JSON/text)       |
+//! | pip install flask        | as typed                | yes (text)            |
 //! | cargo audit              | skim cargo audit        | yes (JSON)            |
 
 use assert_cmd::Command;
@@ -168,17 +168,14 @@ fn test_alignment_pytest_rewrite_and_handler() {
         .stdout(predicate::str::contains("pass:"));
 }
 
-/// Verify `npx vitest` rewrites to `skim vitest` AND the handler
-/// processes vitest text output.
-///
-/// v2.8.0: Flat dispatch — `skim vitest` replaces `skim test vitest`.
+/// The hook leaves `npx vitest` as typed. The vitest handler reads its text output.
 #[test]
-fn test_alignment_npx_vitest_rewrite_and_handler() {
+fn test_alignment_npx_vitest_as_typed_and_handler() {
     skim_cmd()
         .args(["rewrite", "npx", "vitest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim vitest"));
+        .failure()
+        .stdout("");
 
     // vitest handler accepts stdin. Use a fixture matching the PIPE_RE pattern:
     // "Tests  N passed | N failed | N total" so the handler parses it as Full/Degraded
@@ -296,17 +293,14 @@ fn test_alignment_npm_audit_rewrite_and_handler() {
         .stdout(predicate::str::contains("audit"));
 }
 
-/// Verify `npm install express` rewrites to `skim npm install express`
-/// AND the handler processes npm install JSON output.
-///
-/// v2.8.0: Flat dispatch — `skim npm install` replaces `skim pkg npm install`.
+/// The hook leaves `npm install` as typed. The handler reads its JSON output.
 #[test]
-fn test_alignment_npm_install_rewrite_and_handler() {
+fn test_alignment_npm_install_as_typed_and_handler() {
     skim_cmd()
         .args(["rewrite", "npm", "install", "express"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim npm install express"));
+        .failure()
+        .stdout("");
 
     let fixture = include_str!("fixtures/cmd/pkg/npm_install.json");
     skim_cmd()
@@ -336,17 +330,14 @@ fn test_alignment_cargo_audit_rewrite_and_handler() {
         .stdout(predicate::str::contains("audit"));
 }
 
-/// Verify `pip install flask` rewrites to `skim pip install flask`
-/// AND the handler processes pip install text output.
-///
-/// v2.8.0: Flat dispatch — `skim pip install` replaces `skim pkg pip install`.
+/// The hook leaves `pip install` as typed. The handler reads its text output.
 #[test]
-fn test_alignment_pip_install_rewrite_and_handler() {
+fn test_alignment_pip_install_as_typed_and_handler() {
     skim_cmd()
         .args(["rewrite", "pip", "install", "flask"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip install flask"));
+        .failure()
+        .stdout("");
 
     let fixture = include_str!("fixtures/cmd/pkg/pip_install.txt");
     skim_cmd()
@@ -505,59 +496,30 @@ fn test_alignment_cargo_test_separator_preserved() {
         .stdout(predicate::str::contains("skim cargo test -- --nocapture"));
 }
 
-/// Verify that `npm ci` rewrites to `skim npm install` (alias handling)
-/// and the install handler works with npm install JSON fixture.
-///
-/// v2.8.0: Flat dispatch — `skim npm install` replaces `skim pkg npm install`.
+/// The hook leaves `npm ci` as typed: it must not become `npm install`.
 #[test]
-fn test_alignment_npm_ci_alias_and_handler() {
-    // `npm ci` is an alias for `npm install` in the rewrite rules.
+fn test_alignment_npm_ci_as_typed() {
     skim_cmd()
         .args(["rewrite", "npm", "ci"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim npm install"));
-
-    // The handler it routes to is `skim npm install`.
-    let fixture = include_str!("fixtures/cmd/pkg/npm_install.json");
-    skim_cmd()
-        .args(["npm", "install"])
-        .write_stdin(fixture)
-        .assert()
-        .stdout(predicate::str::contains("INSTALL").or(predicate::str::contains("install")));
+        .failure()
+        .stdout("");
 }
 
-/// Verify that `python3 -m pytest` rewrites to `skim pytest` and the
-/// pytest handler accepts the same fixture as bare `pytest`.
-///
-/// v2.8.0: Flat dispatch — `skim pytest` replaces `skim test pytest`.
+/// The hook changes `pytest`, and leaves `python3 -m pytest` as typed: Python
+/// selects the test runner there.
 #[test]
-fn test_alignment_python3_m_pytest_same_handler_as_bare_pytest() {
-    // Both forms rewrite to the same handler.
-    let bare = skim_cmd()
+fn test_alignment_python3_m_pytest_as_typed() {
+    skim_cmd()
         .args(["rewrite", "pytest", "-v"])
-        .output()
-        .unwrap();
-    let python3 = skim_cmd()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("skim pytest"));
+    skim_cmd()
         .args(["rewrite", "python3", "-m", "pytest", "-v"])
-        .output()
-        .unwrap();
-
-    assert!(bare.status.success());
-    assert!(python3.status.success());
-
-    let bare_stdout = String::from_utf8(bare.stdout).unwrap();
-    let python3_stdout = String::from_utf8(python3.stdout).unwrap();
-
-    // Both must produce the same handler target (skim pytest).
-    assert!(
-        bare_stdout.contains("skim pytest"),
-        "bare pytest must rewrite to skim pytest: {bare_stdout}"
-    );
-    assert!(
-        python3_stdout.contains("skim pytest"),
-        "python3 -m pytest must rewrite to skim pytest: {python3_stdout}"
-    );
+        .assert()
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -573,13 +535,14 @@ fn test_alignment_make_rewrite() {
         .stdout(predicate::str::contains("skim make"));
 }
 
+/// The hook leaves `gmake` as typed: skim would start `make`.
 #[test]
-fn test_alignment_gmake_rewrite() {
+fn test_alignment_gmake_as_typed() {
     skim_cmd()
         .args(["rewrite", "gmake", "clean"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim make"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -717,15 +680,14 @@ fn test_alignment_swiftlint_rewrite_and_handler() {
         .stdout(predicate::str::contains("swiftlint"));
 }
 
-/// Verify `yarn install` rewrites to `skim yarn install` AND the handler
-/// processes yarn NDJSON install output correctly.
+/// The hook leaves `yarn install` as typed. The handler reads its NDJSON output.
 #[test]
-fn test_alignment_yarn_install_rewrite_and_handler() {
+fn test_alignment_yarn_install_as_typed_and_handler() {
     skim_cmd()
         .args(["rewrite", "yarn", "install"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim yarn install"));
+        .failure()
+        .stdout("");
 
     let fixture = include_str!("fixtures/cmd/pkg/yarn_install.ndjson");
     skim_cmd()

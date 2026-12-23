@@ -76,7 +76,10 @@ pub(crate) fn needs_raw_subcommand(
     };
     let first = first.as_ref();
     if !first.starts_with('-') {
-        return unparsed.contains(&first);
+        // `skim ruff src` is short for `ruff check src`. A word that is neither
+        // a parsed subcommand nor a path is a subcommand that skim does not know.
+        let is_path = first.contains(['/', '.', '*']) || std::path::Path::new(first).exists();
+        return unparsed.contains(&first) || !(parsed.contains(&first) || is_path);
     }
     first != "--"
         && rest
@@ -84,6 +87,18 @@ pub(crate) fn needs_raw_subcommand(
             .map(AsRef::as_ref)
             .take_while(|&arg| arg != "--")
             .any(|arg| parsed.contains(&arg) || unparsed.contains(&arg))
+}
+
+/// Run the typed command when it selects none of the `modes` that have a
+/// parser. Without a mode flag a formatter writes files or prints source text.
+fn raw_without_mode(
+    program: &str,
+    args: &[String],
+    modes: &[&str],
+) -> Option<anyhow::Result<ExitCode>> {
+    let typed = args.iter().any(|arg| arg != "--json");
+    (typed && !super::user_has_flag(args, modes))
+        .then(|| super::run_raw_passthrough(program, args, &[]))
 }
 
 /// Entry point for `skim <linter> [args...]` (lint handler).

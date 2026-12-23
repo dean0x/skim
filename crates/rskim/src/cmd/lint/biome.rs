@@ -143,7 +143,7 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
 
     // Inject --reporter=json if not already present
     if !user_has_flag(cmd_args, &["--reporter"]) {
-        cmd_args.push("--reporter=json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--reporter=json");
     }
 }
 

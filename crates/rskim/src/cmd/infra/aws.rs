@@ -67,8 +67,8 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
         return;
     }
 
-    cmd_args.push("--output".to_string());
-    cmd_args.push("json".to_string());
+    crate::cmd::inject_flag_before_separator(cmd_args, "--output");
+    crate::cmd::inject_flag_before_separator(cmd_args, "json");
 }
 
 /// Three-tier parse function for aws output.

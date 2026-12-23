@@ -249,8 +249,8 @@ pub(crate) fn inject_format_json(args: &mut Vec<String>) {
         .iter()
         .any(|a| a == "--format" || a.starts_with("--format="));
     if !has_format {
-        args.push("--format".to_string());
-        args.push("json".to_string());
+        crate::cmd::inject_flag_before_separator(args, "--format");
+        crate::cmd::inject_flag_before_separator(args, "json");
     }
 }
 

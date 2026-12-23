@@ -76,8 +76,8 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
 
     // Inject --out-format json if not already present
     if !user_has_flag(cmd_args, &["--out-format"]) {
-        cmd_args.push("--out-format".to_string());
-        cmd_args.push("json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--out-format");
+        crate::cmd::inject_flag_before_separator(cmd_args, "json");
     }
 }
 

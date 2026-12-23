@@ -79,14 +79,7 @@ fn run_check(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_linter(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
-}
-
-/// Inject `--check` if no mode flag is present.
-fn prepare_check_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--check", "--diff", "--quiet", "-q"]) {
-        cmd_args.push("--check".to_string());
-    }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_check_impl)
 }
 
 /// Three-tier parse for `black --check` output.

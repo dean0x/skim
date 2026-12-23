@@ -63,7 +63,7 @@ impl<'a> Row<'a> {
                 words.extend(["ci", "./sample.txt"]);
                 return words;
             }
-            ["gofmt"] => words.push("-e"),
+            ["gofmt"] => words.push("-s"),
             _ => {}
         }
         if let Some(flag) = self.required.first() {
@@ -335,7 +335,7 @@ fn cargo_fmt_stays_as_typed() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(
         rig.hook(&["rustfmt", "--check", "a.rs"]).as_deref(),
-        Some("skim rustfmt a.rs")
+        Some("skim rustfmt --check a.rs")
     );
 }
 
@@ -522,6 +522,66 @@ fn bare_wrapper_runs_the_typed_tool_and_never_shows_skim_help() {
     let (calls, out) = rig.run(&skim, &["yarn"]);
     assert!(calls.is_empty() && out.status.success() && out.stdout.starts_with(b"skim yarn"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn formatters_run_the_typed_mode_and_output_flags_stay_before_the_separator() {
+    verify_commands(
+        &[],
+        &[
+            &["gofmt", "a.go"],
+            &["gofmt", "-s", "a.go"],
+            &["rustfmt", "a.rs"],
+            &["prettier", "a.js"],
+            &["black", "a.py"],
+            &["ruff", "generate-shell-completion", "zsh"],
+            &["dprint", "lsp"],
+        ],
+        "",
+    );
+    let rig = Rig::new("");
+    let skim = common::skim_bin();
+    for tool in ["ruff", "biome", "oxlint", "golangci-lint"] {
+        rig.install(tool);
+        let subcommand = if tool == "golangci-lint" {
+            "run"
+        } else {
+            "check"
+        };
+        let (calls, _) = rig.run(&skim, &[tool, subcommand, "--", "src"]);
+        assert!(
+            matches!(calls.as_slice(), [call] if call.ends_with(&["--".into(), "src".into()])),
+            "{tool}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn bare_wrapper_keeps_the_view_of_a_report() {
+    let rig = Rig::new("");
+    let skim = common::skim_bin();
+    let passed = "tests/a.py::test_a PASSED\n".repeat(40) + "==== 40 passed in 0.10s ====\n";
+    let compiled = "cc -c a.c\n".repeat(40);
+    for (tool, text, view) in [
+        ("pytest", passed, "pass: 40"),
+        ("make", compiled, "errors: 0"),
+    ] {
+        std::fs::write(rig.bin.join("report.txt"), &text).unwrap();
+        common::write_stub_script(
+            &rig.bin,
+            tool,
+            "#!/bin/sh\n/bin/cat \"$(dirname \"$0\")/report.txt\"\n",
+        );
+        let link = rig.wrappers.join(tool);
+        symlink(&skim, &link).unwrap();
+        let (_, out) = rig.run(&link, &[]);
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{tool}: {out:?}");
+        assert!(
+            shown.contains(view) && shown.len() < text.len(),
+            "a bare {tool} wrapper must keep its view: {shown}"
+        );
+    }
 }
 
 #[test]
@@ -846,6 +906,20 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         "aws --unknown ec2 describe-instances",
         "npm audit --verbose fix",
         "cargo audit --verbose fix",
+        "curl -XDELETE https://example.com",
+        "curl -d a=1 https://example.com",
+        "curl -sO https://example.com/f",
+        "curl --data-raw a=1 https://example.com",
+        "rubocop --auto-correct",
+        "rubocop --init",
+        "rubocop --out r.txt",
+        "ruff check -o r.txt .",
+        "eslint --suppress-all .",
+        "jest --init",
+        "aws iot-data get-thing-shadow --thing-name t out.json",
+        "gofmt a.go",
+        "rustfmt a.rs",
+        "prettier a.js",
     ] {
         if !rig.before_run("claude-code", command).stdout.is_empty() {
             failures.push(format!("FAIL changed {command}"));
@@ -867,6 +941,9 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         "aws --no-cli-pager --no-paginate --region=r ec2 describe-instances",
         "npm audit -- fix",
         "cargo audit -- fix",
+        "aws logs get-log-events --log-group-name g --limit=5",
+        "curl -sSL https://example.com",
+        "gofmt -s -l .",
     ] {
         if rig.before_run("claude-code", command).stdout.is_empty() {
             failures.push(format!("FAIL did not change {command}"));

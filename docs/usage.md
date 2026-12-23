@@ -8,7 +8,7 @@ skim [FILE|DIRECTORY] [OPTIONS]
 
 ## Command wrapping
 
-The hook leaves commands that change files, packages or remote state as typed.
+The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
 It can still wrap `git status`, `eslint .` or `black --check src/`.
 

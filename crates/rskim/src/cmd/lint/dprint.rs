@@ -113,7 +113,7 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
 
     // Inject --list-different for clean parseable output
     if !user_has_flag(cmd_args, &["--list-different"]) {
-        cmd_args.push("--list-different".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--list-different");
     }
 }
 

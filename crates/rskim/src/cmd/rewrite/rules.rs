@@ -102,7 +102,13 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["jest"],
         rewrite_to: &["skim", "jest"],
-        skip_if_flag_prefix: &["--debug", BEFORE_RUN_ONLY_FLAGS, "-u", "--updateSnapshot"],
+        skip_if_flag_prefix: &[
+            "--debug",
+            BEFORE_RUN_ONLY_FLAGS,
+            "-u",
+            "--updateSnapshot",
+            "--init",
+        ],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -412,6 +418,9 @@ const LINT_RULES: &[RewriteRule] = &[
             "--init",
             "-o",
             "--output-file",
+            "--suppress-all",
+            "--suppress-rule",
+            "--prune-suppressions",
         ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -429,6 +438,9 @@ const LINT_RULES: &[RewriteRule] = &[
             "--init",
             "-o",
             "--output-file",
+            "--suppress-all",
+            "--suppress-rule",
+            "--prune-suppressions",
         ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -465,6 +477,8 @@ const LINT_RULES: &[RewriteRule] = &[
             "--fix",
             "--fix-only",
             "--add-noqa",
+            "-o",
+            "--output-file",
         ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -512,7 +526,7 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npx", "prettier", "--check"],
-        rewrite_to: &["skim", "prettier"],
+        rewrite_to: &["skim", "prettier", "--check"],
         skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "-w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -521,7 +535,7 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["prettier", "--check"],
-        rewrite_to: &["skim", "prettier"],
+        rewrite_to: &["skim", "prettier", "--check"],
         skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "-w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -530,7 +544,7 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["rustfmt", "--check"],
-        rewrite_to: &["skim", "rustfmt"],
+        rewrite_to: &["skim", "rustfmt", "--check"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -583,7 +597,7 @@ const LINT_RULES: &[RewriteRule] = &[
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
-        require_flag: &[],
+        require_flag: &["-l", "--l", "-d", "--d"],
     },
     // biome (longest prefix first)
     RewriteRule {
@@ -790,6 +804,11 @@ const LINT_RULES: &[RewriteRule] = &[
             "--fix-layout",
             "--auto-gen-config",
             "--regenerate-todo",
+            "--auto-correct",
+            "--auto-correct-all",
+            "--init",
+            "-o",
+            "--out",
         ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -1834,7 +1853,7 @@ mod tests {
         assert_eq!(npx_flag_tails(NpxTool::Tsc), vec![empty]);
         assert_eq!(npx_flag_tails(NpxTool::Eslint), vec![empty]);
         assert_eq!(npx_flag_tails(NpxTool::Oxlint), vec![empty]);
-        assert_eq!(npx_flag_tails(NpxTool::Prettier), vec![empty]);
+        assert_eq!(npx_flag_tails(NpxTool::Prettier), vec![&["--check"][..]]);
         assert_eq!(
             npx_flag_tails(NpxTool::Biome),
             vec![&["check"][..], &["format"][..], &["lint"][..], empty]
@@ -2152,23 +2171,6 @@ mod tests {
                 &["python", "-m", "mypy"],
                 "cmd/lint/mypy.rs:run — tool replacement, -m is dispatch mechanism",
             ),
-            // prettier --check / npx prettier --check: cmd/lint/prettier.rs:
-            // prepare_check_args injects `--check` when absent.
-            (
-                &["prettier", "--check"],
-                "cmd/lint/prettier.rs:prepare_check_args — injects --check when absent",
-            ),
-            (
-                &["npx", "prettier", "--check"],
-                "cmd/lint/prettier.rs:prepare_check_args — injects --check when absent",
-            ),
-            // rustfmt --check: cmd/lint/rustfmt.rs:prepare_check_args injects
-            // `--check` when absent.  is_format_mode only triggers on
-            // --format/-f, so dropping --check safely defaults to check mode.
-            (
-                &["rustfmt", "--check"],
-                "cmd/lint/rustfmt.rs:prepare_check_args — injects --check when absent",
-            ),
         ];
 
         for rule in all_rules() {
@@ -2229,45 +2231,6 @@ mod tests {
             "Allowlisted rule must be exempt; check_rule_for_flag_drop returned {:?}",
             result
         );
-    }
-
-    /// WRAPPER_REINJECTS coupling test (S7, fix/rewrite-hook-falseneg).
-    ///
-    /// Asserts that every allowlist entry in `no_rule_silently_drops_prefix_flags`
-    /// whose dropped flag is re-injected by a lint handler actually has that flag
-    /// present in the handler's `INJECTS` const.  If a handler later removes the
-    /// injection without updating `INJECTS`, this test goes red — turning the
-    /// prose comment into a compiler/test-checked link.
-    ///
-    /// Entries using tool-replacement dispatch (`-m` mechanism for pytest/mypy)
-    /// are excluded: their flag is structurally replaced, not re-injected.
-    #[test]
-    fn wrapper_reinjects_matches_handler_injects() {
-        use crate::cmd::lint::{prettier, rustfmt};
-
-        // Map: (prefix_tokens, dropped_flag, handler_INJECTS)
-        // Only entries where a lint handler's prepare_* fn is responsible.
-        let cases: &[(&[&str], &str, &[&str])] = &[
-            (&["prettier", "--check"], "--check", prettier::INJECTS),
-            (
-                &["npx", "prettier", "--check"],
-                "--check",
-                prettier::INJECTS,
-            ),
-            (&["rustfmt", "--check"], "--check", rustfmt::INJECTS),
-        ];
-
-        for (prefix, dropped_flag, handler_injects) in cases {
-            assert!(
-                handler_injects.contains(dropped_flag),
-                "WRAPPER_REINJECTS entry {:?} claims handler re-injects {:?}, \
-                 but that flag is absent from the handler's INJECTS const {:?}. \
-                 Update the handler's INJECTS or fix the allowlist.",
-                prefix,
-                dropped_flag,
-                handler_injects,
-            );
-        }
     }
 
     /// ls --help skips the catch-all rule (passthrough).

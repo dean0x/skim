@@ -280,12 +280,7 @@ mod via_npx {
             tool: "eslint",
         },
         ToolCase {
-            words: &["prettier"],
-            rest: &["--write", "src"],
-            tool: "prettier",
-        },
-        ToolCase {
-            words: &["prettier"],
+            words: &["prettier", "--check"],
             rest: &["src"],
             tool: "prettier",
         },
