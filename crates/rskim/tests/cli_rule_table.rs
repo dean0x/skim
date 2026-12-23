@@ -74,8 +74,11 @@ impl<'a> Row<'a> {
     }
 }
 
+const STDERR_TEXT: &str = "tool wrote only to stderr";
+
 const RECORDER: &str = r#"
 { printf '%s' "${0##*/}"; for arg in "$@"; do printf '\037%s' "$arg"; done; printf '\n'; } >> "$TABLE_RECORD"
+if [ -n "$TABLE_STDERR" ]; then printf '%s\n' "$TABLE_STDERR" >&2; fi
 "#;
 
 struct Rig {
@@ -85,10 +88,11 @@ struct Rig {
     local: PathBuf,
     wrappers: PathBuf,
     record: PathBuf,
+    stderr: &'static str,
 }
 
 impl Rig {
-    fn new() -> Self {
+    fn new(stderr: &'static str) -> Self {
         let root = TempDir::new().unwrap();
         let project = root.path().join("project");
         let local = project.join("node_modules/.bin");
@@ -106,6 +110,7 @@ impl Rig {
             local,
             wrappers,
             record,
+            stderr,
         }
     }
 
@@ -129,7 +134,8 @@ impl Rig {
         cmd.args(words)
             .current_dir(&self.project)
             .env("PATH", &self.bin)
-            .env("TABLE_RECORD", &self.record);
+            .env("TABLE_RECORD", &self.record)
+            .env("TABLE_STDERR", self.stderr);
         cmd
     }
 
@@ -291,7 +297,7 @@ fn hook_only(program: &str) -> bool {
 
 #[test]
 fn rule_table_preserves_program_and_arguments() {
-    verify_commands(&rows(), &[]);
+    verify_commands(&rows(), &[], "");
 }
 
 #[test]
@@ -321,11 +327,17 @@ fn package_and_lint_subcommands_stay_as_typed() {
             &["dprint", "config", "update"],
             &["gofmt", "-l", "-w", "main.go"],
         ],
+        "",
     );
 }
 
-fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]]) {
-    let rig = Rig::new();
+#[test]
+fn rule_table_does_not_lose_stderr_only_output() {
+    verify_commands(&rows(), &[], STDERR_TEXT);
+}
+
+fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]], stderr: &'static str) {
+    let rig = Rig::new(stderr);
     for row in rows {
         rig.install_row(row);
     }
@@ -366,7 +378,16 @@ fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]]) {
             runs.push(("wrapper", rig.run(&link, &typed[1..])));
         }
         for (surface, (calls, out)) in runs {
-            if !out.status.success() || !exact_call(&typed, &calls) {
+            if !stderr.is_empty() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr_out = String::from_utf8_lossy(&out.stderr);
+                let count = stdout.matches(stderr).count() + stderr_out.matches(stderr).count();
+                if !out.status.success() || count != 1 {
+                    failures.push(format!(
+                        "FAIL {surface} {typed:?}: stderr count {count}; stdout {stdout:?}; stderr {stderr_out:?}; exit {:?}", out.status.code()
+                    ));
+                }
+            } else if !out.status.success() || !exact_call(&typed, &calls) {
                 failures.push(format!(
                     "FAIL {surface} {typed:?}: {calls:?}, exit {:?}",
                     out.status.code()

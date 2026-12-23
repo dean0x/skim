@@ -92,6 +92,14 @@ pub(super) fn run_log(
         });
     }
 
+    if output.stdout.is_empty()
+        && !output.stderr.is_empty()
+        && exec::write_line_to_stderr(&super::shared::scrub_lines(&output.stderr))?
+            == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(exec::pipe_closed_exit());
+    }
+
     let raw = output.stdout;
     let duration = output.duration;
 

@@ -66,6 +66,7 @@ struct FetchCategories {
     updated: Vec<String>,
     pruned: Vec<String>,
     forced: Vec<String>,
+    unparsed: bool,
     /// Ordered submodule names (insertion order).
     submodule_order: Vec<String>,
     /// Per-submodule entries; keyed by submodule path.
@@ -81,6 +82,7 @@ impl FetchCategories {
             updated: Vec::new(),
             pruned: Vec::new(),
             forced: Vec::new(),
+            unparsed: false,
             submodule_order: Vec::new(),
             submodule_map: HashMap::new(),
         }
@@ -196,6 +198,8 @@ fn classify_lines<'a>(lines: impl Iterator<Item = &'a str>) -> FetchCategories {
             } else {
                 cats.updated.push(name);
             }
+        } else if !trimmed.contains("[up to date]") {
+            cats.unparsed = true;
         }
     }
 
@@ -280,6 +284,10 @@ fn parse_fetch(input: &str) -> GitResult {
     }
 
     if parts.is_empty() && cats.submodule_map.is_empty() {
+        if cats.unparsed {
+            return GitResult::new("fetch".to_string(), input.trim().to_string(), Vec::new())
+                .with_tier("passthrough");
+        }
         return GitResult::new("fetch".to_string(), "up to date".to_string(), Vec::new())
             .with_tier("full");
     }

@@ -806,6 +806,7 @@ struct ResolvedRaw {
     /// The user's own command's stdout, normalised per
     /// [`RawFallback::skip_ansi_strip`].
     stdout: String,
+    stderr: String,
     /// The re-run's own exit code — `None` on a signal kill, as everywhere else.
     exit_code: Option<i32>,
 }
@@ -888,6 +889,7 @@ impl<'a> RawFallback<'a> {
         };
         Some(ResolvedRaw {
             stdout,
+            stderr: out.stderr,
             exit_code: out.exit_code,
         })
     }
@@ -1534,11 +1536,16 @@ where
 
     // Child stderr to forward verbatim on the compressed path (#317).
     // Captured before ANSI stripping so the forwarded bytes are faithful.
-    let stderr_to_forward = if forward_stderr && !output.stderr.is_empty() {
+    let mut stderr_to_forward = if forward_stderr && !output.stderr.is_empty() {
         Some(output.stderr.clone())
     } else {
         None
     };
+    // Preserve the original descriptor and bytes if no view represents the
+    // child's only output. Parsers may already put this text in the body.
+    let mut stderr_only =
+        (!forward_stderr && output.stdout.is_empty() && !output.stderr.is_empty())
+            .then(|| output.stderr.clone());
 
     // ORDERING: this strip runs BEFORE parse() and SHADOWS the `output` binding.
     // RawPassthrough does NOT bypass this step — it returns a payload-less signal
@@ -1689,13 +1696,23 @@ where
         // eager cost that type exists to defer.  The consequence — the baseline
         // is this child's stdout while the `Passthrough` arm may serve another
         // command's — is discharged on that arm rather than swept under this one.
-        let guard_raw: &str = raw_override.as_deref().unwrap_or(&output.stdout);
+        let stdout_baseline = raw_override.as_deref().unwrap_or(&output.stdout);
+        let guard_raw = if stdout_baseline.is_empty() && !forward_stderr {
+            &output.stderr
+        } else {
+            stdout_baseline
+        };
         // ADR-001 amendment 2026-09-24: the command path deliberately charges no
         // stderr disclosure against this decision — see `savings_decision` for
         // why a stderr-only charge would make a partial accounting read as a
         // complete one while the success-line stdout hole (ADR-011 census) is
         // still open.
-        match savings_decision(guard_raw, &compressed_str) {
+        let decision = if stderr_only.is_some() && compressed_str.trim().is_empty() {
+            SavingsDecision::Passthrough
+        } else {
+            savings_decision(guard_raw, &compressed_str)
+        };
+        match decision {
             SavingsDecision::Keep => {
                 emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
                 if write_to_stdout(&compressed_str)? == StdoutStatus::PipeClosed {
@@ -1806,6 +1823,12 @@ where
                 // passthrough file family, whose streamed sink appends a newline
                 // by design and whose streamed/buffered parity for one command
                 // is pinned by `t7b_missing_trailing_newline_is_added_exactly_once`.
+                if served.is_empty() && !forward_stderr {
+                    stderr_to_forward = match &rerun {
+                        Some(raw) => (!raw.stderr.is_empty()).then(|| raw.stderr.clone()),
+                        None => stderr_only.take(),
+                    };
+                }
                 let (tier, status) = emit_raw_passthrough_exact(&served)?;
                 if status == StdoutStatus::PipeClosed {
                     return Ok(pipe_closed_exit());
@@ -1823,6 +1846,13 @@ where
         (s, tier_name)
     };
 
+    if compressed.trim().is_empty()
+        && effective_tier == "passthrough"
+        && stderr_to_forward.is_none()
+    {
+        stderr_to_forward = stderr_only;
+    }
+
     // R3 — "never emptier than raw": when skim injected a format flag that
     // makes stdout empty on success (e.g. mypy --output json on a clean run),
     // synthesize a human-readable success line so the agent is never left
@@ -1835,9 +1865,11 @@ where
     //
     // `run_tool` pre-suppresses synthesis when the user already had the
     // injected format flag, so this branch is unreachable in that case.
-    if let Some(line) =
-        should_synthesize_success(code, compressed.trim().is_empty(), synthesize_success_line)
-    {
+    if let Some(line) = should_synthesize_success(
+        code,
+        compressed.trim().is_empty() && stderr_to_forward.is_none(),
+        synthesize_success_line,
+    ) {
         let synthesized = format!("{line}\n");
         if write_to_stdout(&synthesized)? == StdoutStatus::PipeClosed {
             return Ok(pipe_closed_exit());
