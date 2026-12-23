@@ -41,26 +41,26 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 static RE_GOLANGCI_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+):(\d+)(?::\d+)?:\s+(.+)\s+\((\S+)\)$").unwrap());
 
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["run"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "cache",
+    "completion",
+    "config",
+    "custom",
+    "fmt",
+    "formatters",
+    "help",
+    "linters",
+    "migrate",
+    "version",
+];
+
 /// Run `skim golangci-lint [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if args.first().is_some_and(|word| {
-        matches!(
-            word.as_str(),
-            "cache"
-                | "completion"
-                | "config"
-                | "custom"
-                | "fmt"
-                | "formatters"
-                | "help"
-                | "linters"
-                | "migrate"
-                | "version"
-        )
-    }) {
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
         return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
     }
     run_tool(CONFIG, args, ctx, prepare_args, parse_impl)

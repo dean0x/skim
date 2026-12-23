@@ -290,6 +290,8 @@ pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<Rewri
 
 /// Rules with a positional condition cannot use the flag skip list.
 fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
+    use crate::cmd::lint::{biome, dprint, golangci, needs_raw_subcommand, ruff};
+
     match prefix {
         ["aws"] => match tail {
             ["s3", "ls", ..] => true,
@@ -299,10 +301,26 @@ fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
             _ => false,
         },
         ["gh", "api"] => gh_api_reads_only(tail),
-        ["biome"] | ["npx", "biome"] => !matches!(tail.first(), Some(&("init" | "migrate"))),
-        ["ruff"] => !matches!(tail.first(), Some(&("format" | "clean"))),
-        ["dprint"] => !matches!(tail.first(), Some(&("fmt" | "init" | "config"))),
-        ["golangci-lint"] => !matches!(tail.first(), Some(&("fmt" | "cache"))),
+        ["biome"] | ["npx", "biome"] => {
+            !needs_raw_subcommand(tail, biome::PARSED_SUBCOMMANDS, biome::UNPARSED_SUBCOMMANDS)
+        }
+        ["ruff"] => {
+            tail.first() != Some(&"format")
+                && !needs_raw_subcommand(tail, ruff::PARSED_SUBCOMMANDS, ruff::UNPARSED_SUBCOMMANDS)
+        }
+        ["dprint"] => {
+            tail.first() != Some(&"fmt")
+                && !needs_raw_subcommand(
+                    tail,
+                    dprint::PARSED_SUBCOMMANDS,
+                    dprint::UNPARSED_SUBCOMMANDS,
+                )
+        }
+        ["golangci-lint"] => !needs_raw_subcommand(
+            tail,
+            golangci::PARSED_SUBCOMMANDS,
+            golangci::UNPARSED_SUBCOMMANDS,
+        ),
         ["cargo", "audit"] | ["npm", "audit"] => tail.first() != Some(&"fix"),
         _ => true,
     }

@@ -41,6 +41,28 @@ pub(crate) const KNOWN_LINTERS: &[&str] = &[
     "swiftlint",
 ];
 
+/// Leave unparsed subcommands and subcommands after leading flags intact.
+/// Stop at `--`: a name after it can be a path rather than a subcommand.
+pub(crate) fn needs_raw_subcommand(
+    args: &[impl AsRef<str>],
+    parsed: &[&str],
+    unparsed: &[&str],
+) -> bool {
+    let Some((first, rest)) = args.split_first() else {
+        return false;
+    };
+    let first = first.as_ref();
+    if !first.starts_with('-') {
+        return unparsed.contains(&first);
+    }
+    first != "--"
+        && rest
+            .iter()
+            .map(AsRef::as_ref)
+            .take_while(|&arg| arg != "--")
+            .any(|arg| parsed.contains(&arg) || unparsed.contains(&arg))
+}
+
 /// Entry point for `skim <linter> [args...]` (lint handler).
 ///
 /// If no linter is specified or `--help` / `-h` is passed, prints usage

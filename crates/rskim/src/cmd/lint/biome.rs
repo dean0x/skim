@@ -64,9 +64,24 @@ fn is_format_mode(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "format")
 }
 
-/// Returns true when `s` is a recognized biome subcommand.
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["check", "lint", "format", "ci"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "clean",
+    "explain",
+    "help",
+    "init",
+    "lsp-proxy",
+    "migrate",
+    "rage",
+    "search",
+    "start",
+    "stop",
+    "version",
+];
+
+/// Returns true when `s` is a biome subcommand with a parser.
 fn is_biome_subcommand(s: &str) -> bool {
-    matches!(s, "check" | "lint" | "format" | "ci")
+    PARSED_SUBCOMMANDS.contains(&s)
 }
 
 /// Run `skim biome [args...]`.
@@ -79,28 +94,13 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if is_format_mode(args) {
-        run_format(args, ctx)
-    } else if args.first().is_some_and(|word| {
-        matches!(
-            word.as_str(),
-            "clean"
-                | "explain"
-                | "help"
-                | "init"
-                | "lsp-proxy"
-                | "migrate"
-                | "rage"
-                | "search"
-                | "start"
-                | "stop"
-                | "version"
-        )
-    }) {
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
         match crate::runner::Launch::resolve(CONFIG.program, args) {
             Ok(launch) => crate::cmd::run_raw_passthrough(&launch.spawn, &launch.argv, &[]),
             Err(gone) => Ok(gone.report()),
         }
+    } else if is_format_mode(args) {
+        run_format(args, ctx)
     } else {
         run_check(args, ctx)
     }

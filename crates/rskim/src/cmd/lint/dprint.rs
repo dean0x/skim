@@ -52,31 +52,31 @@ fn is_format_mode(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "fmt")
 }
 
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["check", "fmt"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "clear-cache",
+    "completions",
+    "config",
+    "editor-info",
+    "editor-service",
+    "help",
+    "init",
+    "license",
+    "output-file-paths",
+    "output-format-times",
+    "output-resolved-config",
+    "upgrade",
+];
+
 /// Run `skim dprint [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if is_format_mode(args) {
-        run_format(args, ctx)
-    } else if args.first().is_some_and(|word| {
-        matches!(
-            word.as_str(),
-            "clear-cache"
-                | "completions"
-                | "config"
-                | "editor-info"
-                | "editor-service"
-                | "help"
-                | "init"
-                | "license"
-                | "output-file-paths"
-                | "output-format-times"
-                | "output-resolved-config"
-                | "upgrade"
-        )
-    }) {
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
         crate::cmd::run_raw_passthrough(CONFIG.program, args, &[])
+    } else if is_format_mode(args) {
+        run_format(args, ctx)
     } else {
         run_check(args, ctx)
     }

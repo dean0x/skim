@@ -380,6 +380,40 @@ fn package_and_lint_subcommands_stay_as_typed() {
 }
 
 #[test]
+fn lint_subcommands_after_flags_stay_as_typed() {
+    verify_commands(
+        &[],
+        &[
+            &["ruff", "--config", "r.toml", "clean"],
+            &["ruff", "--config", "r.toml", "check"],
+            &["golangci-lint", "-v", "fmt"],
+            &["golangci-lint", "-v", "run"],
+            &["dprint", "--config", "d.json", "fmt"],
+            &["dprint", "--config", "d.json", "check"],
+            &["biome", "--colors=off", "init"],
+            &["biome", "--colors=off", "lint"],
+        ],
+        "",
+    );
+}
+
+#[test]
+fn hook_leaves_lint_subcommands_without_a_parser_as_typed() {
+    let rig = Rig::new("");
+    for (tool, flag, subcommand) in [
+        ("biome", "--colors=off", "clean"),
+        ("golangci-lint", "-v", "migrate"),
+        ("dprint", "--verbose", "upgrade"),
+        ("ruff", "--verbose", "rule"),
+    ] {
+        rig.install(tool);
+        for words in [vec![tool, subcommand], vec![tool, flag, subcommand]] {
+            assert_eq!(rig.hook(&words), None, "FAIL {words:?}");
+        }
+    }
+}
+
+#[test]
 fn wrapper_skip_flags_preserve_tool_streams() {
     let rig = Rig::new(STDERR_TEXT);
     let skim = common::skim_bin();
