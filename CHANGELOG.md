@@ -7,19 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.12.0] - 2026-12-23
+
+Skim now finds functions that are declared inside other functions, for example `const addTax = (price) => { … }` in the body of `checkout`. This applies to functions that a variable holds, in TypeScript, TSX and JavaScript. Skim found nested `function name() {}` declarations before.
+
+If `addTax` is inside `checkout` in `src/cart.ts`, skim prints its text:
+
+```text
+$ skim search addTax --def -g src/cart.ts
+def src/cart.ts:2-4:
+  const addTax = (price: number) => {
+    return price * 1.2;
+  };
+calls: 1 line in 1 file
+src/cart.ts:5: [checkout] return items.map((item) => addTax(item.price));
+total: 2 lines in 1 file, all listed or counted; 1 files searched, 0 left out
+```
+
+Version 3.11.0 gave `def: none in labelled files` for the same file.
+
+**What looks different:** a name can have more definitions than before. If a name now has two definitions, `skim search NAME --def` lists both and does not print the text. To read one:
+
+- If the definitions are in different files, add `-g FILE`.
+- If they are in the same file, use `skim FILE --symbol NAME`. It prints each one.
+
 ### Added
 
-- `skim search NAME`, `skim search NAME --def` and `skim FILE --symbol NAME` find function variables inside blocks in TypeScript, TSX and JavaScript.
-- For calls inside the block, `skim search` and `skim graph callers` can show a function variable's definition line. The file must have one definition of the name. Search requires two or more definitions across all files.
-- If `skim graph path` finds no chain and the start name has function variable definitions inside blocks, it reports their count. The notice says their calls show under the function or class around them, or at file scope.
+- `skim search NAME`, `skim search NAME --def` and `skim FILE --symbol NAME` find function variables inside blocks in TypeScript, TSX and JavaScript (#657).
+- For calls inside the block, `skim search` and `skim graph callers` can show a function variable's definition line. The file must have one definition of the name. Search requires two or more definitions across all files (#657).
+- If `skim graph path` finds no chain and the start name has function variable definitions inside blocks, it reports their count. The notice says their calls show under the function or class around them, or at file scope (#657).
 
 ### Changed
 
 - Search is faster in files with many local functions.
-- A name that had one definition can now have two, so `--def` does not print the body. If the definitions are in different files, use `-g FILE` to select one.
-- `skim graph impact` does not list the declared name of a function variable inside a block as a reference.
-- Search and graph do not mark a call with a nested `function` definition if the call lies outside that definition's block in TypeScript, TSX or JavaScript.
-- `rskim-core` adds the public field `Declaration.scope`. Add `scope` to `Declaration` struct literals. `declarations()` now also returns function variables inside blocks in TypeScript, TSX and JavaScript.
+- `skim graph impact` does not list the declared name of a function variable inside a block as a reference (#657).
+- Search and graph do not mark a call with a nested `function` definition if the call lies outside that definition's block in TypeScript, TSX or JavaScript (#657).
+
+### For users of the `rskim-core` library
+
+The public struct `Declaration` has a new public field, `scope: Option<Range<usize>>`. The command line has no such change.
+
+- Code that builds a `Declaration` with a struct literal no longer compiles. Add `scope: None`, or the byte range of the block if the declaration is a function inside a block.
+- A pattern that names each field of `Declaration` no longer compiles. Add `..` or `scope` to the pattern.
+- `declarations()` now also returns function variables inside blocks in TypeScript, TSX and JavaScript (#657).
 
 ## [3.11.0] - 2026-12-22
 
