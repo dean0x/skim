@@ -900,6 +900,40 @@ fn callers_only_assign_calls_inside_the_nested_functions_block() {
 }
 
 #[test]
+fn callers_only_assign_the_call_between_the_block_bounds() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        "ping();\nfunction outer(a = ping()) {\n  const ping = () => {};\n  ping();\n}ping();\n",
+    );
+    repo.write("b.ts", "function ping() {}\n");
+
+    let graph = repo.graph(&["callers", "ping", "--json"]).json(0);
+    let mut sites: Vec<_> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["line"].as_u64().unwrap(),
+                edge["kind"].as_str().unwrap(),
+                edge["def_line"].as_u64(),
+            )
+        })
+        .collect();
+    sites.sort_unstable();
+    assert_eq!(
+        sites,
+        [
+            (1, "name_only", None),
+            (2, "name_only", None),
+            (4, "assigned", Some(3)),
+            (5, "name_only", None),
+        ]
+    );
+}
+
+#[test]
 fn callers_and_search_assign_the_same_local_definition_line() {
     let repo = SearchRepo::new();
     repo.write(
@@ -1148,8 +1182,8 @@ fn graph_help_names_the_operations_flags_bounds_and_coverage_rule() {
         "callers NAME  List calls of NAME.",
         "path A B",
         "Ties go to the first sequence of (path, line) pairs from A. Skim counts up to 32 shortest chains in total.",
-        "Calls inside a local function variable show under the function or class around it, or at file scope.",
-        "If no chain starts at A and A has a local function variable, Skim prints a notice.",
+        "Calls in the value of a function variable inside a block show under the function or class around it, or at file scope.",
+        "If no chain starts at A and A has a function variable inside a block, Skim prints a notice.",
         "--depth N     Walk 1 to 3 hops (default 1).",
         "--limit N     List 1 to 1000000 edges (default 100).",
         "--offset N    Skip 0 to 4294967295 edges (default 0).",
@@ -1508,7 +1542,7 @@ fn path_explains_a_local_function_miss_with_or_without_complete_coverage() {
         for (total, source) in [(1, "const helper = 1;\n"), (2, "function helper() {}\n")] {
             repo.write("b.ts", source);
             let local = format!(
-                "1 of {total} definitions of \"helper\" is a local function; its calls show under the function or class around it, or at file scope"
+                "1 of {total} definitions of \"helper\" is a function variable inside a block; its calls show under the function or class around it, or at file scope"
             );
             let unit = if total == 1 {
                 "definition"
@@ -1577,6 +1611,39 @@ fn path_explains_a_local_function_miss_with_or_without_complete_coverage() {
 }
 
 #[test]
+fn path_counts_block_function_variables_in_misses() {
+    let repo = SearchRepo::new();
+    for (source, total, unit) in [
+        (
+            "function target() {}\nfunction o3() { function helper() { return 1; } helper(); }\nfunction o4() { const helper = () => target(); helper(); }\n",
+            2,
+            "definitions",
+        ),
+        (
+            "namespace N {\n  export const helper = () => { target(); };\n}\nN.helper();\nfunction target() {}\n",
+            1,
+            "definition",
+        ),
+    ] {
+        repo.write("a.ts", source);
+        let miss = format!(
+            "no chain from \"helper\" to \"target\" within 3 hops in 1 parsed file ({total} {unit} and 1 definition)"
+        );
+        let notice = format!(
+            "1 of {total} definitions of \"helper\" is a function variable inside a block; its calls show under the function or class around it, or at file scope"
+        );
+        let text = repo.graph(&["path", "helper", "target"]);
+        assert_eq!(text.code, 1, "{source}");
+        assert_eq!(
+            text.stderr,
+            format!("skim graph: {miss}\nskim graph: {notice}\n")
+        );
+        let value = repo.graph(&["path", "helper", "target", "--json"]).json(1);
+        assert_eq!(value["notices"], json!([miss, notice]));
+    }
+}
+
+#[test]
 fn path_explains_a_local_function_miss_in_a_class_static_block() {
     let repo = SearchRepo::new();
     repo.write(
@@ -1589,7 +1656,7 @@ fn path_explains_a_local_function_miss_in_a_class_static_block() {
     }
     let path = repo.graph(&["path", "helper", "target"]);
     assert_eq!(path.code, 1, "{path:?}");
-    let notice = "skim graph: 1 of 2 definitions of \"helper\" is a local function; its calls show under the function or class around it, or at file scope";
+    let notice = "skim graph: 1 of 2 definitions of \"helper\" is a function variable inside a block; its calls show under the function or class around it, or at file scope";
     assert!(path.stderr.lines().any(|line| line == notice), "{path:?}");
 }
 

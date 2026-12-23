@@ -1119,6 +1119,7 @@ impl WalkRender<'_, '_> {
     }
 
     /// Explain the holder rule on a path miss even if coverage is incomplete.
+    /// Count only function variables inside blocks, not nested function declarations.
     fn local_function_notice(&self) -> Option<String> {
         let View::Path(flags, _) = self.view else {
             return None;
@@ -1129,7 +1130,11 @@ impl WalkRender<'_, '_> {
         }
         let from = self.report.graph.from_definitions;
         let name = escape_text(flags.from);
-        let kind = counted_form(locals == 1, "is a local function", "are local functions");
+        let kind = counted_form(
+            locals == 1,
+            "is a function variable inside a block",
+            "are function variables inside blocks",
+        );
         let owner = counted_form(
             locals == 1,
             "its calls show under the function or class around it",
