@@ -1011,7 +1011,7 @@ fn test_rewrite_hook_agent_codex_awareness_only() {
 
 #[test]
 fn test_rewrite_hook_agent_crush_real_hook() {
-    // Crush is RealHook — returns a decision/updated_input response
+    // Crush is RealHook — returns an updated_input response
     let input = serde_json::json!({
         "tool_input": {
             "command": "cargo test"
@@ -1028,8 +1028,9 @@ fn test_rewrite_hook_agent_crush_real_hook() {
     let json: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("Crush hook mode should emit valid JSON");
     assert_eq!(
-        json["decision"], "allow",
-        "Crush response should have decision=allow"
+        json["decision"],
+        serde_json::Value::Null,
+        "Crush asks as usual for a command that skim changes"
     );
     assert!(
         json["updated_input"]["command"]

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
   If you set an agent to use `skim proxy`, remove that setting before you upgrade.
   Otherwise the agent still sends its requests to the old address.
+- Crush now asks as usual for commands that skim changes.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
 
 ## [3.12.0] - 2026-12-23
