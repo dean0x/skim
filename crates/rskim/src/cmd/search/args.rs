@@ -740,8 +740,8 @@ The PATTERN is a literal. It gives one of two views.
                        A plain call needs a free function and no import of that name.
                        A self, this or Self call needs a method.
                        Rust, TypeScript, JavaScript, Python and Go only.
-                       In TypeScript, TSX and JavaScript, a call must also be inside the
-                       block of a nested function or function variable definition.
+                       In TypeScript, TSX and JavaScript, if the definition is a nested function
+                       or a function variable inside a block, the call must be inside that block.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.
@@ -795,7 +795,8 @@ Output:
                           -C, --all and --full apply to the labelled view
                           only. The word view exits 2 with them.
   --def                   Print the body of one definition for a bare identifier
-                          If a name has more than one definition, use -g to narrow the search.
+                          If the definitions are in different files, use -g FILE.
+                          If one file has several, use skim FILE --symbol NAME.
   --json                  Print one JSON object on one line
   --limit N               List the first N files in rank order (1 to 1000000)
   --offset N              Skip the first N files

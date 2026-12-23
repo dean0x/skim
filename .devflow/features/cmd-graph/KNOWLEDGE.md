@@ -126,7 +126,7 @@ Use `--` before a PATH that starts with a dash. A subfolder `--root` limits the 
 Barrel re-exports, anonymous default exports and members do not supply seeds. Use `impact NAME` for a member.
 PATH impact does not list the files that import PATH.
 Two symbols with the same name both count. Skim does not resolve imports or types.
-Only callable holders start the next hop. The walk stops at file scope, variable initializers and class or struct bodies.
+Only callable holders start the next hop. The walk stops at file scope or at a non-callable holder, such as a class or struct body.
 
 **Lookup.** `GraphSource::target` checks `MAX_TARGET_PATH_BYTES`, then refuses control characters and invalid path components.
 It searches the listed code and non-code paths. It requires an exact byte match after the initial `./` strip.

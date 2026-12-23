@@ -299,7 +299,8 @@ After the file scan, `collect_lines` uses the final import count to test the sha
 It counts a mask only if all its shapes fit. Thus the clash note includes lines with no stored record.
 Graph counts import identifier occurrences by name. It tests each site, so a mixed-shape line can give one assigned edge but no search assignment.
 Any cut that removes the definition record clears the file's assignments. The per-file quota gives definitions without `scope` priority and keeps the retained records in source order. The global quota still cuts in source order.
-`Declaration.scope` tests the nearest block for a nested function or function variable in TypeScript, TSX and JavaScript. There is no name or container resolution. A shadow that the declaration scan does not see can still give a wrong mark.
+`Declaration.scope` tests the nearest block for a nested function or a function variable inside a block in TypeScript, TSX and JavaScript. There is no name or container resolution. A shadow that the declaration scan does not see can still give a wrong mark.
+In a non-strict `.js` file, a function declared inside a block is also visible after that block, but a call there gets no `(def N)` mark.
 
 **Word-view name links** use `name_holds_word`: whole tokens, compared with `eq_ignore_ascii_case`.
 Separators, lower-to-upper case, acronym ends and letter/digit boundaries split tokens. There is no plural rule or substring match.
