@@ -80,7 +80,8 @@ pub struct Declaration {
     /// to decide whether a byte lies inside.
     pub byte_range: Range<usize>,
     /// Byte range of the nearest enclosing block for a nested TypeScript or
-    /// JavaScript function. `None` for other declarations.
+    /// JavaScript function. Direct functions and signatures in TypeScript
+    /// `declare global` have `None`, as do other unscoped declarations.
     pub scope: Option<Range<usize>>,
 }
 
@@ -354,7 +355,7 @@ fn usable_name(node: Node<'_>, name: Node<'_>) -> bool {
 
 /// Where a declaration sits relative to the code around it.
 enum Placement {
-    /// Directly in a container (or at the top level, with `None`).
+    /// Directly in a container, or a global declaration with `None`.
     Member(Option<String>),
     /// Inside a scope, with the byte range of that scope's node.
     Nested(Range<usize>),
@@ -367,12 +368,27 @@ enum Role {
     Transparent,
 }
 
+/// In TypeScript, only `declare global` has a `statement_block` directly
+/// under `ambient_declaration`. A direct function declaration or signature
+/// in that block has global scope. Do not pass this rule to deeper blocks.
 fn placement(node: Node<'_>, source: &str, lang: Language) -> Placement {
     let max_hops = AstWalkConfig::DEFAULT_MAX_DEPTH as usize;
-    for ancestor in std::iter::successors(node.parent(), |n| n.parent()).take(max_hops) {
+    let parent = node.parent();
+    for ancestor in std::iter::successors(parent, |n| n.parent()).take(max_hops) {
         match ancestor_role(lang, ancestor.kind()) {
             Role::Container => return Placement::Member(container_name(ancestor, source)),
-            Role::Scope => return Placement::Nested(ancestor.byte_range()),
+            Role::Scope => {
+                if lang == Language::TypeScript
+                    && matches!(node.kind(), "function_declaration" | "function_signature")
+                    && Some(ancestor) == parent
+                    && ancestor
+                        .parent()
+                        .is_some_and(|n| n.kind() == "ambient_declaration")
+                {
+                    return Placement::Member(None);
+                }
+                return Placement::Nested(ancestor.byte_range());
+            }
             Role::Transparent => {}
         }
     }
@@ -583,6 +599,57 @@ mod top_level_tests {
                 .decls
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_direct_functions_in_declare_global_have_global_scope() -> crate::Result<()> {
+        let source = "\
+export {};
+    declare global /* comment */ {
+        function signature(): void;
+        function implementation() { function inner() {} }
+        const variable = () => {};
+        let ordinary: number;
+        namespace N { function member(): void; }
+    }
+    declare namespace Other { function unrelated(): void; }
+    function outside() {}
+";
+        let lang = Language::TypeScript;
+        for ext in ["ts", "tsx"] {
+            let tree = Parser::new_for_extension(lang, ext)?.parse(source)?;
+            assert!(!tree.root_node().has_error(), "{ext}");
+            let scan = declarations(&tree, source, lang);
+            let names: Vec<_> = scan.decls.iter().map(|decl| decl.name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "signature",
+                    "implementation",
+                    "inner",
+                    "variable",
+                    "member",
+                    "unrelated",
+                    "outside"
+                ]
+            );
+            for decl in &scan.decls {
+                assert_eq!(decl.container, None, "{ext}: {}", decl.name);
+                assert_eq!(
+                    decl.scope.is_none(),
+                    matches!(
+                        decl.name.as_str(),
+                        "signature" | "implementation" | "outside"
+                    ),
+                    "{ext}: {}",
+                    decl.name
+                );
+            }
+            let seeds = scan_top_level_declarations(&tree, source, lang);
+            let names: Vec<_> = seeds.decls.iter().map(|decl| decl.name.as_str()).collect();
+            assert_eq!(names, ["outside"], "{ext}");
+        }
         Ok(())
     }
 
