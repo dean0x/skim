@@ -508,7 +508,6 @@ pub const REWRITE_RULE_TABLE_PROGRAMS: &[&str] = &[
     "find",
     "gh",
     "git",
-    "gmake",
     "go",
     "gofmt",
     "golangci-lint",
