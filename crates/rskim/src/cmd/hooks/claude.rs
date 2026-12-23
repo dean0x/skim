@@ -9,16 +9,20 @@
 //!   hook reads the captured `tool_response` ([`PostToolUseInput`]) and emits
 //!   hookSpecificOutput with updatedToolOutput ([`format_post_response`]).
 //!
-//! Neither response ever sets a permission decision.
+//! Neither response sets a permission decision. The one exception is
+//! [`HookProtocol::format_decision`], which passes on `ask` or `deny` from the
+//! user's own rules, never `allow`.
 
-use super::{HookInput, HookProtocol, HookSupport};
+use super::claude_rules::RulePlaces;
+use super::user_rules::UserRules;
+use super::{Decision, HookInput, HookProtocol, HookSupport};
 use crate::cmd::session::AgentKind;
 
 /// The Claude Code event that fires after a tool call has run and succeeded.
 pub(crate) const POST_TOOL_USE_EVENT: &str = "PostToolUse";
 
-/// The only tool whose output the post-run hook may replace.
-const BASH_TOOL_NAME: &str = "Bash";
+/// The shell tool of Claude Code, the only tool that the hooks act on.
+pub(super) const BASH_TOOL_NAME: &str = "Bash";
 
 /// A Claude Code `PostToolUse` hook input for a Bash tool call, parsed once at
 /// the boundary.
@@ -151,6 +155,33 @@ impl HookProtocol for ClaudeCodeHook {
         })
     }
 
+    fn user_rules(&self, cwd: Option<&std::path::Path>) -> UserRules {
+        RulePlaces::from_process(cwd).read()
+    }
+
+    fn format_decision(
+        &self,
+        tool_input: Option<&serde_json::Value>,
+        decision: Decision<'_>,
+    ) -> Option<serde_json::Value> {
+        let (mut response, verb, reason) = match decision {
+            Decision::Ask { rewritten_command } => (
+                self.format_response(tool_input, rewritten_command),
+                "ask",
+                "Your permission rules ask before this command runs.",
+            ),
+            Decision::Deny => (
+                serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse" } }),
+                "deny",
+                "Your permission rules deny this command.",
+            ),
+        };
+        let output = response.get_mut("hookSpecificOutput")?.as_object_mut()?;
+        output.insert("permissionDecision".to_string(), verb.into());
+        output.insert("permissionDecisionReason".to_string(), reason.into());
+        Some(response)
+    }
+
     fn generate_script(&self, version: &str, binary_path: &str) -> String {
         super::generate_hook_script(version, "claude-code", binary_path, super::HookMode::Strict)
     }
@@ -263,6 +294,33 @@ mod tests {
             keys.sort_unstable();
             assert_eq!(keys, ["hookEventName", "updatedInput"]);
         }
+    }
+
+    #[test]
+    fn test_claude_format_decision_passes_ask_and_deny_on() {
+        let input = serde_json::json!({ "command": "curl x", "timeout": 5 });
+        let ask = hook()
+            .format_decision(
+                Some(&input),
+                Decision::Ask {
+                    rewritten_command: "skim curl x",
+                },
+            )
+            .unwrap();
+        let output = &ask["hookSpecificOutput"];
+        assert_eq!(output["permissionDecision"], "ask");
+        assert_eq!(
+            output["updatedInput"],
+            serde_json::json!({ "command": "skim curl x", "timeout": 5 })
+        );
+
+        let deny = hook()
+            .format_decision(Some(&input), Decision::Deny)
+            .unwrap();
+        let output = &deny["hookSpecificOutput"];
+        assert_eq!(output["permissionDecision"], "deny");
+        assert_eq!(output["hookEventName"], "PreToolUse");
+        assert!(output.get("updatedInput").is_none());
     }
 
     #[test]

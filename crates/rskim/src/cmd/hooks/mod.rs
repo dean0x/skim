@@ -35,6 +35,7 @@
 //! `allow`.
 
 pub(crate) mod claude;
+mod claude_rules;
 pub(crate) mod codex;
 pub(crate) mod copilot;
 pub(crate) mod crush;

@@ -1,0 +1,178 @@
+//! Where Claude Code keeps the user's permission rules.
+//!
+//! The places come from the public settings and managed settings pages:
+//!
+//! - user: `settings.json` in the Claude Code config folder;
+//! - project: `.claude/settings.json` in the project folder;
+//! - local: `.claude/settings.local.json` in the start folder, at the
+//!   repository root and at the root of the main checkout;
+//! - managed: `managed-settings.json` and `managed-settings.d/*.json` in the
+//!   system folder, and a macOS configuration profile.
+//!
+//! Rules from command line flags or a server are not visible to a hook.
+
+use std::path::{Path, PathBuf};
+
+use super::claude::BASH_TOOL_NAME;
+use super::user_rules::UserRules;
+use crate::cmd::init::DetectionEnv;
+use crate::cmd::search::gitdir::{resolve_common_dir, resolve_git_dir};
+use crate::cmd::session::AgentKind;
+
+/// The most files read from `managed-settings.d`.
+const MAX_MANAGED_FILES: usize = 64;
+
+#[cfg(target_os = "macos")]
+const MANAGED_DIR: &str = "/Library/Application Support/ClaudeCode";
+#[cfg(windows)]
+const MANAGED_DIR: &str = r"C:\Program Files\ClaudeCode";
+#[cfg(not(any(target_os = "macos", windows)))]
+const MANAGED_DIR: &str = "/etc/claude-code";
+
+/// The folder that holds the macOS configuration profiles.
+const PROFILE_DIR: &str = "/Library/Managed Preferences";
+const PROFILE_FILE: &str = "com.anthropic.claudecode.plist";
+
+/// Test builds read the managed files from this folder, so the rules of the
+/// machine that runs the tests have no effect. Release builds ignore it.
+const TEST_MANAGED_DIR_VAR: &str = "SKIM_TEST_MANAGED_DIR";
+
+/// The files and folders that can hold rules for one hook call.
+#[derive(Debug)]
+pub(super) struct RulePlaces {
+    /// `None` when the config folder cannot be resolved.
+    config_dir: Option<PathBuf>,
+    /// The project folder and the folder that the command runs in.
+    folders: Vec<PathBuf>,
+    /// `false` when the folder of the command is not known.
+    is_cwd_known: bool,
+    managed_dir: PathBuf,
+    profiles: Vec<PathBuf>,
+}
+
+impl RulePlaces {
+    /// Read the environment once. `cwd` is the folder of the command.
+    pub(super) fn from_process(cwd: Option<&Path>) -> Self {
+        let env = DetectionEnv::from_process();
+        let test_dir = cfg!(debug_assertions)
+            .then(|| std::env::var_os(TEST_MANAGED_DIR_VAR))
+            .flatten()
+            .map(PathBuf::from);
+        let project = std::env::var_os("CLAUDE_PROJECT_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+        let resolved = project.as_ref().and_then(|dir| dir.canonicalize().ok());
+        let user = env.home_dir.as_deref().and_then(Path::file_name);
+        let profile_dir = test_dir.as_deref().unwrap_or(Path::new(PROFILE_DIR));
+        Self {
+            config_dir: env.resolve(AgentKind::ClaudeCode, false).ok(),
+            folders: [project, resolved, cwd.map(Path::to_path_buf)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            is_cwd_known: cwd.is_some(),
+            profiles: std::iter::once(profile_dir.join(PROFILE_FILE))
+                .chain(user.map(|user| profile_dir.join(user).join(PROFILE_FILE)))
+                .collect(),
+            managed_dir: test_dir.unwrap_or_else(|| PathBuf::from(MANAGED_DIR)),
+        }
+    }
+
+    /// Read the rules of every place. A place that cannot be read makes the
+    /// rules unknown.
+    pub(super) fn read(&self) -> UserRules {
+        let mut rules = UserRules::default();
+        match &self.config_dir {
+            Some(dir) => rules.add_settings_file(&dir.join("settings.json"), BASH_TOOL_NAME),
+            None => {
+                rules.mark_unknown(Path::new(DetectionEnv::override_var(AgentKind::ClaudeCode)))
+            }
+        }
+        if !self.is_cwd_known {
+            rules.mark_unknown(Path::new("cwd"));
+        }
+        for file in self.project_files() {
+            rules.add_settings_file(&file, BASH_TOOL_NAME);
+        }
+        self.add_managed(&mut rules);
+        rules
+    }
+
+    /// The project and local settings files, each one once.
+    ///
+    /// The local file is read in every parent folder. That holds the repository
+    /// root without a git lookup, and more files than the host reads are safe.
+    fn project_files(&self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut add = |file: PathBuf| {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        };
+        for folder in &self.folders {
+            add(folder.join(".claude/settings.json"));
+            for parent in folder.ancestors() {
+                add(parent.join(".claude/settings.local.json"));
+            }
+            if let Some(root) = main_checkout(folder) {
+                add(root.join(".claude/settings.local.json"));
+            }
+        }
+        files
+    }
+
+    fn add_managed(&self, rules: &mut UserRules) {
+        rules.add_settings_file(
+            &self.managed_dir.join("managed-settings.json"),
+            BASH_TOOL_NAME,
+        );
+        let drop_in = self.managed_dir.join("managed-settings.d");
+        match drop_in_files(&drop_in) {
+            Ok(files) if files.len() <= MAX_MANAGED_FILES => {
+                for file in files {
+                    rules.add_settings_file(&file, BASH_TOOL_NAME);
+                }
+            }
+            _ => rules.mark_unknown(&drop_in),
+        }
+        // A profile is a binary plist. skim has no reader for it, so its rules
+        // are not known.
+        for profile in &self.profiles {
+            if !matches!(profile.try_exists(), Ok(false)) {
+                rules.mark_unknown(profile);
+            }
+        }
+    }
+}
+
+/// The JSON files of `dir`, at most one above the bound. An absent folder has
+/// none.
+fn drop_in_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .filter(|path| {
+            path.as_ref().map_or(true, |path| {
+                path.extension().is_some_and(|ext| ext == "json")
+            })
+        })
+        .take(MAX_MANAGED_FILES + 1)
+        .collect()
+}
+
+/// The root of the main checkout, when `folder` is in a linked worktree.
+fn main_checkout(folder: &Path) -> Option<PathBuf> {
+    let root = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
+    let common = resolve_common_dir(&resolve_git_dir(root)?)?;
+    common.parent().map(Path::to_path_buf)
+}
+
+#[cfg(test)]
+#[path = "claude_rules_tests.rs"]
+mod tests;
