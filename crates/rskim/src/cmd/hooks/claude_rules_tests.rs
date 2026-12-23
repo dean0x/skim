@@ -29,7 +29,8 @@ impl Tree {
         RulePlaces {
             config_dir: Some(self.path("config")),
             folders: vec![self.path("repo/sub"), self.path("repo/sub/deep")],
-            is_cwd_known: true,
+            cwd: Some(self.path("repo/sub/deep")),
+            home: Some(self.path("home")),
             managed_dir: self.path("managed"),
             profiles: vec![self.path("profiles/p.plist")],
         }
@@ -92,7 +93,7 @@ fn a_place_that_cannot_be_read_asks() {
     type Prepare = fn(&Tree, &mut RulePlaces);
     let cases: &[(&str, Prepare)] = &[
         ("config folder", |_, places| places.config_dir = None),
-        ("command folder", |_, places| places.is_cwd_known = false),
+        ("command folder", |_, places| places.cwd = None),
         ("profile", |tree, _| tree.write("profiles/p.plist", "x")),
         ("drop-in is a file", |tree, _| {
             tree.write("managed/managed-settings.d", "x");

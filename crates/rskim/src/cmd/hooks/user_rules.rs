@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::path_rules::{PathFolders, PathRules};
 use crate::cmd::safe_fs::{ReadFailure, read_regular_bounded};
 
 /// The most bytes read from one rules file.
@@ -36,11 +37,13 @@ pub(crate) enum Verdict {
     Deny,
 }
 
-/// The ask and deny rules of one host for shell commands.
+/// The ask and deny rules of one host for shell commands, and its deny rules
+/// for file paths.
 #[derive(Debug, Default)]
 pub(crate) struct UserRules {
     deny: Vec<String>,
     ask: Vec<String>,
+    paths: PathRules,
     unknown: Option<PathBuf>,
 }
 
@@ -73,13 +76,22 @@ impl UserRules {
                 continue;
             };
             for entry in entries.as_array()? {
-                rules.extend(command_pattern(entry.as_str()?, tool)?);
+                let entry = entry.as_str()?;
+                rules.extend(command_pattern(entry, tool)?);
+                if key == "deny" {
+                    self.paths.add_deny(entry)?;
+                }
                 if rules.len() > MAX_RULES {
                     return None;
                 }
             }
         }
         Some(())
+    }
+
+    /// Set the folders that path rules and command words start from.
+    pub(super) fn set_folders(&mut self, folders: PathFolders) {
+        self.paths.folders = folders;
     }
 
     /// Record that the rules at `path` are not known. Every verdict is then at
@@ -95,7 +107,11 @@ impl UserRules {
 
     /// Check every segment of the typed command.
     pub(crate) fn verdict(&self, command: &str) -> Verdict {
-        if self.deny.is_empty() && self.ask.is_empty() && self.unknown.is_none() {
+        if self.deny.is_empty()
+            && self.ask.is_empty()
+            && self.paths.is_empty()
+            && self.unknown.is_none()
+        {
             return Verdict::Clear;
         }
         let Some(segments) = split_words(command) else {
@@ -118,6 +134,7 @@ impl UserRules {
         } else if self.unknown.is_some()
             || any(&self.deny, matches_widely)
             || any(&self.ask, matches_widely)
+            || self.paths.may_match(&segments)
         {
             Verdict::Ask
         } else {
@@ -211,9 +228,35 @@ fn glob(pattern: &str, text: &str) -> bool {
 
 /// One word of a command, as typed and as the program gets it.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Word {
-    raw: String,
-    plain: String,
+pub(super) struct Word {
+    pub(super) raw: String,
+    pub(super) plain: String,
+    /// Where the first glob character outside quotes is in `plain`.
+    pub(super) glob_at: Option<usize>,
+    /// The shell changes the word: a variable, a brace list or `~`.
+    pub(super) needs_shell: bool,
+}
+
+impl Word {
+    /// Note what the shell does with an unquoted `c`, before it is added.
+    fn note_expansion(&mut self, c: char, next: Option<char>) {
+        match c {
+            '*' | '?' | '[' => {
+                self.glob_at.get_or_insert(self.plain.len());
+            }
+            '~' if self.raw.is_empty() => self.needs_shell = true,
+            // `{}` is the file name place of `find -exec`.
+            '{' if next != Some('}') => self.needs_shell = true,
+            _ => self.note_variable(c, next),
+        }
+    }
+
+    /// A `$` starts a variable only in front of a name, a brace or a special
+    /// parameter; `"foo$"` is text.
+    fn note_variable(&mut self, c: char, next: Option<char>) {
+        self.needs_shell |= c == '$'
+            && next.is_some_and(|n| n.is_ascii_alphanumeric() || "_{(@*#?!$-'\"".contains(n));
+    }
 }
 
 fn join(words: &[Word], text: fn(&Word) -> &String) -> String {
@@ -222,7 +265,7 @@ fn join(words: &[Word], text: fn(&Word) -> &String) -> String {
 }
 
 /// The number of `NAME=value` words at the start of a segment.
-fn assignments(words: &[Word]) -> usize {
+pub(super) fn assignments(words: &[Word]) -> usize {
     words
         .iter()
         .take_while(|word| {
@@ -239,7 +282,7 @@ fn assignments(words: &[Word]) -> usize {
 /// The host splits at `&&`, `||`, `;`, `|`, `|&`, `&` and newlines and drops
 /// quotes, redirects and comments, so this does too. Returns `None` for a quote
 /// without an end and above the bounds.
-fn split_words(command: &str) -> Option<Vec<Vec<Word>>> {
+pub(super) fn split_words(command: &str) -> Option<Vec<Vec<Word>>> {
     let mut segments = vec![Vec::new()];
     let mut word: Option<Word> = None;
     let mut is_redirect_target = false;
@@ -253,6 +296,7 @@ fn split_words(command: &str) -> Option<Vec<Vec<Word>>> {
                 continue;
             }
             let word = word.get_or_insert_default();
+            word.note_expansion(c, chars.peek().copied());
             word.raw.push(c);
             match c {
                 '\\' => {
@@ -314,6 +358,9 @@ fn push_quoted(
             }
             word.plain.push(escaped);
         } else {
+            if quote == '"' {
+                word.note_variable(c, chars.peek().copied().filter(|next| *next != quote));
+            }
             word.plain.push(c);
         }
     }

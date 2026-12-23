@@ -1874,6 +1874,67 @@ mod tests {
     }
 
     // ========================================================================
+    // Path rule decision for each command that skim changes
+    // ========================================================================
+
+    /// Changed commands that Claude Code does not check against `Read(path)`
+    /// rules, one decision for each row of the rule table.
+    #[rustfmt::skip]
+    const COMMANDS_WITHOUT_PATH_CHECK: &[&str] = &[
+        "./gradlew", "./mvnw", "aws", "biome", "biome check", "biome format", "biome lint",
+        "black --check", "cargo audit", "cargo build", "cargo check", "cargo clippy",
+        "cargo nextest run", "cargo test", "curl", "cypress run", "df", "dig",
+        "docker compose logs", "docker compose ps", "docker images", "docker inspect",
+        "docker logs", "docker ps", "dotnet test", "dprint check", "du", "env", "eslint",
+        "gh api", "gh issue list", "gh issue view", "gh pr checks", "gh pr list", "gh pr view",
+        "gh release list", "gh release view", "gh run list", "gh run view", "gh run watch",
+        "git log", "git show", "git status", "go test", "gofmt", "gofmt -d", "gofmt -l",
+        "golangci-lint run", "gradle", "gradlew", "jest", "kubectl describe", "kubectl get",
+        "kubectl logs", "make", "mvn", "mvnw", "mypy", "mysql", "npm audit", "npm list",
+        "npm ls", "npm outdated", "npm run", "npm run-script", "npm t", "npm test", "npx biome",
+        "npx biome check", "npx biome format", "npx biome lint", "npx eslint", "npx oxlint",
+        "npx prettier --check", "npx tsc", "nslookup", "oxlint", "pip check", "pip list",
+        "playwright test", "pnpm audit", "pnpm outdated", "prettier --check", "printenv", "ps",
+        "psql", "pytest", "rubocop", "ruff check", "ruff format --check", "rustfmt --check",
+        "sqlite3", "swift test", "swiftlint", "terraform plan", "tree", "tsc", "vitest",
+        "yarn audit", "yarn outdated",
+    ];
+
+    /// Every command that skim changes has a decision: it is in `PATH_COMMANDS`
+    /// or in `COMMANDS_WITHOUT_PATH_CHECK`.
+    ///
+    /// When this fails for a new command, find out if Claude Code stops the
+    /// typed command for a deny `Read(path)` rule on a file that it names. If it
+    /// does, add the command to `PATH_COMMANDS`.
+    #[test]
+    fn every_changed_command_has_a_path_decision() {
+        use crate::cmd::hooks::path_rules::PATH_COMMANDS;
+        use crate::cmd::rewrite::engine::CUSTOM_HANDLERS;
+        use std::collections::BTreeSet;
+
+        let changed: BTreeSet<String> = all_rules()
+            .filter(|rule| rule.skip_if_flag_prefix.first() != Some(&AFTER_RUN_ONLY))
+            .map(|rule| rule.prefix.join(" "))
+            .chain(CUSTOM_HANDLERS.iter().map(|(name, _)| name.to_string()))
+            .collect();
+        let has_check = |command: &String| {
+            PATH_COMMANDS.iter().any(|checked| {
+                let checked = checked.join(" ");
+                *command == checked || command.starts_with(&format!("{checked} "))
+            })
+        };
+        for checked in PATH_COMMANDS {
+            assert!(changed.contains(&checked.join(" ")), "{checked:?} is stale");
+        }
+        let without: BTreeSet<String> = changed.into_iter().filter(|c| !has_check(c)).collect();
+        let decided: BTreeSet<String> = COMMANDS_WITHOUT_PATH_CHECK
+            .iter()
+            .map(|command| command.to_string())
+            .collect();
+        assert_eq!(without, decided);
+    }
+
+    // ========================================================================
     // gh output-flag parity test (PF-007)
     // ========================================================================
 

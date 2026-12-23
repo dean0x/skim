@@ -208,3 +208,39 @@ fn a_masked_command_keeps_the_mask_and_passes_the_answer_on() {
         }
     }
 }
+
+/// A deny rule for a path holds for the file commands that skim changes.
+#[test]
+fn a_file_command_with_a_denied_path_runs_as_typed() {
+    let rig = Rig::with_rules(json!({ "deny": ["Read(./private.*)", "Read(./secret/**)"] }));
+    for command in [
+        "cat private.json",
+        "head private.ts",
+        "tail -n 5 private.md",
+        "grep -n x private.txt",
+        "rg x secret",
+        "wc -l private.txt",
+        "ls secret",
+        "find secret",
+        "git diff private.txt",
+        "ls -la && head private.ts",
+        "cd sub && head ../private.ts",
+        "head $F.ts",
+    ] {
+        rig.assert_as_typed(command);
+    }
+    for command in [
+        "cat public.json",
+        "head public.ts",
+        "grep -rn \"private.*x\" sub",
+        "rg private.txt sub",
+        "ls",
+        "cd sub && ls",
+        "git diff",
+        "git status private.txt",
+    ] {
+        rig.assert_changed(command);
+    }
+    let asks = Rig::with_rules(json!({ "ask": ["Read(./private.ts)"] }));
+    asks.assert_changed("head private.ts");
+}

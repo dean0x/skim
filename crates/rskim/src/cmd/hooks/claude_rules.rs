@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use super::claude::BASH_TOOL_NAME;
+use super::path_rules::PathFolders;
 use super::user_rules::UserRules;
 use crate::cmd::init::DetectionEnv;
 use crate::cmd::search::gitdir::{resolve_common_dir, resolve_git_dir};
@@ -44,8 +45,9 @@ pub(super) struct RulePlaces {
     config_dir: Option<PathBuf>,
     /// The project folder and the folder that the command runs in.
     folders: Vec<PathBuf>,
-    /// `false` when the folder of the command is not known.
-    is_cwd_known: bool,
+    /// The folder that the command runs in, `None` when it is not known.
+    cwd: Option<PathBuf>,
+    home: Option<PathBuf>,
     managed_dir: PathBuf,
     profiles: Vec<PathBuf>,
 }
@@ -70,11 +72,12 @@ impl RulePlaces {
                 .into_iter()
                 .flatten()
                 .collect(),
-            is_cwd_known: cwd.is_some(),
+            cwd: cwd.map(Path::to_path_buf),
             profiles: std::iter::once(profile_dir.join(PROFILE_FILE))
                 .chain(user.map(|user| profile_dir.join(user).join(PROFILE_FILE)))
                 .collect(),
             managed_dir: test_dir.unwrap_or_else(|| PathBuf::from(MANAGED_DIR)),
+            home: env.home_dir,
         }
     }
 
@@ -88,9 +91,19 @@ impl RulePlaces {
                 rules.mark_unknown(Path::new(DetectionEnv::override_var(AgentKind::ClaudeCode)))
             }
         }
-        if !self.is_cwd_known {
+        if self.cwd.is_none() {
             rules.mark_unknown(Path::new("cwd"));
         }
+        rules.set_folders(PathFolders {
+            cwd: self.cwd.clone(),
+            home: self.home.clone(),
+            sources: self
+                .folders
+                .iter()
+                .chain(&self.config_dir)
+                .cloned()
+                .collect(),
+        });
         for file in self.project_files() {
             rules.add_settings_file(&file, BASH_TOOL_NAME);
         }

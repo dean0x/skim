@@ -41,6 +41,7 @@ pub(crate) mod copilot;
 pub(crate) mod crush;
 pub(crate) mod cursor;
 pub(crate) mod gemini;
+pub(crate) mod path_rules;
 pub(crate) mod user_rules;
 
 use super::session::AgentKind;
