@@ -307,10 +307,12 @@ Escape the name for the regex and the serialized rule. Do not match a substring.
 | Python | `function_definition`, `class_definition` |
 | TypeScript | `function_declaration`, `generator_function_declaration`, `function_signature`, `class_declaration`, `abstract_class_declaration`, `interface_declaration`, `type_alias_declaration`, `enum_declaration`, `method_definition`, and the alternative below |
 
-For the TypeScript `variable_declarator` alternative, require `not: {inside: {kind: statement_block, stopBy: end}}`.
+For the TypeScript `variable_declarator` alternative, require one of these conditions:
 
-2026-12-23: The TypeScript rule now also accepts a direct `value` of kind `arrow_function`, `function_expression` or `generator_function`.
-The template hash changes. With ast-grep 0.51.2 at the four corpus pins, all 40 frozen spans still match.
+- `not: {inside: {kind: statement_block, stopBy: end}}`
+- A direct `value` of kind `arrow_function`, `function_expression` or `generator_function`.
+
+The second condition changes the template hash. With ast-grep 0.51.2 at the four corpus pins, all 40 frozen spans still match.
 
 Use the declaration kinds from `rskim-oracle/queries/roles/definition.{rust,python,typescript}.scm` as the coverage reference.
 Set `LANG` from the task language. Do not infer it from the query or an arm record.
@@ -327,6 +329,16 @@ The check compared each emitted file and both line endpoints with the named gold
 ```text
 PASS: 40 of 40 ast-grep lookup spans match the golden paths and ranges.
 ```
+
+### Lookup check for a function variable inside a block (2026-12-23)
+
+Run template AL at the scoreboard zod pin `bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5` with query `handleParsed`.
+Use the TypeScript rule above and a scratch config with `ruleDirs: []`.
+This run used the local macOS arm64 binary: `ast-grep 0.51.2`, not the `0.51.3` pin.
+The template SHA-256 was `bdd6b3bfd6e1528ba74f2e8ec395b105884ff3d7a0ce3df46cfd0beca9d9a240`.
+The run exited `0` with empty stderr. [zod-U11.jsonl](zod-U11.jsonl) holds its one stdout record.
+The path and inclusive span match `zod-U11`: `packages/zod/src/v3/types.ts:3294-3316`.
+The offline test checks the template hash and parses the record against the golden entry. This check does not add a rivals task.
 
 ## Probe facts
 
