@@ -403,7 +403,82 @@ enum Parts {
         fields: Vec<(Range<usize>, SearchField)>,
         /// The import ranges of the file, collected in one walk on first use.
         imports: OnceLock<Vec<Range<usize>>>,
+        /// The holder segments of the file, collected on first use.
+        holders: OnceLock<HolderIndex>,
     },
+}
+
+#[derive(Default)]
+struct HolderIndex {
+    /// At each start byte, the index in `decls` of the active holder, if any.
+    segments: Vec<(usize, Option<usize>)>,
+}
+
+impl HolderIndex {
+    /// Sweep the disjoint or nested declaration ranges in source order. Each
+    /// holder goes on and off the stack once. The last declaration wins at
+    /// equal starts, even if its range equals that of another holder.
+    fn new(decls: &[Declaration]) -> Self {
+        let mut index = Self::default();
+        let mut open = Vec::new();
+        #[cfg(test)]
+        HOLDER_WORK.with(|work| {
+            let (builds, visits, steps) = work.get();
+            work.set((builds + 1, visits, steps));
+        });
+        for (i, decl) in decls.iter().enumerate() {
+            #[cfg(test)]
+            HOLDER_WORK.with(|work| {
+                let (builds, visits, steps) = work.get();
+                work.set((builds, visits + 1, steps));
+            });
+            let range = &decl.byte_range;
+            if range.is_empty() || !decl.holds_bytes() {
+                continue;
+            }
+            index.close_through(&mut open, range.start);
+            debug_assert!(open.last().is_none_or(|&(end, _)| range.end <= end));
+            open.push((range.end, i));
+            index.set_at(range.start, Some(i));
+        }
+        index.close_through(&mut open, usize::MAX);
+        index
+    }
+
+    fn close_through(&mut self, open: &mut Vec<(usize, usize)>, byte: usize) {
+        for _ in 0..open.len() {
+            let Some((end, _)) = open.pop_if(|entry| entry.0 <= byte) else {
+                break;
+            };
+            self.set_at(end, open.last().map(|&(_, i)| i));
+        }
+    }
+
+    fn set_at(&mut self, start: usize, holder: Option<usize>) {
+        // A boundary can close several holders and open another. Keep only
+        // the final holder at the byte because all ranges are half-open.
+        if let Some((last_start, last_holder)) = self.segments.last_mut()
+            && *last_start == start
+        {
+            *last_holder = holder;
+        } else {
+            debug_assert!(self.segments.last().is_none_or(|&(byte, _)| byte < start));
+            self.segments.push((start, holder));
+        }
+    }
+
+    /// One binary search finds the last boundary at or before `byte`.
+    fn at(&self, byte: usize) -> Option<usize> {
+        let next = self.segments.partition_point(|&(start, _)| {
+            #[cfg(test)]
+            HOLDER_WORK.with(|work| {
+                let (builds, visits, steps) = work.get();
+                work.set((builds, visits, steps + 1));
+            });
+            start <= byte
+        });
+        self.segments.get(next.checked_sub(1)?)?.1
+    }
 }
 
 pub(in crate::cmd) struct SeedDecls {
@@ -564,6 +639,7 @@ impl Labels {
                 names,
                 fields,
                 imports: OnceLock::new(),
+                holders: OnceLock::new(),
             },
         })
     }
@@ -782,10 +858,11 @@ impl Labels {
 
     /// The innermost function or container that holds `byte`.
     pub(super) fn holder(&self, byte: usize) -> Option<Holder> {
-        let Parts::Code { decls, .. } = &self.parts else {
+        let Parts::Code { decls, holders, .. } = &self.parts else {
             return None;
         };
-        let decl = enclosing_declaration(decls, byte)?;
+        let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
+        let decl = &decls[index];
         Some(Holder {
             name: decl.name.clone(),
             first_line: row_to_line(decl.first_row),
@@ -1919,6 +1996,7 @@ struct ImportScope {
 #[cfg(test)]
 thread_local! {
     static IMPORT_WALK_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static HOLDER_WORK: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 /// Collect the import ranges of the file in one cursor walk.

@@ -1042,6 +1042,109 @@ fn graph_call_sites_match_per_identifier_search_rules() {
     assert!(saw_import_call, "fixture has no call below an import");
 }
 
+fn check_holders(labels: &Labels, last: usize, fixture: &str) {
+    let Parts::Code { decls, .. } = &labels.parts else {
+        panic!("expected a code fixture");
+    };
+    for byte in (0..=last).chain([usize::MAX]) {
+        let expected = rskim_core::enclosing_declaration(decls, byte).map(|decl| Holder {
+            name: decl.name.clone(),
+            first_line: super::row_to_line(decl.first_row),
+            last_line: super::row_to_line(decl.last_row),
+        });
+        assert_eq!(labels.holder(byte), expected, "{fixture}:{byte}");
+    }
+}
+
+#[test]
+fn holder_lookup_matches_the_reference_at_each_byte() {
+    let cases = fixtures()
+        .into_iter()
+        .map(|f| (f.lang, f.ext, f.source))
+        .chain(GRAPH_FIXTURES.iter().map(|f| (f.lang, f.ext, f.source)))
+        .chain([(
+            Language::TypeScript,
+            "ts",
+            "// π\nfunction outer() { const local = () => { function iç() {} }; function nested() {} }function adjacent() {}\n\nfunction afterGap() {}",
+        )]);
+    for (lang, ext, source) in cases {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        check_holders(&labels, source.len() + 1, ext);
+    }
+}
+
+#[test]
+fn holder_lookup_uses_source_order_at_equal_boundaries() {
+    let mut labels = Labels::new("function sample() {}", Language::JavaScript, "js").unwrap();
+    let Parts::Code { decls, .. } = &mut labels.parts else {
+        panic!("expected a code fixture");
+    };
+    let template = decls[0].clone();
+    *decls = [3..12, 3..9, 3..9, 7..9, 8..8, 9..12, 12..14, 16..18]
+        .into_iter()
+        .enumerate()
+        .map(|(i, byte_range)| rskim_core::Declaration {
+            name: format!("holder{i}"),
+            byte_range,
+            ..template.clone()
+        })
+        .collect();
+    check_holders(&labels, 20, "equal boundaries");
+}
+
+#[test]
+fn holder_index_work_is_per_file() {
+    let work = || super::HOLDER_WORK.with(std::cell::Cell::get);
+    let n = 12;
+    for count in [n, 2 * n] {
+        let initial = work();
+        let source: String = (0..count)
+            .map(|i| {
+                format!(
+                    "function outer{i}() {{\n  const local = () => {{}};\n  local();\n}}\nlocal;\n"
+                )
+            })
+            .collect();
+        let labels = Labels::new(&source, Language::TypeScript, "ts").unwrap();
+        let Parts::Code { decls, .. } = &labels.parts else {
+            panic!("expected a code fixture");
+        };
+        let declarations = decls.len();
+        assert_eq!(declarations, 2 * count);
+        assert_eq!(work(), initial, "build must wait for the first lookup");
+        let labelling = Labelling::Labelled(labels);
+        // A declaration contributes at most two segment boundaries.
+        let max_steps = (2 * declarations).ilog2() as usize + 2;
+        let mut lines = 0;
+        for (start, line) in source.split_inclusive('\n').scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        }) {
+            let Some(column) = line.find("local") else {
+                continue;
+            };
+            let before = work();
+            let range = column..column + "local".len();
+            let hit = labelling.classify_line(line, start, std::iter::once(range), true);
+            assert!(hit.is_some());
+            let after = work();
+            assert_eq!(after.0 - initial.0, 1, "one holder index build per file");
+            assert_eq!(
+                after.1 - initial.1,
+                declarations,
+                "one visit per declaration"
+            );
+            assert!(
+                (1..=max_steps).contains(&(after.2 - before.2)),
+                "lookup step bound"
+            );
+            lines += 1;
+        }
+        assert_eq!(lines, 3 * count);
+    }
+}
+
 #[test]
 fn graph_calls_count_long_names_without_spending_call_slots() {
     let long = "x".repeat(super::super::scan::MAX_NAME_BYTES + 1);
@@ -1191,10 +1294,34 @@ fn import_index_work_is_per_file() {
 
 #[test]
 fn import_lookup_uses_the_file_index() {
-    let (_, role) = include_str!("roles.rs").split_once("fn role(").unwrap();
-    let (role, _) = role.split_once("\n    }\n").unwrap();
-    assert!(!has_forbidden_call_form(role, "below_import("));
-    assert!(!has_forbidden_call_form(role, ".parent("));
+    // The walk counter cannot see direct tree-sitter calls in `role`.
+    let source = blank_rust_source(include_str!("roles.rs"));
+    let tokens = rust_source_tokens(&source);
+    let role = tokens
+        .windows(3)
+        .position(|tokens| tokens == ["fn", "role", "("])
+        .unwrap();
+    let body = &tokens[role..];
+    let body = &body[body.iter().position(|&token| token == "{").unwrap() + 1..];
+    let mut depth = 1;
+    let end = body
+        .iter()
+        .position(|&token| {
+            match token {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .unwrap();
+    let body = &body[..end];
+    assert!(
+        !body
+            .windows(2)
+            .any(|tokens| tokens == ["below_import", "("])
+    );
+    assert!(!body.windows(3).any(|tokens| tokens == [".", "parent", "("]));
 }
 
 #[test]

@@ -39,8 +39,8 @@ version: 14
 - **KB-INV-4** Every bound is a named constant. A bound that hides lines prints a note with exact counts and the remedy.
   Nothing is dropped without a count.
 - **KB-INV-5** Roles come from syntax. The `def` role reuses the `rskim-core` declaration rule (`Declaration.name_bytes`,
-  `DeclScan.truncated`, `enclosing_declaration`). The parse is a plain `parse` with no time bound
-  (`Parser::parse_bounded` has no search caller); the parse budget counts files and bytes. A call is a hit in callee position.
+  `DeclScan.truncated`). The search holder index gives the same answer as `enclosing_declaration`.
+  Search uses plain `parse` with no time bound. The parse budget counts files and bytes. A call is a hit in callee position.
   A function variable inside a block can be a definition in TypeScript, TSX and JavaScript, but never a holder.
   In the identifier view, a call can name the one definition in its file if the shape, import and block rules permit it.
   Reuse `scan::call_fits_definition` for the shape and import rules and `roles::scope_holds` for the block test.
@@ -278,6 +278,7 @@ declaration; `call` when the identifier is in a callee position; `comment` or `s
 `import` when an ancestor is an import node; `ref` for any other code. A file with no grammar, and Markdown prose, is
 `text`. A hit with an identifier character before or after it, in an identifier query, is `partial` (decided from the
 line, no parse). `MAX_CALLEE_HOPS` bounds the call rule. The import rule uses the file's import ranges.
+Search builds the holder index once per labelled code file, at the first lookup. A binary search finds the holder for a byte.
 
 A Rust macro argument is a flat token tree with no call node. There `is_macro_argument_callee` labels an identifier
 `call` when the next token is a parenthesised group and the token before it is not a definition keyword (`fn`,
