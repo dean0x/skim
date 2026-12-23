@@ -81,6 +81,26 @@ pub(crate) fn run(
 ) -> anyhow::Result<std::process::ExitCode> {
     if is_format_mode(args) {
         run_format(args, ctx)
+    } else if args.first().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "clean"
+                | "explain"
+                | "help"
+                | "init"
+                | "lsp-proxy"
+                | "migrate"
+                | "rage"
+                | "search"
+                | "start"
+                | "stop"
+                | "version"
+        )
+    }) {
+        match crate::runner::Launch::resolve(CONFIG.program, args) {
+            Ok(launch) => crate::cmd::run_raw_passthrough(&launch.spawn, &launch.argv, &[]),
+            Err(gone) => Ok(gone.report()),
+        }
     } else {
         run_check(args, ctx)
     }
@@ -103,7 +123,12 @@ fn run_check(
         CONFIG,
         &remaining,
         ctx,
-        prepare_check_args,
+        |cmd_args| {
+            if let Some(subcommand) = args.first().filter(|a| is_biome_subcommand(a)) {
+                cmd_args.insert(0, subcommand.clone());
+            }
+            prepare_check_args(cmd_args);
+        },
         parse_check_impl,
     )
 }

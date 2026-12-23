@@ -2320,14 +2320,11 @@ fn test_rewrite_black_diff_skipped() {
 
 #[test]
 fn test_rewrite_gofmt_l() {
-    // gofmt -l rewrites to `skim gofmt ./...` (no -l in rewrite_to): the
-    // gofmt handler (prepare_args) re-injects -l when no mode flag is present
-    // (WRAPPER_REINJECTS entry in no_rule_silently_drops_prefix_flags).
     skim_cmd()
         .args(["rewrite", "gofmt", "-l", "./..."])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim gofmt ./..."));
+        .stdout(predicate::str::contains("skim gofmt -l ./..."));
 }
 
 #[test]
@@ -3043,12 +3040,11 @@ fn test_rewrite_npm_run_colon_preserved() {
 
 #[test]
 fn test_rewrite_npm_run_script_alias() {
-    // `npm run-script` is an alias for `npm run` — must rewrite to same target
     skim_cmd()
         .args(["rewrite", "npm", "run-script", "lint"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim npm run lint"));
+        .stdout(predicate::str::contains("skim npm run-script lint"));
 }
 
 // ============================================================================

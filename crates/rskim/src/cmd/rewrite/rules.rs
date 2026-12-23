@@ -178,7 +178,7 @@ const TEST_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "t"],
-        rewrite_to: &["skim", "npm", "test"],
+        rewrite_to: &["skim", "npm", "t"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
@@ -707,7 +707,7 @@ const LINT_RULES: &[RewriteRule] = &[
     // gofmt (longest prefix first)
     RewriteRule {
         prefix: &["gofmt", "-l"],
-        rewrite_to: &["skim", "gofmt"],
+        rewrite_to: &["skim", "gofmt", "-l"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -943,7 +943,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "run-script"],
-        rewrite_to: &["skim", "npm", "run"],
+        rewrite_to: &["skim", "npm", "run-script"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -970,7 +970,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "i"],
-        rewrite_to: &["skim", "npm", "install"],
+        rewrite_to: &["skim", "npm", "i"],
         skip_if_flag_prefix: &["--json"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -979,7 +979,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "ci"],
-        rewrite_to: &["skim", "npm", "install"],
+        rewrite_to: &["skim", "npm", "ci"],
         skip_if_flag_prefix: &["--json"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -997,7 +997,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "list"],
-        rewrite_to: &["skim", "npm", "ls"],
+        rewrite_to: &["skim", "npm", "list"],
         skip_if_flag_prefix: &["--json"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -1034,7 +1034,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["pnpm", "i"],
-        rewrite_to: &["skim", "pnpm", "install"],
+        rewrite_to: &["skim", "pnpm", "i"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -1117,7 +1117,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["yarn", "add"],
-        rewrite_to: &["skim", "yarn", "install"],
+        rewrite_to: &["skim", "yarn", "add"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -1126,7 +1126,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["yarn", "remove"],
-        rewrite_to: &["skim", "yarn", "install"],
+        rewrite_to: &["skim", "yarn", "remove"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -1154,7 +1154,7 @@ const PKG_RULES: &[RewriteRule] = &[
     // yarn bare — catch-all (dispatches to install handler for bare `yarn` or `yarn i`)
     RewriteRule {
         prefix: &["yarn", "i"],
-        rewrite_to: &["skim", "yarn", "install"],
+        rewrite_to: &["skim", "yarn", "i"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -2388,12 +2388,6 @@ mod tests {
                 &["python", "-m", "mypy"],
                 "cmd/lint/mypy.rs:run — tool replacement, -m is dispatch mechanism",
             ),
-            // gofmt -l: cmd/lint/gofmt.rs:prepare_args injects `-l` when no
-            // mode flag is present.
-            (
-                &["gofmt", "-l"],
-                "cmd/lint/gofmt.rs:prepare_args — injects -l when absent",
-            ),
             // prettier --check / npx prettier --check: cmd/lint/prettier.rs:
             // prepare_check_args injects `--check` when absent.
             (
@@ -2497,12 +2491,11 @@ mod tests {
     /// are excluded: their flag is structurally replaced, not re-injected.
     #[test]
     fn wrapper_reinjects_matches_handler_injects() {
-        use crate::cmd::lint::{gofmt, prettier, rustfmt};
+        use crate::cmd::lint::{prettier, rustfmt};
 
         // Map: (prefix_tokens, dropped_flag, handler_INJECTS)
         // Only entries where a lint handler's prepare_* fn is responsible.
         let cases: &[(&[&str], &str, &[&str])] = &[
-            (&["gofmt", "-l"], "-l", gofmt::INJECTS),
             (&["prettier", "--check"], "--check", prettier::INJECTS),
             (
                 &["npx", "prettier", "--check"],

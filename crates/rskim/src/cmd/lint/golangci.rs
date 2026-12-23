@@ -46,6 +46,23 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
+    if args.first().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "cache"
+                | "completion"
+                | "config"
+                | "custom"
+                | "fmt"
+                | "formatters"
+                | "help"
+                | "linters"
+                | "migrate"
+                | "version"
+        )
+    }) {
+        return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
+    }
     run_tool(CONFIG, args, ctx, prepare_args, parse_impl)
 }
 

@@ -73,6 +73,13 @@ pub(crate) fn run(
 ) -> anyhow::Result<std::process::ExitCode> {
     if is_format_mode(args) {
         run_format(args, ctx)
+    } else if args.first().is_some_and(|word| {
+        matches!(
+            word.as_str(),
+            "analyze" | "clean" | "config" | "help" | "linter" | "rule" | "server" | "version"
+        )
+    }) {
+        crate::cmd::run_raw_passthrough(CONFIG.program, args, &[])
     } else {
         run_check(args, ctx)
     }

@@ -291,10 +291,46 @@ fn hook_only(program: &str) -> bool {
 
 #[test]
 fn rule_table_preserves_program_and_arguments() {
+    verify_commands(&rows(), &[]);
+}
+
+#[test]
+fn package_and_lint_subcommands_stay_as_typed() {
+    let rows: Vec<_> = rows()
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.prefix.as_slice(),
+                ["npm", "ci" | "i" | "t" | "run-script" | "list"]
+                    | ["pnpm", "i"]
+                    | ["yarn", "add" | "remove" | "i"]
+                    | ["biome", "lint"]
+                    | ["gofmt", "-l"]
+            )
+        })
+        .collect();
+    verify_commands(
+        &rows,
+        &[
+            &["golangci-lint", "fmt"],
+            &["golangci-lint", "cache", "clean"],
+            &["ruff", "clean"],
+            &["biome", "init"],
+            &["biome", "migrate"],
+            &["dprint", "init"],
+            &["dprint", "config", "update"],
+            &["gofmt", "-l", "-w", "main.go"],
+        ],
+    );
+}
+
+fn verify_commands(rows: &[Row<'_>], extra: &[&[&str]]) {
     let rig = Rig::new();
-    let rows = rows();
-    for row in &rows {
+    for row in rows {
         rig.install_row(row);
+    }
+    for command in extra {
+        rig.install(command[0]);
     }
     // Cover the old spellings too. A wrong dispatch must hit a stub, not PATH.
     for tool in ["make", "pip", "pytest", "mypy", "printenv", "rustfmt"] {
@@ -302,8 +338,11 @@ fn rule_table_preserves_program_and_arguments() {
     }
     let skim = common::skim_bin();
     let mut failures = Vec::new();
-    for row in rows {
-        let typed = row.command();
+    let commands = rows
+        .iter()
+        .map(Row::command)
+        .chain(extra.iter().map(|words| words.to_vec()));
+    for typed in commands {
         let program = typed[0];
         let mut runs = Vec::new();
         let answer = rig.hook(&typed);

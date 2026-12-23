@@ -39,12 +39,14 @@ pub(crate) fn run(
     let (subcmd, subcmd_args) = args.split_first().expect("already verified non-empty");
 
     match subcmd.as_str() {
-        "install" | "i" | "ci" => install::run_install(subcmd_args, show_stats, json_output, rec),
+        "install" | "i" | "ci" => {
+            install::run_install(subcmd, subcmd_args, show_stats, json_output, rec)
+        }
         "audit" => audit::run_audit(subcmd_args, show_stats, json_output, rec),
         "outdated" => outdated::run_outdated(subcmd_args, show_stats, json_output, rec),
-        "ls" | "list" => ls::run_ls(subcmd_args, show_stats, json_output, rec),
-        "test" | "t" => run::run_script("test", subcmd_args, show_stats, json_output, rec),
-        "run" | "run-script" => run::run_script("run", subcmd_args, show_stats, json_output, rec),
+        "ls" | "list" => ls::run_ls(subcmd, subcmd_args, show_stats, json_output, rec),
+        "test" | "t" => run::run_script(subcmd, subcmd_args, show_stats, json_output, rec),
+        "run" | "run-script" => run::run_script(subcmd, subcmd_args, show_stats, json_output, rec),
         other => {
             // D2: unknown npm subcommands (publish, pack, unlink, link, …) are
             // forwarded to the real npm binary. Banner is debug-gated per ADR-011

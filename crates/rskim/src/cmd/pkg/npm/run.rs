@@ -40,8 +40,8 @@ fn stringify_result<T: AsRef<str>>(result: ParseResult<T>) -> ParseResult<String
 
 /// Run `npm test` or `npm run <script>` with output compression.
 ///
-/// `subcmd` is `"test"` or `"run"`. For `"run"`, `args` must start with the
-/// script name. For `"test"`, the script name is implicitly `"test"`.
+/// For `run` and `run-script`, `args` starts with the script name.
+/// For `test` and `t`, the script name is `test`.
 ///
 /// The function resolves the script body from `package.json`, identifies the
 /// underlying tool via [`extract_tool`], and selects the matching parser.
@@ -53,7 +53,7 @@ pub(super) fn run_script(
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
     // Determine the script name.
-    let script_name = if subcmd == "test" {
+    let script_name = if matches!(subcmd, "test" | "t") {
         "test"
     } else {
         // "run" — first arg is the script name.
