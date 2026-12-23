@@ -601,13 +601,13 @@ Rules that baked a required flag into `prefix` but not `rewrite_to` silently dro
 
 **Recurrence guard** (`no_rule_silently_drops_prefix_flags` in `rules.rs`): a compile-time test that fails the build if any rule drops a prefix flag not on `WRAPPER_REINJECTS`. The helper function `check_rule_for_flag_drop` is shared between the guard test and a negative fixture (`synthetic_bad_rule_check`) so the fixture protects the real checker rather than a copy.
 
-**`WRAPPER_REINJECTS` allowlist** — rules intentionally absent from `rewrite_to` because the compensating wrapper reinjects:
-- `python3 -m pytest` / `python -m pytest` — `-m` is Python module-dispatch; replaced by pytest handler (`cmd/test/pytest.rs:run`)
-- `python3 -m mypy` / `python -m mypy` — same dispatch-mechanism pattern (`cmd/lint/mypy.rs:run`)
-- `gofmt -l` — `cmd/lint/gofmt.rs:prepare_args` injects `-l` when no mode flag is present
+The before-run hook leaves `python3 -m pytest`, `python -m pytest`, `python3 -m mypy` and `python -m mypy` as typed.
+The after-run hook can supply a view of their output.
+The before-run hook also leaves all `cargo fmt` commands as typed.
+
+**`WRAPPER_REINJECTS` allowlist** — these wrappers supply a flag that `rewrite_to` omits:
 - `prettier --check` / `npx prettier --check` — `cmd/lint/prettier.rs:prepare_check_args` injects `--check` when absent
 - `rustfmt --check` — `cmd/lint/rustfmt.rs:prepare_check_args` injects `--check` when absent
-- `cargo fmt --check` / `cargo fmt -- --check` — same rustfmt handler via dispatch; `--` is a separator
 
 **Affected rules corrected**:
 - `grep -rn` → `rewrite_to: ["skim", "grep", "-rn"]`

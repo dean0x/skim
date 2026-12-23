@@ -16,15 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If you set an agent to use `skim proxy`, remove that setting before you upgrade.
   Otherwise the agent still sends its requests to the old address.
 - Crush now asks as usual for commands that skim changes.
-- The hook leaves installs, in-place edits, and Git fetches, commits, and pushes as typed. Supported after-run views stay available.
-- The hook leaves commands as typed when the original launcher selects the program. Retained `npx` checks use the project's tool.
+- The hook leaves installs, in-place edits, `git commit`, `git push`, `git fetch`, `terraform apply` and `docker build` as typed.
+- The hook also leaves `wget` and write calls to `gh api` and `aws` as typed.
+- The hook leaves commands as typed when the original launcher selects the program. Supported `npx` checks use the project's tool.
+- Supported commands can still get an after-run view.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
 
 ### Fixed
 
 - `cargo fmt --check` reports unformatted code again.
-- Skim keeps the typed package subcommand and the typed lint flags. It runs unparsed lint subcommands as typed.
-- Output on stderr reaches the reader when the tool produces no stdout and skim has no summary to show.
+- Skim runs the typed subcommand of `npm`, `yarn`, `pnpm`, `ruff`, `golangci-lint`, `biome` and `dprint`.
+- Skim shows stderr text when the tool produces no stdout and there is no summary to show.
 
 ## [3.12.0] - 2026-12-23
 
