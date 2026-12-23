@@ -8,6 +8,14 @@ This guide helps you contribute to Skim, add new features, or extend it for your
 - **Git**: For version control
 - **Optional**: [hyperfine](https://github.com/sharkdp/hyperfine) for benchmarking
 
+## Rewrite rule checks
+
+Use stub programs to check the program and arguments that each rule starts.
+Test the hook, the explicit command and the wrapper link separately.
+A new output-only flag needs an exact entry in the test.
+Test before-run decisions and after-run views separately.
+The after-run view reads captured output and starts no program.
+
 ## Project Setup
 
 ### Clone the Repository

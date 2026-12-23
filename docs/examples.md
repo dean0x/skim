@@ -1,6 +1,12 @@
 # Examples
 
-This document provides examples of how Skim transforms different programming languages.
+This document gives examples of how Skim transforms code and command output.
+
+## Before-run command choices
+
+The hook can wrap `black --check src/` or `eslint src/` to show a short report.
+It leaves `black src/` and `eslint --fix src/` as typed.
+It leaves `python -m pytest` as typed so Python selects the test runner.
 
 ## TypeScript/JavaScript
 

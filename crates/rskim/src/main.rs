@@ -1578,10 +1578,14 @@ fn main() -> ExitCode {
                 // *different-bytes* path in ADR-011 terms.  Unconditional
                 // marker: block the raw serve and fall through to the handler.
                 // (PF-012 / security-1)
-                eprintln!(
-                    "[skim] {name}: raw output blocked — redaction is mandatory; \
-                     routing through handler to protect secrets"
-                );
+                // `env PROGRAM` prints the program's own output, which the
+                // handler does not change, so nothing is blocked there.
+                if cmd::env_program_start(&name, &args).is_none() {
+                    eprintln!(
+                        "[skim] {name}: raw output blocked — redaction is mandatory; \
+                         routing through handler to protect secrets"
+                    );
+                }
                 cmd::dispatch_for_wrapper(&name, &args, &analytics)
             } else {
                 // ADR-011 class 2: choosing raw loses nothing (no redaction

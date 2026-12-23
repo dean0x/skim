@@ -16,9 +16,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "mypy",
@@ -49,7 +50,7 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_args, parse_impl)
+    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
 /// Inject `--output json` if not already present.

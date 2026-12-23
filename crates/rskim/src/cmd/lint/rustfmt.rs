@@ -7,29 +7,21 @@
 //! - **Tier 2 (Degraded)**: Regex on unified diff `--- <path>` headers
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 //!
-//! # AD-LINT-20 (2026-04-15) — check/format split for rustfmt
-//! # AD-LINT-26 (2026-04-15) — safe default: check mode unless --format/-f is explicit
-//!
-//! `rustfmt --check` (or `cargo fmt --check`) produces diff output for files
-//! that need reformatting (existing behaviour, `run_check`).
-//!
-//! Bare `rustfmt` / `cargo fmt` rewrites files and produces minimal or no output
-//! on success. These are handled by `run_format`, which is active ONLY when the
-//! user passes `--format` or `-f`. All other invocations (including bare args with
-//! no flags) default to check mode to prevent accidental file rewrites.
+//! Only `rustfmt --check` has a view. Without `--check`, the typed command runs
+//! with its own output, because `rustfmt a.rs` rewrites the file (#762).
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "rustfmt",
@@ -48,66 +40,20 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 };
 
 static RE_RUSTFMT_DIFF_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Diff in (.+) at line (\d+):").unwrap());
+    LazyLock::new(|| Regex::new(r"^Diff in (.+)(?: at line |:)(\d+):$").unwrap());
 
 static RE_RUSTFMT_UNIFIED_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^--- (.+)").unwrap());
-
-/// Returns true when the user explicitly passed `--format` or `-f` to indicate
-/// format (apply) mode.
-///
-/// # AD-LINT-26 (2026-04-15) — safe default for rustfmt dispatch
-///
-/// The old implementation (`!user_has_flag(args, &["--check"])`) treated bare
-/// invocation (no args) as format mode, which causes rustfmt to rewrite files in
-/// place — a destructive default.  Format mode must be explicit opt-in, not the
-/// fallback.
-///
-/// Design: require `--format` or `-f` flag for apply mode. `--check` remains
-/// optional in check mode (it is injected automatically by `prepare_check_args`
-/// when absent).  This matches the positive-signal pattern used by prettier
-/// (`--write`) and ruff (`format` subcommand), and the non-empty-args guard used
-/// by black.
-fn is_format_mode(args: &[String]) -> bool {
-    user_has_flag(args, &["--format", "-f"])
-}
 
 /// Run `skim rustfmt [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if is_format_mode(args) {
-        run_format(args, ctx)
-    } else {
-        run_check(args, ctx)
+    if let Some(result) = super::raw_without_mode(CONFIG.program, args, &["--check"]) {
+        return result;
     }
-}
-
-// ============================================================================
-// Check mode (existing behaviour, unchanged)
-// ============================================================================
-
-fn run_check(
-    args: &[String],
-    ctx: &crate::cmd::RunContext,
-) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
-}
-
-/// Flags this handler injects in check mode when absent from user args.
-///
-/// Consumed by the `WRAPPER_REINJECTS` coupling test in
-/// `crates/rskim/src/cmd/rewrite/rules.rs` to assert that every allowlist
-/// entry's exempted flag is actually re-injected here.
-pub(crate) const INJECTS: &[&str] = &["--check"];
-
-/// Inject `--check` if not already present; uses `INJECTS[0]` so the flag
-/// literal is not duplicated across the const and the injection site.
-fn prepare_check_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--check", "-c"]) {
-        cmd_args.insert(0, INJECTS[0].to_string());
-    }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_check_impl)
 }
 
 /// Three-tier parse function for rustfmt check output.
@@ -134,47 +80,10 @@ fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 }
 
 // ============================================================================
-// Format mode (AD-LINT-20)
-// ============================================================================
-
-fn run_format(
-    args: &[String],
-    ctx: &crate::cmd::RunContext,
-) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_format_args, parse_format_impl)
-}
-
-/// Pass args through unchanged for format mode — no `--check` injection.
-fn prepare_format_args(_cmd_args: &mut Vec<String>) {}
-
-/// Parse for `rustfmt` (format/apply mode) output.
-///
-/// # AD-LINT-20 (2026-04-15) — rustfmt format mode
-///
-/// Bare `rustfmt` / `cargo fmt` rewrites files silently on success. Output is
-/// typically empty on success. On error (e.g., parse error), rustfmt emits
-/// diagnostics on stderr.
-///
-/// - Exit 0 + empty/minimal output → `rustfmt OK (0 files formatted)`
-/// - Any stderr content → treat as passthrough (unexpected error)
-fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    let combined = combine_stdout_stderr(output);
-
-    // Exit 0 = successful format run (rustfmt may emit minor notices on success,
-    // but we treat any exit-0 output as formatted).
-    if output.exit_code == Some(0) {
-        return ParseResult::Full(LintResult::formatted("rustfmt".to_string(), 0));
-    }
-
-    // Non-zero exit = error (e.g., syntax error in source) → passthrough
-    ParseResult::Passthrough(combined.into_owned())
-}
-
-// ============================================================================
 // Tier 1: diff-header parsing (check mode)
 // ============================================================================
 
-/// Parse rustfmt `--check` output by scanning `Diff in <path> at line <N>:` headers.
+/// Parse `rustfmt --check` headers in `PATH:LINE:` or `PATH at line LINE:` form.
 ///
 /// # AD-LINT-17 (2026-04-11) — line-number inclusion in rustfmt location messages
 ///
@@ -327,6 +236,14 @@ mod tests {
     }
 
     #[test]
+    fn test_rustfmt_parses_colon_delimited_diff_header() {
+        let result = try_parse_structured("Diff in /path/to/src/main.rs:17:\n-old\n+new\n")
+            .expect("must parse diff header");
+        assert_eq!(result.warnings, 1);
+        assert_eq!(result.groups[0].locations, ["/path/to/src/main.rs:17"]);
+    }
+
+    #[test]
     fn test_tier2_rustfmt_regex() {
         let input = "--- src/main.rs\n+++ src/main.rs\n-old line\n+new line\n";
         let result = try_parse_regex(input);
@@ -371,95 +288,6 @@ mod tests {
         assert!(
             result.is_degraded(),
             "Expected Degraded parse result, got {}",
-            result.tier_name()
-        );
-    }
-
-    // -------------------------------------------------------------------------
-    // Format mode tests (AD-LINT-20, AD-LINT-26)
-    // -------------------------------------------------------------------------
-
-    /// AD-LINT-26: bare invocation (no args) must default to check mode, not format.
-    /// Bare `skim rustfmt` must never rewrite files without an explicit flag.
-    #[test]
-    fn test_is_format_mode_bare_args_is_false() {
-        let args: Vec<String> = vec![];
-        assert!(
-            !is_format_mode(&args),
-            "No args (bare rustfmt) must be check mode — safe default"
-        );
-    }
-
-    /// AD-LINT-26: file-only args (no format flag) must also default to check mode.
-    #[test]
-    fn test_is_format_mode_with_files_only_is_false() {
-        let args: Vec<String> = vec!["src/main.rs".to_string()];
-        assert!(
-            !is_format_mode(&args),
-            "File-only args without --format/-f must be check mode"
-        );
-    }
-
-    /// AD-LINT-26: --check flag keeps check mode.
-    #[test]
-    fn test_is_format_mode_false_when_check_present() {
-        let args: Vec<String> = vec!["--check".to_string(), "src/main.rs".to_string()];
-        assert!(!is_format_mode(&args));
-    }
-
-    /// AD-LINT-26: --format flag is the explicit opt-in for format mode.
-    #[test]
-    fn test_is_format_mode_true_with_format_flag() {
-        let args: Vec<String> = vec!["--format".to_string(), "src/main.rs".to_string()];
-        assert!(
-            is_format_mode(&args),
-            "--format flag must activate format mode"
-        );
-    }
-
-    /// AD-LINT-26: -f short flag is the explicit opt-in for format mode.
-    #[test]
-    fn test_is_format_mode_true_with_short_flag() {
-        let args: Vec<String> = vec!["-f".to_string(), "src/main.rs".to_string()];
-        assert!(
-            is_format_mode(&args),
-            "-f short flag must activate format mode"
-        );
-    }
-
-    /// AD-LINT-20: empty output on exit 0 = successful format run.
-    #[test]
-    fn test_rustfmt_format_empty_output_is_pass() {
-        let output = make_output("");
-        let result = parse_format_impl(&output);
-        assert!(
-            result.is_full(),
-            "Expected Full for empty output on exit 0, got {}",
-            result.tier_name()
-        );
-        if let ParseResult::Full(r) = result {
-            assert!(r.as_ref().contains(" OK"));
-            assert!(
-                r.as_ref().contains("files formatted"),
-                "Expected format-mode render, got: {}",
-                r.as_ref()
-            );
-            assert_eq!(r.files_formatted, Some(0));
-        }
-    }
-
-    /// AD-LINT-20: non-zero exit = syntax error → passthrough.
-    #[test]
-    fn test_rustfmt_format_error_is_passthrough() {
-        let output = make_output_full(
-            "",
-            "error[E0001]: unexpected token `}` in format string\n --> src/main.rs:5:1",
-            Some(1),
-        );
-        let result = parse_format_impl(&output);
-        assert!(
-            result.is_passthrough(),
-            "Expected Passthrough for error exit, got {}",
             result.tier_name()
         );
     }

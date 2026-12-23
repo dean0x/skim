@@ -28,9 +28,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "biome",
@@ -64,9 +65,24 @@ fn is_format_mode(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "format")
 }
 
-/// Returns true when `s` is a recognized biome subcommand.
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["check", "lint", "format", "ci"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "clean",
+    "explain",
+    "help",
+    "init",
+    "lsp-proxy",
+    "migrate",
+    "rage",
+    "search",
+    "start",
+    "stop",
+    "version",
+];
+
+/// Returns true when `s` is a biome subcommand with a parser.
 fn is_biome_subcommand(s: &str) -> bool {
-    matches!(s, "check" | "lint" | "format" | "ci")
+    PARSED_SUBCOMMANDS.contains(&s)
 }
 
 /// Run `skim biome [args...]`.
@@ -79,7 +95,12 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if is_format_mode(args) {
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
+        match crate::runner::Launch::resolve(CONFIG.program, args) {
+            Ok(launch) => crate::cmd::run_raw_passthrough(&launch.spawn, &launch.argv, &[]),
+            Err(gone) => Ok(gone.report()),
+        }
+    } else if is_format_mode(args) {
         run_format(args, ctx)
     } else {
         run_check(args, ctx)
@@ -99,11 +120,16 @@ fn run_check(
         .skip(if has_subcommand { 1 } else { 0 })
         .cloned()
         .collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
-        prepare_check_args,
+        |cmd_args| {
+            if let Some(subcommand) = args.first().filter(|a| is_biome_subcommand(a)) {
+                cmd_args.insert(0, subcommand.clone());
+            }
+            prepare_check_args(cmd_args);
+        },
         parse_check_impl,
     )
 }
@@ -117,7 +143,7 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
 
     // Inject --reporter=json if not already present
     if !user_has_flag(cmd_args, &["--reporter"]) {
-        cmd_args.push("--reporter=json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--reporter=json");
     }
 }
 
@@ -147,7 +173,7 @@ fn run_format(
     // file args remain (e.g., `cat output.txt | skim biome format`).
     // `prepare_format_args` re-injects "format" for binary execution.
     let remaining: Vec<String> = args.iter().skip(1).cloned().collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -159,7 +185,7 @@ fn run_format(
 /// Re-inject the `format` subcommand stripped by `run_format`.
 ///
 /// When `biome format` is executed as a binary, `format` must be the first
-/// argument. We strip it before `run_tool` to allow stdin detection, then
+/// argument. We strip it before `run_linter` to allow stdin detection, then
 /// restore it here.
 fn prepare_format_args(cmd_args: &mut Vec<String>) {
     if cmd_args.first().is_none_or(|a| a != "format") {

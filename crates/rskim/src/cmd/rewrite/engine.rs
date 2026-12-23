@@ -2,7 +2,7 @@
 
 use super::handlers::{try_rewrite_cat, try_rewrite_head, try_rewrite_tail};
 use super::rules;
-use super::types::RewriteResult;
+use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteResult};
 use crate::output::REWRITE_ORIGIN_ENV;
 use crate::runner::VIA_NPX_FLAG;
 
@@ -53,6 +53,16 @@ pub(super) fn rewrites_to_masking_tool(rewrite_to: &[&str]) -> bool {
 /// only when its program resolves (Step 2b, see
 /// [`target_program_is_unresolvable`]).
 pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
+    try_rewrite_for(tokens, Purpose::BeforeRun)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    BeforeRun,
+    AfterRun,
+}
+
+pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<RewriteResult> {
     if tokens.is_empty() {
         return None;
     }
@@ -79,13 +89,9 @@ pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
     // Step 2: Bail on a rustup toolchain override (`cargo +nightly test`).
     //
     // rustup accepts `+toolchain` only as cargo's first argument, and no rewrite
-    // can put it back there: the rule table keys on the subcommand, and two rules
-    // (`cargo fmt --check`, `cargo fmt -- --check`) rewrite to `skim rustfmt` —
-    // a command line with no `cargo` token at all, where the token has no valid
-    // position and reads as a file path.  Anywhere after the subcommand,
-    // `cargo test` takes it as the `[TESTNAME]` filter and exits 0 having run
-    // nothing.  #317 requires byte-faithful reconstruction or a bail, so bail:
-    // the real command runs untouched, at the cost of compression for this shape.
+    // can put it back there: the rule table keys on the subcommand. After the
+    // subcommand, `cargo test` treats it as a test filter, not a toolchain.
+    // Leave the command as typed.
     if has_cargo_toolchain_override(command_tokens) {
         return None;
     }
@@ -152,7 +158,20 @@ pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
             global_middle.unwrap_or(&[])
         };
 
-        if should_skip_by_flag(middle, rule.skip_if_flag_prefix) {
+        let mut flags = rule
+            .skip_if_flag_prefix
+            .splitn(2, |flag| *flag == BEFORE_RUN_ONLY_FLAGS);
+        let all_surfaces = flags.next().unwrap_or_default();
+        let before_run_only = flags.next().unwrap_or_default();
+        if purpose == Purpose::BeforeRun
+            && (all_surfaces.first() == Some(&AFTER_RUN_ONLY)
+                || should_skip_by_flag(middle, before_run_only)
+                || !allows_before_run(rule.prefix, middle))
+        {
+            // A narrower match that refuses the command blocks every fallback.
+            return None;
+        }
+        if should_skip_by_flag(middle, all_surfaces) {
             // Skip this rule but continue iterating so a catch-all rule can
             // still report its pipe_excluded value (AD-RW-2 asymmetry).
             skipped = true;
@@ -165,6 +184,13 @@ pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
         // because the `VAR=val` tokens are env-var assignments for the child
         // command, not skim-processable output.
         if rule.skip_if_middle_contains_eq && middle.iter().any(|t| t.contains('=')) {
+            skipped = true;
+            continue;
+        }
+
+        // Guard: `env PROGRAM ARGS` starts a program, so its output is not an
+        // env listing (#758).
+        if rule.prefix == ["env"] && crate::cmd::env_surely_starts_program(&command_tokens[1..]) {
             skipped = true;
             continue;
         }
@@ -267,6 +293,144 @@ pub(super) fn try_rewrite(tokens: &[&str]) -> Option<RewriteResult> {
     }
 
     Some(rewrite)
+}
+
+/// Rules with a positional condition cannot use the flag skip list.
+fn allows_before_run(prefix: &[&str], tail: &[&str]) -> bool {
+    match prefix {
+        ["aws"] => aws_reads_only(tail),
+        ["gh", "api"] => gh_api_reads_only(tail),
+        ["curl"] => curl_reads_only(tail),
+        ["biome"] | ["npx", "biome"] => tail.first().is_some_and(|subcommand| {
+            crate::cmd::lint::biome::PARSED_SUBCOMMANDS.contains(subcommand)
+        }),
+        ["cargo", "audit"] | ["npm", "audit"] => !tail.contains(&"fix"),
+        _ => true,
+    }
+}
+
+/// Find the AWS operation only after a known set of global options.
+/// A `get-` operation with a positional argument writes that local file, as in
+/// `s3api get-object --bucket b --key k FILE`.
+fn aws_reads_only(tail: &[&str]) -> bool {
+    const VALUE_FLAGS: &[&str] = &[
+        "--profile",
+        "--region",
+        "--output",
+        "--query",
+        "--endpoint-url",
+    ];
+    const SWITCHES: &[&str] = &["--no-cli-pager", "--no-paginate", "--debug"];
+
+    let mut args = tail.iter().copied();
+    for _ in 0..tail.len() {
+        let Some(arg) = args.next() else {
+            return false;
+        };
+        if !arg.starts_with('-') {
+            let Some(verb) = args.next() else {
+                return false;
+            };
+            return match (arg, verb) {
+                ("s3", "ls") => true,
+                (_, verb) if verb.starts_with("get-") => {
+                    verb.len() > "get-".len() && !has_positional(&tail[tail.len() - args.len()..])
+                }
+                _ => ["describe-", "list-"]
+                    .iter()
+                    .any(|read| verb.starts_with(read) && verb.len() > read.len()),
+            };
+        }
+        if let Some((flag, value)) = arg.split_once('=') {
+            if !VALUE_FLAGS.contains(&flag) || value.is_empty() {
+                return false;
+            }
+        } else if VALUE_FLAGS.contains(&arg) {
+            if args.next().is_none_or(|value| value.starts_with('-')) {
+                return false;
+            }
+        } else if !SWITCHES.contains(&arg) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether a word is neither an option nor the first value of an option.
+/// An AWS switch is `--debug` or starts with `--no-`; it takes no value.
+fn has_positional(args: &[&str]) -> bool {
+    let takes_value = |arg: &str| {
+        arg.starts_with('-') && !arg.contains('=') && !arg.starts_with("--no-") && arg != "--debug"
+    };
+    args.iter().enumerate().any(|(index, arg)| {
+        !arg.starts_with('-')
+            && !index
+                .checked_sub(1)
+                .is_some_and(|before| takes_value(args[before]))
+    })
+}
+
+/// Decline a `curl` command that sends data, selects a method or writes a file.
+/// The value of a short option can be in the same word (`-XDELETE`), so any
+/// such letter in a short word counts. A long option counts with each suffix
+/// (`--data-raw`) and as the short form that curl accepts (`--req`).
+/// An error costs only compression.
+fn curl_reads_only(tail: &[&str]) -> bool {
+    const LONG: &[&str] = &[
+        "--alt-svc",
+        "--config",
+        "--cookie-jar",
+        "--data",
+        "--dump-header",
+        "--etag-save",
+        "--form",
+        "--hsts",
+        "--json",
+        "--libcurl",
+        "--mail",
+        "--output",
+        "--postquote",
+        "--prequote",
+        "--quote",
+        "--remote-name",
+        "--request",
+        "--ssl-sessions",
+        "--stderr",
+        "--trace",
+        "--upload-file",
+    ];
+    !tail.iter().any(|arg| match arg.strip_prefix("--") {
+        Some(_) => LONG
+            .iter()
+            .any(|flag| arg.starts_with(flag) || flag.starts_with(arg)),
+        None => arg.strip_prefix('-').is_some_and(|short| {
+            short.contains(['c', 'd', 'D', 'F', 'J', 'K', 'o', 'O', 'Q', 'T', 'X'])
+        }),
+    })
+}
+
+fn gh_api_reads_only(tail: &[&str]) -> bool {
+    for (index, arg) in tail.iter().enumerate() {
+        // A standalone -X is handled below. Decline a short cluster if it
+        // can select a method or supply a field.
+        let short_write_flag = arg.strip_prefix('-').is_some_and(|short| {
+            !short.starts_with(['-', 'X'])
+                && short.bytes().any(|byte| matches!(byte, b'X' | b'f' | b'F'))
+        });
+        if short_write_flag || should_skip_by_flag(&[arg], &["--field", "--raw-field", "--input"]) {
+            return false;
+        }
+        let method = match *arg {
+            "-X" | "--method" => Some(tail.get(index + 1).copied().unwrap_or_default()),
+            _ => arg
+                .strip_prefix("--method=")
+                .or_else(|| arg.strip_prefix("-X")),
+        };
+        if method.is_some_and(|method| method != "GET") {
+            return false;
+        }
+    }
+    true
 }
 
 /// Skip global flags in a token slice to find the subcommand index.
@@ -917,14 +1081,28 @@ mod tests {
     ///
     /// This exercises the real engine path rather than a local copy of the
     /// closure, so it will catch regressions in `try_table_match` directly.
+    /// `curl` is not in the sweep: `-ox` is its spelling of `-o x`.
     #[test]
     fn test_strict_skip_no_false_prefix_collisions() {
-        for rule in super::super::rules::all_rules() {
-            for &skip in rule.skip_if_flag_prefix {
+        for rule in super::super::rules::all_rules()
+            .filter(|rule| rule.skip_if_flag_prefix.first() != Some(&AFTER_RUN_ONLY))
+            .filter(|rule| rule.prefix != ["curl"])
+        {
+            for &skip in rule
+                .skip_if_flag_prefix
+                .iter()
+                .filter(|&&flag| !matches!(flag, BEFORE_RUN_ONLY_FLAGS | AFTER_RUN_ONLY))
+            {
                 // Build a command: rule.prefix ++ [extended_arg]
                 // where extended_arg = skip + "x" (e.g., "--stat" -> "--statx")
                 let extended = format!("{skip}x");
                 let mut tokens: Vec<&str> = rule.prefix.to_vec();
+                match rule.prefix {
+                    ["aws"] => tokens.extend(["s3", "ls"]),
+                    ["gofmt"] => tokens.push("-l"),
+                    ["biome"] | ["npx", "biome"] => tokens.push("ci"),
+                    _ => {}
+                }
                 tokens.push(&extended);
 
                 let result = try_rewrite(&tokens);
@@ -965,33 +1143,12 @@ mod tests {
     // Glued short-flag behavior (regression-1 / AD-RW-1 side effect)
     // ========================================================================
 
-    /// Strict-match fix (AD-RW-1) side effect: glued short flags like `-qverbose`
-    /// do NOT match the skip prefix `-q` (strict match requires exact equality or
-    /// `flag=value`).  This means `git fetch -qverbose` is NOT suppressed by the
-    /// `-q` skip rule — it rewrites, passing `-qverbose` through to the skim
-    /// wrapper unchanged.  This is intentional and correct: the skim wrapper
-    /// receives the user's flag verbatim.
     #[test]
     fn test_strict_match_glued_short_flag_rewrites() {
-        // `-q` is in the `git fetch` skip list.  A glued flag `-qverbose` must
-        // NOT trigger the skip — the rule should still fire.
-        let result = try_rewrite(&["git", "fetch", "-qverbose"]);
-        assert!(
-            result.is_some(),
-            "git fetch -qverbose must rewrite: glued short flag must not match the -q skip prefix"
-        );
-        let rewritten = result.unwrap().tokens.join(" ");
-        assert!(
-            rewritten.contains("-qverbose"),
-            "Glued flag must be preserved verbatim in output: {rewritten}"
-        );
-
-        // Sanity: the exact `-q` flag IS still skipped.
-        let skipped = try_rewrite(&["git", "fetch", "-q"]);
-        assert!(
-            skipped.is_none(),
-            "git fetch -q must still be skipped (exact match)"
-        );
+        let result = try_rewrite(&["gh", "pr", "view", "-qexpression"])
+            .expect("a joined flag does not match the exact flag");
+        assert!(result.tokens.iter().any(|word| word == "-qexpression"));
+        assert!(try_rewrite(&["gh", "pr", "view", "-q", "expression"]).is_none());
     }
 
     // ========================================================================
@@ -1320,19 +1477,9 @@ mod tests {
                 "skim eslint --via-npx src/",
             ),
             (
-                vec!["npx", "prettier", "--write", "src/"],
-                NpxTool::Prettier,
-                "skim prettier --write --via-npx src/",
-            ),
-            (
-                vec!["npx", "prettier", "-w", "src/"],
-                NpxTool::Prettier,
-                "skim prettier -w --via-npx src/",
-            ),
-            (
                 vec!["npx", "prettier", "--check", "src/"],
                 NpxTool::Prettier,
-                "skim prettier --via-npx src/",
+                "skim prettier --check --via-npx src/",
             ),
             (
                 vec!["npx", "biome", "check", "."],
@@ -1368,16 +1515,12 @@ mod tests {
     }
 
     /// A rewrite that does not start a project-local bin through npx carries no
-    /// requirement and no flag: bare tool names, the test-family `npx` rules
-    /// (they have their own npx fallback) and the file handlers.
+    /// requirement and no flag: bare tool names and the file handlers.
     #[test]
     fn test_other_rewrites_carry_no_npx_tool() {
         for tokens in [
             vec!["tsc", "--noEmit"],
             vec!["eslint", "src/"],
-            vec!["prettier", "--write", "src/"],
-            vec!["npx", "vitest", "run"],
-            vec!["npx", "jest", "src/"],
             vec!["cargo", "test"],
             vec!["cat", "file.d.ts"],
             vec!["head", "-n", "5", "file.ts"],
@@ -1401,12 +1544,7 @@ mod tests {
         assert_eq!(result.npx_tool, Some(NpxTool::Eslint));
         assert_eq!(result.tokens.join(" "), "CI=1 skim eslint --via-npx .");
 
-        let result =
-            try_rewrite(&["CI=1", "npx", "prettier", "--write", "."]).expect("must rewrite");
-        assert_eq!(
-            result.tokens.join(" "),
-            "CI=1 skim prettier --write --via-npx ."
-        );
+        assert!(try_rewrite(&["CI=1", "npx", "prettier", "--write", "."]).is_none());
     }
 
     /// The flag goes before the user's arguments and before a `--` separator,

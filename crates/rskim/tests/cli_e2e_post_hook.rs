@@ -12,7 +12,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Seek as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -26,7 +26,7 @@ mod common;
 // ---- Harness ----
 
 /// Every program a test names. Each is a sentinel stub, so its rewrite rule resolves.
-const PROGRAMS: &str = "cargo pytest python3 eslint npx ruff mypy golangci-lint rubocop oxlint \
+const PROGRAMS: &str = "cargo pytest python python3 bundle eslint npx ruff mypy golangci-lint rubocop oxlint \
                         biome swiftlint cat vitest npm tsc next frobnicate";
 
 /// JSON pointer of the captured stdout.
@@ -268,7 +268,13 @@ fn assert_compresses((input, kept): Case) {
 }
 
 macro_rules! compresses {
-    ($($name:ident => $case:expr,)*) => { $(#[test] fn $name() { assert_compresses($case); })* };
+    ($($name:ident => $case:expr,)*) => {
+        mod samples {
+            use super::*;
+            $(pub(super) fn $name() -> Case { $case })*
+        }
+        $(#[test] fn $name() { assert_compresses(samples::$name()); })*
+    };
 }
 
 compresses! {
@@ -308,6 +314,144 @@ compresses! {
     compresses_cat_of_a_python_stub_file => (
         call("cat src/never_created/tool.pyi", &source("#", "def step_{n}():\n    total = {n} * 2\n    return total")),
         vec!["step_3".into()]),
+}
+
+fn bounded_hook_for(input: &Value) -> Option<Value> {
+    let home = TempDir::new().unwrap();
+    let mut stdin = tempfile::tempfile_in(home.path()).unwrap();
+    write!(stdin, "{input}").unwrap();
+    stdin.rewind().unwrap();
+    let mut command = common::skim_sandboxed_std(home.path(), &common::skim_bin());
+    command
+        .args(["rewrite", "--hook", "--agent", "claude-code"])
+        .env("PATH", &STUBS.path)
+        .stdin(stdin);
+    let output = common::run_bounded_with_stdin(command, common::RUN_TIMEOUT);
+    assert_quiet(&output);
+    assert!(!STUBS.ran.exists(), "a stub ran");
+    (!output.stdout.is_empty()).then(|| serde_json::from_slice(&output.stdout).unwrap())
+}
+
+#[test]
+fn commands_left_as_typed_keep_their_after_run_view() {
+    use samples::*;
+    type Comparison = (
+        fn() -> Case,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
+    let cases: &[Comparison] = &[
+        (pytest_case, "pytest", "python -m pytest", &[""]),
+        (pytest_case, "pytest", "python3 -m pytest", &[""]),
+        (compresses_mypy, "mypy", "python -m mypy", &[""]),
+        (compresses_mypy, "mypy", "python3 -m mypy", &[""]),
+        (compresses_rubocop, "rubocop", "bundle exec rubocop", &[""]),
+        (
+            compresses_swiftlint,
+            "swiftlint",
+            "bundle exec swiftlint",
+            &[""],
+        ),
+        (
+            compresses_eslint_warnings,
+            "eslint",
+            "eslint",
+            &["--fix", "--init", "-o report", "--output-file=report"],
+        ),
+        (
+            compresses_eslint_warnings,
+            "eslint",
+            "npx eslint",
+            &["--fix", "--init", "-o report", "--output-file=report"],
+        ),
+        (
+            compresses_ruff_check,
+            "ruff check",
+            "ruff check",
+            &["--fix", "--fix-only", "--add-noqa"],
+        ),
+        (compresses_mypy, "mypy", "mypy", &["--install-types"]),
+        (
+            compresses_golangci_lint,
+            "golangci-lint run",
+            "golangci-lint run",
+            &["--fix"],
+        ),
+        (
+            compresses_rubocop,
+            "rubocop",
+            "rubocop",
+            &[
+                "-x",
+                "--fix-layout",
+                "--auto-gen-config",
+                "--regenerate-todo",
+            ],
+        ),
+        (
+            compresses_oxlint,
+            "oxlint",
+            "oxlint",
+            &["--fix", "--fix-suggestions", "--fix-dangerously", "--init"],
+        ),
+        (
+            compresses_oxlint,
+            "oxlint",
+            "npx oxlint",
+            &["--fix", "--fix-suggestions", "--fix-dangerously", "--init"],
+        ),
+        (
+            compresses_biome_check,
+            "biome check",
+            "biome check",
+            &["--write", "--fix"],
+        ),
+        (
+            compresses_biome_check,
+            "biome check",
+            "biome lint",
+            &["--write", "--fix"],
+        ),
+        (
+            compresses_biome_check,
+            "biome check",
+            "npx biome check",
+            &["--write", "--fix"],
+        ),
+        (
+            compresses_biome_check,
+            "biome check",
+            "npx biome lint",
+            &["--write", "--fix"],
+        ),
+    ];
+    let pointer = "/hookSpecificOutput/updatedToolOutput";
+    for (sample, control_label, prefix, flags) in cases {
+        let (control, _) = sample();
+        let baseline = bounded_hook_for(&control).expect(control_label);
+        let mut expected = baseline.pointer(pointer).unwrap().clone();
+        expected["stderr"] = json!(expected["stderr"].as_str().unwrap().replace(
+            &format!("of '{control_label}':"),
+            &format!("of '{prefix}':")
+        ));
+        for flag in *flags {
+            let command = format!("{prefix} {flag}");
+            let command = command.trim_end();
+            let pre = json!({"hook_event_name": "PreToolUse", "permission_mode": "default", "tool_input": {"command": command}});
+            assert!(
+                bounded_hook_for(&pre).is_none(),
+                "before the run: {command}"
+            );
+            let after = bounded_hook_for(&call(command, stdout_of(&control)))
+                .unwrap_or_else(|| panic!("after the run: {command}"));
+            assert_eq!(
+                after.pointer(pointer),
+                Some(&expected),
+                "after the run: {command}"
+            );
+        }
+    }
 }
 
 #[test]

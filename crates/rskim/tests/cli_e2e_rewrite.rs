@@ -1,9 +1,7 @@
 //! E2E tests for untested rewrite rules, compound commands, and hook mode (#54).
 //!
 //! Covers rewrite rules that have unit tests but NO previous CLI-level tests:
-//! - python3 -m pytest -> skim pytest
 //! - python -m pytest -> skim pytest
-//! - npx vitest -> skim vitest
 //! - npx tsc -> skim tsc
 //! - vitest (bare) -> skim vitest
 //! - tsc (bare) -> skim tsc
@@ -99,8 +97,8 @@ fn test_rewrite_python3_m_pytest() {
     skim_cmd()
         .args(["rewrite", "python3", "-m", "pytest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -108,8 +106,8 @@ fn test_rewrite_python3_m_pytest_with_args() {
     skim_cmd()
         .args(["rewrite", "python3", "-m", "pytest", "-v", "tests/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest -v tests/"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -117,8 +115,8 @@ fn test_rewrite_python_m_pytest() {
     skim_cmd()
         .args(["rewrite", "python", "-m", "pytest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -126,8 +124,8 @@ fn test_rewrite_python_m_pytest_with_args() {
     skim_cmd()
         .args(["rewrite", "python", "-m", "pytest", "--tb=short"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pytest --tb=short"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -139,8 +137,8 @@ fn test_rewrite_npx_vitest() {
     skim_cmd()
         .args(["rewrite", "npx", "vitest"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim vitest"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -148,10 +146,8 @@ fn test_rewrite_npx_vitest_with_args() {
     skim_cmd()
         .args(["rewrite", "npx", "vitest", "--reporter=json", "--run"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "skim vitest --reporter=json --run",
-        ));
+        .failure()
+        .stdout("");
 }
 
 // The five `npx <tool>` rules that start the project's own copy carry
@@ -1021,7 +1017,7 @@ fn test_rewrite_hook_agent_codex_awareness_only() {
 
 #[test]
 fn test_rewrite_hook_agent_crush_real_hook() {
-    // Crush is RealHook — returns a decision/updated_input response
+    // Crush is RealHook — returns an updated_input response
     let input = serde_json::json!({
         "tool_input": {
             "command": "cargo test"
@@ -1038,8 +1034,9 @@ fn test_rewrite_hook_agent_crush_real_hook() {
     let json: serde_json::Value =
         serde_json::from_str(stdout.trim()).expect("Crush hook mode should emit valid JSON");
     assert_eq!(
-        json["decision"], "allow",
-        "Crush response should have decision=allow"
+        json["decision"],
+        serde_json::Value::Null,
+        "Crush asks as usual for a command that skim changes"
     );
     assert!(
         json["updated_input"]["command"]
@@ -1283,7 +1280,7 @@ fn test_rewrite_ruff_check() {
         .args(["rewrite", "ruff", "check", "."])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim ruff ."));
+        .stdout("skim ruff check .\n");
 }
 
 #[test]
@@ -1291,8 +1288,8 @@ fn test_rewrite_ruff_bare() {
     skim_cmd()
         .args(["rewrite", "ruff", "."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim ruff ."));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1300,8 +1297,8 @@ fn test_rewrite_ruff_format() {
     skim_cmd()
         .args(["rewrite", "ruff", "format", "."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim ruff"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1327,8 +1324,8 @@ fn test_rewrite_python_m_mypy() {
     skim_cmd()
         .args(["rewrite", "python", "-m", "mypy", "."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim mypy ."));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1336,29 +1333,26 @@ fn test_rewrite_python3_m_mypy() {
     skim_cmd()
         .args(["rewrite", "python3", "-m", "mypy", "src/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim mypy src/"));
+        .failure()
+        .stdout("");
 }
 
-/// D1: rewrite target updated from "golangci" to "golangci-lint" to match
-/// the real binary name (`golangci-lint`, not `golangci`).
 #[test]
 fn test_rewrite_golangci_lint_run() {
     skim_cmd()
         .args(["rewrite", "golangci-lint", "run", "./..."])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim golangci-lint ./..."));
+        .stdout("skim golangci-lint run ./...\n");
 }
 
-/// D1: rewrite target updated from "golangci" to "golangci-lint".
 #[test]
 fn test_rewrite_golangci_lint_bare() {
     skim_cmd()
         .args(["rewrite", "golangci-lint", "./..."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim golangci-lint ./..."));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -1379,8 +1373,8 @@ fn test_rewrite_npm_i_express() {
     skim_cmd()
         .args(["rewrite", "npm", "i", "express"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim npm install express"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1388,8 +1382,8 @@ fn test_rewrite_npm_ci() {
     skim_cmd()
         .args(["rewrite", "npm", "ci"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim npm install"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1397,8 +1391,8 @@ fn test_rewrite_pip_install_flask() {
     skim_cmd()
         .args(["rewrite", "pip", "install", "flask"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip install flask"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1406,8 +1400,8 @@ fn test_rewrite_pip3_check() {
     skim_cmd()
         .args(["rewrite", "pip3", "check"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip check"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1424,8 +1418,8 @@ fn test_rewrite_pnpm_install() {
     skim_cmd()
         .args(["rewrite", "pnpm", "install"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pnpm install"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1451,8 +1445,8 @@ fn test_rewrite_npm_install_with_args() {
     skim_cmd()
         .args(["rewrite", "npm", "install", "express", "lodash"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim npm install express lodash"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1505,8 +1499,8 @@ fn test_rewrite_pip3_install() {
     skim_cmd()
         .args(["rewrite", "pip3", "install", "flask"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip install flask"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1514,8 +1508,8 @@ fn test_rewrite_pip3_list() {
     skim_cmd()
         .args(["rewrite", "pip3", "list"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim pip list"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -1539,8 +1533,8 @@ fn test_rewrite_prettier_write() {
     skim_cmd()
         .args(["rewrite", "prettier", "--write", "src/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim prettier"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1548,8 +1542,8 @@ fn test_rewrite_npx_prettier_write() {
     skim_cmd()
         .args(["rewrite", "npx", "prettier", "--write", "src/"])
         .assert()
-        .success()
-        .stdout("skim prettier --write --via-npx src/\n");
+        .failure()
+        .stdout("");
 }
 
 /// AD-RW-11: `npx prettier --check` is acknowledged like `prettier --check`:
@@ -1609,8 +1603,8 @@ fn test_rewrite_wget_file() {
     skim_cmd()
         .args(["rewrite", "wget", "https://example.com/f.tar.gz"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim wget"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -1772,12 +1766,11 @@ fn test_rewrite_jest_roundtrip() {
 
 #[test]
 fn test_rewrite_npx_jest_roundtrip() {
-    // `npx jest src/` should rewrite to `skim jest src/` (v2.8.0 flat dispatch)
     skim_cmd()
         .args(["rewrite", "npx", "jest", "src/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim jest src/"));
+        .failure()
+        .stdout("");
 }
 
 // ============================================================================
@@ -2314,8 +2307,8 @@ fn test_rewrite_black_bare() {
     skim_cmd()
         .args(["rewrite", "black", "src/"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim black"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -2329,23 +2322,20 @@ fn test_rewrite_black_diff_skipped() {
 
 #[test]
 fn test_rewrite_gofmt_l() {
-    // gofmt -l rewrites to `skim gofmt ./...` (no -l in rewrite_to): the
-    // gofmt handler (prepare_args) re-injects -l when no mode flag is present
-    // (WRAPPER_REINJECTS entry in no_rule_silently_drops_prefix_flags).
     skim_cmd()
         .args(["rewrite", "gofmt", "-l", "./..."])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim gofmt ./..."));
+        .stdout(predicate::str::contains("skim gofmt -l ./..."));
 }
 
 #[test]
-fn test_rewrite_gofmt_bare() {
+fn test_rewrite_gofmt_without_a_mode_is_as_typed() {
     skim_cmd()
         .args(["rewrite", "gofmt", "cmd/server.go"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gofmt"));
+        .code(1)
+        .stdout(predicate::str::is_empty());
 }
 
 #[test]
@@ -2413,8 +2403,8 @@ fn test_rewrite_dprint_fmt() {
     skim_cmd()
         .args(["rewrite", "dprint", "fmt"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim dprint"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -2422,8 +2412,8 @@ fn test_rewrite_dprint_bare() {
     skim_cmd()
         .args(["rewrite", "dprint"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim dprint"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -2480,8 +2470,8 @@ fn test_rewrite_docker_build() {
     skim_cmd()
         .args(["rewrite", "docker", "build", "."])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker build ."));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -2617,8 +2607,8 @@ fn test_rewrite_terraform_apply() {
     skim_cmd()
         .args(["rewrite", "terraform", "apply"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim terraform apply"));
+        .failure()
+        .stdout("");
 }
 
 #[test]
@@ -2992,8 +2982,8 @@ fn test_rewrite_cargo_fmt() {
     skim_cmd()
         .args(["rewrite", "cargo", "fmt"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim cargo fmt"));
+        .failure()
+        .stdout("");
 }
 
 /// AD-RW-11 regression: `cargo fmt --check` must remain ACKed (not rewritten)
@@ -3028,7 +3018,7 @@ fn test_rewrite_npm_t_alias() {
         .args(["rewrite", "npm", "t"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim npm test"));
+        .stdout(predicate::str::contains("skim npm t"));
 }
 
 #[test]
@@ -3052,12 +3042,11 @@ fn test_rewrite_npm_run_colon_preserved() {
 
 #[test]
 fn test_rewrite_npm_run_script_alias() {
-    // `npm run-script` is an alias for `npm run` — must rewrite to same target
     skim_cmd()
         .args(["rewrite", "npm", "run-script", "lint"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim npm run lint"));
+        .stdout(predicate::str::contains("skim npm run-script lint"));
 }
 
 // ============================================================================
@@ -3151,10 +3140,8 @@ fn test_hook_double_space_in_quoted_arg_is_never_rewritten() {
         .stdout(predicate::str::is_empty());
 }
 
-/// One-line `git commit -m "x"` (single-spaced) still rewrites: the
-/// round-trip guard only bails when reconstruction would be lossy.
 #[test]
-fn test_hook_single_line_commit_still_rewrites() {
+fn test_hook_leaves_single_line_commit_as_typed() {
     let input = serde_json::json!({
         "tool_input": {
             "command": "git commit -m \"fix: one-line message\""
@@ -3165,7 +3152,7 @@ fn test_hook_single_line_commit_still_rewrites() {
         .write_stdin(serde_json::to_string(&input).unwrap())
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim git commit"));
+        .stdout("");
 }
 
 // ============================================================================

@@ -23,6 +23,7 @@ static RE_YARN_DONE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Done in \d+").expect("valid regex"));
 
 pub(super) fn run_install(
+    subcommand: &str,
     args: &[String],
     show_stats: bool,
     _json_output: bool,
@@ -31,7 +32,7 @@ pub(super) fn run_install(
     super::run_pkg_subcommand(
         super::PkgSubcommandConfig {
             program: "yarn",
-            subcommand: "install",
+            subcommand,
             stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,

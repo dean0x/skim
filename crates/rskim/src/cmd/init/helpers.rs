@@ -216,11 +216,11 @@ const NO_HOOK_INTRO: &str = "`skim` is installed. Call `skim` via Bash.";
 const HOOK_NOTES: &str = "\
 ### Command wrapping
 
-The rewrite hook may also wrap supported shell commands (`ls`, `wc`,
-`git diff`, `gh`, test runners, ...) as `skim <tool>`: the same command
-runs with the same arguments and exit code, and skim compresses its
-output. Seeing `skim ls` run in place of `ls` is expected behavior, not
-an error.
+The rewrite hook may wrap supported shell commands (`ls`, `wc`, `gh`,
+test runners, ...) as `skim <tool>`. The same command runs with the same
+arguments and exit code. Skim compresses its output. It is not an error
+when `skim ls` runs in place of `ls`.
+The hook leaves installs, commits, pushes and in-place edits as typed.
 `cat` of a code file is not rewritten: the output is the exact file.
 `cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.
 `head` and `tail` on code files become skim reads with the same line limit.

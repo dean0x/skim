@@ -280,12 +280,7 @@ mod via_npx {
             tool: "eslint",
         },
         ToolCase {
-            words: &["prettier", "--write"],
-            rest: &["src"],
-            tool: "prettier",
-        },
-        ToolCase {
-            words: &["prettier"],
+            words: &["prettier", "--check"],
             rest: &["src"],
             tool: "prettier",
         },
@@ -647,19 +642,16 @@ mod via_npx {
     /// The node tools that have an `npx` rule.
     const NPX_TOOLS: [&str; 5] = ["tsc", "eslint", "prettier", "biome", "oxlint"];
 
-    /// The ten `npx <tool>` rules: a typed command, and the line the hook gives
+    /// A typed command and the line the hook gives
     /// when the project holds the tool. The flag sits after every word the rule
-    /// rewrites to (so `skim prettier --write` and `skim biome check` keep
-    /// matching a permission rule) and before the user's own arguments.
+    /// rewrites to, and before the user's own arguments.
     const HOOK_RULES: &[(&str, &str)] = &[
         ("npx tsc --noEmit", "skim tsc --via-npx --noEmit"),
         ("npx eslint src", "skim eslint --via-npx src"),
         (
-            "npx prettier --write src",
-            "skim prettier --write --via-npx src",
+            "npx prettier --check src",
+            "skim prettier --check --via-npx src",
         ),
-        ("npx prettier -w src", "skim prettier -w --via-npx src"),
-        ("npx prettier --check src", "skim prettier --via-npx src"),
         ("npx biome check src", "skim biome check --via-npx src"),
         ("npx biome format src", "skim biome format --via-npx src"),
         ("npx biome lint src", "skim biome lint --via-npx src"),
@@ -712,32 +704,73 @@ mod via_npx {
     fn test_hook_line_starts_the_local_copy_through_npx_for_each_rule() {
         for (typed, _) in HOOK_RULES {
             let rig = rig_with_every_local_tool();
-            rig.install_path_copy("tsc");
             let tool = tool_of(typed);
+            rig.install_path_copy(tool);
 
-            let line = rig
-                .hook_line(typed, &rig.project())
-                .unwrap_or_else(|| panic!("{typed} must rewrite"));
+            let line = rig.hook_line(typed, &rig.project()).expect(typed);
             let args: Vec<&str> = line.split_whitespace().skip(1).collect();
             let outcome = rig.run(&args);
-
+            let tail = typed.strip_prefix(&format!("npx {tool} ")).unwrap();
+            let expected = match tool {
+                "eslint" => format!("--format json {tail}"),
+                "biome" if !tail.starts_with("format ") => format!("{tail} --reporter=json"),
+                "oxlint" => format!("{tail} --format=json"),
+                _ => tail.to_owned(),
+            };
             assert_eq!(outcome.code, Some(0), "{line}: stderr={:?}", outcome.stderr);
-            assert_eq!(outcome.calls.len(), 2, "{line}: {:?}", outcome.calls);
-            assert!(
-                outcome.calls[0].starts_with(&format!("npx --no-install {tool} ")),
-                "{line}: {:?}",
-                outcome.calls
+            assert_eq!(
+                outcome.calls,
+                [
+                    format!("npx --no-install {tool} {expected}"),
+                    format!("local-{tool} {expected}")
+                ],
+                "{typed}"
             );
-            assert!(
-                outcome.calls[1].starts_with(&format!("local-{tool} ")),
-                "{line}: the project's copy must run: {:?}",
-                outcome.calls
-            );
-            assert!(
-                outcome.calls.iter().all(|c| !c.contains("--via-npx")),
-                "{line}: the flag must not reach npx or the tool: {:?}",
-                outcome.calls
-            );
+
+            for command in [
+                typed.replacen("npx ", "npx -y ", 1),
+                typed.replacen(tool, &format!("{tool}@29"), 1),
+                typed.replacen("npx ", "npx --package x ", 1),
+            ] {
+                assert_eq!(rig.hook_line(&command, &rig.project()), None, "{command}");
+            }
+            let empty = bare_repo(&rig, "no-project-tool");
+            assert_eq!(rig.hook_line(typed, &empty), None, "{typed}: no local tool");
+        }
+    }
+
+    #[test]
+    fn wrong_program_commands_have_no_before_run_change() {
+        let rig = rig_with_every_local_tool();
+        for tool in ["vitest", "jest", "playwright", "cypress"] {
+            rig.install_local(tool);
+            rig.install_path_copy(tool);
+        }
+        let empty = bare_repo(&rig, "project-without-tools");
+        for (tool, command) in [
+            ("pytest", "python -m pytest"),
+            ("pytest", "python3 -m pytest"),
+            ("mypy", "python -m mypy"),
+            ("mypy", "python3 -m mypy"),
+            ("pip", "pip3 check"),
+            ("pip", "pip3 list"),
+            ("pip", "pip3 install x"),
+            ("make", "gmake build"),
+            ("rubocop", "bundle exec rubocop"),
+            ("swiftlint", "bundle exec swiftlint"),
+            ("vitest", "npx vitest run"),
+            ("jest", "npx jest"),
+            ("playwright", "npx playwright test"),
+            ("cypress", "npx cypress run"),
+        ] {
+            rig.install_path_copy(tool);
+            let head = command.split_whitespace().next().unwrap();
+            if head != "npx" {
+                rig.install_path_copy(head);
+            }
+            for project in [&rig.project(), &empty] {
+                assert_eq!(rig.hook_line(command, project), None, "{command}");
+            }
         }
     }
 
@@ -1063,7 +1096,7 @@ mod via_npx {
 
         for (typed, expected) in [
             ("tsc --noEmit", Some("skim tsc --noEmit")),
-            ("npx vitest run", Some("skim vitest run")),
+            ("npx vitest run", None),
             ("skim eslint src", None),
         ] {
             assert_eq!(

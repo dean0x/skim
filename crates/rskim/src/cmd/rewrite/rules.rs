@@ -1,7 +1,6 @@
 //! Declarative rewrite rule table.
 //!
-//! 154 rules grouped into 8 category arrays: TEST (18), BUILD (13), GIT (7),
-//! LINT (43), PKG (26), INFRA (28), FILE_OPS (16), DB (3).
+//! 123 rules grouped into 8 category arrays.
 //! Only `engine.rs` consumes `all_rules()`.
 //!
 //! v2.8.0: Flat dispatch — `rewrite_to` uses tool names directly
@@ -23,11 +22,11 @@
 
 use std::sync::LazyLock;
 
-use super::types::{RewriteCategory, RewriteRule};
+use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteCategory, RewriteRule};
 use crate::runner::NpxTool;
 
 // ============================================================================
-// TEST rules (18)
+// TEST rules (16)
 // ============================================================================
 
 const TEST_RULES: &[RewriteRule] = &[
@@ -57,7 +56,7 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python3", "-m", "pytest"],
         rewrite_to: &["skim", "pytest"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -66,26 +65,7 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python", "-m", "pytest"],
         rewrite_to: &["skim", "pytest"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // npx
-    RewriteRule {
-        prefix: &["npx", "vitest"],
-        rewrite_to: &["skim", "vitest"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["npx", "jest"],
-        rewrite_to: &["skim", "jest"],
-        skip_if_flag_prefix: &["--debug"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -104,7 +84,16 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["vitest"],
         rewrite_to: &["skim", "vitest"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-u", "--update"],
+        category: RewriteCategory::Test,
+        skip_if_middle_contains_eq: false,
+        global_value_flags: &[],
+        require_flag: &[],
+    },
+    RewriteRule {
+        prefix: &["npx", "jest"],
+        rewrite_to: &["skim", "jest"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--debug"],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -113,7 +102,13 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["jest"],
         rewrite_to: &["skim", "jest"],
-        skip_if_flag_prefix: &["--debug"],
+        skip_if_flag_prefix: &[
+            "--debug",
+            BEFORE_RUN_ONLY_FLAGS,
+            "-u",
+            "--updateSnapshot",
+            "--init",
+        ],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -128,11 +123,10 @@ const TEST_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // playwright (longest prefix first: npx playwright test, playwright test)
     RewriteRule {
         prefix: &["npx", "playwright", "test"],
         rewrite_to: &["skim", "playwright"],
-        skip_if_flag_prefix: &["--reporter", "--debug"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--reporter", "--debug"],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -141,17 +135,13 @@ const TEST_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["playwright", "test"],
         rewrite_to: &["skim", "playwright"],
-        skip_if_flag_prefix: &["--reporter", "--debug"],
-        category: RewriteCategory::Test,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // cypress (longest prefix first: npx cypress run, cypress run)
-    RewriteRule {
-        prefix: &["npx", "cypress", "run"],
-        rewrite_to: &["skim", "cypress"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            "--debug",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--update-snapshots",
+            "-u",
+        ],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -178,7 +168,7 @@ const TEST_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "t"],
-        rewrite_to: &["skim", "npm", "test"],
+        rewrite_to: &["skim", "npm", "t"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Test,
         skip_if_middle_contains_eq: false,
@@ -208,14 +198,14 @@ const TEST_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// BUILD rules (13)
+// BUILD rules (12)
 // ============================================================================
 
 const BUILD_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["cargo", "clippy"],
         rewrite_to: &["skim", "cargo", "clippy"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--fix"],
         category: RewriteCategory::Build,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -253,16 +243,6 @@ const BUILD_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["tsc"],
         rewrite_to: &["skim", "tsc"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Build,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // gmake (GNU make alias, common on BSD systems)
-    RewriteRule {
-        prefix: &["gmake"],
-        rewrite_to: &["skim", "make"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Build,
         skip_if_middle_contains_eq: false,
@@ -340,7 +320,7 @@ const BUILD_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// GIT rules (7)
+// GIT rules (5)
 // ============================================================================
 
 const GIT_RULES: &[RewriteRule] = &[
@@ -361,29 +341,17 @@ const GIT_RULES: &[RewriteRule] = &[
     // `run_passthrough`, so output is byte-identical to raw git. This also
     // fixes the `--staged` collision (previously eaten by loose `--stat`
     // prefix matching).
-    //
-    // Extension (AD-RW-11, see rewrite/acknowledge.rs): lint tools whose raw
-    // output is already minimal (`prettier --check`, `rustfmt --check`,
-    // `cargo fmt --check`) are acknowledged via ACK prefix patterns in
-    // acknowledge.rs and short-circuit before the rule table. The prettier
-    // and rustfmt entries further down in this table are therefore dead code
-    // kept only to document the historical mapping — the ACK path in
-    // engine.rs runs first. Removing them entirely is out of scope per the
-    // "don't refactor rewrite engine" rule; the ACK tests in
-    // cli_e2e_rewrite_alignment.rs prove they are unreachable.
     RewriteRule {
         prefix: &["git", "diff"],
         rewrite_to: &["skim", "git", "diff"],
-        skip_if_flag_prefix: &["--shortstat", "--numstat", "--name-status", "--check"],
-        category: RewriteCategory::Git,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["git", "fetch"],
-        rewrite_to: &["skim", "git", "fetch"],
-        skip_if_flag_prefix: &["--dry-run", "-q", "--quiet"],
+        skip_if_flag_prefix: &[
+            "--shortstat",
+            "--numstat",
+            "--name-status",
+            "--check",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--output",
+        ],
         category: RewriteCategory::Git,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -396,7 +364,7 @@ const GIT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["git", "log"],
         rewrite_to: &["skim", "git", "log"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--output"],
         category: RewriteCategory::Git,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -416,37 +384,16 @@ const GIT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["git", "show"],
         rewrite_to: &["skim", "git", "show"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--output"],
         category: RewriteCategory::Git,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
         require_flag: &[],
     },
-    // git commit (B.7)
-    //
-    // Parses commit output (both stdout and stderr) into a compact summary.
-    // The handler (cmd/git/commit.rs) handles --amend, --allow-empty,
-    // --no-verify, -v (verbose diff truncation), GPG-signed, merge, and root
-    // commits. See AD-GC-1, AD-GC-2.
     RewriteRule {
-        prefix: &["git", "commit"],
-        rewrite_to: &["skim", "git", "commit"],
-        skip_if_flag_prefix: &["--help"],
-        category: RewriteCategory::Git,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // git push (B.8)
-    //
-    // Parses push output (stderr) into a compact summary. The handler
-    // (cmd/git/push.rs) auto-injects --porcelain, scrubs credential URLs,
-    // and handles dry-run, delete, force-with-lease, and LFS pre-push.
-    // See AD-GP-1, AD-GP-2.
-    RewriteRule {
-        prefix: &["git", "push"],
-        rewrite_to: &["skim", "git", "push"],
-        skip_if_flag_prefix: &["--help"],
+        prefix: &["git", "fetch"],
+        rewrite_to: &["skim", "git", "fetch"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--dry-run", "-q", "--quiet"],
         category: RewriteCategory::Git,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -455,7 +402,7 @@ const GIT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// LINT rules (43)
+// LINT rules (30)
 // ============================================================================
 
 const LINT_RULES: &[RewriteRule] = &[
@@ -463,7 +410,18 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "eslint"],
         rewrite_to: &["skim", "eslint"],
-        skip_if_flag_prefix: &["--format", "-f"],
+        skip_if_flag_prefix: &[
+            "--format",
+            "-f",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--fix",
+            "--init",
+            "-o",
+            "--output-file",
+            "--suppress-all",
+            "--suppress-rule",
+            "--prune-suppressions",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -472,7 +430,18 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["eslint"],
         rewrite_to: &["skim", "eslint"],
-        skip_if_flag_prefix: &["--format", "-f"],
+        skip_if_flag_prefix: &[
+            "--format",
+            "-f",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--fix",
+            "--init",
+            "-o",
+            "--output-file",
+            "--suppress-all",
+            "--suppress-rule",
+            "--prune-suppressions",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -500,27 +469,17 @@ const LINT_RULES: &[RewriteRule] = &[
         require_flag: &[],
     },
     RewriteRule {
-        prefix: &["ruff", "format"],
-        rewrite_to: &["skim", "ruff", "format"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
         prefix: &["ruff", "check"],
-        rewrite_to: &["skim", "ruff"],
-        skip_if_flag_prefix: &["--output-format"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["ruff"],
-        rewrite_to: &["skim", "ruff"],
-        skip_if_flag_prefix: &["--output-format"],
+        rewrite_to: &["skim", "ruff", "check"],
+        skip_if_flag_prefix: &[
+            "--output-format",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--fix",
+            "--fix-only",
+            "--add-noqa",
+            "-o",
+            "--output-file",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -530,7 +489,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python3", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -539,7 +498,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -548,7 +507,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output"],
+        skip_if_flag_prefix: &["--output", BEFORE_RUN_ONLY_FLAGS, "--install-types"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -558,63 +517,8 @@ const LINT_RULES: &[RewriteRule] = &[
     // KNOWN_SUBCOMMANDS entry and wrapper symlink name)
     RewriteRule {
         prefix: &["golangci-lint", "run"],
-        rewrite_to: &["skim", "golangci-lint"],
-        skip_if_flag_prefix: &["--out-format"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["golangci-lint"],
-        rewrite_to: &["skim", "golangci-lint"],
-        skip_if_flag_prefix: &["--out-format"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // prettier (longest prefix first: npx prettier, prettier)
-    //
-    // AD-LINT-20 (2026-04-15): `prettier --write` and `-w` are routed through the
-    // format-mode parse path in prettier.rs. `is_format_mode` detects `--write`
-    // or `-w` in the user arguments. Check-mode rules unchanged.
-    // Fix A (fix/rewrite-hook-falseneg): `--write`/`-w` included in
-    // `rewrite_to`.  prettier.rs:is_format_mode checks args for `--write`/`-w`
-    // to dispatch to run_format; without the flag in args, the handler falls
-    // through to run_check and prepare_check_args injects `--check` instead,
-    // causing check behaviour when the user asked to write files.
-    RewriteRule {
-        prefix: &["npx", "prettier", "--write"],
-        rewrite_to: &["skim", "prettier", "--write"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["npx", "prettier", "-w"],
-        rewrite_to: &["skim", "prettier", "-w"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["prettier", "--write"],
-        rewrite_to: &["skim", "prettier", "--write"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["prettier", "-w"],
-        rewrite_to: &["skim", "prettier", "-w"],
-        skip_if_flag_prefix: &[],
+        rewrite_to: &["skim", "golangci-lint", "run"],
+        skip_if_flag_prefix: &["--out-format", BEFORE_RUN_ONLY_FLAGS, "--fix"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -622,8 +526,8 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npx", "prettier", "--check"],
-        rewrite_to: &["skim", "prettier"],
-        skip_if_flag_prefix: &[],
+        rewrite_to: &["skim", "prettier", "--check"],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "-w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -631,27 +535,8 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["prettier", "--check"],
-        rewrite_to: &["skim", "prettier"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // rustfmt (longest prefix first)
-    RewriteRule {
-        prefix: &["cargo", "fmt", "--", "--check"],
-        rewrite_to: &["skim", "rustfmt"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["cargo", "fmt", "--check"],
-        rewrite_to: &["skim", "rustfmt"],
-        skip_if_flag_prefix: &[],
+        rewrite_to: &["skim", "prettier", "--check"],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "--write", "-w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -659,20 +544,7 @@ const LINT_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["rustfmt", "--check"],
-        rewrite_to: &["skim", "rustfmt"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // cargo fmt (apply mode) — AFTER the longer `cargo fmt --check` and
-    // `cargo fmt -- --check` rules above, so shortest prefix fires last.
-    // `cargo fmt --check` is ACKed (engine.rs runs ACK before rule table),
-    // so this rule only fires for bare `cargo fmt` and `cargo fmt -- [args]`.
-    RewriteRule {
-        prefix: &["cargo", "fmt"],
-        rewrite_to: &["skim", "cargo", "fmt"],
+        rewrite_to: &["skim", "rustfmt", "--check"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -695,20 +567,11 @@ const LINT_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    RewriteRule {
-        prefix: &["black"],
-        rewrite_to: &["skim", "black"],
-        skip_if_flag_prefix: &["--diff"],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
     // gofmt (longest prefix first)
     RewriteRule {
         prefix: &["gofmt", "-l"],
-        rewrite_to: &["skim", "gofmt"],
-        skip_if_flag_prefix: &[],
+        rewrite_to: &["skim", "gofmt", "-l"],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w", "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -721,7 +584,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["gofmt", "-d"],
         rewrite_to: &["skim", "gofmt", "-d"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[BEFORE_RUN_ONLY_FLAGS, "-w", "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -730,17 +593,24 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["gofmt"],
         rewrite_to: &["skim", "gofmt"],
-        skip_if_flag_prefix: &["-w"],
+        skip_if_flag_prefix: &["-w", BEFORE_RUN_ONLY_FLAGS, "--w"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
-        require_flag: &[],
+        require_flag: &["-l", "--l", "-d", "--d"],
     },
     // biome (longest prefix first)
     RewriteRule {
         prefix: &["npx", "biome", "check"],
         rewrite_to: &["skim", "biome", "check"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -749,7 +619,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome", "check"],
         rewrite_to: &["skim", "biome", "check"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -758,7 +635,13 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome", "format"],
         rewrite_to: &["skim", "biome", "format"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -767,7 +650,13 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome", "format"],
         rewrite_to: &["skim", "biome", "format"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -776,7 +665,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome", "lint"],
         rewrite_to: &["skim", "biome", "lint"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -785,7 +681,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome", "lint"],
         rewrite_to: &["skim", "biome", "lint"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -794,7 +697,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "biome"],
         rewrite_to: &["skim", "biome"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -803,34 +713,22 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["biome"],
         rewrite_to: &["skim", "biome"],
-        skip_if_flag_prefix: &["--reporter"],
+        skip_if_flag_prefix: &[
+            "--reporter",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--write",
+            "--fix",
+            "--apply",
+            "--apply-unsafe",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
         require_flag: &[],
     },
-    // dprint (longest prefix first)
     RewriteRule {
         prefix: &["dprint", "check"],
         rewrite_to: &["skim", "dprint", "check"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["dprint", "fmt"],
-        rewrite_to: &["skim", "dprint", "fmt"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Lint,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["dprint"],
-        rewrite_to: &["skim", "dprint"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -841,7 +739,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npx", "oxlint"],
         rewrite_to: &["skim", "oxlint"],
-        skip_if_flag_prefix: &["--format"],
+        skip_if_flag_prefix: &[
+            "--format",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--fix",
+            "--fix-suggestions",
+            "--fix-dangerously",
+            "--init",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -850,7 +755,14 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["oxlint"],
         rewrite_to: &["skim", "oxlint"],
-        skip_if_flag_prefix: &["--format"],
+        skip_if_flag_prefix: &[
+            "--format",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--fix",
+            "--fix-suggestions",
+            "--fix-dangerously",
+            "--init",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -864,6 +776,7 @@ const LINT_RULES: &[RewriteRule] = &[
         prefix: &["bundle", "exec", "rubocop"],
         rewrite_to: &["skim", "rubocop"],
         skip_if_flag_prefix: &[
+            AFTER_RUN_ONLY,
             "--format",
             "-f",
             "-a",
@@ -886,6 +799,16 @@ const LINT_RULES: &[RewriteRule] = &[
             "-A",
             "--autocorrect",
             "--autocorrect-all",
+            BEFORE_RUN_ONLY_FLAGS,
+            "-x",
+            "--fix-layout",
+            "--auto-gen-config",
+            "--regenerate-todo",
+            "--auto-correct",
+            "--auto-correct-all",
+            "--init",
+            "-o",
+            "--out",
         ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
@@ -899,7 +822,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["bundle", "exec", "swiftlint"],
         rewrite_to: &["skim", "swiftlint"],
-        skip_if_flag_prefix: &["--reporter", "--fix", "--autocorrect"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--reporter", "--fix", "--autocorrect"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -917,7 +840,7 @@ const LINT_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// PKG rules (26)
+// PKG rules (14)
 // ============================================================================
 
 const PKG_RULES: &[RewriteRule] = &[
@@ -943,7 +866,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "run-script"],
-        rewrite_to: &["skim", "npm", "run"],
+        rewrite_to: &["skim", "npm", "run-script"],
         skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -953,33 +876,6 @@ const PKG_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["npm", "audit"],
         rewrite_to: &["skim", "npm", "audit"],
-        skip_if_flag_prefix: &["--json"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["npm", "install"],
-        rewrite_to: &["skim", "npm", "install"],
-        skip_if_flag_prefix: &["--json"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["npm", "i"],
-        rewrite_to: &["skim", "npm", "install"],
-        skip_if_flag_prefix: &["--json"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["npm", "ci"],
-        rewrite_to: &["skim", "npm", "install"],
         skip_if_flag_prefix: &["--json"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -997,7 +893,7 @@ const PKG_RULES: &[RewriteRule] = &[
     },
     RewriteRule {
         prefix: &["npm", "list"],
-        rewrite_to: &["skim", "npm", "ls"],
+        rewrite_to: &["skim", "npm", "list"],
         skip_if_flag_prefix: &["--json"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
@@ -1017,25 +913,7 @@ const PKG_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["pnpm", "audit"],
         rewrite_to: &["skim", "pnpm", "audit"],
-        skip_if_flag_prefix: &["--json"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["pnpm", "install"],
-        rewrite_to: &["skim", "pnpm", "install"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["pnpm", "i"],
-        rewrite_to: &["skim", "pnpm", "install"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &["--json", BEFORE_RUN_ONLY_FLAGS, "--fix"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1045,16 +923,6 @@ const PKG_RULES: &[RewriteRule] = &[
         prefix: &["pnpm", "outdated"],
         rewrite_to: &["skim", "pnpm", "outdated"],
         skip_if_flag_prefix: &["--format"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // pip (canonical + pip3 aliases)
-    RewriteRule {
-        prefix: &["pip", "install"],
-        rewrite_to: &["skim", "pip", "install"],
-        skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1079,55 +947,9 @@ const PKG_RULES: &[RewriteRule] = &[
         require_flag: &[],
     },
     RewriteRule {
-        prefix: &["pip3", "install"],
-        rewrite_to: &["skim", "pip", "install"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["pip3", "check"],
-        rewrite_to: &["skim", "pip", "check"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
         prefix: &["pip3", "list"],
         rewrite_to: &["skim", "pip", "list"],
-        skip_if_flag_prefix: &["--format"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // yarn (longest prefix first: install aliases, audit, outdated, catch-all)
-    RewriteRule {
-        prefix: &["yarn", "install"],
-        rewrite_to: &["skim", "yarn", "install"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["yarn", "add"],
-        rewrite_to: &["skim", "yarn", "install"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["yarn", "remove"],
-        rewrite_to: &["skim", "yarn", "install"],
-        skip_if_flag_prefix: &[],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--format"],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1146,16 +968,6 @@ const PKG_RULES: &[RewriteRule] = &[
         prefix: &["yarn", "outdated"],
         rewrite_to: &["skim", "yarn", "outdated"],
         skip_if_flag_prefix: &["--json"],
-        category: RewriteCategory::Pkg,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // yarn bare — catch-all (dispatches to install handler for bare `yarn` or `yarn i`)
-    RewriteRule {
-        prefix: &["yarn", "i"],
-        rewrite_to: &["skim", "yarn", "install"],
-        skip_if_flag_prefix: &[],
         category: RewriteCategory::Pkg,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1419,6 +1231,15 @@ const INFRA_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
+    RewriteRule {
+        prefix: &["wget"],
+        rewrite_to: &["skim", "wget"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "-O", "-q", "--quiet", "--debug", "-d"],
+        category: RewriteCategory::Infra,
+        skip_if_middle_contains_eq: false,
+        global_value_flags: &[],
+        require_flag: &[],
+    },
     // dig
     //
     // Skip `+short`, `+yaml`, `+json`, `+trace` — these produce output formats
@@ -1438,16 +1259,6 @@ const INFRA_RULES: &[RewriteRule] = &[
         prefix: &["nslookup"],
         rewrite_to: &["skim", "nslookup"],
         skip_if_flag_prefix: &[],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // wget
-    RewriteRule {
-        prefix: &["wget"],
-        rewrite_to: &["skim", "wget"],
-        skip_if_flag_prefix: &["-O", "-q", "--quiet", "--debug", "-d"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1504,7 +1315,7 @@ const INFRA_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["docker", "build"],
         rewrite_to: &["skim", "docker", "build"],
-        skip_if_flag_prefix: &["--push", "--load", "--debug"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--push", "--load", "--debug"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: DOCKER_GLOBAL_FLAGS,
@@ -1574,7 +1385,7 @@ const INFRA_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["terraform", "plan"],
         rewrite_to: &["skim", "terraform", "plan"],
-        skip_if_flag_prefix: &["-destroy"],
+        skip_if_flag_prefix: &["-destroy", BEFORE_RUN_ONLY_FLAGS, "-out"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: &["-chdir"],
@@ -1583,7 +1394,7 @@ const INFRA_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["terraform", "apply"],
         rewrite_to: &["skim", "terraform", "apply"],
-        skip_if_flag_prefix: &["-auto-approve", "-destroy"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "-auto-approve", "-destroy"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: &["-chdir"],
@@ -1652,7 +1463,7 @@ const DB_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// FILE_OPS rules (16)
+// FILE_OPS rules (15)
 // ============================================================================
 
 const FILE_OPS_RULES: &[RewriteRule] = &[
@@ -1660,7 +1471,20 @@ const FILE_OPS_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["find"],
         rewrite_to: &["skim", "find"],
-        skip_if_flag_prefix: &["-exec", "-delete", "-printf", "-print0"],
+        skip_if_flag_prefix: &[
+            "-exec",
+            "-delete",
+            "-printf",
+            "-print0",
+            BEFORE_RUN_ONLY_FLAGS,
+            "-execdir",
+            "-ok",
+            "-okdir",
+            "-fprint",
+            "-fprint0",
+            "-fprintf",
+            "-fls",
+        ],
         category: RewriteCategory::FileOps,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1695,7 +1519,7 @@ const FILE_OPS_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["tree"],
         rewrite_to: &["skim", "tree"],
-        skip_if_flag_prefix: &["-J", "--json"],
+        skip_if_flag_prefix: &["-J", "--json", BEFORE_RUN_ONLY_FLAGS, "-o"],
         category: RewriteCategory::FileOps,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -1784,9 +1608,9 @@ const FILE_OPS_RULES: &[RewriteRule] = &[
         rewrite_to: &["skim", "env"],
         skip_if_flag_prefix: &["--help", "--version", "-i", "-u", "-S"],
         category: RewriteCategory::FileOps,
-        // `env VAR=val cmd` passes VAR=val to the child process; rewriting
-        // would route to `skim env` which only handles printenv-style output.
-        // Bare `env` (no `=` args) is still rewritten.  SEE: issue batch-b.
+        // `env VAR=val cmd` passes VAR=val to the child process, so its output
+        // is not an env listing.  The engine also skips this rule for
+        // `env PROGRAM` (#758).  Bare `env` is still rewritten.
         skip_if_middle_contains_eq: true,
         global_value_flags: &[],
         require_flag: &[],
@@ -1899,8 +1723,6 @@ pub(super) fn all_rules() -> impl Iterator<Item = &'static RewriteRule> {
 pub(crate) const NPX_LOCAL_BIN_RULES: &[&[&str]] = &[
     &["npx", "tsc"],
     &["npx", "eslint"],
-    &["npx", "prettier", "--write"],
-    &["npx", "prettier", "-w"],
     &["npx", "prettier", "--check"],
     &["npx", "biome", "check"],
     &["npx", "biome", "format"],
@@ -1908,21 +1730,6 @@ pub(crate) const NPX_LOCAL_BIN_RULES: &[&[&str]] = &[
     &["npx", "biome"],
     &["npx", "oxlint"],
 ];
-
-/// The other `npx <tool>` rules, each with the reason it is not in
-/// [`NPX_LOCAL_BIN_RULES`]. The table test requires every `npx` rule to be in
-/// exactly one of the two lists, so a new `npx` rule cannot be added without a
-/// decision.
-#[cfg(test)]
-const NPX_RULES_NOT_LOCAL_BIN: &[(&[&str], &str)] = &[
-    (&["npx", "vitest"], TEST_FAMILY_REASON),
-    (&["npx", "jest"], TEST_FAMILY_REASON),
-    (&["npx", "playwright", "test"], TEST_FAMILY_REASON),
-    (&["npx", "cypress", "run"], TEST_FAMILY_REASON),
-];
-
-#[cfg(test)]
-const TEST_FAMILY_REASON: &str = "spawned via run_with_node_fallback";
 
 /// The tool a rule starts through npx, or `None` when `prefix` is not one of
 /// [`NPX_LOCAL_BIN_RULES`].
@@ -1935,7 +1742,7 @@ pub(crate) fn npx_local_tool(prefix: &[&str]) -> Option<NpxTool> {
 
 /// Every form `--via-npx` can follow for `tool`: the `rewrite_to` words after
 /// `["skim", <tool>]` of each of the tool's [`NPX_LOCAL_BIN_RULES`], longest
-/// first. `prettier` gives `["--write"]`, `["-w"]` and `[]`; `biome` gives
+/// first. `prettier` gives `["--check"]`; `biome` gives
 /// `["check"]`, `["format"]`, `["lint"]` and `[]`.
 ///
 /// Derived from the rules, so the engine's insertion point and dispatch's
@@ -1958,46 +1765,27 @@ mod tests {
     // npx local-bin table (skim#587)
     // ========================================================================
 
-    fn npx_rules() -> impl Iterator<Item = &'static RewriteRule> {
-        all_rules().filter(|rule| rule.prefix.first() == Some(&"npx"))
+    fn npx_rewrite_rules() -> impl Iterator<Item = &'static RewriteRule> {
+        all_rules().filter(|rule| {
+            rule.prefix.first() == Some(&"npx")
+                && rule.skip_if_flag_prefix.first() != Some(&AFTER_RUN_ONLY)
+        })
     }
 
     fn is_local_bin(prefix: &[&str]) -> bool {
         NPX_LOCAL_BIN_RULES.contains(&prefix)
     }
 
-    fn is_excluded(prefix: &[&str]) -> bool {
-        NPX_RULES_NOT_LOCAL_BIN.iter().any(|(p, _)| *p == prefix)
-    }
-
-    /// Every `npx` rule is a decision: in the local-bin list, or in the
-    /// exclusion list with a reason, never both and never neither.
     #[test]
-    fn test_every_npx_rule_is_in_exactly_one_list() {
-        let mut seen = 0;
-        for rule in npx_rules() {
-            seen += 1;
-            let (local, excluded) = (is_local_bin(rule.prefix), is_excluded(rule.prefix));
-            assert!(
-                local != excluded,
-                "npx rule {:?} must be in exactly one of NPX_LOCAL_BIN_RULES and \
-                 NPX_RULES_NOT_LOCAL_BIN (local={local}, excluded={excluded})",
-                rule.prefix
+    fn test_every_npx_rule_starts_the_local_bin() {
+        let rules: Vec<_> = npx_rewrite_rules().map(|rule| rule.prefix).collect();
+        assert_eq!(rules.len(), NPX_LOCAL_BIN_RULES.len());
+        for prefix in NPX_LOCAL_BIN_RULES {
+            assert_eq!(
+                rules.iter().filter(|rule| *rule == prefix).count(),
+                1,
+                "{prefix:?}"
             );
-        }
-        assert_eq!(
-            seen,
-            NPX_LOCAL_BIN_RULES.len() + NPX_RULES_NOT_LOCAL_BIN.len(),
-            "a list names an npx rule that does not exist"
-        );
-        assert_eq!(NPX_LOCAL_BIN_RULES.len(), 10);
-        assert_eq!(NPX_RULES_NOT_LOCAL_BIN.len(), 4);
-    }
-
-    #[test]
-    fn test_every_exclusion_has_a_reason() {
-        for (prefix, reason) in NPX_RULES_NOT_LOCAL_BIN {
-            assert!(!reason.trim().is_empty(), "no reason for {prefix:?}");
         }
     }
 
@@ -2006,7 +1794,7 @@ mod tests {
     #[test]
     fn test_local_bin_rules_rewrite_to_the_tool_their_prefix_names() {
         let mut tools_seen = Vec::new();
-        for rule in npx_rules().filter(|rule| is_local_bin(rule.prefix)) {
+        for rule in npx_rewrite_rules().filter(|rule| is_local_bin(rule.prefix)) {
             assert_eq!(rule.rewrite_to.first(), Some(&"skim"), "{:?}", rule.prefix);
             assert_eq!(
                 rule.rewrite_to.get(1),
@@ -2065,20 +1853,15 @@ mod tests {
         assert_eq!(npx_flag_tails(NpxTool::Tsc), vec![empty]);
         assert_eq!(npx_flag_tails(NpxTool::Eslint), vec![empty]);
         assert_eq!(npx_flag_tails(NpxTool::Oxlint), vec![empty]);
-        assert_eq!(
-            npx_flag_tails(NpxTool::Prettier),
-            vec![&["--write"][..], &["-w"][..], empty]
-        );
+        assert_eq!(npx_flag_tails(NpxTool::Prettier), vec![&["--check"][..]]);
         assert_eq!(
             npx_flag_tails(NpxTool::Biome),
             vec![&["check"][..], &["format"][..], &["lint"][..], empty]
         );
     }
 
-    /// Expected rule count — update this constant together with the category arrays.
-    /// TEST(18) + BUILD(13) + GIT(7) + LINT(43) + PKG(26) + INFRA(28) + FILE_OPS(15) + DB(3)
-    /// FILE_OPS was 16; diff rewrite rule removed (D1/PF-011: pure passthrough, zero savings).
-    const EXPECTED_RULE_COUNT: usize = 18 + 13 + 7 + 43 + 26 + 28 + 15 + 3;
+    /// Expected number of rows across all category arrays.
+    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 28 + 3 + 15;
 
     #[test]
     fn test_rule_count_matches_expected() {
@@ -2388,41 +2171,6 @@ mod tests {
                 &["python", "-m", "mypy"],
                 "cmd/lint/mypy.rs:run — tool replacement, -m is dispatch mechanism",
             ),
-            // gofmt -l: cmd/lint/gofmt.rs:prepare_args injects `-l` when no
-            // mode flag is present.
-            (
-                &["gofmt", "-l"],
-                "cmd/lint/gofmt.rs:prepare_args — injects -l when absent",
-            ),
-            // prettier --check / npx prettier --check: cmd/lint/prettier.rs:
-            // prepare_check_args injects `--check` when absent.
-            (
-                &["prettier", "--check"],
-                "cmd/lint/prettier.rs:prepare_check_args — injects --check when absent",
-            ),
-            (
-                &["npx", "prettier", "--check"],
-                "cmd/lint/prettier.rs:prepare_check_args — injects --check when absent",
-            ),
-            // rustfmt --check: cmd/lint/rustfmt.rs:prepare_check_args injects
-            // `--check` when absent.  is_format_mode only triggers on
-            // --format/-f, so dropping --check safely defaults to check mode.
-            (
-                &["rustfmt", "--check"],
-                "cmd/lint/rustfmt.rs:prepare_check_args — injects --check when absent",
-            ),
-            // cargo fmt --check: same rustfmt handler via dispatch.
-            (
-                &["cargo", "fmt", "--check"],
-                "cmd/lint/rustfmt.rs:prepare_check_args — injects --check when absent",
-            ),
-            // cargo fmt -- --check: `--` is a separator token that starts with
-            // `-`; it is not a meaningful flag.  The `--check` is compensated by
-            // prepare_check_args as above.
-            (
-                &["cargo", "fmt", "--", "--check"],
-                "cmd/lint/rustfmt.rs:prepare_check_args — injects --check; -- is a separator",
-            ),
         ];
 
         for rule in all_rules() {
@@ -2483,52 +2231,6 @@ mod tests {
             "Allowlisted rule must be exempt; check_rule_for_flag_drop returned {:?}",
             result
         );
-    }
-
-    /// WRAPPER_REINJECTS coupling test (S7, fix/rewrite-hook-falseneg).
-    ///
-    /// Asserts that every allowlist entry in `no_rule_silently_drops_prefix_flags`
-    /// whose dropped flag is re-injected by a lint handler actually has that flag
-    /// present in the handler's `INJECTS` const.  If a handler later removes the
-    /// injection without updating `INJECTS`, this test goes red — turning the
-    /// prose comment into a compiler/test-checked link.
-    ///
-    /// Entries using tool-replacement dispatch (`-m` mechanism for pytest/mypy)
-    /// are excluded: their flag is structurally replaced, not re-injected.
-    #[test]
-    fn wrapper_reinjects_matches_handler_injects() {
-        use crate::cmd::lint::{gofmt, prettier, rustfmt};
-
-        // Map: (prefix_tokens, dropped_flag, handler_INJECTS)
-        // Only entries where a lint handler's prepare_* fn is responsible.
-        let cases: &[(&[&str], &str, &[&str])] = &[
-            (&["gofmt", "-l"], "-l", gofmt::INJECTS),
-            (&["prettier", "--check"], "--check", prettier::INJECTS),
-            (
-                &["npx", "prettier", "--check"],
-                "--check",
-                prettier::INJECTS,
-            ),
-            (&["rustfmt", "--check"], "--check", rustfmt::INJECTS),
-            (&["cargo", "fmt", "--check"], "--check", rustfmt::INJECTS),
-            (
-                &["cargo", "fmt", "--", "--check"],
-                "--check",
-                rustfmt::INJECTS,
-            ),
-        ];
-
-        for (prefix, dropped_flag, handler_injects) in cases {
-            assert!(
-                handler_injects.contains(dropped_flag),
-                "WRAPPER_REINJECTS entry {:?} claims handler re-injects {:?}, \
-                 but that flag is absent from the handler's INJECTS const {:?}. \
-                 Update the handler's INJECTS or fix the allowlist.",
-                prefix,
-                dropped_flag,
-                handler_injects,
-            );
-        }
     }
 
     /// ls --help skips the catch-all rule (passthrough).

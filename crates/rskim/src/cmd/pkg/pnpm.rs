@@ -41,7 +41,7 @@ pub(crate) fn run(
     let (subcmd, subcmd_args) = args.split_first().expect("already verified non-empty");
 
     match subcmd.as_str() {
-        "install" | "i" => run_install(subcmd_args, show_stats, json_output, rec),
+        "install" | "i" => run_install(subcmd, subcmd_args, show_stats, json_output, rec),
         "audit" => run_audit(subcmd_args, show_stats, json_output, rec),
         "outdated" => run_outdated(subcmd_args, show_stats, json_output, rec),
         other => {
@@ -78,6 +78,7 @@ fn print_help() {
 // ============================================================================
 
 fn run_install(
+    subcommand: &str,
     args: &[String],
     show_stats: bool,
     _json_output: bool,
@@ -86,7 +87,7 @@ fn run_install(
     super::run_pkg_subcommand(
         super::PkgSubcommandConfig {
             program: "pnpm",
-            subcommand: "install",
+            subcommand,
             stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,

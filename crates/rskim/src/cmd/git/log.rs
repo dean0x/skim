@@ -27,6 +27,9 @@ use crate::runner::CommandRunner;
 /// `--oneline` is *not* in that set: it is handled here by stripping it and
 /// injecting the equivalent `--format` flag — see `injected_log_format`.
 ///
+/// Without `--json`, an option outside [`COMMIT_SELECTION_FLAGS`] serves git's
+/// own output: see [`only_selects_commits`].
+///
 /// Large-output degrade (ADR-002 / reliability-01 / #317): when `git log`
 /// output exceeds the 64 MiB pipe cap, this function emits the bytes read so
 /// far followed by an unconditional elision marker (ADR-011) rather than
@@ -38,6 +41,15 @@ pub(super) fn run_log(
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
+    if !super::caller_requested_json(args) && !only_selects_commits(args) {
+        // Stream: a patch can be larger than the capture limit.
+        let forwarded = super::strip_git_view_flags(args).map(|(kept, _)| kept);
+        let mut raw_args: Vec<String> = global_flags.to_vec();
+        raw_args.push("log".to_string());
+        raw_args.extend_from_slice(forwarded.as_deref().unwrap_or(args));
+        return crate::cmd::run_raw_passthrough("git", &raw_args, &[]);
+    }
+
     // Strip --oneline — handler injects the equivalent --format flag.
     let stripped_args: Vec<String> = args
         .iter()
@@ -90,6 +102,14 @@ pub(super) fn run_log(
             Some(0) => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
         });
+    }
+
+    if output.stdout.is_empty()
+        && !output.stderr.is_empty()
+        && exec::write_line_to_stderr(&super::shared::scrub_lines(&output.stderr))?
+            == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(exec::pipe_closed_exit());
     }
 
     let raw = output.stdout;
@@ -223,6 +243,88 @@ pub(super) fn run_log(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `git log` options that only choose, order or shorten commit lines.
+///
+/// The short view shows one line per commit, so it answers a command only if
+/// each option is in this list. An option that asks for more (`-p`, `-L`,
+/// `--summary`, `--date`) must stay out. An unknown option also gives git's own
+/// output: that costs compression, but it never drops content.
+const COMMIT_SELECTION_FLAGS: &[&str] = &[
+    "--abbrev-commit",
+    "--after",
+    "--all",
+    "--all-match",
+    "--ancestry-path",
+    "--author",
+    "--author-date-order",
+    "--basic-regexp",
+    "--before",
+    "--branches",
+    "--cherry-pick",
+    "--committer",
+    "--date-order",
+    "--dense",
+    "--diff-filter",
+    "--exclude",
+    "--extended-regexp",
+    "--first-parent",
+    "--fixed-strings",
+    "--follow",
+    "--full-history",
+    "--glob",
+    "--grep",
+    "--ignore-missing",
+    "--invert-grep",
+    "--left-only",
+    "--max-count",
+    "--max-parents",
+    "--merges",
+    "--min-parents",
+    "--no-color",
+    "--no-decorate",
+    "--no-ext-diff",
+    "--no-merges",
+    "--no-notes",
+    "--no-patch",
+    "--not",
+    "--oneline",
+    "--perl-regexp",
+    "--pickaxe-all",
+    "--pickaxe-regex",
+    "--regexp-ignore-case",
+    "--remotes",
+    "--reverse",
+    "--right-only",
+    "--show-pulls",
+    "--simplify-merges",
+    "--since",
+    "--skip",
+    "--sparse",
+    "--tags",
+    "--topo-order",
+    "--until",
+    "-E",
+    "-F",
+    "-P",
+    "-i",
+    "-s",
+];
+
+/// Whether each option before `--` only chooses, orders or shortens commits.
+fn only_selects_commits(args: &[String]) -> bool {
+    args.iter()
+        .map(String::as_str)
+        .take_while(|&arg| arg != "--")
+        .filter(|arg| arg.starts_with('-'))
+        .all(|arg| {
+            let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+            COMMIT_SELECTION_FLAGS.contains(&name)
+                // `-5`, and `-n`, `-S` and `-G` with or without a value.
+                || arg[1..].bytes().all(|b| b.is_ascii_digit())
+                || ["-n", "-S", "-G"].iter().any(|flag| arg.starts_with(flag))
+        })
+}
+
 /// `--format` injected when the user asked for no particular density.
 ///
 /// One line per commit: abbreviated hash, subject, relative date, author.
@@ -276,8 +378,8 @@ fn injected_log_format(args: &[String]) -> &'static str {
 /// a non-empty lowercase hex prefix followed by a space.
 ///
 /// `git log --format=%h %s (%cr) <%an>` emits commit lines with a 7-char
-/// abbreviated SHA1 (e.g. `abc1234 feat: ...`).  Patch lines from `-p` start
-/// with `diff`, `index`, `@`, `+`, `-`, etc. — none of which are all-hex.
+/// abbreviated SHA1 (e.g. `abc1234 feat: ...`).  Under `--json`, patch lines
+/// from `-p` start with `diff`, `index`, `@`, `+`, `-`, etc. — none of which are all-hex.
 /// This filter prevents patch-body lines from inflating the commit count
 /// (reliability-09).
 ///

@@ -1028,8 +1028,8 @@ impl Surface {
 /// to enforce the control.  It must be consulted by:
 /// - `main.rs` D2b — the `stdout_should_serve_raw() || force_raw_requested(…)`
 ///   branch that execs `run_inherited_passthrough`.
-/// - `dispatch_inner` D3 — the help gate, which for these tools fires only on
-///   a help flag in the first argument (elsewhere it can be an option value).
+/// - `dispatch_inner` D3 — the gate for bare wrappers and help flags. These
+///   tools keep redaction unless the first argument is a help flag.
 /// - `dispatch_inner` D4 — the skip-flag gate that calls `run_raw_passthrough`.
 /// - `dispatch_inner` — the `SKIM_PASSTHROUGH=1` convergence gate, so the
 ///   escape hatch acts the same for both spellings.
@@ -1061,6 +1061,31 @@ pub(crate) fn dispatch_for_wrapper(
 ) -> anyhow::Result<ExitCode> {
     dispatch_inner(Surface::Wrapper, name, args, analytics)
 }
+
+/// Tools that do a full run without arguments, and whose handler runs that same
+/// command. Their bare wrapper form keeps its view. Every other bare wrapper
+/// gives the output of the tool.
+const BARE_REPORT_TOOLS: &[&str] = &[
+    "df",
+    "du",
+    "eslint",
+    "find",
+    "gradle",
+    "gradlew",
+    "jest",
+    "ls",
+    "make",
+    "mvn",
+    "mvnw",
+    "mypy",
+    "oxlint",
+    "ps",
+    "pytest",
+    "rubocop",
+    "swiftlint",
+    "tree",
+    "tsc",
+];
 
 /// Dispatch a subcommand by name. Returns the process exit code.
 ///
@@ -1096,6 +1121,16 @@ fn dispatch_inner(
     // `rg -- --json` should not trip D4.  `args_before_separator` implements
     // this slice once for all three gates.
     if surface == Surface::Wrapper {
+        // A bare tool has its own default action. Skim help belongs to the
+        // explicit surface, and a handler can add a subcommand (`biome check`).
+        // Keep redaction enabled for bare env/printenv.
+        if args.is_empty()
+            && !is_meta
+            && !redaction_is_mandatory(subcommand)
+            && !BARE_REPORT_TOOLS.contains(&subcommand)
+        {
+            return Ok(run_inherited_passthrough(subcommand, args));
+        }
         let pre_sep = args_before_separator(args);
 
         // D3: universal help/version passthrough for non-meta tool wrappers.
@@ -1190,11 +1225,12 @@ fn dispatch_inner(
     // The hook no longer injects this flag, but an OLD hook might. Without
     // stripping, the flag would reach the underlying tool and cause "unrecognised
     // option" failures. This is a forward-compat / backward-compat safety net.
-    // Stats rejects every token after `--`, including session flags.
+    // Stats rejects every token after `--`, including session flags. The
+    // arguments of a program that `env` starts belong to that program.
     let flag_len = if subcommand == "stats" {
         args_before_separator(args).len()
     } else {
-        args.len()
+        super::env_program_start(subcommand, args).unwrap_or(args.len())
     };
     let (flags, tail) = args.split_at(flag_len);
     let stripped;
@@ -1458,22 +1494,14 @@ mod tests {
         );
     }
 
-    /// The flag follows ALL the rewritten tool words, so the `skim prettier
-    /// --write` and `skim biome check` prefixes keep matching permission rules.
+    /// The flag follows all the rewritten tool words.
     #[test]
     fn test_take_via_npx_accepts_the_flag_after_the_rewritten_tool_words() {
+        assert_eq!(taken("prettier", &["--write", "--via-npx", "src"]), None);
+        assert_eq!(taken("prettier", &["-w", "--via-npx", "src"]), None);
         assert_eq!(
-            taken("prettier", &["--write", "--via-npx", "src"]),
-            Some((NpxTool::Prettier, sv(&["--write", "src"])))
-        );
-        assert_eq!(
-            taken("prettier", &["-w", "--via-npx", "src"]),
-            Some((NpxTool::Prettier, sv(&["-w", "src"])))
-        );
-        assert_eq!(
-            taken("prettier", &["--via-npx", "src"]),
-            Some((NpxTool::Prettier, sv(&["src"]))),
-            "`npx prettier --check src` rewrites to `skim prettier`, no tail"
+            taken("prettier", &["--check", "--via-npx", "src"]),
+            Some((NpxTool::Prettier, sv(&["--check", "src"])))
         );
         for word in ["check", "format", "lint"] {
             assert_eq!(
@@ -1495,7 +1523,8 @@ mod tests {
         assert_eq!(taken("eslint", &["--format", "json", "--via-npx"]), None);
         assert_eq!(taken("tsc", &["--", "--via-npx"]), None);
         assert_eq!(taken("prettier", &["--write", "src", "--via-npx"]), None);
-        assert_eq!(taken("prettier", &["--check", "--via-npx"]), None);
+        assert_eq!(taken("prettier", &["--via-npx", "src"]), None);
+        assert_eq!(taken("prettier", &["--check", "src", "--via-npx"]), None);
         assert_eq!(taken("biome", &["check", "src", "--via-npx"]), None);
         assert_eq!(
             taken("biome", &["format", "--write", "--via-npx"]),

@@ -258,12 +258,11 @@ fn test_would_rewrite_jest_rewrites() {
 }
 
 #[test]
-fn test_would_rewrite_npx_jest_rewrites() {
-    assert_eq!(
+fn test_would_rewrite_npx_jest_leaves_command_alone() {
+    assert!(matches!(
         classify_command("npx jest src/"),
-        CommandClassification::Rewritten("skim jest src/".to_string()),
-        "npx jest should rewrite to skim jest"
-    );
+        CommandClassification::Unhandled
+    ));
 }
 
 /// Regression test for mixed-compound semantics (regression-2 / AD-RW-2).
@@ -685,8 +684,7 @@ fn test_non_passthrough_env_still_rewrites() {
 
 /// `env LANG=C sort file.txt` must NOT be rewritten: the `LANG=C` token is a
 /// per-invocation env-var assignment passed to `sort`, not printenv output.
-/// Rewriting to `skim env LANG=C sort file.txt` would execute printenv instead
-/// of setting LANG and running sort.
+/// `skim env LANG=C sort file.txt` runs the real `env`, so a rewrite saves nothing.
 #[test]
 fn test_env_var_assignment_arg_skips_rewrite() {
     assert_eq!(
@@ -716,9 +714,40 @@ fn test_bare_env_still_rewrites() {
     );
 }
 
-/// `env -i CMD` (with only flag args, no VAR=val) still rewrites.
-/// Note: `-i` is in skip_if_flag_prefix, so this is unhandled via the
-/// existing flag-skip path — not the new eq-guard path.
+/// `env PROGRAM ARGS` runs the program, so the hook leaves it alone (#758).
+/// The env views, and a word that the shell can change into one, keep the mask.
+#[test]
+fn test_env_program_is_not_rewritten() {
+    for command in [
+        "env cat a.ts",
+        "env node a.js",
+        "env python3 x.py",
+        "env ls",
+        "env ./run.sh",
+        "env cargo test",
+        "env -- node a.js",
+        "env env ls",
+    ] {
+        assert!(engine_result(command).is_none(), "{command:?}");
+    }
+    for command in [
+        "env",
+        "env -0",
+        "env printenv HOME",
+        "env /usr/bin/printenv",
+        "env env",
+        "env \"printenv\"",
+        "env $CMD",
+        "env -C \"a b c\" printenv",
+        "env -C 'a b c' env",
+    ] {
+        let result = engine_result(command).unwrap_or_else(|| panic!("{command:?} must rewrite"));
+        assert!(result.masks_output, "{command:?}");
+    }
+}
+
+/// `env -i CMD` (with only flag args, no VAR=val) must NOT be rewritten: `-i` is
+/// in `skip_if_flag_prefix`.
 #[test]
 fn test_env_minus_i_skips_via_flag_guard() {
     assert_eq!(

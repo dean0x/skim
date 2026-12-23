@@ -16,9 +16,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "golangci-lint",
@@ -41,12 +42,29 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 static RE_GOLANGCI_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+):(\d+)(?::\d+)?:\s+(.+)\s+\((\S+)\)$").unwrap());
 
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["run"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "cache",
+    "completion",
+    "config",
+    "custom",
+    "fmt",
+    "formatters",
+    "help",
+    "linters",
+    "migrate",
+    "version",
+];
+
 /// Run `skim golangci-lint [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_args, parse_impl)
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
+        return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
+    }
+    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
 /// Ensure "run" subcommand is present and inject `--out-format json`.
@@ -58,8 +76,8 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
 
     // Inject --out-format json if not already present
     if !user_has_flag(cmd_args, &["--out-format"]) {
-        cmd_args.push("--out-format".to_string());
-        cmd_args.push("json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--out-format");
+        crate::cmd::inject_flag_before_separator(cmd_args, "json");
     }
 }
 

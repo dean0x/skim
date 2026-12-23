@@ -3,7 +3,7 @@
 //! Crush uses PreToolUse hooks with a Claude Code-compatible format.
 //! Config: `.crush/crush.json`
 //! Input: `{ "tool_input": { "command": "..." } }`
-//! Response: `{ "decision": "allow", "updated_input": { "command": "..." } }`
+//! Response: `{ "updated_input": { "command": "..." } }`
 
 use super::{HookInput, HookProtocol, HookSupport};
 use crate::cmd::session::AgentKind;
@@ -32,8 +32,9 @@ impl HookProtocol for CrushHook {
         _tool_input: Option<&serde_json::Value>,
         rewritten_command: &str,
     ) -> serde_json::Value {
+        // No `decision`: Crush then applies the changed input and still asks as
+        // usual (since v0.63.0, the first version with hooks).
         serde_json::json!({
-            "decision": "allow",
             "updated_input": { "command": rewritten_command }
         })
     }
@@ -104,20 +105,19 @@ mod tests {
     }
 
     #[test]
-    fn test_crush_format_response() {
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(response["decision"], "allow");
-        assert_eq!(response["updated_input"]["command"], "skim cargo test");
-    }
-
-    #[test]
-    fn test_crush_format_response_has_required_decision_field() {
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(
-            response.get("decision").and_then(|v| v.as_str()),
-            Some("allow"),
-            "Crush protocol requires 'decision' field set to 'allow'"
-        );
+    fn test_crush_asks_as_usual_for_a_changed_command() {
+        let inputs = [
+            None,
+            Some(serde_json::json!({ "command": "cargo test", "decision": "allow" })),
+        ];
+        for tool_input in &inputs {
+            for command in ["skim cargo test", "skim env", "skim curl https://e.com"] {
+                assert_eq!(
+                    hook().format_response(tool_input.as_ref(), command),
+                    serde_json::json!({ "updated_input": { "command": command } })
+                );
+            }
+        }
     }
 
     #[test]

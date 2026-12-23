@@ -2119,13 +2119,12 @@ mod tests {
         assert_eq!(result.npx_tool, None);
     }
 
-    /// A later segment of the test family has its own npx fallback and carries
-    /// no requirement, so it is rewritten as before.
     #[test]
-    fn test_compound_later_test_family_npx_segment_still_rewrites() {
-        let result = compound_rewrite_of("cd x && npx vitest run")
-            .expect("npx vitest is not a local-bin rule and must rewrite");
-        assert_eq!(result.tokens.join(" "), "cd x && skim vitest run");
+    fn test_compound_later_npx_test_launcher_stays_as_typed() {
+        assert!(compound_rewrite_of("cd x && npx vitest run").is_none());
+        let result = compound_rewrite_of("cargo test && npx vitest run")
+            .expect("the cargo test segment must rewrite");
+        assert_eq!(result.tokens.join(" "), "skim cargo test && npx vitest run");
         assert_eq!(result.npx_tool, None);
     }
 

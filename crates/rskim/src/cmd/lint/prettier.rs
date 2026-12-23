@@ -23,9 +23,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "prettier",
@@ -77,6 +78,12 @@ pub(crate) fn run(
 ) -> anyhow::Result<std::process::ExitCode> {
     if is_format_mode(args) {
         run_format(args, ctx)
+    } else if let Some(result) = super::raw_without_mode(
+        CONFIG.program,
+        args,
+        &["--check", "-c", "--list-different", "-l"],
+    ) {
+        result
     } else {
         run_check(args, ctx)
     }
@@ -90,22 +97,7 @@ fn run_check(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
-}
-
-/// Flags this handler injects in check mode when absent from user args.
-///
-/// Consumed by the `WRAPPER_REINJECTS` coupling test in
-/// `crates/rskim/src/cmd/rewrite/rules.rs` to assert that every allowlist
-/// entry's exempted flag is actually re-injected here.
-pub(crate) const INJECTS: &[&str] = &["--check"];
-
-/// Inject `--check` if not already present; uses `INJECTS[0]` so the flag
-/// literal is not duplicated across the const and the injection site.
-fn prepare_check_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--check", "-c", "--list-different", "-l"]) {
-        cmd_args.insert(0, INJECTS[0].to_string());
-    }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_check_impl)
 }
 
 /// Three-tier parse function for prettier check output.
@@ -147,7 +139,7 @@ fn run_format(
         .filter(|a| a.as_str() != "--write" && a.as_str() != "-w")
         .cloned()
         .collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,

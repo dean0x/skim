@@ -25,7 +25,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
   If you set an agent to use `skim proxy`, remove that setting before you upgrade.
   Otherwise the agent still sends its requests to the old address.
+- Crush now asks as usual for commands that skim changes.
+- The hook leaves installs, in-place edits, `git commit`, `git push`, `git fetch`, `terraform apply` and `docker build` as typed.
+- The hook also leaves `wget` and write calls to `gh api` and `aws` as typed.
+- The hook leaves `curl` as typed when the command selects a method, sends data or writes a file, for example `-X DELETE`, `-d` and `-o`.
+- The hook leaves `aws` commands that write the result to a file as typed, for example `aws s3api get-object`.
+  Before, skim added `--output json` to them.
+- `skim rustfmt FILE` now formats the file, as `rustfmt FILE` does. Before, skim added `--check`, and the file did not change.
+  To check only, type `skim rustfmt --check FILE`.
+- The hook leaves commands as typed when the original launcher selects the program. Supported `npx` checks use the project's tool.
+- Supported commands can still get an after-run view.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
+
+### Fixed
+
+- `cargo fmt --check` reports unformatted code again.
+- Skim runs the typed subcommand of `npm`, `yarn`, `pnpm`, `ruff`, `golangci-lint`, `biome` and `dprint`.
+- Skim shows stderr text when the tool produces no stdout and there is no summary to show.
+- `git log` shows the patch for `-p`, `-U<n>`, `--cc` and `-L`. Options that skim does not know now give the output of Git.
+- `git diff` and `git show` keep all content with `--word-diff`, `--output-indicator-new`, `-old` and `-context`, `--patch-with-stat` and `--patch-with-raw`.
+- `gofmt FILE` prints the formatted source again. Before, the hook added `-l`, and the output was only a list of file names.
+  `skim gofmt FILE` and `skim prettier FILE` also run as typed. Skim does not add `-l` or `--check`.
+- An output flag that skim adds stays before `--`.
+- A wrapper link without arguments runs the tool. It does not show the help of skim.
+- Failed lint commands show diagnostics, not an OK summary. Skim keeps `pytest` exit codes 1 to 5.
+- `env PROGRAM ARGS` runs the program again (#758).
+  Before, the rewrite hook changed `env node a.js` to `skim env node a.js`, which did not start `node`: the output was empty and the exit code was 1.
+  The hook does not rewrite this form now, except when the shell can still change a word up to the program, as in `env "$TOOL" a.js`. That form also runs the program.
+  A typed `skim env PROGRAM ARGS` runs the program with all its arguments, also `--json`, `--show-stats` and `--help`. The program keeps the terminal, and its output is live.
+  `env`, `printenv` and `printenv NAME` do not change. For the value of one variable, use `printenv NAME`: `skim env NAME` reads NAME as a program, as `env` does.
 
 ## [3.12.0] - 2026-12-23
 

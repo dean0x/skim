@@ -527,8 +527,9 @@ pub(super) fn run_streamed_spawned(
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
-    for raw_line in stderr_lines {
-        let clean = strip_ansi(&raw_line);
+    let stderr_only = guard.raw_bytes == 0;
+    for raw_line in &stderr_lines {
+        let clean = strip_ansi(raw_line);
         let clean_line: &str = clean.as_ref();
         guard.update(raw_line.len() + 1, 0);
         if let Some(output) = parser.on_line(clean_line) {
@@ -555,6 +556,16 @@ pub(super) fn run_streamed_spawned(
         }
         if let Err(e) = stdout.flush() {
             return write_failure_exit(&e);
+        }
+    }
+
+    if stderr_only && guard.compressed_bytes == 0 {
+        for line in stderr_lines {
+            match crate::cmd::execution::write_line_to_stderr(&line) {
+                Ok(crate::cmd::execution::StdoutStatus::Written) => guard.update(0, line.len() + 1),
+                Ok(crate::cmd::execution::StdoutStatus::PipeClosed) => return pipe_closed_exit(),
+                Err(_) => return ExitCode::FAILURE,
+            }
         }
     }
 

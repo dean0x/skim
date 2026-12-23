@@ -291,6 +291,13 @@ pub(crate) fn run(
     args: &[String],
     analytics: &crate::analytics::AnalyticsConfig,
 ) -> anyhow::Result<ExitCode> {
+    // The arguments of a program that `env` starts belong to that program.
+    let program_start = args
+        .split_first()
+        .and_then(|(tool, rest)| env::program_start(tool, rest))
+        .map(|start| start + 1);
+    let (args, program_args) = args.split_at(program_start.unwrap_or(args.len()));
+
     if args.is_empty()
         || super::rewrite::args_before_separator(args)
             .iter()
@@ -301,7 +308,8 @@ pub(crate) fn run(
     }
 
     let (filtered_args, show_stats) = extract_show_stats(args);
-    let (filtered_args, json_output) = super::extract_json_flag(&filtered_args);
+    let (mut filtered_args, json_output) = super::extract_json_flag(&filtered_args);
+    filtered_args.extend_from_slice(program_args);
 
     let Some((tool_name, tool_args)) = filtered_args.split_first() else {
         print_help();
@@ -326,7 +334,9 @@ pub(crate) fn run(
         // A child that is `env` or `printenv` (also as a path, and also after
         // options or assignments), or no child at all, is an env view and
         // goes to the env handler.  Only another child program
-        // (`env FOO=1 npm test`) runs through the real `env` binary.
+        // (`env node a.js`, `env FOO=1 npm test`) runs through the real `env`
+        // binary, on the streams of this process: skim shows the program's
+        // output unchanged, so the program keeps the terminal and live output.
         //
         // ACCEPTED LIMITATION: for `env FOO=1 sh -c env` the child is `sh`,
         // and skim cannot inspect what an arbitrary child prints.  This shape
@@ -338,7 +348,9 @@ pub(crate) fn run(
         // `redaction_is_mandatory` and so covers BOTH spellings.
         "env" => match env::env_route(tool_args) {
             env::EnvRoute::View(view) => env::run_view(&view, &ctx),
-            env::EnvRoute::Exec(exec_args) => super::run_raw_passthrough("env", &exec_args, &[]),
+            env::EnvRoute::Exec { words, .. } => {
+                Ok(super::run_inherited_passthrough("env", &words))
+            }
         },
         "printenv" => env::run(tool_args, &ctx),
         "find" => find::run(tool_args, &ctx),

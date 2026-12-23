@@ -36,7 +36,7 @@ pub(crate) fn run(
 
     match subcmd.as_str() {
         "install" | "add" | "remove" | "i" => {
-            install::run_install(subcmd_args, show_stats, json_output, rec)
+            install::run_install(subcmd, subcmd_args, show_stats, json_output, rec)
         }
         "audit" => audit::run_audit(subcmd_args, show_stats, json_output, rec),
         "outdated" => outdated::run_outdated(subcmd_args, show_stats, json_output, rec),

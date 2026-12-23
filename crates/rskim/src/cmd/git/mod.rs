@@ -192,6 +192,9 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
     "--numstat",
     "--name-only",
     "--name-status",
+    // A patch with one of the blocks above in front.
+    "--patch-with-stat",
+    "--patch-with-raw",
     // git's diff *record* format, `:100644 100644 <pre> <post> M\tpath` —
     // colon-prefixed, tab-delimited, fixed field order, a format that exists to
     // be split on.  `cmd/git/show.rs`'s `PASSTHROUGH_FLAGS` has always carried
@@ -217,6 +220,14 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
     // cannot know what reshaping them destroys.  Hoisted from `log.rs`.
     "--format",
     "--pretty",
+    // Diff markup that the hunk renderer does not read. Words that changed sit
+    // inside one line (`[-old-]{+new+}`), or the line prefix is not `+`, `-` or
+    // a space, so the renderer drops the content.
+    "--word-diff",
+    "--word-diff-regex",
+    "--output-indicator-new",
+    "--output-indicator-old",
+    "--output-indicator-context",
 ];
 
 /// Short option characters that make the output a machine contract when they
@@ -942,6 +953,11 @@ where
         return Ok(map_exit_code(exit_code));
     }
 
+    let stderr_only = (output.stdout.is_empty()
+        && !output.stderr.is_empty()
+        && raw_override.as_ref().is_none_or(String::is_empty))
+    .then(|| shared::scrub_lines(&output.stderr));
+
     // Git fetch writes to stderr; other subcommands write to stdout.
     let raw: String = if combine_stderr {
         format!("{}\n{}", output.stderr, output.stdout)
@@ -962,7 +978,9 @@ where
     // "raw" baseline = raw_override when supplied (C-7: guard against the user's
     // literal command output), otherwise post-ANSI-strip `raw` (stdout or combined
     // stderr+stdout).
-    let guard_raw: &str = raw_override.as_deref().unwrap_or(&raw);
+    let guard_raw: &str = stderr_only
+        .as_deref()
+        .unwrap_or_else(|| raw_override.as_deref().unwrap_or(&raw));
     let (result_str, effective_tier) = match output_format {
         OutputFormat::Json => {
             let json = serde_json::to_string_pretty(&result)
@@ -986,7 +1004,17 @@ where
         }
         OutputFormat::Text => {
             let s = result.to_string();
-            let tier_str: Option<&'static str> = if parse_tier.is_some_and(|t| t == "passthrough") {
+            let decision = exec::savings_decision(guard_raw, &s);
+            let tier_str: Option<&'static str> = if let Some(stderr) = stderr_only.as_deref()
+                && (!combine_stderr
+                    || parse_tier == Some("passthrough")
+                    || matches!(decision, exec::SavingsDecision::Passthrough))
+            {
+                if exec::write_line_to_stderr(stderr)? == exec::StdoutStatus::PipeClosed {
+                    return Ok(exec::pipe_closed_exit());
+                }
+                Some("passthrough")
+            } else if parse_tier.is_some_and(|t| t == "passthrough") {
                 // Already passthrough — skip guard, print as-is.
                 if exec::write_line_to_stdout(&s)? == exec::StdoutStatus::PipeClosed {
                     return Ok(exec::pipe_closed_exit());
@@ -994,7 +1022,7 @@ where
                 parse_tier
             } else {
                 // Apply net-savings guard.
-                match exec::savings_decision(guard_raw, &s) {
+                match decision {
                     exec::SavingsDecision::Keep => {
                         if exec::write_line_to_stdout(&s)? == exec::StdoutStatus::PipeClosed {
                             return Ok(exec::pipe_closed_exit());
@@ -1435,7 +1463,7 @@ mod tests {
     fn contract_flag_set_is_mirrored_by_the_integration_test() {
         assert_eq!(
             MACHINE_CONTRACT_FLAGS.len(),
-            15,
+            22,
             "MACHINE_CONTRACT_FLAGS changed size.  Mirror the change in \
              crates/rskim/tests/cli_git_contract_flags.rs::CONTRACT_FLAGS, decide \
              whether the new flag belongs in log.rs::COMMIT_SHAPE_BREAKING_FLAGS \

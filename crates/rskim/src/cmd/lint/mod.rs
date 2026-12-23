@@ -21,8 +21,31 @@ pub(crate) mod swiftlint;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use super::extract_show_stats;
+use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
+use crate::output::ParseResult;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity};
+use crate::runner::CommandOutput;
+
+/// A lint result with no issues cannot explain a failed check or format run.
+/// Keep the tool's diagnostics in place of the success summary.
+fn run_linter(
+    config: ToolRunConfig<'_>,
+    args: &[String],
+    ctx: &RunContext,
+    prepare_args: impl FnOnce(&mut Vec<String>),
+    parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
+) -> anyhow::Result<ExitCode> {
+    run_tool(config, args, ctx, prepare_args, |output| {
+        let result = parse(output);
+        if output.exit_code.is_some_and(|code| code != 0)
+            && matches!(&result, ParseResult::Full(lint) | ParseResult::Degraded(lint, _)
+                if lint.errors == 0 && lint.warnings == 0)
+        {
+            return ParseResult::Passthrough(combine_stdout_stderr(output).into_owned());
+        }
+        result
+    })
+}
 
 /// Known linters that the lint handler can dispatch to.
 pub(crate) const KNOWN_LINTERS: &[&str] = &[
@@ -40,6 +63,43 @@ pub(crate) const KNOWN_LINTERS: &[&str] = &[
     "rustfmt",
     "swiftlint",
 ];
+
+/// Leave unparsed subcommands and subcommands after leading flags intact.
+/// Stop at `--`: a name after it can be a path rather than a subcommand.
+pub(crate) fn needs_raw_subcommand(
+    args: &[impl AsRef<str>],
+    parsed: &[&str],
+    unparsed: &[&str],
+) -> bool {
+    let Some((first, rest)) = args.split_first() else {
+        return false;
+    };
+    let first = first.as_ref();
+    if !first.starts_with('-') {
+        // `skim ruff src` is short for `ruff check src`. A word that is neither
+        // a parsed subcommand nor a path is a subcommand that skim does not know.
+        let is_path = first.contains(['/', '.', '*']) || std::path::Path::new(first).exists();
+        return unparsed.contains(&first) || !(parsed.contains(&first) || is_path);
+    }
+    first != "--"
+        && rest
+            .iter()
+            .map(AsRef::as_ref)
+            .take_while(|&arg| arg != "--")
+            .any(|arg| parsed.contains(&arg) || unparsed.contains(&arg))
+}
+
+/// Run the typed command when it selects none of the `modes` that have a
+/// parser. Without a mode flag a formatter writes files or prints source text.
+fn raw_without_mode(
+    program: &str,
+    args: &[String],
+    modes: &[&str],
+) -> Option<anyhow::Result<ExitCode>> {
+    let typed = args.iter().any(|arg| arg != "--json");
+    (typed && !super::user_has_flag(args, modes))
+        .then(|| super::run_raw_passthrough(program, args, &[]))
+}
 
 /// Entry point for `skim <linter> [args...]` (lint handler).
 ///

@@ -49,7 +49,7 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-INV-7** `wants_skim_help` checks exact `--help` and `-h` tokens before `--`. The caller owns the empty-argument rule. File, infra and database handlers check only `--help`. A bare `--` as the first cargo argument goes to cargo unchanged.
 - **KB-INV-8** `should_read_stdin` decides filter eligibility; it does not wait. Only read-only query routes opt into `StdinRead::IfReady`. Other filters keep their read to EOF.
 - **KB-AP-1** Do not move a tool in `NpxTool` onto `RawFallback` (`run_tool_rerunnable`). `RawFallback::resolve` still starts the bare program and does not use `Launch`. It is safe only while these tools use `run_tool` or the build `run_parsed_command`. Today only `gh` uses the rerunnable path.
-- **KB-AP-2** Do not add an `npx <tool>` rule without a decision. Put it in `NPX_LOCAL_BIN_RULES`, or in the test-only `NPX_RULES_NOT_LOCAL_BIN` with a reason. `test_every_npx_rule_is_in_exactly_one_list` fails otherwise.
+- **KB-AP-2** A rewrite of `npx <tool>` must start the project tool. Put the rule in `NPX_LOCAL_BIN_RULES`. Prove the typed arguments reach the project tool, not a tool on `PATH`. Do not rewrite the `npx` test runners.
 - **KB-AP-3** Do not give the file system a tool name taken from command text. The name comes from `NpxTool::bin` only. Do not cache `local_node_bin`, and do not put its answer in the `program_resolves` cache: the answer depends on a folder and the folder can change.
 - **KB-AP-4** Do not assume `npx prettier --check` is only an acknowledged command. It is in the rule table (`NPX_LOCAL_BIN_RULES`) and in `ACK_PREFIX_PATTERNS`. The `skim rewrite` CLI checks the acknowledge list first and echoes the typed command. The PreToolUse hook does not read that list and returns `skim prettier --via-npx <rest>`.
 - **KB-AP-5** Do not expect `skim rewrite` or `discover` to probe `node_modules/.bin`. Only the PreToolUse hook does (`hook_cwd`, `local_bin_probe`, `hook_rewrite`). A failed probe, or an unknown folder, leaves only the first `npx` segment as typed. The other segments of a compound still rewrite, so a segment that masks output (`env`, `printenv`, `curl`) keeps its rewrite, also in auto mode. A command with nothing else to rewrite gets no response, and nothing goes to stderr. Do not add a match arm that drops a whole compound for a failed probe.
@@ -257,7 +257,7 @@ Gradle and Maven do not inject flags — they have no native structured output m
 
 `cargo check` (`run_check`) uses the exact same `run_with_json_format("check", ...)` path as `cargo build` — it injects `--message-format=json` and runs the same three-tier NDJSON parser. The JSON schema for `cargo check` is identical to `cargo build` (both go through the rustc compiler message pipeline).
 
-`cargo fmt` (`run_fmt`) is deliberately different:
+`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves the write form as typed. Its parser is different from the build parser:
 
 - **No flag injection**: `cargo fmt` has no structured output mode. `run_fmt` directly calls `run_parsed_command("cargo", &full_args, &[("CARGO_TERM_COLOR", "never")], ..., parse_fmt)` — no `--message-format` injection occurs.
 - **Two-tier parser** (`parse_fmt`): If combined stdout+stderr (trimmed) is empty, returns `ParseResult::Full(BuildResult::new(success, ...))` where `success = output.exit_code == Some(0)`. If combined output is non-empty, returns `ParseResult::Passthrough(trimmed)` — no `Degraded` tier exists for fmt.
@@ -601,13 +601,11 @@ Rules that baked a required flag into `prefix` but not `rewrite_to` silently dro
 
 **Recurrence guard** (`no_rule_silently_drops_prefix_flags` in `rules.rs`): a compile-time test that fails the build if any rule drops a prefix flag not on `WRAPPER_REINJECTS`. The helper function `check_rule_for_flag_drop` is shared between the guard test and a negative fixture (`synthetic_bad_rule_check`) so the fixture protects the real checker rather than a copy.
 
-**`WRAPPER_REINJECTS` allowlist** — rules intentionally absent from `rewrite_to` because the compensating wrapper reinjects:
-- `python3 -m pytest` / `python -m pytest` — `-m` is Python module-dispatch; replaced by pytest handler (`cmd/test/pytest.rs:run`)
-- `python3 -m mypy` / `python -m mypy` — same dispatch-mechanism pattern (`cmd/lint/mypy.rs:run`)
-- `gofmt -l` — `cmd/lint/gofmt.rs:prepare_args` injects `-l` when no mode flag is present
-- `prettier --check` / `npx prettier --check` — `cmd/lint/prettier.rs:prepare_check_args` injects `--check` when absent
-- `rustfmt --check` — `cmd/lint/rustfmt.rs:prepare_check_args` injects `--check` when absent
-- `cargo fmt --check` / `cargo fmt -- --check` — same rustfmt handler via dispatch; `--` is a separator
+The before-run hook leaves `python3 -m pytest`, `python -m pytest`, `python3 -m mypy` and `python -m mypy` as typed.
+The after-run hook can supply a view of their output.
+The before-run hook also leaves all `cargo fmt` commands as typed.
+
+**`WRAPPER_REINJECTS` allowlist** — only the `python -m` rows, which give an after-run view. Each other rule keeps its flags in `rewrite_to`, because a formatter handler adds no mode flag.
 
 **Affected rules corrected**:
 - `grep -rn` → `rewrite_to: ["skim", "grep", "-rn"]`

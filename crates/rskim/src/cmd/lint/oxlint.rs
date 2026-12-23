@@ -16,9 +16,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "oxlint",
@@ -50,13 +51,13 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_args, parse_impl)
+    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
 /// Inject `--format=json` if no `--format` flag is present.
 fn prepare_args(cmd_args: &mut Vec<String>) {
     if !user_has_flag(cmd_args, &["--format"]) {
-        cmd_args.push("--format=json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--format=json");
     }
 }
 

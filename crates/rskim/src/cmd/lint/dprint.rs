@@ -21,9 +21,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "dprint",
@@ -52,12 +53,30 @@ fn is_format_mode(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "fmt")
 }
 
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["check", "fmt"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "clear-cache",
+    "completions",
+    "config",
+    "editor-info",
+    "editor-service",
+    "help",
+    "init",
+    "license",
+    "output-file-paths",
+    "output-format-times",
+    "output-resolved-config",
+    "upgrade",
+];
+
 /// Run `skim dprint [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if is_format_mode(args) {
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
+        crate::cmd::run_raw_passthrough(CONFIG.program, args, &[])
+    } else if is_format_mode(args) {
         run_format(args, ctx)
     } else {
         run_check(args, ctx)
@@ -76,7 +95,7 @@ fn run_check(
         .skip(usize::from(args.first().is_some_and(|a| a == "check")))
         .cloned()
         .collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -94,7 +113,7 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
 
     // Inject --list-different for clean parseable output
     if !user_has_flag(cmd_args, &["--list-different"]) {
-        cmd_args.push("--list-different".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--list-different");
     }
 }
 
@@ -129,7 +148,7 @@ fn run_format(
     // file args remain (e.g., `cat output.txt | skim dprint fmt`).
     // `prepare_format_args` re-injects "fmt" for binary execution.
     let remaining: Vec<String> = args.iter().skip(1).cloned().collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -141,7 +160,7 @@ fn run_format(
 /// Re-inject the `fmt` subcommand stripped by `run_format`.
 ///
 /// When `dprint fmt` is executed as a binary, `fmt` must be the first argument.
-/// We strip it before `run_tool` to allow stdin detection, then restore it here.
+/// We strip it before `run_linter` to allow stdin detection, then restore it here.
 fn prepare_format_args(cmd_args: &mut Vec<String>) {
     if cmd_args.first().is_none_or(|a| a != "fmt") {
         cmd_args.insert(0, "fmt".to_string());

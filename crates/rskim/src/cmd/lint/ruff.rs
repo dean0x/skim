@@ -23,9 +23,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "ruff",
@@ -66,12 +67,19 @@ fn is_format_mode(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "format")
 }
 
+pub(crate) const PARSED_SUBCOMMANDS: &[&str] = &["check", "format"];
+pub(crate) const UNPARSED_SUBCOMMANDS: &[&str] = &[
+    "analyze", "clean", "config", "help", "linter", "rule", "server", "version",
+];
+
 /// Run `skim ruff [args...]`.
 pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    if is_format_mode(args) {
+    if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
+        crate::cmd::run_raw_passthrough(CONFIG.program, args, &[])
+    } else if is_format_mode(args) {
         run_format(args, ctx)
     } else {
         run_check(args, ctx)
@@ -95,7 +103,7 @@ fn run_check(
         .skip(if starts_with_check { 1 } else { 0 })
         .cloned()
         .collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -113,8 +121,8 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
 
     // Inject --output-format json if not already present
     if !user_has_flag(cmd_args, &["--output-format"]) {
-        cmd_args.push("--output-format".to_string());
-        cmd_args.push("json".to_string());
+        crate::cmd::inject_flag_before_separator(cmd_args, "--output-format");
+        crate::cmd::inject_flag_before_separator(cmd_args, "json");
     }
 }
 
@@ -148,7 +156,7 @@ fn run_format(
     // file args remain (e.g., `cat output.txt | skim ruff format`).
     // `prepare_format_args` re-injects "format" for binary execution.
     let remaining: Vec<String> = args.iter().skip(1).cloned().collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -160,7 +168,7 @@ fn run_format(
 /// Re-inject the `format` subcommand stripped by `run_format`.
 ///
 /// When `ruff format` is executed as a binary, `format` must be the first
-/// argument. We strip it before `run_tool` to allow stdin detection, then
+/// argument. We strip it before `run_linter` to allow stdin detection, then
 /// restore it here.
 fn prepare_format_args(cmd_args: &mut Vec<String>) {
     if cmd_args.first().is_none_or(|a| a != "format") {

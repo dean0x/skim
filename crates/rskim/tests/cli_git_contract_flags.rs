@@ -601,6 +601,129 @@ fn log_oneline_still_reaches_the_log_handler() {
     );
 }
 
+/// An option that asks for more than commit lines gives git's own output.
+///
+/// The last three rows are not requests for content. They show the default for
+/// an option that skim does not know.
+#[test]
+fn log_options_that_ask_for_content_are_byte_identical_to_git() {
+    let (_dir, repo) = contract_repo();
+    let range = format!("-L1,2:{}", TRACKED[0]);
+    for flags in [
+        &["-p"][..],
+        &["-u"],
+        &["--patch"],
+        &["-U1"],
+        &["--unified=1"],
+        &["--patch-with-stat"],
+        &["--patch-with-raw"],
+        &["-c", "-p"],
+        &["--cc", "-p"],
+        &["-m", "-p"],
+        &["-p", "-S", "a"],
+        &["-p", "-Ga"],
+        &["-pSa"],
+        &["--oneline", "-p"],
+        &["--word-diff", "-p"],
+        &["--summary"],
+        &["--dirstat"],
+        &["--compact-summary"],
+        &[range.as_str()],
+        &["--decorate"],
+        &["--date=iso"],
+        &["--parents"],
+    ] {
+        let args = [&["log"], flags].concat();
+        let raw = assert_byte_identical(&repo, &args);
+        assert_gate_is_observable(&raw, &args.join(" "));
+    }
+}
+
+/// Each option that keeps the short view gives only commit lines in real git,
+/// so the view has nothing to leave out.
+#[test]
+fn log_options_with_the_short_view_add_only_commit_lines() {
+    let (_dir, repo) = contract_repo();
+    let source = include_str!("../src/cmd/git/log.rs");
+    let list = source
+        .split_once("const COMMIT_SELECTION_FLAGS:")
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .expect("the option list must exist")
+        .0;
+    let flags: Vec<&str> = list
+        .lines()
+        .filter_map(|line| line.split('"').nth(1))
+        .collect();
+    assert!(flags.len() > 50, "found only {} options", flags.len());
+
+    for flag in flags {
+        let option = match flag {
+            "--after" | "--since" => format!("{flag}=2001-01-01"),
+            "--before" | "--until" => format!("{flag}=2037-01-01"),
+            "--author" | "--committer" | "--grep" => format!("{flag}=."),
+            "--diff-filter" => format!("{flag}=AM"),
+            "--exclude" | "--glob" => format!("{flag}=none"),
+            "--max-count" | "--max-parents" => format!("{flag}=2"),
+            "--min-parents" | "--skip" => format!("{flag}=1"),
+            _ => flag.to_string(),
+        };
+        let mut args = vec!["log", option.as_str(), "--format=commit %h"];
+        match flag {
+            "--ancestry-path" => args.push("HEAD~1..HEAD"),
+            "--pickaxe-all" | "--pickaxe-regex" => args.extend(["-S", "a"]),
+            "--not" => args.push("HEAD~1"),
+            "--follow" => args.extend(["--", TRACKED[0]]),
+            _ => {}
+        }
+        let raw = raw_git(&repo, &args);
+        assert!(raw.status.success(), "{args:?}: {}", show(&raw.stderr));
+        let text = String::from_utf8_lossy(&raw.stdout);
+        assert!(
+            text.lines().all(|line| line.starts_with("commit ")),
+            "{args:?} gives more than commit lines: {text}"
+        );
+    }
+}
+
+/// The options of the short view do not turn it off.
+#[test]
+fn log_selection_options_keep_the_short_view() {
+    let (_dir, repo) = contract_repo();
+    for args in [
+        &["log"][..],
+        &["log", "-3"],
+        &["log", "-n", "3", "--no-merges", "--since=2001-01-01"],
+        &["log", "-S", "a", "--author", "."],
+        &["log", "--", "-p"],
+    ] {
+        let skim = served(&repo, args);
+        assert!(skim.status.success(), "{args:?}: {}", show(&skim.stderr));
+        assert!(
+            !String::from_utf8_lossy(&skim.stdout).contains("Author:"),
+            "{args:?} must keep the short view: {}",
+            show(&skim.stdout)
+        );
+    }
+}
+
+/// Diff markup that the hunk renderer does not read gives git's own output.
+#[test]
+fn diff_and_show_markup_flags_are_byte_identical_to_git() {
+    let (_dir, repo) = contract_repo();
+    for flag in [
+        "--word-diff",
+        "--word-diff-regex=.",
+        "--output-indicator-new=>",
+        "--output-indicator-old=<",
+        "--output-indicator-context=|",
+        "--patch-with-stat",
+        "--patch-with-raw",
+    ] {
+        assert_byte_identical(&repo, &["diff", flag, "HEAD~1", "HEAD"]);
+        assert_byte_identical(&repo, &["show", flag, "HEAD"]);
+    }
+}
+
 // ============================================================================
 // git diff — the hoisted spelling, and #576
 // ============================================================================
@@ -1402,6 +1525,13 @@ const CONTRACT_FLAGS: &[&str] = &[
     "--graph",
     "--format=%H",
     "--pretty=%H",
+    "--word-diff",
+    "--word-diff-regex=.",
+    "--output-indicator-new=>",
+    "--output-indicator-old=<",
+    "--output-indicator-context=|",
+    "--patch-with-stat",
+    "--patch-with-raw",
 ];
 
 /// The `log` contract flags whose payload `parse_log` provably cannot read.

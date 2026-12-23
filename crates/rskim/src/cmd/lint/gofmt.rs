@@ -1,28 +1,28 @@
 //! gofmt parser with three-tier degradation (#133).
 //!
-//! Executes `gofmt -l` and parses unformatted file paths into a `LintResult`.
+//! Executes `gofmt` and parses unformatted file paths into a `LintResult`.
 //!
 //! Three tiers:
 //! - **Tier 1 (Full)**: Parse newline-separated `.go` file paths from `-l` output
 //! - **Tier 2 (Degraded)**: Regex on `-d` diff output (`--- <path>` headers)
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 //!
-//! `gofmt` has no check/format mode split — all modes are controlled by flags
-//! (`-l` lists unformatted files, `-d` shows diffs, `-w` rewrites in place).
-//! We inject `-l` by default for clean parseable output.
+//! Only `-l` (list unformatted files) and `-d` (show diffs) have a view. Without
+//! one of them, the typed command runs with its own output, because `gofmt a.go`
+//! prints the formatted source (#762).
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "gofmt",
@@ -52,22 +52,11 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_args, parse_impl)
-}
-
-/// Flags this handler injects when absent from user args.
-///
-/// Consumed by the `WRAPPER_REINJECTS` coupling test in
-/// `crates/rskim/src/cmd/rewrite/rules.rs` to assert that every allowlist
-/// entry's exempted flag is actually re-injected here.
-pub(crate) const INJECTS: &[&str] = &["-l"];
-
-/// Inject `-l` if no mode flag is present; uses `INJECTS[0]` so the flag
-/// literal is not duplicated across the const and the injection site.
-fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["-l", "-d", "-w", "-e"]) {
-        cmd_args.insert(0, INJECTS[0].to_string());
+    if let Some(result) = super::raw_without_mode(CONFIG.program, args, &["-l", "--l", "-d", "--d"])
+    {
+        return result;
     }
+    run_linter(CONFIG, args, ctx, |_| {}, parse_impl)
 }
 
 /// Three-tier parse function for gofmt output.

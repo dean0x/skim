@@ -8,6 +8,7 @@ use crate::runner::CommandOutput;
 use super::combine_output;
 
 pub(super) fn run_ls(
+    subcommand: &str,
     args: &[String],
     show_stats: bool,
     json_output: bool,
@@ -16,7 +17,7 @@ pub(super) fn run_ls(
     super::run_pkg_subcommand(
         super::PkgSubcommandConfig {
             program: "npm",
-            subcommand: "ls",
+            subcommand,
             stdin: crate::cmd::stdin_wait::StdinRead::IfReady,
             expected_exit_codes: &[1],
             forward_stderr: false,

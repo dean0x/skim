@@ -100,7 +100,7 @@ pub(crate) fn run(
 
     // Exit code: mirror pytest's exit code if we ran it, or infer from parse
     let code = match output.exit_code {
-        Some(0) => ExitCode::SUCCESS,
+        Some(code @ 0..=5) => ExitCode::from(code as u8),
         Some(_) => ExitCode::FAILURE,
         None => {
             // Piped or signal-killed: infer from parse result

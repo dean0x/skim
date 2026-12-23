@@ -24,6 +24,7 @@ static RE_NPM_FOUND_VULNS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"found\s+(\d+)\s+vulnerabilit").unwrap());
 
 pub(super) fn run_install(
+    subcommand: &str,
     args: &[String],
     show_stats: bool,
     json_output: bool,
@@ -32,7 +33,7 @@ pub(super) fn run_install(
     super::run_pkg_subcommand(
         super::PkgSubcommandConfig {
             program: "npm",
-            subcommand: "install",
+            subcommand,
             stdin: crate::cmd::stdin_wait::StdinRead::ToEof,
             expected_exit_codes: &[1],
             forward_stderr: false,

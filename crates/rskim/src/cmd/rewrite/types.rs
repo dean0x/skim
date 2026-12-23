@@ -18,9 +18,19 @@ pub(super) enum RewriteCategory {
     Db,
 }
 
+/// Separates flags that affect every surface from flags for the before-run hook.
+/// This marker cannot be an argument to a shell command.
+pub(super) const BEFORE_RUN_ONLY_FLAGS: &str = "\0before-run";
+
+/// This row never changes the command before it runs.
+/// It holds the wrapper's passthrough flags and can supply an after-run view.
+pub(super) const AFTER_RUN_ONLY: &str = "\0after-run";
+
 pub(super) struct RewriteRule {
     pub(super) prefix: &'static [&'static str],
     pub(super) rewrite_to: &'static [&'static str],
+    /// `AFTER_RUN_ONLY` in the first slot keeps the entire row out of before-run rewrites.
+    /// Flags after `BEFORE_RUN_ONLY_FLAGS` do not affect wrappers or the after-run view.
     pub(super) skip_if_flag_prefix: &'static [&'static str],
     pub(super) category: RewriteCategory,
     /// When true, skip rewriting if any argument after the prefix contains `=`.

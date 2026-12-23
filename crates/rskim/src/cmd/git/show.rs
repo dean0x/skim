@@ -600,6 +600,13 @@ fn run_git_show_raw(
         });
     }
 
+    if output.stdout.is_empty()
+        && !output.stderr.is_empty()
+        && exec::write_to_stderr(&super::shared::scrub_lines(&output.stderr))?
+            == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(ShowRawOutcome::PipeClosed);
+    }
     Ok(ShowRawOutcome::Success {
         stdout: output.stdout,
         duration: output.duration,
