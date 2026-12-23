@@ -414,6 +414,61 @@ fn hook_leaves_lint_subcommands_without_a_parser_as_typed() {
 }
 
 #[test]
+fn bare_wrapper_invokes_the_tool_without_arguments() {
+    let rig = Rig::new("");
+    let skim = common::skim_bin();
+    let source = include_str!("../src/cmd/registry.rs");
+    let names = Regex::new(r#"(?m)^    "([a-z0-9-]+)","#).unwrap();
+    let registry_list = |name| {
+        let list = source
+            .split_once(name)
+            .unwrap()
+            .1
+            .split_once("];\n")
+            .unwrap()
+            .0;
+        names
+            .captures_iter(list)
+            .map(|capture| capture.get(1).unwrap().as_str())
+            .collect::<Vec<_>>()
+    };
+    let known = registry_list("const KNOWN_SUBCOMMANDS:");
+    let meta = registry_list("const META_SUBCOMMANDS:");
+    assert!(known.len() > meta.len());
+    assert!(known.contains(&"yarn"));
+
+    let mut failures = Vec::new();
+    for tool in known.into_iter().filter(|tool| !meta.contains(tool)) {
+        let link = rig.wrappers.join(tool);
+        symlink(&skim, &link).unwrap();
+        if matches!(tool, "env" | "printenv") {
+            common::write_stub_script(
+                &rig.bin,
+                "printenv",
+                &format!("#!/bin/sh\n{RECORDER}printf 'GITHUB_TOKEN=fixture-only\\n'\n"),
+            );
+            let (calls, out) = rig.run(&link, &[]);
+            assert_eq!(calls, [["printenv"]]);
+            assert!(out.status.success() && !out.stdout.starts_with(b"skim "));
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("fixture-only"));
+            continue;
+        }
+        common::write_stub_script(
+            &rig.bin,
+            tool,
+            &format!("#!/bin/sh\n{RECORDER}printf 'sample\\n'\nexit 23\n"),
+        );
+        let (calls, out) = rig.run(&link, &[]);
+        if calls != [[tool]] || out.status.code() != Some(23) || out.stdout != b"sample\n" {
+            failures.push(format!("FAIL bare {tool}: {calls:?}, {out:?}"));
+        }
+    }
+    let (calls, out) = rig.run(&skim, &["yarn"]);
+    assert!(calls.is_empty() && out.status.success() && out.stdout.starts_with(b"skim yarn"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn wrapper_skip_flags_preserve_tool_streams() {
     let rig = Rig::new(STDERR_TEXT);
     let skim = common::skim_bin();

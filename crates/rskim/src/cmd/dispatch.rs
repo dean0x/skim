@@ -1028,8 +1028,8 @@ impl Surface {
 /// to enforce the control.  It must be consulted by:
 /// - `main.rs` D2b — the `stdout_should_serve_raw() || force_raw_requested(…)`
 ///   branch that execs `run_inherited_passthrough`.
-/// - `dispatch_inner` D3 — the help gate, which for these tools fires only on
-///   a help flag in the first argument (elsewhere it can be an option value).
+/// - `dispatch_inner` D3 — the gate for bare wrappers and help flags. These
+///   tools keep redaction unless the first argument is a help flag.
 /// - `dispatch_inner` D4 — the skip-flag gate that calls `run_raw_passthrough`.
 /// - `dispatch_inner` — the `SKIM_PASSTHROUGH=1` convergence gate, so the
 ///   escape hatch acts the same for both spellings.
@@ -1096,6 +1096,11 @@ fn dispatch_inner(
     // `rg -- --json` should not trip D4.  `args_before_separator` implements
     // this slice once for all three gates.
     if surface == Surface::Wrapper {
+        // A bare tool has its own default action. Skim help belongs to the
+        // explicit surface. Keep redaction enabled for bare env/printenv.
+        if args.is_empty() && !is_meta && !redaction_is_mandatory(subcommand) {
+            return Ok(run_inherited_passthrough(subcommand, args));
+        }
         let pre_sep = args_before_separator(args);
 
         // D3: universal help/version passthrough for non-meta tool wrappers.
