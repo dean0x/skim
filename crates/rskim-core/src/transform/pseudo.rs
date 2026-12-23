@@ -3491,10 +3491,7 @@ mod tests {
     // pseudo-walker scaling guards  (B2 / #494)
     // ========================================================================
     //
-    // pseudo is the PRODUCTION path: the cat/head/tail rewrite selects
-    // --mode=pseudo for regular code files (ADR-007), so this walker is the
-    // hottest agent-facing transform in the product. Every pre-existing perf
-    // guard in this workspace is PYTHON-minimal-only or GO-only, so a
+    // Every pre-existing perf guard in this workspace is PYTHON-minimal-only or GO-only, so a
     // TypeScript / C++ / Java / C# pseudo regression had no coverage at all.
     //
     // MEASURED SERIES (DEBUG build, this branch, best-of-3; the transform is

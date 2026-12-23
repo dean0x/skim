@@ -223,7 +223,7 @@ output. Seeing `skim ls` run in place of `ls` is expected behavior, not
 an error.
 `cat` of a code file is not rewritten: the output is the exact file.
 `cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.
-`head` and `tail` on code files become skim reads of the exact lines.
+`head` and `tail` on code files become skim reads with the same line limit.
 Seeing `skim` run in place of the original command is expected.
 Hook file rewrites select modes or line limits, so the default character bound does not apply.
 
@@ -809,7 +809,7 @@ mod tests {
         for fact in [
             "`cat` of a code file is not rewritten: the output is the exact file.",
             "`cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.",
-            "`head` and `tail` on code files become skim reads of the exact lines.",
+            "`head` and `tail` on code files become skim reads with the same line limit.",
         ] {
             assert!(content.contains(fact), "Guidance must say {fact:?}");
         }

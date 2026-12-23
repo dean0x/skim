@@ -960,7 +960,7 @@ mod tests {
             "env",
             "curl https://example.com",
             "git status",
-            "cat a.rs b.rs",
+            "cat a.d.ts b.d.ts",
             "cat notes.txt",
         ] {
             assert!(

@@ -2346,9 +2346,7 @@ mod tests {
     #[test]
     fn test_large_doc_blocks_sections_pseudo() {
         // Go's pseudo rules strip no node kinds and no keywords, so pseudo mode
-        // exercises the same comment classification as minimal. pseudo is the
-        // mode the cat/head/tail rewrite selects for regular code files
-        // (ADR-008), which makes it the production path for this predicate.
+        // exercises the same comment classification as minimal.
         let out = transform_go(LARGE_DOC_BLOCKS, false);
         assert!(out.contains("SECTIONHDR_MODULEHEADER"));
         assert!(!out.contains("SECTIONA_HEADERRUN"));
@@ -2673,10 +2671,8 @@ mod tests {
 
     #[test]
     fn test_go_pseudo_leading_comment_run_scaling_guard() {
-        // pseudo is the PRODUCTION path: the cat/head/tail rewrite selects
-        // --mode=pseudo for regular code files (ADR-008), so this is the mode an
-        // agent actually reads Go through. Go's pseudo rules strip no node kinds
-        // and no keywords, so this measures the comment walk almost in isolation.
+        // Go's pseudo rules strip no node kinds and no keywords, so this
+        // measures the comment walk almost in isolation.
         assert_no_cubic_regression(ParsedGo::run_pseudo, "pseudo");
 
         // A3 discrimination evidence at this 4× step: with a per-comment walk

@@ -1489,8 +1489,7 @@ mod tests {
     fn over_cap_file_degrades_to_passthrough_not_error() {
         let source = over_cap_python_source();
         // Minimal and Pseudo count EVERY AST node, so this bodyless source
-        // overflows the node cap in both — the reported scenario (the `head`
-        // rewrite uses `--mode=pseudo`). Both must degrade rather than erroring.
+        // overflows the node cap in both — the reported scenario. Both must degrade rather than erroring.
         // (Structure/Signatures/Types count body-replacements/signatures/type-
         // defs and reach the SAME dispatcher degrade-point on overflow; they are
         // not exercised here because triggering their caps needs a far larger,
@@ -1515,7 +1514,7 @@ mod tests {
 
     #[test]
     fn over_cap_file_with_max_lines_yields_a_window_not_whole_file() {
-        // The `head -N file` rewrite (`skim file --mode=pseudo --max-lines N`)
+        // `skim file --mode=pseudo --max-lines N`
         // must still yield a small window when the file overflows the cap —
         // never the entire 4500-line file.
         let source = over_cap_python_source();

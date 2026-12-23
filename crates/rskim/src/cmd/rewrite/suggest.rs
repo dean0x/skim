@@ -86,7 +86,7 @@ pub(super) fn print_help() {
     println!("File reads:");
     println!("  cat of a code file is not rewritten: the output is the exact file.");
     println!("  cat of declaration files (.d.ts, .pyi) becomes a structure view.");
-    println!("  head and tail become bounded reads of the exact lines.");
+    println!("  head and tail become reads with the same line limit, marker included.");
     println!();
     println!("Exit codes:");
     println!("  0  Rewrite found (or --suggest/--hook mode)");

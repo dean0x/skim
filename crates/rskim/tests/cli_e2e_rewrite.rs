@@ -3767,51 +3767,51 @@ fn cat_hook_payload(cmd: &str) -> String {
     .unwrap()
 }
 
-/// Guard 1a: `cat -A file.ts` — `-A` flag bails out (show-all, not content).
+/// Guard 1a: `cat -A file.d.ts` — `-A` flag bails out (show-all, not content).
 #[test]
 fn test_cat_guard_flag_show_all_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -A file.ts"))
+        .write_stdin(cat_hook_payload("cat -A file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1b: `cat -v file.ts` — `-v` flag bails out (show-nonprinting).
+/// Guard 1b: `cat -v file.d.ts` — `-v` flag bails out (show-nonprinting).
 #[test]
 fn test_cat_guard_flag_v_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -v file.ts"))
+        .write_stdin(cat_hook_payload("cat -v file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1c: `cat -e file.ts` — `-e` flag bails out (show-ends + nonprinting).
+/// Guard 1c: `cat -e file.d.ts` — `-e` flag bails out (show-ends + nonprinting).
 #[test]
 fn test_cat_guard_flag_e_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -e file.ts"))
+        .write_stdin(cat_hook_payload("cat -e file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1d: `cat -t file.ts` — `-t` flag bails out (show-tabs + nonprinting).
+/// Guard 1d: `cat -t file.d.ts` — `-t` flag bails out (show-tabs + nonprinting).
 #[test]
 fn test_cat_guard_flag_t_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -t file.ts"))
+        .write_stdin(cat_hook_payload("cat -t file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1e: `cat -n file.ts` — `-n` flag bails out (number all lines).
+/// Guard 1e: `cat -n file.d.ts` — `-n` flag bails out (number all lines).
 ///
 /// Skim does not reproduce line-number formatting; rewriting would change
 /// semantics.  This guard ensures the command is passed through unchanged.
@@ -3819,18 +3819,18 @@ fn test_cat_guard_flag_t_no_rewrite_in_hook_mode() {
 fn test_cat_guard_flag_n_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -n file.ts"))
+        .write_stdin(cat_hook_payload("cat -n file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1f: `cat -b file.ts` — `-b` flag bails out (number non-blank lines).
+/// Guard 1f: `cat -b file.d.ts` — `-b` flag bails out (number non-blank lines).
 #[test]
 fn test_cat_guard_flag_b_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -b file.ts"))
+        .write_stdin(cat_hook_payload("cat -b file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());

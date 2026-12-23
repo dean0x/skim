@@ -348,7 +348,7 @@ fn test_larger_file_pays_for_its_disclosure_and_stays_compressed() {
 ///
 /// | invocation | marker | charged bytes | verdict |
 /// |---|---|---|---|
-/// | `cat foo.ts` (origin `cat`) | 110 B | 26 + 110 = 136 >= 120 | RAW |
+/// | `cat foo.d.ts` (origin `cat`) | 110 B | 26 + 110 = 136 >= 120 | RAW |
 /// | `skim foo.ts --mode=structure` | 76 B | 26 + 76 = 102 < 120 | COMPRESSED |
 ///
 /// Margins are 16 B over on the origin side and 18 B under on the direct side;

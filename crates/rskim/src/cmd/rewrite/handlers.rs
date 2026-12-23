@@ -3,6 +3,7 @@
 //! These handlers are called when the declarative rule table doesn't match,
 //! because cat/head/tail require argument inspection (file extension checks).
 
+use super::engine::strip_env_vars;
 use super::types::{RewriteCategory, RewriteResult};
 
 /// The name [`try_rewrite_cat`] gives itself in `RewriteResult::matched_prefix`.
@@ -69,6 +70,20 @@ fn mode_for_files(files: &[&str]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether a segment is a `cat` that names a code file, so its raw output is the
+/// design and not a compression gap (#757). A redirect target is not a file it reads.
+pub(super) fn is_raw_code_cat(tokens: &[&str]) -> bool {
+    let command = &tokens[strip_env_vars(tokens)..];
+    command.first() == Some(&"cat")
+        && command
+            .iter()
+            .skip(1)
+            .take_while(|word| !word.starts_with(['<', '>']))
+            .any(|word| {
+                is_code_file(word) && !is_declaration_file(word) && !is_prose_or_data_file(word)
+            })
 }
 
 /// Rewrite `cat` command.

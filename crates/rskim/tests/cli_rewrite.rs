@@ -611,7 +611,7 @@ fn test_rewrite_cat_keeps_declaration_prose_and_data_reads() {
 #[test]
 fn test_rewrite_cat_line_numbers_rejected() {
     skim_cmd()
-        .args(["rewrite", "cat", "-n", "file.ts"])
+        .args(["rewrite", "cat", "-n", "file.d.ts"])
         .assert()
         .failure();
 }

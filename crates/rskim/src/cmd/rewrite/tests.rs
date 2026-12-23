@@ -1372,7 +1372,7 @@ fn test_classify_pipe_head_stays_unhandled() {
 /// - `git log | less` → exit 1 (no rewrite)             classify: Unhandled ✓
 /// - `ls | head` → exit 1 (no rewrite)                  classify: Unhandled ✓
 /// - `git status` → exit 0 (skim git status)             classify: Rewritten ✓
-/// - `cat file.rs` → exit 1 (no rewrite)                classify: Unhandled ✓
+/// - `cat file.rs` → exit 1 (no rewrite)                classify: RawByDesign ✓
 /// - `cat file.d.ts` → exit 0 (--mode=structure)        classify: Rewritten ✓
 ///
 /// RED for the first three shapes before fix; GREEN for all after.
@@ -1391,6 +1391,10 @@ fn test_classify_vs_engine_drift_guard() {
         "git status",
         "cat file.rs",
         "cat file.d.ts",
+        "cat file.rs | cat",
+        "cat file.rs && git status",
+        "git status; cat file.rs",
+        "cat file.rs; cat file.py",
     ];
 
     for shape in shapes {
