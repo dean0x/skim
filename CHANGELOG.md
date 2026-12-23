@@ -16,7 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If you set an agent to use `skim proxy`, remove that setting before you upgrade.
   Otherwise the agent still sends its requests to the old address.
 - Crush now asks as usual for commands that skim changes.
+- The hook leaves installs, in-place edits, and Git fetches, commits, and pushes as typed. Supported after-run views stay available.
+- The hook leaves commands as typed when the original launcher selects the program. Retained `npx` checks use the project's tool.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
+
+### Fixed
+
+- Skim keeps the typed package subcommand and the typed lint flags. It runs unparsed lint subcommands as typed.
+- Output on stderr reaches the reader when the tool produces no stdout and skim has no summary to show.
 
 ## [3.12.0] - 2026-12-23
 

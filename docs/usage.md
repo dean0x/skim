@@ -6,6 +6,16 @@
 skim [FILE|DIRECTORY] [OPTIONS]
 ```
 
+## Command wrapping
+
+The hook leaves commands that change files, packages or remote state as typed.
+For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
+It can still wrap `git status`, `eslint .` or `black --check src/`.
+
+Use an explicit `skim <tool>` command to request its output view.
+The before-run rule does not remove explicit commands or wrapper links.
+In Claude Code auto mode, a supported command can get an output view after it runs as typed.
+
 ## Arguments
 
 ### Input Types
