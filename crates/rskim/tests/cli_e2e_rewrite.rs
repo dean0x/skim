@@ -2330,12 +2330,12 @@ fn test_rewrite_gofmt_l() {
 }
 
 #[test]
-fn test_rewrite_gofmt_bare() {
+fn test_rewrite_gofmt_without_a_mode_is_as_typed() {
     skim_cmd()
         .args(["rewrite", "gofmt", "cmd/server.go"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("skim gofmt"));
+        .code(1)
+        .stdout(predicate::str::is_empty());
 }
 
 #[test]

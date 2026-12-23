@@ -531,9 +531,17 @@ fn formatters_run_the_typed_mode_and_output_flags_stay_before_the_separator() {
         &[
             &["gofmt", "a.go"],
             &["gofmt", "-s", "a.go"],
+            &["gofmt", "-r", "a -> b", "a.go"],
             &["rustfmt", "a.rs"],
+            &["rustfmt", "--edition", "2021", "a.rs"],
+            &["rustfmt", "--emit", "stdout", "a.rs"],
             &["prettier", "a.js"],
+            &["prettier", "--single-quote", "a.js"],
+            &["prettier", "--config", "c.json", "a.js"],
             &["black", "a.py"],
+            &["black", "--line-length", "100", "a.py"],
+            &["ruff", "format", "a.py"],
+            &["biome", "format", "a.js"],
             &["ruff", "generate-shell-completion", "zsh"],
             &["dprint", "lsp"],
         ],
@@ -570,7 +578,7 @@ fn bare_wrapper_keeps_the_view_of_a_report() {
         common::write_stub_script(
             &rig.bin,
             tool,
-            "#!/bin/sh\n/bin/cat \"$(dirname \"$0\")/report.txt\"\n",
+            "#!/bin/sh\n/bin/cat \"${0%/*}/report.txt\"\n",
         );
         let link = rig.wrappers.join(tool);
         symlink(&skim, &link).unwrap();
@@ -900,26 +908,17 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         "gh api -iXPOST route",
         "gh api -if x=y route",
         "gh api -iF x=y route",
-        "aws s3api get-object f",
         "aws s3api get-object-torrent f",
         "aws --region r s3api get-object f",
         "aws --unknown ec2 describe-instances",
         "npm audit --verbose fix",
         "cargo audit --verbose fix",
-        "curl -XDELETE https://example.com",
-        "curl -d a=1 https://example.com",
-        "curl -sO https://example.com/f",
-        "curl --data-raw a=1 https://example.com",
         "rubocop --auto-correct",
         "rubocop --init",
         "rubocop --out r.txt",
         "ruff check -o r.txt .",
         "eslint --suppress-all .",
         "jest --init",
-        "aws iot-data get-thing-shadow --thing-name t out.json",
-        "gofmt a.go",
-        "rustfmt a.rs",
-        "prettier a.js",
     ] {
         if !rig.before_run("claude-code", command).stdout.is_empty() {
             failures.push(format!("FAIL changed {command}"));
@@ -941,15 +940,185 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         "aws --no-cli-pager --no-paginate --region=r ec2 describe-instances",
         "npm audit -- fix",
         "cargo audit -- fix",
-        "aws logs get-log-events --log-group-name g --limit=5",
-        "curl -sSL https://example.com",
-        "gofmt -s -l .",
     ] {
         if rig.before_run("claude-code", command).stdout.is_empty() {
             failures.push(format!("FAIL did not change {command}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Assert which commands the before-run hook leaves as typed and which it changes.
+fn assert_hook_choice(as_typed: &[String], changed: &[&str]) {
+    let rig = Rig::new("");
+    for row in rows() {
+        rig.install_row(&row);
+    }
+    let left_alone = |command: &str| rig.before_run("claude-code", command).stdout.is_empty();
+    let failures: Vec<_> = as_typed
+        .iter()
+        .filter(|command| !left_alone(command))
+        .map(|command| format!("FAIL changed {command}"))
+        .chain(
+            changed
+                .iter()
+                .filter(|command| left_alone(command))
+                .map(|command| format!("FAIL did not change {command}")),
+        )
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn hook_leaves_curl_methods_data_and_file_output_as_typed() {
+    let methods = [
+        "-X DELETE",
+        "-XDELETE",
+        "-sX PUT",
+        "--request POST",
+        "--request=POST",
+        "--req POST",
+    ];
+    let data = [
+        "-d a=1",
+        "-da=1",
+        "-sd a=1",
+        "--data a=1",
+        "--data=a=1",
+        "--data-ascii a=1",
+        "--data-binary @f",
+        "--data-raw a=1",
+        "--data-urlencode a=1",
+        "--json {}",
+        "-F a=@f",
+        "--form a=@f",
+        "--form-string a=b",
+        "-T f",
+        "--upload-file f",
+        "-Q NOOP",
+        "--quote NOOP",
+        "--mail-from a@example.com",
+    ];
+    let files = [
+        "-o f",
+        "-of",
+        "-so f",
+        "--output f",
+        "--output-dir d",
+        "-O",
+        "-sO",
+        "-OJ",
+        "--remote-name",
+        "--remote-name-all",
+        "-D f",
+        "--dump-header f",
+        "-c f",
+        "--cookie-jar f",
+        "--etag-save f",
+        "--hsts f",
+        "--alt-svc f",
+        "--libcurl f",
+        "--stderr f",
+        "--trace f",
+        "--trace-ascii f",
+        "-K f",
+        "--config f",
+    ];
+    let commands: Vec<_> = methods
+        .iter()
+        .chain(&data)
+        .chain(&files)
+        .flat_map(|option| {
+            [
+                format!("curl {option} https://example.com/f"),
+                format!("curl https://example.com/f {option}"),
+            ]
+        })
+        .collect();
+    assert_hook_choice(
+        &commands,
+        &[
+            "curl https://example.com",
+            "curl -s https://example.com",
+            "curl -sSL https://example.com",
+            "curl --silent --fail --location https://example.com",
+            "curl -H Accept:text/plain https://example.com",
+        ],
+    );
+}
+
+#[test]
+fn hook_leaves_aws_reads_that_write_a_file_as_typed() {
+    let reads = [
+        "s3api get-object --bucket b --key k",
+        "s3api get-object --bucket=b --key=k",
+        "s3api get-object-torrent --bucket b --key k",
+        "iot-data get-thing-shadow --thing-name t",
+        "glacier get-job-output --account-id - --vault-name v --job-id j",
+        "apigateway get-export --rest-api-id r --stage-name s --export-type swagger",
+        "kinesis-video-media get-media --stream-name s --start-selector StartSelectorType=NOW",
+    ];
+    let commands: Vec<_> = ["", "--region r ", "--no-cli-pager --profile=p "]
+        .iter()
+        .flat_map(|globals| {
+            reads.iter().flat_map(move |read| {
+                let (service, options) = read.split_once(" --").unwrap();
+                [
+                    format!("aws {globals}{read} out.bin"),
+                    format!("aws {globals}{read} --no-verify-ssl out.bin"),
+                    format!("aws {globals}{read} --debug out.bin"),
+                    format!("aws {globals}{service} out.bin --{options}"),
+                ]
+            })
+        })
+        .collect();
+    assert_hook_choice(
+        &commands,
+        &[
+            "aws logs get-log-events --log-group-name g --limit=5",
+            "aws iam get-user",
+            "aws iam get-user --user-name u --no-verify-ssl",
+            "aws ec2 describe-instances --instance-ids i-1 i-2",
+        ],
+    );
+}
+
+#[test]
+fn hook_changes_a_formatter_only_with_a_typed_check_mode() {
+    let commands = [
+        "gofmt a.go",
+        "gofmt -s a.go",
+        "gofmt -w a.go",
+        "rustfmt a.rs",
+        "rustfmt --edition 2021 a.rs",
+        "rustfmt --emit stdout a.rs",
+        "prettier a.js",
+        "prettier --single-quote a.js",
+        "prettier --write a.js",
+        "npx prettier a.js",
+        "black a.py",
+        "black --line-length 100 a.py",
+        "ruff format a.py",
+        "biome format --write a.js",
+        "dprint fmt",
+        "cargo fmt",
+        "cargo fmt --check",
+    ]
+    .map(str::to_string);
+    assert_hook_choice(
+        &commands,
+        &[
+            "gofmt -l .",
+            "gofmt -s -l .",
+            "gofmt -d a.go",
+            "rustfmt --check a.rs",
+            "prettier --check a.js",
+            "black --check a.py",
+            "ruff format --check a.py",
+            "biome format a.js",
+            "dprint check",
+        ],
+    );
 }
 
 #[test]

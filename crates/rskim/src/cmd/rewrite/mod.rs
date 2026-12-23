@@ -147,9 +147,8 @@ pub(crate) fn classify_command(command: &str) -> CommandClassification {
 ///
 /// # Usage
 ///
-/// Call from D4, D5, and the rewrite engine's `require_flag` check.  Do **not**
-/// replace `skip_if_flag_prefix` matching with this function — that comparison
-/// already uses `starts_with` for prefix matching, not equality.
+/// Call from D4, D5, and the rewrite engine's `require_flag` check. The engine's
+/// `skip_if_flag_prefix` check also accepts `flag=value` for a short flag.
 pub(crate) fn arg_matches_flag(arg: &str, flag: &str) -> bool {
     arg == flag
         || (flag.starts_with("--")

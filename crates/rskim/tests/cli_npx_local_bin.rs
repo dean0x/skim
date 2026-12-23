@@ -648,7 +648,10 @@ mod via_npx {
     const HOOK_RULES: &[(&str, &str)] = &[
         ("npx tsc --noEmit", "skim tsc --via-npx --noEmit"),
         ("npx eslint src", "skim eslint --via-npx src"),
-        ("npx prettier --check src", "skim prettier --via-npx src"),
+        (
+            "npx prettier --check src",
+            "skim prettier --check --via-npx src",
+        ),
         ("npx biome check src", "skim biome check --via-npx src"),
         ("npx biome format src", "skim biome format --via-npx src"),
         ("npx biome lint src", "skim biome lint --via-npx src"),

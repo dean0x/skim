@@ -1500,9 +1500,8 @@ mod tests {
         assert_eq!(taken("prettier", &["--write", "--via-npx", "src"]), None);
         assert_eq!(taken("prettier", &["-w", "--via-npx", "src"]), None);
         assert_eq!(
-            taken("prettier", &["--via-npx", "src"]),
-            Some((NpxTool::Prettier, sv(&["src"]))),
-            "`npx prettier --check src` rewrites to `skim prettier`, no tail"
+            taken("prettier", &["--check", "--via-npx", "src"]),
+            Some((NpxTool::Prettier, sv(&["--check", "src"])))
         );
         for word in ["check", "format", "lint"] {
             assert_eq!(
@@ -1524,7 +1523,8 @@ mod tests {
         assert_eq!(taken("eslint", &["--format", "json", "--via-npx"]), None);
         assert_eq!(taken("tsc", &["--", "--via-npx"]), None);
         assert_eq!(taken("prettier", &["--write", "src", "--via-npx"]), None);
-        assert_eq!(taken("prettier", &["--check", "--via-npx"]), None);
+        assert_eq!(taken("prettier", &["--via-npx", "src"]), None);
+        assert_eq!(taken("prettier", &["--check", "src", "--via-npx"]), None);
         assert_eq!(taken("biome", &["check", "src", "--via-npx"]), None);
         assert_eq!(
             taken("biome", &["format", "--write", "--via-npx"]),

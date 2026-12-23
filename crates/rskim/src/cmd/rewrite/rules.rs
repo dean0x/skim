@@ -1742,7 +1742,7 @@ pub(crate) fn npx_local_tool(prefix: &[&str]) -> Option<NpxTool> {
 
 /// Every form `--via-npx` can follow for `tool`: the `rewrite_to` words after
 /// `["skim", <tool>]` of each of the tool's [`NPX_LOCAL_BIN_RULES`], longest
-/// first. `prettier` gives `[]`; `biome` gives
+/// first. `prettier` gives `["--check"]`; `biome` gives
 /// `["check"]`, `["format"]`, `["lint"]` and `[]`.
 ///
 /// Derived from the rules, so the engine's insertion point and dispatch's

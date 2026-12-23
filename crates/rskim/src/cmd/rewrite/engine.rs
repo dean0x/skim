@@ -334,8 +334,7 @@ fn aws_reads_only(tail: &[&str]) -> bool {
             return match (arg, verb) {
                 ("s3", "ls") => true,
                 (_, verb) if verb.starts_with("get-") => {
-                    verb.len() > "get-".len()
-                        && !has_positional(&tail[tail.len() - args.len()..], SWITCHES)
+                    verb.len() > "get-".len() && !has_positional(&tail[tail.len() - args.len()..])
                 }
                 _ => ["describe-", "list-"]
                     .iter()
@@ -358,35 +357,52 @@ fn aws_reads_only(tail: &[&str]) -> bool {
 }
 
 /// Whether a word is neither an option nor the first value of an option.
-fn has_positional(args: &[&str], switches: &[&str]) -> bool {
-    let takes_value = |arg: &str| arg.starts_with('-') && !arg.contains('=');
+/// An AWS switch is `--debug` or starts with `--no-`; it takes no value.
+fn has_positional(args: &[&str]) -> bool {
+    let takes_value = |arg: &str| {
+        arg.starts_with('-') && !arg.contains('=') && !arg.starts_with("--no-") && arg != "--debug"
+    };
     args.iter().enumerate().any(|(index, arg)| {
         !arg.starts_with('-')
-            && !index.checked_sub(1).is_some_and(|before| {
-                takes_value(args[before]) && !switches.contains(&args[before])
-            })
+            && !index
+                .checked_sub(1)
+                .is_some_and(|before| takes_value(args[before]))
     })
 }
 
 /// Decline a `curl` command that sends data, selects a method or writes a file.
 /// The value of a short option can be in the same word (`-XDELETE`), so any
-/// such letter in a short word counts. An error costs only compression.
+/// such letter in a short word counts. A long option counts with each suffix
+/// (`--data-raw`) and as the short form that curl accepts (`--req`).
+/// An error costs only compression.
 fn curl_reads_only(tail: &[&str]) -> bool {
     const LONG: &[&str] = &[
+        "--alt-svc",
         "--config",
         "--cookie-jar",
         "--data",
         "--dump-header",
+        "--etag-save",
         "--form",
+        "--hsts",
         "--json",
+        "--libcurl",
+        "--mail",
         "--output",
+        "--postquote",
+        "--prequote",
         "--quote",
         "--remote-name",
         "--request",
+        "--ssl-sessions",
+        "--stderr",
+        "--trace",
         "--upload-file",
     ];
     !tail.iter().any(|arg| match arg.strip_prefix("--") {
-        Some(_) => LONG.iter().any(|flag| arg.starts_with(flag)),
+        Some(_) => LONG
+            .iter()
+            .any(|flag| arg.starts_with(flag) || flag.starts_with(arg)),
         None => arg.strip_prefix('-').is_some_and(|short| {
             short.contains(['c', 'd', 'D', 'F', 'J', 'K', 'o', 'O', 'Q', 'T', 'X'])
         }),
@@ -1065,10 +1081,12 @@ mod tests {
     ///
     /// This exercises the real engine path rather than a local copy of the
     /// closure, so it will catch regressions in `try_table_match` directly.
+    /// `curl` is not in the sweep: `-ox` is its spelling of `-o x`.
     #[test]
     fn test_strict_skip_no_false_prefix_collisions() {
         for rule in super::super::rules::all_rules()
             .filter(|rule| rule.skip_if_flag_prefix.first() != Some(&AFTER_RUN_ONLY))
+            .filter(|rule| rule.prefix != ["curl"])
         {
             for &skip in rule
                 .skip_if_flag_prefix
@@ -1081,6 +1099,7 @@ mod tests {
                 let mut tokens: Vec<&str> = rule.prefix.to_vec();
                 match rule.prefix {
                     ["aws"] => tokens.extend(["s3", "ls"]),
+                    ["gofmt"] => tokens.push("-l"),
                     ["biome"] | ["npx", "biome"] => tokens.push("ci"),
                     _ => {}
                 }
@@ -1460,7 +1479,7 @@ mod tests {
             (
                 vec!["npx", "prettier", "--check", "src/"],
                 NpxTool::Prettier,
-                "skim prettier --via-npx src/",
+                "skim prettier --check --via-npx src/",
             ),
             (
                 vec!["npx", "biome", "check", "."],

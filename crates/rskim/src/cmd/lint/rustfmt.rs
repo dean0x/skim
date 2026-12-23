@@ -7,16 +7,8 @@
 //! - **Tier 2 (Degraded)**: Regex on unified diff `--- <path>` headers
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 //!
-//! # AD-LINT-20 (2026-04-15) — check/format split for rustfmt
-//! # AD-LINT-26 (2026-04-15) — safe default: check mode unless --format/-f is explicit
-//!
-//! `rustfmt --check` (or `cargo fmt --check`) produces diff output for files
-//! that need reformatting (existing behaviour, `run_check`).
-//!
-//! Bare `rustfmt` / `cargo fmt` rewrites files and produces minimal or no output
-//! on success. These are handled by `run_format`, which is active ONLY when the
-//! user passes `--format` or `-f`. All other invocations (including bare args with
-//! no flags) default to check mode to prevent accidental file rewrites.
+//! Only `rustfmt --check` has a view. Without `--check`, the typed command runs
+//! with its own output, because `rustfmt a.rs` rewrites the file (#762).
 
 use std::sync::LazyLock;
 
