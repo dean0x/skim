@@ -16,9 +16,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "golangci-lint",
@@ -63,7 +64,7 @@ pub(crate) fn run(
     if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
         return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
     }
-    run_tool(CONFIG, args, ctx, prepare_args, parse_impl)
+    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
 /// Ensure "run" subcommand is present and inject `--out-format json`.

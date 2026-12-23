@@ -23,9 +23,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "ruff",
@@ -102,7 +103,7 @@ fn run_check(
         .skip(if starts_with_check { 1 } else { 0 })
         .cloned()
         .collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -155,7 +156,7 @@ fn run_format(
     // file args remain (e.g., `cat output.txt | skim ruff format`).
     // `prepare_format_args` re-injects "format" for binary execution.
     let remaining: Vec<String> = args.iter().skip(1).cloned().collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,
@@ -167,7 +168,7 @@ fn run_format(
 /// Re-inject the `format` subcommand stripped by `run_format`.
 ///
 /// When `ruff format` is executed as a binary, `format` must be the first
-/// argument. We strip it before `run_tool` to allow stdin detection, then
+/// argument. We strip it before `run_linter` to allow stdin detection, then
 /// restore it here.
 fn prepare_format_args(cmd_args: &mut Vec<String>) {
     if cmd_args.first().is_none_or(|a| a != "format") {

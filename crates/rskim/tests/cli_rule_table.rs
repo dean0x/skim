@@ -469,6 +469,85 @@ fn bare_wrapper_invokes_the_tool_without_arguments() {
 }
 
 #[test]
+fn failed_lint_tools_keep_status_and_diagnostics() {
+    let rig = Rig::new("");
+    let skim = common::skim_bin();
+    let cases = [
+        ("biome", "check", "unrecognized diagnostic"),
+        ("black", "--check", "unrecognized diagnostic"),
+        ("dprint", "check", "unrecognized diagnostic"),
+        ("eslint", "", "unrecognized diagnostic"),
+        ("gofmt", "-l", "unrecognized diagnostic"),
+        ("golangci-lint", "run", "unrecognized diagnostic"),
+        ("mypy", "", "unrecognized diagnostic"),
+        ("oxlint", "", "unrecognized diagnostic"),
+        ("prettier", "--check", "unrecognized diagnostic"),
+        ("rubocop", "", "unrecognized diagnostic"),
+        ("ruff", "check", "unrecognized diagnostic"),
+        ("rustfmt", "--check", "Diff in unrecognized header"),
+        ("swiftlint", "", "unrecognized diagnostic"),
+    ];
+    let lint_source = include_str!("../src/cmd/lint/mod.rs");
+    let registry = lint_source.split_once("const KNOWN_LINTERS:").unwrap().1;
+    let registry = registry.split_once("];\n").unwrap().0;
+    let known: Vec<_> = registry
+        .lines()
+        .filter_map(|line| line.split('"').nth(1))
+        .collect();
+    assert_eq!(known, cases.map(|(tool, _, _)| tool));
+
+    let mut failures = Vec::new();
+    for (tool, mode, diagnostic) in
+        cases
+            .into_iter()
+            .chain([("dprint", "fmt", "Formatted 3 files")])
+    {
+        common::write_stub_script(
+            &rig.bin,
+            tool,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' '{diagnostic}' 'more diagnostic text from the tool'\nexit 1\n"
+            ),
+        );
+        let mut words = vec![tool];
+        words.extend(mode.split_ascii_whitespace());
+        words.push("input");
+        let (_, output) = rig.run(&skim, &words);
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if output.status.code() != Some(1)
+            || combined.contains(" OK")
+            || !combined.contains(diagnostic)
+        {
+            failures.push(format!("FAIL {tool} {mode}: {output:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn pytest_preserves_child_exit_codes() {
+    let rig = Rig::new("");
+    let skim = common::skim_bin();
+    common::write_stub_script(
+        &rig.bin,
+        "pytest",
+        "#!/bin/sh\nprintf 'pytest diagnostic\\n' >&2\nexit \"$1\"\n",
+    );
+    let mut failures = Vec::new();
+    for (code, arg) in (1..=5).zip(["1", "2", "3", "4", "5"]) {
+        let (_, output) = rig.run(&skim, &["pytest", arg]);
+        if output.status.code() != Some(code) {
+            failures.push(format!("FAIL pytest code {code}: {output:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn wrapper_skip_flags_preserve_tool_streams() {
     let rig = Rig::new(STDERR_TEXT);
     let skim = common::skim_bin();

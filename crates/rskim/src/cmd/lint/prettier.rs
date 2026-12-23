@@ -23,9 +23,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "prettier",
@@ -90,7 +91,7 @@ fn run_check(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
+    run_linter(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
 }
 
 /// Flags this handler injects in check mode when absent from user args.
@@ -147,7 +148,7 @@ fn run_format(
         .filter(|a| a.as_str() != "--write" && a.as_str() != "-w")
         .cloned()
         .collect();
-    run_tool(
+    run_linter(
         CONFIG,
         &remaining,
         ctx,

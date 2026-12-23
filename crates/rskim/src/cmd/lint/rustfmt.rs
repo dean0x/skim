@@ -27,9 +27,10 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
+use super::run_linter;
 use super::{combine_stdout_stderr, group_issues};
 use crate::analytics::CommandType;
-use crate::cmd::{ToolRunConfig, run_tool};
+use crate::cmd::ToolRunConfig;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "rustfmt",
@@ -48,7 +49,7 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 };
 
 static RE_RUSTFMT_DIFF_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Diff in (.+) at line (\d+):").unwrap());
+    LazyLock::new(|| Regex::new(r"^Diff in (.+)(?: at line |:)(\d+):$").unwrap());
 
 static RE_RUSTFMT_UNIFIED_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^--- (.+)").unwrap());
@@ -92,7 +93,7 @@ fn run_check(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
+    run_linter(CONFIG, args, ctx, prepare_check_args, parse_check_impl)
 }
 
 /// Flags this handler injects in check mode when absent from user args.
@@ -141,7 +142,7 @@ fn run_format(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_tool(CONFIG, args, ctx, prepare_format_args, parse_format_impl)
+    run_linter(CONFIG, args, ctx, prepare_format_args, parse_format_impl)
 }
 
 /// Pass args through unchanged for format mode — no `--check` injection.
@@ -174,7 +175,7 @@ fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 // Tier 1: diff-header parsing (check mode)
 // ============================================================================
 
-/// Parse rustfmt `--check` output by scanning `Diff in <path> at line <N>:` headers.
+/// Parse `rustfmt --check` headers in `PATH:LINE:` or `PATH at line LINE:` form.
 ///
 /// # AD-LINT-17 (2026-04-11) — line-number inclusion in rustfmt location messages
 ///
@@ -324,6 +325,14 @@ mod tests {
             loc.contains("15"),
             "Location must contain line number: {loc}"
         );
+    }
+
+    #[test]
+    fn test_rustfmt_parses_colon_delimited_diff_header() {
+        let result = try_parse_structured("Diff in /path/to/src/main.rs:17:\n-old\n+new\n")
+            .expect("must parse diff header");
+        assert_eq!(result.warnings, 1);
+        assert_eq!(result.groups[0].locations, ["/path/to/src/main.rs:17"]);
     }
 
     #[test]

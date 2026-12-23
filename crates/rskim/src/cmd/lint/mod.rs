@@ -21,8 +21,31 @@ pub(crate) mod swiftlint;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use super::extract_show_stats;
+use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
+use crate::output::ParseResult;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity};
+use crate::runner::CommandOutput;
+
+/// A lint result with no issues cannot explain a failed check or format run.
+/// Keep the tool's diagnostics in place of the success summary.
+fn run_linter(
+    config: ToolRunConfig<'_>,
+    args: &[String],
+    ctx: &RunContext,
+    prepare_args: impl FnOnce(&mut Vec<String>),
+    parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
+) -> anyhow::Result<ExitCode> {
+    run_tool(config, args, ctx, prepare_args, |output| {
+        let result = parse(output);
+        if output.exit_code.is_some_and(|code| code != 0)
+            && matches!(&result, ParseResult::Full(lint) | ParseResult::Degraded(lint, _)
+                if lint.errors == 0 && lint.warnings == 0)
+        {
+            return ParseResult::Passthrough(combine_stdout_stderr(output).into_owned());
+        }
+        result
+    })
+}
 
 /// Known linters that the lint handler can dispatch to.
 pub(crate) const KNOWN_LINTERS: &[&str] = &[
