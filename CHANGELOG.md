@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.13.0] - 2026-12-23
+
+Commands such as `git push`, `npm install` and `cargo fmt` now run exactly as you typed them. The rewrite hook does not change them. When an agent runs `cat` on a code file, it gets the exact file.
+
+**Read this before you upgrade:**
+
+- **`skim proxy` is not in the prebuilt binaries.** If you set an agent to use `skim proxy`, remove that setting before you upgrade.
+  Otherwise the agent still sends its requests to the old address.
+  Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
+- **`skim rustfmt FILE` now changes the file**, as `rustfmt FILE` does. Before, skim added `--check`, and the file did not change.
+  To check only, type `skim rustfmt --check FILE`.
+
 ### Changed
 
 - When an agent runs `cat` on a code file, it now gets the exact bytes of the file (#757).
@@ -22,17 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy. The release binaries are smaller.
   `skim proxy` exits with code `1` and reports `'proxy' requires a build with --features proxy`.
   Shell completions do not list `proxy`. `skim log` works as before.
-  Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
-  If you set an agent to use `skim proxy`, remove that setting before you upgrade.
-  Otherwise the agent still sends its requests to the old address.
 - Crush now asks as usual for commands that skim changes.
 - The hook leaves installs, in-place edits, `git commit`, `git push`, `git fetch`, `terraform apply` and `docker build` as typed.
 - The hook also leaves `wget` and write calls to `gh api` and `aws` as typed.
 - The hook leaves `curl` as typed when the command selects a method, sends data or writes a file, for example `-X DELETE`, `-d` and `-o`.
 - The hook leaves `aws` commands that write the result to a file as typed, for example `aws s3api get-object`.
   Before, skim added `--output json` to them.
-- `skim rustfmt FILE` now formats the file, as `rustfmt FILE` does. Before, skim added `--check`, and the file did not change.
-  To check only, type `skim rustfmt --check FILE`.
 - The hook leaves commands as typed when the original launcher selects the program. Supported `npx` checks use the project's tool.
 - Supported commands can still get an after-run view.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
