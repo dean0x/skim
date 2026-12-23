@@ -267,6 +267,72 @@ fn an_unreadable_git_index_fails_with_no_partial_universe() {
     assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
 }
 
+#[test]
+fn a_git_index_shorter_than_its_checksum_fails_with_no_partial_universe() {
+    for content in [&b""[..], b"DIRC"] {
+        let repo = Repo::new();
+        repo.track("a.rs", b"fn a() {}\n");
+        fs::write(repo.root.join(".git/index"), content).unwrap();
+
+        let err = list_universe(&repo.root).unwrap_err();
+
+        assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
+        assert_eq!(err.to_string().lines().count(), 1, "{err}");
+    }
+}
+
+#[test]
+fn a_split_index_without_its_shared_part_fails_with_no_partial_universe() {
+    let repo = Repo::new();
+    repo.track(".hidden.rs", b"fn a() {}\n");
+    git(&repo.root, &["update-index", "--split-index"]);
+    assert_eq!(names(&list_universe(&repo.root).unwrap()), [".hidden.rs"]);
+
+    let git_dir = repo.root.join(".git");
+    let shared: Vec<PathBuf> = fs::read_dir(&git_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("sharedindex."))
+        })
+        .collect();
+    assert_eq!(shared.len(), 1, "{shared:?}");
+    fs::remove_file(&shared[0]).unwrap();
+
+    let err = list_universe(&repo.root).unwrap_err();
+
+    assert!(matches!(err, UniverseError::GitIndex { .. }), "{err:?}");
+}
+
+/// The root user owns `/usr`, so gix trusts a repository with that worktree
+/// less. The paths alone need more than 16 MiB.
+#[cfg(unix)]
+#[test]
+fn a_large_index_is_read_when_another_user_owns_the_worktree() {
+    const ENTRIES: usize = 5_000;
+    let repo = Repo::new();
+    repo.track("a.rs", b"fn a() {}\n");
+    let folder = "folder-name/".repeat(300);
+    let entries: String = (0..ENTRIES)
+        .map(|i| format!("100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\t{folder}{i}.rs\n"))
+        .collect();
+    let list = repo.root.join(".git/entries");
+    fs::write(&list, entries).unwrap();
+    let out = Command::new("git")
+        .args(["update-index", "--index-info"])
+        .current_dir(&repo.root)
+        .stdin(fs::File::open(&list).unwrap())
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "{out:?}");
+    git(&repo.root, &["config", "core.worktree", "/usr"]);
+
+    let tracked = tracked_entries(&repo.root).unwrap();
+
+    assert_eq!(tracked.len(), ENTRIES + 1);
+}
+
 /// A repository with a tracked hidden file below `sub`, and `sub` as the root.
 fn repo_with_hidden_file_below_sub() -> (Repo, PathBuf) {
     let repo = Repo::new();
@@ -617,4 +683,46 @@ fn a_tracked_env_file_is_read_under_the_default_policy() {
         .find(|c| c.rel == Path::new(".env"))
         .unwrap();
     assert_eq!(containment.read(env), Read::Text("TOKEN=abc\n".to_string()));
+}
+
+// ============================================================================
+// The first listed file of a folder
+// ============================================================================
+
+#[test]
+fn first_listed_finds_a_file_exactly_where_the_listing_has_one() {
+    let repo = Repo::new();
+    repo.write(".gitignore", b"build/\n");
+    repo.track("src/main.rs", b"fn main() {}\n");
+    repo.track(".github/ci.yml", b"on: push\n");
+    repo.track("build/kept.txt", b"tracked\n");
+    repo.track("gone/old.rs", b"old\n");
+    fs::remove_file(repo.root.join("gone/old.rs")).unwrap();
+    repo.write("build/deep/out.txt", b"ignored\n");
+    repo.write("new/deep/a.rs", b"fn a() {}\n");
+    repo.write(".cache/x.txt", b"hidden\n");
+    fs::create_dir(repo.root.join("empty")).unwrap();
+
+    let rules = RootRules::from_env();
+    let first = |below: &str| first_listed(&repo.root, Path::new(below), &rules);
+    for (below, want) in [
+        ("src", Some("src/main.rs")),
+        ("src/main.rs", Some("src/main.rs")),
+        (".github", Some(".github/ci.yml")),
+        ("build", Some("build/kept.txt")),
+        ("new", Some("new/deep/a.rs")),
+        // Not listed: ignored, hidden, empty, deleted, or only a name prefix.
+        ("build/deep", None),
+        (".cache", None),
+        ("empty", None),
+        ("gone", None),
+        ("sr", None),
+    ] {
+        assert_eq!(first(below), want.map(PathBuf::from), "{below}");
+    }
+    assert!(first("").is_some());
+
+    // A folder of the repository as the root.
+    let nested = first_listed(&repo.root.join("new"), Path::new("deep"), &rules);
+    assert_eq!(nested, Some(PathBuf::from("deep/a.rs")));
 }

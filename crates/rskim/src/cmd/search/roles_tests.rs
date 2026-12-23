@@ -24,9 +24,15 @@ use crate::cmd::test_utils::{blank_rust_source, names_assignment_variant, rust_s
 
 use super::{
     CallShape, CallSite, CallSites, Holder, Labelling, Labels, Parts, Role, Unlabelled,
-    below_import, declaration_keywords, has_declaration_keyword, is_callee, is_identifier,
+    declaration_keywords, has_declaration_keyword, is_callee, is_identifier, is_import_node,
     is_macro_argument_callee, is_partial, node_at,
 };
+
+fn below_import(node: tree_sitter::Node<'_>, lang: Language) -> bool {
+    std::iter::successors(Some(node), |node| node.parent())
+        .take(super::MAX_IMPORT_HOPS)
+        .any(|node| is_import_node(node, lang))
+}
 
 #[test]
 fn called_names_keep_every_callee_shape_whose_name_holds_a_word() {
@@ -546,7 +552,28 @@ function work() {
   inner;
 }
 // fetchAll
+function localValues() {
+  const helper = () => {
+    if (ready) {
+      const nestedHelper = function* () { fetchAll(); };
+      nestedHelper();
+    }
+  };
+  const number = 1;
+  const callback = useCallback(() => {});
+  let assigned; assigned = () => {};
+  const { objectBinding } = () => {};
+  const [arrayBinding] = () => {};
+  const parens = (() => {});
+  const cast = (() => {}) as Id;
+  const checked = (() => {}) satisfies Id;
+  const asserted = (() => {})!;
+  helper();
+}
 ";
+
+/// TSX does not accept angle-bracket type assertions.
+const TYPESCRIPT_TYPE_ASSERTION: &str = "function outer() { const cast = <T>(() => {}); }\n";
 
 /// Parsed with the TSX grammar only: the plain TypeScript grammar reads JSX as
 /// a type assertion, so the declarations after it would be lost.
@@ -576,6 +603,21 @@ export function save() {
 }
 // load
 const text = \"load\";
+function localValues() {
+  const helper = () => {
+    if (ready) {
+      const nestedHelper = function () { load(); };
+      nestedHelper();
+    }
+  };
+  const number = 1;
+  const callback = useCallback(() => {});
+  let assigned; assigned = () => {};
+  const { objectBinding } = () => {};
+  const [arrayBinding] = () => {};
+  const parens = (() => {});
+  helper();
+}
 ";
 
 const GO: &str = "\
@@ -649,6 +691,13 @@ fn fixtures() -> Vec<Fixture> {
             JAVASCRIPT,
         ),
         fixture("go", OracleLang::Go, Language::Go, "go", GO),
+        fixture(
+            "ts-assertion",
+            OracleLang::TypeScript,
+            Language::TypeScript,
+            "ts",
+            TYPESCRIPT_TYPE_ASSERTION,
+        ),
     ]
 }
 
@@ -766,6 +815,7 @@ fn impact_omits_a_call_at_a_declaration_name_range() {
         first_row: 0,
         last_row: 0,
         container: None,
+        scope: None,
     });
     let CallSites::Complete {
         sites,
@@ -992,6 +1042,109 @@ fn graph_call_sites_match_per_identifier_search_rules() {
     assert!(saw_import_call, "fixture has no call below an import");
 }
 
+fn check_holders(labels: &Labels, last: usize, fixture: &str) {
+    let Parts::Code { decls, .. } = &labels.parts else {
+        panic!("expected a code fixture");
+    };
+    for byte in (0..=last).chain([usize::MAX]) {
+        let expected = rskim_core::enclosing_declaration(decls, byte).map(|decl| Holder {
+            name: decl.name.clone(),
+            first_line: super::row_to_line(decl.first_row),
+            last_line: super::row_to_line(decl.last_row),
+        });
+        assert_eq!(labels.holder(byte), expected, "{fixture}:{byte}");
+    }
+}
+
+#[test]
+fn holder_lookup_matches_the_reference_at_each_byte() {
+    let cases = fixtures()
+        .into_iter()
+        .map(|f| (f.lang, f.ext, f.source))
+        .chain(GRAPH_FIXTURES.iter().map(|f| (f.lang, f.ext, f.source)))
+        .chain([(
+            Language::TypeScript,
+            "ts",
+            "// π\nfunction outer() { const local = () => { function iç() {} }; function nested() {} }function adjacent() {}\n\nfunction afterGap() {}",
+        )]);
+    for (lang, ext, source) in cases {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        check_holders(&labels, source.len() + 1, ext);
+    }
+}
+
+#[test]
+fn holder_lookup_uses_source_order_at_equal_boundaries() {
+    let mut labels = Labels::new("function sample() {}", Language::JavaScript, "js").unwrap();
+    let Parts::Code { decls, .. } = &mut labels.parts else {
+        panic!("expected a code fixture");
+    };
+    let template = decls[0].clone();
+    *decls = [3..12, 3..9, 3..9, 7..9, 8..8, 9..12, 12..14, 16..18]
+        .into_iter()
+        .enumerate()
+        .map(|(i, byte_range)| rskim_core::Declaration {
+            name: format!("holder{i}"),
+            byte_range,
+            ..template.clone()
+        })
+        .collect();
+    check_holders(&labels, 20, "equal boundaries");
+}
+
+#[test]
+fn holder_index_work_is_per_file() {
+    let work = || super::HOLDER_WORK.with(std::cell::Cell::get);
+    let n = 12;
+    for count in [n, 2 * n] {
+        let initial = work();
+        let source: String = (0..count)
+            .map(|i| {
+                format!(
+                    "function outer{i}() {{\n  const local = () => {{}};\n  local();\n}}\nlocal;\n"
+                )
+            })
+            .collect();
+        let labels = Labels::new(&source, Language::TypeScript, "ts").unwrap();
+        let Parts::Code { decls, .. } = &labels.parts else {
+            panic!("expected a code fixture");
+        };
+        let declarations = decls.len();
+        assert_eq!(declarations, 2 * count);
+        assert_eq!(work(), initial, "build must wait for the first lookup");
+        let labelling = Labelling::Labelled(labels);
+        // A declaration contributes at most two segment boundaries.
+        let max_steps = (2 * declarations).ilog2() as usize + 2;
+        let mut lines = 0;
+        for (start, line) in source.split_inclusive('\n').scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        }) {
+            let Some(column) = line.find("local") else {
+                continue;
+            };
+            let before = work();
+            let range = column..column + "local".len();
+            let hit = labelling.classify_line(line, start, std::iter::once(range), true);
+            assert!(hit.is_some());
+            let after = work();
+            assert_eq!(after.0 - initial.0, 1, "one holder index build per file");
+            assert_eq!(
+                after.1 - initial.1,
+                declarations,
+                "one visit per declaration"
+            );
+            assert!(
+                (1..=max_steps).contains(&(after.2 - before.2)),
+                "lookup step bound"
+            );
+            lines += 1;
+        }
+        assert_eq!(lines, 3 * count);
+    }
+}
+
 #[test]
 fn graph_calls_count_long_names_without_spending_call_slots() {
     let long = "x".repeat(super::super::scan::MAX_NAME_BYTES + 1);
@@ -1006,6 +1159,169 @@ fn graph_calls_count_long_names_without_spending_call_slots() {
     assert_eq!(long_names, 2);
     assert_eq!(sites.len(), 1);
     assert_eq!(&source[sites[0].name.clone()], "ping");
+}
+
+#[test]
+fn import_labels_match_the_reference() {
+    let cases = fixtures()
+        .into_iter()
+        .map(|f| (f.lang, f.ext, f.source))
+        .chain([
+            (
+                Language::Rust,
+                "rs",
+                "fn setup() { use a::{b::{c, d}, e}; }",
+            ),
+            (
+                Language::Python,
+                "py",
+                "def setup():\n    import side as alias\n    return alias\n",
+            ),
+            (
+                Language::TypeScript,
+                "ts",
+                "export { a } from './mod'; export { b };",
+            ),
+            (
+                Language::Java,
+                "java",
+                "import java.util.List; class A { List items; }",
+            ),
+            (
+                Language::CSharp,
+                "cs",
+                "using Alias = System.Text; class A { Alias value; }",
+            ),
+        ]);
+    for (lang, ext, source) in cases {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        let Parts::Code {
+            tree,
+            names,
+            fields,
+            imports,
+            ..
+        } = &labels.parts
+        else {
+            panic!("expected a code fixture");
+        };
+        let ranges = imports.get_or_init(|| super::import_ranges(tree, lang));
+        let mut compared = 0;
+        for byte in 0..=source.len() {
+            if !source.is_char_boundary(byte) {
+                continue;
+            }
+            let Some(node) = node_at(tree, byte).filter(|&node| is_identifier(node)) else {
+                continue;
+            };
+            let in_import = below_import(node, lang);
+            assert_eq!(super::import_at(ranges, byte), in_import, "{ext}:{byte}");
+            let expected = in_import
+                && !is_callee(node, lang)
+                && !matches!(
+                    super::field_at(fields, byte),
+                    super::SearchField::Comment | super::SearchField::StringLiteral
+                );
+            let range = byte..node.end_byte();
+            assert_eq!(
+                labels.role(&range) == Role::Import,
+                expected && !names.contains_key(&(range.start, range.end)),
+                "{ext}:{byte}"
+            );
+            compared += 1;
+        }
+        assert!(compared > 0, "{ext}");
+    }
+}
+
+#[test]
+fn import_labels_respect_scope() {
+    for (count, expected) in [(253, Role::Import), (254, Role::Import), (255, Role::Ref)] {
+        let source = format!(
+            "use {{{}item{}, other}};",
+            "{".repeat(count - 1),
+            "}".repeat(count - 1)
+        );
+        let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+        let Parts::Code { tree, .. } = &labels.parts else {
+            panic!("expected a code fixture");
+        };
+        let start = source.find("item").unwrap();
+        assert_eq!(
+            below_import(node_at(tree, start).unwrap(), Language::Rust),
+            expected == Role::Import
+        );
+        assert_eq!(labels.role(&(start..start + 4)), expected);
+        let start = source.find("other").unwrap();
+        assert_eq!(labels.role(&(start..start + 5)), Role::Import);
+    }
+}
+
+#[test]
+fn import_index_work_is_per_file() {
+    let count = || super::IMPORT_WALK_COUNTS.with(std::cell::Cell::get);
+    let initial = count();
+    let source = "import { alpha, beta, gamma } from './module';\nalpha();\n// comment\n";
+    let labels = Labels::new(source, Language::JavaScript, "js").unwrap();
+    for (name, expected) in [("alpha()", Role::Call), ("comment", Role::Comment)] {
+        let start = source.find(name).unwrap();
+        assert_eq!(labels.role(&(start..start + name.len())), expected);
+    }
+    assert_eq!(count(), initial);
+    let start = source.find("alpha").unwrap();
+    assert_eq!(labels.role(&(start..start + 5)), Role::Import);
+    let first = count();
+    assert_eq!(first.0 - initial.0, 1);
+    let Parts::Code { tree, .. } = &labels.parts else {
+        panic!("expected a code fixture");
+    };
+    assert_eq!(
+        first.1 - initial.1,
+        rskim_core::AstWalkIter::new(tree.walk(), Default::default()).count()
+    );
+    for name in ["beta", "gamma"] {
+        let start = source.find(name).unwrap();
+        assert_eq!(labels.role(&(start..start + name.len())), Role::Import);
+    }
+    assert_eq!(count(), first);
+
+    let source = "int run(void) { return value; }";
+    let labels = Labels::new(source, Language::C, "c").unwrap();
+    let start = source.find("value").unwrap();
+    assert_eq!(labels.role(&(start..start + 5)), Role::Ref);
+    assert_eq!(count(), first);
+}
+
+#[test]
+fn import_lookup_uses_the_file_index() {
+    // The walk counter cannot see direct tree-sitter calls in `role`.
+    let source = blank_rust_source(include_str!("roles.rs"));
+    let tokens = rust_source_tokens(&source);
+    let role = tokens
+        .windows(3)
+        .position(|tokens| tokens == ["fn", "role", "("])
+        .unwrap();
+    let body = &tokens[role..];
+    let body = &body[body.iter().position(|&token| token == "{").unwrap() + 1..];
+    let mut depth = 1;
+    let end = body
+        .iter()
+        .position(|&token| {
+            match token {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .unwrap();
+    let body = &body[..end];
+    assert!(
+        !body
+            .windows(2)
+            .any(|tokens| tokens == ["below_import", "("])
+    );
+    assert!(!body.windows(3).any(|tokens| tokens == [".", "parent", "("]));
 }
 
 #[test]
@@ -1986,8 +2302,11 @@ fn a_declared_name_is_a_def_only_when_the_match_is_the_whole_name() {
         Role::Ref,
         "part of the name is not the name"
     );
-    assert_eq!(labels.def_lines(&(3..16)), Some((1, 1)));
-    assert_eq!(labels.def_lines(&(3..9)), None);
+    let labelling = Labelling::Labelled(labels);
+    for (range, expected) in [(3..16, Some((1, 1))), (3..9, None)] {
+        let hit = labelling.classify_line(rust, 0, [range], false).unwrap();
+        assert_eq!(hit.def_lines, expected);
+    }
 }
 
 #[test]

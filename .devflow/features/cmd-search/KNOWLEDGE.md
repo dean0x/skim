@@ -9,6 +9,7 @@ referencedFiles:
   - crates/rskim/src/cmd/search/mod.rs
   - crates/rskim/src/cmd/search/args.rs
   - crates/rskim/src/cmd/search/filter.rs
+  - crates/rskim/src/cmd/search/suggest.rs
   - crates/rskim/src/cmd/search/universe.rs
   - crates/rskim/src/cmd/search/matcher.rs
   - crates/rskim/src/cmd/search/scan.rs
@@ -20,8 +21,8 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-10
-version: 13
+updated: 2026-12-22
+version: 14
 ---
 
 # Search CLI (skim search subcommand, the scan engine)
@@ -38,10 +39,11 @@ version: 13
 - **KB-INV-4** Every bound is a named constant. A bound that hides lines prints a note with exact counts and the remedy.
   Nothing is dropped without a count.
 - **KB-INV-5** Roles come from syntax. The `def` role reuses the `rskim-core` declaration rule (`Declaration.name_bytes`,
-  `DeclScan.truncated`, `enclosing_declaration`). The parse is a plain `parse` with no time bound
-  (`Parser::parse_bounded` has no search caller); the parse budget counts files and bytes. A call is a hit in callee position.
-  In the identifier view, a call can name the one definition in its own file if the shape and import rule permit it.
-  Reuse `scan::call_fits_definition` for this rule (see Roles).
+  `DeclScan.truncated`). The search holder index gives the same answer as `enclosing_declaration`.
+  Search uses plain `parse` with no time bound. The parse budget counts files and bytes. A call is a hit in callee position.
+  A function variable inside a block can be a definition in TypeScript, TSX and JavaScript, but never a holder.
+  In the identifier view, a call can name the one definition in its file if the shape, import and block rules permit it.
+  Reuse `scan::call_fits_definition` for the shape and import rules and `roles::scope_holds` for the block test.
   The other calls are not split; a name with two or more definitions gets a note that counts both groups.
 - **KB-INV-6** A tracked path and the work tree are untrusted. `Containment` canonicalizes each parent folder once, before
   any file is read, and requires it to stay inside the canonical root. It then reads the file by that canonical parent
@@ -107,7 +109,8 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `mod.rs` | Command entry and output. `run`, `build_query`, `search`, `emit`. |
 | `args.rs` | `parse_flags`, `SearchAction`, `QueryFlags`, `QueryShape`, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`, `is_bare_identifier`. |
 | `filter.rs` | `PathFilter`: the `-g` and `-t` filters, with the rules of `rg` from the `ignore` crate. |
-| `universe.rs` | `list_universe`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
+| `suggest.rs` | `correction`: the command that a usage error prints. |
+| `universe.rs` | `list_universe`, `first_listed`, `Containment`, `LeftOut`, `SensitivePolicy`, `sensitive_admission`. |
 | `matcher.rs` | `Matcher`: one compiled pattern, the case rules, the whole-word rule, the regex size limits. |
 | `scan.rs` | `count` (phase A) and `label` / `into_counts` (phase B), `Limits`, `ScanOutput`. |
 | `classifier.rs`, `field.rs`, `fields/` | The syntactic field of a byte range: comment, string, code (a name or a body, kept so that the innermost range wins). The role rules read only the comment and string fields. Markdown and data formats have their own classifiers. |
@@ -165,7 +168,15 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   `-n` and a repeated `search` word get fixed text that never echoes the argument. Any other extra argument is named once:
   `shown_argument` cuts it to at most 64 bytes (`SHOWN_ARGUMENT_BYTES`) on a character boundary, then Debug-quotes it, then
   adds `…[+N bytes]` with the exact count of hidden bytes after the closing quote. The remedy (`--root DIR`, `-g GLOB`) is
-  fixed text, and the argument never appears inside it.
+  fixed text.
+- `suggest.rs` adds `; run: COMMAND` after the message of a usage error (`correction`). It splits the arguments as
+  `parse_flags` does, changes only the known mistakes, and then checks its own answer: the new arguments must parse, the
+  pattern and the filters must compile, and each path must hold a file that the search lists (`first_listed`). When one
+  check fails, there is no command. Add a new form only with an integration test that runs the printed command.
+- A path becomes `-g` relative to the root of the query. It becomes `--root` when it is outside that root, or when the
+  user already gives a `-g` that keeps files, because two such globs keep the files of both.
+- `output::shell_command` quotes each argument for sh, bash and zsh. It returns `None` for a control, format or invisible
+  character and for a line above `MAX_COMMAND_BYTES`. Use it for every command that holds text of the user.
 
 ## Dispatch Flow (`mod.rs`)
 
@@ -198,6 +209,9 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   hidden or secret-bearing tracked files out, add a variant, change the constant and the match in the function, and
   update the help text, README, CHANGELOG and the scoreboard text universe together. `-g '!NAME'` leaves one file out
   today.
+- **Opening the repository.** `own_index_options` lets gix read the configuration of the repository only, and nothing
+  from the environment except the home folder. Its overrides fix the index path, switch replace refs off and remove the
+  gix memory limit for a repository of another user. The ignore rules of the walk still use `core.excludesFile`.
 - **Errors.** `UniverseError::GitIndex` when the root has a `.git` entry and its index cannot be read: exit 2.
   `UniverseError::Repository` when a repository holds the root but its state cannot be read (a `.git` entry that
   cannot be examined, a pointer or git directory that cannot be read, no readable `HEAD` file): exit 2, with
@@ -263,7 +277,8 @@ the best role among its matches. Rule order for one match: `def` when the match 
 declaration; `call` when the identifier is in a callee position; `comment` or `string` from the classifier field;
 `import` when an ancestor is an import node; `ref` for any other code. A file with no grammar, and Markdown prose, is
 `text`. A hit with an identifier character before or after it, in an identifier query, is `partial` (decided from the
-line, no parse). `MAX_CALLEE_HOPS` = 8 and `MAX_IMPORT_HOPS` = 256 bound the ancestor walks.
+line, no parse). `MAX_CALLEE_HOPS` bounds the call rule. The import rule uses the file's import ranges.
+Search builds the holder index once per labelled code file, at the first lookup. A binary search finds the holder for a byte.
 
 A Rust macro argument is a flat token tree with no call node. There `is_macro_argument_callee` labels an identifier
 `call` when the next token is a parenthesised group and the token before it is not a definition keyword (`fn`,
@@ -279,18 +294,19 @@ A plain call needs a non-method and no import of that name. A `self.`, `this.` o
 An import does not prevent a method assignment. Macros, macro arguments, generic calls, `Type::name` and other receivers do not fit.
 
 Search counts import-role lines. `assigned_call_line` collects a distinct shape mask for all call matches on a line.
-A different callee name rejects the line. `collect_lines` counts each eligible line in `call_shape_counts` before the stored-line quota check.
+A different callee name or a call outside the definition's scope rejects the line. `collect_lines` counts each eligible line in `call_shape_counts` before the stored-line quota check.
 After the file scan, `collect_lines` uses the final import count to test the shapes with the shared predicate.
 It counts a mask only if all its shapes fit. Thus the clash note includes lines with no stored record.
 Graph counts import identifier occurrences by name. It tests each site, so a mixed-shape line can give one assigned edge but no search assignment.
-Any cut that removes the definition record clears the file's assignments.
-There is no scope or container check: another class or impl in the file, or an unseen local name, can make the assignment wrong.
+Any cut that removes the definition record clears the file's assignments. The per-file quota gives definitions without `scope` priority and keeps the retained records in source order. The global quota still cuts in source order.
+`Declaration.scope` tests the nearest block for a nested function or a function variable inside a block in TypeScript, TSX and JavaScript. A direct function in TypeScript `declare global` has no scope. There is no name or container resolution. A shadow that the declaration scan does not see can still give a wrong mark.
+In a non-strict `.js` file, a function declared inside a block is also visible after that block, but a call there gets no `(def N)` mark.
 
 **Word-view name links** use `name_holds_word`: whole tokens, compared with `eq_ignore_ascii_case`.
 Separators, lower-to-upper case, acronym ends and letter/digit boundaries split tokens. There is no plural rule or substring match.
-`called_names` collects any `is_callee` shape; `word_declarations` keeps only callable declarations whose name holds a query word.
+`called_names` collects any `is_callee` shape. `word_declarations` keeps only callable declarations that hold bytes and whose name holds a query word.
 Callable kinds include Rust functions and signatures; TS/JS functions, generators, methods and function-valued variable declarations;
-Python functions; Go functions and methods; and function or method kinds in other languages. Fields, variants and type aliases do not count.
+Python functions; Go functions and methods; and function or method kinds in other languages. A function variable inside a block is not a link target and uses no link quota. Fields, variants and type aliases do not count.
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.
 
@@ -479,6 +495,7 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 - `crates/rskim/src/cmd/search/mod.rs`: dispatch and `emit`.
 - `crates/rskim/src/cmd/search/gitdir.rs`: `resolve_scan_root`, root notices and repository lookup.
 - `crates/rskim/src/cmd/search/args.rs`: flags, `--def` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
+- `crates/rskim/src/cmd/search/suggest.rs`: the corrected command of a usage error.
 - `crates/rskim/src/cmd/search/universe.rs`: the file set, `Containment`, `LeftOut`, policy A.
 - `crates/rskim/src/cmd/safe_fs.rs`: the contained read and the atomic write, shared with init guidance.
 - `crates/rskim/src/cmd/init/helpers.rs`: the `skim init` guidance text on when to use `skim search` or `rg` (the search

@@ -12,6 +12,8 @@ use std::io::Read as _;
 #[cfg(unix)]
 use std::process::Stdio;
 
+#[cfg(unix)]
+use common::printed_command::{printed_command, run_in_shells};
 use common::search_repo::{Run, SearchRepo, finish};
 use serde_json::Value;
 
@@ -1039,6 +1041,59 @@ fn every_run_time_exit_2_cause_prints_one_error_object_under_json() {
     }
 }
 
+/// The tracked files are those of the index in the git directory of the root.
+/// Neither the environment nor the repository configuration selects another.
+#[test]
+fn another_index_file_does_not_change_the_files_searched() {
+    let repo = launch_repo();
+    repo.write(".hidden.rs", "fn hidden() { launch_worker(); }\n");
+    repo.track_all();
+    let want = repo.search(&["-l", "launch_worker"]);
+    assert_eq!(want.code, 0, "{}", want.stderr);
+    assert!(want.stdout.contains(".hidden.rs"), "{}", want.stdout);
+
+    let other = launch_repo();
+    let other_index = other.canonical_root().join(".git/index");
+    for value in [other_index.as_os_str(), "missing".as_ref(), "".as_ref()] {
+        let mut cmd = repo.skim();
+        cmd.env("GIT_INDEX_FILE", value)
+            .args(["search", "-l", "launch_worker"]);
+        let run = finish(&mut cmd);
+        assert_eq!(run.stdout, want.stdout, "GIT_INDEX_FILE={value:?}");
+    }
+
+    let path = other_index.to_str().expect("a UTF-8 path");
+    repo.git(&["config", "gitoxide.core.indexFile", path]);
+    let configured = repo.search(&["-l", "launch_worker"]);
+    assert_eq!(configured.stdout, want.stdout, "gitoxide.core.indexFile");
+}
+
+/// The names of replace refs have no effect on the index, so no value of them
+/// stops a search.
+#[test]
+fn a_replace_ref_base_does_not_change_the_files_searched() {
+    let repo = launch_repo();
+    repo.write(".hidden.rs", "fn hidden() { launch_worker(); }\n");
+    repo.track_all();
+    let want = repo.search(&["-l", "launch_worker"]);
+    assert_eq!(want.code, 0, "{}", want.stderr);
+
+    for value in ["", "/abs", "../x"] {
+        let mut cmd = repo.skim();
+        cmd.env("GIT_REPLACE_REF_BASE", value)
+            .args(["search", "-l", "launch_worker"]);
+        let run = finish(&mut cmd);
+        assert_eq!(run.code, 0, "{value:?}: {}", run.stderr);
+        assert_eq!(run.stdout, want.stdout, "GIT_REPLACE_REF_BASE={value:?}");
+
+        repo.git(&["config", "gitoxide.objects.replaceRefBase", value]);
+        let configured = repo.search(&["-l", "launch_worker"]);
+        assert_eq!(configured.code, 0, "{value:?}: {}", configured.stderr);
+        assert_eq!(configured.stdout, want.stdout, "replaceRefBase={value:?}");
+        repo.git(&["config", "--unset", "gitoxide.objects.replaceRefBase"]);
+    }
+}
+
 /// Run `skim search ARGS` in a working folder that no longer exists. The shell
 /// enters a new folder, removes it, then replaces itself with `skim`, so the
 /// child starts with a working folder that the system cannot name.
@@ -1313,6 +1368,104 @@ fn a_typescript_call_names_the_exported_arrow_definition_in_its_file() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn search_lists_the_local_function_range_and_prints_its_body_only_when_unique() {
+    let repo = SearchRepo::new();
+    let body = "  const target = () => {\n    return 42;\n  };\n";
+    repo.write(
+        "a.ts",
+        format!("function run() {{\n{body}  target();\n}}\n"),
+    );
+
+    let plain = repo.search(&["target"]);
+    assert_eq!(plain.code, 0, "{plain:?}");
+    assert_eq!(plain.lines()[0], "def a.ts:2-4: const target = () => {");
+    let def = repo.search(&["target", "--def"]);
+    assert_eq!(def.code, 0, "{def:?}");
+    assert!(
+        def.stdout.starts_with(&format!("def a.ts:2-4:\n{body}")),
+        "{def:?}"
+    );
+    assert!(def.stderr.is_empty(), "{def:?}");
+
+    repo.write("b.ts", "export function target() {}\n");
+    let plain = repo.search(&["target"]);
+    let clash = repo.search(&["target", "--def"]);
+    assert_eq!(clash.code, 0, "{clash:?}");
+    assert_eq!(clash.stdout, plain.stdout);
+    assert_eq!(
+        clash.stderr,
+        "skim search: --def prints no definition text: 2 definitions (needs exactly 1)\n"
+    );
+    assert!(
+        clash.lines().contains(&"a.ts:5: [run] (def 2) target();"),
+        "{clash:?}"
+    );
+    assert!(clash.stdout.contains("note: 2 definitions of target; call lines assigned to the one definition in their file: 1; call lines not split by definition: 0"));
+}
+
+#[test]
+fn search_escapes_a_control_character_in_a_local_function_name() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.js",
+        "function run() {\n  const hel\x7Fper = () => {};\n}\n",
+    );
+
+    let run = repo.search(&["-F", "hel\x7Fper"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        run.lines()[0],
+        r"def a.js:2-2: const hel\x7Fper = () => {};"
+    );
+    assert!(!run.stdout.contains('\x7F'), "{run:?}");
+}
+
+#[test]
+fn search_keeps_the_outer_holder_of_calls_inside_local_function_variables() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.ts",
+        concat!(
+            "function outer() {\n",
+            "  const named = () => target();\n",
+            "}\n",
+            "test(() => {\n",
+            "  const unnamed = () => target();\n",
+            "});\n",
+        ),
+    );
+
+    let run = repo.search(&["target"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.lines()
+            .contains(&"a.ts:2: [outer] const named = () => target();"),
+        "{run:?}"
+    );
+    assert!(
+        run.lines()
+            .contains(&"a.ts:5: [top] const unnamed = () => target();"),
+        "{run:?}"
+    );
+    let run = repo.search(&["target", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let json = json_of(&run);
+    let [inside, callback] = json["files"][0]["occurrences"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("expected two calls: {json}");
+    };
+    assert_eq!(inside["line"], 2);
+    assert_eq!(inside["role"], "call");
+    assert_eq!(inside["holder"], "outer");
+    assert_eq!(callback["line"], 5);
+    assert_eq!(callback["role"], "call");
+    assert_eq!(callback.get("holder"), Some(&Value::Null));
 }
 
 /// One file per language, each with a definition that spans several lines.
@@ -1733,4 +1886,286 @@ fn a_tracked_file_that_became_a_folder_is_counted_as_vanished() {
     let json = json_of(&run);
     assert_eq!(json["left_out"]["vanished"], 1);
     assert_eq!(json["searched_files"], 1);
+}
+
+// ============================================================================
+// The command that a usage error prints (#748)
+// ============================================================================
+
+/// The files of the reported wrong commands, with one hit each.
+#[cfg(unix)]
+fn usage_repo() -> SearchRepo {
+    let repo = SearchRepo::new();
+    repo.write("src/server.ts", "export type ProviderDeps = {};\n");
+    repo.write(
+        "src/config.ts",
+        "const gemini = 1;\nuse(gemini);\nuse(gemini);\n",
+    );
+    repo.write("test/server.test.ts", "tmuxHandler(ProviderDeps);\n");
+    repo.write("test/poll.ts", "// the poll has a deadline\n");
+    repo.write(
+        "docs/notes.md",
+        "ProviderDeps, tmuxHandler, poll deadline\n",
+    );
+    repo.track_all();
+    repo
+}
+
+/// Run the wrong `args` in `dir`, check the refusal, and return the command
+/// that it prints with the result of that command in each shell.
+#[cfg(unix)]
+fn corrected(repo: &SearchRepo, dir: &std::path::Path, args: &[&str]) -> (String, Run) {
+    let refused = repo.search_in(dir, args);
+    assert_eq!(refused.code, 2, "{args:?}: {refused:?}");
+    assert_eq!(refused.stdout, "", "{args:?}");
+    assert_eq!(refused.stderr.lines().count(), 1, "{args:?}: {refused:?}");
+    let command = printed_command(&refused.stderr)
+        .unwrap_or_else(|| panic!("{args:?}: no command in {}", refused.stderr))
+        .to_owned();
+    let run = run_in_shells(&command, dir, repo.home());
+    (command, run)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_usage_error_prints_one_command_that_gives_the_wanted_result() {
+    let repo = usage_repo();
+    let cases: [(&[&str], &str, &str); 10] = [
+        (
+            &["-l", "-E", "Provider.*|openSync\\(", "src"],
+            "skim search -l -E 'Provider.*|openSync\\(' -g 'src/**'",
+            "src/server.ts\n",
+        ),
+        (
+            &["-E", "ProviderDeps|x\\.js", "-l", "test", "src"],
+            "skim search -E 'ProviderDeps|x\\.js' -l -g 'test/**' -g 'src/**'",
+            "src/server.ts\ntest/server.test.ts\n",
+        ),
+        (
+            &["-E", "Ollama|type ProviderDeps", "src/server.ts", "-l"],
+            "skim search -E 'Ollama|type ProviderDeps' -g src/server.ts -l",
+            "src/server.ts\n",
+        ),
+        (
+            &["gemini", "-g", "src/config.ts", "--all", "-c"],
+            "skim search gemini -g src/config.ts -c",
+            "src/config.ts:3\n",
+        ),
+        (
+            &["gemini", "-lC3"],
+            "skim search gemini -l",
+            "src/config.ts\n",
+        ),
+        (
+            &["ProviderDeps", ".", "-l"],
+            "skim search ProviderDeps -l",
+            "docs/notes.md\nsrc/server.ts\ntest/server.test.ts\n",
+        ),
+        (
+            &["ProviderDeps", "src", "test", "-g", "!*.test.ts", "-l"],
+            "skim search ProviderDeps -g 'src/**' -g 'test/**' -g '!*.test.ts' -l",
+            "src/server.ts\n",
+        ),
+        (
+            &["ProviderDeps", "src", "-g", "*.ts", "-l"],
+            "skim search ProviderDeps --root src -g '*.ts' -l",
+            "server.ts\n",
+        ),
+        (
+            &["-l", "ProviderDeps", "--mode=structure", "src"],
+            "skim search -l ProviderDeps -g 'src/**'",
+            "src/server.ts\n",
+        ),
+        (
+            &["-l", "--", "ProviderDeps", "src"],
+            "skim search -l -g 'src/**' -- ProviderDeps",
+            "src/server.ts\n",
+        ),
+    ];
+    for (args, want, stdout) in cases {
+        let (command, run) = corrected(&repo, repo.root(), args);
+        assert_eq!(command, want, "{args:?}");
+        assert_eq!(run.code, 0, "{command}: {run:?}");
+        assert_eq!(run.stdout, stdout, "{command}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corrected_word_query_or_budget_flag_says_what_changed() {
+    let repo = usage_repo();
+    for (args, want, file) in [
+        (
+            &["poll deadline", "-g", "test/**", "-l"][..],
+            "; without -l and -c, the word view ranks the files that hold the words; \
+             run: skim search 'poll deadline' -g 'test/**'\n",
+            "test/poll.ts",
+        ),
+        (
+            &["tmuxHandler", "-g", "*.test.ts", "--tokens", "450"],
+            "; --limit N lists fewer files; run: skim search tmuxHandler -g '*.test.ts'\n",
+            "test/server.test.ts",
+        ),
+    ] {
+        let refused = repo.search(args);
+        assert!(refused.stderr.ends_with(want), "{}", refused.stderr);
+        let (command, run) = corrected(&repo, repo.root(), args);
+        assert_eq!(run.code, 0, "{command}: {run:?}");
+        assert!(run.stdout.contains(file), "{command}: {}", run.stdout);
+        assert!(!run.stdout.contains("docs/"), "{command}: {}", run.stdout);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corrected_path_outside_the_repository_or_below_a_subfolder_finds_its_files() {
+    let repo = usage_repo();
+    let other = SearchRepo::new();
+    other.write("lane/ctx/plan.md", "TP-124 is open\n");
+    let folder = other.canonical_root().join("lane/ctx");
+    let folder = folder.to_str().expect("utf-8 path");
+    let file = format!("{folder}/plan.md");
+    let src = repo.root().join("src");
+
+    for (dir, args, want) in [
+        (
+            repo.root(),
+            vec!["TP-124", folder, "-l"],
+            format!("skim search TP-124 --root {folder} -l"),
+        ),
+        (
+            repo.root(),
+            vec!["TP-124", &file, "-l"],
+            format!("skim search TP-124 --root {folder} -g /plan.md -l"),
+        ),
+    ] {
+        let (command, run) = corrected(&repo, dir, &args);
+        assert_eq!(command, want);
+        assert_eq!(run.stdout, "plan.md\n", "{command}: {run:?}");
+    }
+
+    // The filter is relative to the repository, not to the folder.
+    let (command, run) = corrected(&repo, &src, &["ProviderDeps", "../test", "server.ts", "-l"]);
+    assert_eq!(
+        command,
+        "skim search ProviderDeps -g 'test/**' -g src/server.ts -l"
+    );
+    assert_eq!(
+        run.stdout, "src/server.ts\ntest/server.test.ts\n",
+        "{run:?}"
+    );
+}
+
+/// Names and patterns with each character that a shell or a glob reads.
+#[cfg(unix)]
+#[test]
+fn a_corrected_command_gives_the_shell_the_exact_arguments() {
+    const NAMES: [&str; 12] = [
+        "two words",
+        "it's",
+        "a\"b",
+        "$HOME",
+        "`touch pwned`",
+        "$(touch pwned)",
+        "a;touch pwned",
+        "back\\slash",
+        "[x]{a,b}*?",
+        "!bang",
+        "~tilde",
+        "=cat",
+    ];
+    let repo = SearchRepo::new();
+    for name in NAMES {
+        repo.write(&format!("{name}/in.txt"), format!("needle <{name}>\n"));
+        repo.write(&format!("top {name}"), format!("needle <{name}>\n"));
+    }
+    repo.write("xa/in.txt", "needle in another folder\n");
+    repo.track_all();
+
+    for name in NAMES {
+        let hit = format!("needle <{name}>");
+        for path in [name.to_owned(), format!("top {name}")] {
+            let (command, run) = corrected(&repo, repo.root(), &["-F", &hit, &path]);
+            assert_eq!(run.code, 0, "{command}: {run:?}");
+            // `needle` alone is in every file, so the filter does the work.
+            let (command, run) = corrected(&repo, repo.root(), &["needle", &path, "-l"]);
+            let file = if path == name {
+                format!("{name}/in.txt\n")
+            } else {
+                format!("{path}\n")
+            };
+            assert_eq!(run.stdout, file, "{command}: {run:?}");
+        }
+    }
+    assert!(!repo.root().join("pwned").exists(), "a shell ran a name");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_usage_error_without_a_safe_command_keeps_its_text() {
+    let repo = usage_repo();
+    repo.write(".gitignore", "build/\n");
+    repo.write("build/out.ts", "ProviderDeps\n");
+    repo.write("line\nend/a.ts", "ProviderDeps\n");
+    repo.write("esc\u{1b}[31m/a.ts", "ProviderDeps\n");
+    std::fs::create_dir(repo.root().join("empty")).expect("folder");
+    repo.track_all();
+
+    let home = repo.home().to_str().expect("utf-8 path").to_owned();
+    let home_file = format!("{home}/list.txt");
+    fs::write(&home_file, "ProviderDeps\n").expect("write");
+    let outside = tempfile::tempdir().expect("temp dir");
+    fs::write(outside.path().join("o.ts"), "ProviderDeps\n").expect("write");
+    let outside = outside.path().to_str().expect("utf-8 path");
+    let cases: [&[&str]; 20] = [
+        // One command cannot cover the repository and a folder outside it.
+        &["ProviderDeps", ".", outside],
+        &["ProviderDeps", outside, "src"],
+        // Not a path: a word of the pattern.
+        &["ProviderDeps", "gemini"],
+        &["ProviderDeps", "src", "gemini"],
+        // No file that the search reads.
+        &["ProviderDeps", "empty"],
+        &["ProviderDeps", "src/server.ts", "-g", "!server.ts"],
+        &["ProviderDeps", "src/server.ts", "-t", "rust"],
+        // No text that is safe to paste.
+        &["ProviderDeps", "line\nend"],
+        &["ProviderDeps", "esc\u{1b}[31m"],
+        &["Provider\nDeps", "src"],
+        // Two filters that keep files would add up.
+        &["ProviderDeps", "src", "-g", "test/**"],
+        &["ProviderDeps", "src", "test", "-g", "*.ts"],
+        // The home folder is a broad root for one file.
+        &["ProviderDeps", &home_file],
+        // The user must choose.
+        &["-l", "-c", "ProviderDeps"],
+        &["ProviderDeps", "-n", "20"],
+        &["ProviderDeps", "--tokens", "gemini"],
+        &["--bogus", "ProviderDeps", "src"],
+        // Still a wrong query.
+        &["-E", "(", "src"],
+        &["", "src"],
+        &["ProviderDeps", "src", "-t", "nosuchtype"],
+    ];
+    for args in cases {
+        let run = repo.search(args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert!(!run.stderr.contains("run: "), "{args:?}: {}", run.stderr);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_usage_error_under_json_holds_the_same_command() {
+    let repo = usage_repo();
+    let run = repo.search(&["ProviderDeps", "src", "--json"]);
+    assert_json_error("a path after the pattern", &run);
+    let error = json_of(&run)["error"].as_str().expect("text").to_owned();
+    assert_eq!(run.stderr, format!("skim search: {error}\n"));
+    let command = printed_command(&error).expect("a command");
+    assert_eq!(command, "skim search ProviderDeps -g 'src/**' --json");
+    let run = run_in_shells(command, repo.root(), repo.home());
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(json_of(&run)["query"], "ProviderDeps");
 }

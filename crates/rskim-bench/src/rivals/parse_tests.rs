@@ -503,6 +503,50 @@ fn ast_grep_uses_zero_based_range_and_only_lookup_claims_span() {
     assert_eq!(item(Class::Multi).span, None);
 }
 
+/// Tie the recorded corpus match to the current command without a live tool in CI.
+#[test]
+fn ast_grep_transcript_covers_a_function_variable_inside_a_block() {
+    use crate::scoreboard::golden::parse_golden;
+
+    let golden = parse_golden(include_str!("../../scoreboard/golden/zod.toml")).unwrap();
+    let entry = golden.lookups.iter().find(|e| e.id == "zod-U11").unwrap();
+    assert_eq!(entry.query, "handleParsed");
+    let invocation = Invocation::new(
+        Arm::AstGrep,
+        Class::Lookup,
+        Language::TypeScript,
+        &entry.query,
+    )
+    .unwrap();
+    assert_eq!(
+        invocation.template_sha256(),
+        "bdd6b3bfd6e1528ba74f2e8ec395b105884ff3d7a0ce3df46cfd0beca9d9a240",
+        "zod-U11: the current template must match the recorded ast-grep run"
+    );
+
+    let def = &entry.def;
+    let parsed = parse_inner(
+        &invocation,
+        Path::new("/clone"),
+        |path| path == def.path,
+        Some(0),
+        include_bytes!("../../scoreboard/rivals/zod-U11.jsonl"),
+        &[],
+    )
+    .unwrap();
+    let items = parsed.answer.items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].line, def.line);
+    assert_eq!(
+        items[0].span,
+        Some(Span {
+            first: def.first_line,
+            last: def.end_line,
+            delivered_at: Some(1),
+        })
+    );
+}
+
 #[test]
 fn skim_reads_module_holder_assignment_and_definition_name_line() {
     let text = "def z.rs:1-3 (name at 2): fn foo()\ndef a.rs:5-7: fn foo()\ncalls: 2 lines in 2 files\nz.rs:11: [test_one] (def 2) foo()\na.rs:8: [top] foo()\nother: 1 comment lines (--all lists them)\ntotal: 5 lines in 2 files, all listed or counted; 2 files searched, 0 left out\n";

@@ -307,7 +307,7 @@ Symbol rows have the form `kind name:line`, with the tree-sitter kind and a 1-ba
 |----------|-------------|
 | Rust | Functions, methods, trait function declarations, structs, enums, unions, traits, modules and macros. No constants, statics, type aliases, fields or enum variants. |
 | Go | Functions, methods and named types (`type_spec`). No constants or variables. |
-| TypeScript (with TSX) and JavaScript (with JSX) | Functions, classes and methods, plus TypeScript interfaces and enums. A top-level `const`, `let` or `var` with one identifier gives a `variable_declarator` row. No function-local variables, destructured names, computed method keys or type aliases. |
+| TypeScript (with TSX) and JavaScript (with JSX) | Functions, classes and methods, plus TypeScript interfaces and enums. A top-level `const`, `let` or `var` with one identifier gives a `variable_declarator` row. No local variables, even if they hold a function. No destructured names, computed method keys or type aliases. |
 | Python | Functions, methods and classes. |
 | Other tree-sitter languages | Named functions, type definitions and containers when the grammar gives the node a `name` field. For example, C and C++ function nodes use `declarator` instead, so these nodes give no rows. |
 | JSON, YAML, TOML and unsupported formats | No symbol rows. The map can still show file stats. |
@@ -413,9 +413,10 @@ crates/rskim/src/cmd/heatmap/view.rs: 7 commits
 - A file named on the command line gets its card even when the default excludes match it, for example `skim heatmap CHANGELOG.md`. If `--exclude` leaves out a named file, its card says `left out by --exclude; remove the matching patterns to keep it`. Otherwise, a file with no commits in the window prints `<path>: not in history window (N commits since DATE)` (`1 commit` for one). N and DATE describe the window. A file deleted or renamed before HEAD keeps its card from history.
 - Skim prints one stderr line for each distinct failed path, in argument order. Each line names the full path. The other cards still print. A mixed run exits 1, but multi-file reads exit 0 on partial failure. If all paths fail, skim exits 1 and prints nothing on stdout.
 - For folders and paths with no history, the message uses the path relative to the repository root. In a shallow clone, skim still refuses folders but cannot check the full history for files. The hint names the one tracked path within two edits, if there is exactly one. The hint can also follow a file that is on disk only. Example messages:
-  - `'src' is a folder; a card takes one file`
+  - `'src' is a folder; a card takes one file; run: skim heatmap --path src`
   - `'notes.txt' is on disk but in no commit of HEAD or its history`
   - `'src/cor.rs' is not at HEAD or in the history of HEAD; did you mean 'src/core.rs'?`
+- An error can end with `run:` and one full command, quoted for sh, bash and zsh. Skim prints it for a folder, the repository root, `--tokens` without `--map`, `--root DIR FILE`, `-C DIR FILE`, `--file FILE`, and a path that HEAD has at the repository root but not below the current folder. If skim cannot build a safe command, the error has no `run:` part.
 - The large-commit warning gives the run count and the touch count for each named file. For example: `warning: coupling: 1 commit with more than 50 files not paired (1 touches src/main.rs)`. The line names up to three shown files in argument order, then gives the count of more names. If no shown file has a touch, skim omits the line.
 - In subjects, author names and card partner paths, control characters, bidirectional characters and invisible format characters become U+FFFD. Skim limits each of these fields to 72 characters.
 - `./x`, an absolute path under the repository root, a path relative to the current folder and a path with `..` give the same card. Skim does not open the file. Skim refuses an absolute path through a symbolic-link prefix such as macOS `/var`. If the paths select two repositories, skim exits 1 and prints no cards.

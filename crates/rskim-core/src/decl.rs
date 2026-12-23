@@ -8,9 +8,9 @@
 //! of structural priority 4 or 5 (functions and type definitions) or priority 2
 //! (containers) that has a `name` field. A language whose declaring nodes carry
 //! no `name` field (for example the C family, whose function names sit under a
-//! `declarator` field) yields no declaration for those nodes. A variable
-//! declared in a function body (TypeScript, JavaScript, Go) is a local and
-//! yields no declaration.
+//! `declarator` field) yields no declaration for those nodes. A local variable
+//! yields no declaration unless its TypeScript or JavaScript value is directly
+//! a function. Such a variable declares a name but does not hold bytes.
 //!
 //! The walk uses [`AstWalkIter`] with the default caps. [`DeclScan::truncated`]
 //! tells the caller that a cap cut the walk, so a missing name may be missing
@@ -40,10 +40,21 @@ const LEAF_KINDS: &[&str] = &[
     "var_spec",
 ];
 
-/// Kinds that declare a variable. Inside a function body they declare a
-/// local, which is not a declaration: TS and JS `const`/`let`/`var`, and Go
-/// `var` and `const`.
+/// Kinds that declare a variable. Local variables require a direct function value.
 const VARIABLE_KINDS: &[&str] = &["variable_declarator", "var_spec", "const_spec"];
+
+/// Test for a TypeScript or JavaScript variable with a direct function value.
+/// Do not unwrap other expressions, such as parentheses or type assertions.
+#[must_use]
+pub fn is_function_variable(node: Node<'_>) -> bool {
+    node.kind() == "variable_declarator"
+        && node.child_by_field_name("value").is_some_and(|value| {
+            matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            )
+        })
+}
 
 /// One declared name and where it sits in the source.
 ///
@@ -68,6 +79,22 @@ pub struct Declaration {
     /// Byte range of the whole declaration. [`enclosing_declaration`] uses it
     /// to decide whether a byte lies inside.
     pub byte_range: Range<usize>,
+    /// Byte range of the nearest enclosing block for a nested TypeScript or
+    /// JavaScript function. Direct functions and signatures in TypeScript
+    /// `declare global` have `None`, as do other unscoped declarations.
+    pub scope: Option<Range<usize>>,
+}
+
+impl Declaration {
+    /// Whether this declaration can hold a byte within its range.
+    ///
+    /// Leaf declarations and function variables inside blocks do not hold bytes.
+    /// Holder lookup and the top-level sweep use the same rule.
+    #[must_use]
+    pub fn holds_bytes(&self) -> bool {
+        !(LEAF_KINDS.contains(&self.kind)
+            || self.scope.is_some() && self.kind == "variable_declarator")
+    }
 }
 
 /// The result of one declaration walk.
@@ -180,7 +207,7 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
     candidates
         .iter()
         .rev()
-        .find(|d| !LEAF_KINDS.contains(&d.kind) && d.byte_range.contains(&byte))
+        .find(|d| d.holds_bytes() && d.byte_range.contains(&byte))
 }
 
 /// Select declarations with no container and no enclosing declaration that holds sites.
@@ -188,7 +215,7 @@ pub fn enclosing_declaration(decls: &[Declaration], byte: usize) -> Option<&Decl
 /// This range sweep cannot see scopes absent from the declaration list. Use
 /// [`scan_top_level_declarations`] to check the tree for those scopes.
 /// Pass declarations in the order [`declarations`] returns. Their node ranges
-/// are disjoint or nested. Each non-leaf range goes on the stack once and
+/// are disjoint or nested. Each holder range goes on the stack once and
 /// comes off at most once, so the sweep takes linear time.
 fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
     decls: impl IntoIterator<Item = D>,
@@ -204,7 +231,7 @@ fn top_level_declarations<D: std::borrow::Borrow<Declaration>>(
             ends.pop();
         }
         let top_level = decl.container.is_none() && ends.is_empty();
-        if !LEAF_KINDS.contains(&decl.kind) && !decl.byte_range.is_empty() {
+        if decl.holds_bytes() && !decl.byte_range.is_empty() {
             ends.push(decl.byte_range.end);
         }
         top_level
@@ -235,11 +262,21 @@ fn push_declarations(node: Node<'_>, source: &str, lang: Language, out: &mut Vec
         return;
     }
 
-    let container = match placement(node, source, lang) {
-        Placement::Member(container) => container,
-        // A variable inside a function body is a local, not a declaration.
-        Placement::Nested if VARIABLE_KINDS.contains(&kind) => return,
-        Placement::Nested => None,
+    let (container, scope) = match placement(node, source, lang) {
+        Placement::Member(container) => (container, None),
+        Placement::Nested(block) => {
+            let scoped_function = matches!(lang, Language::TypeScript | Language::JavaScript)
+                && (matches!(
+                    kind,
+                    "function_declaration"
+                        | "generator_function_declaration"
+                        | "function_signature"
+                ) || is_function_variable(node));
+            if !scoped_function && VARIABLE_KINDS.contains(&kind) {
+                return;
+            }
+            (None, scoped_function.then_some(block))
+        }
     };
 
     let start = node.start_position();
@@ -260,6 +297,7 @@ fn push_declarations(node: Node<'_>, source: &str, lang: Language, out: &mut Vec
         last_row,
         container: container.clone(),
         byte_range: node.byte_range(),
+        scope: scope.clone(),
     }));
 }
 
@@ -317,10 +355,10 @@ fn usable_name(node: Node<'_>, name: Node<'_>) -> bool {
 
 /// Where a declaration sits relative to the code around it.
 enum Placement {
-    /// Directly in a container (or at the top level, with `None`).
+    /// Directly in a container, or a global declaration with `None`.
     Member(Option<String>),
-    /// Inside a function body.
-    Nested,
+    /// Inside a scope, with the byte range of that scope's node.
+    Nested(Range<usize>),
 }
 
 /// What an ancestor node means for the declarations below it.
@@ -330,12 +368,31 @@ enum Role {
     Transparent,
 }
 
+/// In TypeScript, only `declare global` has a `statement_block` directly
+/// under `ambient_declaration`. A direct function declaration or signature
+/// in that block, with or without `export`, has global scope. Do not pass this
+/// rule to deeper blocks.
 fn placement(node: Node<'_>, source: &str, lang: Language) -> Placement {
     let max_hops = AstWalkConfig::DEFAULT_MAX_DEPTH as usize;
-    for ancestor in std::iter::successors(node.parent(), |n| n.parent()).take(max_hops) {
+    let parent = node.parent();
+    let statement_parent = parent
+        .filter(|n| n.kind() == "export_statement")
+        .map_or(parent, |export| export.parent());
+    for ancestor in std::iter::successors(parent, |n| n.parent()).take(max_hops) {
         match ancestor_role(lang, ancestor.kind()) {
             Role::Container => return Placement::Member(container_name(ancestor, source)),
-            Role::Scope => return Placement::Nested,
+            Role::Scope => {
+                if lang == Language::TypeScript
+                    && matches!(node.kind(), "function_declaration" | "function_signature")
+                    && Some(ancestor) == statement_parent
+                    && ancestor
+                        .parent()
+                        .is_some_and(|n| n.kind() == "ambient_declaration")
+                {
+                    return Placement::Member(None);
+                }
+                return Placement::Nested(ancestor.byte_range());
+            }
             Role::Transparent => {}
         }
     }
@@ -515,6 +572,96 @@ mod top_level_tests {
     }
 
     #[test]
+    fn local_function_variables_do_not_hold_sites_or_hide_declarations_in_the_sweep()
+    -> crate::Result<()> {
+        let prefix = "run(() => { const local = () => { function inner() {} ";
+        let source = format!("{prefix}hit(); }}; }});");
+        let lang = Language::TypeScript;
+        let tree = Parser::new(lang)?.parse(&source)?;
+        assert!(!tree.root_node().has_error());
+        let scan = declarations(&tree, &source, lang);
+        let reference: Vec<_> = scan
+            .decls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, decl)| {
+                enclosing_declaration(&scan.decls[..index], decl.byte_range.start)
+                    .is_none()
+                    .then_some(decl.name.as_str())
+            })
+            .collect();
+        assert_eq!(reference, ["local", "inner"]);
+        assert_eq!(
+            top_level_declarations(&scan.decls)
+                .map(|decl| decl.name.as_str())
+                .collect::<Vec<_>>(),
+            reference
+        );
+        assert!(enclosing_declaration(&scan.decls, prefix.len()).is_none());
+        assert!(
+            scan_top_level_declarations(&tree, &source, lang)
+                .decls
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_direct_functions_in_declare_global_have_global_scope() -> crate::Result<()> {
+        let source = "\
+export {};
+    declare global /* comment */ {
+        function signature(): void;
+        function implementation() { function inner() {} }
+        export function exported(): void;
+        export default function fallback(): void;
+        const variable = () => {};
+        let ordinary: number;
+        namespace N { export function member(): void; }
+    }
+    declare namespace Other { function unrelated(): void; }
+    function outside() {}
+";
+        let lang = Language::TypeScript;
+        for ext in ["ts", "tsx"] {
+            let tree = Parser::new_for_extension(lang, ext)?.parse(source)?;
+            assert!(!tree.root_node().has_error(), "{ext}");
+            let scan = declarations(&tree, source, lang);
+            let names: Vec<_> = scan.decls.iter().map(|decl| decl.name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    "signature",
+                    "implementation",
+                    "inner",
+                    "exported",
+                    "fallback",
+                    "variable",
+                    "member",
+                    "unrelated",
+                    "outside"
+                ]
+            );
+            for decl in &scan.decls {
+                assert_eq!(decl.container, None, "{ext}: {}", decl.name);
+                assert_eq!(
+                    decl.scope.is_none(),
+                    matches!(
+                        decl.name.as_str(),
+                        "signature" | "implementation" | "exported" | "fallback" | "outside"
+                    ),
+                    "{ext}: {}",
+                    decl.name
+                );
+            }
+            let seeds = scan_top_level_declarations(&tree, source, lang);
+            let names: Vec<_> = seeds.decls.iter().map(|decl| decl.name.as_str()).collect();
+            assert_eq!(names, ["outside"], "{ext}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn seed_sweep_ignores_unnamed_class_scope_without_changing_declarations() -> crate::Result<()> {
         let source = "export default class { member() {} }\nfunction namedFn() {}";
         let lang = Language::TypeScript;
@@ -555,6 +702,7 @@ mod top_level_tests {
                 last_row: start,
                 container: None,
                 byte_range: start..start + 1,
+                scope: None,
             })
             .inspect(|_| visits.set(visits.get() + 1));
         assert_eq!(top_level_declarations(decls).count(), 100_000);

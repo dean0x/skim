@@ -405,6 +405,30 @@ calls = [
 split = "exact"
 origin = "curated"
 
+[[clash]]
+id = "zod-D02"
+query = "processError"
+defs = [
+    { path = "packages/zod/src/v3/ZodError.ts", line = 224 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 295 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 349 },
+]
+calls = [
+    { path = "packages/zod/src/v3/ZodError.ts", line = 229, def = 0 },
+    { path = "packages/zod/src/v3/ZodError.ts", line = 231, def = 0 },
+    { path = "packages/zod/src/v3/ZodError.ts", line = 262, def = 0 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 298, def = 1 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 300, def = 1 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 302, def = 1 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 328, def = 1 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 353, def = 2 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 355, def = 2 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 357, def = 2 },
+    { path = "packages/zod/src/v4/core/errors.ts", line = 390, def = 2 },
+]
+split = "exact"
+origin = "curated"
+
 # Callers from whole-word git grep and a hand read at bbc68f99.
 # Class A files hold two matches for the names in G02, three for G03 and four for G04.
 [[graph]]
@@ -657,6 +681,12 @@ origin = "curated"
 id = "zod-U10"
 query = "ZodEnumDef"
 def = { path = "packages/zod/src/v3/types.ts", line = 4049, first_line = 4049, end_line = 4052 }
+origin = "curated"
+
+[[lookup]]
+id = "zod-U11"
+query = "handleParsed"
+def = { path = "packages/zod/src/v3/types.ts", line = 3294, first_line = 3294, end_line = 3316 }
 origin = "curated"
 
 # Freeze record: zod-I01.

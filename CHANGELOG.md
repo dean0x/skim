@@ -12,10 +12,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The proxy and its compression layer are on hold. GitHub Releases, npm, and Homebrew binaries do not include the proxy. The release binaries are smaller.
   `skim proxy` exits with code `1` and reports `'proxy' requires a build with --features proxy`.
   Shell completions do not list `proxy`. `skim log` works as before.
-  Version 3.9.4 is the last release with `skim proxy` in its prebuilt binaries.
+  Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
   If you set an agent to use `skim proxy`, remove that setting before you upgrade.
   Otherwise the agent still sends its requests to the old address.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
+
+## [3.12.0] - 2026-12-23
+
+Skim now finds functions that are declared inside other functions, for example `const addTax = (price) => { … }` in the body of `checkout`. This applies to functions that a variable holds, in TypeScript, TSX and JavaScript. Skim found nested `function name() {}` declarations before.
+
+If `addTax` is inside `checkout` in `src/cart.ts`, skim prints its text:
+
+```text
+$ skim search addTax --def -g src/cart.ts
+def src/cart.ts:2-4:
+  const addTax = (price: number) => {
+    return price * 1.2;
+  };
+calls: 1 line in 1 file
+src/cart.ts:5: [checkout] return items.map((item) => addTax(item.price));
+total: 2 lines in 1 file, all listed or counted; 1 files searched, 0 left out
+```
+
+Version 3.11.0 gave `def: none in labelled files` for the same file.
+
+**What looks different:** a name can have more definitions than before. If a name now has two definitions, `skim search NAME --def` lists both and does not print the text. To read one:
+
+- If the definitions are in different files, add `-g FILE`.
+- If they are in the same file, use `skim FILE --symbol NAME`. It prints each one.
+
+### Added
+
+- `skim search NAME`, `skim search NAME --def` and `skim FILE --symbol NAME` find function variables inside blocks in TypeScript, TSX and JavaScript (#657).
+- For calls inside the block, `skim search` and `skim graph callers` can show a function variable's definition line. The file must have one definition of the name. Search requires two or more definitions across all files (#657).
+- If `skim graph path` finds no chain and the start name has function variable definitions inside blocks, it reports their count. The notice says their calls show under the function or class around them, or at file scope (#657).
+
+### Changed
+
+- Search is faster in files with many local functions.
+- `skim graph impact` does not list the declared name of a function variable inside a block as a reference (#657).
+- Search and graph do not mark a call with a nested `function` definition if the call lies outside that definition's block in TypeScript, TSX or JavaScript (#657).
+
+### For users of the `rskim-core` library
+
+The public struct `Declaration` has a new public field, `scope: Option<Range<usize>>`. The command line has no such change.
+
+- Code that builds a `Declaration` with a struct literal no longer compiles. Add `scope: None`, or the byte range of the block if the declaration is a function inside a block.
+- A pattern that names each field of `Declaration` no longer compiles. Add `..` or `scope` to the pattern.
+- `declarations()` now also returns function variables inside blocks in TypeScript, TSX and JavaScript (#657).
+
+## [3.11.0] - 2026-12-22
+
+This release has updated git and TLS libraries. Your commands give the same results, and a damaged git index now gives a clear error in place of a crash.
+
+### Changed
+
+- `gix` is at 0.90 (was 0.72) and `rustls` is at 0.23.46 (was 0.23.40). The results of `skim search`, `skim graph` and `skim heatmap` stay the same (#751).
+- `skim search` and `skim graph` no longer read the global and system git configuration to open the repository, so an error in those files does not stop them. The ignore rules that `core.excludesFile` names still apply (#751).
+- `skim search` and `skim graph` stop with exit code 2 for a repository with a format version that they do not know, as git does. They also stop when the repository has an `extensions.objectFormat` line but not format version 1. git also stops there if the format version is 0, but it reads a repository that has no format version line (#751).
+
+### Fixed
+
+- `skim search` and `skim graph` stop with exit code 2 and one error line when the git index file is empty or cut to a few bytes. Before, they crashed with exit code 101 (#751).
+- `skim search` and `skim graph` stop with exit code 2 when the shared part of a split git index is missing. Before, they left out the tracked files that only the index lists, with no message (#751).
+
+## [3.10.0] - 2026-12-22
+
+### Changed
+
+- A usage error of `skim search` now ends with the full command that works, for example `run: skim search -l foo -g 'src/**'` for `skim search -l foo src`. It covers a path after the pattern, `-l` or `-c` with a list of words, `-l` or `-c` with `--all`, `--full` or `-C`, and the `skim FILE` flags `--tokens`, `--max-lines`, `--last-lines`, `--mode` and `--line-numbers`. The command holds the arguments of the user, quoted for sh, bash and zsh. If skim cannot build a safe command that runs, the message does not change. The exit code stays 2 (#748).
+- An error of `skim heatmap` does the same for `--tokens` without `--map`, a folder (`--path DIR`), the repository root, `--root DIR FILE`, `-C DIR FILE` and `--file FILE`. The exit code stays 1 (#748, #700).
+- When a relative path is not in the history, `skim heatmap` says that the path resolves from the current folder. If HEAD has the file at the repository root, the error ends with the command that has the absolute path (#700).
 
 ## [3.9.4] - 2026-12-19
 

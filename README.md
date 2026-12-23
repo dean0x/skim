@@ -150,7 +150,7 @@ Its notes do not change files or the exit code. Fix broken markers by hand befor
 - **Short ranked default view** (30 lines or fewer): the header gives the repository name, window dates, commit count and window type. The view shows the top 10 **hotspots**, 5 code-to-code **coupling** pairs and 5 **fix-risk** files above the repository base rate. A capped section ends with one exact `N more (--detail <section>)` line. The last line points to the per-file card (`skim heatmap <file>`).
 - **Hotspot rank:** The score is commits in the window × text lines at HEAD. If scores match, more commits come first. If both values match, skim sorts by path, lowest first. If HEAD data is not available, skim warns and ranks by commits. Skim joins history across renames that Git reports.
 - **`--detail <section>`** shows 25 rows of one section (`--top N` raises it), then one exact `N more (raise --top)` line: `hotspots`, `coupling`, `fix-risk`, `modules` (crate, package or top-folder encapsulation) or `bus-factor` (one author with more than 80% of a file's commits). Module health and bus factor show only with `--detail`
-- **`skim heatmap --map`** shows whole file blocks in hotspot order. Each block gives file stats, one co-change partner if available, and up to 12 symbol names from HEAD with kind and line. The symbol rules depend on the language. TypeScript and JavaScript include top-level `const` names. JSON, YAML and TOML files have no symbol rows. The map is text only. Use `--tokens N` to set its cl100k token budget (default 1,000; range 1 to 10,000,000). See the [repository map guide](docs/usage.md#repository-map-map) for row rules, flag conflicts and the trailer.
+- **`skim heatmap --map`** shows whole file blocks in hotspot order. Each block gives file stats, one co-change partner if available, and up to 12 symbol names from HEAD with kind and line. The symbol rules depend on the language. TypeScript and JavaScript include top-level `const` names. Local variables stay out even if they hold a function. JSON, YAML and TOML files have no symbol rows. The map is text only. Use `--tokens N` to set its cl100k token budget (default 1,000; range 1 to 10,000,000). See the [repository map guide](docs/usage.md#repository-map-map) for row rules, flag conflicts and the trailer.
 - **`--top N`** sets the row caps in the default, detail, insights, card and JSON views.
 - **`skim heatmap <file>...`** prints a "before you edit" card per valid file, up to 5 by default. Each card shows partners with 3 or more shared commits (tests first, then by confidence) and owners if the file has multiple authors. It shows up to 3 fix commits by default and at most 5 at any `--top`. `--insights <file>` prints the same card. The card comes from the repository that holds the file, even if the current folder is outside it. If the paths select two repositories, skim exits 1 and prints no cards.
 - **File card errors:** Skim prints one stderr line with the full path for each distinct failed path. The other cards still print. A mixed run exits 1, but multi-file reads exit 0 on partial failure.
@@ -165,9 +165,14 @@ Its notes do not change files or the exit code. Fix broken markers by hand befor
 - **File scope:** `--path` limits history and HEAD line counts to the specified path. `--diff <base>` gives the default view for the changed files.
 
 ### Code Search (`skim search`)
+
+In TypeScript, TSX and JavaScript, a function variable inside a block counts as a definition. It must have one name and a direct arrow function, function expression or generator function as its value. A plain local, destructured name, later assignment or wrapped value, such as `useCallback(...)` or a parenthesized function, does not qualify. Use `skim FILE --symbol NAME` to read the definition in one file. Skim prints a block for each match if the file has more than one.
+
+A call inside that value has the named function or class around it as its holder, or has no holder. The variable itself is never the holder.
+
 - **Scan engine** — `skim search NAME` reads the files at query time. There is no index, no build step, no cache and no git hook. Each query lists or counts every matching line. Every bound is a named constant, and each bound that fires prints a marker with exact counts. `skim search` records no analytics row.
-- **Labelled view** — a bare identifier (`skim search launchWorker`) gives the definition first, with its line range. Each call follows, with the function that holds it. Imports, strings, comments, text and partial matches are counted by role (`--all` lists them, `--full` prints the text of long sections). When a name has two or more definitions, a call line can show `(def N)`. N is the definition's name line. Every call match on that line must fit the one definition of the name in its own file. A plain call needs a free function and no import of that name. A `self`, `this` or `Self` call needs a method. This rule covers Rust, TypeScript, JavaScript, Python and Go only. Other calls stay not split. If any call line is assigned, the clash note counts assigned and other call lines, not individual calls. With none assigned, the note gives the definition count and states that no calls are split. Roles come from syntax, not from types.
-- **Word view** — a quoted argument with several words (`skim search "temporal staleness check"`) lists the files that hold all the words first. Rank order is file kind (source, test, docs, changelog, generated), then a file name that holds a query word, then count. The name test ignores case and matches whole tokens in the file stem or definition name. It lists 10 files by default (`--limit N` lists more). If fewer than 3 files hold all the words, files with fewer words follow. The `called:` block also lists, by name, callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Definitions in listed files are skipped. The block uses only files already parsed; it does not resolve imports or calls. Bounds give exact counts and a remedy.
+- **Labelled view** — a bare identifier (`skim search launchWorker`) gives the definition first, with its line range. Each call follows, with its holder if it has one. Imports, strings, comments, text and partial matches are counted by role (`--all` lists them, `--full` prints the text of long sections). When a name has two or more definitions, a call line can show `(def N)`. N is the definition's name line. Every call match on that line must fit the one definition of the name in its own file. A plain call needs a free function and no import of that name. A `self`, `this` or `Self` call needs a method. This rule covers Rust, TypeScript, JavaScript, Python and Go only. In TypeScript, TSX and JavaScript, if the definition is a nested function or a function variable inside a block, the call must be inside that block. A direct function in TypeScript `declare global` has no such limit. Other calls stay not split. If any call line is assigned, the clash note counts assigned and other call lines, not individual calls. With none assigned, the note gives the definition count and states that no calls are split. Roles come from syntax, not from types.
+- **Word view** — a quoted argument with several words (`skim search "temporal staleness check"`) lists the files that hold all the words first. Rank order is file kind (source, test, docs, changelog, generated), then a file name that holds a query word, then count. The name test ignores case and matches whole tokens in the file stem or definition name. It lists 10 files by default (`--limit N` lists more). If fewer than 3 files hold all the words, files with fewer words follow. The `called:` block also lists, by name, callable definitions that the listed source files call when the definition name holds a query word. Each definition appears once, with its source range and first caller. Skim skips definitions in listed files and function variables inside blocks. The block uses only files already parsed; it does not resolve imports or calls. Bounds give exact counts and a remedy.
 - **Flags in the rg style** — `-i`, `-S` (smart case), `-w`, `-F`, `-E` (regex), `-g GLOB` and `-t TYPE` (repeat them; a leading `!` leaves files out), `-l` (paths), `-c` (counts per file), `-C N` (context lines), plus `--all`, `--full`, `--json`, `--limit N`, `--offset N` and `--root DIR`. Short boolean flags can join (`-iwF`). The pattern is a literal and is case sensitive by default. The flag set is closed: an unknown flag exits 2, and `skim search` starts no other program. `-l` and `-c` print in path order. `-C`, `--all` and `--full` apply to the labelled view only: the word view exits 2 with them.
 - **Universe** — every tracked text file, plus the untracked files that the ignore files allow. There is no language list and no file cap. A file that is binary, not UTF-8, above 5 MiB, unreadable, missing, a link, or outside the root is not read. It is counted with its reason in the last line of the output (`total: …; N files searched, M left out`).
 - **Limit while a query runs** — a query checks each folder before it reads the files in it. A folder that another process replaces with a link while a query runs can make the query read outside the root. `rg` and `grep` have the same limit. Do not change the work tree while a query runs.
@@ -179,7 +184,7 @@ Its notes do not change files or the exit code. Fix broken markers by hand befor
 
 #### Definition text (`--def`)
 
-Use `skim search NAME --def` to read a definition in the search result. The query must be a bare identifier. Skim prints the body after `def PATH:FIRST-LAST:` only if it finds exactly one definition and labels every file with a match. It must also stay within the parse budget. If skim cannot print the body, it keeps the usual result and exit code, and adds one note on stderr.
+Use `skim search NAME --def` to read a definition in the search result. The query must be a bare identifier. Skim prints the body after `def PATH:FIRST-LAST:` only if it finds exactly one definition and labels every file with a match. It must also stay within the parse budget. If skim cannot print the body, it keeps the usual result and exit code, and adds one note on stderr. If a function variable adds a second definition in a different file, use `-g FILE` to select one definition.
 
 For example, if `lookup` is on lines 2–4 of `a.rs`, the result starts with:
 
@@ -248,14 +253,15 @@ For names, use bare identifiers of at most 256 bytes. Omit `!` from macro names.
 
 The default depth is 1. Set `--depth N` from 1 to 3. The default page lists up to 100 edges across the hops. Set `--limit N` from 1 to 1,000,000. Set `--offset N` from 0 to 4,294,967,295. Page cuts do not change `complete`. JSON includes only nodes for the edges on that page.
 
-An `assigned` edge points to the one same-file definition when the call shape and import rules permit it. Other edges are `name_only`. Every edge between files is `name_only`. Skim does not resolve imports or types.
+An `assigned` edge points to the one same-file definition when the call shape and import rules permit it. In TypeScript, TSX and JavaScript, if the definition is a nested function or a function variable inside a block, the call must be inside that block. A direct function in TypeScript `declare global` has no such limit. Other edges are `name_only`. Every edge between files is `name_only`. Skim does not resolve imports or types.
 
 #### Impact by name
 
 `impact NAME` lists calls, references and imports of `NAME` at hop 1. It lists one use per site, not definitions.
+The declared name of a function variable inside a block is not a reference.
 Two symbols with the same name both count. The query starts in all language families.
 Only callable holders start the next hop. Later hops list calls of those holders in the same language family.
-The walk stops at file scope, variable initializers and class or struct bodies.
+The walk stops at file scope or at a non-callable holder, such as a class or struct body.
 Use rows omit `self`, `this`, `crate` and predefined types. Test marks use only file paths.
 An overlap candidate cap in the re-read also counts as a match.
 
@@ -291,7 +297,7 @@ PATH impact does not list the files that import PATH.
 Hop 1 lists calls, references and imports of the seed names outside the target file, in its language family only.
 Two symbols with the same name both count. Skim does not resolve imports or types.
 Later hops list calls of callable holders in the same family. These calls can come from the target file.
-Skim shows no references or imports from the target file. The walk stops at file scope, variable initializers and class or struct bodies.
+Skim shows no references or imports from the target file. The walk stops at file scope or at a non-callable holder, such as a class or struct body.
 
 Skim exits 2 if it cannot find, read or parse the target for the seed scan.
 If the file has no seeds and the result is complete, Skim exits 1 and reports no top-level declarations.
@@ -305,6 +311,8 @@ or PATH changes or leaves the universe between the seed read and the graph read.
 #### Path
 
 `path A B` prints one shortest chain from A to B within three hops of the call walk. A and B must differ. The walk starts at calls of B in each family and namespace, and matches A by the holder name in the same family. If two chains have the same length, compare their sequences of `(path, line)` pairs from A. Skim prints the first chain in that order. If any hop is `name_only`, the chain is `name_only`.
+
+If no chain starts at A and A names a function variable inside a block, Skim exits 1 and prints a notice. Look for its calls under the named function or class around it, or at file scope. JSON includes the notice in `notices`.
 
 Skim counts the other shortest chains but does not list them. The count cap is 32 chains total. Above that cap, the text says `at least 31` other shortest chains. In JSON, `other_chains` is 31 and `other_chains_capped` is `true`. The cap does not change `complete`. The `--depth`, `--limit` and `--offset` flags apply only to `callers` and `impact`.
 
@@ -412,7 +420,7 @@ A closed stderr pipe does not change the exit code. To read a file named `graph`
 ### LLM Proxy (`skim proxy`)
 
 The proxy and its compression layer are on hold.
-Version 3.9.4 is the last release with `skim proxy` in its prebuilt binaries.
+Version 3.12.0 is the last release with `skim proxy` in its prebuilt binaries.
 For later versions, the binaries from GitHub Releases, npm, and Homebrew do not include the proxy.
 If you set an agent to use `skim proxy`, remove that setting before you upgrade.
 Source builds with `--features proxy` are for development only.
@@ -1032,7 +1040,7 @@ cargo bench
 
 ## Project Status
 
-**Current**: v3.9.4 — Stable
+**Current**: v3.12.0 — Stable
 
 ✅ **Core — Code Reading (18 languages):**
 - TypeScript/JavaScript/Python/Rust/Go/Java/C/C++/C#/Ruby/SQL/Kotlin/Swift/Bash/Markdown/JSON/YAML/TOML

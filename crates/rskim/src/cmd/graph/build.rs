@@ -2,6 +2,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Component, Path};
 use std::sync::{Arc, mpsc};
 
@@ -10,7 +11,7 @@ use rskim_core::Language;
 
 use super::super::search::roles::{
     CallSites, GraphDeclaration, Labels, SpecifierKind, SpecifierRejection, SpecifierSite,
-    SpecifierTarget, Unlabelled, UseRole, unique_callable_declaration,
+    SpecifierTarget, Unlabelled, UseRole, scope_holds, unique_callable_declaration,
 };
 use super::super::search::scan::{
     MAX_NAME_BYTES, PER_FILE_PARSE_CAP, call_fits_definition, digest,
@@ -393,6 +394,9 @@ pub(super) struct Graph {
     pub(super) edge_count: usize,
     pub(super) definitions: usize,
     pub(super) from_definitions: usize,
+    /// Callable definitions of the path start that cannot hold calls.
+    /// Keep the count for the miss notice, not for the walk.
+    pub(super) from_local_definitions: usize,
     pub(super) parsed_bytes: usize,
     pub(super) bytes_read_1: usize,
     pub(super) bytes_read_2: usize,
@@ -438,6 +442,7 @@ struct TaskResult {
     long_import_names: u64,
     definitions: usize,
     from_definitions: usize,
+    from_local_definitions: usize,
     syntax_error: u8,
 }
 
@@ -1072,6 +1077,7 @@ fn extract(
     let mut result = TaskResult {
         definitions: index.target_count,
         from_definitions: index.from_count,
+        from_local_definitions: index.from_local_count,
         syntax_error: u8::from(syntax_error),
         long_names,
         long_import_names,
@@ -1081,6 +1087,7 @@ fn extract(
     };
     let mut indices = HashMap::new();
     for site in sites {
+        let name_start = site.name.start;
         let callee = source.get(site.name).ok_or(Unlabelled::ParseFailed)?;
         let Some(callee_index) =
             name_index(&mut indices, &mut result.names, callee, limits.name_bytes)
@@ -1100,8 +1107,10 @@ fn extract(
             .unique
             .get(callee)
             .copied()
-            .filter(|&(_, method)| call_fits_definition(site.shape, method, imports))
-            .map(|(line, _)| line);
+            .filter(|&(_, method, scope)| {
+                call_fits_definition(site.shape, method, imports) && scope_holds(scope, name_start)
+            })
+            .map(|(line, _, _)| line);
         let namespace = if site.is_macro {
             Namespace::Macro
         } else {
@@ -1217,10 +1226,13 @@ fn row_holder<'a>(
     }
 }
 
+/// Borrow each unique target's block for the call mark. No scope leaves the
+/// parse task: the result stores only the assigned definition line and counts.
 struct DefinitionIndex<'a> {
-    unique: HashMap<&'a str, (u32, bool)>,
+    unique: HashMap<&'a str, (u32, bool, Option<&'a Range<usize>>)>,
     target_count: usize,
     from_count: usize,
+    from_local_count: usize,
 }
 
 fn index_definitions<'a>(
@@ -1232,12 +1244,16 @@ fn index_definitions<'a>(
     let mut groups = HashMap::new();
     let mut target_count = 0;
     let mut from_count = 0;
+    let mut from_local_count = 0;
     for decl in declarations {
         let name = decl.declaration.name.as_str();
         match spec {
             Extract::Calls(names) if decl.callable => {
                 target_count += usize::from(name == names.target);
-                from_count += usize::from(names.from == Some(name));
+                if names.from == Some(name) {
+                    from_count += 1;
+                    from_local_count += usize::from(!decl.declaration.holds_bytes());
+                }
             }
             Extract::CallsAndUses(query) => target_count += usize::from(query.seeds.contains(name)),
             Extract::Calls(_) | Extract::Specifiers => {}
@@ -1256,13 +1272,17 @@ fn index_definitions<'a>(
             let bounds = decl.declaration.byte_range.start..decl.declaration.name_bytes.start;
             let prefix = source.get(bounds)?;
             let row = decl.declaration.first_row + prefix.bytes().filter(|&b| b == b'\n').count();
-            Some((name, (line(row), decl.is_method)))
+            Some((
+                name,
+                (line(row), decl.is_method, decl.declaration.scope.as_ref()),
+            ))
         })
         .collect();
     DefinitionIndex {
         unique,
         target_count,
         from_count,
+        from_local_count,
     }
 }
 
@@ -1342,6 +1362,7 @@ fn keep(
     graph.refused_specifiers += task.refused_specifiers;
     graph.definitions += task.definitions;
     graph.from_definitions += task.from_definitions;
+    graph.from_local_definitions += task.from_local_definitions;
     let names: Vec<_> = task
         .names
         .into_iter()

@@ -7,6 +7,7 @@
 //!
 //! All I/O lives here (this module). The pieces of a query:
 //! - `args` — the closed flag set and its parser
+//! - `suggest` — the corrected command that a usage error prints
 //! - `filter` — the `-g` and `-t` path filters
 //! - `universe` — the files a query reads, and the files it counts as left out
 //! - `matcher` — the compiled pattern with its case and whole-word rules
@@ -38,6 +39,7 @@ pub(in crate::cmd) mod roles;
 #[path = "run_tests.rs"]
 mod run_tests;
 pub(in crate::cmd) mod scan;
+mod suggest;
 pub(in crate::cmd) mod universe;
 
 use std::path::Path;
@@ -82,7 +84,13 @@ pub(crate) fn run(
             Ok(fail_without_stdout(&message))
         }
         Ok(SearchAction::Query(flags)) => Ok(run_query(&flags)),
-        Err(e) => Ok(fail(e.message(), args::wants_json(args))),
+        Err(e) => {
+            let json = args::wants_json(args);
+            Ok(match suggest::correction(args) {
+                Some(correction) => fail(&format!("{}; {correction}", e.message()), json),
+                None => fail(e.message(), json),
+            })
+        }
     }
 }
 

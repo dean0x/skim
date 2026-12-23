@@ -367,6 +367,8 @@ const TS_KINDS: &[&str] = &[
     "method_definition",
 ];
 
+/// Use the oracle's definition scope for TypeScript variables. Inside a block,
+/// match only a direct function value, not a function inside another expression.
 fn lookup_rule(lang: Language, query: &str) -> String {
     let kinds = match lang {
         Language::Rust => RUST_KINDS,
@@ -375,7 +377,19 @@ fn lookup_rule(lang: Language, query: &str) -> String {
     };
     let mut any: Vec<_> = kinds.iter().map(|kind| json!({ "kind": kind })).collect();
     if lang == Language::TypeScript {
-        any.push(json!({ "all": [{ "kind": "variable_declarator" }, { "not": { "inside": { "kind": "statement_block", "stopBy": "end" } } }] }));
+        any.push(json!({
+            "all": [
+                { "kind": "variable_declarator" },
+                { "any": [
+                    { "not": { "inside": { "kind": "statement_block", "stopBy": "end" } } },
+                    { "has": { "field": "value", "any": [
+                        { "kind": "arrow_function" },
+                        { "kind": "function_expression" },
+                        { "kind": "generator_function" }
+                    ] } }
+                ] }
+            ]
+        }));
     }
     // JSON also serves as YAML. Serialize the escaped regex as data.
     json!({ "id": "rivals-lookup", "language": lang.name(), "severity": "warning", "message": "Declaration", "rule": { "all": [{ "any": any }, { "has": { "field": "name", "regex": format!("^{}$", regex::escape(query)) } }] } }).to_string()

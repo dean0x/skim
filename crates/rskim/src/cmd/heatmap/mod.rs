@@ -17,6 +17,7 @@ mod map;
 mod metrics;
 mod noise;
 mod output;
+mod suggest;
 mod symbols;
 mod types;
 mod view;
@@ -79,14 +80,20 @@ pub(crate) fn run(
     let mut raw_args = match parse_args(args) {
         Ok(a) => a,
         Err(e) => {
-            note(format_args!("skim heatmap: {e}"));
-            note(format_args!("Run `skim heatmap --help` for usage."));
+            match suggest::usage_command(args) {
+                Some(command) => note(format_args!("skim heatmap: {e}; run: {command}")),
+                None => {
+                    note(format_args!("skim heatmap: {e}"));
+                    note(format_args!("Run `skim heatmap --help` for usage."));
+                }
+            }
             return Ok(ExitCode::FAILURE);
         }
     };
 
     let Located {
         source,
+        in_cwd_repo,
         files,
         failures,
     } = match card_source(raw_args.files.take()) {
@@ -97,6 +104,9 @@ pub(crate) fn run(
         }
     };
     raw_args.files = files;
+    if in_cwd_repo {
+        raw_args.typed = args.to_vec();
+    }
     let git_source = source.with_original_head_objects(raw_args.map);
 
     debug_assert!(
@@ -135,6 +145,8 @@ fn record_failure(failures: &mut FailedPaths, key: String, arg: &CardArg, error:
 
 struct Located {
     source: CliGitSource,
+    /// True when `source` is known to read the repository of the cwd.
+    in_cwd_repo: bool,
     files: Option<Vec<CardArg>>,
     failures: FailedPaths,
 }
@@ -156,6 +168,7 @@ struct Located {
 fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
     let mut located = Located {
         source: CliGitSource::new(),
+        in_cwd_repo: false,
         files,
         failures: FailedPaths::new(),
     };
@@ -201,13 +214,41 @@ fn card_source(files: Option<Vec<CardArg>>) -> anyhow::Result<Located> {
         survivors.push(CardArg { path, ..arg });
     }
 
-    if let Some((_, root)) = first
-        && cwd_repo.is_none_or(|(cwd_root, _)| cwd_root != root)
-    {
-        located.source = CliGitSource::in_dir(root);
+    match (first, cwd_repo) {
+        (Some((_, root)), Some((cwd_root, _))) if root == cwd_root => located.in_cwd_repo = true,
+        (Some((_, root)), _) => located.source = CliGitSource::in_dir(root),
+        (None, cwd_repo) => located.in_cwd_repo = cwd_repo.is_some(),
     }
     *files = survivors;
     Ok(located)
+}
+
+/// True when a run with `files` prints a card for each of them: they are in one
+/// repository, and at HEAD or in its history. False when git cannot tell.
+fn all_have_cards(files: Vec<CardArg>) -> bool {
+    let Ok(Located {
+        source,
+        files: Some(files),
+        mut failures,
+        ..
+    }) = card_source(Some(files))
+    else {
+        return false;
+    };
+    let Ok(root) = source.get_repo_root() else {
+        return false;
+    };
+    let no_lazy_fetch = source.detect_partial_clone(&root);
+    let (Ok(targets), Ok(tree)) = (
+        card_targets(&source, &root, &files, &mut failures),
+        source.list_tracked_files(&root, no_lazy_fetch),
+    ) else {
+        return false;
+    };
+    let (_, failed) = card::check_targets(&targets, &tree, |path| {
+        source.off_tree_target(&root, path, no_lazy_fetch)
+    });
+    failures.is_empty() && failed.is_empty()
 }
 
 /// Cache a folder's refusal without any argument text or raw Git diagnostic.
@@ -462,10 +503,11 @@ struct HeadData {
 /// A refusal gives `Ok(None)`. A propagated error keeps its original value.
 fn prepare_commits(
     source: &dyn GitDataSource,
-    args: HeatmapArgs,
+    mut args: HeatmapArgs,
     mut failures: FailedPaths,
     write: &mut dyn FnMut(&str),
 ) -> anyhow::Result<Option<PreparedCommits>> {
+    let typed = std::mem::take(&mut args.typed);
     let prepared = if args.files.as_ref().is_some_and(Vec::is_empty) {
         // Locate found no target. Do not probe the cwd repository.
         Ok(Prepared::Refused(Refusal::Gate))
@@ -474,8 +516,12 @@ fn prepare_commits(
     };
     let mut failures: Vec<_> = failures.into_values().collect();
     failures.sort_by_key(|failure| failure.index);
-    for failure in &failures {
-        write(&format!("skim heatmap: {}", failure.error));
+    let commands = suggest::card_commands(source, &typed, &failures);
+    for (failure, command) in failures.iter().zip(commands) {
+        match command {
+            Some(command) => write(&format!("skim heatmap: {}; run: {command}", failure.error)),
+            None => write(&format!("skim heatmap: {}", failure.error)),
+        }
     }
     match prepared? {
         Prepared::Ready(mut p) => {

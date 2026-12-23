@@ -8,6 +8,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command as StdCommand;
 mod common;
+#[cfg(unix)]
+use common::printed_command::{printed_command, run_in_shells};
 
 // ============================================================================
 // Test helpers
@@ -4823,7 +4825,12 @@ const NO_REPO_MESSAGE: &str = "'../plain/missing.rs' is in no git repository";
 #[cfg(unix)]
 const FOLDER_MESSAGE: &str = "'src' is a folder; a card takes one file";
 #[cfg(unix)]
+const FOLDER_COMMAND: &str =
+    "'src' is a folder; a card takes one file; run: skim heatmap --path src";
+#[cfg(unix)]
 const ROOT_MESSAGE: &str = "'.' names the repository root, not a file";
+#[cfg(unix)]
+const ROOT_COMMAND: &str = "'.' names the repository root, not a file; run: skim heatmap";
 #[cfg(unix)]
 const NOTES_MESSAGE: &str = "'notes.txt' is on disk but in no commit of HEAD or its history";
 #[cfg(unix)]
@@ -4919,7 +4926,7 @@ fn test_heatmap_mixed_run_of_each_kind() {
             None,
             &[NO_REPO_MESSAGE][..],
         ),
-        ("a", &[".", CARD_FILE], None, &[ROOT_MESSAGE]),
+        ("a", &[".", CARD_FILE], None, &[ROOT_COMMAND]),
         (
             "b",
             &["../link/src/core.rs", OTHER_CARD],
@@ -4936,7 +4943,7 @@ fn test_heatmap_mixed_run_of_each_kind() {
             "a",
             &["src", "notes.txt", CARD_FILE],
             None,
-            &[FOLDER_MESSAGE, NOTES_MESSAGE],
+            &[FOLDER_COMMAND, NOTES_MESSAGE],
         ),
         (
             "b",
@@ -5139,9 +5146,9 @@ fn test_heatmap_each_single_card_error_gives_one_line() {
             Some(".git"),
             "'../b/main.rs' is outside the repository root",
         ),
-        ("a", ".", None, ROOT_MESSAGE),
+        ("a", ".", None, ROOT_COMMAND),
         ("a", "../plain/missing.rs", None, NO_REPO_MESSAGE),
-        ("a", "src", None, FOLDER_MESSAGE),
+        ("a", "src", None, FOLDER_COMMAND),
         ("a", TYPO, None, TYPO_MESSAGE),
         (
             "a",
@@ -5238,9 +5245,16 @@ fn test_heatmap_no_output_when_every_path_fails_card_checks() {
     for (cwd, paths) in [("a", [TYPO, "src"]), ("b", ["../a/src/cor.rs", "../a/src"])] {
         for flags in [&[][..], &["--json"], &["--insights"]] {
             let args: Vec<_> = flags.iter().copied().chain(paths).collect();
+            // From another repository there is no command.
+            let folder = if cwd == "a" {
+                let words: Vec<_> = flags.iter().copied().chain(["--path src"]).collect();
+                format!("{FOLDER_MESSAGE}; run: skim heatmap {}", words.join(" "))
+            } else {
+                FOLDER_MESSAGE.to_owned()
+            };
             assert_heatmap_failure_without_stdout(
                 repos.heatmap(cwd, &args),
-                &[TYPO_MESSAGE, FOLDER_MESSAGE],
+                &[TYPO_MESSAGE, &folder],
             );
         }
     }
@@ -5365,7 +5379,8 @@ fn test_heatmap_mixed_rejected_folder_adds_no_history() {
     assert_eq!(got["path"], "package-lock.json");
     assert_eq!(got, want);
     let message = "'yarn.lock' is a folder; a card takes one file";
-    assert_eq!(lines, card_error_lines(&[message]));
+    let printed = format!("{message}; run: skim heatmap --json --path yarn.lock");
+    assert_eq!(lines, card_error_lines(&[&printed]));
     assert_eq!(
         mixed["card_errors"],
         serde_json::json!([
@@ -5883,8 +5898,13 @@ fn test_heatmap_map_with_markdown_matches_the_golden_file() {
     // The header uses the current UTC date, not the last commit date.
     // Accept both dates if the command runs across UTC midnight.
     let golden = include_str!("fixtures/markdown_section/heatmap.stdout");
-    let expected =
-        |time: Time| golden.replacen("..2026-11-29,", &format!("..{},", time.format(SHORT)), 1);
+    let expected = |time: Time| {
+        golden.replacen(
+            "..2026-11-29,",
+            &format!("..{},", time.format(SHORT).unwrap()),
+            1,
+        )
+    };
     if result.get_output().stdout != expected(before).as_bytes() {
         result.stdout(expected(after).into_bytes());
     }
@@ -6095,7 +6115,6 @@ fn test_heatmap_map_refuses_conflicts_and_invalid_token_budgets() {
             &["--map", "--tokens", "10000001"],
             "--tokens must be at most 10000000",
         ),
-        (&["--tokens", "300"], "--tokens requires --map"),
     ] {
         let output = common::skim()
             .arg("heatmap")
@@ -6322,6 +6341,234 @@ fn test_heatmap_help_describes_the_map_budget_and_symbol_rows() {
         .stdout(predicate::str::contains("+N more"))
         .stdout(predicate::str::contains("top-level const names"))
         .stdout(predicate::str::contains(
+            "Local variables stay out even if they hold a function.",
+        ))
+        .stdout(predicate::str::contains(
             "JSON, YAML and TOML have no symbol rows",
         ));
+}
+
+// ============================================================================
+// The command that an error prints (#748, #700)
+// ============================================================================
+
+/// Run the wrong `args` in the folder `cwd` of `repos`, check the refusal, and
+/// return the command that it prints with the stdout of that command, which
+/// must succeed in each shell.
+#[cfg(unix)]
+fn corrected(repos: &RepoPair, cwd: &str, args: &[&str]) -> (String, String) {
+    let (code, stdout, lines) = heatmap_parts(repos.heatmap(cwd, args));
+    assert_eq!(code, Some(1), "{cwd} {args:?}: {lines:?}");
+    assert_eq!(stdout, "", "{cwd} {args:?}");
+    assert_eq!(lines.len(), 1, "{cwd} {args:?}: {lines:?}");
+    let command = printed_command(&lines[0])
+        .unwrap_or_else(|| panic!("{cwd} {args:?}: no command in {lines:?}"));
+    let run = run_in_shells(command, &repos.path(cwd), &repos.path("plain"));
+    assert_eq!(run.code, 0, "{command}: {run:?}");
+    (command.to_owned(), run.stdout)
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_error_prints_one_command_that_gives_the_wanted_view() {
+    let repos = RepoPair::new();
+    let core = repos.path("a/src/core.rs");
+    let core = core.to_str().expect("utf-8 path");
+    let folder = repos.path("a");
+    let folder = folder.to_str().expect("utf-8 path");
+    let absolute = format!("skim heatmap {core}");
+    // (cwd, wrong arguments, printed command, arguments of the same view)
+    let cases: [(&str, &[&str], &str, &[&str]); 11] = [
+        (
+            "a",
+            &[CARD_FILE, "src/util.rs", "--top", "2", "--tokens", "900"],
+            "skim heatmap src/core.rs src/util.rs --top 2",
+            &[CARD_FILE, "src/util.rs", "--top", "2"],
+        ),
+        (
+            "a",
+            &["--tokens", "300"],
+            "skim heatmap --map --tokens 300",
+            &["--map", "--tokens", "300"],
+        ),
+        (
+            "a",
+            &["src", "--top", "3"],
+            "skim heatmap --path src --top 3",
+            &["--path", "src", "--top", "3"],
+        ),
+        ("a", &["."], "skim heatmap", &[]),
+        (
+            "a/src",
+            &["..", "--json"],
+            "skim heatmap --json",
+            &["--json"],
+        ),
+        (
+            "a/src",
+            &["../tests"],
+            "skim heatmap --path ../tests --include-docs",
+            &["--path", "tests", "--include-docs"],
+        ),
+        ("b", &["--root", folder, CARD_FILE], &absolute, &[CARD_FILE]),
+        ("b", &["-C", "../a", CARD_FILE], &absolute, &[CARD_FILE]),
+        ("b", &["--root=../a", CARD_FILE], &absolute, &[CARD_FILE]),
+        ("a", &["--file", CARD_FILE], &absolute, &[CARD_FILE]),
+        // skim joins the path to the cwd: src/src/core.rs is not a file.
+        ("a/src", &[CARD_FILE], &absolute, &[CARD_FILE]),
+    ];
+    for (cwd, args, want, same_view) in cases {
+        let (command, stdout) = corrected(&repos, cwd, args);
+        assert_eq!(command, want, "{cwd} {args:?}");
+        let expected = repos.heatmap("a", same_view);
+        assert_eq!(stdout, stdout_of(&expected), "{command}");
+    }
+
+    // One good card and one path from the wrong folder: the command has both.
+    let args = ["util.rs", CARD_FILE, "--top", "2"];
+    let (code, _, lines) = heatmap_parts(repos.heatmap("a/src", &args));
+    assert_eq!(code, Some(1));
+    let command = printed_command(&lines[0]).expect("a command");
+    assert_eq!(command, format!("skim heatmap util.rs {core} --top 2"));
+    let run = run_in_shells(command, &repos.path("a/src"), &repos.path("plain"));
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!card_lines(&run.stdout, CARD_FILE).is_empty(), "{run:?}");
+    assert!(
+        !card_lines(&run.stdout, "src/util.rs").is_empty(),
+        "{run:?}"
+    );
+}
+
+/// For folders with names that a shell reads, run the command that the wrong
+/// arguments of `wrong(name, file)` in `cwd` print. `check` gets the command,
+/// the file in the folder and the stdout of the command.
+#[cfg(unix)]
+fn check_odd_names(
+    cwd: &str,
+    wrong: impl Fn(&str, &str) -> Vec<String>,
+    check: impl Fn(&str, &str, &str),
+) {
+    const NAMES: [&str; 9] = [
+        "two words",
+        "it's",
+        "$HOME",
+        "`touch pwned`",
+        "$(touch pwned)",
+        "a;touch pwned",
+        "!bang",
+        "~tilde",
+        "=cat",
+    ];
+    let repos = RepoPair::new();
+    let files = NAMES.map(|name| format!("{name}/in.rs"));
+    let commit: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "fn f() {}\n")).collect();
+    git_commit_files(&repos.path("a"), &commit, "feat: odd names", recent_ts());
+
+    for (name, file) in NAMES.iter().zip(&files) {
+        let args = wrong(name, file);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (command, stdout) = corrected(&repos, cwd, &args);
+        check(&command, file, &stdout);
+    }
+    assert!(
+        !repos.path(cwd).join("pwned").exists(),
+        "a shell ran a name"
+    );
+}
+
+#[cfg(unix)]
+fn assert_card(command: &str, file: &str, stdout: &str) {
+    assert!(!card_lines(stdout, file).is_empty(), "{command}: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_corrected_folder_command_keeps_odd_names() {
+    check_odd_names(
+        "a",
+        |name, _| vec![name.to_owned(), "--json".to_owned()],
+        |command, file, stdout| {
+            let view: serde_json::Value = serde_json::from_str(stdout).expect("json");
+            let rows = view["files"].as_array().expect("files");
+            let paths: Vec<_> = rows.iter().map(|row| &row["path"]).collect();
+            assert_eq!(paths, [file], "{command}");
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_corrected_root_flag_command_keeps_odd_names() {
+    check_odd_names(
+        "b",
+        |_, file| vec!["--root".to_owned(), "../a".to_owned(), file.to_owned()],
+        assert_card,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_corrected_absolute_path_command_keeps_odd_names() {
+    check_odd_names("a/src", |_, file| vec![file.to_owned()], assert_card);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_heatmap_error_without_a_safe_command_prints_none() {
+    let repos = RepoPair::new();
+    let root = repos.path("a");
+    git_commit_files(
+        &root,
+        &[("line\nend/in.rs", "fn f() {}\n")],
+        "feat: a name with a line end",
+        recent_ts(),
+    );
+    std::fs::create_dir(root.join("empty")).expect("folder");
+    std::fs::write(root.join("draft.rs"), "fn d() {}\n").expect("write");
+    let cases: [(&str, &[&str]); 18] = [
+        // git has no history of the file, so the command fails too.
+        ("a", &["--file", "draft.rs"]),
+        ("a", &["draft.rs", "--tokens", "300"]),
+        ("a", &[CARD_FILE, "draft.rs", "--tokens", "300"]),
+        ("a/src", &[CARD_FILE, "absent.rs"]),
+        // The files are in two repositories.
+        ("a", &[CARD_FILE, "../b/main.rs", "--tokens", "300"]),
+        // HEAD has no file there, so a view of it is empty.
+        ("a", &["empty"]),
+        ("a", &["absent.rs"]),
+        ("a/src", &["absent.rs"]),
+        ("a", &["--file", "absent.rs"]),
+        ("a", &["--root", "../b", CARD_FILE]),
+        ("plain", &["--file", "loose.rs"]),
+        // No text that is safe to paste.
+        ("a", &["line\nend"]),
+        ("a", &["--file", "line\nend/in.rs"]),
+        // The user must choose.
+        ("a", &["src", "--path", "tests"]),
+        ("a", &["--root", "../b"]),
+        ("a", &["--bogus", CARD_FILE]),
+        ("a", &["src", "--tokens", "300"]),
+        // The folder is in another repository.
+        ("b", &["../a/src"]),
+    ];
+    for (cwd, args) in cases {
+        let (code, stdout, lines) = heatmap_parts(repos.heatmap(cwd, args));
+        assert_eq!(code, Some(1), "{cwd} {args:?}: {lines:?}");
+        assert_eq!(stdout, "", "{cwd} {args:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("run: ")),
+            "{cwd} {args:?}: {lines:?}"
+        );
+    }
+
+    // The message says how skim read the path.
+    let (_, _, lines) = heatmap_parts(repos.heatmap("a/src", &["lib/absent.rs"]));
+    assert_eq!(
+        lines,
+        [
+            "skim heatmap: 'src/lib/absent.rs' is not at HEAD or in the history of HEAD; \
+             'lib/absent.rs' resolves from the current folder: run from the repository root \
+             or give an absolute path"
+        ]
+    );
 }

@@ -170,7 +170,7 @@ pub(in crate::cmd) fn wants_json(args: &[String]) -> bool {
 
 /// A flag that takes a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValueFlag {
+pub(super) enum ValueFlag {
     Glob,
     Type,
     Context,
@@ -180,7 +180,7 @@ enum ValueFlag {
 }
 
 impl ValueFlag {
-    fn from_long(name: &str) -> Option<Self> {
+    pub(super) fn from_long(name: &str) -> Option<Self> {
         match name {
             "glob" => Some(ValueFlag::Glob),
             "type" => Some(ValueFlag::Type),
@@ -192,7 +192,7 @@ impl ValueFlag {
         }
     }
 
-    fn from_short(letter: char) -> Option<Self> {
+    pub(super) fn from_short(letter: char) -> Option<Self> {
         match letter {
             'g' => Some(ValueFlag::Glob),
             't' => Some(ValueFlag::Type),
@@ -216,7 +216,7 @@ impl ValueFlag {
 
 /// A flag that takes no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SwitchFlag {
+pub(super) enum SwitchFlag {
     IgnoreCase,
     SmartCase,
     Word,
@@ -232,7 +232,7 @@ enum SwitchFlag {
 }
 
 impl SwitchFlag {
-    fn from_long(name: &str) -> Option<Self> {
+    pub(super) fn from_long(name: &str) -> Option<Self> {
         match name {
             "ignore-case" => Some(SwitchFlag::IgnoreCase),
             "smart-case" => Some(SwitchFlag::SmartCase),
@@ -250,7 +250,7 @@ impl SwitchFlag {
         }
     }
 
-    fn from_short(letter: char) -> Option<Self> {
+    pub(super) fn from_short(letter: char) -> Option<Self> {
         match letter {
             'i' => Some(SwitchFlag::IgnoreCase),
             'S' => Some(SwitchFlag::SmartCase),
@@ -388,8 +388,8 @@ impl Draft {
     ///   before the escape, in Debug quotes, with the byte-cut marker after the
     ///   closing quote).
     ///
-    /// The remedy is fixed text, and the argument never appears inside a
-    /// suggested command.
+    /// The remedy here is fixed text. When `suggest` can build a command that
+    /// runs, the caller adds it after this message.
     fn positional(&mut self, arg: &str, previous: Option<&str>) -> Result<(), UsageError> {
         if self.pattern.is_none() {
             self.pattern = Some(arg.to_owned());
@@ -683,7 +683,7 @@ pub(in crate::cmd) fn is_bare_identifier(text: &str) -> bool {
 /// A pattern given with `-E` or `-F` is one pattern as written. Otherwise an
 /// argument with ASCII whitespace is a list of words: split on whitespace, drop
 /// empty parts, keep the first copy of each. One word left is a pattern.
-fn query_shape(pattern: &str, explicit: bool) -> Result<QueryShape, UsageError> {
+pub(super) fn query_shape(pattern: &str, explicit: bool) -> Result<QueryShape, UsageError> {
     if pattern.is_empty() {
         return Err(UsageError::new("the pattern is empty"));
     }
@@ -726,15 +726,23 @@ there is no index to build.
 
 The PATTERN is a literal. It gives one of two views.
   One bare identifier  The labelled view. The definition comes first, with its
-                       line range. The calls follow, each with the function that
-                       holds it. Imports, strings, comments and other lines are
+                       line range. The calls follow, each with its holder if it
+                       has one. Imports, strings, comments and other lines are
                        counted (--all lists them).
+                       A function variable inside a block counts as a definition
+                       in TypeScript, TSX and JavaScript. It must have one name and a
+                       direct arrow, function or generator value.
+                       A call inside that value shows under the named function or class around it,
+                       not the variable. If none holds the call, it has no holder.
                        With two or more definitions, assigned call lines show
                        (def N); N is the definition's name line. Calls must fit
                        the one definition of the name in their own file.
                        A plain call needs a free function and no import of that name.
                        A self, this or Self call needs a method.
                        Rust, TypeScript, JavaScript, Python and Go only.
+                       In TypeScript, TSX and JavaScript, if the definition is a nested function
+                       or a function variable inside a block, the call must be inside that block.
+                       A direct function in TypeScript `declare global` has no such limit.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.
@@ -745,6 +753,7 @@ The PATTERN is a literal. It gives one of two views.
                        The called-definitions block lists, by name, callable definitions
                        that listed source files call when the name holds a query word.
                        It uses only files already parsed and skips definitions in listed files.
+                       Function variables inside blocks are not link targets.
                        These are name links, not resolved calls.
 Any other pattern, and every -E pattern, gives the labelled view with --all.
 
@@ -787,6 +796,8 @@ Output:
                           -C, --all and --full apply to the labelled view
                           only. The word view exits 2 with them.
   --def                   Print the body of one definition for a bare identifier
+                          If the definitions are in different files, use -g FILE.
+                          If one file has several, use skim FILE --symbol NAME.
   --json                  Print one JSON object on one line
   --limit N               List the first N files in rank order (1 to 1000000)
   --offset N              Skip the first N files

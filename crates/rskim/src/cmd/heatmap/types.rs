@@ -126,6 +126,10 @@ pub(crate) struct HeatmapArgs {
     /// Positional file arguments, or `None` if the caller gave none.
     /// A present list selects cards even if it has no targets.
     pub(crate) files: Option<Vec<CardArg>>,
+    /// Every argument as typed, for the command that a card error prints.
+    /// Empty when the cards come from a repository other than the cwd one:
+    /// the error then has no command.
+    pub(crate) typed: Vec<String>,
     /// Base branch/ref for `--diff` three-dot diff.
     ///
     /// Consumed by `resolve_diff_files` via `.take()`.
@@ -161,6 +165,7 @@ impl Default for HeatmapArgs {
             window_preset: None,
             last_n: None,
             files: None,
+            typed: Vec::new(),
             diff_base: None,
             diff_files: Vec::new(),
             top_explicit: false,

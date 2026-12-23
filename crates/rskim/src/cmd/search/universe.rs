@@ -338,6 +338,39 @@ fn split_safe(entries: Vec<TrackedEntry>) -> (Vec<TrackedEntry>, u64) {
     (safe, u64::try_from(rest.len()).unwrap_or(u64::MAX))
 }
 
+/// How to open a repository to read its own index, the `index` file in its git
+/// directory.
+///
+/// gix can take another index path from `GIT_INDEX_FILE` or from the
+/// configuration, and that index can list the files of another tree. So the
+/// environment (except the home folder, for `~` in a path) and the configuration
+/// outside the repository are not read. The overrides win over the configuration
+/// of the repository:
+/// - `indexFile`: gix resolves this relative path from the git directory.
+/// - `useReplaceRefs`: skim reads no objects here, and gix can panic on the
+///   name of a replace ref namespace.
+/// - `allocLimitIfReducedTrust`: with its default, gix refuses a large index
+///   when another user owns the repository. Without it, the size of the index
+///   file still bounds the entry count.
+fn own_index_options() -> gix::open::Options {
+    use gix::open::{Permissions, permissions};
+
+    gix::open::Options::default()
+        .permissions(Permissions {
+            env: permissions::Environment {
+                home: gix::sec::Permission::Allow,
+                ..permissions::Environment::isolated()
+            },
+            config: permissions::Config::isolated(),
+            attributes: permissions::Attributes::isolated(),
+        })
+        .config_overrides([
+            "gitoxide.core.indexFile=index",
+            "core.useReplaceRefs=false",
+            "gitoxide.objects.allocLimitIfReducedTrust=0",
+        ])
+}
+
 /// The entries of the git index of `root`, one per path, in index order.
 /// Gitlinks and skip-worktree entries are dropped.
 fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
@@ -346,7 +379,7 @@ fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
     let fail = |what: &str, e: &dyn std::fmt::Display| UniverseError::GitIndex {
         detail: format!("{what}: {e}"),
     };
-    let repo = gix::open(root).map_err(|e| fail("open", &e))?;
+    let repo = gix::open_opts(root, own_index_options()).map_err(|e| fail("open", &e))?;
     // A repository with nothing staged has no index file: that is an empty
     // universe of tracked files, not a failure.
     let index = repo
@@ -373,13 +406,9 @@ fn tracked_entries(root: &Path) -> Result<Vec<TrackedEntry>, UniverseError> {
         .collect())
 }
 
-/// Add the files of the ignore-aware walk to `found`. A path the index
-/// already lists keeps its entry. A walk error counts as `unreadable`.
-fn walk_entries(
-    root: &Path,
-    found: &mut BTreeMap<PathBuf, CandidateKind>,
-    left_out: &mut LeftOutCounts,
-) {
+/// The ignore-aware walk of `root`: hidden and ignored files are skipped, and
+/// links are not followed.
+fn walk_builder(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(true)
@@ -390,7 +419,58 @@ fn walk_entries(
         .parents(true)
         .require_git(false)
         .follow_links(false);
-    for item in builder.build() {
+    builder
+}
+
+/// Most entries that [`first_listed`] walks.
+const MAX_PROBED_ENTRIES: usize = 100_000;
+
+/// One regular file that [`list_universe`] lists for `root` at or below the
+/// relative path `below`, or `None` when it lists none there. An empty `below`
+/// is the whole root.
+///
+/// It reads only the folders on the way to `below` and the ones below it, and
+/// it stops at the first file. `None` also when the repository state cannot be
+/// read, or after [`MAX_PROBED_ENTRIES`] walk entries.
+pub(super) fn first_listed(root: &Path, below: &Path, rules: &RootRules) -> Option<PathBuf> {
+    let source = match tracked_source(root, rules) {
+        Tracked::Repository(source) => Some(source),
+        Tracked::NoRepository => None,
+        Tracked::Unresolved(_) => return None,
+    };
+    if let Some(source) = source {
+        let (safe, _) = split_safe(tracked_entries(&source.top).ok()?);
+        let tracked = safe
+            .iter()
+            .filter(|entry| !entry.symlink)
+            .find_map(|entry| {
+                let rel = entry.path.strip_prefix(&source.prefix).ok()?;
+                (rel.starts_with(below) && root.join(rel).is_file()).then(|| rel.to_path_buf())
+            });
+        if tracked.is_some() {
+            return tracked;
+        }
+    }
+    let target = root.join(below);
+    walk_builder(root)
+        .filter_entry(move |entry| {
+            target.starts_with(entry.path()) || entry.path().starts_with(&target)
+        })
+        .build()
+        .take(MAX_PROBED_ENTRIES)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .find_map(|entry| entry.path().strip_prefix(root).ok().map(Path::to_path_buf))
+}
+
+/// Add the files of the ignore-aware walk to `found`. A path the index
+/// already lists keeps its entry. A walk error counts as `unreadable`.
+fn walk_entries(
+    root: &Path,
+    found: &mut BTreeMap<PathBuf, CandidateKind>,
+    left_out: &mut LeftOutCounts,
+) {
+    for item in walk_builder(root).build() {
         let entry = match item {
             Ok(entry) => entry,
             Err(e) => {

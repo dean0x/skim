@@ -675,15 +675,21 @@ mod tests {
         path
     }
 
-    /// Set the mtime of a file to `SystemTime::now() - age` using the `filetime`
-    /// crate (the standard portable approach for tests).
+    fn set_mtime(path: &Path, mtime: SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    /// Set the mtime of a file to `SystemTime::now() - age`.
     fn set_file_age(path: &Path, age: Duration) {
-        use filetime::{FileTime, set_file_mtime};
         let target_mtime = SystemTime::now()
             .checked_sub(age)
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let ft = FileTime::from_system_time(target_mtime);
-        set_file_mtime(path, ft).unwrap();
+        set_mtime(path, target_mtime);
     }
 
     // -----------------------------------------------------------------------
@@ -1309,11 +1315,10 @@ mod tests {
         let path = write_raw_marker(&sessions, std::process::id(), None);
 
         // Set mtime 60 seconds into the future — simulates NTP step / clock skew.
-        use filetime::{FileTime, set_file_mtime};
         let future = SystemTime::now()
             .checked_add(Duration::from_secs(60))
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        set_file_mtime(&path, FileTime::from_system_time(future)).unwrap();
+        set_mtime(&path, future);
 
         assert!(
             is_fresh(&path, FORCE_RAW_MAX_AGE),

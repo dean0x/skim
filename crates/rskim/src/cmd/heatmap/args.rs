@@ -27,12 +27,12 @@ enum ValueFlagAction {
     Tokens,
 }
 
-struct ValueFlagSpec {
-    name: &'static str,
+pub(super) struct ValueFlagSpec {
+    pub(super) name: &'static str,
     action: ValueFlagAction,
 }
 
-const VALUE_FLAG_TABLE: &[ValueFlagSpec] = &[
+pub(super) const VALUE_FLAG_TABLE: &[ValueFlagSpec] = &[
     ValueFlagSpec {
         name: "--since",
         action: ValueFlagAction::Since,
@@ -279,7 +279,7 @@ pub(super) fn parse_args(raw: &[String]) -> anyhow::Result<HeatmapArgs> {
 ///
 /// Returns `Ok(true)` if the flag was recognised and applied, `Ok(false)` if
 /// the flag is unknown (caller falls through to the unknown-flag error).
-fn apply_boolean_flag(args: &mut HeatmapArgs, flag: &str) -> anyhow::Result<bool> {
+pub(super) fn apply_boolean_flag(args: &mut HeatmapArgs, flag: &str) -> anyhow::Result<bool> {
     match flag {
         "--json" => args.format_json = true,
         "--no-exclude" => args.no_exclude = true,
@@ -396,7 +396,8 @@ REPOSITORY MAP:
     Up to 12 symbol rows per file show kind name:line in source order.
     Lines start at 1. A +N more line counts extra names from the scan.
     Rust and Go show functions, methods and named types, not fields or constants.
-    TypeScript and JavaScript also show top-level const names, not local variables.
+    TypeScript and JavaScript also show top-level const names.
+    Local variables stay out even if they hold a function.
     Python shows classes, methods and functions. Other grammars show named
     functions, types and containers. JSON, YAML and TOML have no symbol rows.
     The cl100k budget covers the header, warnings, whole file blocks and trailer.
