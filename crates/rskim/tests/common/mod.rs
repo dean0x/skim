@@ -557,7 +557,7 @@ pub const REWRITE_RULE_TABLE_PROGRAMS: &[&str] = &[
 /// Rewritable programs reached by `try_custom_handlers`, BELOW the rule walk.
 ///
 /// These carry no `RewriteRule` and so appear in no `prefix:` field, but Step 2b
-/// is global and gates them exactly like a table rule — `cat file.ts` does not
+/// is global and gates them exactly like a table rule — `cat file.d.ts` does not
 /// rewrite when no `cat` can be spawned.  Kept separate from
 /// [`REWRITE_RULE_TABLE_PROGRAMS`] so each list can be checked against the
 /// source construct that actually defines it.

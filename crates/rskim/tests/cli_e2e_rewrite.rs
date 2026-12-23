@@ -316,19 +316,25 @@ fn test_rewrite_three_segment_output() {
 // Hook mode
 // ============================================================================
 
+/// #757: the hook sends no answer for `cat` of a code file, so the host runs
+/// the typed command and the agent gets the exact bytes.
 #[test]
-fn test_rewrite_hook_cat_code_file() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cat src/main.rs"
+fn test_rewrite_hook_leaves_cat_of_a_code_file_raw() {
+    for command in ["cat src/main.rs", "cat a.ts b.py", "cat a.ts | cat"] {
+        let input = serde_json::json!({ "tool_input": { "command": command } });
+        for agent in ["claude-code", "cursor", "gemini", "copilot", "crush"] {
+            let output = skim_cmd()
+                .args(["rewrite", "--hook", "--agent", agent])
+                .write_stdin(input.to_string())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{agent}: {command}");
+            assert!(
+                !String::from_utf8_lossy(&output.stdout).contains("skim"),
+                "{agent}: {command}: {output:?}"
+            );
         }
-    });
-    skim_cmd()
-        .args(["rewrite", "--hook"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim src/main.rs --mode=pseudo"));
+    }
 }
 
 #[test]
@@ -485,7 +491,11 @@ fn test_rewrite_hook_auto_permission_mode_does_not_rewrite() {
 #[test]
 fn test_rewrite_hook_auto_permission_mode_skips_every_rewritable_shape() {
     // Simple, file-read, and compound rewrites all stay untouched in auto mode.
-    for command in ["cargo test", "cat src/main.rs", "cargo test && cargo build"] {
+    for command in [
+        "cargo test",
+        "cat src/main.d.ts",
+        "cargo test && cargo build",
+    ] {
         let output = run_hook_with_input(&hook_input_with_mode(
             command,
             Some(serde_json::json!("auto")),
@@ -3255,46 +3265,20 @@ fn fix_e_git_show_pipe_passes_through() {
 // "unexpected argument '--session-id'".
 // ============================================================================
 
-/// Hook-rewrite `cat <tmp.rs>` with a session_id: the rewritten command must
+/// Hook-rewrite `cat <tmp.d.ts>` with a session_id: the rewritten command must
 /// contain NO `--session-id` token (Fix #1.1 — session attribution is
 /// out-of-band via sidecar/env, never injected into the command text).
 /// The rewritten command must still execute successfully and produce output.
 #[test]
 fn test_hook_rewritten_cat_with_session_id_executes() {
     let dir = TempDir::new().unwrap();
-    // Use a decorator- and annotation-dense class so pseudo mode strips enough to
-    // fire the transparency marker.  A plain typed function is not sufficient after
-    // E1 (ADR-008): parameter type annotations are preserved, and A4 already
-    // preserved return types — together they make simple functions byte-identical
-    // to raw.  Decorators and declaration type annotations ARE still stripped.
-    //
-    // Density (not just difference) is what matters since the ADR-001 guard began
-    // charging the disclosure it prints: a single-decorator class saved 24 B / 7 t
-    // against the 179 B / 43 t hook-origin pseudo marker, so the guard served raw,
-    // view_differs went false and no marker fired at all.
-    //
-    // Measured: raw 802 B / 174 t → pseudo 266 B / 60 t = saving 536 B / 114 t;
-    // margin +357 B / +71 t (3.0x / 2.7x the marker).  `greet` is retained because
-    // the stdout predicate below asserts on it.
-    let file = dir.path().join("roundtrip.ts");
+    // The guard charges the notice to the view, so the bodies that structure mode
+    // removes must save more than the 110-byte marker costs.
+    let file = dir.path().join("roundtrip.d.ts");
+    let body = "  const total = 1 + 2 + 3;\n".repeat(12);
     fs::write(
         &file,
-        r#"@Injectable({ scope: "singleton" })
-@Controller("/users")
-export class UserService {
-  @Inject("repository") private readonly repository: Repository<UserEntity>;
-  @Inject("cache") private readonly cache: CacheStore<string, UserEntity>;
-  @Inject("clock") private readonly clock: ClockProvider<Date>;
-  @Inject("logger") private readonly logger: StructuredLogger<LogRecord>;
-  @Inject("metrics") private readonly metrics: MetricsSink<Counter, Gauge>;
-  @Inject("tracer") private readonly tracer: TraceProvider<SpanContext>;
-  @Inject("config") private readonly config: ConfigResolver<ServiceOptions>;
-  private readonly greeted: Map<string, Array<UserEntity>> = new Map();
-  private readonly failures: Record<string, ReadonlyArray<Error>> = {};
-
-  greet(name: string): string { return `Hi ${name}`; }
-}
-"#,
+        format!("export function greet(name: string): string {{\n{body}  return name;\n}}\n"),
     )
     .unwrap();
 
@@ -3408,26 +3392,28 @@ fn run_hook_rewritten(dir: &std::path::Path, command: &str) -> std::process::Out
         .unwrap()
 }
 
-/// A rewritten `cat b.ts a.ts` prints one `// path` header per file, in
+/// A TypeScript function whose body is long enough that its removal pays for the notice.
+fn long_function(name: &str) -> String {
+    let body = "  const drop_me = 1 + 2 + 3;\n".repeat(12);
+    format!("export function {name}(): number {{\n{body}  return 1;\n}}\n")
+}
+
+/// A rewritten `cat b.d.ts a.d.ts` prints one `// path` header per file, in
 /// command-line order, and one view notice on stderr.
 #[test]
 fn test_hook_cat_of_two_files_prints_a_header_per_file_and_one_notice() {
     let dir = TempDir::new().unwrap();
-    for name in ["b.ts", "a.ts"] {
-        fs::write(
-            dir.path().join(name),
-            "function first() { return 1 }\n// drop me\nfunction second() {}\n",
-        )
-        .unwrap();
+    for name in ["b.d.ts", "a.d.ts"] {
+        fs::write(dir.path().join(name), long_function("first")).unwrap();
     }
 
-    let output = run_hook_rewritten_cat(dir.path(), &["b.ts", "a.ts"]);
+    let output = run_hook_rewritten_cat(dir.path(), &["b.d.ts", "a.d.ts"]);
 
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let headers: Vec<&str> = stdout.lines().filter(|l| l.starts_with("// ")).collect();
-    assert_eq!(headers, ["// b.ts", "// a.ts"], "{stdout}");
-    assert!(!stdout.contains("drop me"), "both bodies change:\n{stdout}");
+    assert_eq!(headers, ["// b.d.ts", "// a.d.ts"], "{stdout}");
+    assert!(!stdout.contains("drop_me"), "both bodies change:\n{stdout}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(
@@ -3437,7 +3423,7 @@ fn test_hook_cat_of_two_files_prints_a_header_per_file_and_one_notice() {
 }
 
 /// The start of the view notice of a hook-rewritten `cat` of two or more files.
-const HOOK_CAT_HEADERS_NOTICE: &str = "[skim] transformed view (cat \u{2192} skim --mode=pseudo): \
+const HOOK_CAT_HEADERS_NOTICE: &str = "[skim] transformed view (cat \u{2192} skim --mode=structure): \
      each file starts with a // <path> header; ";
 
 /// The headers make the output differ from `cat` even when skim changes no
@@ -3446,16 +3432,24 @@ const HOOK_CAT_HEADERS_NOTICE: &str = "[skim] transformed view (cat \u{2192} ski
 #[test]
 fn test_hook_cat_of_two_unchanged_files_still_prints_the_view_notice() {
     let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("b.ts"), "function b() { return 2 }\n").unwrap();
-    fs::write(dir.path().join("a.ts"), "function a() { return 1 }\n").unwrap();
+    fs::write(
+        dir.path().join("b.d.ts"),
+        "export declare const b: number;\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.d.ts"),
+        "export declare const a: number;\n",
+    )
+    .unwrap();
 
-    let output = run_hook_rewritten_cat(dir.path(), &["b.ts", "a.ts"]);
+    let output = run_hook_rewritten_cat(dir.path(), &["b.d.ts", "a.d.ts"]);
 
     assert!(output.status.success(), "{output:?}");
     // Each body is the raw file; only the headers are new.
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "// b.ts\nfunction b() { return 2 }\n\n// a.ts\nfunction a() { return 1 }\n"
+        "// b.d.ts\nexport declare const b: number;\n\n// a.d.ts\nexport declare const a: number;\n"
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
@@ -3468,14 +3462,18 @@ fn test_hook_cat_of_two_unchanged_files_still_prints_the_view_notice() {
 #[test]
 fn test_hook_cat_keeps_repeated_unchanged_operands() {
     let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("c.ts"), "function c() { return 3 }\n").unwrap();
+    fs::write(
+        dir.path().join("c.d.ts"),
+        "export declare const c: number;\n",
+    )
+    .unwrap();
 
-    let output = run_hook_rewritten_cat(dir.path(), &["c.ts", "c.ts"]);
+    let output = run_hook_rewritten_cat(dir.path(), &["c.d.ts", "c.d.ts"]);
 
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "// c.ts\nfunction c() { return 3 }\n\n// c.ts\nfunction c() { return 3 }\n"
+        "// c.d.ts\nexport declare const c: number;\n\n// c.d.ts\nexport declare const c: number;\n"
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
@@ -3490,19 +3488,20 @@ fn test_hook_cat_keeps_repeated_unchanged_operands() {
 #[test]
 fn test_hook_cat_notice_counts_only_the_changed_bodies() {
     let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("b.d.ts"), long_function("first")).unwrap();
     fs::write(
-        dir.path().join("b.ts"),
-        "function first() { return 1 }\n// drop me\nfunction second() {}\n",
+        dir.path().join("a.d.ts"),
+        "export declare const a: number;\n",
     )
     .unwrap();
-    fs::write(dir.path().join("a.ts"), "function a() { return 1 }\n").unwrap();
 
-    let output = run_hook_rewritten_cat(dir.path(), &["b.ts", "a.ts"]);
+    let output = run_hook_rewritten_cat(dir.path(), &["b.d.ts", "a.d.ts"]);
 
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(
-        !stdout.contains("drop me") && stdout.ends_with("// a.ts\nfunction a() { return 1 }\n"),
+        !stdout.contains("drop_me")
+            && stdout.ends_with("// a.d.ts\nexport declare const a: number;\n"),
         "{stdout}"
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -3545,8 +3544,7 @@ fn test_hook_head_of_two_whole_files_prints_a_header_per_file_and_one_notice() {
 // #317 — declaration files keep their signal (.d.ts / .pyi)
 // ============================================================================
 
-/// `cat types.d.ts` must rewrite with --mode=structure (pseudo strips the
-/// entire file — it is all type declarations).
+/// `cat types.d.ts` must rewrite with --mode=structure, which keeps the declarations.
 #[test]
 fn test_hook_cat_declaration_file_uses_structure_mode() {
     let input = serde_json::json!({
@@ -3769,51 +3767,51 @@ fn cat_hook_payload(cmd: &str) -> String {
     .unwrap()
 }
 
-/// Guard 1a: `cat -A file.ts` — `-A` flag bails out (show-all, not content).
+/// Guard 1a: `cat -A file.d.ts` — `-A` flag bails out (show-all, not content).
 #[test]
 fn test_cat_guard_flag_show_all_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -A file.ts"))
+        .write_stdin(cat_hook_payload("cat -A file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1b: `cat -v file.ts` — `-v` flag bails out (show-nonprinting).
+/// Guard 1b: `cat -v file.d.ts` — `-v` flag bails out (show-nonprinting).
 #[test]
 fn test_cat_guard_flag_v_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -v file.ts"))
+        .write_stdin(cat_hook_payload("cat -v file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1c: `cat -e file.ts` — `-e` flag bails out (show-ends + nonprinting).
+/// Guard 1c: `cat -e file.d.ts` — `-e` flag bails out (show-ends + nonprinting).
 #[test]
 fn test_cat_guard_flag_e_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -e file.ts"))
+        .write_stdin(cat_hook_payload("cat -e file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1d: `cat -t file.ts` — `-t` flag bails out (show-tabs + nonprinting).
+/// Guard 1d: `cat -t file.d.ts` — `-t` flag bails out (show-tabs + nonprinting).
 #[test]
 fn test_cat_guard_flag_t_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -t file.ts"))
+        .write_stdin(cat_hook_payload("cat -t file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1e: `cat -n file.ts` — `-n` flag bails out (number all lines).
+/// Guard 1e: `cat -n file.d.ts` — `-n` flag bails out (number all lines).
 ///
 /// Skim does not reproduce line-number formatting; rewriting would change
 /// semantics.  This guard ensures the command is passed through unchanged.
@@ -3821,18 +3819,18 @@ fn test_cat_guard_flag_t_no_rewrite_in_hook_mode() {
 fn test_cat_guard_flag_n_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -n file.ts"))
+        .write_stdin(cat_hook_payload("cat -n file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Guard 1f: `cat -b file.ts` — `-b` flag bails out (number non-blank lines).
+/// Guard 1f: `cat -b file.d.ts` — `-b` flag bails out (number non-blank lines).
 #[test]
 fn test_cat_guard_flag_b_no_rewrite_in_hook_mode() {
     skim_cmd()
         .args(["rewrite", "--hook"])
-        .write_stdin(cat_hook_payload("cat -b file.ts"))
+        .write_stdin(cat_hook_payload("cat -b file.d.ts"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());

@@ -1065,7 +1065,11 @@ mod tests {
 
     #[test]
     fn test_withholds_rewrite_in_auto_mode_for_commands_that_need_no_masking() {
-        for command in ["cargo test", "cat src/main.rs", "cargo test && cargo build"] {
+        for command in [
+            "cargo test",
+            "cat src/main.d.ts",
+            "cargo test && cargo build",
+        ] {
             assert!(
                 withholds_rewrite(&auto_input(), &rewrite_of(command)),
                 "{command:?}: auto mode must withhold a rewrite that masks nothing"

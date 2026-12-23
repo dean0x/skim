@@ -341,8 +341,8 @@ struct CacheKey {
 /// disclosure against the compressed view, and that disclosure's size depends
 /// on the rewrite origin (`SKIM_REWRITTEN_FROM`) and on whether the read is part
 /// of a batch — **neither of which appears anywhere else in this key**. Without
-/// it, `cat foo.ts` (rewritten to a `cat`-origin read whose marker costs 179 B)
-/// and `skim foo.ts --mode=pseudo` (direct, 145 B) hash identically and serve
+/// it, `cat foo.d.ts` (rewritten to a `cat`-origin read whose marker costs 110 B)
+/// and `skim foo.d.ts --mode=structure` (direct, 76 B) hash identically and serve
 /// each other's stdout wherever that 34-byte difference straddles the guard's
 /// threshold — a silent correctness bug with no error and no diagnostic.
 ///
@@ -1213,15 +1213,15 @@ mod tests {
     /// The hook-rewritten read and the hand-typed read of the SAME file must
     /// not share a cache entry.
     ///
-    /// `cat foo.ts` is rewritten to a `cat`-origin `skim foo.ts --mode=pseudo`;
-    /// `skim foo.ts --mode=pseudo` is that same command minus the origin tag.
+    /// `cat foo.d.ts` is rewritten to a `cat`-origin `skim foo.d.ts --mode=structure`;
+    /// `skim foo.d.ts --mode=structure` is that same command minus the origin tag.
     /// Path, source content, mode, truncation options and `line_numbers` are identical,
     /// so before `notice_bytes` joined the key the two hashed to the SAME file
     /// name.
     ///
     /// That was harmless only while the two produced identical stdout. The
     /// ADR-001 guard now charges the stderr disclosure, and the two markers
-    /// cost different amounts (179 B with the origin, 145 B without), so a file
+    /// cost different amounts (110 B with the origin, 76 B without), so a file
     /// whose saving falls between them is legitimately COMPRESSED for one
     /// invocation and served RAW for the other. A shared key hands one
     /// invocation the other's stdout, with no error and no diagnostic.
@@ -1234,9 +1234,9 @@ mod tests {
         let trunc = TruncationOptions::default();
 
         // The two markers `process.rs` would emit for these two invocations.
-        let origin_notice = crate::output::lossy_view_marker(Some("cat"), "pseudo", 1, 1)
+        let origin_notice = crate::output::lossy_view_marker(Some("cat"), "structure", 1, 1)
             .expect("differing=1 must produce a marker");
-        let direct_notice = crate::output::lossy_view_marker(None, "pseudo", 1, 1)
+        let direct_notice = crate::output::lossy_view_marker(None, "structure", 1, 1)
             .expect("differing=1 must produce a marker");
         assert_ne!(
             origin_notice.len(),
@@ -1249,25 +1249,25 @@ mod tests {
         let dir_len = direct_notice.len();
         let key_origin = cache_key(&CacheKeyParams {
             notice_bytes: orig_len,
-            ..key_params(path, Mode::Pseudo, trunc)
+            ..key_params(path, Mode::Structure, trunc)
         })
         .unwrap()
         .hash;
         let key_direct = cache_key(&CacheKeyParams {
             notice_bytes: dir_len,
-            ..key_params(path, Mode::Pseudo, trunc)
+            ..key_params(path, Mode::Structure, trunc)
         })
         .unwrap()
         .hash;
         // A batch read of the same file is charged nothing (one aggregate
         // marker covers the whole run), so it is a third distinct verdict.
-        let key_batch = cache_key(&key_params(path, Mode::Pseudo, trunc))
+        let key_batch = cache_key(&key_params(path, Mode::Structure, trunc))
             .unwrap()
             .hash;
 
         assert_ne!(
             key_origin, key_direct,
-            "`cat foo.ts` and `skim foo.ts --mode=pseudo` must not share a \
+            "`cat foo.d.ts` and `skim foo.d.ts --mode=structure` must not share a \
              cache entry — the guard charges them different disclosures, so \
              they can produce different stdout for identical input"
         );

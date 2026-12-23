@@ -221,17 +221,15 @@ The rewrite hook may also wrap supported shell commands (`ls`, `wc`,
 runs with the same arguments and exit code, and skim compresses its
 output. Seeing `skim ls` run in place of `ls` is expected behavior, not
 an error.
-File reads (`cat`, `head`, `tail` on code files) are rewritten
-into direct skim reads (example: `cat file.ts` becomes
-`skim file.ts --mode=pseudo`), so the output is a structured view, not
-raw file contents; seeing `skim` run in place of the original command
-is expected.
+`cat` of a code file is not rewritten: the output is the exact file.
+`cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.
+`head` and `tail` on code files become skim reads with the same line limit.
+Seeing `skim` run in place of the original command is expected.
 Hook file rewrites select modes or line limits, so the default character bound does not apply.
 
-Compression changes how results are presented, and rewritten file reads
-show a structured view rather than exact file contents; skim first prints a
-one-line stderr notice when the view it served differs from the raw
-file. If compressed output looks incomplete,
+Compression changes how results are presented. For a rewritten file read,
+skim first prints a one-line stderr notice when the view it served differs
+from the raw file. If compressed output looks incomplete,
 garbled, or inconsistent with what you expected, flag it to the user
 rather than silently working around it.
 
@@ -807,16 +805,14 @@ mod tests {
         );
         // No rskim mention in guidance body
         assert!(!content.contains("rskim"));
-        // cat/head/tail file reads are described as rewritten into direct skim reads
-        assert!(
-            content.contains("`cat`, `head`, `tail`"),
-            "Guidance must mention cat/head/tail file reads"
-        );
-        // Wording must convey that output is not raw file contents
-        assert!(
-            content.contains("not") && content.contains("raw"),
-            "Guidance must explain that rewritten file reads are not raw file contents"
-        );
+        // #757: `cat` of a code file is raw; the other file reads are rewritten
+        for fact in [
+            "`cat` of a code file is not rewritten: the output is the exact file.",
+            "`cat` of a declaration file (`.d.ts`, `.pyi`) becomes a structure view.",
+            "`head` and `tail` on code files become skim reads with the same line limit.",
+        ] {
+            assert!(content.contains(fact), "Guidance must say {fact:?}");
+        }
         // stderr notice described
         assert!(
             content.contains("stderr notice"),

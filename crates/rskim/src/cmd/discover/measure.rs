@@ -74,6 +74,7 @@ pub(super) fn label_command(command: &str) -> CommandLabel {
         match classify_command(command) {
             CommandClassification::Rewritten(_) => CommandStatus::Rewritable,
             CommandClassification::AlreadyCompact => CommandStatus::AlreadyCompact,
+            CommandClassification::RawByDesign => CommandStatus::RawByDesign,
             CommandClassification::Unhandled => CommandStatus::Unhandled,
         }
     };
@@ -530,6 +531,22 @@ mod tests {
             let item = label_command(&format!("VAR=example {head} --fixture"));
             assert_eq!(item.head.as_deref(), Some(head));
             assert_eq!(item.status, CommandStatus::RawByDesign);
+        }
+    }
+
+    #[test]
+    fn cat_of_a_code_file_is_raw_by_design() {
+        for (command, status) in [
+            ("cat src/main.rs", CommandStatus::RawByDesign),
+            ("cat -n README.md src/main.rs", CommandStatus::RawByDesign),
+            ("cat a.ts; cat b.ts", CommandStatus::RawByDesign),
+            ("cat a.ts && git status", CommandStatus::Rewritable),
+            ("cat types.d.ts", CommandStatus::Rewritable),
+            ("cat \"types.d.ts\"", CommandStatus::Unhandled),
+            ("cat notes.txt", CommandStatus::Unhandled),
+            ("cat > a.ts", CommandStatus::Unhandled),
+        ] {
+            assert_eq!(label_command(command).status, status, "{command}");
         }
     }
 

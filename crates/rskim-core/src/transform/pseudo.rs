@@ -31,23 +31,15 @@
 //!
 //! # Token reduction
 //!
-//! There is no figure for this mode, because none has been measured. The "30-50%"
-//! target this header used to state was never derived from a measurement: ADR-008's
-//! 2026-08-26 archaeology traces it to the original pseudo-mode commit (04b5f9f, #70),
-//! where it was copied into several files and never re-derived, and ADR-007 records
-//! that no CI gate defends it.
+//! 2.0% over all tokens of 2,468 code files, median 0% (`docs/modes.md`).
 //!
-//! It is also not a figure one number could carry any more, because the rule sets
-//! diverged. Rust and Go both have an empty `strip_kinds`, empty `strip_keywords` and
+//! The value differs between languages, because the rule sets differ. Rust and Go
+//! both have an empty `strip_kinds`, empty `strip_keywords` and
 //! `strip_self_param: false`, so Rust pseudo removes only semicolons and non-doc
 //! comments, and Go pseudo removes only non-doc comments. Not every semicolon: the
 //! `;` guard preserves Rust declaration terminators (`fn` signatures, unit and tuple
 //! `struct`s, associated `type`s) and array-length separators (`[u8; 32]`), and what
-//! Rust pseudo removes is the rest. Rust is this repository's own dominant file type,
-//! so the mode's headline behaviour here is close to `minimal`'s.
-//!
-//! Do not restate a number here until one exists per language and something that runs
-//! in CI defends it; a target nothing measures reads as a measurement.
+//! Rust pseudo removes is the rest.
 //!
 //! # Traversal rule (PF-020)
 //!
@@ -3499,10 +3491,7 @@ mod tests {
     // pseudo-walker scaling guards  (B2 / #494)
     // ========================================================================
     //
-    // pseudo is the PRODUCTION path: the cat/head/tail rewrite selects
-    // --mode=pseudo for regular code files (ADR-007), so this walker is the
-    // hottest agent-facing transform in the product. Every pre-existing perf
-    // guard in this workspace is PYTHON-minimal-only or GO-only, so a
+    // Every pre-existing perf guard in this workspace is PYTHON-minimal-only or GO-only, so a
     // TypeScript / C++ / Java / C# pseudo regression had no coverage at all.
     //
     // MEASURED SERIES (DEBUG build, this branch, best-of-3; the transform is

@@ -811,14 +811,9 @@ pub enum Mode {
     /// Minimal cleanup - strip non-doc comments, normalize blank lines;
     /// module header comments preserved in every language (#476)
     ///
-    /// Token reduction: unverified — no figure has been measured for this mode.
-    /// The `15-30%` this doc used to state was never derived from a measurement and
-    /// nothing defends it: the only reduction ratios the suite asserts are two
-    /// structure-mode `> 0.30` checks on the JSON and YAML fixtures. It also has a
-    /// counter-example — a file whose only comments are its module header now
-    /// reduces by 0%, because #476 preserves that header in every language
-    /// (`tests/fixtures/sql/simple.sql` is such a file). See the module header of
-    /// `crate::transform::minimal` for the full provenance.
+    /// Token reduction: 1.7% over all tokens of 2,468 code files, median 0%
+    /// (`docs/modes.md`). A file whose only comments are its module header
+    /// reduces by 0% (`tests/fixtures/sql/simple.sql` is such a file).
     ///
     /// Keeps:
     /// - All code (function bodies, implementations, variables, imports)
@@ -841,12 +836,9 @@ pub enum Mode {
 
     /// Pseudo mode - strips syntactic noise while preserving logic flow
     ///
-    /// Token reduction: unverified — no figure has been measured for this mode.
-    /// ADR-008's archaeology traces the `30-50%` this doc used to state to the
-    /// original pseudo-mode commit (04b5f9f, #70), copied into six files and never
-    /// re-derived, and ADR-007's own text says "no CI gate defends pseudo's 30-50%
-    /// reduction target". See the module header of `crate::transform::pseudo` for
-    /// why no single number can carry this mode across languages any more.
+    /// Token reduction: 2.0% over all tokens of 2,468 code files, median 0%
+    /// (`docs/modes.md`). See the module header of `crate::transform::pseudo` for
+    /// why the value differs between languages.
     ///
     /// Produces pseudocode-like output by removing type annotations, visibility
     /// modifiers, decorators, semicolons, and other syntactic noise while keeping
@@ -898,11 +890,11 @@ impl Mode {
     /// Returns the aggressiveness ordering for cascade purposes
     ///
     /// Higher values mean more aggressive token reduction. The percentages below
-    /// are targets, not measurements; only structure mode has a measured figure
-    /// (60.3%, README's reduction tables):
+    /// for signatures and types are targets, not measurements
+    /// (sources: `docs/modes.md`):
     /// - Full(0): No transformation, 0% reduction
-    /// - Minimal(1): Strip non-doc comments (module header comments preserved in every language, #476), reduction unverified
-    /// - Pseudo(2): Strip syntactic noise, reduction unverified
+    /// - Minimal(1): Strip non-doc comments (module header comments preserved in every language, #476), 1.7% reduction
+    /// - Pseudo(2): Strip syntactic noise, 2.0% reduction
     /// - Structure(3): Strip bodies, ~60-80% reduction (measured 60.3%)
     /// - Signatures(4): Signatures only, ~85-92% reduction
     /// - Types(5): Types only, ~90-95% reduction
@@ -1497,8 +1489,7 @@ mod tests {
     fn over_cap_file_degrades_to_passthrough_not_error() {
         let source = over_cap_python_source();
         // Minimal and Pseudo count EVERY AST node, so this bodyless source
-        // overflows the node cap in both — the reported scenario (the `head`
-        // rewrite uses `--mode=pseudo`). Both must degrade rather than erroring.
+        // overflows the node cap in both — the reported scenario. Both must degrade rather than erroring.
         // (Structure/Signatures/Types count body-replacements/signatures/type-
         // defs and reach the SAME dispatcher degrade-point on overflow; they are
         // not exercised here because triggering their caps needs a far larger,
@@ -1523,7 +1514,7 @@ mod tests {
 
     #[test]
     fn over_cap_file_with_max_lines_yields_a_window_not_whole_file() {
-        // The `head -N file` rewrite (`skim file --mode=pseudo --max-lines N`)
+        // `skim file --mode=pseudo --max-lines N`
         // must still yield a small window when the file overflows the cap —
         // never the entire 4500-line file.
         let source = over_cap_python_source();

@@ -29,7 +29,7 @@ Verdict: if the `main` build does not show the problem, it is **Old install**.
 
 skim changes some commands before they run, and it changes some output after a run. A reporter can see a view where they expected the raw text.
 
-1. Find the surface that acted: the rewrite hook (for example `cat file.rs` becomes `skim file.rs --mode=pseudo`), a PATH wrapper, or the after-run hook. The `[skim]` line on stderr names a view that differs from the raw output.
+1. Find the surface that acted: the rewrite hook (for example `head -20 file.rs` becomes `skim file.rs --mode=full --max-lines 20`), a PATH wrapper, or the after-run hook. The `[skim]` line on stderr names a view that differs from the raw output.
 2. Read the mode docs (`docs/modes.md`) and the command help (`skim <command> --help`).
 3. Run the raw tool with `SKIM_PASSTHROUGH=1` and compare it with the skim output.
 

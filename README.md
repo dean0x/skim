@@ -51,14 +51,14 @@ That same 80-file project that wouldn't fit? Now you can ask: *"Explain the enti
 
 ### Code Skimming (the original, still unmatched)
 - **18 languages** including TypeScript, JavaScript, Python, Rust, Go, Java, C, C++, C#, Ruby, SQL, Kotlin, Swift, Bash, Markdown, JSON, YAML, TOML
-- **6 transformation modes** from full to minimal to pseudo to structure to signatures to types (15-95% reduction)
+- **6 transformation modes** from full to minimal to pseudo to structure to signatures to types (0-95% reduction)
 - **14.6ms** for 3,000-line files. **48x faster** on cache hits
 - **Token budget cascading** that automatically selects the most aggressive mode fitting your budget
 - **Parallel processing** with multi-file globs via rayon
 
 ### Command Rewriting (`skim init`)
 - PreToolUse hook rewrites `ls`, `grep`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
-- File reads (`cat`, `head`, `tail` on code files) are rewritten into direct skim reads (e.g. `cat file.ts` → `skim file.ts --mode=pseudo`); output is a structured view, not raw bytes — skim emits a one-line stderr notice before the output whenever the served view differs from raw file contents. Skim writes it first, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
+- `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](#default-single-input-limit) does not apply.
 - Two-layer rule system with declarative prefix-swap and custom argument handlers
 - One command installs the hook for automatic, invisible context savings
@@ -70,8 +70,8 @@ That same 80-file project that wouldn't fit? Now you can ask: *"Explain the enti
 
 ### After-Run Compression (Claude Code auto mode)
 In auto permission mode, Claude Code runs a command without the PreToolUse rewrite. `skim init` also installs a PostToolUse hook, which compresses the output after the command ran.
-- **Commands:** `cat` of one code file, `cargo test`, `pytest` (also `python -m pytest`), `eslint`, `ruff check`, `mypy`, `golangci-lint run`, `rubocop`, `oxlint`, `biome check`/`biome lint` and `swiftlint`. Only a successful run is compressed.
-- **Marker:** skim adds one `[skim]` line to stderr, for example `[skim] compressed view of 'pytest': parsed summary, 494 B → 30 B — SKIM_PASSTHROUGH=1 for full output`. A `cat` view shows `[skim] transformed view (cat → skim --mode=pseudo): …` instead.
+- **Commands:** `cat` of one declaration file (`.d.ts`, `.pyi`), `cargo test`, `pytest` (also `python -m pytest`), `eslint`, `ruff check`, `mypy`, `golangci-lint run`, `rubocop`, `oxlint`, `biome check`/`biome lint` and `swiftlint`. Only a successful run is compressed.
+- **Marker:** skim adds one `[skim]` line to stderr, for example `[skim] compressed view of 'pytest': parsed summary, 494 B → 30 B — SKIM_PASSTHROUGH=1 for full output`. A `cat` view shows `[skim] transformed view (cat → skim --mode=structure): …` instead. `cat` of any other code file stays raw.
 - **Raw output:** run the command again with `SKIM_PASSTHROUGH=1` in front.
 - **Scope:** the hook never runs a command, never reads a file and never returns a permission decision. It changes only the output text it receives.
 - **Limits:** a failed run stays raw, because Claude Code does not let a hook replace its output. Lint tools exit non-zero when they find problems, so only clean or warning-only lint runs can compress. Output of 29,000 characters or more, compound commands, pipes, redirects (including `2>&1`) and env-prefixed commands stay raw. `ruff check` in its default full format stays raw.
@@ -676,13 +676,13 @@ Skim offers six modes with different levels of aggressiveness:
 | Mode       | Reduction | What's Kept                              | Use Case                   |
 |------------|-----------|------------------------------------------|----------------------------|
 | Full       | 0%        | Everything (original source)             | Testing/comparison         |
-| Minimal    | 15-30% †  | All code, doc comments                   | Light cleanup              |
-| Pseudo     | 30-50% †  | Logic flow, names, values, return types; parameter types preserved for TypeScript and Rust, as are its interface / type-literal member annotations | LLM context with logic     |
+| Minimal    | 1.7% †    | All code, doc comments                   | Light cleanup              |
+| Pseudo     | 2.0% †    | Logic flow, names, values, return types; parameter types preserved for TypeScript and Rust, as are its interface / type-literal member annotations | LLM context with logic     |
 | Structure  | 60-80% ‡  | Signatures, types, classes, imports      | Understanding architecture |
 | Signatures | 85-92%    | Only callable signatures                 | API documentation          |
 | Types      | 90-95%    | Only type definitions                    | Type system analysis       |
 
-† **Unverified targets, not measured figures.** These two numbers were never derived from a measurement, and no CI gate defends them. Both modes have since been widened to preserve *more* content — module header comments are now kept in every language (#476), and Rust's pseudo mode strips only statement semicolons — declaration terminators and the array-length `;` are preserved — plus non-doc comments; TypeScript now keeps its type-level member annotations too — so treat these two rows as aspirational until they are re-measured.
+† **Measured (2026-12-23).** The files are 2,468 tracked code files in five projects, mostly TypeScript and Rust. The values are the saving over all tokens (cl100k), with the notice line included: 2.0% for pseudo and 1.7% for minimal. The median file saves 0%. For 60% of the files the pseudo view is not smaller, so skim shows the raw file. The saving depends on the language and on the comments between functions. No CI gate defends these values.
 
 ‡ **Measured basis: 60.3%.** Structure mode's only measured figure is the 60.3% in the reduction table at the top of this README and in the Real-World Token Reduction table under Performance — both on the same production TypeScript codebase. The range on this row is stated wide enough to contain it. No CI gate defends the range either way: the only reduction ratio any test asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
 
