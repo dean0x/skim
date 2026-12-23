@@ -273,6 +273,9 @@ fn local_function_variables_require_a_direct_function_value() {
         ("const f = async () => {};", true),
         ("const f = async function () {};", true),
         ("const f = async function* () {};", true),
+        ("let f = () => {};", true),
+        ("var f = function () {};", true),
+        ("let f = function named() {};", true),
     ];
     let typed = [
         ("const f = (() => {}) as T;", false),
@@ -309,6 +312,18 @@ fn local_function_variables_require_a_direct_function_value() {
             }
         }
     }
+}
+
+#[test]
+fn an_exported_function_variable_in_a_namespace_has_block_scope() {
+    let block = "{ export const f = () => {}; }";
+    let src = format!("namespace N {block}");
+    let start = offset_of(&src, block);
+    let scan = scan(Language::TypeScript, "ts", &src);
+    assert_eq!(names_and_kinds(&scan), [("f", "variable_declarator")]);
+    let decl = find(&scan, "f");
+    assert_eq!(decl.scope, Some(start..start + block.len()));
+    assert!(!decl.holds_bytes());
 }
 
 #[test]
