@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Otherwise the agent still sends its requests to the old address.
 - For old `skim proxy` records, the default `skim stats` view uses the label `skim`. `skim discover` uses the label `(other)`.
 
+### Fixed
+
+- `env PROGRAM ARGS` runs the program again (#758).
+  Before, the rewrite hook changed `env node a.js` to `skim env node a.js`, which did not start `node`: the output was empty and the exit code was 1.
+  The hook does not rewrite this form now.
+  A typed `skim env PROGRAM ARGS` runs the program and gives it all its arguments, also `--json`, `--show-stats` and `--help`.
+  `env`, `printenv` and `printenv NAME` do not change. For the value of one variable, use `printenv NAME`: `skim env NAME` reads NAME as a program, as `env` does.
+
 ## [3.12.0] - 2026-12-23
 
 Skim now finds functions that are declared inside other functions, for example `const addTax = (price) => { … }` in the body of `checkout`. This applies to functions that a variable holds, in TypeScript, TSX and JavaScript. Skim found nested `function name() {}` declarations before.

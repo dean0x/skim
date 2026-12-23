@@ -168,11 +168,16 @@ impl EnvRequest {
 pub(super) enum EnvRoute {
     /// The masked env view.
     View(EnvView),
-    /// The real `env` binary with these arguments: it starts a child program
-    /// that is not an env view (`env FOO=1 npm test`).  The arguments are the
-    /// ones that the route read, with each `-S` line already split, so the
-    /// real `env` never splits a line in a different way.
-    Exec(Vec<String>),
+    /// The real `env` binary: it starts a child program that is not an env
+    /// view (`env node a.js`, `env FOO=1 npm test`).
+    Exec {
+        /// The arguments that the route read, with each `-S` line already
+        /// split, so the real `env` never splits a line in a different way.
+        words: Vec<String>,
+        /// Where the program starts in the typed arguments: its name, or the
+        /// first `-S` option.  From here on, no argument is a skim flag.
+        start: usize,
+    },
 }
 
 /// One env view: `[env ENV_WORDS] CHILD PRINTENV_ARGS`.
@@ -257,6 +262,7 @@ pub(super) fn env_route(args: &[String]) -> EnvRoute {
     let mut options_done = false;
     let mut null = false;
     let mut splits = 0;
+    let mut first_split = None;
     let mut edits: Vec<EnvEdit> = Vec::new();
     // Bound: each pass moves `i` forward, except a `-S` pass, and at most
     // MAX_SPLIT_STRINGS of those occur.
@@ -291,12 +297,12 @@ pub(super) fn env_route(args: &[String]) -> EnvRoute {
                         null = false;
                         i += 1;
                     }
-                    // `skim env NAME` with no option or assignment: the
-                    // handler reads it as `printenv NAME`, as before.
-                    _ if !grammar_used => {
-                        return EnvRoute::View(EnvView::printenv(words[i..].to_vec()));
+                    _ => {
+                        return EnvRoute::Exec {
+                            words,
+                            start: first_split.unwrap_or(i),
+                        };
                     }
-                    _ => return EnvRoute::Exec(words),
                 }
             }
             EnvWord::Option(option) => {
@@ -321,6 +327,7 @@ pub(super) fn env_route(args: &[String]) -> EnvRoute {
                     Valued::Other => i = next,
                     Valued::SplitString { alone } => {
                         splits += 1;
+                        first_split = first_split.or(Some(i));
                         let tokens = value.as_deref().and_then(split_string_words);
                         let Some(tokens) = tokens.filter(|_| alone && splits <= MAX_SPLIT_STRINGS)
                         else {
@@ -471,6 +478,31 @@ enum Valued {
         alone: bool,
     },
     Other,
+}
+
+/// Where the program of `env ARGS` starts in `args` (see [`EnvRoute::Exec`]),
+/// or `None` for an env view.
+pub(super) fn program_start(args: &[String]) -> Option<usize> {
+    match env_route(args) {
+        EnvRoute::Exec { start, .. } => Some(start),
+        EnvRoute::View(_) => None,
+    }
+}
+
+/// Whether `env ARGS`, as typed in a shell command, surely starts a program
+/// that is not an env view.
+///
+/// The shell can change a word with a quote, an expansion or a glob
+/// (`env "printenv"`), so such a word gives `false`.
+pub(crate) fn surely_starts_program(args: &[&str]) -> bool {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    program_start(&args).is_some_and(|start| {
+        let word = &args[start];
+        !word.starts_with('-')
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./+@:".contains(c))
+    })
 }
 
 /// The kind of an argument after the options.
@@ -1746,7 +1778,7 @@ mod tests {
     fn view(args: &[&str]) -> EnvView {
         match env_route(&strings(args)) {
             EnvRoute::View(view) => view,
-            EnvRoute::Exec(_) => panic!("env {args:?} must be an env view"),
+            EnvRoute::Exec { .. } => panic!("env {args:?} must be an env view"),
         }
     }
 
@@ -1762,7 +1794,6 @@ mod tests {
     #[test]
     fn test_env_route_direct_printenv_views() {
         assert_eq!(view(&[]), EnvView::printenv(Vec::new()));
-        assert_eq!(view(&["PATH"]), EnvView::printenv(strings(&["PATH"])));
         assert_eq!(
             view(&["printenv", "FAKE_TOKEN"]),
             EnvView::printenv(strings(&["FAKE_TOKEN"]))
@@ -1848,7 +1879,7 @@ mod tests {
     #[test]
     fn test_env_route_other_children_exec() {
         let exec = |args: &[&str]| match env_route(&strings(args)) {
-            EnvRoute::Exec(exec_args) => exec_args,
+            EnvRoute::Exec { words, .. } => words,
             EnvRoute::View(view) => panic!("env {args:?} must run env, got {view:?}"),
         };
         assert_eq!(
@@ -1859,6 +1890,14 @@ mod tests {
             exec(&["-u", "printenv", "npm"]),
             strings(&["-u", "printenv", "npm"])
         );
+        for args in [
+            &["cat", "a.ts"][..],
+            &["PATH"],
+            &["-v", "node"],
+            &["env", "ls"],
+        ] {
+            assert_eq!(exec(args), strings(args));
+        }
         // A `-S` line reaches the real `env` already split.
         assert_eq!(exec(&["-S", "npm test"]), strings(&["npm", "test"]));
         assert_eq!(
@@ -1875,6 +1914,47 @@ mod tests {
         );
         // Known limit: skim cannot inspect what `sh -c` prints.
         assert_eq!(exec(&["FOO=1", "sh", "-c", "env"]).len(), 4);
+    }
+
+    #[test]
+    fn test_program_start_is_an_index_of_the_typed_arguments() {
+        for (args, start) in [
+            (&["node", "--json"][..], Some(0)),
+            (&["-u", "X", "FOO=1", "npm"], Some(3)),
+            (&["env", "--", "npm"], Some(2)),
+            (&["-v", "-S", "FOO=1 npm test", "--json"], Some(1)),
+            (&["printenv", "--json"], None),
+            (&["-0"], None),
+            (&[], None),
+        ] {
+            assert_eq!(program_start(&strings(args)), start, "env {args:?}");
+        }
+    }
+
+    #[test]
+    fn test_surely_starts_program_refuses_a_word_the_shell_can_change() {
+        for args in [
+            &["node", "a.js"][..],
+            &["./run.sh"],
+            &["--", "echo", "\"hi\""],
+        ] {
+            assert!(surely_starts_program(args), "env {args:?}");
+        }
+        for child in [
+            "printenv",
+            "/usr/bin/printenv",
+            "\"printenv\"",
+            "'env'",
+            "\\printenv",
+            "$CMD",
+            "/usr/bin/print*",
+            "~/bin/x",
+            "{env,x}",
+            "--split-string",
+        ] {
+            assert!(!surely_starts_program(&[child, "x"]), "env {child}");
+        }
+        assert!(!surely_starts_program(&[]));
     }
 
     #[test]

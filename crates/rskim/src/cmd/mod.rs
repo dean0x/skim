@@ -68,6 +68,7 @@ mod discover;
 mod doctor;
 mod file;
 pub(crate) use db::KNOWN_TOOLS as DB_TOOLS;
+pub(crate) use file::env::surely_starts_program as env_surely_starts_program;
 pub(crate) use file::{KNOWN_TOOLS as FILE_TOOLS, RAW_BY_DESIGN_TOOLS};
 pub(crate) use infra::KNOWN_TOOLS as INFRA_TOOLS;
 pub(crate) use pkg::KNOWN_TOOLS as PKG_TOOLS;

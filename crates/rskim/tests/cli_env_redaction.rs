@@ -637,6 +637,42 @@ mod env_redaction {
         assert!(stdout.contains("***"), "got {stdout:?}");
     }
 
+    /// `env PROGRAM ARGS` runs the program with all its arguments, also the ones
+    /// that look like skim flags, and keeps its output and exit code (#758).
+    #[test]
+    fn env_program_runs_with_its_own_arguments() {
+        let script = "printf '%s|' \"$@\"; echo problem >&2; exit 7";
+        for (surface, make) in [
+            ("explicit", base_explicit_cmd as fn(&str) -> Command),
+            ("wrapper", base_wrapper_cmd),
+        ] {
+            for before in [&[][..], &["SKIM_TEST_PLAIN=1"]] {
+                let output = make("env")
+                    .args(before)
+                    .args(["sh", "-c", script, "sh", "--json", "--show-stats", "--help"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .expect("skim binary must be spawnable");
+                let label = format!("{surface} {before:?}: {output:?}");
+                assert_eq!(output.stdout, b"--json|--show-stats|--help|", "{label}");
+                assert_eq!(output.stderr, b"problem\n", "{label}");
+                assert_eq!(output.status.code(), Some(7), "{label}");
+            }
+
+            let output = make("env")
+                .arg("skim-test-no-such-program")
+                .stdin(Stdio::null())
+                .output()
+                .expect("skim binary must be spawnable");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(127), "{surface}");
+            assert!(
+                stderr.contains("skim-test-no-such-program"),
+                "{surface}: got {stderr:?}"
+            );
+        }
+    }
+
     /// The bare listing with stdin that is not a terminal (the agent and CI
     /// case): the child output gets the exact records, so a masked value
     /// over several lines stays masked whole, on both surfaces.

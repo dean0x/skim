@@ -716,6 +716,36 @@ fn test_bare_env_still_rewrites() {
     );
 }
 
+/// `env PROGRAM ARGS` runs the program, so the hook leaves it alone (#758).
+/// The env views, and a word that the shell can change into one, keep the mask.
+#[test]
+fn test_env_program_is_not_rewritten() {
+    for command in [
+        "env cat a.ts",
+        "env node a.js",
+        "env python3 x.py",
+        "env ls",
+        "env ./run.sh",
+        "env cargo test",
+        "env -- node a.js",
+        "env env ls",
+    ] {
+        assert!(engine_result(command).is_none(), "{command:?}");
+    }
+    for command in [
+        "env",
+        "env -0",
+        "env printenv HOME",
+        "env /usr/bin/printenv",
+        "env env",
+        "env \"printenv\"",
+        "env $CMD",
+    ] {
+        let result = engine_result(command).unwrap_or_else(|| panic!("{command:?} must rewrite"));
+        assert!(result.masks_output, "{command:?}");
+    }
+}
+
 /// `env -i CMD` (with only flag args, no VAR=val) still rewrites.
 /// Note: `-i` is in skip_if_flag_prefix, so this is unhandled via the
 /// existing flag-skip path — not the new eq-guard path.
