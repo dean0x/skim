@@ -28,6 +28,8 @@ pub mod search_repo;
 /// Sets:
 /// - `SKIM_DISABLE_ANALYTICS=1` — no rows written to any analytics DB.
 /// - `NO_COLOR=1` — deterministic, color-free output for assertions.
+/// - `SKIM_TEST_MANAGED_DIR` — an absent folder, so the managed Claude Code
+///   settings of the machine change no hook test.
 ///
 /// Callers may chain additional `.env(...)` / `.env_remove(...)` / `.args(...)`
 /// calls. Per-test env overrides applied after this call take precedence.
@@ -35,6 +37,7 @@ pub fn skim() -> assert_cmd::Command {
     let mut c = assert_cmd::Command::cargo_bin("skim").unwrap();
     c.env("SKIM_DISABLE_ANALYTICS", "1")
         .env("NO_COLOR", "1")
+        .env("SKIM_TEST_MANAGED_DIR", "/nonexistent")
         .env_remove("SKIM_REWRITTEN_FROM"); // prevent host env from leaking into tests
     c
 }
@@ -136,6 +139,7 @@ pub const SANDBOX_REDIRECTED_VARS: &[(&str, &str)] = &[
     ("SKIM_WRAPPERS_DIR", ".skim/bin"), // `~/.skim/bin` wrapper symlinks
     ("SKIM_CACHE_DIR", ".cache/skim"), // parser cache, hook.log, force-raw sidecars
     ("SKIM_ANALYTICS_DB", ".cache/skim/analytics.db"), // outranks SKIM_CACHE_DIR
+    ("SKIM_TEST_MANAGED_DIR", ".managed"), // managed Claude Code settings, debug builds only
 ];
 
 /// Env vars pinned to a fixed value so assertions are deterministic.
@@ -171,6 +175,7 @@ pub const SANDBOX_REMOVED_VARS: &[&str] = &[
     "SKIM_GEMINI_DIR",          // session-provider transcript dir (Gemini)
     "SKIM_CRUSH_DIR",           // session-provider transcript dir (Crush)
     "ANTHROPIC_API_KEY",        // rskim-tokens credential; a host key reaches the live API
+    "CLAUDE_PROJECT_DIR",       // hook mode reads the permission rules of this folder
     "GIT_CEILING_DIRECTORIES",  // `skim search` root walk; a host value moves the root
     "GIT_DIR",                  // heatmap card repo lookup; a host value pins the repo
     "GIT_WORK_TREE",            // heatmap card repo lookup; a host value pins the repo

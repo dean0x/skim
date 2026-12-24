@@ -1128,15 +1128,15 @@ fn test_rewrite_target_program_lists_match_the_engine() {
          {unparsed:?}"
     );
 
-    // --- Custom handlers: the `try_custom_handlers` dispatch arms. ----------
+    // --- Custom handlers: the rows of `CUSTOM_HANDLERS`. --------------------
     let scanned_handlers: Vec<&str> = ENGINE_SRC
         .lines()
         .filter_map(|line| {
             let t = line.trim_start();
-            let rest = t.strip_prefix('"')?;
+            let rest = t.strip_prefix("(\"")?;
             let (program, tail) = rest.split_once('"')?;
             tail.trim_start()
-                .starts_with("=> try_rewrite_")
+                .starts_with(", try_rewrite_")
                 .then_some(program)
         })
         .collect();
@@ -1164,8 +1164,8 @@ fn test_rewrite_target_program_lists_match_the_engine() {
         sorted(scanned_handlers),
         sorted(common::REWRITE_CUSTOM_HANDLER_PROGRAMS.to_vec()),
         "common::REWRITE_CUSTOM_HANDLER_PROGRAMS no longer matches the \
-         `try_custom_handlers` dispatch arms in cmd/rewrite/engine.rs (left = \
-         the arms, right = the list). Step 2b gates these exactly like a table \
+         `CUSTOM_HANDLERS` rows in cmd/rewrite/engine.rs (left = the rows, \
+         right = the list). Step 2b gates these exactly like a table \
          rule, so a new handler needs an entry. Update the list in \
          tests/common/mod.rs."
     );

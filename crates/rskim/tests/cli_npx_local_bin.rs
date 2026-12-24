@@ -883,8 +883,9 @@ mod via_npx {
     }
 
     /// TP-4: a `cwd` that is relative, not a string, or a missing folder gives
-    /// no npx rewrite, even when the process folder holds the bin. A rewrite
-    /// that needs no folder is not affected.
+    /// no npx rewrite, even when the process folder holds the bin. No other
+    /// command is rewritten either: the permission rules of that folder are not
+    /// known.
     #[test]
     fn test_hook_invalid_cwd_gives_no_npx_rewrite() {
         let rig = Rig::new();
@@ -916,9 +917,9 @@ mod via_npx {
 
             let bare = pre_payload("tsc --noEmit", Some(cwd));
             assert_eq!(
-                rig.run_hook(&project, &bare).rewritten().as_deref(),
-                Some("skim tsc --noEmit"),
-                "{what}: a rewrite with no folder requirement still happens"
+                rig.run_hook(&project, &bare).rewritten(),
+                None,
+                "{what}: no rewrite without the rules of the folder"
             );
         }
     }
