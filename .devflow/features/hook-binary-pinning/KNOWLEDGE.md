@@ -336,7 +336,7 @@ The `proxy` subcommand is compiled out of default builds (default builds never l
 **`kind` keeps unrelated warnings separate.** Each kind has its own stamp file:
 - `"version"`, `"binary"`, `"commit"`, `"unpinned"` — the `DriftKind` variants in `log_drift_warnings`
 - `"declined-multiline"` — a command with an interior newline
-- `"identity"` — a before-run call that does not pass `is_own_call`
+- `"identity-{field}"` — a before-run call that does not pass `is_own_call`. `field` is one of its static names, so one expected decline (`cursor_version`) does not hide a different one that day
 
 **F12 — the interior-newline rewrite bail now signals through this mechanism.** Before F12, `run_hook_mode`'s `command_needs_passthrough(&command)` bail (Fix C, shared with the `build-parsers` feature knowledge) emitted nothing at all: 0 B stdout, 0 B stderr, exit 0, empty cache dir — a declined rewrite was indistinguishable from "nothing to rewrite." `log_declined_multiline(agent_name)` now calls `warn_once_daily(cache_dir, DECLINED_MULTILINE_KIND, agent_name, msg)` whenever the bail specifically fires because `command.trim_end().contains('\n')` (an interior newline, not merely a trailing one — `trim_end()` mirrors `command_needs_passthrough`'s own trim exactly, so `"cargo test\n"` alone does not trigger it). The stderr-notice rule classifies this as **class 2** (no loss: the original command still runs unmodified, byte-faithfully, so nothing is lost) — the write is unconditional (not gated behind `SKIM_DEBUG`) because that stderr taxonomy does not apply here at all: hook mode forbids stderr at any gating, so `hook.log` is the only permitted sink regardless of class.
 

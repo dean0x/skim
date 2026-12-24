@@ -744,7 +744,9 @@ fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
         if let Some(dir) = crate::cmd::resolve_cache_dir() {
             warn_once_daily(
                 &dir,
-                "identity",
+                // `field` is one of the static names in `is_own_call`, so the
+                // number of stamp files has a limit.
+                &format!("identity-{field}"),
                 agent_kind.cli_name(),
                 &format!("hook call declined: missing or unexpected {field}"),
             );

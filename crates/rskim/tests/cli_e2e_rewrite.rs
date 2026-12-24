@@ -873,12 +873,15 @@ fn invalid_agent_values_get_no_before_run_answer() {
     }
 }
 
+/// One field must not hide another one for the rest of the day.
 #[test]
-fn a_declined_claude_call_logs_the_field_once_per_day() {
+fn a_declined_claude_call_logs_each_field_once_per_day() {
     let home = TempDir::new().unwrap();
-    let mut input = common::claude_hook_input("cargo test");
-    input.as_object_mut().unwrap().remove("tool_name");
-    for _ in 0..2 {
+    let mut no_tool = common::claude_hook_input("cargo test");
+    no_tool.as_object_mut().unwrap().remove("tool_name");
+    let mut cursor = common::claude_hook_input("cargo test");
+    cursor["cursor_version"] = serde_json::json!("1.0");
+    for input in [&cursor, &no_tool, &cursor, &no_tool] {
         common::skim_sandboxed(home.path())
             .env("PATH", common::rewrite_stub_path())
             .args(["rewrite", "--hook"])
@@ -888,14 +891,11 @@ fn a_declined_claude_call_logs_the_field_once_per_day() {
             .stdout("")
             .stderr("");
     }
-    let cache = home.path().join(".cache/skim");
-    let log = fs::read_to_string(cache.join("hook.log")).unwrap();
-    assert_eq!(
-        log.lines()
-            .filter(|line| line.contains("tool_name"))
-            .count(),
-        1
-    );
+    let log = fs::read_to_string(home.path().join(".cache/skim/hook.log")).unwrap();
+    for field in ["cursor_version", "tool_name"] {
+        let count = log.lines().filter(|line| line.contains(field)).count();
+        assert_eq!(count, 1, "{field}");
+    }
 }
 
 // Only the passthrough (no --agent flag) case remains here as unique coverage.
