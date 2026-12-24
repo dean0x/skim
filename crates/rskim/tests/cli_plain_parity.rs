@@ -745,23 +745,18 @@ fn a_clean_ruff_check_prints_no_json() {
 #[test]
 fn a_failed_linter_without_an_issue_prints_no_json() {
     let tools = Tools::new();
-    tools.stub(
-        "ruff",
-        "json",
-        ("[]", "ruff failed: bad cache\n"),
-        ("", ""),
-        1,
-    );
+    let cause = "ruff failed: bad config\n";
+    // 1 is the code of ruff for findings, and 2 the one for a bad config file.
+    for code in [1, 2] {
+        tools.stub("ruff", "json", ("[]", cause), ("", ""), code);
 
-    let run = tools.skim(&["ruff", "check", "."]);
+        let run = tools.skim(&["ruff", "check", "."]);
+        assert_eq!(run.code, Some(code));
+        assert_eq!((&*run.stdout, &*run.stderr), ("", cause), "{code}");
 
-    assert_eq!(run.code, Some(1));
-    assert!(
-        run.all().contains("ruff failed: bad cache"),
-        "{}",
-        run.all()
-    );
-    assert!(!run.stdout.contains("[]"), "{}", run.stdout);
+        let asked = tools.skim(&["ruff", "check", "--output-format", "json", "."]);
+        assert_eq!((asked.stdout.trim_end(), &*asked.stderr), ("[]", cause), "{code}");
+    }
 }
 
 #[test]

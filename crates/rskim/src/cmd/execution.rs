@@ -1778,8 +1778,8 @@ where
 
     // Unexpected failure (#317): the parser was never designed for this
     // output — compressing it would hide the very diagnostic the agent needs.
-    // Forward raw stdout+stderr byte-faithfully (checked BEFORE ANSI
-    // stripping) and record zero savings under the "raw" tier.
+    // Forward raw stdout+stderr byte-faithfully, without an empty report that only skim
+    // asked for (checked BEFORE ANSI stripping), and record zero savings under the "raw" tier.
     //
     // `never_passthrough` (PF-012) also closes this raw path.  A child with a
     // non-zero exit can still print its normal output (GNU `printenv SET
@@ -1795,6 +1795,10 @@ where
             crate::debug_log!("[skim] {program} exited {code}; raw output (not compressed).");
         }
         let label = format_analytics_label(family, program, &args.join(" "));
+        let output = CommandOutput {
+            stdout: own_failure_text(&output, json_added),
+            ..output
+        };
         // Collapse to one clone: raw tier records raw == compressed.
         // The identical-input short-circuit in analytics avoids double BPE tokenization.
         let raw_stdout = output.stdout.clone();
