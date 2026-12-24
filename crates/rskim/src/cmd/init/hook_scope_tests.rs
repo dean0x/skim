@@ -445,6 +445,7 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
             false,
             PermissionsTier::Seed,
             false,
+            &mut Vec::new(),
         )
         .unwrap();
 

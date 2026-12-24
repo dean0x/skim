@@ -3377,21 +3377,16 @@ fn test_init_skips_when_version_and_commit_are_current() {
 // Fix 1: `init --wrappers` on a current install runs wrappers (C-3)
 // ============================================================================
 
-/// `skim init --wrappers` on a fully-current hook install must install wrappers
-/// even though the fast path fires (C-3 fix: `maybe_install_wrappers` now runs
-/// inside the fast path before `print_already_up_to_date`).
-///
-/// Previously `--wrappers` bypassed the fast path entirely; after C-3 the fast
-/// path IS hit and "Claude Code: no change" IS printed, but wrappers ARE still
-/// installed because they run first inside the fast-path block.
+/// `skim init --wrappers` on a current hook install must install the wrappers.
+/// The agent takes the fast path, and the wrappers do not depend on it.
 #[test]
-fn test_init_wrappers_bypasses_fast_path() {
+fn test_init_wrappers_on_a_current_install() {
     let sandbox = Sandbox::new();
 
     // Step 1: Fresh install without wrappers — hook becomes current.
     sandbox.init().args(["--yes"]).assert().success();
 
-    // Step 2: Re-run with --wrappers — fast path fires AND wrappers are installed.
+    // Step 2: Run again with --wrappers. The hook stays, the wrappers are installed.
     let out = sandbox
         .init()
         .args(["--yes", "--wrappers"])
@@ -3400,11 +3395,9 @@ fn test_init_wrappers_bypasses_fast_path() {
 
     assert!(out.status.success(), "init --wrappers must succeed");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // After C-3: fast path fires (wrappers run inside it), so "Claude Code: no change"
-    // IS printed at the end.
     assert!(
         stdout.contains("Claude Code: no change"),
-        "init --wrappers on a current install must print the fast-path message after installing wrappers, got:\n{stdout}"
+        "init --wrappers must leave a current hook as it is, got:\n{stdout}"
     );
     // The wrappers line must appear (created or already-correct).
     assert!(

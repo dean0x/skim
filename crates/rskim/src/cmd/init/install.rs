@@ -346,20 +346,42 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
     let det_env = DetectionEnv::from_process();
     remove_old_crush_hooks(flags, &det_env);
     let mut reports = Vec::new();
-    let code = if let Some(agent) = resolve_single_agent(flags) {
-        reports.push(run_install_single(flags, agent, &det_env)?);
-        std::process::ExitCode::SUCCESS
+    let outcome = if let Some(agent) = resolve_single_agent(flags) {
+        install_agent(flags, agent, &det_env, &mut reports)
+            .map(|()| std::process::ExitCode::SUCCESS)
     } else {
-        run_install_auto_detect(flags, &det_env, &mut reports)?
+        run_install_auto_detect(flags, &det_env, &mut reports)
     };
-    if reports.is_empty() && code != std::process::ExitCode::SUCCESS {
-        return Ok(code);
+    let wrappers = if reports.iter().any(|report| !report.failed) {
+        maybe_install_wrappers(flags)
+    } else {
+        Ok(None)
+    };
+    // Before the errors, so that a failed run still names what it changed.
+    if !flags.dry_run && !reports.is_empty() {
+        let installed = wrappers.as_ref().ok().and_then(Option::as_ref);
+        install_report::print(flags, &reports, installed);
     }
-    let wrappers = maybe_install_wrappers(flags)?;
-    if !flags.dry_run {
-        install_report::print(flags, &reports, wrappers.as_ref());
-    }
+    let code = outcome?;
+    wrappers?;
     Ok(code)
+}
+
+/// Install skim for one agent and add its result to `reports`. A failure adds a
+/// result only when something changed before it.
+fn install_agent(
+    flags: &InitFlags,
+    agent: AgentKind,
+    det_env: &DetectionEnv,
+    reports: &mut Vec<AgentInstall>,
+) -> anyhow::Result<()> {
+    let mut report = AgentInstall::new(agent.display_name());
+    let result = run_install_single(flags, agent, det_env, &mut report);
+    report.failed = result.is_err();
+    if !report.failed || !report.changes.is_empty() {
+        reports.push(report);
+    }
+    result
 }
 
 /// Build the per-agent `InitFlags` for auto-detect mode.
@@ -401,26 +423,24 @@ fn run_install_auto_detect(
         }
         [] => std::process::ExitCode::SUCCESS,
         &[agent] => {
-            reports.push(run_install_single(
+            install_agent(
                 &agent_flags_for_auto_detect(agent, flags),
                 agent,
                 det_env,
-            )?);
+                reports,
+            )?;
             std::process::ExitCode::SUCCESS
         }
         _ => {
             let mut code = std::process::ExitCode::SUCCESS;
             for agent in agents {
-                match run_install_single(&agent_flags_for_auto_detect(agent, flags), agent, det_env)
-                {
-                    Ok(report) => reports.push(report),
-                    Err(error) => {
-                        code = std::process::ExitCode::FAILURE;
-                        let _ = write_line_to_stderr(&format!(
-                            "  ✗ {}: failed — {error}",
-                            agent.display_name()
-                        ));
-                    }
+                let agent_flags = agent_flags_for_auto_detect(agent, flags);
+                if let Err(error) = install_agent(&agent_flags, agent, det_env, reports) {
+                    code = std::process::ExitCode::FAILURE;
+                    let _ = write_line_to_stderr(&format!(
+                        "  ✗ {}: failed — {error}",
+                        agent.display_name()
+                    ));
                 }
             }
             code
@@ -429,12 +449,14 @@ fn run_install_auto_detect(
     Ok(targets.exit_code_with(code))
 }
 
-/// Install skim for a single, explicit agent.
+/// Install skim for a single agent. Write each change to `report` when it is
+/// done, so that a later error does not hide it.
 fn run_install_single(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
-) -> anyhow::Result<AgentInstall> {
+    report: &mut AgentInstall,
+) -> anyhow::Result<()> {
     let env = InstructionEnv::from_process();
     // Before any write: a relative guidance path is refused up front, so the
     // install does not stop half-done once the hook is in place.
@@ -453,7 +475,6 @@ fn run_install_single(
 
     verify_agent_installed(&state, agent, flags)?;
     let protocol = protocol_for_agent(agent);
-    let mut report = AgentInstall::new(agent.display_name());
     report.cannot_change_commands = !protocol.changes_commands();
     if flags.dry_run {
         println!("  [dry-run] {}", agent.display_name());
@@ -472,7 +493,7 @@ fn run_install_single(
             &state.skim_version,
             &env,
         )?);
-        return Ok(report);
+        return Ok(());
     }
 
     if !state.existing_hooks.is_empty() {
@@ -571,7 +592,7 @@ fn run_install_single(
             }
             println!("  [dry-run] No change");
         }
-        return Ok(report);
+        return Ok(());
     }
 
     if let Some(warning) = &state.dual_scope_warning {
@@ -586,7 +607,7 @@ fn run_install_single(
     if flags.dry_run {
         print_dry_run_actions(&state, flags.no_guidance, global, &env, agent)?;
         print_dry_run_permissions(agent, flags.permissions, flags.permissions_tier, perm_dir)?;
-        return Ok(report);
+        return Ok(());
     }
 
     let grant_permissions = resolve_permissions_consent(flags, agent)?;
@@ -598,7 +619,7 @@ fn run_install_single(
             .transpose()?,
         ..state
     };
-    report.changes.extend(execute_install(
+    execute_install(
         &state,
         flags.no_guidance,
         global,
@@ -606,8 +627,8 @@ fn run_install_single(
         grant_permissions,
         flags.permissions_tier,
         dev_requested,
-    )?);
-    Ok(report)
+        &mut report.changes,
+    )
 }
 
 /// Set up the instructions for an agent that does not support a hook.
@@ -645,6 +666,9 @@ fn agent_from_state(state: &DetectedState) -> anyhow::Result<AgentKind> {
     })
 }
 
+/// Write the hook, the settings, the allow entries and the instructions of one
+/// agent. Each step adds what it changed to `changes`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_install(
     state: &DetectedState,
     no_guidance: bool,
@@ -653,8 +677,8 @@ pub(super) fn execute_install(
     grant_permissions: bool,
     tier: PermissionsTier,
     dev_requested: bool,
-) -> anyhow::Result<Vec<String>> {
-    let mut changes = Vec::new();
+    changes: &mut Vec<String>,
+) -> anyhow::Result<()> {
     changes.extend(create_hook_script(state, dev_requested)?);
 
     // Legacy migration: if this is Cursor, clean skim entries from settings.json
@@ -691,7 +715,7 @@ pub(super) fn execute_install(
         changes.extend(inject_guidance(agent_from_state(state)?, global, env)?);
     }
 
-    Ok(changes)
+    Ok(())
 }
 
 /// Remove the search git hooks that skim 2.x installed in the repository around

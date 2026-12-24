@@ -510,3 +510,63 @@ fn link_count(folder: &Path) -> usize {
         .filter(|entry| entry.as_ref().is_ok_and(|entry| entry.path().is_symlink()))
         .count()
 }
+
+/// An error ends the setup of one agent. The text still names each file that
+/// skim changed before the error, so the user knows what to undo.
+#[test]
+fn a_failed_run_still_names_what_it_changed() {
+    let setup = Setup::with(&[(".claude", "Claude Code"), (".kiro", "Kiro")]);
+    fs::write(setup.path(".claude/settings.json"), "not JSON").expect("file");
+
+    let output = setup.command(&[]).output().expect("skim must run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(line_of(&stdout, "Kiro").contains("instructions added"));
+    let line = line_of(&stdout, "Claude Code");
+    for part in ["not complete", "hook added"] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    assert!(stdout.contains("Undo: skim init --uninstall"), "{stdout}");
+    assert!(!output.stderr.is_empty(), "the cause must show");
+}
+
+#[test]
+fn failed_wrappers_do_not_hide_the_result_of_the_agents() {
+    let setup = Setup::with(&AGENTS[..1]);
+    fs::write(setup.path(".skim"), "not a folder").expect("file");
+
+    let output = setup
+        .command(&["--wrappers"])
+        .output()
+        .expect("skim must run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(line_of(&stdout, "Claude Code").contains("hook added"));
+}
+
+/// Skim leaves a file alone that leads outside the project. An uninstall with
+/// no other work says so, and does not only say that nothing is there.
+#[test]
+fn an_uninstall_with_no_work_names_the_file_that_it_leaves() {
+    let setup = Setup::with(&AGENTS[..1]);
+    let project = setup.path("project");
+    fs::create_dir_all(project.join(".claude")).expect("project");
+    fs::write(setup.path("outside.md"), "text").expect("file");
+    std::os::unix::fs::symlink(setup.path("outside.md"), project.join("CLAUDE.md")).expect("link");
+
+    let output = setup
+        .command(&["--uninstall", "--project", "--agent", "claude-code"])
+        .current_dir(&project)
+        .output()
+        .expect("skim must run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("CLAUDE.md leads outside this project folder"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Nothing to uninstall"), "{stdout}");
+}

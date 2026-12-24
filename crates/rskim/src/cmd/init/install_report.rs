@@ -7,6 +7,8 @@ use super::wrappers::InstallResult;
 pub(super) struct AgentInstall {
     name: &'static str,
     pub(super) changes: Vec<String>,
+    /// An error ended the setup. `changes` names what was done before it.
+    pub(super) failed: bool,
     pub(super) cannot_change_commands: bool,
     pub(super) offer_permissions: bool,
     pub(super) note: Option<String>,
@@ -17,6 +19,7 @@ impl AgentInstall {
         Self {
             name,
             changes: Vec::new(),
+            failed: false,
             cannot_change_commands: false,
             offer_permissions: false,
             note: None,
@@ -40,13 +43,16 @@ pub(super) fn entry_noun(count: usize) -> &'static str {
 }
 
 pub(super) fn print(flags: &InitFlags, agents: &[AgentInstall], wrappers: Option<&InstallResult>) {
-    let mark = check_mark(true);
     for agent in agents {
+        let mark = check_mark(!agent.failed);
         let mut line = if agent.changes.is_empty() {
             "no change".to_owned()
         } else {
             agent.changes.join("; ")
         };
+        if agent.failed {
+            line.insert_str(0, "not complete; ");
+        }
         if let Some(note) = &agent.note {
             line.push_str("; ");
             line.push_str(note);
@@ -62,8 +68,12 @@ pub(super) fn print(flags: &InitFlags, agents: &[AgentInstall], wrappers: Option
             ""
         };
         println!(
-            "  {mark} Wrappers: created {}, updated {}, kept {}, skipped {} (not links){path_hint}",
-            result.created, result.updated, result.skipped_correct, result.skipped_non_symlink
+            "  {} Wrappers: created {}, updated {}, kept {}, skipped {} (not links){path_hint}",
+            check_mark(true),
+            result.created,
+            result.updated,
+            result.skipped_correct,
+            result.skipped_non_symlink
         );
     }
 
@@ -74,7 +84,7 @@ pub(super) fn print(flags: &InitFlags, agents: &[AgentInstall], wrappers: Option
         .collect();
     if !unchanged_commands.is_empty() {
         println!(
-            "  skim does not change commands in {} yet. These agents get the instructions.",
+            "  skim does not change commands in {} yet.",
             unchanged_commands.join(", ")
         );
     }

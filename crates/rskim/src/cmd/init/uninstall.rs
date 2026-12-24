@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::flags::{DetectionEnv, InitFlags, detect_installed_agents};
 use super::guidance::{
-    agents_sharing_file, guidance_target, holds_block, kept_shared_note, remove_from,
+    TargetRefusal, agents_sharing_file, guidance_target, holds_block, kept_shared_note, remove_from,
 };
 use super::guidance_path::GuidanceScope;
 use super::helpers::{
@@ -70,11 +70,13 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         .map_or_else(|| detect_installed_agents(&det_env), |agent| vec![agent]);
     let wrapper_work = !flags.project && !matches!(super::wrappers::count_wrappers(), Ok(0));
     if !flags.yes && !flags.dry_run {
+        // The later steps print these notes too, but an empty plan ends here.
+        let mut notes = Vec::new();
         let mut plan: Vec<_> = agents
             .iter()
-            .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, &env))
+            .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, &env, &mut notes))
             .collect();
-        plan.extend(plan_remove_targets(flags, &env));
+        plan.extend(plan_remove_targets(flags, &env, &mut notes));
         plan.extend(plan_old_crush_hooks(flags, &det_env));
         if let Some(finding) = super::install::old_search_hooks_finding() {
             plan.push(format!(
@@ -86,6 +88,9 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
             plan.push("Remove the PATH wrappers".to_owned());
         }
         if plan.is_empty() {
+            for note in notes {
+                println!("  Note: {note}");
+            }
             println!("  Nothing to uninstall.");
             return Ok(ExitCode::SUCCESS);
         }
@@ -160,12 +165,14 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
 }
 
 /// List the parts of this agent that the uninstall can remove. When a read
-/// fails, list the agent so the uninstall does not skip confirmation.
+/// fails, list the agent so the uninstall does not skip confirmation. Add the
+/// reason for a guidance file that skim leaves alone to `notes`.
 fn plan_agent_removal(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
     env: &InstructionEnv,
+    notes: &mut Vec<String>,
 ) -> Option<String> {
     let name = agent.display_name();
     let Ok(state) = detect_state(agent, flags.project, det_env) else {
@@ -232,14 +239,17 @@ fn plan_agent_removal(
             Ok(None) => {}
         }
     }
-    if let Ok(scope) = GuidanceScope::for_flag(!flags.project)
-        && let Ok(Some(target)) = guidance_target(agent, &scope, env)
-        && holds_block(&target)
-    {
-        parts.push(format!(
-            "Remove guidance from {}",
-            display_path(&target.shown)
-        ));
+    if let Ok(scope) = GuidanceScope::for_flag(!flags.project) {
+        match guidance_target(agent, &scope, env) {
+            Ok(Some(target)) if holds_block(&target) => parts.push(format!(
+                "Remove guidance from {}",
+                display_path(&target.shown)
+            )),
+            Ok(_) => {}
+            Err(TargetRefusal::Skip(refusal)) => notes.push(format!("{name}: {refusal}")),
+            // The command stops on this path before it writes anything.
+            Err(TargetRefusal::Stop(_)) => parts.push("Check the guidance path".to_owned()),
+        }
     }
     (!parts.is_empty()).then(|| format!("{name}: {}", parts.join("; ")))
 }

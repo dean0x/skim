@@ -279,21 +279,28 @@ fn removal_targets(
     })
 }
 
-pub(super) fn plan_remove_targets(flags: &InitFlags, env: &InstructionEnv) -> Vec<String> {
+/// List the guidance files that an uninstall removes. Add the reason for each
+/// file that skim leaves alone to `notes`.
+pub(super) fn plan_remove_targets(
+    flags: &InitFlags,
+    env: &InstructionEnv,
+    notes: &mut Vec<String>,
+) -> Vec<String> {
+    let mut plan = Vec::new();
     if !targets_apply(flags) {
-        return Vec::new();
+        return plan;
     }
-    removal_targets(env)
-        .filter_map(|(agent, target)| {
-            target.ok().map(|target| {
-                format!(
-                    "{}: Remove guidance from {}",
-                    agent.name,
-                    display_path(&target.shown)
-                )
-            })
-        })
-        .collect()
+    for (agent, target) in removal_targets(env) {
+        match target {
+            Ok(target) => plan.push(format!(
+                "{}: Remove guidance from {}",
+                agent.name,
+                display_path(&target.shown)
+            )),
+            Err(refusal) => notes.push(format!("{}: {refusal}", agent.name)),
+        }
+    }
+    plan
 }
 
 #[cfg(test)]
