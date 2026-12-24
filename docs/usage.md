@@ -14,8 +14,9 @@ In these agents, use an explicit `skim <tool>` command or opt in to PATH wrapper
 If no hook runs, a wrapper can shorten output that a program reads through a pipe.
 Use `SKIM_PASSTHROUGH=1` when the program needs the exact bytes.
 
-For old Cursor and Copilot entries, init and uninstall check both the global scope and the current project.
-With `--agent`, they check only the named agent.
+For old Cursor and Copilot hook entries, doctor, init and uninstall check the global scope and the current project.
+If doctor finds an old entry, it exits with code 1 and shows the `skim init --agent` command to remove it.
+Doctor does not change the hook files. With `--agent`, init and uninstall check only the named agent.
 Run init or uninstall in each project that has old Copilot hook entries.
 
 The hook leaves installs, fetches, commits, pushes and in-place edits as typed.

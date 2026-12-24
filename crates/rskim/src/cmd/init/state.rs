@@ -235,7 +235,7 @@ pub(super) fn detect_state(
     let registers_hook = protocol.registers_hook();
     let settings_exists = registers_hook && settings_path.exists();
 
-    // Only the cleanup path reads files of retired hooks.
+    // Cleanup and its dry run check entries for agents that no longer register hooks.
     let hook_script_contents = registers_hook
         .then(|| std::fs::read_to_string(hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME)).ok())
         .flatten();

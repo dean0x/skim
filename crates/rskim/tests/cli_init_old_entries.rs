@@ -51,6 +51,14 @@ impl Setup {
             .assert()
     }
 
+    fn doctor(&self) -> assert_cmd::assert::Assert {
+        common::skim_sandboxed(self.home.path())
+            .current_dir(self.path("proj"))
+            .env("PATH", common::hermetic_path())
+            .arg("doctor")
+            .assert()
+    }
+
     /// `skim init` with `args`, and `answer` to its question.
     fn answer(&self, args: &[&str], answer: &str) -> assert_cmd::assert::Assert {
         common::skim_sandboxed(self.home.path())
@@ -176,6 +184,66 @@ fn init_and_uninstall_keep_user_entries_in_cursor_and_copilot_files() {
             after
         );
     }
+}
+
+#[test]
+fn doctor_reports_old_entries_in_each_scope_until_init_removes_them() {
+    let copilot = [COPILOT_FILES[0], COPILOT_FILES[1], ".copilot/settings.json"];
+    let cases = [
+        ("cursor", CURSOR_FILES.as_slice(), "command"),
+        ("copilot", copilot.as_slice(), "bash"),
+    ];
+    for (agent, files, key) in cases {
+        let script = format!(".{agent}/hooks/skim-rewrite.sh");
+        for file in files {
+            let setup = Setup::new();
+            setup.write(&script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+            let user = json!({key: "echo user"});
+            let before = json!({"hooks": {"preToolUse": [
+                {key: "./hooks/skim-rewrite.sh"}, user
+            ]}})
+            .to_string();
+            setup.write(file, &before);
+            setup.doctor().code(1).stdout(
+                contains(format!("{agent}  old hook entry present"))
+                    .and(contains(format!("skim init --agent {agent}")))
+                    .and(contains(setup.path(file).to_string_lossy().as_ref())),
+            );
+            assert_eq!(
+                fs::read(setup.path(file)).unwrap(),
+                before.as_bytes(),
+                "{file}"
+            );
+
+            setup
+                .init(&["--agent", agent, "--yes", "--no-guidance", "--no-wrappers"])
+                .success();
+            assert!(setup.path(&script).is_file(), "{script}");
+            assert_eq!(setup.json(file), json!({"hooks": {"preToolUse": [user]}}));
+            let after = fs::read(setup.path(file)).unwrap();
+            setup
+                .doctor()
+                .success()
+                .stdout(contains("old hook entry present").not());
+            assert_eq!(fs::read(setup.path(file)).unwrap(), after, "{file}");
+        }
+    }
+}
+
+#[test]
+fn doctor_reports_no_drift_for_user_entries_or_invalid_json() {
+    let setup = Setup::new();
+    const USER: &str = r#"{"hooks":{"preToolUse":[{"command":"echo user"}]}}"#;
+    const INVALID: &str = "{ invalid json";
+    for (file, text) in [(CURSOR_FILES[0], USER), (COPILOT_FILES[0], INVALID)] {
+        setup.write(file, text);
+    }
+    setup
+        .doctor()
+        .success()
+        .stdout(contains("old hook entry present").not());
+    assert_eq!(setup.read(CURSOR_FILES[0]), USER);
+    assert_eq!(setup.read(COPILOT_FILES[0]), INVALID);
 }
 
 #[test]

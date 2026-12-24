@@ -182,7 +182,7 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
         let mut changed = false;
         let mut keep_scripts = false;
         for project in [true, false] {
-            match retired_hook_changes(flags, env, agent, project) {
+            match retired_hook_changes(flags.dry_run, env, agent, project) {
                 Ok(changes) => {
                     for (file, result) in changes {
                         keep_scripts |= result.as_ref().map_or(true, |effect| effect.still_named);
@@ -271,8 +271,26 @@ struct HookEffect {
 
 type HookChange = (PathBuf, anyhow::Result<HookEffect>);
 
+/// List the files that cleanup would change. Skip files that cannot be checked.
+pub(crate) fn retired_hook_paths(env: &DetectionEnv, agent: AgentKind) -> Vec<PathBuf> {
+    if !matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli) {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for project in [true, false] {
+        if let Ok(changes) = retired_hook_changes(true, env, agent, project) {
+            for (file, effect) in changes {
+                if effect.is_ok_and(|effect| effect.changed) && !paths.contains(&file) {
+                    paths.push(file);
+                }
+            }
+        }
+    }
+    paths
+}
+
 fn retired_hook_changes(
-    flags: &InitFlags,
+    dry_run: bool,
     env: &DetectionEnv,
     agent: AgentKind,
     project: bool,
@@ -311,7 +329,7 @@ fn retired_hook_changes(
             } else {
                 file.with_file_name("hooks").join(HOOK_SCRIPT_NAME)
             };
-            let result = prune_hook_file(flags.dry_run, agent, &script, checked);
+            let result = prune_hook_file(dry_run, agent, &script, checked);
             (file, result)
         })
         .collect())

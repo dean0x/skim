@@ -69,7 +69,7 @@ A typed `skim <tool>` (`dispatch_explicit`) is not an interception surface. A te
 - **KB-INV-10** A PATH winner at a different path is advisory only if its bytes, version and known commit match the running binary. If skim cannot prove the match, the winner is drift. This check is separate from the advisory hook path pin.
 - **KB-INV-11** `discover` uses `safe_fs` for session transcript files. It checks the parent folder against the provider root, then checks the open file for its type and size. It reads only regular files within the byte limit. It counts files it skips. The Cursor database uses the read-only SQLite helper.
 - **KB-INV-12** The user's own rules (`user_rules.rs`, `claude_rules.rs`, `path_rules.rs`): the PreToolUse hook checks the typed command, never the changed one. The match can be wider than the host's match, never narrower, and unread or unknown rules count as a match. A match gives no response; only a masking tool gets `format_decision`. `PATH_COMMANDS` is closed, and each new rule-table row needs a decision in `every_changed_command_has_a_path_decision`. Tests set `SKIM_TEST_MANAGED_DIR`, or the rules of the machine decide the result.
-- **KB-INV-13** `old_entries.rs` removes old Cursor, Copilot and Crush hook entries for the named agent, or for all when no agent is named. This runs in the current project and global scopes before agent detection. It keeps user entries and files it cannot read. For Crush, a hook entry with its own `command` stays. Uninstall can also remove unused skim scripts. Copilot cleanup removes only recorded allow entries and keeps the record if the config update fails. Gemini policy cleanup removes only a file whose hash matches its record.
+- **KB-INV-13** `old_entries.rs` removes old Cursor, Copilot and Crush hook entries for the named agent, or for all when no agent is named. This runs in the current project and global scopes before agent detection. Doctor uses the same Cursor and Copilot check in dry-run mode. It reports drift only for files that cleanup would change. Cleanup keeps user entries and files it cannot read. For Crush, a hook entry with its own `command` stays. Uninstall can also remove unused skim scripts. Copilot cleanup removes only recorded allow entries and keeps the record if the config update fails. Gemini policy cleanup removes only a file whose hash matches its record.
 
 ## Overview
 
@@ -290,9 +290,9 @@ A rebuild at a new commit makes the commit pin stale at once. `--dev` waives the
 
 ### Doctor Verdict
 
-- Exit 1: a version or commit mismatch, an unpinned hook, a tampered or unreadable script, a wrapper link to another skim binary, a binary behind HEAD, or a PATH winner without proof (KB-INV-10).
+- Exit 1: a version or commit mismatch, an unpinned hook, a tampered or unreadable script, a wrapper link to another skim binary, a binary behind HEAD, or a PATH winner without proof (KB-INV-10). Old Cursor and Copilot hook entries also cause exit 1.
 - Notes only, exit code unchanged: a hook path mismatch, a missing manifest, a missing `PostToolUse` entry, foreign hooks, guidance, and old search hooks or index data of skim 2.x.
-- Doctor reports hook state for each agent. It does not count old Cursor or Copilot entries as installed hooks.
+- Doctor reports hook state for each agent. For old Cursor or Copilot hook entries, it gives one line per agent with the paths and the `skim init --agent` command. A retired script without an entry does not cause drift. Doctor skips old hook settings files that it cannot read or parse.
 - Doctor has no `--dev` flag. It reads what the installed hooks declare.
 - One dev-pinned hook changes the behind-HEAD count from drift to a note for the whole run. The count still prints.
 - Each line that a valid dev declaration can reach holds the text `dev-pinned`, also the lines that exit 1 (version mismatch, unpinned). Keep it there: `skim doctor | grep dev-pinned` is a CI check.
