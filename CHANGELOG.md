@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The exit code of a tool is now the exit code of skim.
+  Text such as `FAIL` or `BUILD FAILED` in the output of a run that passes does not change it.
+  Piped text has no exit code. For the text of a test tool, a word or a count that names a failure gives exit code 1.
+- A clean run of `eslint`, `ruff check`, `oxlint`, `swiftlint` and `golangci-lint` prints one line, for example `eslint OK 0 issues`.
+  Before, skim could print an empty JSON report.
+- `skim rubocop` now counts convention and refactor issues as warnings.
+- `skim go test` prints the text of Go for a run that passes if that text is shorter than the summary.
+  A run with skipped tests keeps the summary, because the text of Go does not give the skip count.
+- A good `pytest` run with warnings gives the normal summary. Before, it gave the text of pytest.
+
 ### Fixed
 
 - **A failed run no longer looks like a success (#767).**
@@ -14,22 +26,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Plain `go test` gives exit code 1. The hook changes `go test` to `skim go test`, so an agent could take broken code for good code.
   We then checked each test, build, lint, package and infrastructure tool that skim reads.
   Now a tool that fails always gives an exit code that is not 0.
-  If the skim summary shows no failure, skim prints the text of the tool.
+  Skim prints a short summary of a failed run only if the summary holds each cause. If not, skim prints the text of the tool.
+  The stderr of a failed tool always shows, once.
   This also corrects other tools:
   - `cargo test`, `pytest`, `vitest`, `jest`, `playwright` and `cypress`: a crash, a coverage limit, a file that does not load or an error outside a test now shows.
     Cypress runs with more than one spec file show the failures of all files.
   - `dotnet test` and `swift test`: skim now counts all projects and all test classes, and Swift Testing. Before, it counted only the first one.
-  - `cargo build`, `cargo check`, `cargo clippy`, `cargo fmt`, `tsc`, `make`, `gradle` and `mvn`: no `BUILD OK` or `errors: 0` for a failed build.
+  - `cargo build`, `cargo check`, `cargo clippy`, `cargo fmt` and `tsc`: no `OK` or `errors: 0` for a failed build.
+  - `make`, `gradle`, `mvn`, `black`, `dprint`, `gofmt` and package installs: a failed run now gives the text of the tool.
   - `npm`, `pnpm`, `yarn`, `pip` and `cargo audit`: no zero counts for a failed command.
   - `terraform`: exit code 2 means "changes found" only for `plan -detailed-exitcode`.
-  - `eslint`, `ruff`, `rustfmt`, `mypy`, `rubocop`, `swiftlint`, `oxlint`, `biome` and `dprint`: a file that does not parse, and an error with no rule or line, now count.
+  - `eslint`, `ruff`, `rustfmt`, `mypy`, `rubocop`, `swiftlint`, `oxlint` and `biome`: a file that does not parse, and an error with no rule or line, now show.
+- If a signal stops a tool, one stderr line now says that the output may be partial. Before, build tools and most test tools had no such line.
+- Skim now adds up all reports of `vitest`, `jest` or Playwright in one output, for example from a workspace. Before, it read only the first report.
+- `vitest`, `jest`, Playwright and Cypress: if the summary holds each failure, the JSON report that skim asked for does not follow it.
+  Playwright failures show each error of a test. A `null` field in a `vitest` or `jest` report does not hide the summary.
+- `skim go test` leaves `-args` and all arguments after it to the test program.
+  With `-bench` or `-list`, it prints the text of Go. Before, the benchmark results and the list were missing.
+- `skim dotnet test` keeps the summary if one project has no matching test. If no project runs a test, skim prints the text of dotnet.
 - `skim cargo test` shows a compile error as the text of the compiler, not as JSON.
 - Skim now says how many warnings on stderr it does not show.
-  One stderr line gives the count and names `SKIM_PASSTHROUGH=1`.
+  This applies to test, lint, package and infrastructure tools that pass. One stderr line gives the count and names `SKIM_PASSTHROUGH=1`.
+  If a `go test` run gives the text of Go, that text holds the warning itself.
+- An open socket on stdin that sends nothing for 300 ms no longer stops skim. Skim runs the tool and prints one notice.
+  A pipe that stays open and sends nothing still waits. On Windows, a socket still waits too.
 - A larger `--tokens` budget on a folder, a glob or a list of files no longer shows fewer files (#760).
   Before, one file that was too large could remove itself and all later files, and some budgets showed no file at all.
   Skim now cuts such a file and counts its hidden lines.
   This also applies to files with an unknown extension and to runs with `--max-lines` or `--last-lines`.
+  With `--last-lines`, skim keeps the end of each file, and it omits the files at the end of the list first.
 - `skim git log` now says when it hides commit bodies (#761).
   One stderr line gives the count and names `SKIM_PASSTHROUGH=1`.
   There is no line if no listed commit has a body, or with `--oneline`.
