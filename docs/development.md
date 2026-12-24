@@ -220,12 +220,13 @@ To see each place that has a table per language, run `git grep -l 'Language::Swi
 
 Also read `crates/rskim-core/src/parser/grammar_limits.rs`. The scanner of a grammar can stop the whole process on deep input, so such a grammar needs a limit there.
 
+**Add each language, also a data format, to `LanguageArg` in `crates/rskim/src/main.rs`.** The enum and its `From<LanguageArg>` both need the entry. The compiler does not find an omission: `--language` then does not accept the name.
+
 **A data format** (as JSON, YAML and TOML) has no tree-sitter grammar:
 
 1. Return `None` from `to_tree_sitter()` and from the node type functions, and add the language to `is_serde_based()`.
 2. Write a transform module in `crates/rskim-core/src/transform/` with a maximum depth and a maximum number of keys.
 3. Add its route in `Language::transform_source()`.
-4. Add the language to `LanguageArg` in `crates/rskim/src/main.rs`.
 
 ### Step-by-Step Guide
 
