@@ -1820,11 +1820,10 @@ where
     } else {
         None
     };
-    // Preserve the original descriptor and bytes if no view represents the
-    // child's only output. Parsers may already put this text in the body.
-    let mut stderr_only =
-        (!forward_stderr && output.stdout.is_empty() && !output.stderr.is_empty())
-            .then(|| output.stderr.clone());
+    // Preserve the original descriptor and bytes for a run whose answer is only its
+    // stderr. Parsers may already put this text in the body.
+    let own_stderr = (!forward_stderr && !output.stderr.is_empty()).then(|| output.stderr.clone());
+    let no_stdout = output.stdout.is_empty();
 
     // ORDERING: this strip runs BEFORE parse() and SHADOWS the `output` binding.
     // RawPassthrough does NOT bypass this step — it returns a payload-less signal
@@ -1872,6 +1871,9 @@ where
     } else {
         parse(&output, source)
     };
+    // The run says nothing on stdout, so its stderr is the whole answer.
+    let silent = hides_nothing && result.content().is_empty();
+    let mut stderr_only = own_stderr.filter(|_| no_stdout || silent);
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -2161,7 +2163,7 @@ where
     };
 
     if compressed.trim().is_empty()
-        && effective_tier == "passthrough"
+        && (effective_tier == "passthrough" || silent)
         && stderr_to_forward.is_none()
     {
         stderr_to_forward = stderr_only;
@@ -2193,7 +2195,8 @@ where
 
     if let Some(err_text) = stderr_to_forward {
         let mut err = io::stderr().lock();
-        match write_and_flush(&mut err, &err_text, true) {
+        // The text of a silent run gets no line end that the tool did not print.
+        match write_and_flush(&mut err, &err_text, !silent) {
             Ok(()) => {}
             Err(e) if is_broken_pipe(&e) => return Ok(pipe_closed_exit()),
             Err(e) => return Err(e.into()),
@@ -2474,7 +2477,8 @@ pub(crate) enum ToolRoute {
 ///
 /// `parse_fn` also gets where the output comes from: piped text has no exit code. Next to
 /// the result it says whether the view has each fact that the plain text gives for each
-/// finding. Then a failed run gets no hint about more output. Without proof it is `false`.
+/// finding. Then a failed run gets no hint about more output, and next to an empty view the
+/// stderr of the tool shows as it is. Without proof it is `false`.
 pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],

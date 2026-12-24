@@ -856,7 +856,42 @@ fn a_linter_that_is_silent_when_clean_stays_silent() {
     }
 }
 
-/// An empty report is a pass only with exit code 0. Else the text of the tool shows.
+/// The plain command of a clean run prints only what it has on stderr. So that text shows
+/// as it is: with its escape codes, with its last byte, and with no line about warnings.
+#[test]
+fn a_silent_linter_run_shows_the_stderr_of_the_tool_as_it_is() {
+    let not_checked = "level=error msg=\"[linters_context] typechecking error: pattern ./...: \
+                       directory prefix . does not contain main module\"\n";
+    let old_linter = "level=warning msg=\"[runner] The linter 'scopelint' is deprecated\"\n";
+    let node = "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.\n\
+                (Use `node --trace-warnings ...` to show where the warning was created)\n";
+    for (argv, report, error) in [
+        (["golangci-lint", "run"], GOLANGCI_CLEAN, not_checked),
+        (["golangci-lint", "run"], GOLANGCI_CLEAN, old_linter),
+        (["eslint", "."], ESLINT_CLEAN, node),
+        (["eslint", "."], ESLINT_CLEAN, "  ! 3 plugins loaded\n"),
+        (
+            ["eslint", "."],
+            ESLINT_CLEAN,
+            "\u{1b}[33mwarning\u{1b}[39m: a plugin is old\n\n\tno line end",
+        ),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], "*json*", (report, error), ("", error), 0);
+        assert_eq!(outcome(&tools.plain(&argv)), ("", error, 0));
+        for wrapper in [false, true] {
+            let run = tools.on_surface(wrapper, &argv);
+            assert_eq!(outcome(&run), ("", error, 0), "{argv:?}");
+        }
+
+        // A program that reads the JSON view gets the data and at most a count.
+        let json = tools.skim(&[argv[0], argv[1], "--json"]);
+        assert!(json.stdout.contains(r#""errors":0"#), "{}", json.stdout);
+        assert!(!json.stderr.contains(error), "{}", json.stderr);
+    }
+}
+
+/// An empty report is a pass only with exit code 0. Else the JSON report shows.
 #[test]
 fn a_failed_linter_with_an_empty_report_is_not_silent() {
     for (argv, report) in [
@@ -986,24 +1021,24 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
                12 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
     for (argv, tool, view, notice) in [
         (
-            &["golangci-lint", "run"][..],
+            &["golangci-lint", "run", "--out-format", "json"][..],
             (
                 GOLANGCI_CLEAN,
                 "level=warning msg=\"[runner] The linter 'scopelint' is deprecated\"\n\
                  level=info msg=\"[runner] level=warning hides nothing here\"\n",
             ),
-            "",
+            "golangci-lint OK 0 issues\n",
             not_shown("golangci-lint", "1 warning"),
         ),
         // The form of Node, and its hint on the next line.
         (
-            &["eslint", "."],
+            &["eslint", "--format", "json", "."],
             (
                 ESLINT_CLEAN,
                 "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.\n\
                  (Use `node --trace-warnings ...` to show where the warning was created)\n",
             ),
-            "",
+            "eslint OK 0 issues\n",
             not_shown("eslint", "1 warning"),
         ),
         (
@@ -1839,7 +1874,11 @@ fn only_biome_has_warnings_with_a_mark() {
     }
 
     let eslint = "  ! 3 plugins loaded\n";
-    assert_shows(&["eslint", "."], (ESLINT_CLEAN, eslint), ("", ""));
+    assert_shows(
+        &["eslint", "--format", "json", "."],
+        (ESLINT_CLEAN, eslint),
+        ("eslint OK 0 issues\n", ""),
+    );
 }
 
 #[test]

@@ -46,8 +46,9 @@ const REASON_ON_STDERR: &[&str] = &["biome"];
 /// cannot explain a failed run, so the tool's diagnostics replace it.
 ///
 /// A linter in [`SILENT_WHEN_CLEAN`] stays silent only if its exit code is 0 and the
-/// parser proved that the report has no finding. Piped text has no exit code, and a
-/// caller who asked for JSON expects an answer, so both get the summary line.
+/// parser proved that the report has no finding. What the tool has on stderr shows as it
+/// is then. Piped text has no exit code, and a caller who asked for JSON expects an
+/// answer, so both get the summary line.
 ///
 /// Of a report with a summary and a list the shorter one shows. The line about more output
 /// counts for the one that hides something.
@@ -102,7 +103,8 @@ fn run_linter_on(
         let hint = usize::from(source.child_failed()) * (compressed_output_hint(1).len() + 1);
         // With these options the plain text of mypy has columns or source lines too.
         let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
-        let mut hides_nothing = false;
+        // The data for `--json` has no text of the tool, and less than the list.
+        let mut hides_nothing = may_be_silent && clean && !ctx.json_output;
         let shown = shown.map(|mut report| {
             let (list, whole) = report.list.take().unwrap_or_default();
             let whole = whole && !args.iter().any(shows_more);
@@ -110,7 +112,6 @@ fn run_linter_on(
             if list.is_empty() || list.len() + list_hint > report.as_ref().len() + hint {
                 return report;
             }
-            // The data for `--json` has less than the list.
             hides_nothing = whole && !ctx.json_output;
             report.with_text(list)
         });
