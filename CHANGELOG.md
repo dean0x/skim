@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does.
+  If the tool has text on stderr, that text shows as it is, also a warning. Before, skim printed one line, for example `eslint OK 0 issues`.
+- A failed run of `eslint`, `mypy`, `golangci-lint` 1, `biome` or `oxlint` has two text forms, and skim prints the shorter one.
+  The first form is a summary by rule. The new form is a list by file, with the place, the message and the rule of each issue.
+  Before, a long path made the summary of `eslint` up to two times as long as the text of the tool.
+  With a very short message, the list of `golangci-lint` can be some bytes longer than the text of the tool.
+- `skim mypy` and `skim golangci-lint` (version 1) show the message of each issue in both forms.
+- The summary of a linter has one group for each rule and severity. Before, an error could show below the word `warnings`.
+- `skim cargo build`, `cargo check` and `cargo clippy` never print more than plain cargo, and never the JSON that skim asked for.
+  If the summary is not shorter, skim prints the text of cargo. With `--all-targets`, a message that cargo gives twice shows and counts once.
+- Skim now counts its own hint line when it compares a short failure report with the text of the tool.
+  So the report is not longer than that text. This does not apply to test tools.
+  For a linter that skim asks for JSON, the line counts in the choice between the two forms.
+- `skim biome check --write` gives the number of changed files and of suggested fixes that biome skipped.
+- `skim mypy` says when an error stopped the check of the other files.
+
+### Fixed
+
+- `skim golangci-lint run` works with version 2. Before, it failed, because version 2 does not know `--out-format`.
+  Skim now runs the typed command again and gives its text and its exit code.
+- A `mypy` run with notes only gives exit code 0, as plain mypy does. The JSON format that skim adds makes mypy exit with 1.
+- `skim biome` and `skim oxlint` read the JSON report of the current versions (biome 2.4 and later, oxlint 1.x).
+  Before, a failed run gave the JSON report.
+- A syntax error of `eslint` or `biome` shows in the list by file, with its message. Before, a failed run gave the JSON report.
+- If a linter fails and the JSON report that skim asked for is empty, skim prints no `[]`, whatever the exit code is.
+  Before, `[]` could show next to the error text, for example for a bad config file.
+- `skim oxlint` says when no file was checked. Before, it could print `oxlint OK 0 issues`.
+- `skim mypy -O json` adds no text to the output of a clean run.
+- `SKIM_PASSTHROUGH=1` now also works for the build tools without a terminal, for example in an agent or in CI.
+  This applies to `cargo build`, `check`, `clippy` and `fmt`, and to `make`, `gradle`, `mvn` and `tsc`.
+- With `SKIM_PASSTHROUGH=1` and an empty stdin, skim starts a linter without the format that skim adds.
+  Before, `SKIM_PASSTHROUGH=1 skim golangci-lint run` gave the JSON report, or an error with version 2.
+- The line about hidden warnings on stderr now also shows for build tools that pass.
+- Control characters in a message or a file name of a linter report show as text, for example `\x1B`.
+- The hook leaves `oxlint -f <format>`, `mypy -O <format>` and the `--output.*` flags of golangci-lint 2 as typed.
+
 ## [3.14.0] - 2026-12-24
 
 Skim now ends with the exit code of the tool that it runs. If `go test`, `pytest` or `make` fails, skim fails with the same code. If the tool passes, skim passes. A failed run also shows its cause, and it no longer looks like a success.
