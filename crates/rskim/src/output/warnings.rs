@@ -16,14 +16,14 @@ use regex::{Captures, Regex};
 /// The first line of one warning, with its text and, if it has one, its place
 /// (`a.c:1`): `warning: …`, `warning[E0133]: …`, `WARN …`, `[warn] …`,
 /// `npm warn …`, a name or a compiler location followed by `: warning: …`, the
-/// Node form `(node:4711) [CODE] NameWarning: …`, the biome form `  ! …`, or a log
-/// line of `key=value` fields with `level=warning`.
+/// Node form `(node:4711) [CODE] NameWarning: …`, or a log line of `key=value` fields
+/// with `level=warning`. The form `  ! …` is a warning only in the text of biome.
 static RE_WARNING_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?:\s*(?:npm )?\[?warn(?:ing)?\b[\]:\[ ](?:\S*\]:)?",
         r"|(?:(?P<place>\S+?:\d+)(?::\d+)?|\S+): warning\b:?",
         r"|\(node:\d+\) (?:\[[^\]]*\] )?\w*warning(?::|$)",
-        r"|  [!⚠] ",
+        r"|(?P<biome>  [!⚠] )",
         r#"|\s*(?:\w+=(?:"(?:\\.|[^"\\])*"|[^\s"]*) )*level=warn(?:ing)?(?: msg="?| |$))"#,
         r#"\s*(?P<text>.*?)"?\s*$"#,
     ))
@@ -50,16 +50,17 @@ fn traces<'a>(line: &'a str, warning: &Captures<'a>) -> Vec<&'a str> {
     }
 }
 
-/// Count the warnings in `raw` that `shown` does not have, not as a line and not in
-/// another form.
+/// Count the warnings in `raw`, the text of `program`, that `shown` does not have, not
+/// as a line and not in another form.
 ///
 /// One pass over `shown` finds all the warnings, so the time does not grow with the
 /// product of the two sizes.
-pub(crate) fn hidden_warnings(raw: &str, shown: &str) -> usize {
+pub(crate) fn hidden_warnings(program: &str, raw: &str, shown: &str) -> usize {
     let mut hidden: HashMap<&str, (usize, Vec<&str>)> = HashMap::new();
     for line in raw.lines() {
         if let Some(warning) = RE_WARNING_LINE.captures(line)
             && !RE_CARGO_WARNING_COUNT.is_match(line)
+            && (program == "biome" || warning.name("biome").is_none())
         {
             let new = || (0, traces(line, &warning));
             hidden.entry(line.trim()).or_insert_with(new).0 += 1;
@@ -99,7 +100,7 @@ mod tests {
         let raw = "warning: unused variable: `x`\n --> src/lib.rs:1:2\n\
                    warning: unused variable: `x`\n --> src/a.rs:1:2\n\
                    warning: `demo` (lib test) generated 2 warnings\n    Finished in 0.1s\n";
-        assert_eq!(hidden_warnings(raw, "pass: 1"), 2);
+        assert_eq!(hidden_warnings("tool", raw, "pass: 1"), 2);
     }
 
     #[test]
@@ -120,10 +121,94 @@ mod tests {
             "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.",
             "(node:4711) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.",
             "(node:4711) Warning: old",
+        ] {
+            assert_eq!(hidden_warnings("tool", line, "pass: 1"), 1, "{line}");
+        }
+    }
+
+    /// biome marks a warning with `!` or `⚠`. For another tool that is a normal line.
+    #[test]
+    fn the_marks_of_biome_count_only_for_biome() {
+        for line in [
             "  ! The property experimentalScannerIgnores is deprecated.",
             "  ⚠ The property experimentalScannerIgnores is deprecated.",
         ] {
-            assert_eq!(hidden_warnings(line, "pass: 1"), 1, "{line}");
+            assert_eq!(hidden_warnings("biome", line, "pass: 1"), 1, "{line}");
+            for tool in ["cargo", "eslint", "go", "npm", "oxlint", "vitest"] {
+                assert_eq!(hidden_warnings(tool, line, "pass: 1"), 0, "{tool}: {line}");
+            }
+        }
+    }
+
+    /// Recorded text of the tools other than biome, each with the start of its lines
+    /// that are a warning. No other line counts.
+    #[test]
+    fn no_other_line_of_a_recorded_output_counts() {
+        const NONE: &[&str] = &[];
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for (tool, file, warnings) in [
+            ("cargo", "plain_parity/cargo_error.json.stderr", NONE),
+            ("cargo", "plain_parity/cargo_error.stderr", NONE),
+            (
+                "cargo",
+                "plain_parity/cargo_warnings.stderr",
+                &["warning: unused variable", "warning: function `helper`"],
+            ),
+            ("cargo", "cmd/test/cargo_nextest_fail.txt", NONE),
+            ("cargo", "cmd/test/cargo_regex_fail.txt", NONE),
+            ("docker", "cmd/infra/docker_build_buildkit.txt", NONE),
+            ("docker", "cmd/infra/docker_build_legacy.txt", NONE),
+            ("dotnet", "cmd/test/dotnet_fail.txt", NONE),
+            ("eslint", "cmd/lint/eslint_text.txt", NONE),
+            ("go", "cmd/test/go_test_text.txt", NONE),
+            ("go", "plain_parity/go_mixed_failure.stderr", NONE),
+            ("go", "plain_parity/go_mixed_failure.stdout", NONE),
+            ("golangci-lint", "cmd/lint/golangci_text.txt", NONE),
+            (
+                "make",
+                "cmd/build/make_warnings_only.txt",
+                &["main.c:12:5: warning:", "main.c:30:10: warning:"],
+            ),
+            ("mypy", "cmd/lint/mypy_text.txt", NONE),
+            ("npm", "cmd/pkg/npm_install_text.txt", NONE),
+            // oxlint gives its findings in the form of biome. They are on stdout, and
+            // its parser reads them there.
+            ("oxlint", "cmd/lint/oxlint_text.txt", NONE),
+            ("oxlint", "plain_parity/oxlint_1_94_fail.stdout", NONE),
+            ("pip", "cmd/pkg/pip_install.txt", NONE),
+            ("pnpm", "cmd/pkg/pnpm_install.txt", NONE),
+            (
+                "prettier",
+                "cmd/lint/prettier_check_fail_spaces.txt",
+                &["[warn] src/My C", "[warn] src/My O", "[warn] Code style"],
+            ),
+            ("pytest", "cmd/test/pytest_mixed.txt", NONE),
+            ("rubocop", "cmd/lint/rubocop_text.txt", NONE),
+            ("ruff", "cmd/lint/ruff_text.txt", NONE),
+            ("rustfmt", "cmd/lint/rustfmt_check_fail.txt", NONE),
+            ("swift", "cmd/test/swift_fail.txt", NONE),
+            (
+                "swiftlint",
+                "cmd/lint/swiftlint_text.txt",
+                &["/path/to/Sources/MyApp/ContentView.swift:15:1: warning:"],
+            ),
+            ("tsc", "cmd/build/tsc_errors.txt", NONE),
+            ("vitest", "cmd/test/vitest_run/before_all.err", NONE),
+            ("vitest", "cmd/test/vitest_run/coverage_limit.err", NONE),
+            ("vitest", "cmd/test/vitest_run/load.err", NONE),
+            ("vitest", "cmd/test/vitest_run/pass.out", NONE),
+            ("yarn", "cmd/pkg/yarn_install.txt", NONE),
+        ] {
+            let text = std::fs::read_to_string(folder.join(file)).expect(file);
+            assert!(!text.is_empty(), "{file}");
+            let counted: Vec<&str> = text
+                .lines()
+                .filter(|line| hidden_warnings(tool, line, "") > 0)
+                .collect();
+            assert_eq!(counted.len(), warnings.len(), "{file}: {counted:?}");
+            for (line, warning) in counted.iter().zip(warnings) {
+                assert!(line.starts_with(warning), "{file}: {line}");
+            }
         }
     }
 
@@ -145,9 +230,14 @@ mod tests {
             "  × Found an unknown key `nope`.",
             "    ! x",
         ] {
-            assert_eq!(hidden_warnings(line, ""), 0, "{line}");
+            for tool in ["biome", "tool"] {
+                assert_eq!(hidden_warnings(tool, line, ""), 0, "{tool}: {line}");
+            }
         }
-        assert_eq!(hidden_warnings("  warning: x\n", "body\nwarning: x\n"), 0);
+        assert_eq!(
+            hidden_warnings("tool", "  warning: x\n", "body\nwarning: x\n"),
+            0
+        );
     }
 
     #[test]
@@ -173,9 +263,9 @@ mod tests {
                 "x is old",
             ),
         ] {
-            assert_eq!(hidden_warnings(raw, shown), 0, "{raw}");
+            assert_eq!(hidden_warnings("tool", raw, shown), 0, "{raw}");
             let other = format!("warning: no config\n{raw}\nwarning: no config\n");
-            assert_eq!(hidden_warnings(&other, shown), 2, "{raw}");
+            assert_eq!(hidden_warnings("tool", &other, shown), 2, "{raw}");
         }
     }
 
@@ -183,7 +273,7 @@ mod tests {
     fn a_warning_inside_a_longer_shown_line_is_not_hidden() {
         let raw = "warning: x\nwarning: x and y\nwarning: z\nwarning: z\n";
         let shown = "1. warning: x and y (2 times)\n";
-        assert_eq!(hidden_warnings(raw, shown), 2);
+        assert_eq!(hidden_warnings("tool", raw, shown), 2);
     }
 
     #[test]
@@ -193,8 +283,8 @@ mod tests {
             .collect();
         let shown = raw.replace("`value_", "`name_");
         let start = std::time::Instant::now();
-        assert_eq!(hidden_warnings(&raw, &shown), 40_000);
-        assert_eq!(hidden_warnings(&raw, &raw), 0);
+        assert_eq!(hidden_warnings("tool", &raw, &shown), 40_000);
+        assert_eq!(hidden_warnings("tool", &raw, &raw), 0);
         // A search of the whole view for each line takes minutes in a test build.
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }

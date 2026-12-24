@@ -1492,7 +1492,7 @@ pub(crate) fn hidden_warnings_notice(
     stderr: &str,
     shown: &str,
 ) -> Option<String> {
-    let count = crate::output::warnings::hidden_warnings(stderr, shown);
+    let count = crate::output::warnings::hidden_warnings(program, stderr, shown);
     (count > 0).then(|| {
         let remedy = remedy_for(&RemedyCtx {
             tool: program,

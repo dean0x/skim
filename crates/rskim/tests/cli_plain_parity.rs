@@ -1370,6 +1370,34 @@ fn a_biome_run_that_passes_shows_its_warnings_and_no_json() {
     );
 }
 
+/// biome marks a warning with `!`, on each surface. The same line of another tool is
+/// not a warning.
+#[test]
+fn only_biome_has_warnings_with_a_mark() {
+    let line = "  ! The property experimentalScannerIgnores is deprecated.\n";
+    let clean = r#"{"summary":{"changed":0,"unchanged":1,"matches":0,"duration":1692792,"errors":0,"warnings":0,"infos":0,"skipped":0,"suggestedFixesSkipped":0,"diagnosticsNotPrinted":0,"scannerDuration":264500},"diagnostics":[],"command":"check"}"#;
+    let on_path = Tools::new();
+    on_path.stub("biome", "*", (clean, line), (clean, line), 0);
+    // The project has its own copy, and this npx gives the answer of it.
+    let in_project = Tools::new();
+    in_project.stub("npx", "*", (clean, line), (clean, line), 0);
+    let bin = in_project.0.path().join("node_modules/.bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    common::write_stub_script(&bin, "biome", "#!/bin/sh\nexit 1\n");
+    for run in [
+        on_path.skim(&["biome", "check", "src"]),
+        on_path.wrapper(&["biome", "check", "src"], &[]),
+        in_project.skim(&["biome", "check", "--via-npx", "src"]),
+    ] {
+        assert_eq!(run.stdout, "biome OK 0 issues\n", "{}", run.stderr);
+        assert_eq!(run.stderr, not_shown("biome", "1 warning"));
+        assert_eq!(run.code, Some(0));
+    }
+
+    let eslint = "  ! 3 plugins loaded\n";
+    assert_shows(&["eslint", "."], (ESLINT_CLEAN, eslint), ("", ""));
+}
+
 #[test]
 fn an_oxlint_run_that_passes_shows_its_warnings_and_no_json() {
     let report = |diagnostics: &str| {
