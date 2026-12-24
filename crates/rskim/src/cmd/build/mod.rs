@@ -13,7 +13,9 @@ pub(crate) mod tsc;
 
 use std::process::ExitCode;
 
-use crate::cmd::execution::{exit_code_from_status, raw_unless_failure_is_shown};
+use crate::cmd::execution::{
+    ExitSource, emit_signal_notice_if_due, exit_code_from_status, raw_unless_failure_is_shown,
+};
 use crate::output::ParseResult;
 use crate::output::canonical::BuildResult;
 use crate::runner::{CommandOutput, CommandRunner, Launch};
@@ -181,56 +183,6 @@ fn rolled_up_warnings(result: &ParseResult<BuildResult>) -> usize {
     }
 }
 
-// ============================================================================
-// Exit-code policy
-// ============================================================================
-
-/// Resolve the process exit code for a parsed build run: `max(child, derived)`,
-/// with the child's status narrowed fail-closed by [`exit_code_from_status`].
-///
-/// This is the same shape `execution::run_parsed_command_with_fallback` uses
-/// (and the same `derive_exit` shape `cmd/test/cargo.rs` passes it).
-///
-/// # The child's code is the floor
-///
-/// Collapsing the result to `ExitCode::SUCCESS`/`FAILURE` flattened every
-/// non-zero child exit to 1: `skim cargo check` on a crate that fails to
-/// compile reported 1 instead of cargo's 101, and `skim make` with no makefile
-/// reported 1 instead of make's 2 — callers keying on `$?` saw a code the raw
-/// tool never produced.
-///
-/// # The parser's verdict raises, and deliberately never lowers
-///
-/// The derived code is the floor's complement, not a replacement: a parser that
-/// saw failure still forces a non-zero exit when the child exited 0. Build
-/// parsers do produce that combination — gradle prints `BUILD FAILED` on a zero
-/// exit, and maven omits `BUILD SUCCESS` — so the `max` is required.
-///
-/// The **lowering** direction is gone on purpose, and this is the only record of
-/// it: before the widening, a `ParseResult::Full(r)` with `r.success` could pull
-/// the exit back down to 0, masking a non-zero child code. Only `cargo` can
-/// reach that state at all — it derives `success` from the NDJSON
-/// `build-finished` event independently of the child's code (`cargo.rs:438-441`,
-/// `:499`), while gradle/maven/make/tsc all conjoin `exit_code == Some(0)` — and
-/// when it does, the child's code is the answer a caller asked for. A parser
-/// verdict must never be able to turn a failing child into a passing `$?`.
-/// `test_parser_success_does_not_lower_a_non_zero_child_code` pins that.
-///
-/// `Passthrough` / `RawPassthrough` fall to `_`: they carry no parser verdict of
-/// their own, so the child's code is the whole answer.
-///
-/// Taking the `max` in `u8` space after narrowing is equivalent to taking it in
-/// `i32` space and narrowing after, because `derived` is only ever 0 or 1 and
-/// the narrowing maps every failing status to at least 1.
-#[must_use]
-fn resolve_exit_code(child: Option<i32>, result: &ParseResult<BuildResult>) -> u8 {
-    let derived: u8 = match result {
-        ParseResult::Full(r) | ParseResult::Degraded(r, _) if !r.success => 1,
-        _ => 0,
-    };
-    exit_code_from_status(child).max(derived)
-}
-
 /// Execute an external command, parse its output, and emit the result.
 ///
 /// Three-tier degradation:
@@ -297,6 +249,9 @@ pub(super) fn run_parsed_command(
             return Err(e);
         }
     };
+
+    // No remedy: off a terminal, a build tool does not see `SKIM_PASSTHROUGH=1`.
+    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
 
     // A failed npx start is npm's text, not the tool's: nothing for a parser to
     // summarise. Forward both streams as they came and pass the exit code on.
@@ -529,10 +484,7 @@ pub(super) fn run_parsed_command(
         crate::process::report_token_stats(orig, comp, "");
     }
 
-    // Exit code: [`resolve_exit_code`] owns the whole rule — the child's code is
-    // the floor, a negative (Windows NTSTATUS) child code is a failure rather
-    // than a success, and the parser's verdict may only raise it. Both
-    // directions and the removed lowering branch are documented there.
+    // The exit code of the child is the truth, whatever the parser counts.
     //
     // FORWARDING THE CHILD'S CODE OVERLAPS SKIM'S OWN EXIT TABLE, deliberately.
     // `skim make` with no makefile now exits 2 — the code CLAUDE.md's exit-code
@@ -543,7 +495,7 @@ pub(super) fn run_parsed_command(
     // documented table is what has to widen, not this line. CLAUDE.md and the
     // CHANGELOG both have to say that the build family forwards the child's code
     // and that 2 is therefore no longer skim-exclusive.
-    let code = resolve_exit_code(output.exit_code, &result);
+    let code = exit_code_from_status(output.exit_code);
 
     // Record analytics (fire-and-forget, non-blocking).
     // Use effective_tier (may be "passthrough" if the net-savings guard fired).
@@ -567,11 +519,6 @@ pub(super) fn run_parsed_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A `BuildResult` carrying only the verdict the exit rule reads.
-    fn verdict(success: bool) -> BuildResult {
-        BuildResult::new(success, 0, 0, None, Vec::new())
-    }
 
     // ------------------------------------------------------------------------
     // exit_code_from_status — any non-zero child status stays non-zero
@@ -621,69 +568,6 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // resolve_exit_code — the two arms a crashed build actually reaches
-    // ------------------------------------------------------------------------
-
-    #[test]
-    fn test_negative_child_code_is_non_zero_on_the_passthrough_arm() {
-        // `Passthrough` sets no derived verdict, so nothing else raises the
-        // floor above zero: this arm is where the inversion was observable.
-        let result = ParseResult::<BuildResult>::Passthrough("raw".to_string());
-        let code = resolve_exit_code(Some(-1_073_741_819), &result);
-        assert_ne!(code, 0, "a crashed child must not exit 0");
-        assert_eq!(code, 1);
-    }
-
-    #[test]
-    fn test_negative_child_code_is_non_zero_on_the_raw_passthrough_arm() {
-        let result = ParseResult::<BuildResult>::RawPassthrough;
-        let code = resolve_exit_code(Some(-1_073_741_819), &result);
-        assert_ne!(code, 0, "a crashed child must not exit 0");
-        assert_eq!(code, 1);
-    }
-
-    #[test]
-    fn test_signal_kill_is_non_zero_on_both_passthrough_arms() {
-        let passthrough = ParseResult::<BuildResult>::Passthrough(String::new());
-        assert_eq!(resolve_exit_code(None, &passthrough), 1);
-        let raw = ParseResult::<BuildResult>::RawPassthrough;
-        assert_eq!(resolve_exit_code(None, &raw), 1);
-    }
-
-    #[test]
-    fn test_parser_success_does_not_lower_a_non_zero_child_code() {
-        // Pins the WIDENING as deliberate. Pre-widening, `Full(r)` with
-        // `r.success` could pull the exit down to 0. Only cargo reaches that
-        // state — it derives `success` from the NDJSON `build-finished` event
-        // independently of the child's code — and when it does, the child's 101
-        // is the answer the caller asked for.
-        let result = ParseResult::Full(verdict(true));
-        assert_eq!(resolve_exit_code(Some(101), &result), 101);
-    }
-
-    #[test]
-    fn test_parser_failure_raises_a_zero_child_code() {
-        // gradle prints `BUILD FAILED` on a zero exit; maven omits
-        // `BUILD SUCCESS`. The derived verdict is what keeps those non-zero.
-        let full = ParseResult::Full(verdict(false));
-        assert_eq!(resolve_exit_code(Some(0), &full), 1);
-        let degraded = ParseResult::Degraded(verdict(false), vec!["m".to_string()]);
-        assert_eq!(resolve_exit_code(Some(0), &degraded), 1);
-    }
-
-    #[test]
-    fn test_parser_failure_does_not_mask_a_larger_child_code() {
-        let degraded = ParseResult::Degraded(verdict(false), vec!["m".to_string()]);
-        assert_eq!(resolve_exit_code(Some(101), &degraded), 101);
-    }
-
-    #[test]
-    fn test_clean_run_exits_zero() {
-        let result = ParseResult::Full(verdict(true));
-        assert_eq!(resolve_exit_code(Some(0), &result), 0);
-    }
-
-    // ------------------------------------------------------------------------
     // summarised_diagnostics
     // ------------------------------------------------------------------------
 
@@ -698,7 +582,7 @@ mod tests {
         // The `Keep` arm gates the ADR-011 marker on `> 0`: a clean build drops
         // no diagnostic bodies, so a marker there would claim a loss that did
         // not happen.
-        let result = ParseResult::Full(verdict(true));
+        let result = ParseResult::Full(BuildResult::new(true, 0, 0, None, Vec::new()));
         assert_eq!(summarised_diagnostics(&result), 0);
     }
 

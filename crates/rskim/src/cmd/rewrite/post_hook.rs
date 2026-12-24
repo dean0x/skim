@@ -31,6 +31,7 @@ use super::engine::{Purpose, strip_env_vars, try_rewrite_for};
 use super::handlers::CAT_HANDLER_PREFIX;
 use super::hook::{AUTO_PERMISSION_MODE, command_gates, write_hook_response};
 use super::types::RewriteResult;
+use crate::cmd::execution::ExitSource;
 use crate::cmd::hooks::claude::{PostToolUseInput, format_post_response};
 use crate::cmd::lint::{biome, eslint, golangci, mypy, oxlint, rubocop, ruff, swiftlint};
 use crate::cmd::session::AgentKind;
@@ -311,7 +312,8 @@ fn parsed_view(tool: PostTool, label: &str, raw: &str) -> Option<(String, String
     };
     let served = match tool {
         PostTool::CargoTest => kept(cargo::parse_impl(&output, false)),
-        PostTool::Pytest => kept(pytest::parse(&output.stdout)),
+        // The hook sees only runs that passed.
+        PostTool::Pytest => kept(pytest::parse(&output.stdout, ExitSource::Process(Some(0)))),
         PostTool::Eslint => kept(eslint::parse_impl(&output)),
         PostTool::RuffCheck => kept(ruff::parse_check_impl(&output)),
         PostTool::Mypy => kept(mypy::parse_impl(&output)),

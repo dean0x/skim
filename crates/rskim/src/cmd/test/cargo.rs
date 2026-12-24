@@ -26,7 +26,7 @@ use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::CommandOutput;
 
-use super::shared::{TestKind, failure_context_body, scrape_failures};
+use super::shared::{TestKind, failure_context_body, piped_text_failed, scrape_failures};
 
 // Static regex patterns compiled once via LazyLock (avoids per-call compilation).
 static RE_PASSED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s+passed").unwrap());
@@ -136,18 +136,12 @@ pub(crate) fn run(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output| {
-            raw_unless_failure_is_shown(
-                parse_impl(output, is_nextest),
-                output.exit_code != Some(0),
-                || combined_text(output),
-            )
-        },
-        // Stdin fabricates exit 0 (#317 Addendum 2): derive a failure exit
-        // from the parsed summary so piped failing runs do not exit 0.
-        |result| match result {
-            ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.summary.fail > 0 => Some(1),
-            _ => None,
+        move |output, source| {
+            let parsed = parse_impl(output, is_nextest);
+            let failed =
+                source.failed(|| piped_text_failed(&parsed, TestKind::Cargo, &output.stdout));
+            let shown = raw_unless_failure_is_shown(parsed, failed, || combined_text(output));
+            (shown, failed)
         },
     )
 }

@@ -17,40 +17,16 @@ use std::time::Instant;
 
 use regex::Regex;
 
-use crate::cmd::execution::{exit_code_from_status, raw_unless_failure_is_shown};
+use crate::cmd::execution::{
+    ExitSource, emit_signal_notice_if_due, exit_code_from_status, raw_unless_failure_is_shown,
+};
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult};
 use crate::runner::{CommandOutput, CommandRunner};
 
 // ============================================================================
 // Shared run_test_runner pipeline
 // ============================================================================
-
-/// Source of the exit code for a test-runner invocation.
-///
-/// Replaces `Option<Option<i32>>` to make each case unambiguous in debug output
-/// and match arms:
-/// - [`ExitSource::Stdin`] — output came from piped stdin; no process exit code.
-/// - [`ExitSource::Process`]`(Some(n))` — process exited normally with code `n`.
-/// - [`ExitSource::Process`]`(None)` — process was killed by a signal (no numeric
-///   code).
-#[derive(Debug, Clone, Copy)]
-pub(super) enum ExitSource {
-    /// No process was spawned — output arrived from stdin.
-    Stdin,
-    /// A process was spawned. `Some(n)` = exited with code `n`; `None` = signal-killed.
-    Process(Option<i32>),
-}
-
-impl ExitSource {
-    /// Whether a spawned process ended with a non-zero code or by a signal.
-    pub(super) fn child_failed(self) -> bool {
-        match self {
-            ExitSource::Stdin | ExitSource::Process(Some(0)) => false,
-            ExitSource::Process(_) => true,
-        }
-    }
-}
 
 /// Argument-preparation strategy for a test runner command.
 ///
@@ -84,6 +60,8 @@ where
 pub(super) struct TestRunnerConfig<'a> {
     /// The binary name to invoke (e.g. `"vitest"`, `"swift"`, `"dotnet"`).
     pub program: &'a str,
+    /// The form of the tool's text (jest and vitest share one).
+    pub kind: TestKind,
     /// Human-readable install hint emitted in the error when the binary is not
     /// found (e.g. `"Install vitest locally (npm install -D vitest)"`).
     pub install_hint: &'a str,
@@ -123,12 +101,8 @@ pub(super) struct TestRunnerConfig<'a> {
 ///
 /// # Exit-code semantics
 ///
-/// A non-zero or missing (signal-killed) exit code from the spawned process is
-/// treated as a failure even when the parser reports zero failed tests. This
-/// prevents skim from returning `SUCCESS` when the runner is terminated
-/// abnormally (e.g. OOM kill, timeout, compilation error before any test runs).
-/// The stdin path has no process exit code and therefore does not apply this
-/// override.
+/// The exit code of a spawned process is the exit code of skim, whatever the
+/// parser counts. Piped text has none, so [`piped_text_failed`] decides.
 pub(super) fn run_test_runner<F, G>(
     config: &TestRunnerConfig<'_>,
     args: &[String],
@@ -143,7 +117,7 @@ where
 {
     // Passthrough mode: bypass compression, run the raw command and forward output.
     if crate::cmd::is_passthrough_mode() {
-        return run_passthrough(args, arg_prep.passthrough, |arg_refs| {
+        return run_passthrough(config.program, args, arg_prep.passthrough, |arg_refs| {
             spawn_runner_raw(config, arg_refs)
         });
     }
@@ -158,28 +132,27 @@ where
         let (text, code) = spawn_runner(config, &prepared)?;
         (text, ExitSource::Process(code))
     };
+    emit_signal_notice_if_due(true, config.program, exit_source);
 
-    let result =
-        raw_unless_failure_is_shown(parse_fn(&raw_output), exit_source.child_failed(), || {
-            raw_output.clone()
-        });
+    let parsed = parse_fn(&raw_output);
+    let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
+    let code = exit_source.code(failed);
+    let result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
 
     // Track the effective analytics tier; may be overridden to "passthrough"
     // if the net-savings guard fires on the Full/Degraded arm.
     let mut effective_tier = result.tier_name();
 
-    let exit_code = match &result {
+    match &result {
         ParseResult::Full(test_result) | ParseResult::Degraded(test_result, _) => {
             let stderr = io::stderr();
             let mut handle = stderr.lock();
             let _ = result.emit_markers(&mut handle);
 
-            let ec = resolve_exit_code(test_result.summary.fail, exit_source);
-            let failed = ec != ExitCode::SUCCESS;
             // The hint goes before the summary and the failure context, so a
             // harness that shows only the start of a large output still shows it.
             if failed {
-                emit_failure_hint(exit_code_byte(exit_source) as i32);
+                emit_failure_hint(code.into());
             }
 
             // Net-savings guard (Cluster C / #317):
@@ -215,33 +188,14 @@ where
             {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
-            ec
         }
         ParseResult::Passthrough(raw) => {
-            // Passthrough: the parser could not structurally parse the output —
-            // emit verbatim raw.  The exit code must reflect the REAL process
-            // exit, not a hardcoded FAILURE.  A PASSING suite that skim merely
-            // could not parse should still exit 0 so downstream tooling (CI,
-            // scripts) sees the correct result.
-            //
-            // resolve_exit_code(0, exit_source) means:
-            //   - 0 parser failures (we have no structural data to say otherwise)
-            //   - defer entirely to the process exit: 0 → SUCCESS, non-zero/signal → FAILURE
-            // This matches the Full/Degraded arm's semantics when fail_count == 0.
-            //
-            // Known trade-off: a runner that FAILS but exits 0 AND produces unparseable
-            // output will be reported as SUCCESS via this arm.  This is intentional:
-            // the alternative (hardcoding FAILURE here) broke CI on PASSING suites that
-            // skim could not structurally parse — a far more common case.  A misbehaving
-            // runner that lies about its exit code is outside skim's control; the raw
-            // output is forwarded verbatim so the agent can inspect it directly.
             if crate::cmd::execution::write_line_to_stdout(raw)?
                 == crate::cmd::execution::StdoutStatus::PipeClosed
             {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
             let _ = result.emit_markers(&mut io::stderr().lock());
-            resolve_exit_code(0, exit_source)
         }
         ParseResult::RawPassthrough => {
             // RawPassthrough: payload-less passthrough — serve raw_output byte-faithfully.
@@ -252,9 +206,8 @@ where
             if status == crate::cmd::execution::StdoutStatus::PipeClosed {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
-            resolve_exit_code(0, exit_source)
         }
-    };
+    }
 
     if show_stats {
         let (orig, comp) = crate::tokens::count_token_pair(&raw_output, result.content());
@@ -269,43 +222,58 @@ where
         start.elapsed(),
     );
 
-    Ok(exit_code)
+    Ok(ExitCode::from(code))
 }
 
 // ============================================================================
-// Exit-code resolution helpers
+// Failures in piped text
 // ============================================================================
 
-/// Determine the final [`ExitCode`] for a parsed test result.
-///
-/// Returns `FAILURE` (or a specific non-zero code) when either:
-/// - `fail_count > 0` — the parser found at least one failing test, OR
-/// - `exit_source` is [`ExitSource::Process`] with a non-zero or missing code.
-///
-/// This prevents skim from returning `SUCCESS` when the runner exits non-zero
-/// even though the parser reports zero failures (e.g. OOM kill before tests run,
-/// compilation error, or framework-level panic).
-///
-/// When `exit_source` is [`ExitSource::Stdin`] and `fail_count` is zero, the
-/// result is `SUCCESS` — no process was spawned so no non-zero exit can be observed.
-pub(super) fn resolve_exit_code(fail_count: usize, exit_source: ExitSource) -> ExitCode {
-    if fail_count > 0 || exit_source.child_failed() {
-        ExitCode::from(exit_code_byte(exit_source))
-    } else {
-        ExitCode::SUCCESS
-    }
+/// Whether piped text shows a failed run: the summary counts a failure, or the
+/// tool printed a line for one.
+pub(super) fn piped_text_failed(
+    parsed: &ParseResult<TestResult>,
+    kind: TestKind,
+    text: &str,
+) -> bool {
+    let counts_a_failure = matches!(
+        parsed,
+        ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.reports_failure()
+    );
+    counts_a_failure || text_shows_failure(text, kind)
 }
 
-/// Extract a clamped 1–255 exit code byte from an [`ExitSource`].
+/// Whether `text` has a line that the tool prints for a failed test or run.
 ///
-/// - `Process(Some(n))` → `n.clamp(1, 255) as u8`
-/// - `Process(None)` (signal kill) → `1`
-/// - `Stdin` (no process spawned) → `1`
-pub(super) fn exit_code_byte(exit_source: ExitSource) -> u8 {
-    match exit_source {
-        ExitSource::Process(Some(n)) => n.clamp(1, 255) as u8,
-        _ => 1,
-    }
+/// Each pattern has the form of such a line, so a test name with `failed` in it
+/// or a count of 0 is not a failure.
+fn text_shows_failure(text: &str, kind: TestKind) -> bool {
+    let lines = match kind {
+        TestKind::Cargo => {
+            r"^(?:test .+ \.\.\. FAILED|test result: FAILED\.|error: (?:test failed, to rerun|could not compile |\d+ targets? failed|test run failed)|\s*(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[|\s*Summary \[.*\b[1-9]\d* (?:failed|timed out)\b)"
+        }
+        TestKind::Pytest => {
+            r"^(?:(?:FAILED|ERROR) \S+(?:\.py|::)|\S+::.* (?:FAILED|ERROR)\s*(?:\[ *\d+%\]\s*)?$|=*\s*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s|FAIL Required test coverage|ERROR: Coverage failure)"
+        }
+        TestKind::Go => r"^(?:\s*--- FAIL: |FAIL(?:\t|\s*$))",
+        TestKind::Vitest => {
+            r"^\s*(?:FAIL\s+\S|[✕✗×]\s|(?:Tests:?|Test Suites:|Test Files)\s+(?:\d+ \w+(?:, | \| ))*[1-9]\d* failed\b|Errors\s+[1-9]\d* errors?\s*$)"
+        }
+        // Not the `✘` lines: the next try of the same test can pass.
+        TestKind::Playwright => {
+            r"^\s*[1-9]\d* (?:(?:failed|interrupted)\s*$|errors? (?:was|were) not a part of any test)"
+        }
+        TestKind::Cypress => r"^\W*(?:Failing:\s+[1-9]|[1-9]\d* (?:failing\s*$|of \d+ failed\b))",
+        TestKind::Dotnet => {
+            r"^\s+Failed\s+\S.*\[[<\d]|\bFailed:\s*[1-9]\d*,\s*Passed:|: error (?:[A-Z]+\d*)?: |[Tt]est [Rr]un (?:was )?[Aa]borted|^Test Run Failed|^Build FAILED"
+        }
+        TestKind::Swift => {
+            r"^(?:Test (?:Case|Suite) '.+' failed\b|\S+ +(?:Test|Suite) .* failed after [\d.]+ seconds(?: with .*)?\.\s*$|\S.*\.swift:\d+:\d+: error: |error: )"
+        }
+    };
+    Regex::new(&format!("(?m){lines}"))
+        .expect("valid failure lines")
+        .is_match(&crate::output::strip_ansi_cow(text))
 }
 
 /// Spawn the test runner, combine stdout+stderr, and strip ANSI escape codes.
@@ -374,25 +342,26 @@ fn spawn_runner_raw(
 /// Each runner has a distinct output format for failed tests, so kind-sensitive
 /// regex patterns are required to avoid false positives across runners.
 ///
-/// Variants `Pytest` and `Go` are provided for completeness and future use.
-/// Currently only `Cargo`, `Vitest`, and `Cypress` are consumed by Tier-2 regex
-/// paths; `Go`'s Tier-2 already extracts test names directly and `Pytest` uses
-/// passthrough for its Tier-2. `Swift` and `Dotnet` use their own local regexes
-/// instead of scrape_failures.
+/// Only `Cargo`, `Vitest`, and `Cypress` read the names of failed tests with
+/// [`scrape_failures`]. The other parsers read them with their own patterns.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TestKind {
     /// `cargo test` plain-text format: `test <path> ... FAILED`
     Cargo,
     /// `pytest` plain-text format: `FAILED tests/test_foo.py::test_bar - ...`
-    #[allow(dead_code)]
     Pytest,
     /// `go test` plain-text format: `--- FAIL: TestFoo (0.01s)`
-    #[allow(dead_code)]
     Go,
     /// `vitest` / `jest` plain-text format: `✕ <describe> > <name>` or `✗ <name>`
     Vitest,
     /// `cypress run` text format: failure names scraped from indented lines
     Cypress,
+    /// `playwright test` text format: `  1 failed`
+    Playwright,
+    /// `dotnet test` text format: `  Failed Ns.Class.Method [2 ms]`
+    Dotnet,
+    /// `swift test` text format of XCTest and Swift Testing
+    Swift,
 }
 
 /// Per-kind failure patterns — compiled once.
@@ -466,10 +435,12 @@ pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> 
 /// error rather than silently swallowing it. Full exit-code semantics are only
 /// available on the spawn path (sub-case 2).
 ///
+/// `program` is the name for the notice about a signal.
 /// `prepare_args` transforms the user args into the final argument list that
 /// `run_cmd` receives (e.g., adding `--reporter=json` or `--tb=short`).
 /// `run_cmd` receives the prepared args as `&[&str]` and returns a `CommandOutput`.
 pub(super) fn run_passthrough(
+    program: &str,
     args: &[String],
     prepare_args: impl FnOnce(&[String]) -> Vec<String>,
     run_cmd: impl FnOnce(&[&str]) -> anyhow::Result<CommandOutput>,
@@ -485,6 +456,7 @@ pub(super) fn run_passthrough(
     let final_args = prepare_args(args);
     let arg_refs: Vec<&str> = final_args.iter().map(String::as_str).collect();
     let output = run_cmd(&arg_refs)?;
+    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
     if crate::cmd::execution::write_to_stdout(&crate::cmd::combine_output(&output))?
         == crate::cmd::execution::StdoutStatus::PipeClosed
     {
@@ -522,6 +494,7 @@ pub(super) fn scrape_failures(text: &str, kind: TestKind) -> Vec<TestEntry> {
         TestKind::Go => &*RE_GO_FAIL,
         TestKind::Vitest => &*RE_VITEST_FAIL,
         TestKind::Cypress => &*RE_CYPRESS_FAIL,
+        TestKind::Playwright | TestKind::Dotnet | TestKind::Swift => return Vec::new(),
     };
 
     let mut entries: Vec<TestEntry> = Vec::new();
@@ -719,68 +692,82 @@ mod tests {
     use crate::cmd::test_utils::make_output_full;
 
     // ========================================================================
-    // resolve_exit_code tests
-    //
-    // Tests for the extracted exit-code decision logic, covering the
-    // "zero failures + non-zero exit" path that was previously only
-    // indirectly exercised through run_passthrough.
+    // Failures in piped text (the end-to-end cases: cli_piped_test_reports.rs)
     // ========================================================================
 
     #[test]
-    fn test_resolve_exit_code_zero_fail_exit_zero_is_success() {
-        // Parser reports 0 failures, process exited 0 → SUCCESS.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(0)));
-        assert_eq!(code, ExitCode::SUCCESS);
+    fn the_words_decide_for_piped_text_only() {
+        let failed = ExitSource::Stdin.failed(|| true);
+        assert_eq!((failed, ExitSource::Stdin.code(failed)), (true, 1));
+        for (status, code) in [(Some(0), 0), (Some(2), 2), (Some(255), 255), (None, 1)] {
+            let child = ExitSource::Process(status);
+            let failed = child.failed(|| unreachable!("the exit code decides"));
+            assert_eq!((failed, child.code(failed)), (code != 0, code));
+        }
+    }
+
+    /// The forms that the end-to-end cases do not have.
+    #[test]
+    fn a_line_that_a_tool_prints_for_a_failure_shows() {
+        for (kind, text) in [
+            (TestKind::Cargo, "        SIGSEGV [   0.006s] a b::c"),
+            (TestKind::Cargo, "error: 2 targets failed:"),
+            (TestKind::Pytest, "ERROR tests/a.py - ImportError: x"),
+            (TestKind::Pytest, "tests/a.py::test_b FAILED      [ 50%]"),
+            (
+                TestKind::Pytest,
+                "ERROR: Coverage failure: total of 50 is less than fail-under=90",
+            ),
+            (TestKind::Go, "    --- FAIL: TestA/sub (0.00s)"),
+            (TestKind::Go, "\u{1b}[31mFAIL\u{1b}[0m\r"),
+            (TestKind::Vitest, " Test Files  2 passed | 1 failed (3)"),
+            (TestKind::Vitest, "     Errors  1 error"),
+            (
+                TestKind::Playwright,
+                "  1 error was not a part of any test, see above for details",
+            ),
+            (TestKind::Cypress, "  │ Failing:      1        │"),
+            (TestKind::Dotnet, "Test Run Failed."),
+            (
+                TestKind::Swift,
+                "✘ Test \"a b\" failed after 0.001 seconds with 2 issues (including 1 known issue).",
+            ),
+            (
+                TestKind::Swift,
+                "error: Exited with unexpected signal code 5",
+            ),
+        ] {
+            assert!(text_shows_failure(text, kind), "{kind:?}: {text}");
+        }
     }
 
     #[test]
-    fn test_resolve_exit_code_zero_fail_nonzero_exit_is_failure() {
-        // Parser reports 0 failures but process exited 1 (e.g. compilation error
-        // before any tests ran). Must return FAILURE rather than SUCCESS.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(1)));
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_zero_fail_exit_two_preserves_code() {
-        // Process exited 2 (common for "compilation failed") with 0 parser failures.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(2)));
-        assert_eq!(code, ExitCode::from(2u8));
-    }
-
-    #[test]
-    fn test_resolve_exit_code_zero_fail_signal_kill_is_failure() {
-        // Signal-killed process (Process(None)) with 0 parser failures → FAILURE.
-        let code = resolve_exit_code(0, ExitSource::Process(None));
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_nonzero_fail_exit_zero_is_failure() {
-        // Parser found failures; process exited 0 → still FAILURE.
-        let code = resolve_exit_code(3, ExitSource::Process(Some(0)));
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_stdin_path_zero_fail_is_success() {
-        // Stdin path (no process spawned), parser found 0 failures → SUCCESS.
-        let code = resolve_exit_code(0, ExitSource::Stdin);
-        assert_eq!(code, ExitCode::SUCCESS);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_stdin_path_nonzero_fail_is_failure() {
-        // Stdin path, parser found failures → FAILURE.
-        let code = resolve_exit_code(2, ExitSource::Stdin);
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_clamps_exit_255() {
-        // Exit code 255 is the max allowed; should be preserved.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(255)));
-        assert_eq!(code, ExitCode::from(255u8));
+    fn a_name_or_a_zero_count_is_no_failure() {
+        for (kind, text) in [
+            (TestKind::Cargo, "        TRY 1 FAIL [   0.006s] a b::c"),
+            (
+                TestKind::Cargo,
+                "     Summary [   0.010s] 3 tests run: 3 passed, 0 failed, 1 skipped",
+            ),
+            // The live log of a test that passes, and an expected failure.
+            (TestKind::Pytest, "ERROR    root:a.py:5 text"),
+            (TestKind::Pytest, "3 passed, 1 xfailed in 0.10s"),
+            (TestKind::Go, "    a_test.go:5: FAIL"),
+            (TestKind::Vitest, " ✓ a.test.ts > shows 1 failed 2ms"),
+            (TestKind::Vitest, "Tests  3 passed | 0 failed | 3 total"),
+            (TestKind::Playwright, "  ✓  1 a.spec.ts:3:5 › 1 failed (1s)"),
+            (TestKind::Cypress, "  │ Failing:      0        │"),
+            (
+                TestKind::Dotnet,
+                "Passed!  - Failed:     0, Passed:     5, Skipped:     0",
+            ),
+            (
+                TestKind::Swift,
+                "✔ Test \"x failed after 3 seconds\" passed after 0.001 seconds.",
+            ),
+        ] {
+            assert!(!text_shows_failure(text, kind), "{kind:?}: {text}");
+        }
     }
 
     // ========================================================================
@@ -796,6 +783,7 @@ mod tests {
     #[test]
     fn test_run_passthrough_spawn_exit_zero_returns_success() {
         let code = run_passthrough(
+            "tool",
             &[],
             |a| a.to_vec(),
             |_| Ok(make_output_full("ok output\n", "", Some(0))),
@@ -807,6 +795,7 @@ mod tests {
     #[test]
     fn test_run_passthrough_spawn_exit_nonzero_preserves_code() {
         let code = run_passthrough(
+            "tool",
             &[],
             |a| a.to_vec(),
             |_| Ok(make_output_full("fail output\n", "", Some(2))),
@@ -820,8 +809,13 @@ mod tests {
     fn test_run_passthrough_spawn_exit_none_returns_failure() {
         // When the command is killed by a signal, exit_code is None.
         // run_passthrough falls back to exit code 1 (FAILURE).
-        let code = run_passthrough(&[], |a| a.to_vec(), |_| Ok(make_output_full("", "", None)))
-            .expect("run_passthrough should not error");
+        let code = run_passthrough(
+            "tool",
+            &[],
+            |a| a.to_vec(),
+            |_| Ok(make_output_full("", "", None)),
+        )
+        .expect("run_passthrough should not error");
         assert_eq!(code, ExitCode::FAILURE);
     }
 
@@ -831,6 +825,7 @@ mod tests {
         // run_cmd receives it.
         let mut received_args: Vec<String> = Vec::new();
         let code = run_passthrough(
+            "tool",
             &["base-arg".to_string()],
             |a| {
                 let mut v = a.to_vec();
@@ -857,6 +852,7 @@ mod tests {
     #[test]
     fn test_run_passthrough_spawn_run_cmd_error_propagates() {
         let result = run_passthrough(
+            "tool",
             &[],
             |a| a.to_vec(),
             |_| Err(anyhow::anyhow!("spawn failed: binary not found")),
@@ -1160,6 +1156,7 @@ mod tests {
         let mut received_args: Vec<String> = Vec::new();
 
         let exit_code = run_passthrough(
+            "tool",
             &user_args,
             // identity — mimics vitest's passthrough_prepare_args
             |a| a.to_vec(),
@@ -1198,6 +1195,7 @@ mod tests {
         let mut received_args: Vec<String> = Vec::new();
 
         let exit_code = run_passthrough(
+            "tool",
             &user_args,
             // subcommand-only — mimics playwright's passthrough_prepare_args
             |a| {
@@ -1254,6 +1252,7 @@ mod tests {
     #[test]
     fn test_passthrough_signal_kill_returns_failure() {
         let code = run_passthrough(
+            "tool",
             &[],
             |a| a.to_vec(),
             |_| Ok(make_output_full("partial output\n", "", None)),
@@ -1273,6 +1272,7 @@ mod tests {
     #[test]
     fn test_passthrough_compilation_error_exit_code_preserved() {
         let code = run_passthrough(
+            "tool",
             &[],
             |a| a.to_vec(),
             |_| Ok(make_output_full("error: could not compile\n", "", Some(2))),
@@ -1313,73 +1313,6 @@ mod tests {
         for text in ["", "no json", "{\"count\": 1", "{\"count\": \"x\"}", "{{{{"] {
             assert!(counts(text).is_empty(), "{text}");
         }
-    }
-
-    // ========================================================================
-    // Cluster D: passthrough arm exit-code correctness (#3.1)
-    //
-    // Root cause: the Passthrough arm previously hardcoded ExitCode::FAILURE,
-    // discarding the real exit_source. A PASSING suite that skim couldn't
-    // structurally parse would therefore exit 1 and be reported as failed.
-    //
-    // Fix: Passthrough arm now uses resolve_exit_code(0, exit_source), which
-    // defers entirely to the process exit when there are no parser-reported
-    // failures.  These tests drive the same resolve_exit_code path (the fix
-    // replaces the hardcoded FAILURE with a call to this function), so they
-    // exercise the corrected behaviour without needing a live process.
-    // ========================================================================
-
-    /// Passthrough + process exits 0 → SUCCESS.
-    ///
-    /// Before the fix: hardcoded FAILURE even when the suite passed.
-    /// After the fix: resolve_exit_code(0, Process(Some(0))) → SUCCESS.
-    ///
-    /// Surfaces the exact bug: a PASSING vitest suite whose output skim
-    /// couldn't structurally parse would exit 1 with "[skim] compressed output
-    /// (exit 1)" — confusing CI into thinking the suite failed.
-    #[test]
-    fn test_passthrough_arm_passing_suite_exit_zero_gives_success() {
-        // Simulate: parser returned Passthrough, process exited 0.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(0)));
-        assert_eq!(
-            code,
-            ExitCode::SUCCESS,
-            "passthrough + exit 0 must give SUCCESS (not the hardcoded FAILURE from pre-fix)"
-        );
-    }
-
-    /// Passthrough + process exits 1 (test failures) → FAILURE.
-    /// The real exit code is preserved even on the passthrough arm.
-    #[test]
-    fn test_passthrough_arm_failing_suite_exit_nonzero_gives_failure() {
-        let code = resolve_exit_code(0, ExitSource::Process(Some(1)));
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "passthrough + exit 1 (test failures) must give FAILURE"
-        );
-    }
-
-    /// Passthrough + process exits 2 (compilation error before tests ran) → exit 2.
-    #[test]
-    fn test_passthrough_arm_compilation_error_exit_code_preserved() {
-        let code = resolve_exit_code(0, ExitSource::Process(Some(2)));
-        assert_eq!(
-            code,
-            ExitCode::from(2u8),
-            "compilation error exit code 2 must be forwarded through passthrough arm"
-        );
-    }
-
-    /// Passthrough + signal-kill → FAILURE (clamped to 1).
-    #[test]
-    fn test_passthrough_arm_signal_kill_gives_failure() {
-        let code = resolve_exit_code(0, ExitSource::Process(None));
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "signal-killed process must give FAILURE on passthrough arm"
-        );
     }
 
     // ========================================================================

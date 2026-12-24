@@ -12,6 +12,12 @@ use std::fmt;
 pub(crate) trait ReportsFailure {
     /// Whether the summary shows at least one failure.
     fn reports_failure(&self) -> bool;
+
+    /// Whether the summary reads as a failed run. A linter and a package tool can
+    /// show findings of a run that passed.
+    fn reads_as_failed_run(&self) -> bool {
+        false
+    }
 }
 
 // ============================================================================
@@ -141,6 +147,10 @@ impl TestResult {
 impl ReportsFailure for TestResult {
     fn reports_failure(&self) -> bool {
         self.summary.fail > 0
+    }
+
+    fn reads_as_failed_run(&self) -> bool {
+        self.reports_failure()
     }
 }
 
@@ -465,6 +475,10 @@ impl ReportsFailure for BuildResult {
     /// `FAILED errors: 0` does not say why the build failed.
     fn reports_failure(&self) -> bool {
         !self.success && self.errors > 0
+    }
+
+    fn reads_as_failed_run(&self) -> bool {
+        !self.success
     }
 }
 

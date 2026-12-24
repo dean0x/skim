@@ -16,19 +16,20 @@ use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestRunnerConfig, json_reports, run_test_runner};
+use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, json_reports, run_test_runner};
 
 // ============================================================================
 // Tier-2 regex patterns
 // ============================================================================
 
-/// Playwright summary: `3 passed (5s)` or `2 failed`
+/// Playwright summary, one line for each count: `  3 passed (5s)`, `  2 failed`.
+/// A test name can have the same words.
 static RE_PW_PASSED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\d+)\s+passed").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?m)^\s*(\d+)\s+passed\b").expect("valid regex"));
 static RE_PW_FAILED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\d+)\s+failed").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?m)^\s*(\d+)\s+failed\b").expect("valid regex"));
 static RE_PW_SKIPPED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\d+)\s+skipped").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?m)^\s*(\d+)\s+skipped\b").expect("valid regex"));
 
 // ============================================================================
 // Failure regex for scrape (Tier 2)
@@ -55,6 +56,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program: "playwright",
+        kind: TestKind::Playwright,
         install_hint: "Install Playwright (npm install -D @playwright/test)",
         node_fallback: true,
         env_overrides: &[],
@@ -225,13 +227,32 @@ impl PlaywrightError {
     }
 }
 
+/// Add up the reports in `raw`, one for each run.
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
 
-    let report = json_reports(&cleaned, PlaywrightReport::is_report)
-        .into_iter()
-        .next()?;
+    let results: Vec<TestResult> = json_reports(&cleaned, PlaywrightReport::is_report)
+        .iter()
+        .map(read_report)
+        .collect();
+    if results.is_empty() {
+        return None;
+    }
+    let sum = |count: fn(&TestSummary) -> usize| results.iter().map(|r| count(&r.summary)).sum();
+    let summary = TestSummary {
+        pass: sum(|s| s.pass),
+        fail: sum(|s| s.fail),
+        skip: sum(|s| s.skip),
+        duration_ms: results
+            .iter()
+            .filter_map(|r| r.summary.duration_ms)
+            .reduce(u64::saturating_add),
+    };
+    let entries = results.into_iter().flat_map(|r| r.entries).collect();
+    Some(TestResult::new(summary, entries))
+}
 
+fn read_report(report: &PlaywrightReport) -> TestResult {
     let mut entries: Vec<TestEntry> = Vec::new();
     let suites = report.suites.as_deref().unwrap_or_default();
     let interrupted = collect_entries_from_suites(suites, &mut entries);
@@ -279,7 +300,7 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
         duration_ms,
     };
 
-    Some(TestResult::new(summary, entries))
+    TestResult::new(summary, entries)
 }
 
 /// Recursively collect test entries from nested suites.
@@ -332,18 +353,15 @@ fn collect_entries_from_suites_inner(
 fn try_parse_regex(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
 
-    let pass = RE_PW_PASSED
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<usize>().ok())
-        .unwrap_or(0);
-    let fail = RE_PW_FAILED
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<usize>().ok())
-        .unwrap_or(0);
-    let skip = RE_PW_SKIPPED
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<usize>().ok())
-        .unwrap_or(0);
+    // One set of summary lines for each run.
+    let sum = |re: &Regex| -> usize {
+        re.captures_iter(&cleaned)
+            .filter_map(|c| c[1].parse::<usize>().ok())
+            .sum()
+    };
+    let pass = sum(&RE_PW_PASSED);
+    let fail = sum(&RE_PW_FAILED);
+    let skip = sum(&RE_PW_SKIPPED);
 
     // Only proceed if we found at least one count
     if pass == 0 && fail == 0 && skip == 0 {

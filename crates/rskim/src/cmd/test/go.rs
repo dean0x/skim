@@ -11,16 +11,16 @@ use std::time::Duration;
 
 use regex::Regex;
 
+use crate::cmd::combine_output;
 use crate::cmd::execution::{
-    SavingsDecision, StdoutStatus, emit_raw_passthrough, pipe_closed_exit,
-    raw_unless_failure_is_shown, savings_decision, write_line_to_stdout,
+    ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough, emit_signal_notice_if_due,
+    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, write_line_to_stdout,
 };
-use crate::cmd::{combine_output, inject_flag_before_separator};
 use crate::output::ParseResult;
-use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, ExitSource, try_read_stdin};
+use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
 
 // ============================================================================
 // Public entry point
@@ -39,6 +39,7 @@ pub(crate) fn run(
     // Passthrough mode: run `go test` without flag injections and forward raw output.
     if crate::cmd::is_passthrough_mode() {
         return shared::run_passthrough(
+            "go",
             args,
             |a| {
                 std::iter::once("test".to_string())
@@ -52,8 +53,8 @@ pub(crate) fn run(
     let (combined, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {
         (raw, ExitSource::Stdin, Duration::ZERO)
     } else {
-        // Build `go test [args...]`, injecting `-json` before any `--` separator
-        // unless the user already set `-json` or `-v`.
+        // Build `go test [args...]`, with `-json` unless the user already set
+        // `-json` or `-v`.
         //
         // Go flags use `-flag=false` to explicitly disable a flag, so we use
         // go-specific detection that treats `-v=false` as NOT having `-v`.
@@ -69,6 +70,7 @@ pub(crate) fn run(
         )
     };
     let spawned = matches!(exit_source, ExitSource::Process(_));
+    emit_signal_notice_if_due(true, "go", exit_source);
 
     let events = read_events(&combined);
     // What the reader gets in place of a summary. The events are a format that
@@ -82,18 +84,19 @@ pub(crate) fn run(
         ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
         parsed => parsed,
     };
-    let unparsed = parsed.is_passthrough();
-    let failed = exit_source.child_failed()
-        || events.as_ref().is_some_and(|run| run.failed)
-        || matches!(&parsed, ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.reports_failure())
-        || (events.is_none() && combined.lines().any(is_fail_line));
+    // Piped text that is not go output says nothing about the run, so it is no
+    // success.
+    let failed = exit_source.failed(|| {
+        parsed.is_passthrough()
+            || events.as_ref().is_some_and(|run| run.failed)
+            || piped_text_failed(&parsed, TestKind::Go, raw)
+    });
 
     // A package that does not compile has no test, so the counts alone read as
     // a success.
     let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
 
-    // The exit code of go (e.g. 1 or 2), so the hint shows the real status.
-    let code = shared::exit_code_byte(exit_source);
+    let code = exit_source.code(failed);
     let context = match (&result, &events) {
         (ParseResult::Passthrough(_), _) => None,
         _ if !failed => None,
@@ -148,13 +151,7 @@ pub(crate) fn run(
         duration,
     );
 
-    // Piped text that is not go output says nothing about the run, so it is no
-    // success.
-    Ok(if failed || (unparsed && !spawned) {
-        ExitCode::from(code)
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(ExitCode::from(code))
 }
 
 /// A line that plain `go test` prints for a failed package or run.
@@ -310,8 +307,15 @@ fn read_events(output: &str) -> Option<EventRun> {
 // Command preparation and execution
 // ============================================================================
 
-/// Build the final argument list for `go test`, injecting `-json` before any
-/// `--` separator unless the user already set `-json` or `-v`.
+/// The arguments that `go test` reads. It gives `-args`, `--args` or `--` and all
+/// arguments after it to the test binary.
+fn own_args(user_args: &[String]) -> &[String] {
+    let mut parts = user_args.split(|arg| matches!(arg.as_str(), "-args" | "--args" | "--"));
+    parts.next().unwrap_or_default()
+}
+
+/// Build the final argument list for `go test`, with `-json` after the arguments
+/// that go reads unless the user already set `-json` or `-v`.
 ///
 /// Prepends `"test"` so the returned slice can be passed directly to
 /// `CommandRunner::run("go", ...)`.
@@ -321,7 +325,7 @@ fn build_go_args(user_args: &[String]) -> Vec<String> {
         .collect();
 
     if !go_has_flag(user_args, "-json") && !go_has_flag(user_args, "-v") {
-        inject_flag_before_separator(&mut go_args, "-json");
+        go_args.insert(1 + own_args(user_args).len(), "-json".to_string());
     }
 
     go_args
@@ -352,9 +356,11 @@ fn run_go(args: &[&str]) -> anyhow::Result<CommandOutput> {
 /// treats `-v=false` as the flag NOT being set, which is required for
 /// correct `-json` injection logic. The shared version does not handle
 /// this because `=false` is not a convention outside Go tooling.
+///
+/// Only the arguments that go reads count ([`own_args`]).
 fn go_has_flag(args: &[String], flag: &str) -> bool {
     let prefix = format!("{flag}=");
-    args.iter().any(|a| {
+    own_args(args).iter().any(|a| {
         if a == flag {
             return true;
         }
@@ -1116,25 +1122,17 @@ mod tests {
     }
 
     #[test]
-    fn test_build_go_args_injects_json_before_separator() {
-        let args = vec![
-            "./...".to_string(),
-            "--".to_string(),
-            "-run".to_string(),
-            "TestFoo".to_string(),
-        ];
-        let go_args = build_go_args(&args);
-        let json_pos = go_args
-            .iter()
-            .position(|a| a == "-json")
-            .expect("-json must be present");
-        let sep_pos = go_args
-            .iter()
-            .position(|a| a == "--")
-            .expect("-- must be present");
-        assert!(
-            json_pos < sep_pos,
-            "expected -json (pos {json_pos}) before -- (pos {sep_pos}), got: {go_args:?}"
-        );
+    fn arguments_after_a_separator_belong_to_the_test_binary() {
+        for separator in ["-args", "--args", "--"] {
+            for flag in ["-json", "-v", "-n=1"] {
+                let args = ["./...", separator, flag, "-args"].map(String::from);
+                assert_eq!(
+                    build_go_args(&args),
+                    ["test", "./...", "-json", separator, flag, "-args"]
+                );
+            }
+            let args = ["-v", separator, "-n=1"].map(String::from);
+            assert_eq!(build_go_args(&args), ["test", "-v", separator, "-n=1"]);
+        }
     }
 }

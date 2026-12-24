@@ -958,23 +958,77 @@ pub(crate) fn exit_code_from_status(status: Option<i32>) -> u8 {
     }
 }
 
-/// Serve the tool's own text when a failed run has a summary without a failure.
+/// Where the output of a tool comes from, and so what says how the run ended.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ExitSource {
+    /// Piped text. It has no exit code.
+    Stdin,
+    /// A child of skim with its exit code, or `None` if a signal stopped it.
+    Process(Option<i32>),
+}
+
+impl ExitSource {
+    /// Whether the run failed. The exit code of a child is the truth. Only for
+    /// piped text do the words decide.
+    pub(crate) fn failed(self, words_say_so: impl FnOnce() -> bool) -> bool {
+        match self {
+            ExitSource::Stdin => words_say_so(),
+            ExitSource::Process(code) => code != Some(0),
+        }
+    }
+
+    /// The exit code of skim: the code of the child, or 1 for piped text of a
+    /// failed run.
+    pub(crate) fn code(self, failed: bool) -> u8 {
+        match self {
+            ExitSource::Stdin => u8::from(failed),
+            ExitSource::Process(code) => exit_code_from_status(code),
+        }
+    }
+}
+
+/// Say on stderr that a signal stopped `program`. Call it before the output.
 ///
-/// Such a summary (`pass: 5 fail: 0`, `BUILD OK`, `OK 0 issues`) reads as a
-/// success and hides the cause: a compile error, a crash, a coverage limit.
+/// The reader can miss a part of the output, so the notice is unconditional.
+/// `hatch_open` says if `SKIM_PASSTHROUGH=1` is a remedy: it is not if the
+/// handler refuses it, or if this run uses it already.
+pub(crate) fn emit_signal_notice_if_due(hatch_open: bool, program: &str, source: ExitSource) {
+    if !matches!(source, ExitSource::Process(None)) {
+        return;
+    }
+    let mut notice = format!("[skim] {program} killed by signal; output may be partial");
+    if hatch_open {
+        notice = format!("{notice} — {}", crate::output::ELISION_HINT);
+    }
+    // A closed stderr is no reason to fail the command.
+    let _ = write_line_to_stderr(&notice);
+}
+
+/// Serve the tool's own text when the summary does not agree with the run.
+///
+/// A failed run whose summary shows no failure (`pass: 5 fail: 0`, `BUILD OK`,
+/// `OK 0 issues`) reads as a success and hides the cause: a compile error, a
+/// crash, a coverage limit. A run that passed and has a summary of a failed run
+/// is a wrong reading of the text.
 /// Every test, build, lint and package parser goes through this check.
 pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
     result: ParseResult<T>,
-    child_failed: bool,
+    failed: bool,
     raw: impl FnOnce() -> String,
 ) -> ParseResult<T> {
-    match &result {
-        ParseResult::Full(summary) | ParseResult::Degraded(summary, _)
-            if child_failed && !summary.reports_failure() =>
-        {
-            ParseResult::Passthrough(raw())
+    let agrees = match &result {
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) if failed => {
+            summary.reports_failure()
         }
-        _ => result,
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
+            !summary.reads_as_failed_run()
+        }
+        ParseResult::Passthrough(_) | ParseResult::RawPassthrough => true,
+    };
+    if agrees {
+        result
+    } else {
+        ParseResult::Passthrough(raw())
     }
 }
 
@@ -1018,6 +1072,8 @@ pub(crate) fn combine_output(output: &CommandOutput) -> Cow<'_, str> {
 /// falls through silently to the spawn path so the real command runs with
 /// its actual exit code instead of producing empty output.
 ///
+/// `hatch_open` goes to [`emit_signal_notice_if_due`].
+///
 /// Returns [`ControlFlow::Break`] with the exit code to return when the run is
 /// already over, and [`ControlFlow::Continue`] with the output to parse
 /// otherwise. Three runs end here:
@@ -1034,16 +1090,18 @@ fn obtain_output(
     env_overrides: &[(&str, &str)],
     install_hint: &str,
     stdin: ResolvedStdin,
-) -> anyhow::Result<ControlFlow<ExitCode, CommandOutput>> {
+    hatch_open: bool,
+) -> anyhow::Result<ControlFlow<ExitCode, (CommandOutput, ExitSource)>> {
     if stdin.reads_stdin() {
         let stdin_buf = read_stdin_bounded()?;
         if stdin_buf.bytes().any(|b| !b.is_ascii_whitespace()) {
-            return Ok(ControlFlow::Continue(CommandOutput {
+            let output = CommandOutput {
                 stdout: stdin_buf,
                 stderr: String::new(),
                 exit_code: Some(0),
                 duration: std::time::Duration::ZERO,
-            }));
+            };
+            return Ok(ControlFlow::Continue((output, ExitSource::Stdin)));
         }
     }
 
@@ -1058,8 +1116,14 @@ fn obtain_output(
         ChildStdin::Null => runner.run_with_null_stdin(&launch.spawn, &argv, env_overrides),
     };
     match output {
-        Ok(out) if launch.npx_failed(&out) => passthrough_raw(&out).map(ControlFlow::Break),
-        Ok(out) => Ok(ControlFlow::Continue(out)),
+        Ok(out) => {
+            let source = ExitSource::Process(out.exit_code);
+            emit_signal_notice_if_due(hatch_open, program, source);
+            if launch.npx_failed(&out) {
+                return passthrough_raw(&out).map(ControlFlow::Break);
+            }
+            Ok(ControlFlow::Continue((out, source)))
+        }
         Err(e) => {
             if crate::runner::is_spawn_error(&e) {
                 eprintln!("{}", launch.spawn_error_line());
@@ -1252,6 +1316,7 @@ pub(crate) fn stream_passthrough_raw(
     // Release the stdout lock (the pump flushes per chunk, so nothing is
     // pending) before touching stderr, preserving stream ordering.
     drop(sink);
+    emit_signal_notice_if_due(false, program, ExitSource::Process(done.exit_code));
 
     if !done.stderr.is_empty() {
         let mut err = io::stderr().lock();
@@ -1450,24 +1515,22 @@ pub(crate) fn run_parsed_command_with_mode<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_exit(config, parse, |_| None)
+    run_parsed_command_with_exit(config, |output, source| {
+        (parse(output), source.failed(|| false))
+    })
 }
 
-/// [`run_parsed_command_with_mode`] with a parser-derived exit code (#317).
+/// [`run_parsed_command_with_mode`] for a parser that also says if the run failed.
 ///
-/// `derive_exit` inspects the parsed result and may return a non-zero exit
-/// code. The final exit is `max(child_exit, derived)` — needed on the stdin
-/// path, where `obtain_output` fabricates `exit_code: Some(0)` and a piped
-/// failing test run would otherwise exit 0.
+/// Its answer sets the exit code for piped text only: see [`ExitSource::code`].
 pub(crate) fn run_parsed_command_with_exit<T>(
     config: ParsedCommandConfig<'_>,
-    parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
-    derive_exit: impl FnOnce(&ParseResult<T>) -> Option<i32>,
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_fallback(config, parse, derive_exit, None)
+    run_parsed_command_with_fallback(config, parse, None)
 }
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
@@ -1483,8 +1546,7 @@ where
 /// already mutated the copy this function receives).
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
-    parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
-    derive_exit: impl FnOnce(&ParseResult<T>) -> Option<i32>,
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     raw_fallback: Option<RawFallback<'_>>,
 ) -> anyhow::Result<ExitCode>
 where
@@ -1545,8 +1607,16 @@ where
         );
     }
 
-    let output = match obtain_output(program, args, env_overrides, install_hint, stdin)? {
-        ControlFlow::Continue(output) => output,
+    let hatch_open = !never_passthrough && !passthrough;
+    let (output, source) = match obtain_output(
+        program,
+        args,
+        env_overrides,
+        install_hint,
+        stdin,
+        hatch_open,
+    )? {
+        ControlFlow::Continue(obtained) => obtained,
         ControlFlow::Break(code) => return Ok(code),
     };
 
@@ -1568,33 +1638,12 @@ where
     // parse.  The exit code below keeps the child's code (a signal kill
     // reports 1).
     let disposition = classify_exit(output.exit_code, expected_exit_codes);
-    if never_passthrough && disposition == ExitDisposition::UnexpectedFailure {
-        if output.exit_code.is_none() {
-            // Loss-bearing, so unconditional (ADR-011).  No remedy is named:
-            // the escape hatch is closed for this handler.
-            eprintln!("[skim] {program} killed by signal; output may be partial");
-        }
-    } else if disposition == ExitDisposition::UnexpectedFailure {
-        match output.exit_code {
-            Some(code) => {
-                // Lossless raw fallback (tool exited unexpectedly): the raw bytes
-                // are forwarded intact, so this is an informational banner — debug-gated
-                // per ADR-011 (no-loss notices are suppressed by default).
-                crate::debug_log!("[skim] {program} exited {code}; raw output (not compressed).");
-            }
-            None => {
-                // Loss-bearing: the process was killed mid-write, so stdout may be
-                // partial.  Unconditional per ADR-011 — signal kill is data-loss class,
-                // not a lossless banner.  The remedy is interpolated from
-                // `ELISION_HINT` rather than spelled out: that constant is the
-                // single source of truth for every class-1 marker's escape
-                // hatch, and this site said "for raw output" where the constant
-                // says "for full output".
-                eprintln!(
-                    "[skim] {program} killed by signal; output may be partial — {}",
-                    crate::output::ELISION_HINT
-                );
-            }
+    if disposition == ExitDisposition::UnexpectedFailure && !never_passthrough {
+        if let Some(code) = output.exit_code {
+            // Lossless raw fallback (tool exited unexpectedly): the raw bytes
+            // are forwarded intact, so this is an informational banner — debug-gated
+            // per ADR-011 (no-loss notices are suppressed by default).
+            crate::debug_log!("[skim] {program} exited {code}; raw output (not compressed).");
         }
         let label = format_analytics_label(family, program, &args.join(" "));
         // Collapse to one clone: raw tier records raw == compressed.
@@ -1663,7 +1712,7 @@ where
         }
     };
 
-    let result = parse(&output);
+    let (result, failed) = parse(&output, source);
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -1682,13 +1731,10 @@ where
     );
 
     let _ = result.emit_markers(&mut io::stderr().lock());
-    // max(child, derived): the stdin path fabricates child exit 0, so a
-    // parser-derived failure code (e.g. cargo fail count > 0) wins (#317).
-    let derived_exit = derive_exit(&result).unwrap_or(0);
     // `mut`: when the guard's `Passthrough` arm serves a RE-RUN's bytes instead
     // of this child's, the status is re-paired with the invocation whose bytes
     // the reader actually received.  See that arm.
-    let mut code = i32::from(exit_code_from_status(output.exit_code)).max(derived_exit);
+    let mut code = i32::from(source.code(failed));
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
@@ -1860,7 +1906,7 @@ where
                     // two calls cannot report one run's status over the other run's
                     // text.  `raw_override` needs no pairing: those bytes were
                     // captured by the handler, not produced by a second child here.
-                    code = i32::from(exit_code_from_status(resolved.exit_code)).max(derived_exit);
+                    code = i32::from(exit_code_from_status(resolved.exit_code));
                 }
                 if raw_override.is_none() && raw_fallback.is_some() && rerun.is_none() {
                     // ADR-011 class 1 — UNCONDITIONAL.  A fallback was owed and
@@ -2343,8 +2389,7 @@ where
             raw_override: config.raw_override,
             never_passthrough: config.never_passthrough,
         },
-        parse_fn,
-        |_| None,
+        |output, source| (parse_fn(output), source.failed(|| false)),
         raw_fallback,
     )
 }
@@ -2656,6 +2701,15 @@ mod tests {
         });
         assert!(result.is_full());
         assert_eq!(result.content(), "OK warnings: 1 errors: 0");
+    }
+
+    #[test]
+    fn a_child_that_passed_with_a_summary_of_a_failed_run_gives_its_own_text() {
+        for errors in [0, 1] {
+            let failed = ParseResult::Full(BuildResult::new(false, 0, errors, None, vec![]));
+            let result = raw_unless_failure_is_shown(failed, false, || "own text".to_string());
+            assert!(result.is_passthrough(), "errors: {errors}");
+        }
     }
 
     // ========================================================================

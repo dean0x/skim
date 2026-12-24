@@ -9,12 +9,12 @@
 //! Each known parser returns a different `ParseResult<T>` where `T` is a
 //! canonical type (e.g. `TestResult`, `LintResult`, `BuildResult`). These are
 //! unified into `ParseResult<String>` via `stringify_result` before being
-//! passed to `run_parsed_command_with_mode`.
+//! passed to `run_parsed_command_with_exit`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::cmd::execution::raw_unless_failure_is_shown;
+use crate::cmd::execution::{ExitSource, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
@@ -25,7 +25,7 @@ use super::script_tool::{ScriptTool, extract_tool, resolve_script};
 ///
 /// Preserves tier and degradation markers. This unification step is needed
 /// because different parsers return different canonical types (`TestResult`,
-/// `LintResult`, etc.) and `run_parsed_command_with_mode` requires a single
+/// `LintResult`, etc.) and `run_parsed_command_with_exit` requires a single
 /// concrete type.
 fn stringify_result<T: AsRef<str>>(result: ParseResult<T>) -> ParseResult<String> {
     match result {
@@ -88,7 +88,7 @@ pub(super) fn run_script(
     // Cannot use run_pkg_subcommand here: (1) json_output needs conditional
     // OutputFormat (Json vs Text), and (2) the parse function is dynamically
     // selected by the detected tool rather than fixed at compile time.
-    crate::cmd::run_parsed_command_with_mode(
+    crate::cmd::run_parsed_command_with_exit(
         crate::cmd::ParsedCommandConfig {
             program: "npm",
             args: &cmd_args,
@@ -114,7 +114,10 @@ pub(super) fn run_script(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output: &CommandOutput| parse_npm_output(output, tool),
+        move |output, source| {
+            let parsed = parse_npm_output(output, source, tool);
+            (parsed, source.failed(|| false))
+        },
     )
 }
 
@@ -137,45 +140,53 @@ pub(super) fn run_script(
 /// enumerated by `ScriptTool`; adding a new tool requires touching this match
 /// regardless of whether a registry exists, so the trait would not reduce
 /// coupling in practice.
-fn parse_npm_output(output: &CommandOutput, tool: ScriptTool) -> ParseResult<String> {
+fn parse_npm_output(
+    output: &CommandOutput,
+    source: ExitSource,
+    tool: ScriptTool,
+) -> ParseResult<String> {
     /// The parser result as text. A failed script never gets a summary that
-    /// shows no failure.
+    /// shows no failure. Piped text has no exit code, so it keeps its summary.
     fn shown<T: ReportsFailure + AsRef<str>>(
         result: ParseResult<T>,
         output: &CommandOutput,
+        source: ExitSource,
     ) -> ParseResult<String> {
-        stringify_result(raw_unless_failure_is_shown(
-            result,
-            output.exit_code != Some(0),
-            || crate::cmd::combine_output(output).into_owned(),
-        ))
+        stringify_result(match source {
+            ExitSource::Stdin => result,
+            ExitSource::Process(code) => {
+                raw_unless_failure_is_shown(result, code != Some(0), || {
+                    crate::cmd::combine_output(output).into_owned()
+                })
+            }
+        })
     }
 
     match tool {
         ScriptTool::Vitest | ScriptTool::Jest => {
             let combined = super::combine_output(output);
             let result = crate::cmd::test::vitest::parse(combined.as_ref());
-            shown(result, output)
+            shown(result, output, source)
         }
         ScriptTool::Eslint => {
             let result = crate::cmd::lint::eslint::parse_impl(output);
-            shown(result, output)
+            shown(result, output, source)
         }
         ScriptTool::Biome => {
             let result = crate::cmd::lint::biome::parse_check_impl(output);
-            shown(result, output)
+            shown(result, output, source)
         }
         ScriptTool::Prettier => {
             let result = crate::cmd::lint::prettier::parse_check_impl(output);
-            shown(result, output)
+            shown(result, output, source)
         }
         ScriptTool::Oxlint => {
             let result = crate::cmd::lint::oxlint::parse_impl(output);
-            shown(result, output)
+            shown(result, output, source)
         }
         ScriptTool::Tsc => {
             let result = crate::cmd::build::tsc::parse_tsc(output);
-            shown(result, output)
+            shown(result, output, source)
         }
         ScriptTool::Unknown => {
             // Passthrough: no recognised tool, return raw output unchanged.
@@ -192,6 +203,11 @@ fn parse_npm_output(output: &CommandOutput, tool: ScriptTool) -> ParseResult<Str
 mod tests {
     use super::*;
     use crate::cmd::test_utils::{load_fixture, make_output_full};
+
+    /// The output of a child.
+    fn parse_run(output: &CommandOutput, tool: ScriptTool) -> ParseResult<String> {
+        parse_npm_output(output, ExitSource::Process(output.exit_code), tool)
+    }
 
     #[test]
     fn test_stringify_result_full() {
@@ -221,7 +237,7 @@ mod tests {
     #[test]
     fn test_parse_npm_output_unknown_passthrough() {
         let output = make_output_full("some output\n", "", Some(0));
-        let result = parse_npm_output(&output, ScriptTool::Unknown);
+        let result = parse_run(&output, ScriptTool::Unknown);
         assert!(
             result.is_passthrough(),
             "Unknown tool should return Passthrough"
@@ -232,7 +248,7 @@ mod tests {
     #[test]
     fn test_parse_npm_output_unknown_empty_passthrough() {
         let output = make_output_full("", "", Some(0));
-        let result = parse_npm_output(&output, ScriptTool::Unknown);
+        let result = parse_run(&output, ScriptTool::Unknown);
         assert!(result.is_passthrough());
     }
 
@@ -248,7 +264,7 @@ mod tests {
     #[test]
     fn test_parse_npm_output_unknown_stderr_only_has_leading_newline() {
         let output = make_output_full("", "error: something went wrong\n", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Unknown);
+        let result = parse_run(&output, ScriptTool::Unknown);
         assert!(
             result.is_passthrough(),
             "Unknown tool should return Passthrough"
@@ -272,7 +288,7 @@ mod tests {
         // vitest_regex_fail.txt is a plain-text vitest summary (tier 2 input).
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
         let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Vitest);
+        let result = parse_run(&output, ScriptTool::Vitest);
         // The vitest regex parser recognises this fixture — expect Degraded.
         assert!(
             result.is_degraded(),
@@ -286,7 +302,7 @@ mod tests {
         // Jest delegates to the same vitest parser; the regex tier handles plain text.
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
         let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Jest);
+        let result = parse_run(&output, ScriptTool::Jest);
         assert!(
             result.is_degraded(),
             "Expected Degraded (regex tier) for jest with vitest-format fixture, got {}",
@@ -298,7 +314,7 @@ mod tests {
     fn test_parse_npm_output_eslint_does_not_crash() {
         let fixture = load_fixture("lint", "eslint_fail.json");
         let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Eslint);
+        let result = parse_run(&output, ScriptTool::Eslint);
         // Eslint JSON fixture — expect Full parse.
         assert!(
             result.is_full(),
@@ -311,7 +327,7 @@ mod tests {
     fn test_parse_npm_output_biome_does_not_crash() {
         let fixture = load_fixture("lint", "biome_check_fail.json");
         let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Biome);
+        let result = parse_run(&output, ScriptTool::Biome);
         // Biome JSON fixture — expect Full parse.
         assert!(
             result.is_full(),
@@ -325,7 +341,7 @@ mod tests {
         // prettier_check_fail.txt uses `[warn]` format — tier 1 (Full) for prettier parser.
         let fixture = load_fixture("lint", "prettier_check_fail.txt");
         let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Prettier);
+        let result = parse_run(&output, ScriptTool::Prettier);
         assert!(
             result.is_full(),
             "Expected Full parse for prettier [warn] fixture (tier 1), got {}",
@@ -337,7 +353,7 @@ mod tests {
     fn test_parse_npm_output_oxlint_does_not_crash() {
         let fixture = load_fixture("lint", "oxlint_fail.json");
         let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_npm_output(&output, ScriptTool::Oxlint);
+        let result = parse_run(&output, ScriptTool::Oxlint);
         // Oxlint JSON fixture — expect Full parse.
         assert!(
             result.is_full(),
@@ -352,7 +368,7 @@ mod tests {
         let fixture = load_fixture("build", "tsc_errors.txt");
         // tsc writes errors to stderr.
         let output = make_output_full("", &fixture, Some(2));
-        let result = parse_npm_output(&output, ScriptTool::Tsc);
+        let result = parse_run(&output, ScriptTool::Tsc);
         assert!(
             result.is_full(),
             "Expected Full parse for tsc error fixture (tier 1 regex on stderr), got {}",

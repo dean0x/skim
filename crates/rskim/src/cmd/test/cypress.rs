@@ -47,6 +47,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program: "cypress",
+        kind: TestKind::Cypress,
         install_hint: "Install Cypress (npm install -D cypress)",
         node_fallback: true,
         env_overrides: &[],

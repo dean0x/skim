@@ -24,13 +24,13 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::cmd::execution::raw_unless_failure_is_shown;
+use crate::cmd::execution::{ExitSource, emit_signal_notice_if_due, raw_unless_failure_is_shown};
 use crate::cmd::{combine_output, user_has_flag};
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::output::{ParseResult, strip_ansi};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, ExitSource, try_read_stdin};
+use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
 
 // ============================================================================
 // Public entry point
@@ -50,7 +50,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     // Passthrough mode: bypass compression and forward raw output unchanged.
     if crate::cmd::is_passthrough_mode() {
-        return shared::run_passthrough(args, build_args, run_pytest);
+        return shared::run_passthrough("pytest", args, build_args, run_pytest);
     }
 
     // For --help/-h before --, show skim's help, then start pytest
@@ -78,13 +78,19 @@ pub(crate) fn run(
         (output, exit_source)
     };
 
+    emit_signal_notice_if_due(true, "pytest", exit_source);
+
     let combined = combine_output(&output);
     // Strip ANSI escape codes before parsing so color sequences (e.g.,
     // `pytest --color=yes`) do not interfere with string matching.
     let cleaned = strip_ansi(&combined);
-    let result = raw_unless_failure_is_shown(parse(&cleaned), exit_source.child_failed(), || {
-        cleaned.clone()
+    let parsed = parse(&cleaned, exit_source);
+    // Piped text that is not pytest output says nothing about the run, so it is
+    // no success.
+    let failed = exit_source.failed(|| {
+        parsed.is_passthrough() || piped_text_failed(&parsed, TestKind::Pytest, &cleaned)
     });
+    let result = raw_unless_failure_is_shown(parsed, failed, || cleaned.clone());
 
     if emit_result(&result, &output, &cleaned)? == crate::cmd::execution::StdoutStatus::PipeClosed {
         return Ok(crate::cmd::execution::pipe_closed_exit());
@@ -104,19 +110,7 @@ pub(crate) fn run(
         output.duration,
     );
 
-    // Exit code: mirror pytest's exit code if we ran it, or infer from parse
-    let code = match (exit_source, &result) {
-        (ExitSource::Process(Some(code @ 0..=5)), _) => ExitCode::from(code as u8),
-        (ExitSource::Process(_), _) => ExitCode::FAILURE,
-        (ExitSource::Stdin, ParseResult::Full(tr) | ParseResult::Degraded(tr, _))
-            if tr.summary.fail == 0 =>
-        {
-            ExitCode::SUCCESS
-        }
-        (ExitSource::Stdin, _) => ExitCode::FAILURE,
-    };
-
-    Ok(code)
+    Ok(ExitCode::from(exit_source.code(failed)))
 }
 
 /// Print skim's pytest-specific help to stdout.
@@ -182,9 +176,9 @@ fn run_pytest(args: &[&str]) -> anyhow::Result<CommandOutput> {
 /// Parse pytest output using three-tier degradation.
 ///
 /// Returns `Full` if tier 1 succeeds, or `Passthrough` if no summary line is found.
-pub(crate) fn parse(output: &str) -> ParseResult<TestResult> {
+pub(crate) fn parse(output: &str, source: ExitSource) -> ParseResult<TestResult> {
     // Tier 1: full text state machine
-    if let Some(result) = tier1_parse(output) {
+    if let Some(result) = tier1_parse(output, source) {
         return ParseResult::Full(result);
     }
 
@@ -219,6 +213,21 @@ struct SummaryCounts {
     fail: usize,
     skip: usize,
     duration_ms: Option<u64>,
+}
+
+impl SummaryCounts {
+    /// The counts of two runs.
+    fn add(self, next: Self) -> Self {
+        Self {
+            pass: self.pass + next.pass,
+            fail: self.fail + next.fail,
+            skip: self.skip + next.skip,
+            duration_ms: self
+                .duration_ms
+                .zip(next.duration_ms)
+                .map(|(a, b)| a.saturating_add(b)),
+        }
+    }
 }
 
 /// Try to parse the pytest summary line, extracting counts and duration.
@@ -323,7 +332,11 @@ fn detect_section_header(trimmed: &str) -> Option<PytestSection> {
 /// Scans every line for PASSED/FAILED/SKIPPED/ERROR markers, extracts test names
 /// from "short test summary" lines, collects failure output, and validates against
 /// the summary line.
-fn tier1_parse(output: &str) -> Option<TestResult> {
+///
+/// Piped text can hold more than one run, so its summary lines are added. In the
+/// output of a child, the last one counts: the ones before it come from a pytest
+/// that a test started.
+fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
     let mut entries: Vec<TestEntry> = Vec::new();
     let mut section = PytestSection::Normal;
     let mut current_failure_name: Option<String> = None;
@@ -337,7 +350,10 @@ fn tier1_parse(output: &str) -> Option<TestResult> {
 
         // Detect summary line
         if let Some(counts) = parse_summary_line(trimmed) {
-            summary_counts = Some(counts);
+            summary_counts = Some(match (source, summary_counts) {
+                (ExitSource::Stdin, Some(before)) => before.add(counts),
+                _ => counts,
+            });
             continue;
         }
 
@@ -423,12 +439,13 @@ fn tier1_parse(output: &str) -> Option<TestResult> {
     // Must have found a summary line to be a tier 1 result
     let counts = summary_counts?;
 
-    // Deduplicate entries by test name. When pytest outputs verbose mode AND
-    // a FAILURES section AND "short test summary info", the same test can
-    // appear multiple times. Keep the first occurrence (which has the richest
-    // detail from the FAILURES section).
+    // Deduplicate entries by test name and result. When pytest outputs verbose
+    // mode AND a FAILURES section AND "short test summary info", the same test
+    // can appear multiple times. Keep the first occurrence (which has the richest
+    // detail from the FAILURES section). A test that passed in one run and failed
+    // in the next one has two entries.
     let mut seen = HashSet::new();
-    entries.retain(|e| seen.insert(e.name.clone()));
+    entries.retain(|e| seen.insert((e.name.clone(), e.outcome)));
 
     let summary = TestSummary {
         pass: counts.pass,
@@ -513,7 +530,7 @@ fn emit_result(
             // The hint goes before the summary and the failure context, so a
             // harness that shows only the start of a large output still shows it.
             if tr.summary.fail > 0 {
-                shared::emit_failure_hint(1);
+                shared::emit_failure_hint(output.exit_code.unwrap_or(1));
             }
             if write_line_to_stdout(tr.as_ref())? == StdoutStatus::PipeClosed {
                 return Ok(StdoutStatus::PipeClosed);
@@ -552,6 +569,11 @@ fn emit_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output of a child.
+    fn parse(output: &str) -> ParseResult<TestResult> {
+        super::parse(output, ExitSource::Process(Some(0)))
+    }
     use crate::cmd::test_utils::load_fixture;
 
     // ========================================================================

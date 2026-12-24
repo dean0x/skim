@@ -16,7 +16,7 @@ use regex::Regex;
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestRunnerConfig, run_test_runner};
+use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, run_test_runner};
 
 // ============================================================================
 // Regex patterns
@@ -53,6 +53,20 @@ static RE_TESTING_TOTAL: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 
+/// The start and the end of an XCTest suite, or of the Swift Testing run.
+static RE_SUITE_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(?:Test Suite '.+'|\S+ +Test run) started\b").expect("valid regex")
+});
+static RE_SUITE_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^(?:Test Suite '.+'|\S+ +Test run with .*) (?:passed|failed)\b")
+        .expect("valid regex")
+});
+
+/// A line of `swift test --parallel`: `[1/3] Testing LibTests.ATests/testA1`.
+/// With that flag XCTest gives no lines and no totals for tests that pass.
+static RE_PARALLEL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\[\d+/\d+\] Testing ").expect("valid regex"));
+
 // ============================================================================
 // Public entry point
 // ============================================================================
@@ -65,6 +79,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program: "swift",
+        kind: TestKind::Swift,
         install_hint: "Install Swift from https://swift.org/download/",
         node_fallback: false,
         env_overrides: &[],
@@ -109,10 +124,15 @@ fn parse(raw: &str) -> ParseResult<TestResult> {
 /// Count the test lines of both frameworks.
 ///
 /// Returns `None` when the lines are not the whole result: no totals, fewer or
-/// more lines than the totals say (a crash, or test output in the middle of a
-/// line), or a failed run without a failed test.
+/// more lines than the totals say (test output in the middle of a line), a suite
+/// that started and did not end (a crash), or a failed run without a failed test.
 fn try_parse(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
+
+    let count = |line: &Regex| line.find_iter(&cleaned).count();
+    if RE_PARALLEL.is_match(&cleaned) || count(&RE_SUITE_START) > count(&RE_SUITE_END) {
+        return None;
+    }
 
     let xctest = test_entries(&RE_XCTEST_CASE, &cleaned);
     let testing = test_entries(&RE_TESTING_CASE, &cleaned);
@@ -283,6 +303,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!((r.summary.pass, r.summary.fail), (1, 1));
+    }
+
+    #[test]
+    fn a_run_with_missing_xctest_lines_gives_the_own_text() {
+        // Recorded from swift 6.2.3.
+        for raw in [
+            include_str!("../../../tests/fixtures/cmd/test/swift_parallel_pass.txt"),
+            include_str!("../../../tests/fixtures/cmd/test/swift_parallel_fail.txt"),
+            include_str!("../../../tests/fixtures/cmd/test/swift_crash_fail.txt"),
+        ] {
+            assert!(parse(raw).is_passthrough(), "{raw}");
+        }
     }
 
     #[test]

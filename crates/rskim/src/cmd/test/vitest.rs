@@ -38,6 +38,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program,
+        kind: TestKind::Vitest,
         install_hint: &format!("Install {program} locally (npm install -D {program}) or globally"),
         node_fallback: true,
         env_overrides: &[],
@@ -134,21 +135,22 @@ struct VitestAssertion {
     failure_messages: Vec<String>,
 }
 
-/// Read the JSON report of the run.
+/// Add up the JSON reports of the run: a workspace prints one for each package.
 ///
-/// Workspace lines, dotenv messages and other text can come before the report.
+/// Workspace lines, dotenv messages and other text can come before a report.
 ///
 /// A test file that does not load has no assertion, and `numFailedTests` does
 /// not count it. It becomes one failed entry with the file's own message.
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
-    let parsed = json_reports(&cleaned, |r: &VitestJson| r.num_failed_tests.is_some())
-        .into_iter()
-        .next()?;
+    let reports = json_reports(&cleaned, |r: &VitestJson| r.num_failed_tests.is_some());
+    if reports.is_empty() {
+        return None;
+    }
 
     let mut failed_files = 0;
     let mut entries = Vec::new();
-    for suite in &parsed.test_results {
+    for suite in reports.iter().flat_map(|report| &report.test_results) {
         for assertion in &suite.assertion_results {
             let outcome = match assertion.status.as_str() {
                 "passed" => TestOutcome::Pass,
@@ -181,10 +183,11 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
         }
     }
 
+    let sum = |count: fn(&VitestJson) -> usize| reports.iter().map(count).sum::<usize>();
     let summary = TestSummary {
-        pass: parsed.num_passed_tests,
-        fail: parsed.num_failed_tests.unwrap_or(0) + failed_files,
-        skip: parsed.num_pending_tests,
+        pass: sum(|r| r.num_passed_tests),
+        fail: sum(|r| r.num_failed_tests.unwrap_or(0)) + failed_files,
+        skip: sum(|r| r.num_pending_tests),
         duration_ms: None,
     };
 
@@ -211,6 +214,10 @@ static COMMA_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("COMMA_RE is a valid regex")
 });
 
+/// Each summary line of tests, also in a form that has no counts here.
+static TESTS_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Tests:?\s+\d+\s+[a-z]").expect("TESTS_LINE_RE is a valid regex"));
+
 /// A failed test file in the text summary: `Test Suites: 1 failed` (jest) or
 /// `Test Files  1 failed` (vitest).
 static FAILED_FILES_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -230,61 +237,47 @@ fn try_parse_regex(raw: &str) -> Option<TestResult> {
     parse_counts(raw).filter(|r| r.summary.fail > 0 || !FAILED_FILES_RE.is_match(raw))
 }
 
+/// Add up the summary lines, one for each run in the text.
+///
+/// `None` if one of them has a form that is not read here: the counts of the
+/// others are then not the whole result.
 fn parse_counts(raw: &str) -> Option<TestResult> {
     // Strip ANSI once here; pass `cleaned` into `scrape_failures` so it can
     // skip its own ANSI-strip pass (fast-path in shared::scrape_failures detects
     // the absence of ESC bytes and borrows the slice directly — no second scan).
     let cleaned = crate::output::strip_ansi(raw);
 
-    // Pattern 1: "Tests  3 passed | 0 failed | 3 total"
-    if let Some(caps) = PIPE_RE.captures(&cleaned) {
-        let pass: usize = caps[1].parse().ok()?;
-        let fail: usize = caps[2].parse().ok()?;
-        let total: usize = caps[3].parse().ok()?;
-        let skip = total.saturating_sub(pass + fail);
-
-        let summary = TestSummary {
-            pass,
-            fail,
-            skip,
-            duration_ms: None,
-        };
-        let entries = if fail > 0 {
-            scrape_failures(&cleaned, TestKind::Vitest)
-        } else {
-            vec![]
-        };
-        return Some(TestResult::new(summary, entries));
+    let mut lines = 0;
+    let mut summary = TestSummary {
+        pass: 0,
+        fail: 0,
+        skip: 0,
+        duration_ms: None,
+    };
+    for caps in PIPE_RE
+        .captures_iter(&cleaned)
+        .chain(COMMA_RE.captures_iter(&cleaned))
+    {
+        // The counts of failed and of all tests are optional.
+        let number = |group| caps.get(group).map(|m| m.as_str().parse::<usize>());
+        let pass = number(1)?.ok()?;
+        let fail = number(2).unwrap_or(Ok(0)).ok()?;
+        let total = number(3).unwrap_or(Ok(pass + fail)).ok()?;
+        lines += 1;
+        summary.pass += pass;
+        summary.fail += fail;
+        summary.skip += total.saturating_sub(pass + fail);
+    }
+    if lines == 0 || lines < TESTS_LINE_RE.find_iter(&cleaned).count() {
+        return None;
     }
 
-    // Pattern 2: "Tests:\s+N passed(?:,\s+N failed)?(?:,\s+N total)?"
-    if let Some(caps) = COMMA_RE.captures(&cleaned) {
-        let pass: usize = caps[1].parse().ok()?;
-        let fail: usize = caps
-            .get(2)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0);
-        let total: usize = caps
-            .get(3)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(pass + fail);
-        let skip = total.saturating_sub(pass + fail);
-
-        let summary = TestSummary {
-            pass,
-            fail,
-            skip,
-            duration_ms: None,
-        };
-        let entries = if fail > 0 {
-            scrape_failures(&cleaned, TestKind::Vitest)
-        } else {
-            vec![]
-        };
-        return Some(TestResult::new(summary, entries));
-    }
-
-    None
+    let entries = if summary.fail > 0 {
+        scrape_failures(&cleaned, TestKind::Vitest)
+    } else {
+        vec![]
+    };
+    Some(TestResult::new(summary, entries))
 }
 
 // ============================================================================

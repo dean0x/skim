@@ -173,7 +173,8 @@ fn try_tier1_diagnostics(
         }
     }
 
-    if !any_match && !(noop && exit_code == Some(0)) {
+    let nothing_to_do = noop && exit_code == Some(0);
+    if !any_match && !nothing_to_do {
         return None;
     }
 

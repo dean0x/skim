@@ -573,6 +573,11 @@ pub(crate) fn run_raw_passthrough(
     // Release the stdout lock (the pump flushes per chunk, so nothing is
     // pending) before touching stderr, preserving stream ordering.
     drop(sink);
+    super::execution::emit_signal_notice_if_due(
+        false,
+        program,
+        super::execution::ExitSource::Process(done.exit_code),
+    );
 
     if !done.stderr.is_empty() {
         let mut err = io::stderr().lock();

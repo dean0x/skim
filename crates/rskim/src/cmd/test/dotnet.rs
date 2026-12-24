@@ -17,7 +17,7 @@ use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestRunnerConfig, run_test_runner};
+use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, run_test_runner};
 
 // ============================================================================
 // Regex patterns
@@ -69,6 +69,7 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program: "dotnet",
+        kind: TestKind::Dotnet,
         install_hint: "Install .NET SDK from https://dotnet.microsoft.com/download",
         node_fallback: false,
         env_overrides: &[("DOTNET_CLI_UI_LANGUAGE", "en-US")],
