@@ -1894,3 +1894,679 @@ fn the_note_about_the_json_reporter_stays_for_a_caller_who_asked_for_json() {
     assert_eq!(run.code, Some(1));
     assert!(run.stderr.ends_with(&error), "{}", run.stderr);
 }
+
+// ============================================================================
+// Failed runs of the linters with JSON that skim added: a summary or a list
+// ============================================================================
+
+/// One finding. The functions below make the report of each linter from it.
+struct Finding {
+    file: String,
+    line: usize,
+    rule: String,
+    message: String,
+    severity: &'static str,
+}
+
+/// What a linter prints for some findings, each as (stdout, stderr).
+struct Answer {
+    json: (String, String),
+    plain: (String, String),
+}
+
+struct Linter {
+    argv: [&'static str; 2],
+    /// The name of the rule with this number.
+    rule: fn(usize) -> String,
+    message: &'static str,
+    /// The place and the severity in the list.
+    label: fn(&Finding) -> String,
+    /// The lines below a finding in the list.
+    source: &'static str,
+    /// Whether the list has each fact that the plain text gives for a finding.
+    hides_nothing: bool,
+    answer: fn(&[Finding]) -> Answer,
+}
+
+const LINTERS: [Linter; 5] = [
+    Linter {
+        argv: ["eslint", "src"],
+        rule: |n| format!("no-rule-{n}"),
+        message: "'total' is assigned a value but never used.",
+        label: |f| format!("{}:5 {}", f.line, f.severity),
+        source: "",
+        hides_nothing: true,
+        answer: |findings| eslint_answer(findings, false),
+    },
+    Linter {
+        argv: ["mypy", "app"],
+        rule: |n| format!("code-{n}"),
+        message: "Incompatible return value type (got \"str\", expected \"int\")",
+        label: |f| format!("{} {}", f.line, f.severity),
+        source: "",
+        hides_nothing: true,
+        answer: mypy_answer,
+    },
+    Linter {
+        argv: ["golangci-lint", "run"],
+        rule: |n| format!("linter{n}"),
+        message: "Error return value of `os.Remove` is not checked",
+        label: |f| format!("{}:2", f.line),
+        source: "  \tos.Remove(path)\n",
+        hides_nothing: true,
+        answer: |findings| golangci_answer(findings, "", 2, &["\tos.Remove(path)"]),
+    },
+    Linter {
+        argv: ["biome", "check"],
+        rule: |n| format!("lint/suspicious/noRule{n}"),
+        message: "Using == may be unsafe if you are relying on type coercion.",
+        label: |f| format!("{}:8 {}", f.line, f.severity),
+        source: "",
+        hides_nothing: false,
+        answer: |findings| biome_answer(findings, usize::MAX),
+    },
+    Linter {
+        argv: ["oxlint", "src"],
+        rule: |n| format!("eslint(no-rule-{n})"),
+        message: "`debugger` statement is not allowed",
+        label: |f| format!("{}:1 {}", f.line, f.severity),
+        source: "",
+        hides_nothing: false,
+        answer: oxlint_answer,
+    },
+];
+
+fn plural(count: usize, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+fn files_of(findings: &[Finding]) -> impl Iterator<Item = &[Finding]> {
+    findings.chunk_by(|a, b| a.file == b.file)
+}
+
+/// The JSON report of ESLint 9, and its default text: `stylish.js` with `text-table`.
+fn eslint_answer(findings: &[Finding], fixable: bool) -> Answer {
+    let mut report = Vec::new();
+    let mut plain = String::from("\n");
+    for file in files_of(findings) {
+        let messages: Vec<_> = file
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "ruleId": f.rule, "severity": if f.severity == "error" { 2 } else { 1 },
+                    "message": f.message, "line": f.line, "column": 5, "endLine": f.line,
+                    "endColumn": 10, "nodeType": "Identifier", "messageId": "unexpected",
+                })
+            })
+            .collect();
+        let errors = file.iter().filter(|f| f.severity == "error").count();
+        let warnings = file.len() - errors;
+        report.push(serde_json::json!({
+            "filePath": file[0].file, "messages": messages, "suppressedMessages": [],
+            "errorCount": errors, "fatalErrorCount": 0, "warningCount": warnings,
+            "fixableErrorCount": if fixable { errors } else { 0 },
+            "fixableWarningCount": if fixable { warnings } else { 0 },
+            "source": "const total = 1;\n", "usedDeprecatedRules": [],
+        }));
+        let line_width = file.iter().map(|f| f.line.to_string().len()).max().unwrap();
+        let kind_width = file.iter().map(|f| f.severity.len()).max().unwrap();
+        plain += &format!("{}\n", file[0].file);
+        for f in file {
+            let message = f.message.trim_end_matches('.');
+            plain += &format!(
+                "  {:>line_width$}:5  {:<kind_width$}  {message}  {}\n",
+                f.line, f.severity, f.rule
+            );
+        }
+        plain += "\n";
+    }
+    let errors = findings.iter().filter(|f| f.severity == "error").count();
+    let (errors, warnings) = (
+        plural(errors, "error"),
+        plural(findings.len() - errors, "warning"),
+    );
+    plain += &format!(
+        "\u{2716} {} ({errors}, {warnings})\n",
+        plural(findings.len(), "problem")
+    );
+    if fixable {
+        plain +=
+            &format!("  {errors} and {warnings} potentially fixable with the `--fix` option.\n");
+    }
+    Answer {
+        json: (serde_json::to_string(&report).unwrap(), String::new()),
+        plain: (format!("{plain}\n"), String::new()),
+    }
+}
+
+fn mypy_answer(findings: &[Finding]) -> Answer {
+    let (mut json, mut plain) = (String::new(), String::new());
+    for f in findings {
+        let entry = serde_json::json!({
+            "file": f.file, "line": f.line, "column": 11, "end_line": f.line, "end_column": 15,
+            "message": f.message, "hint": null, "code": f.rule, "severity": f.severity,
+        });
+        json += &format!("{entry}\n");
+        plain += &format!(
+            "{}:{}: {}: {}  [{}]\n",
+            f.file, f.line, f.severity, f.message, f.rule
+        );
+    }
+    let files = files_of(findings).count();
+    plain += &format!(
+        "Found {} in {} (checked {})\n",
+        plural(findings.len(), "error"),
+        plural(files, "file"),
+        plural(files, "source file")
+    );
+    Answer {
+        json: (json, String::new()),
+        plain: (plain, String::new()),
+    }
+}
+
+/// golangci-lint 1: `pkg/printers/text.go`. It marks the column below one source line.
+fn golangci_answer(findings: &[Finding], severity: &str, column: usize, source: &[&str]) -> Answer {
+    let mut issues = Vec::new();
+    let mut plain = String::new();
+    for f in findings {
+        issues.push(serde_json::json!({
+            "FromLinter": f.rule, "Text": f.message, "Severity": severity, "SourceLines": source,
+            "Pos": {"Filename": f.file, "Offset": 310, "Line": f.line, "Column": column},
+            "ExpectNoLint": false, "ExpectedNoLintLinter": "",
+        }));
+        let place = match column {
+            0 => format!("{}:{}", f.file, f.line),
+            _ => format!("{}:{}:{column}", f.file, f.line),
+        };
+        plain += &format!("{place}: {} ({})\n", f.message, f.rule);
+        for line in source {
+            plain += &format!("{line}\n");
+        }
+        if source.len() == 1 && column > 0 {
+            let blank = |c| if c == '\t' { '\t' } else { ' ' };
+            let before: String = source[0].chars().take(column - 1).map(blank).collect();
+            plain += &format!("{before}^\n");
+        }
+    }
+    let report = serde_json::json!({"Issues": issues, "Report": {"Linters": []}});
+    Answer {
+        json: (format!("{report}\n"), String::new()),
+        plain: (plain, String::new()),
+    }
+}
+
+/// biome 2.6 with the text around the finding `noDoubleEquals` of the recorded run. It
+/// prints at most `limit` findings and counts the others.
+fn biome_answer(findings: &[Finding], limit: usize) -> Answer {
+    let shown = &findings[..findings.len().min(limit)];
+    let hidden = findings.len() - shown.len();
+    let recorded = read("biome_2_6_fail.stderr");
+    let block = recorded.split("noDoubleEquals").nth(1).unwrap();
+    let (_, block) = block.split_once('\n').unwrap();
+    let (block, _) = block.split_once("src/list.ts").unwrap();
+    let mut plain = String::new();
+    let mut diagnostics = Vec::new();
+    for f in shown {
+        let title = format!("{}:{}:8 {} ", f.file, f.line, f.rule);
+        let fill = 100_usize.saturating_sub(title.len());
+        plain += &format!("{title}{}\n{block}", "\u{2501}".repeat(fill));
+        diagnostics.push(serde_json::json!({
+            "severity": f.severity, "message": f.message, "category": f.rule,
+            "location": {"path": f.file, "start": {"line": f.line, "column": 8},
+                         "end": {"line": f.line, "column": 10}},
+            "advices": [],
+        }));
+    }
+    if hidden > 0 {
+        plain += &format!(
+            "The number of diagnostics exceeds the limit allowed. Use --max-diagnostics to \
+             increase it.\nDiagnostics not shown: {hidden}.\n"
+        );
+    }
+    let files = files_of(findings).count();
+    let error = read("biome_2_6_fail.json.stderr");
+    plain += &format!(
+        "Checked {} in 1835\u{b5}s. No fixes applied.\nFound {}.\n{}",
+        plural(files, "file"),
+        plural(findings.len(), "error"),
+        without_first_line(&error)
+    );
+    let report = serde_json::json!({
+        "summary": {
+            "changed": 0, "unchanged": files, "matches": 0, "duration": 1636875,
+            "errors": findings.len(), "warnings": 0, "infos": 0, "skipped": 0,
+            "suggestedFixesSkipped": 0, "diagnosticsNotPrinted": hidden, "scannerDuration": 314750,
+        },
+        "diagnostics": diagnostics, "command": "check",
+    });
+    Answer {
+        json: (report.to_string(), error),
+        plain: (String::new(), plain),
+    }
+}
+
+/// oxlint 1.94 with the text around the finding `no-debugger` of the snapshot.
+fn oxlint_answer(findings: &[Finding]) -> Answer {
+    let mut diagnostics = Vec::new();
+    let mut plain = String::new();
+    for f in findings {
+        let page = f.rule.replace('(', "/").replace(')', ".html");
+        let page = format!("https://oxc.rs/docs/guide/usage/linter/rules/{page}");
+        diagnostics.push(serde_json::json!({
+            "message": f.message, "code": f.rule, "severity": f.severity, "url": page,
+            "help": "Remove the debugger statement", "filename": f.file,
+            "labels": [{"span": {"offset": 38, "length": 9, "line": f.line, "column": 1}}],
+        }));
+        plain += &format!(
+            "\n  x {}: {}\n   ,-[{}:{}:1]\n {} | debugger;\n   : ^^^^^^^^^\n   `----\n  \
+             help: Remove the debugger statement\n",
+            f.rule, f.message, f.file, f.line, f.line
+        );
+    }
+    let files = files_of(findings).count();
+    plain += &format!(
+        "\nFound 0 warnings and {}.\nFinished in 3ms on {} with 2 rules using 1 threads.\n",
+        plural(findings.len(), "error"),
+        plural(files, "file")
+    );
+    let report = serde_json::json!({
+        "diagnostics": diagnostics, "number_of_files": files, "number_of_rules": 2,
+        "threads_count": 1, "start_time": 0.019,
+    });
+    Answer {
+        json: (report.to_string(), String::new()),
+        plain: (plain, String::new()),
+    }
+}
+
+const SHORT_PATH: &str = "src/a.ts";
+const LONG_PATH: &str =
+    "/work/storefront/packages/checkout-web/src/components/payment/form-rows/a.ts";
+
+/// `count` errors. With `rules` or `files`, each one has its own rule or file.
+fn findings(linter: &Linter, count: usize, rules: bool, files: bool, path: &str) -> Vec<Finding> {
+    (0..count)
+        .map(|n| Finding {
+            file: if files {
+                path.replace("a.ts", &format!("a{n}.ts"))
+            } else {
+                path.to_string()
+            },
+            line: 3 + n,
+            rule: (linter.rule)(if rules { n } else { 0 }),
+            message: linter.message.to_string(),
+            severity: "error",
+        })
+        .collect()
+}
+
+fn run_answer(argv: &[&str], answer: &Answer, code: i32) -> Run {
+    let tools = Tools::new();
+    let [json, plain] =
+        [&answer.json, &answer.plain].map(|(out, err)| (out.as_str(), err.as_str()));
+    tools.stub(argv[0], "*json*", json, plain, code);
+    let run = tools.skim(argv);
+    assert_eq!(run.code, Some(code), "{argv:?}");
+    run
+}
+
+/// Run each mix of rules, files and paths with some counts of findings, and name each
+/// run that prints more than `limit` percent of the plain text.
+fn sizes_above(limit: usize, linter: &Linter, answer: fn(&[Finding]) -> Answer) -> Vec<String> {
+    let mut faults = Vec::new();
+    for count in [1, 2, 3, 20, 100] {
+        for (rules, files) in [(false, false), (false, true), (true, false), (true, true)] {
+            for path in [SHORT_PATH, LONG_PATH] {
+                let answer = answer(&findings(linter, count, rules, files, path));
+                let skim = run_answer(&linter.argv, &answer, 1).bytes();
+                let plain = answer.plain.0.len() + answer.plain.1.len();
+                if skim * 100 > plain * limit {
+                    faults.push(format!(
+                        "{} {count}, own rules {rules}, own files {files}, path of {}: \
+                         {skim} bytes, plain {plain}",
+                        linter.argv[0],
+                        path.len()
+                    ));
+                }
+            }
+        }
+    }
+    faults
+}
+
+#[test]
+fn a_failed_linter_run_is_not_longer_than_the_plain_command() {
+    let faults: Vec<String> = LINTERS
+        .iter()
+        .flat_map(|linter| sizes_above(100, linter, linter.answer))
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "{} faults:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
+
+/// The hint about more output costs less than the line about `--fix`. biome prints at
+/// most 20 findings, and then its JSON report shows.
+#[test]
+fn a_linter_run_with_a_hint_or_a_limit_is_not_longer_than_the_plain_command() {
+    let [eslint, _, _, biome, _] = &LINTERS;
+    let faults = [
+        sizes_above(100, eslint, |findings| eslint_answer(findings, true)),
+        sizes_above(100, biome, |findings| biome_answer(findings, 20)),
+    ]
+    .concat();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The plain text of golangci-lint is shorter in three rare cases, by less than 10%:
+/// its config sets the severity `error`, which that text does not name, or the finding
+/// has no column or more than one source line, so there is no line with a mark.
+#[test]
+fn a_rare_golangci_lint_run_is_at_most_10_percent_longer_than_the_plain_command() {
+    let golangci = &LINTERS[2];
+    let faults = [
+        sizes_above(110, golangci, |findings| {
+            golangci_answer(findings, "error", 2, &["\tos.Remove(path)"])
+        }),
+        sizes_above(110, golangci, |findings| {
+            golangci_answer(findings, "", 0, &["\tos.Remove(path)"])
+        }),
+        sizes_above(110, golangci, |findings| {
+            golangci_answer(findings, "", 2, &["\tos.Remove(", "\t\tpath,", "\t)"])
+        }),
+    ]
+    .concat();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The list names the file one time for each run of findings in it, and has the place,
+/// the message and the rule of each finding.
+#[test]
+fn the_list_has_each_finding_with_its_place_message_and_rule() {
+    for linter in &LINTERS {
+        let mut findings = findings(linter, 20, true, false, LONG_PATH);
+        for finding in &mut findings[15..] {
+            finding.file = LONG_PATH.replace("a.ts", "b.ts");
+        }
+        let answer = (linter.answer)(&findings);
+
+        let run = run_answer(&linter.argv, &answer, 1);
+
+        let mut expected = String::new();
+        for (index, f) in findings.iter().enumerate() {
+            if index == 0 || index == 15 {
+                expected += &format!("{}\n", f.file);
+            }
+            let label = (linter.label)(f);
+            let end = if label.ends_with("error") { ":" } else { "" };
+            expected += &format!(" {label}{end} {} [{}]\n", f.message, f.rule);
+            expected += linter.source;
+        }
+        let tool = linter.argv[0];
+        for (line, wanted) in run.stdout.lines().zip(expected.lines()) {
+            assert_eq!(line, wanted, "{tool}");
+        }
+        assert_eq!(run.stdout.len(), expected.len(), "{tool}");
+        let hint = format!("[skim] compressed output (exit 1). {HINT}");
+        let hint = if linter.hides_nothing { "" } else { &hint };
+        assert!(run.stderr.starts_with(hint), "{tool}: {}", run.stderr);
+        assert_eq!(
+            run.stderr.len(),
+            hint.len() + answer_error(&answer),
+            "{tool}"
+        );
+    }
+}
+
+/// The size of the stderr that skim shows next to its view. The first line of biome is
+/// about the JSON that skim asked for.
+fn answer_error(answer: &Answer) -> usize {
+    let error = &answer.json.1;
+    if error.is_empty() {
+        0
+    } else {
+        without_first_line(error).len()
+    }
+}
+
+/// The plain text of ESLint tells how many findings `--fix` can change.
+#[test]
+fn an_eslint_list_without_the_fixable_findings_gets_the_hint() {
+    let eslint = &LINTERS[0];
+    let answer = eslint_answer(&findings(eslint, 3, true, false, LONG_PATH), true);
+    let run = run_answer(&eslint.argv, &answer, 1);
+    let mut view = format!("{LONG_PATH}\n");
+    for (line, rule) in [(3, "no-rule-0"), (4, "no-rule-1"), (5, "no-rule-2")] {
+        view += &format!(" {line}:5 error: {} [{rule}]\n", eslint.message);
+    }
+    let hint = format!("[skim] compressed output (exit 1). {HINT}");
+    assert_eq!(outcome(&run), (view.as_str(), hint.as_str(), 1));
+}
+
+/// A message and a file name with control characters. The JSON text has no real control
+/// character, so they are there only after skim reads it.
+#[test]
+fn a_report_never_moves_the_cursor_or_starts_a_line() {
+    let odd_message = "x\u{1b}[2K\ry\nSECOND";
+    let file = |n: usize| format!("a{n}\u{1b}[2K\r\nSECOND.ts");
+    let shown_file = "a0\\x1B[2K\\x0D\\x0ASECOND.ts";
+    let odd_findings = |linter: &Linter, count: usize| -> Vec<Finding> {
+        (0..count)
+            .map(|n| Finding {
+                file: file(n),
+                line: 3,
+                rule: (linter.rule)(0),
+                message: odd_message.to_string(),
+                severity: "error",
+            })
+            .collect()
+    };
+    for linter in &LINTERS {
+        let tool = linter.argv[0];
+        for (count, is_list) in [(1, true), (30, false)] {
+            let answer = (linter.answer)(&odd_findings(linter, count));
+
+            let run = run_answer(&linter.argv, &answer, 1);
+
+            let (first, rest) = run.stdout.split_once('\n').unwrap();
+            assert_eq!(first == shown_file, is_list, "{tool}: {first:?}");
+            assert!(is_list || first.starts_with(tool), "{tool}: {first:?}");
+            for line in rest.lines() {
+                assert!(line.starts_with(' '), "{tool} {count}: {line:?}");
+            }
+            assert!(run.stdout.contains(shown_file), "{tool} {count}");
+            assert!(!run.all().contains(['\u{1b}', '\r']), "{tool} {count}");
+            if is_list {
+                assert!(rest.contains("x\\x1B[2K\\x0Dy ["), "{tool}: {rest}");
+                assert!(rest.contains("\n  SECOND\n"), "{tool}: {rest}");
+            }
+        }
+
+        // The data for a program is exact, and it has less than the list.
+        let argv = [linter.argv[0], linter.argv[1], "--json"];
+        let answer = (linter.answer)(&odd_findings(linter, 1));
+        let run = run_answer(&argv, &answer, 1);
+        let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        let group = &view["groups"][0];
+        assert_eq!(group["locations"][0], format!("{}:3", file(0)), "{tool}");
+        if ["mypy", "golangci-lint"].contains(&tool) {
+            assert_eq!(group["messages"][0], odd_message, "{tool}");
+        }
+        assert!(run.stderr.contains(HINT), "{tool}: {}", run.stderr);
+    }
+}
+
+/// One rule with two severities: no error shows below a count of warnings.
+#[test]
+fn an_error_never_shows_as_a_warning_of_the_same_rule() {
+    let issue = |line: usize, severity: &str| {
+        serde_json::json!({
+            "FromLinter": "revive", "Text": "exported: func Run needs a comment",
+            "Severity": severity, "SourceLines": ["func Run() {"],
+            "Pos": {"Filename": "cmd/main.go", "Offset": 310, "Line": line, "Column": 1},
+        })
+    };
+    let answer = |count: usize| {
+        let issues: Vec<_> = (1..=count)
+            .flat_map(|n| [issue(n * 2, "warning"), issue(n * 2 + 1, "error")])
+            .collect();
+        Answer {
+            json: (
+                serde_json::json!({"Issues": issues, "Report": {}}).to_string(),
+                String::new(),
+            ),
+            plain: (String::new(), String::new()),
+        }
+    };
+    let argv = ["golangci-lint", "run"];
+
+    let list = run_answer(&argv, &answer(1), 1);
+    assert_eq!(
+        list.stdout,
+        "cmd/main.go\n 2:1 exported: func Run needs a comment [revive]\n  func Run() {\n \
+         3:1 error: exported: func Run needs a comment [revive]\n  func Run() {\n"
+    );
+
+    let summary = run_answer(&argv, &answer(10), 1).stdout;
+    assert!(
+        summary.starts_with(
+            "golangci-lint 10 errors, 10 warnings\n revive (10 errors):\n  cmd/main.go:3: "
+        ),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("\n revive (10 warnings):\n  cmd/main.go:2: "),
+        "{summary}"
+    );
+}
+
+/// Only the message tells what is wrong in a file that does not parse.
+#[test]
+fn a_file_that_does_not_parse_shows_with_its_message() {
+    let clean = r#"{"filePath":"/w/clean.js","messages":[],"suppressedMessages":[],"errorCount":0,"fatalErrorCount":0,"warningCount":0,"fixableErrorCount":0,"fixableWarningCount":0,"usedDeprecatedRules":[]}"#;
+    let bad = r#"{"filePath":"/w/bad.js","messages":[{"ruleId":null,"fatal":true,"severity":2,"message":"Parsing error: Unexpected token ;","line":1,"column":9,"nodeType":null}],"suppressedMessages":[],"errorCount":1,"fatalErrorCount":1,"warningCount":0,"fixableErrorCount":0,"fixableWarningCount":0,"source":"let x = ;\n","usedDeprecatedRules":[]}"#;
+    let normal = r#"{"filePath":"/w/other.js","messages":[{"ruleId":"no-var","severity":2,"message":"Unexpected var, use let or const instead.","line":4,"column":1,"nodeType":"VariableDeclaration"}],"suppressedMessages":[],"errorCount":1,"fatalErrorCount":0,"warningCount":0,"fixableErrorCount":0,"fixableWarningCount":0,"source":"var y;\n","usedDeprecatedRules":[]}"#;
+    let error_line = "/w/bad.js\n  1:9  error  Parsing error: Unexpected token ;\n\n";
+    let view = "/w/bad.js\n 1:9 error: Parsing error: Unexpected token ;\n";
+    let answer = |json: String, plain: String| Answer {
+        json: (json, String::new()),
+        plain: (plain, String::new()),
+    };
+    for (answer, view) in [
+        (
+            answer(
+                format!("[{bad},{clean}]"),
+                format!("\n{error_line}\u{2716} 1 problem (1 error, 0 warnings)\n\n"),
+            ),
+            view.to_string(),
+        ),
+        (
+            answer(
+                format!("[{bad},{normal}]"),
+                format!(
+                    "\n{error_line}/w/other.js\n  4:1  error  Unexpected var, use let or const \
+                     instead  no-var\n\n\u{2716} 2 problems (2 errors, 0 warnings)\n\n"
+                ),
+            ),
+            format!(
+                "{view}/w/other.js\n 4:1 error: Unexpected var, use let or const instead. [no-var]\n"
+            ),
+        ),
+    ] {
+        let run = run_answer(&["eslint", "."], &answer, 1);
+        assert_eq!(outcome(&run), (view.as_str(), "", 1));
+        assert!(run.bytes() <= answer.plain.0.len());
+    }
+
+    let answer = Answer {
+        json: (read("biome_2_6_parse.json"), String::new()),
+        plain: (String::new(), read("biome_2_6_parse.stderr")),
+    };
+    let run = run_answer(&["biome", "check", "src"], &answer, 1);
+    let name = "Expected an identifier, an array pattern, or an object pattern but instead \
+                found '= 2'.";
+    let view = format!(
+        "src/a.ts\n 2:14 error: {name} [parse]\n 2:17 error: expected `,` but instead found `;` \
+         [parse]\n 2:14 error: {name} [parse]\n error: Code formatting aborted due to parsing \
+         errors. To format code with errors, enable the 'formatter.formatWithErrors' option. \
+         [format]\n"
+    );
+    let hint = format!("[skim] compressed output (exit 1). {HINT}");
+    assert_eq!(outcome(&run), (view.as_str(), hint.as_str(), 1));
+    assert!(run.bytes() <= answer.plain.1.len());
+
+    // The view for a program has the message too.
+    let run = run_answer(&["biome", "check", "src", "--json"], &answer, 1);
+    let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let groups = view["groups"].as_array().unwrap();
+    let parse = groups.iter().find(|g| g["rule"] == "parse").unwrap();
+    assert_eq!(parse["locations"][0], "src/a.ts:2");
+    assert_eq!(parse["messages"][0], name);
+}
+
+/// ESLint gives other findings no rule too, and an error about a rule the name of that
+/// rule. The JSON report shows then.
+#[test]
+fn an_eslint_finding_that_no_text_form_tells_gives_the_json_report() {
+    let report = |message: &str| {
+        format!(
+            r#"[{{"filePath":"/w/a.js","messages":[{message}],"errorCount":1,"fatalErrorCount":0,"warningCount":0}}]"#
+        )
+    };
+    for message in [
+        r#"{"ruleId":null,"severity":2,"message":"m","line":1,"column":1}"#,
+        r#"{"ruleId":null,"fatal":false,"severity":2,"message":"m","line":1,"column":1}"#,
+        r#"{"ruleId":null,"fatal":true,"severity":2,"message":" ","line":1,"column":1}"#,
+        r#"{"fatal":true,"severity":2,"line":1,"column":1}"#,
+        r#"{"ruleId":"semi","severity":2,"message":"Definition for rule 'semi' was not found.","line":1,"column":1}"#,
+    ] {
+        let answer = Answer {
+            json: (report(message), String::new()),
+            plain: (String::new(), String::new()),
+        };
+        let run = run_answer(&["eslint", "."], &answer, 1);
+        assert_eq!(run.all().trim_end(), answer.json.0);
+    }
+}
+
+/// With these options the plain text has columns or source lines, and the list has not.
+#[test]
+fn a_mypy_list_without_a_part_that_the_caller_asked_for_gets_the_hint() {
+    let mypy = &LINTERS[1];
+    let answer = mypy_answer(&findings(mypy, 3, true, false, LONG_PATH));
+    let hint = format!("[skim] compressed output (exit 1). {HINT}");
+    for (option, hint) in [
+        ("--strict", ""),
+        ("--pretty", &hint),
+        ("--show-column-numbers", &hint),
+        ("--show-error-context", &hint),
+    ] {
+        let run = run_answer(&["mypy", option, "app"], &answer, 1);
+        assert!(
+            run.stdout.starts_with(LONG_PATH),
+            "{option}: {}",
+            run.stdout
+        );
+        assert_eq!(run.stderr, hint, "{option}");
+    }
+}
+
+/// A run that mypy stopped did not check the other files. Its report does not say so.
+#[test]
+fn a_mypy_run_that_stopped_early_says_so_in_both_forms() {
+    let mypy = &LINTERS[1];
+    let stopped = "(errors prevented further checking)";
+    for (count, start) in [(1, "src/a0.ts\n 3 error: "), (30, "mypy 30 errors")] {
+        let findings = findings(mypy, count, false, true, SHORT_PATH);
+        for (code, shown) in [(1, false), (2, true)] {
+            let run = run_answer(&mypy.argv, &mypy_answer(&findings), code);
+            assert!(run.stdout.starts_with(start), "{count}: {}", run.stdout);
+            let last = run.stdout.lines().last().unwrap();
+            assert_eq!(last == stopped, shown, "{count}: {last}");
+        }
+    }
+}
