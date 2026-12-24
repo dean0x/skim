@@ -1063,7 +1063,7 @@ fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
 }
 
 // ============================================================================
-// Failed runs of mypy and golangci-lint: the summary has each message
+// Failed runs of mypy and golangci-lint: each text form has each message
 // ============================================================================
 
 const HINT: &str = "SKIM_PASSTHROUGH=1 for full output.\n";
@@ -1083,15 +1083,14 @@ app/api.py:60: error: Unexpected keyword argument "limit" for "rows"  [call-arg]
 app/db.py:9: note: "rows" defined here
 Found 3 errors in 1 file (checked 2 source files)
 "#;
-const MYPY_VIEW: &str = r#"mypy 3 errors, 0 warnings
- arg-type (2 errors):
-  app/api.py:41: Argument 1 to "load" has incompatible type "str"; expected "int"
-  app/api.py:52: Argument 1 to "total" has incompatible type "list[int]"; expected "list[float]"
-    note: "list" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance
-    note: Consider using "Sequence" instead, which is covariant
- call-arg (2 errors):
-  app/api.py:60: Unexpected keyword argument "limit" for "rows"
-  app/db.py:9: note: "rows" defined here
+const MYPY_VIEW: &str = r#"app/api.py
+ 41 error: Argument 1 to "load" has incompatible type "str"; expected "int" [arg-type]
+ 52 error: Argument 1 to "total" has incompatible type "list[int]"; expected "list[float]" [arg-type]
+  note: "list" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance
+  note: Consider using "Sequence" instead, which is covariant
+ 60 error: Unexpected keyword argument "limit" for "rows" [call-arg]
+app/db.py
+ 9 note: "rows" defined here
 "#;
 
 const GOLANGCI_REPORT: &str = r#"{"Issues":[{"FromLinter":"govet","Text":"printf: fmt.Printf format %d has arg name of wrong type string","Severity":"","SourceLines":["\tfmt.Printf(\"%d\\n\", name)"],"Pos":{"Filename":"cmd/main.go","Offset":310,"Line":42,"Column":2},"ExpectNoLint":false,"ExpectedNoLintLinter":""},{"FromLinter":"typecheck","Text":"cannot use s (variable of type *Store) as Reader value in argument to run: *Store does not implement Reader (wrong type for method Read)\n\t\thave Read()\n\t\twant Read(int)","Severity":"","SourceLines":["\trun(s)"],"Pos":{"Filename":"cmd/main.go","Offset":420,"Line":55,"Column":6},"ExpectNoLint":false,"ExpectedNoLintLinter":""}],"Report":{"Linters":[{"Name":"govet","Enabled":true}]}}
@@ -1104,12 +1103,13 @@ cmd/main.go:55:6: cannot use s (variable of type *Store) as Reader value in argu
 \t\twant Read(int) (typecheck)\n\
 \trun(s)\n\
 \t    ^\n";
-const GOLANGCI_VIEW: &str = "golangci-lint 0 errors, 2 warnings\n govet (1 warning):\n  \
-cmd/main.go:42: printf: fmt.Printf format %d has arg name of wrong type string\n \
-typecheck (1 warning):\n  \
-cmd/main.go:55: cannot use s (variable of type *Store) as Reader value in argument to run: *Store does not implement Reader (wrong type for method Read)\n    \
-\t\thave Read()\n    \
-\t\twant Read(int)\n";
+const GOLANGCI_VIEW: &str = "cmd/main.go\n \
+42:2 printf: fmt.Printf format %d has arg name of wrong type string [govet]\n  \
+\tfmt.Printf(\"%d\\n\", name)\n \
+55:6 cannot use s (variable of type *Store) as Reader value in argument to run: *Store does not implement Reader (wrong type for method Read) [typecheck]\n  \
+\t\thave Read()\n  \
+\t\twant Read(int)\n  \
+\trun(s)\n";
 
 #[test]
 fn a_failed_run_of_mypy_or_golangci_lint_shows_each_message_with_its_place() {
@@ -1118,7 +1118,7 @@ fn a_failed_run_of_mypy_or_golangci_lint_shows_each_message_with_its_place() {
     let syntax_plain = "app/api.py:3: error: invalid syntax  [syntax]\n\
                         Found 1 error in 1 file (errors prevented further checking)\n";
     let syntax_view =
-        "mypy 1 errors, 0 warnings\n syntax (1 error):\n  app/api.py:3: invalid syntax\n";
+        "app/api.py\n 3 error: invalid syntax [syntax]\n(errors prevented further checking)\n";
     for (argv, code, report, plain, view) in [
         (["mypy", "app"], 1, MYPY_REPORT, MYPY_PLAIN, MYPY_VIEW),
         // mypy stops at this error.
@@ -1139,8 +1139,8 @@ fn a_failed_run_of_mypy_or_golangci_lint_shows_each_message_with_its_place() {
 
         assert_eq!(run.code, Some(code), "{argv:?}");
         assert_eq!(run.stdout, view, "{argv:?}");
-        let hint = format!("[skim] compressed output (exit {code}). {HINT}{error}");
-        assert_eq!(run.stderr, hint, "{argv:?}");
+        assert_eq!(run.stderr, error, "{argv:?}");
+        assert_not_longer(&run, &tools.plain(&argv));
     }
 }
 
@@ -1184,12 +1184,9 @@ fn the_json_view_has_the_messages_next_to_the_places() {
             ["mypy", "app", "--json"],
             MYPY_REPORT,
             serde_json::json!({
-                "rule": "call-arg", "count": 2, "severity": "Error",
-                "locations": ["app/api.py:60", "app/db.py:9"],
-                "messages": [
-                    "Unexpected keyword argument \"limit\" for \"rows\"",
-                    "note: \"rows\" defined here",
-                ],
+                "rule": "call-arg", "count": 1, "severity": "Info",
+                "locations": ["app/db.py:9"],
+                "messages": ["note: \"rows\" defined here"],
             }),
         ),
         (
@@ -1227,11 +1224,16 @@ fn a_mypy_run_with_notes_only_passes_and_shows_each_note() {
         r#"{MYPY_NOTE}{{"file": "app/db.py", "line": -1, "column": -1, "end_line": -1, "end_column": -1, "message": "{unchecked}", "hint": null, "code": "annotation-unchecked", "severity": "note"}}
 "#
     );
-    let note = "app/api.py:3: note: Revealed type is \"builtins.int\"\n";
-    let notes = format!("{note}app/db.py: note: {unchecked}  [annotation-unchecked]\n");
-    for (report, count, notes) in [(MYPY_NOTE, "1 note", note), (&two, "2 notes", &notes)] {
+    let plain_note = "app/api.py:3: note: Revealed type is \"builtins.int\"\n";
+    let plain_notes = format!("{plain_note}app/db.py: note: {unchecked}  [annotation-unchecked]\n");
+    let note = "app/api.py\n 3 note: Revealed type is \"builtins.int\"\n";
+    let notes = format!("{note}app/db.py\n note: {unchecked} [annotation-unchecked]\n");
+    for (report, plain, count, notes) in [
+        (MYPY_NOTE, plain_note, "1 note", note),
+        (&two, &plain_notes, "2 notes", &notes),
+    ] {
         let tools = Tools::new();
-        let plain = format!("{notes}Success: no issues found in 1 source file\n");
+        let plain = format!("{plain}Success: no issues found in 1 source file\n");
         tools.stub("mypy", "json", (report, ""), (&plain, ""), 1);
         let view = format!("mypy 0 errors, {count}\n{notes}");
         for on_wrapper in [false, true] {
@@ -1288,8 +1290,8 @@ fn a_mypy_run_that_can_have_an_error_keeps_its_exit_code() {
     tools.stub("mypy", "json", (&mixed, ""), ("", ""), 1);
     let run = tools.skim(&["mypy", "app"]);
     assert_eq!(run.code, Some(1));
-    assert!(run.stdout.starts_with("mypy 1 errors, 0 warnings\n"));
-    assert!(run.stdout.contains("app/api.py:3: note: Revealed type"));
+    let start = "app/api.py\n 3 note: Revealed type is \"builtins.int\"\n 41 error: Argument 1 ";
+    assert!(run.stdout.starts_with(start), "{}", run.stdout);
 }
 
 /// The plain command of this caller exits with 1 too.
@@ -1697,7 +1699,7 @@ fn a_failed_run_of_biome_or_oxlint_gets_a_summary_with_file_line_and_rule() {
 fn a_failed_run_of_biome_or_oxlint_with_an_unknown_part_shows_the_whole_report() {
     let biome = read("biome_2_6_fail.json");
     let oxlint = read("oxlint_1_94_fail.json");
-    let mut cases = vec![("biome", read("biome_2_6_parse.json"))];
+    let mut cases = Vec::new();
     for (tool, report, part, unknown) in [
         (
             "biome",

@@ -23,14 +23,15 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 
 use super::execution::{
     ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
     raw_unless_failure_is_shown, run_tool_inner,
 };
 use super::{RunContext, ToolRunConfig, extract_show_stats};
-use crate::output::ParseResult;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
+use crate::output::{ParseResult, compressed_output_hint, escape_text};
 use crate::runner::CommandOutput;
 
 /// The linters that print nothing when they find nothing. With JSON that skim added,
@@ -47,6 +48,9 @@ const REASON_ON_STDERR: &[&str] = &["biome"];
 /// A linter in [`SILENT_WHEN_CLEAN`] stays silent only if its exit code is 0 and the
 /// parser proved that the report has no finding. Piped text has no exit code, and a
 /// caller who asked for JSON expects an answer, so both get the summary line.
+///
+/// Of a report with a summary and a list the shorter one shows. The line about more output
+/// counts for the one that hides something.
 fn run_linter(
     config: ToolRunConfig<'_>,
     args: &[String],
@@ -87,13 +91,30 @@ fn run_linter_on(
                 report
             }
         });
-        raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+        let shown = raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
             if reason_on_stderr && clean && !output.stderr.trim().is_empty() {
                 String::new()
             } else {
                 own_failure_text(output, json_added)
             }
-        })
+        });
+        // Each failed run with a report has an exit code of one digit.
+        let hint = usize::from(source.child_failed()) * (compressed_output_hint(1).len() + 1);
+        // With these options the plain text of mypy has columns or source lines too.
+        let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
+        let mut hides_nothing = false;
+        let shown = shown.map(|mut report| {
+            let (list, whole) = report.list.take().unwrap_or_default();
+            let whole = whole && !args.iter().any(shows_more);
+            let list_hint = if whole { 0 } else { hint };
+            if list.is_empty() || list.len() + list_hint > report.as_ref().len() + hint {
+                return report;
+            }
+            // The data for `--json` has less than the list.
+            hides_nothing = whole && !ctx.json_output;
+            report.with_text(list)
+        });
+        (shown, hides_nothing)
     };
     run_tool_inner(config, args, ctx, prepare_args, parse_run, route)
 }
@@ -320,20 +341,102 @@ pub(crate) fn group_report(tool: &str, issues: Vec<LintIssue>, reads_all: bool) 
     group_by_rule(tool, issues, shows_messages).complete_if(reads_all && explained)
 }
 
-/// The summary of issues from a report that the parser knows in full, or `None` if a
-/// summary can not tell each one: an issue without a file, a rule that does not tell
-/// the finding, or a rule with two severities, because a group shows only one.
+/// Whether an issue says that a file does not parse. Only its message tells the finding.
+fn is_parse_error(tool: &str, issue: &LintIssue) -> bool {
+    let known = match (tool, issue.rule.as_str()) {
+        // The parser of ESLint proves that no other issue is without a rule.
+        ("eslint", UNKNOWN_RULE) | ("biome", "parse") => true,
+        ("biome", biome::FORMAT_CATEGORY) => issue.message == biome::FORMAT_ABORTED,
+        _ => false,
+    };
+    known && !issue.message.trim().is_empty()
+}
+
+/// [`group_report`] with a list of the issues as a second text form. If a file does not
+/// parse, the list is the only text form.
 ///
-/// It explains a failed run only if it has an error.
-pub(crate) fn summary_of_known_report(tool: &str, issues: Vec<LintIssue>) -> Option<LintResult> {
-    let mut severities: BTreeMap<&str, &LintSeverity> = BTreeMap::new();
-    let tells_each_issue = issues.iter().all(|issue| {
-        !issue.file.is_empty()
-            && rule_tells_the_finding(tool, issue)
-            && *severities.entry(&issue.rule).or_insert(&issue.severity) == &issue.severity
-    });
+/// `entries` has the JSON object of each issue, in the same order, and `column` is the JSON
+/// pointer to the column in it. A tool that shows no column needs no entries.
+pub(crate) fn report_with_list(
+    tool: &str,
+    issues: Vec<LintIssue>,
+    entries: &[&Value],
+    column: &str,
+    reads_all: bool,
+) -> LintResult {
+    let in_list = |issue| rule_tells_the_finding(tool, issue) || is_parse_error(tool, issue);
+    let has_file = |issue: &LintIssue| !issue.file.is_empty();
+    let list_tells = issues.iter().all(in_list) && issues.iter().all(has_file);
+    let list = list_issues(tool, &issues, entries, column);
+    let mut report = group_report(tool, issues, true);
+    let explained = report.is_complete() || list_tells;
+    if explained && !report.is_complete() {
+        report = report.with_text(list.clone());
+    }
+    report.list = explained.then_some((list, false));
+    report.complete_if(reads_all && explained)
+}
+
+/// The report of a parser that knows each part of it, or `None` if no text form tells each
+/// issue. It explains a failed run only if it has an error. See [`report_with_list`].
+pub(crate) fn known_report(
+    tool: &str,
+    issues: Vec<LintIssue>,
+    entries: &[Value],
+    column: &str,
+) -> Option<LintResult> {
+    let entries: Vec<_> = entries.iter().collect();
     let explains_a_failure = issues.is_empty() || has_error(&issues);
-    tells_each_issue.then(|| group_issues(tool, issues).complete_if(explains_a_failure))
+    let report = report_with_list(tool, issues, &entries, column, true);
+    let tells_each_issue = report.is_complete();
+    tells_each_issue.then(|| report.complete_if(explains_a_failure))
+}
+
+/// The issues one by one, in the order of the tool. The path shows one time for each run of
+/// issues in the same file. The other lines of a message and the source lines follow.
+///
+/// ```text
+/// app/api.py
+///  52 error: Argument 1 to "total" has incompatible type "list[int]" [arg-type]
+///   note: "list" is invariant
+/// ```
+fn list_issues(tool: &str, issues: &[LintIssue], entries: &[&Value], column: &str) -> String {
+    let mut lines = Vec::new();
+    for (index, issue) in issues.iter().enumerate() {
+        if index == 0 || issues[index - 1].file != issue.file {
+            lines.push(issue.file.clone());
+        }
+        let entry = entries.get(index).copied().unwrap_or(&Value::Null);
+        // Only golangci-lint gives and shows source lines.
+        let source = entry.get("SourceLines").and_then(Value::as_array);
+        let source = source.into_iter().flatten().filter_map(Value::as_str);
+        let column = entry.pointer(column).and_then(Value::as_u64);
+        let place = match (issue.line, column.unwrap_or(0)) {
+            // The issue is about the whole file.
+            (0, _) => String::new(),
+            (line, 0) => format!("{line} "),
+            (line, column) => format!("{line}:{column} "),
+        };
+        let mypy_note = tool == "mypy" && issue.severity == LintSeverity::Info;
+        let severity = match &issue.severity {
+            // The plain text of golangci-lint has no severity.
+            LintSeverity::Warning if tool == "golangci-lint" => String::new(),
+            // The message says what it is.
+            _ if mypy_note => String::new(),
+            severity => format!("{severity}: "),
+        };
+        let rule = match issue.rule.as_str() {
+            UNKNOWN_RULE => String::new(),
+            rule if mypy_note && !mypy::SHOWN_NOTE_CODES.contains(&rule) => String::new(),
+            rule => format!(" [{rule}]"),
+        };
+        let mut message = issue.message.trim().lines();
+        let first = message.next().unwrap_or_default();
+        lines.push(format!(" {place}{severity}{first}{rule}"));
+        lines.extend(message.chain(source).map(|line| format!("  {line}")));
+    }
+    let lines: Vec<_> = lines.iter().map(|line| escape_text(line)).collect();
+    lines.join("\n")
 }
 
 /// Whether an issue is an error. For most linters a warning is no cause of a
@@ -344,14 +447,16 @@ pub(crate) fn has_error(issues: &[LintIssue]) -> bool {
         .any(|issue| issue.severity == LintSeverity::Error)
 }
 
-/// Group individual lint issues by rule into a `LintResult` without their messages.
+/// Group individual lint issues into a `LintResult` without their messages.
 pub(crate) fn group_issues(tool: &str, issues: Vec<LintIssue>) -> LintResult {
     group_by_rule(tool, issues, false)
 }
 
-/// Uses `BTreeMap` for deterministic ordering of rule groups.
+/// One group for each rule and severity. The `BTreeMap` gives a fixed order. A report with
+/// a parse error has the messages in each case, because `--json` shows the groups only.
 fn group_by_rule(tool: &str, issues: Vec<LintIssue>, shows_messages: bool) -> LintResult {
-    let mut groups: BTreeMap<String, LintGroup> = BTreeMap::new();
+    let shows_messages = shows_messages || issues.iter().any(|issue| is_parse_error(tool, issue));
+    let mut groups: BTreeMap<(String, LintSeverity), LintGroup> = BTreeMap::new();
     let mut errors = 0usize;
     let mut warnings = 0usize;
     for issue in issues {
@@ -362,7 +467,7 @@ fn group_by_rule(tool: &str, issues: Vec<LintIssue>, shows_messages: bool) -> Li
         }
         let location = format!("{}:{}", issue.file, issue.line);
         let group = groups
-            .entry(issue.rule.clone())
+            .entry((issue.rule.clone(), issue.severity.clone()))
             .or_insert_with(|| LintGroup {
                 rule: issue.rule,
                 count: 0,

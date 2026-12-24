@@ -17,7 +17,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_report};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_report, report_with_list};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::knows_fields;
@@ -126,6 +126,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let arr: Vec<serde_json::Value> = serde_json::from_str(stdout.trim()).ok()?;
 
     let mut issues: Vec<LintIssue> = Vec::new();
+    let mut entries = Vec::new();
+    let mut knows_each_finding = true;
 
     for file_entry in &arr {
         let Some(file_path) = file_entry.get("filePath").and_then(|v| v.as_str()) else {
@@ -153,7 +155,10 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             };
             // A message about the whole file (an ignored file) has no line.
             let line = msg.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+            // Of the findings without a rule, skim knows only a file that does not parse.
+            knows_each_finding &= rule_id != UNKNOWN_RULE || msg["fatal"] == true;
 
+            entries.push(msg);
             issues.push(LintIssue {
                 file: file_path.to_string(),
                 line: u32::try_from(line).unwrap_or(u32::MAX),
@@ -169,13 +174,18 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         .iter()
         .filter_map(|file| file.get("errorCount")?.as_u64())
         .sum();
-    let reads_all = arr.iter().all(|file| knows_fields(file, FILE_FIELDS))
+    let reads_all = knows_each_finding
+        && arr.iter().all(|file| knows_fields(file, FILE_FIELDS))
         && if error_count > 0 {
             error_count == count_errors(&issues)
         } else {
             arr.iter().all(has_no_finding)
         };
-    Some(group_report("eslint", issues, reads_all))
+    // The plain text has a line about the findings that `--fix` can change.
+    let zero = |file: &serde_json::Value, count: &str| file.get(count).is_none_or(|n| n == 0);
+    let no_fix = |file| zero(file, "fixableErrorCount") && zero(file, "fixableWarningCount");
+    let report = report_with_list("eslint", issues, &entries, "/column", reads_all);
+    Some(report.whole_list_if(arr.iter().all(no_fix)))
 }
 
 /// Whether the report of a file proves that ESLint found nothing in it.

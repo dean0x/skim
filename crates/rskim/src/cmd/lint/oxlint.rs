@@ -19,8 +19,7 @@ use crate::runner::CommandOutput;
 
 use super::run_linter;
 use super::{
-    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error,
-    summary_of_known_report,
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, has_error, known_report, report_with_list,
 };
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
@@ -111,13 +110,12 @@ fn try_parse_report(stdout: &str) -> Option<LintResult> {
     if !knows_fields(&report, &fields) {
         return None;
     }
-    let issues = report
-        .get("diagnostics")?
-        .as_array()?
+    let diagnostics = report.get("diagnostics")?.as_array()?;
+    let issues = diagnostics
         .iter()
         .map(read_diagnostic)
         .collect::<Option<Vec<_>>>()?;
-    summary_of_known_report("oxlint", issues)
+    known_report("oxlint", issues, diagnostics, "/labels/0/span/column")
 }
 
 /// Read one diagnostic of a JSON report, or `None` if a part of it is not known.
@@ -167,6 +165,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
 
     // An empty array is valid — means clean run
     let mut issues: Vec<LintIssue> = Vec::new();
+    let mut entries = Vec::new();
 
     for file_entry in &arr {
         let file_path = file_entry
@@ -202,6 +201,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
                 _ => LintSeverity::Info,
             };
 
+            entries.push(msg);
             issues.push(LintIssue {
                 file: file_path.clone(),
                 line,
@@ -216,7 +216,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         .iter()
         .all(|file| knows_fields(file, super::eslint::FILE_FIELDS))
         && has_error(&issues);
-    Some(group_report("oxlint", issues, reads_all))
+    let report = report_with_list("oxlint", issues, &entries, "/column", reads_all);
+    Some(report)
 }
 
 /// Tier 2: regex on oxlint fancy (Rust-style) text output.
@@ -395,7 +396,7 @@ mod tests {
     const REPORT: &str = include_str!("../../../tests/fixtures/plain_parity/oxlint_1_94_fail.json");
 
     #[test]
-    fn a_report_with_a_part_that_a_summary_can_not_tell_gives_the_text_of_oxlint() {
+    fn a_report_with_a_part_that_no_text_form_tells_gives_the_text_of_oxlint() {
         assert!(try_parse_report(REPORT).unwrap().is_complete());
         let code = "\"code\": \"eslint(no-debugger)\"";
         let severity = "\"severity\": \"error\"";
@@ -411,11 +412,6 @@ mod tests {
             ("\"filename\": \"test.js\"", "\"filename\": \"\""),
             (line, "\"line\": null"),
             (line, "\"line\": 0"),
-            // One rule with two severities.
-            (
-                "\"code\": \"eslint(no-unused-vars)\",\"severity\": \"warning\"",
-                "\"code\": \"eslint(no-unused-vars)\",\"severity\": \"error\"",
-            ),
         ] {
             assert!(REPORT.contains(part), "{part}");
             let report = REPORT.replacen(part, changed, 1);
@@ -424,6 +420,21 @@ mod tests {
                 assert!(result.is_passthrough(), "{changed}");
                 assert_eq!(result.content(), report);
             }
+        }
+    }
+
+    #[test]
+    fn a_rule_with_two_severities_has_a_group_for_each_one() {
+        let warning = "\"code\": \"eslint(no-unused-vars)\",\"severity\": \"warning\"";
+        let error = warning.replace("\"warning\"", "\"error\"");
+        assert!(REPORT.contains(warning));
+        let view = try_parse_report(&REPORT.replacen(warning, &error, 1)).unwrap();
+        assert!(view.is_complete());
+        for group in [
+            "(no-unused-vars) (1 error):",
+            "(no-unused-vars) (1 warning):",
+        ] {
+            assert!(view.as_ref().contains(group), "{}", view.as_ref());
         }
     }
 

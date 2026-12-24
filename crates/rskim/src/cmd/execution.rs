@@ -1614,6 +1614,10 @@ where
     T: AsRef<str> + serde::Serialize,
 {
     let typed = config.args;
+    let parse = |output: &CommandOutput, source| {
+        let (result, failed) = parse(output, source);
+        ((result, false), failed)
+    };
     run_parsed_command_with_fallback(config, parse, None, typed, None)
 }
 
@@ -1650,9 +1654,12 @@ type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 /// `typed` is the command as the user typed it, and `config.args` is the one with the
 /// arguments that skim added. With `SKIM_PASSTHROUGH=1` skim starts the typed one.
 /// `effect_of` is there if an added argument can have a [`FlagEffect`].
+///
+/// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`], and whether the run
+/// failed.
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
-    parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
     raw_fallback: Option<RawFallback<'_>>,
     typed: &[String],
     effect_of: Option<EffectOf>,
@@ -1859,9 +1866,9 @@ where
         }
     };
 
-    let (result, failed) = if refused {
+    let ((result, hides_nothing), failed) = if refused {
         let text = ParseResult::Passthrough(output.stdout.clone());
-        (text, source.failed(|| false))
+        ((text, false), source.failed(|| false))
     } else {
         parse(&output, source)
     };
@@ -1907,7 +1914,8 @@ where
     // amendment 2026-09-25, consequence (1)).
     let mut served_raw: Option<String> = None;
 
-    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name)
+        .filter(|_| !hides_nothing);
 
     // Net-savings guard (Cluster C / #317):
     // Serialize first without writing, so we can apply savings_decision
@@ -2383,7 +2391,7 @@ where
         args,
         ctx,
         prepare_args,
-        |output, _| parse_fn(output),
+        |output, _| (parse_fn(output), false),
         ToolRoute::Plain,
     )
 }
@@ -2446,7 +2454,7 @@ where
         args,
         ctx,
         prepare_args,
-        |output, _| parse_fn(output),
+        |output, _| (parse_fn(output), false),
         ToolRoute::Rerunnable,
     )
 }
@@ -2464,13 +2472,15 @@ pub(crate) enum ToolRoute {
 
 /// Shared execution path for plain, rerunnable, and query routes.
 ///
-/// `parse_fn` also gets where the output comes from: piped text has no exit code.
+/// `parse_fn` also gets where the output comes from: piped text has no exit code. Next to
+/// the result it says whether the view has each fact that the plain text gives for each
+/// finding. Then a failed run gets no hint about more output. Without proof it is `false`.
 pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
     prepare_args: impl FnOnce(&mut Vec<String>),
-    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> ParseResult<T>,
+    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where

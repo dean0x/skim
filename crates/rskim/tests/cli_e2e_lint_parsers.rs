@@ -183,8 +183,14 @@ fn test_mypy_tier1_json_fail() {
         .write_stdin(fixture)
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("mypy "))
-        .stdout(predicate::str::contains("3 errors"));
+        .stdout(
+            "src/main.py\n \
+             10 error: Incompatible return value type (got \"str\", expected \"int\") [return-value]\n \
+             25 error: \"None\" has no attribute \"strip\" [union-attr]\n\
+             src/utils.py\n \
+             3 error: Cannot find implementation or library stub for module named \"nonexistent\" \
+             [import]\n",
+        );
 }
 
 // ============================================================================
@@ -248,9 +254,15 @@ fn test_golangci_tier1_json_fail() {
         .write_stdin(fixture)
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("golangci-lint "))
-        .stdout(predicate::str::contains("1 error"))
-        .stdout(predicate::str::contains("3 warning"));
+        .stdout(
+            "cmd/main.go\n \
+             42:12 printf: non-constant format string in call to fmt.Printf [govet]\n \
+             55:2 unreachable code [govet]\n\
+             pkg/cleanup.go\n \
+             18:9 Error return value of `os.Remove` is not checked [errcheck]\n\
+             internal/log.go\n \
+             33:5 error: SA1006: printf-style function with dynamic format string [staticcheck]\n",
+        );
 }
 
 // ============================================================================

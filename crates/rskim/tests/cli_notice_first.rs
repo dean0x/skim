@@ -325,6 +325,7 @@ fn git_repo(dir: &Path, files: &[(&str, String)]) {
     ]);
 }
 
+/// The view of ESLint does not say that `--fix` can change the finding, so it has the hint.
 #[cfg(unix)]
 #[test]
 fn expected_failure_puts_the_compressed_output_hint_first() {
@@ -332,7 +333,7 @@ fn expected_failure_puts_the_compressed_output_hint_first() {
     common::make_stub(
         dir.path(),
         "eslint",
-        r#"[{"filePath":"/tmp/a.js","messages":[{"ruleId":"semi","severity":2,"message":"Missing semicolon.","line":1,"column":10}],"errorCount":1,"warningCount":0}]"#,
+        r#"[{"filePath":"/tmp/a.js","messages":[{"ruleId":"semi","severity":2,"message":"Missing semicolon.","line":1,"column":10}],"errorCount":1,"warningCount":0,"fixableErrorCount":1}]"#,
         "",
         1,
     );

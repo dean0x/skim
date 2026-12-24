@@ -91,6 +91,8 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
         r"FAILED warnings: \d+ errors: \d+(?: [\d,]+ms)?",
         // `eslint 2 errors, 3 warnings`
         r"[\w-]+ \d+ errors, \d+ warnings",
+        // The list form of a lint report: ` 18:9 undefined: openStore [typecheck]`
+        r" \d+(?::\d+)? .+ \[[\w-]+\]",
         // `npm audit critical: 1 high: 1 moderate: 0 low: 0 total: 2`
         r"\w+ audit critical: \d+ high: \d+ moderate: \d+ low: \d+ total: [1-9]\d*",
         // `npm outdated 3 packages`
@@ -984,13 +986,19 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
             "golangci-lint gives a compile error to `typecheck`",
             &["golangci-lint", "run"],
             File("lint/failed_run/golangci_typecheck.json").read(),
-            &["  cmd/main.go:12: undefined: openStore\n"],
+            &[
+                "cmd/main.go\n",
+                "\n 12:7 undefined: openStore [typecheck]\n",
+            ],
         ),
         (
             "mypy gives many errors the code `misc`",
             &["mypy", "."],
             Inline(MYPY_MISC).read(),
-            &["  app/api.py:52: Class cannot subclass \"Base\" (has type \"Any\")\n"],
+            &[
+                "app/api.py\n",
+                "\n 52 error: Class cannot subclass \"Base\" (has type \"Any\") [misc]\n",
+            ],
         ),
         (
             "rubocop gives a syntax error to a cop",

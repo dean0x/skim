@@ -5,6 +5,7 @@
 //! constructors, with `Display` implementations that are compact on success and
 //! verbose on failure.
 
+use super::escape_text;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -552,7 +553,7 @@ impl fmt::Display for BuildResult {
 // ============================================================================
 
 /// Severity level for a lint issue
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum LintSeverity {
     Error,
     Warning,
@@ -579,7 +580,7 @@ pub(crate) struct LintIssue {
     pub(crate) severity: LintSeverity,
 }
 
-/// A group of lint issues sharing the same rule
+/// A group of lint issues sharing the same rule and severity
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LintGroup {
     pub(crate) rule: String,
@@ -622,6 +623,10 @@ pub(crate) struct LintResult {
     pub(crate) files_formatted: Option<usize>,
     #[serde(default, skip_serializing)]
     rendered: String,
+    /// A second text form with the issues one by one, and the fact of
+    /// [`LintResult::whole_list_if`]. Not a part of `--json`.
+    #[serde(skip)]
+    pub(crate) list: Option<(String, bool)>,
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
     #[serde(skip)]
     complete: bool,
@@ -692,6 +697,7 @@ impl LintResult {
             groups,
             files_formatted: None,
             rendered,
+            list: None,
             complete: false,
         }
     }
@@ -712,6 +718,7 @@ impl LintResult {
             groups: vec![],
             files_formatted: Some(files_formatted),
             rendered,
+            list: None,
             complete: false,
         }
     }
@@ -719,6 +726,13 @@ impl LintResult {
     /// Whether the parser proved that the report has no finding.
     pub(crate) fn is_proven_clean(&self) -> bool {
         self.complete && !self.reports_failure()
+    }
+
+    /// Set whether the list has each fact that the plain text of the tool gives for each
+    /// issue. Without this proof a failed run gets the hint about more output.
+    pub(crate) fn whole_list_if(mut self, proof: bool) -> Self {
+        self.list = self.list.map(|(list, _)| (list, proof));
+        self
     }
 
     /// The same result with another text form. `--json` keeps its data.
@@ -760,15 +774,17 @@ impl LintResult {
         let mut output = format!("{tool} {errors} errors, {warnings} warnings");
         for group in groups {
             let suffix = if group.count == 1 { "" } else { "s" };
+            let rule = escape_text(&group.rule);
             let _ = write!(
                 output,
                 "\n {} ({} {}{suffix}):",
-                group.rule, group.count, group.severity
+                rule, group.count, group.severity
             );
             for (index, location) in group.locations.iter().enumerate() {
-                let _ = write!(output, "\n  {location}");
+                let _ = write!(output, "\n  {}", escape_text(location));
                 if let Some(message) = group.messages.get(index) {
-                    let _ = write!(output, ": {}", message.replace('\n', "\n    "));
+                    let lines: Vec<_> = message.lines().map(escape_text).collect();
+                    let _ = write!(output, ": {}", lines.join("\n    "));
                 }
             }
         }
@@ -2170,6 +2186,7 @@ mod tests {
             groups: vec![],
             files_formatted: None,
             rendered: String::new(),
+            list: None,
             complete: false,
         };
         assert_eq!(result.as_ref(), "");

@@ -30,7 +30,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues, summary_of_known_report};
+use super::{combine_stdout_stderr, group_issues, known_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::knows_fields;
@@ -70,6 +70,10 @@ pub(super) const NOT_FORMATTED: &[&str] = &[
     "Formatter would have printed the following content:",
     "File content differs from formatting output",
 ];
+
+/// What the formatter says of a file that does not parse.
+pub(super) const FORMAT_ABORTED: &str = "Code formatting aborted due to parsing errors. \
+     To format code with errors, enable the 'formatter.formatWithErrors' option.";
 
 /// The fields of `summary` in a JSON report.
 const SUMMARY_FIELDS: &[&str] = &[
@@ -266,7 +270,7 @@ fn parse_report(report: &Value) -> Option<LintResult> {
     if !known {
         return None;
     }
-    summary_of_known_report("biome", issues)
+    known_report("biome", issues, diagnostics, "/location/start/column")
 }
 
 /// Whether each count of the report is the number of issues that the parser read, and
@@ -453,7 +457,7 @@ mod tests {
 
     /// Each finding of the recorded report, and the same report with one part changed.
     #[test]
-    fn a_report_with_a_part_that_a_summary_can_not_tell_gives_the_text_of_biome() {
+    fn a_report_with_a_part_that_no_text_form_tells_gives_the_text_of_biome() {
         assert!(read_report(REPORT).unwrap().is_complete());
         let equals = "\"category\":\"lint/suspicious/noDoubleEquals\"";
         let place = "\"path\":\"src/app.ts\",\"start\":{\"line\":5,\"column\":8}";
@@ -465,15 +469,9 @@ mod tests {
             ("\"infos\":1", "\"infos\":2"),
             ("\"skipped\":0", "\"skipped\":1"),
             ("\"diagnosticsNotPrinted\":0", "\"diagnosticsNotPrinted\":1"),
-            // A severity that skim does not know, an error as a warning, and one rule
-            // with two severities.
+            // A severity that skim does not know, and an error as a warning.
             (any, "\"notice\",\"message\":\"Unexpected any"),
             (any, "\"error\",\"message\":\"Unexpected any"),
-            (
-                "lint/suspicious/noExplicitAny",
-                "lint/suspicious/noDebugger",
-            ),
-            (equals, "\"category\":\"parse\""),
             (equals, "\"category\":\"plugin\""),
             (equals, "\"category\":\"internalError/io\""),
             (equals, "\"category\":\"fs/cantRead\""),
@@ -499,6 +497,29 @@ mod tests {
                 assert_eq!(result.content(), report);
             }
         }
+    }
+
+    #[test]
+    fn a_rule_with_two_severities_has_a_group_for_each_one() {
+        let report = REPORT.replacen("noExplicitAny", "noDebugger", 1);
+        let view = read_report(&report).unwrap();
+        assert!(view.is_complete());
+        for group in ["noDebugger (1 error):", "noDebugger (1 warning):"] {
+            assert!(view.as_ref().contains(group), "{}", view.as_ref());
+        }
+    }
+
+    /// Only the message tells why a file does not parse.
+    #[test]
+    fn a_parse_error_next_to_other_findings_shows_only_in_the_list() {
+        let report = REPORT.replacen("lint/suspicious/noDoubleEquals", "parse", 1);
+        let view = read_report(&report).unwrap();
+        assert!(view.is_complete());
+        let message = "Using == may be unsafe if you are relying on type coercion.";
+        let line = format!("\n 5:8 error: {message} [parse]\n");
+        assert!(view.as_ref().contains(&line), "{}", view.as_ref());
+        // Without a message no text form tells it.
+        assert!(read_report(&report.replacen(message, " ", 1)).is_none());
     }
 
     /// biome 2.6.9 gives this message for `biome ci`.

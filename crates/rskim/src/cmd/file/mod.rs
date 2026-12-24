@@ -264,7 +264,7 @@ pub(super) fn run_passthrough_tool(
                 args,
                 ctx,
                 |_| {},
-                |output, _| parse_fn(output),
+                |output, _| (parse_fn(output), false),
                 route,
             )
         }

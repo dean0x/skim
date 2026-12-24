@@ -18,7 +18,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter_on;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, report_with_list};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::{FlagEffect, ToolRoute, knows_fields};
@@ -168,6 +168,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     };
 
     let mut issues: Vec<LintIssue> = Vec::new();
+    let mut entries = Vec::new();
 
     for entry in issues_arr {
         let linter = entry
@@ -192,6 +193,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             _ => LintSeverity::Warning,
         };
 
+        entries.push(entry);
         issues.push(LintIssue {
             file: filename.to_string(),
             line: u32::try_from(line).unwrap_or(u32::MAX),
@@ -211,7 +213,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         && report_is_known
         && issues.len() == issues_arr.len()
         && issues_arr.iter().all(is_known_issue);
-    Some(group_report("golangci-lint", issues, reads_all))
+    let report = report_with_list("golangci-lint", issues, &entries, "/Pos/Column", reads_all);
+    Some(report.whole_list_if(true))
 }
 
 // ============================================================================

@@ -7,7 +7,6 @@
 //! - **Tier 2 (Degraded)**: Regex on default text output
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 
-use std::fmt::Write;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -18,7 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter_on;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
+use super::{
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error, list_issues,
+    report_with_list,
+};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::{FlagEffect, ToolRoute, knows_fields};
@@ -83,7 +85,14 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
 
 /// Three-tier parse function for mypy output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    if let Some(result) = try_parse_json(&output.stdout) {
+    if let Some(mut result) = try_parse_json(&output.stdout) {
+        // mypy stopped at an error, and only its plain text says so.
+        if output.exit_code == Some(2) {
+            let line = "\n(errors prevented further checking)";
+            let summary = format!("{result}{line}");
+            result.list = result.list.map(|(list, whole)| (list + line, whole));
+            result = result.with_text(summary);
+        }
         return ParseResult::Full(result);
     }
 
@@ -148,25 +157,7 @@ fn message_with_notes(message: &str, hint: &str, severity: &LintSeverity) -> Str
 
 /// The codes that plain mypy shows next to a note (`SHOW_NOTE_CODES` in
 /// `mypy/errors.py`).
-const SHOWN_NOTE_CODES: &[&str] = &["annotation-unchecked", "deprecated"];
-
-/// The text of a report with notes only: their count, and the lines of plain mypy.
-fn show_notes(notes: &[LintIssue]) -> String {
-    let unit = if notes.len() == 1 { "note" } else { "notes" };
-    let mut text = format!("mypy 0 errors, {} {unit}", notes.len());
-    for note in notes {
-        let _ = write!(text, "\n{}", note.file);
-        // A note about the whole file has no line.
-        if note.line > 0 {
-            let _ = write!(text, ":{}", note.line);
-        }
-        let _ = write!(text, ": {}", note.message);
-        if SHOWN_NOTE_CODES.contains(&note.rule.as_str()) {
-            let _ = write!(text, "  [{}]", note.rule);
-        }
-    }
-    text
-}
+pub(super) const SHOWN_NOTE_CODES: &[&str] = &["annotation-unchecked", "deprecated"];
 
 /// Parse mypy NDJSON output format.
 ///
@@ -234,13 +225,13 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     }
 
     let reads_all = knows_each_line && has_error(&issues);
-    let only_notes = issues.iter().all(|i| i.severity == LintSeverity::Info);
-    let notes = only_notes.then(|| show_notes(&issues));
-    let report = group_report("mypy", issues, reads_all);
-    Some(match notes {
-        Some(text) => report.with_text(text),
-        None => report,
-    })
+    if issues.iter().all(|i| i.severity == LintSeverity::Info) {
+        let unit = if issues.len() == 1 { "note" } else { "notes" };
+        let list = list_issues("mypy", &issues, &[], "");
+        let text = format!("mypy 0 errors, {} {unit}\n{list}", issues.len());
+        return Some(group_report("mypy", issues, reads_all).with_text(text));
+    }
+    Some(report_with_list("mypy", issues, &[], "", reads_all).whole_list_if(true))
 }
 
 // ============================================================================
@@ -406,6 +397,6 @@ mod tests {
         let json = r#"{"file":"a.py","line":3,"message":"Revealed type is int","code":"misc","severity":"note"}"#;
         let result = try_parse_json(json).unwrap();
         assert!(!result.as_ref().contains("OK"), "{}", result.as_ref());
-        assert!(result.as_ref().contains("a.py:3"));
+        assert!(result.as_ref().contains("\na.py\n 3 note: "));
     }
 }
