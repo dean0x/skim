@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   One stderr line gives the count and names `SKIM_PASSTHROUGH=1`.
   There is no line if no listed commit has a body, or with `--oneline`.
 - `skim init --help` now says that `skim init` sets up each agent that it finds.
+- Your own ask and deny rules now also hold for commands that skim changes (Claude Code).
+  When one of your rules matches the command that you or the agent typed, skim leaves the command as typed.
+  Deny rules for file paths, such as `Read(./private/**)`, also hold for `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `ls`, `find` and `git diff`.
+  Rules from command line flags or a server are not visible to skim.
 
 ### Documentation
 

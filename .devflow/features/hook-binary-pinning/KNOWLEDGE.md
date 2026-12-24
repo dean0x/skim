@@ -5,7 +5,7 @@ description: "Use when changing hook install, pinning, rewrite dispatch, force-r
 category: domain-knowledge
 directories: [crates/rskim/src/cmd/hooks, crates/rskim/src/cmd/init, crates/rskim/src/cmd/doctor, crates/rskim/src/cmd/rewrite, crates/rskim/src/cmd/permissions, crates/rskim/src/cmd/session, crates/rskim/src/cmd/safe_fs.rs, crates/rskim/src/cmd/security.rs, crates/rskim/src/main.rs, crates/rskim/src/runner.rs]
 created: 2026-07-04
-updated: 2026-11-29
+updated: 2026-12-24
 ---
 
 # Agent Hook Install, Binary Pinning & Handshake (+ Permissions Seeding)
@@ -32,6 +32,7 @@ updated: 2026-11-29
 - **KB-INV-8** The doctor Guidance section is notes only: it never changes the drift verdict or the exit code, it lists a file only when it holds a skim block or cannot be checked, and it covers agents with no hook (Codex) and the guidance-only agents.
 - **KB-INV-10** A PATH winner at a different path is advisory only if its bytes, version and known commit match the running binary. If skim cannot prove the match, the winner is drift. This check is separate from the advisory hook path pin.
 - **KB-INV-11** `discover` uses `safe_fs` for session transcript files. It checks the parent folder against the provider root, then checks the open file for its type and size. It reads only regular files within the byte limit. It counts files it skips. The Cursor database uses the read-only SQLite helper.
+- **KB-INV-12** The user's own rules (`user_rules.rs`, `claude_rules.rs`, `path_rules.rs`): the PreToolUse hook checks the typed command, never the changed one. The match can be wider than the host's match, never narrower, and unread or unknown rules count as a match. A match gives no response; only a masking tool gets `format_decision`. `PATH_COMMANDS` is closed, and each new rule-table row needs a decision in `every_changed_command_has_a_path_decision`. Tests set `SKIM_TEST_MANAGED_DIR`, or the rules of the machine decide the result.
 
 ## Overview
 
@@ -387,6 +388,7 @@ detect_state()
 - `crates/rskim/src/cmd/session/types.rs` — `AgentKind::instruction_file()`, `InstructionEnv` (`from_process`, `from_lookup`, `checked_override`), `RelativeOverride`; the config-folder variable names
 - `crates/rskim/src/cmd/init/state.rs` — `detect_state()`; `hook_is_current()`; `pin_is_current()`; `parse_version_from_script`; `scan_foreign_post_hooks()`, `ForeignPostHooks`, `ForeignPostHook::describe()` (both scopes plus `settings.local.json`; plugin hooks not scanned)
 - `crates/rskim/src/cmd/doctor/mod.rs` — `hook_status_line()` (manifest-first; "binary pin mismatch" terminal; uses `version_ok` to distinguish version vs. commit mismatch; commit check derived from `hook_is_current`); `print_hook_section()`; `foreign_post_hook_notes()` (advisory notes, no exit-code change, installed hook only); `print_guidance_section()`, `guidance_lines()`, `guidance_remedy()` (Guidance section, notes only)
+- `crates/rskim/src/cmd/hooks/user_rules.rs` — `UserRules`, `Verdict`, `split_words()`; `claude_rules.rs` — `RulePlaces` (which settings files count); `path_rules.rs` — `PathRules`, `PATH_COMMANDS`
 - `crates/rskim/src/cmd/hooks/mod.rs` — `generate_hook_script()`, `shell_single_quote()`, `HookProtocol` trait
 - `crates/rskim/tests/common/mod.rs` — `skim_sandboxed_with_bin(home, bin)` (authoritative sandbox); `skim_sandboxed(home)` (delegates to above)
 - `crates/rskim/tests/cli_cross_surface_conformance.rs` — (tool × arg set) matrix across both surfaces; SKIM_CACHE_DIR per-test temp dir; pinned divergences

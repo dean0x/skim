@@ -633,6 +633,16 @@ pub(super) fn split_at_separator(tokens: &[&str]) -> usize {
         .unwrap_or(tokens.len())
 }
 
+/// A handler that rewrites the arguments of one program.
+type CustomHandler = fn(&[&str]) -> Option<RewriteResult>;
+
+/// The programs that need a look at their arguments, with their handlers.
+pub(super) const CUSTOM_HANDLERS: &[(&str, CustomHandler)] = &[
+    ("cat", try_rewrite_cat),
+    ("head", try_rewrite_head),
+    ("tail", try_rewrite_tail),
+];
+
 /// Try custom handlers for cat, head, tail.
 pub(super) fn try_custom_handlers(
     env_vars: &[&str],
@@ -642,14 +652,11 @@ pub(super) fn try_custom_handlers(
         return None;
     }
 
-    let result = match command_tokens[0] {
-        "cat" => try_rewrite_cat(&command_tokens[1..]),
-        "head" => try_rewrite_head(&command_tokens[1..]),
-        "tail" => try_rewrite_tail(&command_tokens[1..]),
-        _ => None,
-    };
+    let (_, handler) = CUSTOM_HANDLERS
+        .iter()
+        .find(|(program, _)| *program == command_tokens[0])?;
 
-    result.map(|mut r| {
+    handler(&command_tokens[1..]).map(|mut r| {
         // Inject origin tag so the execution path can emit a transparency marker.
         // Placed before the skim binary token but after caller env vars, following
         // the session-id out-of-band precedent (ADR-004): order after prepend will

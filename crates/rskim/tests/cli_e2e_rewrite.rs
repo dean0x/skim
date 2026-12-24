@@ -83,7 +83,9 @@ fn skim_cmd() -> Command {
     for var in common::SANDBOX_REMOVED_VARS {
         cmd.env_remove(var);
     }
-    cmd.env("SKIM_CACHE_DIR", cache_dir_for_current_test());
+    let sandbox = cache_dir_for_current_test();
+    cmd.env("CLAUDE_CONFIG_DIR", sandbox.join("claude")); // no permission rules
+    cmd.env("SKIM_CACHE_DIR", sandbox);
     cmd.env("PATH", common::rewrite_stub_path());
     cmd
 }

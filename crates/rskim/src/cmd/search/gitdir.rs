@@ -328,7 +328,7 @@ fn walk_notice(path: &Path, walk: &Walk, rules: &RootRules, words: &RootWords) -
 ///
 /// This mirrors git's own resolution logic for `git rev-parse --git-dir`.
 /// A BARE repo has no `.git` entry, so this returns `None` for it.
-pub(super) fn resolve_git_dir(project_root: &Path) -> Option<PathBuf> {
+pub(in crate::cmd) fn resolve_git_dir(project_root: &Path) -> Option<PathBuf> {
     use std::io::Read as _;
 
     let dot_git = project_root.join(".git");
@@ -472,7 +472,7 @@ pub(super) fn resolve_repo_toplevel(project_root: &Path) -> Option<PathBuf> {
 ///
 /// A linked worktree's gitdir (e.g. `.git/worktrees/<name>/`) contains a
 /// `commondir` file pointing at the main repo's gitdir.
-pub(super) fn resolve_common_dir(git_dir: &Path) -> Option<PathBuf> {
+pub(in crate::cmd) fn resolve_common_dir(git_dir: &Path) -> Option<PathBuf> {
     use std::io::Read as _;
     let file = std::fs::File::open(git_dir.join("commondir")).ok()?;
     let mut buf = String::new();
