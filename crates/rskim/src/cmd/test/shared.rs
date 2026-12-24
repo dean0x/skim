@@ -19,7 +19,7 @@ use regex::Regex;
 
 use crate::cmd::execution::{
     ExitSource, OutputFormat, emit_hidden_warnings_if_due, emit_signal_notice_if_due,
-    exit_code_from_status, is_npm_header, raw_unless_failure_is_shown,
+    is_npm_header, passthrough_raw, raw_unless_failure_is_shown,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
@@ -71,8 +71,8 @@ pub(super) struct TestRunnerConfig<'a> {
     /// When `true`, fall back to `npx <program>` if the binary is not in PATH
     /// (appropriate for Node.js tools: vitest, jest, playwright, cypress).
     pub node_fallback: bool,
-    /// Extra environment variables to set when spawning the process. Pass `&[]`
-    /// if none are needed.
+    /// Extra environment variables for the process, but not with
+    /// `SKIM_PASSTHROUGH=1`. Pass `&[]` if none are needed.
     pub env_overrides: &'a [(&'a str, &'a str)],
     /// Set for a tool that writes its JSON report to a file for skim. `None` if the
     /// tool prints its report, or if the user chose where it goes.
@@ -130,13 +130,9 @@ where
     // Passthrough mode: bypass compression, run the raw command and forward output.
     if crate::cmd::is_passthrough_mode() {
         let piped = try_read_stdin(args)?;
-        return run_passthrough(
-            config.program,
-            args,
-            piped,
-            arg_prep.passthrough,
-            |arg_refs| spawn_runner_raw(config, arg_refs),
-        );
+        return run_passthrough(config.program, args, piped, arg_prep.passthrough, |args| {
+            spawn_runner(config, args, &[])
+        });
     }
 
     let start = Instant::now();
@@ -151,7 +147,8 @@ where
         let report_file = config.report_to_file.and_then(ReportFile::create);
         prepared.extend(report_file.iter().flat_map(ReportFile::flags));
         skim_added_a_flag = prepared.len() > (arg_prep.passthrough)(args).len();
-        let mut output = spawn_runner(config, &prepared)?;
+        let prepared: Vec<&str> = prepared.iter().map(String::as_str).collect();
+        let mut output = spawn_runner(config, &prepared, config.env_overrides)?;
         if let Some(file) = report_file {
             let read = file.take(&output.stdout);
             output.stdout = read.stdout;
@@ -343,41 +340,17 @@ pub(super) fn text_to_parse(output: &CommandOutput) -> String {
     }
 }
 
-/// Spawn the test runner for the normal (non-passthrough) path of
-/// [`run_test_runner`].
-fn spawn_runner(config: &TestRunnerConfig<'_>, args: &[String]) -> anyhow::Result<CommandOutput> {
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let runner = CommandRunner::new();
-    if config.node_fallback {
-        runner.run_with_node_fallback(config.program, &arg_refs)
-    } else if config.env_overrides.is_empty() {
-        runner.run(config.program, &arg_refs)
-    } else {
-        runner.run_with_env(config.program, &arg_refs, config.env_overrides)
-    }
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "failed to run {}: {e}\nHint: {}",
-            config.program,
-            config.install_hint
-        )
-    })
-}
-
-/// Spawn the test runner for the passthrough path, returning a [`CommandOutput`].
-///
-/// Does NOT combine or strip — passthrough forwards the raw process output.
-fn spawn_runner_raw(
+/// Start the test runner of `config` with `args` and `env`.
+fn spawn_runner(
     config: &TestRunnerConfig<'_>,
-    arg_refs: &[&str],
+    args: &[&str],
+    env: &[(&str, &str)],
 ) -> anyhow::Result<CommandOutput> {
     let runner = CommandRunner::new();
     if config.node_fallback {
-        runner.run_with_node_fallback(config.program, arg_refs)
-    } else if config.env_overrides.is_empty() {
-        runner.run(config.program, arg_refs)
+        runner.run_with_node_fallback(config.program, args, env)
     } else {
-        runner.run_with_env(config.program, arg_refs, config.env_overrides)
+        runner.run_with_env(config.program, args, env)
     }
     .map_err(|e| {
         anyhow::anyhow!(
@@ -478,7 +451,8 @@ pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> 
 ///
 /// Handles the two sub-cases of SKIM_PASSTHROUGH mode for test runners:
 /// 1. Piped stdin — print the raw content and return FAILURE (no exit code available).
-/// 2. Spawn mode — run the command via `run_cmd` and forward the combined output.
+/// 2. Spawn mode — run the typed command via `run_cmd` and forward each stream as it
+///    is, on its own descriptor.
 ///
 /// # Stdin path always returns FAILURE
 ///
@@ -490,8 +464,8 @@ pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> 
 ///
 /// `program` is the name for the notice about a signal.
 /// `piped` is the text of [`try_read_stdin`].
-/// `prepare_args` transforms the user args into the final argument list that
-/// `run_cmd` receives (e.g., adding `--reporter=json` or `--tb=short`).
+/// `prepare_args` gives the arguments of the typed command: it can put back the
+/// subcommand that the dispatcher took, and adds no flag.
 /// `run_cmd` receives the prepared args as `&[&str]` and returns a `CommandOutput`.
 pub(super) fn run_passthrough(
     program: &str,
@@ -512,12 +486,7 @@ pub(super) fn run_passthrough(
     let arg_refs: Vec<&str> = final_args.iter().map(String::as_str).collect();
     let output = run_cmd(&arg_refs)?;
     emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
-    if crate::cmd::execution::write_to_stdout(&crate::cmd::combine_output(&output))?
-        == crate::cmd::execution::StdoutStatus::PipeClosed
-    {
-        return Ok(crate::cmd::execution::pipe_closed_exit());
-    }
-    Ok(ExitCode::from(exit_code_from_status(output.exit_code)))
+    passthrough_raw(&output)
 }
 
 /// Extract failing test entries from plain-text runner output when JSON parsing

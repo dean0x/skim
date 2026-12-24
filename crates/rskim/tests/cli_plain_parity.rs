@@ -1624,6 +1624,47 @@ fn passthrough_without_a_path_starts_the_typed_command() {
     }
 }
 
+/// The test runners. `skim playwright` and `skim cypress` are the forms that the hook
+/// writes for `playwright test` and `cypress run`.
+#[test]
+fn passthrough_without_a_path_starts_the_typed_test_command() {
+    let script = "#!/bin/sh\nprintf 'args: %s\\n%s %s\\nno line end' \
+                  \"$*\" \"$CARGO_TERM_COLOR\" \"$DOTNET_CLI_UI_LANGUAGE\"\n\
+                  printf 'a warning' >&2\nexit 3\n";
+    // The settings of the user stay too.
+    let envs = [
+        PASSTHROUGH[0],
+        ("CARGO_TERM_COLOR", "always"),
+        ("DOTNET_CLI_UI_LANGUAGE", "de"),
+    ];
+    for (argv, typed) in [
+        (&["cargo", "test"][..], "test"),
+        (&["cargo", "nextest", "run"], "nextest run"),
+        (&["go", "test"], "test"),
+        (&["pytest"], ""),
+        (&["vitest", "run"], "run"),
+        (&["jest"], ""),
+        (&["playwright", "test"], "test"),
+        (&["cypress", "run"], "run"),
+        (&["dotnet", "test"], "test"),
+        (&["swift", "test"], "test"),
+    ] {
+        let tools = Tools::new();
+        common::write_stub_script(tools.0.path(), argv[0], script);
+        let stdout = format!("args: {typed}\nalways de\nno line end");
+        let expected = (stdout.as_str(), "a warning", 3);
+
+        let explicit = tools.skim_env(argv, &envs);
+        assert_eq!(outcome(&explicit), expected, "explicit: {argv:?}");
+        let wrapper = tools.wrapper(argv, &envs);
+        assert_eq!(outcome(&wrapper), expected, "wrapper: {argv:?}");
+        if matches!(argv[0], "playwright" | "cypress") {
+            let hook = tools.skim_env(&argv[..1], &envs);
+            assert_eq!(outcome(&hook), expected, "hook: {argv:?}");
+        }
+    }
+}
+
 /// A query does not wait for the end of a silent pipe.
 #[test]
 fn passthrough_with_a_silent_pipe_starts_the_typed_command() {

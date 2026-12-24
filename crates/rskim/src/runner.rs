@@ -264,17 +264,9 @@ impl CommandRunner {
     /// fallback is attempted (the caller has a specific binary in mind).
     ///
     /// Returns the original spawn error when all strategies are exhausted.
+    ///
+    /// `env_vars` goes to every candidate.
     pub(crate) fn run_with_node_fallback(
-        &self,
-        program: &str,
-        args: &[&str],
-    ) -> anyhow::Result<CommandOutput> {
-        self.run_with_env_node_fallback(program, args, &[])
-    }
-
-    /// Variant of [`run_with_node_fallback`] that also forwards environment
-    /// variable overrides to every candidate.
-    pub(crate) fn run_with_env_node_fallback(
         &self,
         program: &str,
         args: &[&str],
@@ -608,7 +600,7 @@ static PROGRAM_RESOLVES_CACHE: OnceLock<RwLock<HashMap<String, bool>>> = OnceLoc
 ///
 /// A `program` containing `/` is an explicit path and is stat'd directly rather
 /// than searched on `PATH`, mirroring
-/// [`CommandRunner::run_with_env_node_fallback`]'s rule ("the caller has a
+/// [`CommandRunner::run_with_node_fallback`]'s rule ("the caller has a
 /// specific binary in mind").  Like that rule, the check is `/` only, so a
 /// Windows `\`-separated path falls through to the `PATH` search; both sites
 /// share that limitation rather than diverging.  An empty `PATH` *element* means
@@ -798,7 +790,7 @@ pub(crate) fn local_node_bin(start: &std::path::Path, tool: NpxTool) -> bool {
 /// argument vector and the error text exist once. For a plain start the program
 /// and the arguments are the caller's. For a start requested with `--via-npx`
 /// the program is `npx` and the arguments are `--no-install <tool> <args…>`,
-/// the same shape as the last step of `CommandRunner::run_with_env_node_fallback`.
+/// the same shape as the last step of `CommandRunner::run_with_node_fallback`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Launch {
     /// The program to start.
@@ -1479,7 +1471,9 @@ mod tests {
     fn test_node_fallback_direct_success_no_fallback() {
         // `echo` is always in PATH — succeeds on the first attempt.
         let runner = CommandRunner::new();
-        let result = runner.run_with_node_fallback("echo", &["hello"]).unwrap();
+        let result = runner
+            .run_with_node_fallback("echo", &["hello"], &[])
+            .unwrap();
         assert_eq!(result.stdout.trim(), "hello");
         assert_eq!(result.exit_code, Some(0));
     }
@@ -1489,7 +1483,7 @@ mod tests {
         // Absolute path — no fallback should be tried (contains '/').
         let runner = CommandRunner::new();
         let err = runner
-            .run_with_node_fallback("/nonexistent-binary-1234", &[])
+            .run_with_node_fallback("/nonexistent-binary-1234", &[], &[])
             .unwrap_err();
         let msg = err.to_string();
         // Asserts Display format, not spawn detection — see is_spawn_error for control flow.
@@ -1504,7 +1498,7 @@ mod tests {
         // Relative path (contains '/') — no fallback.
         let runner = CommandRunner::new();
         let err = runner
-            .run_with_node_fallback("./nonexistent-binary-5678", &[])
+            .run_with_node_fallback("./nonexistent-binary-5678", &[], &[])
             .unwrap_err();
         let msg = err.to_string();
         // Asserts Display format, not spawn detection — see is_spawn_error for control flow.
@@ -1527,7 +1521,7 @@ mod tests {
         // Either outcome is acceptable — the key property is that the original
         // program (__skim_nonexistent_9999__) was never successfully executed.
         let runner = CommandRunner::new();
-        match runner.run_with_node_fallback("__skim_nonexistent_9999__", &[]) {
+        match runner.run_with_node_fallback("__skim_nonexistent_9999__", &[], &[]) {
             Err(e) => {
                 let msg = e.to_string();
                 // Asserts Display format, not spawn detection — see is_spawn_error for control flow.
@@ -1569,7 +1563,9 @@ mod tests {
         let result = std::panic::catch_unwind(|| {
             let runner = CommandRunner::new();
             // `fake-tool` is not in PATH, but ./node_modules/.bin/fake-tool exists
-            runner.run_with_node_fallback("fake-tool", &[]).unwrap()
+            runner
+                .run_with_node_fallback("fake-tool", &[], &[])
+                .unwrap()
         });
         std::env::set_current_dir(&original_dir).unwrap();
         let output = result.expect("test panicked");
@@ -1585,7 +1581,7 @@ mod tests {
         // original spawn error is returned as Err.
         // Either way, the unknown program must never succeed (exit code != 0).
         let runner = CommandRunner::new();
-        match runner.run_with_node_fallback("__skim_nonexistent_npx_test_8888__", &[]) {
+        match runner.run_with_node_fallback("__skim_nonexistent_npx_test_8888__", &[], &[]) {
             Err(e) => {
                 let msg = e.to_string();
                 // Asserts Display format, not spawn detection — see is_spawn_error for control flow.
@@ -1607,10 +1603,10 @@ mod tests {
     }
 
     // ========================================================================
-    // run_with_env_node_fallback: env forwarding tests
+    // run_with_node_fallback: env forwarding tests
     // ========================================================================
 
-    /// Verify that `run_with_env_node_fallback` forwards env overrides to the
+    /// Verify that `run_with_node_fallback` forwards env overrides to the
     /// spawned process on every fallback candidate. Uses `printenv` (always in
     /// PATH on Unix) with an injected variable to confirm forwarding.
     #[cfg(unix)]
@@ -1620,7 +1616,7 @@ mod tests {
         let env_overrides = &[("SKIM_TEST_ENV_FORWARD", "hello_from_skim")];
         // printenv KEY prints the value of KEY if set, exits 0; exits non-zero if unset.
         let result = runner
-            .run_with_env_node_fallback("printenv", &["SKIM_TEST_ENV_FORWARD"], env_overrides)
+            .run_with_node_fallback("printenv", &["SKIM_TEST_ENV_FORWARD"], env_overrides)
             .unwrap();
         assert_eq!(
             result.stdout.trim(),
@@ -1631,14 +1627,14 @@ mod tests {
     }
 
     /// Verify that original args are passed unchanged to the spawned process by
-    /// `run_with_env_node_fallback`. Uses `echo` (always in PATH on Unix) with
+    /// `run_with_node_fallback`. Uses `echo` (always in PATH on Unix) with
     /// specific arguments to confirm they appear verbatim in the output.
     #[cfg(unix)]
     #[test]
     fn test_node_fallback_args_preserved() {
         let runner = CommandRunner::new();
         let result = runner
-            .run_with_env_node_fallback("echo", &["arg_one", "arg_two", "arg_three"], &[])
+            .run_with_node_fallback("echo", &["arg_one", "arg_two", "arg_three"], &[])
             .unwrap();
         let out = result.stdout.trim();
         assert!(
@@ -1938,7 +1934,7 @@ mod tests {
         );
     }
 
-    /// The explicit-path rule, mirrored from `run_with_env_node_fallback`.
+    /// The explicit-path rule, mirrored from `run_with_node_fallback`.
     ///
     /// Three arms, and the third is the load-bearing one.  An ABSENT absolute
     /// path cannot distinguish the rule from its absence — `Path::join` with an
@@ -2244,7 +2240,7 @@ mod tests {
         assert_eq!(launch.via, None);
     }
 
-    /// The argv shape matches `run_with_env_node_fallback`: npx, `--no-install`,
+    /// The argv shape matches `run_with_node_fallback`: npx, `--no-install`,
     /// the tool, then the prepared arguments in order.
     #[cfg(unix)]
     #[test]

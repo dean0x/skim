@@ -1277,7 +1277,8 @@ where
 ///   By the time this branch runs the child has also already been reaped, so
 ///   there is no live producer left to stream from and no latency to recover.
 /// - **Stdin-fed passthrough** — `obtain_output` may have taken its bytes from
-///   stdin rather than a child, so there is nothing to spawn or stream.
+///   stdin rather than a child, so there is nothing to spawn or stream. The test
+///   runners do the same (`cmd/test/shared.rs::run_passthrough`).
 ///
 /// The `SKIM_PASSTHROUGH=1` escape hatch over a *spawned* child uses
 /// [`stream_passthrough_raw`] instead, which reproduces this byte contract
@@ -1286,7 +1287,7 @@ where
 /// The two-descriptor write itself lives in [`emit_raw_passthrough_split`], so
 /// the build family's passthrough arms share this exact spelling rather than
 /// carrying a second copy of it.
-fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
+pub(crate) fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
     let code = output.exit_code.unwrap_or(1);
     let (_, status) = emit_raw_passthrough_split(&output.stdout, &output.stderr)?;
     if status == StdoutStatus::PipeClosed {
@@ -1652,7 +1653,8 @@ type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 /// already mutated the copy this function receives).
 ///
 /// `typed` is the command as the user typed it, and `config.args` is the one with the
-/// arguments that skim added. With `SKIM_PASSTHROUGH=1` skim starts the typed one.
+/// arguments that skim added. With `SKIM_PASSTHROUGH=1` skim starts the typed one, in the
+/// environment of the user.
 /// `effect_of` is there if an added argument can have a [`FlagEffect`].
 ///
 /// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`], and whether the run
@@ -1701,7 +1703,11 @@ where
     // credential redaction).  SKIM_PASSTHROUGH=1 bypasses compression, not
     // non-negotiable safety properties.
     let passthrough = is_passthrough_mode() && !never_passthrough;
-    let args = if passthrough { typed } else { args };
+    let (args, env_overrides) = if passthrough {
+        (typed, &[][..])
+    } else {
+        (args, env_overrides)
+    };
     if passthrough && !stdin.reads_stdin() {
         // A1: when the handler pre-captured the user's literal command output,
         // emit those bytes instead of starting the command.

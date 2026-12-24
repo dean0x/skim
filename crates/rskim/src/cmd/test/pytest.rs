@@ -54,7 +54,7 @@ pub(crate) fn run(
             "pytest",
             args,
             try_read_stdin(args)?,
-            build_args,
+            <[String]>::to_vec,
             run_pytest,
         );
     }
