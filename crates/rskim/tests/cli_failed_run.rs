@@ -1726,8 +1726,18 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         .read()
         .replace(started, &format!("{passed}{started}"))
         .replace("Executed 2 tests", "Executed 62 tests");
+    let restored = "  Restored /path/to/MyProject.Tests.csproj (in 90 ms).\n".repeat(60);
+    let dotnet = File("test/dotnet_fail.txt").read();
+    let dotnet = format!("{restored}Results File: result.trx\n{dotnet}");
+    // The result file that only the text of dotnet names.
+    let result_file = "cat >result.trx <<'END'\n<TestRun><Results><UnitTestResult \
+         testName=\"MyProject.Tests.CalculatorTests.Add_TwoPositiveNumbers_ReturnsSum\" \
+         outcome=\"Failed\"><Output><ErrorInfo><Message>Assert.AreEqual failed.</Message>\
+         </ErrorInfo></Output></UnitTestResult></Results><ResultSummary>\
+         <Counters total=\"5\" passed=\"4\" failed=\"1\" /></ResultSummary></TestRun>\nEND";
     let cases: &[(&[&str], String, i32)] = &[
         (&["cargo", "test"], File("test/cargo_fail.json").read(), 101),
+        (&["dotnet", "test"], dotnet, 1),
         (&["go", "test", "-v", "./..."], go, 1),
         (&["pytest"], pytest, 1),
         (&["jest"], File("test/vitest_fail.json").read(), 1),
@@ -1780,7 +1790,8 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
     ];
     let mut faults = Vec::new();
     for (argv, report, exit) in cases {
-        let (code, stdout, stderr) = run_fake(argv, report, WARNING, &format!("exit {exit}"));
+        let end = format!("{result_file}\nexit {exit}");
+        let (code, stdout, stderr) = run_fake(argv, report, WARNING, &end);
         assert_eq!(code, Some(*exit), "{argv:?}");
         let warnings = stderr.matches(WARNING).count();
         if !FAILURE.is_match(&stdout) || stdout.contains(WARNING) || warnings != 1 {
