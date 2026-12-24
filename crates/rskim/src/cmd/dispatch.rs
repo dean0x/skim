@@ -449,7 +449,7 @@ pub(crate) fn spawn_status_to_code(status: std::io::Result<std::process::ExitSta
 ///   (avoids PF-003 — surfaces skim's own spawn failure rather than attributing
 ///   it to the tool).
 /// - Signal termination (code = `None`) → `ExitCode::FAILURE`
-/// - Otherwise → the child's actual exit code, clamped to `[0, 255]`
+/// - Otherwise → the child's exit code: 0 stays 0, any other is clamped to `[1, 255]`
 ///
 /// Diagnostics live here in the caller; the pure mapping is in
 /// [`spawn_status_to_code`], which is unit-tested independently.
@@ -520,9 +520,10 @@ pub(crate) fn run_inherited_passthrough(program: &str, args: &[String]) -> ExitC
 /// - **Bytes**: stdout verbatim with **no trailing-newline guard**, then stderr
 ///   verbatim only when non-empty — the same order and the same byte contract as
 ///   the buffered form.
-/// - **Exit code**: the child's own code, `unwrap_or(1)` on a signal kill,
-///   clamped to `[0, 255]`.  Note this is *not* the file family's disposition
-///   matrix: it maps a signal kill to `1`, which is deliberate here and unchanged.
+/// - **Exit code**: the child's own code, by `execution::exit_code_from_status`:
+///   1 on a signal kill, and only a real 0 is 0.  Note this is *not* the file
+///   family's disposition matrix: it maps a signal kill to `1`, which is
+///   deliberate here and unchanged.
 /// - **Spawn failure**: the identical [`crate::runner::RunnerError::SpawnFailed`]
 ///   error, so the `failed to execute '<program>': …` text and the resulting
 ///   exit code do not move.
@@ -2382,16 +2383,13 @@ mod tests {
         );
     }
 
-    /// `spawn_status_to_code` clamps exit codes to `[0, 255]` — exit 256 must
-    /// NOT wrap to 0 (which would mask failure as success).
+    /// `spawn_status_to_code` forwards the code of a real child.
     ///
-    /// We exercise this on Unix by spawning `sh -c 'exit N'` and verifying the
-    /// clamping in the pure helper using the actual `ExitStatus` the OS returns.
-    /// The clamp is the only thing to prove here; `run_inherited_passthrough`
-    /// delegates to this helper.
+    /// The rules for a signal, a negative code and a code above 255 are those of
+    /// `execution::exit_code_from_status`. Their tests are next to it.
     #[cfg(unix)]
     #[test]
-    fn test_spawn_status_to_code_clamps_large_exit_code() {
+    fn test_spawn_status_to_code_forwards_the_child_code() {
         // `sh -c 'exit 42'` → exit code 42 on all POSIX platforms.
         let status = std::process::Command::new("sh")
             .args(["-c", "exit 42"])

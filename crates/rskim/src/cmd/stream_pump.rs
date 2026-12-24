@@ -5,7 +5,7 @@
 //! | sink | byte contract |
 //! |---|---|
 //! | [`crate::cmd::file::passthrough_stream`] | the pure-passthrough file family (`grep`, `rg`, `find`, `ls`, `wc`, `df`, `du`, `ps`); reproduces `emit_raw_passthrough`'s trailing-newline guard |
-//! | `execution::stream_passthrough_raw` | the `SKIM_PASSTHROUGH=1` escape hatch, for **every** family; reproduces `passthrough_raw`'s byte-exact contract (no trailing-newline guard on either stream) |
+//! | `execution::stream_passthrough_raw` | the `SKIM_PASSTHROUGH=1` escape hatch, for **every** family, and `go test` with `-bench` or `-list`; reproduces `passthrough_raw`'s byte-exact contract (no trailing-newline guard on either stream) |
 //!
 //! They differ only in what they do *after* the stream ends — notices, the
 //! trailing-newline guard, analytics.  The part that is easy to get wrong — the

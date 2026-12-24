@@ -1266,7 +1266,9 @@ fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::from(exit_code_from_status(Some(code))))
 }
 
-/// Streaming form of [`passthrough_raw`] — the `SKIM_PASSTHROUGH=1` escape hatch.
+/// Streaming form of [`passthrough_raw`], for a run that skim does not compress:
+/// the `SKIM_PASSTHROUGH=1` escape hatch of every tool, and `skim go test` with
+/// `-bench` or `-list`.
 ///
 /// Spawns `program` and pumps its stdout straight through, byte for byte, with
 /// the same contract [`passthrough_raw`] renders: no trailing-newline guard on
@@ -2825,6 +2827,41 @@ mod tests {
             assert_eq!(own(report, true), report);
         }
         assert_eq!(own("[]\n", false), "[]\n");
+    }
+
+    // ========================================================================
+    // exit_code_from_status: only a real 0 is 0
+    // ========================================================================
+
+    #[test]
+    fn test_signal_kill_is_a_failure() {
+        // `exit_code` is `None` only on a Unix signal kill (runner.rs).
+        assert_eq!(exit_code_from_status(None), 1);
+    }
+
+    #[test]
+    fn test_child_codes_are_forwarded_verbatim() {
+        // 101 is a failed compile of cargo, and 2 is make without a makefile.
+        for code in [0, 1, 2, 101, 255] {
+            assert_eq!(i32::from(exit_code_from_status(Some(code))), code);
+        }
+    }
+
+    #[test]
+    fn test_negative_windows_status_never_reads_as_success() {
+        // On Windows a crash arrives as a negative NTSTATUS, for example
+        // STATUS_ACCESS_VIOLATION or STATUS_CONTROL_C_EXIT.
+        for status in [-1_073_741_819, -1_073_741_510, -1, i32::MIN] {
+            assert_eq!(exit_code_from_status(Some(status)), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn test_out_of_range_high_status_saturates_instead_of_wrapping() {
+        // A bare `as u8` turns 256 into 0.
+        for status in [256, i32::MAX] {
+            assert_eq!(exit_code_from_status(Some(status)), 255, "{status}");
+        }
     }
 
     // ========================================================================

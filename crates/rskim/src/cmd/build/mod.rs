@@ -537,53 +537,6 @@ mod tests {
     use super::*;
 
     // ------------------------------------------------------------------------
-    // exit_code_from_status — any non-zero child status stays non-zero
-    // ------------------------------------------------------------------------
-
-    #[test]
-    fn test_signal_kill_is_a_failure() {
-        // `exit_code` is `None` only on a Unix signal kill (runner.rs).
-        assert_eq!(exit_code_from_status(None), 1);
-    }
-
-    #[test]
-    fn test_zero_stays_zero() {
-        assert_eq!(exit_code_from_status(Some(0)), 0);
-    }
-
-    #[test]
-    fn test_child_codes_are_forwarded_verbatim() {
-        // cargo's 101 (compile failure) and make's 2 (no makefile) are the codes
-        // the widening exists to preserve.
-        assert_eq!(exit_code_from_status(Some(101)), 101);
-        assert_eq!(exit_code_from_status(Some(2)), 2);
-        assert_eq!(exit_code_from_status(Some(1)), 1);
-        assert_eq!(exit_code_from_status(Some(255)), 255);
-    }
-
-    #[test]
-    fn test_negative_windows_status_never_reads_as_success() {
-        // Windows `ExitStatus::code()` returns the raw process status, so an
-        // NTSTATUS crash arrives negative (STATUS_ACCESS_VIOLATION,
-        // STATUS_CONTROL_C_EXIT). `max(0)` and `clamp(0, 255)` each map those to
-        // 0 — a crashed child reported as a passing build.
-        for status in [-1_073_741_819, -1_073_741_510, -1, i32::MIN] {
-            let code = exit_code_from_status(Some(status));
-            assert_ne!(code, 0, "negative status must not exit 0");
-            assert_eq!(code, 1, "negative status must exit 1");
-        }
-    }
-
-    #[test]
-    fn test_out_of_range_high_status_saturates_instead_of_wrapping() {
-        // A bare `as u8` would turn 256 into 0 — the same inversion from the
-        // other end of the range.
-        assert_ne!(exit_code_from_status(Some(256)), 0);
-        assert_eq!(exit_code_from_status(Some(256)), 255);
-        assert_eq!(exit_code_from_status(Some(i32::MAX)), 255);
-    }
-
-    // ------------------------------------------------------------------------
     // summarised_diagnostics
     // ------------------------------------------------------------------------
 
