@@ -3,8 +3,10 @@
 //! Many tools write their warnings to stderr, and most parsers read stdout
 //! only. This module counts such warnings, so that no view hides one silently.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use regex::Regex;
 
 /// The first line of one warning: `warning: …`, `warning[E0133]: …`,
@@ -19,11 +21,29 @@ static RE_CARGO_WARNING_COUNT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^warning: .* generated \d+ warnings?\b").expect("valid regex"));
 
 /// Count the warnings in `raw` whose first line is not in `shown`.
+///
+/// One pass over `shown` finds all the lines, so the time does not grow with the
+/// product of the two sizes.
 pub(crate) fn hidden_warnings(raw: &str, shown: &str) -> usize {
-    raw.lines()
-        .filter(|line| RE_WARNING_LINE.is_match(line) && !RE_CARGO_WARNING_COUNT.is_match(line))
-        .filter(|line| !shown.contains(line.trim()))
-        .count()
+    let mut hidden: HashMap<&str, usize> = HashMap::new();
+    for line in raw.lines() {
+        if RE_WARNING_LINE.is_match(line) && !RE_CARGO_WARNING_COUNT.is_match(line) {
+            *hidden.entry(line.trim()).or_default() += 1;
+        }
+    }
+    for line in shown.lines() {
+        hidden.remove(line.trim());
+    }
+    if !hidden.is_empty() && !shown.is_empty() {
+        // The view can show a warning inside a longer line.
+        let lines: Vec<&str> = hidden.keys().copied().collect();
+        if let Ok(matcher) = AhoCorasick::new(&lines) {
+            for found in matcher.find_overlapping_iter(shown) {
+                hidden.remove(lines[found.pattern().as_usize()]);
+            }
+        }
+    }
+    hidden.values().sum()
 }
 
 /// The ADR-011 class-1 line for `count` hidden warnings of `program`.
@@ -63,6 +83,26 @@ mod tests {
     fn ignores_other_lines_and_warnings_that_the_view_shows() {
         assert_eq!(hidden_warnings("0 warnings\nwarnings: 3\nwarned\n", ""), 0);
         assert_eq!(hidden_warnings("  warning: x\n", "body\nwarning: x\n"), 0);
+    }
+
+    #[test]
+    fn a_warning_inside_a_longer_shown_line_is_not_hidden() {
+        let raw = "warning: x\nwarning: x and y\nwarning: z\nwarning: z\n";
+        let shown = "1. warning: x and y (2 times)\n";
+        assert_eq!(hidden_warnings(raw, shown), 2);
+    }
+
+    #[test]
+    fn many_warnings_in_a_long_view_need_no_quadratic_search() {
+        let raw: String = (0..40_000)
+            .map(|i| format!("warning: unused variable `value_{i:05}` in a long line\n"))
+            .collect();
+        let shown = raw.replace("warning: unused", "note: unused");
+        let start = std::time::Instant::now();
+        assert_eq!(hidden_warnings(&raw, &shown), 40_000);
+        assert_eq!(hidden_warnings(&raw, &raw), 0);
+        // A search of the whole view for each line takes minutes in a test build.
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]
