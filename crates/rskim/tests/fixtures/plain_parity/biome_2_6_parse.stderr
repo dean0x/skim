@@ -1,0 +1,58 @@
+src/a.ts:2:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Expected an identifier, an array pattern, or an object pattern but instead found '= 2'.
+  
+    1 │ export const ok = 1;
+  > 2 │ export const = 2;
+      │              ^^^
+    3 │ 
+  
+  i Expected an identifier, an array pattern, or an object pattern here.
+  
+    1 │ export const ok = 1;
+  > 2 │ export const = 2;
+      │              ^^^
+    3 │ 
+  
+
+src/a.ts:2:17 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `,` but instead found `;`
+  
+    1 │ export const ok = 1;
+  > 2 │ export const = 2;
+      │                 ^
+    3 │ 
+  
+  i Remove ;
+  
+
+src/a.ts:2:14 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Expected an identifier, an array pattern, or an object pattern but instead found '= 2'.
+  
+    1 │ export const ok = 1;
+  > 2 │ export const = 2;
+      │              ^^^
+    3 │ 
+  
+  i Expected an identifier, an array pattern, or an object pattern here.
+  
+    1 │ export const ok = 1;
+  > 2 │ export const = 2;
+      │              ^^^
+    3 │ 
+  
+
+src/a.ts format ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Code formatting aborted due to parsing errors. To format code with errors, enable the 'formatter.formatWithErrors' option.
+  
+
+Checked 1 file in 1657µs. No fixes applied.
+Found 4 errors.
+check ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Some errors were emitted while running checks.
+  
+

@@ -37,6 +37,10 @@ use crate::runner::CommandOutput;
 /// their answer is a report without a finding.
 const SILENT_WHEN_CLEAN: &[&str] = &["eslint", "golangci-lint"];
 
+/// The linters that say on stderr why a run without a finding failed. Their JSON
+/// report has only zeros then.
+const REASON_ON_STDERR: &[&str] = &["biome"];
+
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
 ///
@@ -54,6 +58,7 @@ fn run_linter(
     prepare_args(&mut prepared);
     let json_added = adds_json_format(args, &prepared);
     let silent_when_clean = json_added && SILENT_WHEN_CLEAN.contains(&config.program);
+    let reason_on_stderr = json_added && REASON_ON_STDERR.contains(&config.program);
     let config = ToolRunConfig {
         // The reader did not ask for this JSON, so it never replaces the summary.
         skip_net_savings_guard: config.skip_net_savings_guard || json_added,
@@ -61,15 +66,21 @@ fn run_linter(
     };
     let parse_run = |output: &CommandOutput, source| {
         let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
-        let parsed = parse(&parser_input(output)).map(|report| {
-            if may_be_silent && report.is_proven_clean() {
+        let parsed = parse(&parser_input(output));
+        let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
+        let parsed = parsed.map(|report| {
+            if may_be_silent && clean {
                 report.silent()
             } else {
                 report
             }
         });
         raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
-            own_failure_text(output, json_added)
+            if reason_on_stderr && clean && !output.stderr.trim().is_empty() {
+                String::new()
+            } else {
+                own_failure_text(output, json_added)
+            }
         })
     };
     run_tool_inner(config, args, ctx, prepare_args, parse_run, ToolRoute::Plain)
@@ -225,14 +236,19 @@ pub(crate) const UNKNOWN_RULE: &str = "(unknown)";
 /// only in the message, and `govet` of golangci-lint has many kinds of findings.
 const SHOWS_MESSAGES: &[&str] = &["golangci-lint", "mypy"];
 
-/// `lint/suspicious/noDoubleEquals`. The category `format` is not a finding: it also
-/// says that a file does not parse.
+/// `lint/suspicious/noDoubleEquals`, `assist/source/organizeImports`, and a
+/// suppression comment without an effect.
 static RE_BIOME_RULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:lint|assist)/[\w/]+$").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?:(?:lint|assist)/[\w/]+|suppressions/unused)$").unwrap());
 
 /// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`
 static RE_ESLINT_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:@?[\w.-]+/)*[\w-]+$").unwrap());
+
+/// `eslint(no-debugger)`, `eslint-plugin-react-hooks(exhaustive-deps)`. The number of a
+/// type error (`typescript(TS2322)`) does not tell the finding.
+static RE_OXLINT_CODE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^@?[\w./-]+\([a-z][a-z0-9/-]*\)$").unwrap());
 
 /// `Style/StringLiterals`, `RSpec/Rails/HttpStatus`
 static RE_RUBOCOP_COP: LazyLock<Regex> =
@@ -249,7 +265,13 @@ static RE_SWIFTLINT_RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0
 fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
     let rule = issue.rule.as_str();
     match tool {
-        "biome" => RE_BIOME_RULE.is_match(rule),
+        // Other diagnostics of `format` say that biome can not format the file.
+        "biome" => {
+            RE_BIOME_RULE.is_match(rule)
+                || rule == biome::FORMAT_CATEGORY
+                    && biome::NOT_FORMATTED.contains(&issue.message.as_str())
+        }
+        "oxlint" if RE_OXLINT_CODE.is_match(rule) => true,
         // An error about a rule (`Definition for rule 'x' was not found.`) has the
         // name of that rule too, and only its message holds the name in quotes.
         "eslint" | "oxlint" => {
@@ -284,6 +306,22 @@ pub(crate) fn group_report(tool: &str, issues: Vec<LintIssue>, reads_all: bool) 
         !issue.file.is_empty() && tells_the_finding
     });
     group_by_rule(tool, issues, shows_messages).complete_if(reads_all && explained)
+}
+
+/// The summary of issues from a report that the parser knows in full, or `None` if a
+/// summary can not tell each one: an issue without a file, a rule that does not tell
+/// the finding, or a rule with two severities, because a group shows only one.
+///
+/// It explains a failed run only if it has an error.
+pub(crate) fn summary_of_known_report(tool: &str, issues: Vec<LintIssue>) -> Option<LintResult> {
+    let mut severities: BTreeMap<&str, &LintSeverity> = BTreeMap::new();
+    let tells_each_issue = issues.iter().all(|issue| {
+        !issue.file.is_empty()
+            && rule_tells_the_finding(tool, issue)
+            && *severities.entry(&issue.rule).or_insert(&issue.severity) == &issue.severity
+    });
+    let explains_a_failure = issues.is_empty() || has_error(&issues);
+    tells_each_issue.then(|| group_issues(tool, issues).complete_if(explains_a_failure))
 }
 
 /// Whether an issue is an error. For most linters a warning is no cause of a
@@ -480,8 +518,16 @@ mod tests {
                 &[
                     "lint/suspicious/noDoubleEquals",
                     "assist/source/organizeImports",
+                    "suppressions/unused",
                 ],
-                &["parse", "format", "internalError/fs", "plugin"],
+                &[
+                    "parse",
+                    "format",
+                    "internalError/fs",
+                    "plugin",
+                    "check",
+                    "suppressions/parse",
+                ],
             ),
             (
                 "eslint",
@@ -493,7 +539,15 @@ mod tests {
                 ],
                 &["Parsing error:"],
             ),
-            ("oxlint", &["eqeqeq"], &["eslint(eqeqeq)"]),
+            (
+                "oxlint",
+                &[
+                    "eqeqeq",
+                    "eslint(eqeqeq)",
+                    "eslint-plugin-react-hooks(exhaustive-deps)",
+                ],
+                &["typescript(TS2322)", "eslint(eqeqeq): Expected ==="],
+            ),
             ("prettier", &["formatting"], &["other"]),
             ("rustfmt", &["formatting"], &["other"]),
             (
@@ -738,11 +792,14 @@ mod tests {
                 (known.replacen(part, unknown_part, 1), false),
             ] {
                 let output = crate::cmd::test_utils::make_output_full(&report, "", Some(1));
-                let (ParseResult::Full(result) | ParseResult::Degraded(result, _)) = parse(&output)
-                else {
-                    panic!("no summary for {report}");
+                let is_complete = match parse(&output) {
+                    ParseResult::Full(result) | ParseResult::Degraded(result, _) => {
+                        result.is_complete()
+                    }
+                    // The text of the tool shows, with each exit code.
+                    ParseResult::Passthrough(_) | ParseResult::RawPassthrough => false,
                 };
-                assert_eq!(result.is_complete(), complete, "{report}");
+                assert_eq!(is_complete, complete, "{report}");
             }
         }
     }

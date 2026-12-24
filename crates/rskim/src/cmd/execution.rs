@@ -1043,6 +1043,26 @@ pub(crate) fn adds_json_format(typed: &[String], prepared: &[String]) -> bool {
         .any(|arg| arg.contains("json") && !typed.contains(arg))
 }
 
+/// What biome says on stderr about its JSON reporter: 2.4.4, and 2.5.14 with 2.6.9. If
+/// skim added the reporter, the typed command does not print this line, and it tells
+/// nothing about the run.
+const JSON_REPORTER_NOTES: &[&str] = &[
+    "The --json option is unstable/experimental and its output might change between patches/minor releases.",
+    "The `json` and `json-pretty` reporters are experimental and may change in patch releases.",
+];
+
+/// The output without the lines of [`JSON_REPORTER_NOTES`]. Each other byte stays.
+fn without_json_reporter_notes(output: CommandOutput) -> CommandOutput {
+    let is_note =
+        |line: &str| JSON_REPORTER_NOTES.contains(&crate::output::strip_ansi_cow(line).trim());
+    let stderr = output
+        .stderr
+        .split_inclusive('\n')
+        .filter(|line| !is_note(line))
+        .collect();
+    CommandOutput { stderr, ..output }
+}
+
 /// Whether `value` is an object with no other field than `known`.
 ///
 /// A field that a parser does not know can hold the cause of a failure.
@@ -1596,7 +1616,7 @@ pub(crate) fn run_parsed_command_with_exit<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_fallback(config, parse, None)
+    run_parsed_command_with_fallback(config, parse, None, false)
 }
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
@@ -1610,10 +1630,13 @@ where
 /// not a static declaration about a handler: it is built from the runtime argv
 /// the user typed, which only the `run_tool` bridge has (`prepare_args` has
 /// already mutated the copy this function receives).
+///
+/// `json_added` says that skim added the argument that asks for JSON.
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
     parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     raw_fallback: Option<RawFallback<'_>>,
+    json_added: bool,
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
@@ -1686,6 +1709,12 @@ where
     if passthrough {
         return passthrough_raw(&output);
     }
+
+    let output = if json_added {
+        without_json_reporter_notes(output)
+    } else {
+        output
+    };
 
     // Unexpected failure (#317): the parser was never designed for this
     // output — compressing it would hide the very diagnostic the agent needs.
@@ -2481,6 +2510,7 @@ where
         },
         |output, source| (parse_fn(output, source), source.failed(|| false)),
         raw_fallback,
+        adds_json_format(args, &cmd_args),
     )
 }
 

@@ -1,0 +1,111 @@
+src/list.ts:3:28 lint/style/useTemplate  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i Template literals are preferred over string concatenation.
+  
+    1 │ export const total = (rows: any) => {
+    2 │ 	debugger;
+  > 3 │ 	return rows == null ? 0 : "n" + rows.length;
+      │ 	                          ^^^^^^^^^^^^^^^^^
+    4 │ };
+    5 │ 
+  
+  i Template literals are easier to read than a chain of + operators and quotes, and they avoid mistakes with spaces and escaped quotes.
+  
+  i Unsafe fix: Use a template literal.
+  
+    1 1 │   export const total = (rows: any) => {
+    2 2 │     debugger;
+    3   │ - → return·rows·==·null·?·0·:·"n"·+·rows.length;
+      3 │ + → return·rows·==·null·?·0·:·`n${rows.length}`;
+    4 4 │   };
+    5 5 │   
+  
+
+src/list.ts:1:29 lint/suspicious/noExplicitAny ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Unexpected any. Specify a different type.
+  
+  > 1 │ export const total = (rows: any) => {
+      │                             ^^^
+    2 │ 	debugger;
+    3 │ 	return rows == null ? 0 : "n" + rows.length;
+  
+  i any disables many type checking rules. Its use should be avoided.
+  
+  i Replace any with a specific type. If the type is not known, use unknown and narrow it before using the value.
+  
+
+src/app.ts:1:1 assist/source/organizeImports  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Sort these imports.
+  
+  > 1 │ import { z } from "./z";
+      │ ^^^^^^^^^^^^^^^^^^^^^^^^
+  > 2 │ import { a } from "./a";
+      │ ^^^^^^^^^^^^^^^^^^^^^^^^
+    3 │ 
+    4 │ export const pick = (n: number) => {
+  
+  i Safe fix: Organize imports and exports (Biome)
+  
+     1    │ - import·{·z·}·from·"./z";
+     2    │ - import·{·a·}·from·"./a";
+        1 │ + import·{·a·}·from·"./a";
+        2 │ + import·{·z·}·from·"./z";
+     3  3 │   
+     4  4 │   export const pick = (n: number) => {
+  
+
+src/app.ts:5:8 lint/suspicious/noDoubleEquals  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Using == may be unsafe if you are relying on type coercion.
+  
+    4 │ export const pick = (n: number) => {
+  > 5 │ 	if (n == 1) {
+      │ 	      ^^
+    6 │ 		return a;
+    7 │ 	}
+  
+  i == is only allowed when comparing against null.
+  
+  i Unsafe fix: Use === instead.
+  
+    5 │ → if·(n·===·1)·{
+      │           +     
+
+src/list.ts:2:2 lint/suspicious/noDebugger  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × This is an unexpected use of the debugger statement.
+  
+    1 │ export const total = (rows: any) => {
+  > 2 │ 	debugger;
+      │ 	^^^^^^^^^
+    3 │ 	return rows == null ? 0 : "n" + rows.length;
+    4 │ };
+  
+  i A debugger statement pauses the program when a debugger is open. It is meant for debugging only, and it should not be left in code that is shipped.
+  
+  i Unsafe fix: Remove debugger statement
+  
+    1 1 │   export const total = (rows: any) => {
+    2   │ - → debugger;
+    3 2 │     return rows == null ? 0 : "n" + rows.length;
+    4 3 │   };
+  
+
+src/name.ts format ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Formatter would have printed the following content:
+  
+    1 │ export·const·name·=·"x";
+      │                        +
+
+Checked 3 files in 1835µs. No fixes applied.
+Found 4 errors.
+Found 1 warning.
+Found 1 info.
+check ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Some errors were emitted while running checks.
+  
+

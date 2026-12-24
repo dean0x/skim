@@ -1175,3 +1175,239 @@ fn the_json_view_has_the_messages_next_to_the_places() {
         assert!(groups.contains(&group), "{}", run.stdout);
     }
 }
+
+// ============================================================================
+// biome and oxlint: the JSON report of the current versions
+// ============================================================================
+
+const BIOME_VIEW: &str = "biome 4 errors, 1 warnings\n \
+    assist/source/organizeImports (1 error):\n  src/app.ts:1\n \
+    format (1 error):\n  src/name.ts:0\n \
+    lint/style/useTemplate (1 info):\n  src/list.ts:3\n \
+    lint/suspicious/noDebugger (1 error):\n  src/list.ts:2\n \
+    lint/suspicious/noDoubleEquals (1 error):\n  src/app.ts:5\n \
+    lint/suspicious/noExplicitAny (1 warning):\n  src/list.ts:1\n";
+
+/// The report is a test snapshot in the oxlint repository at tag `oxlint_v1.94.0`:
+/// `apps/oxlint/src/snapshots/fixtures__cli__output_formatter_diagnostic_--format=json test.js@oxlint.snap`.
+const OXLINT_VIEW: &str = "oxlint 1 errors, 2 warnings\n \
+    eslint(no-debugger) (1 error):\n  test.js:5\n \
+    eslint(no-unused-vars) (2 warnings):\n  test.js:1\n  test.js:1\n";
+
+/// The line that biome prints only because skim asked for JSON is the first one here.
+fn without_first_line(text: &str) -> &str {
+    text.split_once('\n').unwrap().1
+}
+
+/// Recorded runs of biome 2.4.4 and 2.6.9 on the same files, and of oxlint.
+#[test]
+fn a_failed_run_of_biome_or_oxlint_gets_a_summary_with_file_line_and_rule() {
+    let biome = |version: &str| {
+        let [json, error] =
+            ["json", "json.stderr"].map(|kind| read(&format!("biome_{version}_fail.{kind}")));
+        assert!(error.lines().next().unwrap().contains("experimental"));
+        (json, error)
+    };
+    let (new, old) = (biome("2_6"), biome("2_4"));
+    let plain = ("", &*read("biome_2_6_fail.stderr"));
+    let check = without_first_line(&new.1);
+    assert_eq!(check, without_first_line(&old.1));
+    let oxlint = (read("oxlint_1_94_fail.json"), String::new());
+    let oxlint_plain = read("oxlint_1_94_fail.stdout");
+    for (argv, report, plain, view, error) in [
+        (["biome", "check", "src"], &new, plain, BIOME_VIEW, check),
+        (["biome", "lint", "src"], &new, plain, BIOME_VIEW, check),
+        (["biome", "check", "src"], &old, plain, BIOME_VIEW, check),
+        (
+            ["oxlint", "--threads=1", "test.js"],
+            &oxlint,
+            (&*oxlint_plain, ""),
+            OXLINT_VIEW,
+            "",
+        ),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], "*json*", (&report.0, &report.1), plain, 1);
+
+        let run = tools.skim(&argv);
+
+        assert_eq!(run.code, Some(1), "{argv:?}");
+        assert_eq!(run.stdout, view, "{argv:?}");
+        let hint = format!("[skim] compressed output (exit 1). {HINT}{error}");
+        assert_eq!(run.stderr, hint, "{argv:?}");
+        assert_not_longer(&run, &tools.plain(&argv));
+    }
+}
+
+/// A part of the report that skim does not know can hold the cause.
+#[test]
+fn a_failed_run_of_biome_or_oxlint_with_an_unknown_part_shows_the_whole_report() {
+    let biome = read("biome_2_6_fail.json");
+    let oxlint = read("oxlint_1_94_fail.json");
+    let mut cases = vec![("biome", read("biome_2_6_parse.json"))];
+    for (tool, report, part, unknown) in [
+        (
+            "biome",
+            &biome,
+            "\"command\"",
+            "\"crash\":\"m\",\"command\"",
+        ),
+        ("biome", &biome, "\"matches\"", "\"crashes\":1,\"matches\""),
+        (
+            "biome",
+            &biome,
+            "\"advices\"",
+            "\"cause\":\"m\",\"advices\"",
+        ),
+        ("oxlint", &oxlint, "\"help\"", "\"cause\": \"m\",\"help\""),
+        (
+            "oxlint",
+            &oxlint,
+            "\"number_of_files\"",
+            "\"crash\": \"m\",\"number_of_files\"",
+        ),
+    ] {
+        assert!(report.contains(part), "{tool}: {part}");
+        cases.push((tool, report.replacen(part, unknown, 1)));
+    }
+    for (tool, report) in cases {
+        let tools = Tools::new();
+        tools.stub(tool, "*json*", (&report, ""), ("", ""), 1);
+
+        let run = tools.skim(&[tool, if tool == "biome" { "check" } else { "src" }]);
+
+        assert_eq!(run.code, Some(1), "{tool}");
+        assert_eq!(run.all(), report, "{tool}");
+    }
+}
+
+/// biome says on stderr why it failed without a finding. Its report has only zeros.
+#[test]
+fn a_biome_run_without_files_shows_the_reason_and_no_report() {
+    let tools = Tools::new();
+    let (json, error) = (
+        read("biome_2_6_none.json"),
+        read("biome_2_6_none.json.stderr"),
+    );
+    let plain = read("biome_2_6_none.stderr");
+    tools.stub("biome", "*json*", (&json, &error), ("", &plain), 1);
+
+    let run = tools.skim(&["biome", "check", "src"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(error.contains("No files were processed"));
+    assert_eq!(
+        (run.stdout.as_str(), run.stderr.as_str()),
+        ("", without_first_line(&error))
+    );
+    assert_not_longer(&run, &tools.plain(&["biome", "check", "src"]));
+
+    // Without a reason on stderr the report shows.
+    let tools = Tools::new();
+    let note = error.lines().next().unwrap();
+    tools.stub("biome", "*json*", (&json, note), ("", ""), 1);
+    assert_eq!(tools.skim(&["biome", "check", "src"]).all(), json);
+}
+
+/// Recorded runs with exit code 0. A warning or a note is not a failure.
+#[test]
+fn a_biome_run_that_passes_shows_its_warnings_and_no_json() {
+    let report = |counts: &str, diagnostics: &str| {
+        format!(
+            r#"{{"summary":{{"changed":0,"unchanged":1,"matches":0,"duration":1692792,{counts},"skipped":0,"suggestedFixesSkipped":0,"diagnosticsNotPrinted":0,"scannerDuration":264500}},"diagnostics":[{diagnostics}],"command":"check"}}"#
+        )
+    };
+    let place = r#""location":{"path":"src/a.ts","start":{"line":2,"column":8},"end":{"line":2,"column":14}},"advices":[]}"#;
+    let warning = format!(
+        r#"{{"severity":"warning","message":"This variable unused is unused.","category":"lint/correctness/noUnusedVariables",{place}"#
+    );
+    let info = format!(
+        r#"{{"severity":"info","message":"Template literals are preferred over string concatenation.","category":"lint/style/useTemplate",{place}"#
+    );
+    let unused = format!(
+        r#"{{"severity":"warning","message":"Suppression comment has no effect. Remove the suppression or make sure you are suppressing the correct rule.","category":"suppressions/unused",{place}"#
+    );
+    let note = "The `json` and `json-pretty` reporters are experimental and may change in patch releases.\n";
+    let argv = &["biome", "check", "src"][..];
+    for (report, view) in [
+        (
+            report(r#""errors":0,"warnings":0,"infos":0"#, ""),
+            "biome OK 0 issues\n",
+        ),
+        (
+            report(r#""errors":0,"warnings":1,"infos":0"#, &warning),
+            "biome 0 errors, 1 warnings\n lint/correctness/noUnusedVariables (1 warning):\n  src/a.ts:2\n",
+        ),
+        (
+            report(r#""errors":0,"warnings":0,"infos":1"#, &info),
+            "biome 0 errors, 0 warnings\n lint/style/useTemplate (1 info):\n  src/a.ts:2\n",
+        ),
+        (
+            report(r#""errors":0,"warnings":1,"infos":0"#, &unused),
+            "biome 0 errors, 1 warnings\n suppressions/unused (1 warning):\n  src/a.ts:2\n",
+        ),
+    ] {
+        assert_shows(argv, (&report, note), (view, ""));
+    }
+
+    // biome skipped this file, and only the message tells why.
+    let too_large = report(
+        r#""errors":0,"warnings":1,"infos":0"#,
+        r#"{"severity":"warning","message":"The size of the file is 1.6 MiB, which exceeds the configured maximum of 1.0 MiB for this project.","category":"check","location":{"path":"src/a.ts","start":{"line":0,"column":0},"end":{"line":0,"column":0}},"advices":[]}"#,
+    );
+    let shown = format!("{too_large}\n");
+    assert_shows(argv, (&too_large, note), (&shown, ""));
+
+    let deprecated = "biome.json:1:14 deserialize  DEPRECATED  \u{2501}\u{2501}\n\n  \
+                      ! The property experimentalScannerIgnores is deprecated.\n  \n";
+    assert_shows(
+        argv,
+        (
+            &report(r#""errors":0,"warnings":0,"infos":0"#, ""),
+            &format!("{deprecated}\n{note}"),
+        ),
+        ("biome OK 0 issues\n", &not_shown("biome", "1 warning")),
+    );
+}
+
+#[test]
+fn an_oxlint_run_that_passes_shows_its_warnings_and_no_json() {
+    let report = |diagnostics: &str| {
+        format!(
+            "{{ \"diagnostics\": [{diagnostics}],\n              \"number_of_files\": 1,\n              \
+             \"number_of_rules\": null,\n              \"threads_count\": 1,\n              \
+             \"start_time\": 0.019\n            }}\n"
+        )
+    };
+    // oxlint 1.0 also has the empty lists `causes` and `related`.
+    let warning = r#"{"message": "Function 'foo' is declared but never used.","code": "eslint(no-unused-vars)","severity": "warning","causes": [],"url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-unused-vars.html","help": "Consider removing this declaration.","filename": "test.js","labels": [{"label": "'foo' is declared here","span": {"offset": 9,"length": 3,"line": 1,"column": 10}}],"related": []}"#;
+    // This finding has no rule.
+    let unused = r#"{"message": "Unused eslint-disable directive (no problems were reported).","severity": "warning","filename": "disable-directive.js","labels": [{"span": {"offset": 231,"length": 39,"line": 9,"column": 1}}]}"#;
+    let no_rule = report(unused);
+    for (report, view) in [
+        (report(""), "oxlint OK 0 issues\n"),
+        (
+            report(warning),
+            "oxlint 0 errors, 1 warnings\n eslint(no-unused-vars) (1 warning):\n  test.js:1\n",
+        ),
+        (no_rule.clone(), no_rule.as_str()),
+    ] {
+        assert_shows(&["oxlint", "test.js"], (&report, ""), (view, ""));
+    }
+}
+
+/// The caller asked for JSON, so the line of biome about it stays.
+#[test]
+fn the_note_about_the_json_reporter_stays_for_a_caller_who_asked_for_json() {
+    let tools = Tools::new();
+    let (json, error) = (
+        read("biome_2_6_fail.json"),
+        read("biome_2_6_fail.json.stderr"),
+    );
+    tools.stub("biome", "*json*", (&json, &error), ("", ""), 1);
+
+    let run = tools.skim(&["biome", "check", "--reporter=json", "src"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stderr.ends_with(&error), "{}", run.stderr);
+}

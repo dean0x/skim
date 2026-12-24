@@ -16,13 +16,14 @@ use regex::{Captures, Regex};
 /// The first line of one warning, with its text and, if it has one, its place
 /// (`a.c:1`): `warning: …`, `warning[E0133]: …`, `WARN …`, `[warn] …`,
 /// `npm warn …`, a name or a compiler location followed by `: warning: …`, the
-/// Node form `(node:4711) [CODE] NameWarning: …`, or a log line of `key=value`
-/// fields with `level=warning`.
+/// Node form `(node:4711) [CODE] NameWarning: …`, the biome form `  ! …`, or a log
+/// line of `key=value` fields with `level=warning`.
 static RE_WARNING_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?:\s*(?:npm )?\[?warn(?:ing)?\b[\]:\[ ](?:\S*\]:)?",
         r"|(?:(?P<place>\S+?:\d+)(?::\d+)?|\S+): warning\b:?",
         r"|\(node:\d+\) (?:\[[^\]]*\] )?\w*warning(?::|$)",
+        r"|  [!⚠] ",
         r#"|\s*(?:\w+=(?:"(?:\\.|[^"\\])*"|[^\s"]*) )*level=warn(?:ing)?(?: msg="?| |$))"#,
         r#"\s*(?P<text>.*?)"?\s*$"#,
     ))
@@ -119,6 +120,8 @@ mod tests {
             "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.",
             "(node:4711) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.",
             "(node:4711) Warning: old",
+            "  ! The property experimentalScannerIgnores is deprecated.",
+            "  ⚠ The property experimentalScannerIgnores is deprecated.",
         ] {
             assert_eq!(hidden_warnings(line, "pass: 1"), 1, "{line}");
         }
@@ -138,6 +141,9 @@ mod tests {
             "(node:4711) the old Warning: x",
             "(Use `node --trace-warnings ...` to show where the warning was created)",
             "a.js (node:4711) Warning: x",
+            "  i The configuration schema version does not match the CLI version 2.6.9",
+            "  × Found an unknown key `nope`.",
+            "    ! x",
         ] {
             assert_eq!(hidden_warnings(line, ""), 0, "{line}");
         }

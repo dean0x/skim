@@ -3,13 +3,14 @@
 //! Executes `oxlint` and parses the output into a structured `LintResult`.
 //!
 //! Three tiers:
-//! - **Tier 1 (Full)**: JSON array parsing (`--format=json`, ESLint-compatible schema)
+//! - **Tier 1 (Full)**: JSON (`--format=json`): an object, or the array that ESLint gives
 //! - **Tier 2 (Degraded)**: Regex on fancy text output (Rust-style `╭─[file:line:col]`)
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
@@ -17,7 +18,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
+use super::{
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error,
+    summary_of_known_report,
+};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::knows_fields;
@@ -55,16 +59,18 @@ pub(crate) fn run(
     run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
-/// Inject `--format=json` if no `--format` flag is present.
+/// Inject `--format=json` if no `--format` or `-f` flag is present.
 fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--format"]) {
+    if !user_has_flag(cmd_args, &["--format", "-f"]) {
         crate::cmd::inject_flag_before_separator(cmd_args, "--format=json");
     }
 }
 
 /// Three-tier parse function for oxlint output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    if let Some(result) = try_parse_json(&output.stdout) {
+    if let Some(result) =
+        try_parse_json(&output.stdout).or_else(|| try_parse_report(&output.stdout))
+    {
         return ParseResult::Full(result);
     }
 
@@ -78,6 +84,77 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     }
 
     ParseResult::Passthrough(combined.into_owned())
+}
+
+/// The fields of a diagnostic in a JSON report. `causes` and `related` can hold other
+/// diagnostics.
+const DIAGNOSTIC_FIELDS: &[&str] = &[
+    "message", "code", "severity", "causes", "url", "help", "note", "filename", "labels", "related",
+];
+
+/// Tier 1: read the JSON report of oxlint 1, or `None` if a part of it is not known.
+///
+/// ```json
+/// { "diagnostics": [{"message": "...","code": "eslint(no-debugger)","severity": "error",
+///   "url": ".../eslint/no-debugger.html","filename": "a.js",
+///   "labels": [{"span": {"offset": 38,"length": 9,"line": 5,"column": 1}}]}],
+///   "number_of_files": 1, "number_of_rules": 2, "threads_count": 1, "start_time": 0.01 }
+/// ```
+fn try_parse_report(stdout: &str) -> Option<LintResult> {
+    let report: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let fields = [
+        "diagnostics",
+        "number_of_files",
+        "number_of_rules",
+        "threads_count",
+        "start_time",
+    ];
+    if !knows_fields(&report, &fields) {
+        return None;
+    }
+    let issues = report
+        .get("diagnostics")?
+        .as_array()?
+        .iter()
+        .map(read_diagnostic)
+        .collect::<Option<Vec<_>>>()?;
+    summary_of_known_report("oxlint", issues)
+}
+
+/// Read one diagnostic of a JSON report, or `None` if a part of it is not known.
+///
+/// The page of the rule in `url` proves that `code` names a rule: an error of the type
+/// checker has a code of the same form (`typescript(tsconfig-error)`) and no page.
+/// The first label is the place that the one-line formats of oxlint show.
+fn read_diagnostic(diagnostic: &Value) -> Option<LintIssue> {
+    let text = |field| diagnostic.get(field).and_then(Value::as_str);
+    let is_empty = |field| {
+        diagnostic
+            .get(field)
+            .is_none_or(|list| list.as_array().is_some_and(Vec::is_empty))
+    };
+    if !knows_fields(diagnostic, DIAGNOSTIC_FIELDS) || !is_empty("causes") || !is_empty("related") {
+        return None;
+    }
+    let severity = match text("severity")? {
+        "error" => LintSeverity::Error,
+        "warning" => LintSeverity::Warning,
+        "advice" => LintSeverity::Info,
+        _ => return None,
+    };
+    let code = text("code")?;
+    let (_, rule) = code.strip_suffix(')')?.split_once('(')?;
+    if !text("url")?.ends_with(&format!("/{rule}.html")) {
+        return None;
+    }
+    let line = diagnostic.pointer("/labels/0/span/line")?.as_u64()?;
+    Some(LintIssue {
+        file: text("filename")?.to_string(),
+        line: u32::try_from(line).ok().filter(|line| *line > 0)?,
+        rule: code.to_string(),
+        message: text("message")?.to_string(),
+        severity,
+    })
 }
 
 /// Tier 1: parse oxlint JSON output (ESLint-compatible schema).
@@ -208,6 +285,7 @@ mod tests {
 
     use crate::cmd::lint::load_lint_fixture as load_fixture;
     use crate::cmd::test_utils::make_output_full;
+    use crate::output::canonical::ReportsFailure;
 
     /// oxlint_fail.json: generated from oxlint v0.3.0 on 2026-04-15.
     /// Contains 3 messages: 1 error (no-unused-vars) + 1 warning (eqeqeq) in app.ts,
@@ -301,6 +379,65 @@ mod tests {
         assert!(result.is_some());
         let result = result.unwrap();
         assert_eq!(result.groups[0].locations[0], "src/my file.ts:5");
+    }
+
+    #[test]
+    fn a_format_that_the_caller_typed_stays_alone() {
+        let args =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        for typed in [&["-f", "json", "src"][..], &["--format=json", "src"]] {
+            let mut prepared = args(typed);
+            prepare_args(&mut prepared);
+            assert_eq!(prepared, args(typed));
+        }
+    }
+
+    /// A snapshot of the oxlint repository at tag `oxlint_v1.94.0`.
+    const REPORT: &str = include_str!("../../../tests/fixtures/plain_parity/oxlint_1_94_fail.json");
+
+    #[test]
+    fn a_report_with_a_part_that_a_summary_can_not_tell_gives_the_text_of_oxlint() {
+        assert!(try_parse_report(REPORT).unwrap().is_complete());
+        let code = "\"code\": \"eslint(no-debugger)\"";
+        let severity = "\"severity\": \"error\"";
+        let line = "\"line\": 5";
+        for (part, changed) in [
+            (code, "\"code\": \"typescript(tsconfig-error)\""),
+            (code, "\"code\": \"typescript(TS2322)\""),
+            (code, "\"code\": null"),
+            ("\"url\"", "\"note\""),
+            (severity, "\"severity\": \"notice\""),
+            (severity, "\"severity\": \"error\",\"causes\": [\"m\"]"),
+            (severity, "\"severity\": \"error\",\"related\": [{}]"),
+            ("\"filename\": \"test.js\"", "\"filename\": \"\""),
+            (line, "\"line\": null"),
+            (line, "\"line\": 0"),
+            // One rule with two severities.
+            (
+                "\"code\": \"eslint(no-unused-vars)\",\"severity\": \"warning\"",
+                "\"code\": \"eslint(no-unused-vars)\",\"severity\": \"error\"",
+            ),
+        ] {
+            assert!(REPORT.contains(part), "{part}");
+            let report = REPORT.replacen(part, changed, 1);
+            for code in [Some(0), Some(1), None] {
+                let result = parse_impl(&make_output_full(&report, "", code));
+                assert!(result.is_passthrough(), "{changed}");
+                assert_eq!(result.content(), report);
+            }
+        }
+    }
+
+    /// The snapshot of a file that does not parse, from the same tag.
+    #[test]
+    fn a_file_that_does_not_parse_gives_the_text_of_oxlint() {
+        let report = r#"{ "diagnostics": [{"message": "Expected `;` but found `:`","severity": "error","filename": "parser-error.js","labels": [{"label": "`;` expected","span": {"offset": 53,"length": 1,"line": 3,"column": 9}}]}],
+              "number_of_files": 1,
+              "number_of_rules": 2,
+              "threads_count": 1,
+              "start_time": 0.019
+            }"#;
+        assert!(parse_impl(&make_output_full(report, "", Some(1))).is_passthrough());
     }
 
     #[test]

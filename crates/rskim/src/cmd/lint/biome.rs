@@ -22,6 +22,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
@@ -29,7 +30,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
+use super::{combine_stdout_stderr, group_issues, summary_of_known_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 use crate::cmd::execution::knows_fields;
@@ -60,6 +61,31 @@ static RE_BIOME_FORMAT_SUMMARY: LazyLock<Regex> =
 
 static RE_BIOME_FORMAT_SUCCESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Formatted (\d+) files?").unwrap());
+
+/// The category of each diagnostic of the formatter.
+pub(super) const FORMAT_CATEGORY: &str = "format";
+
+/// What biome says of a file that is not formatted: `check`, and `ci`. It is a finding
+/// about the whole file, so biome gives no line.
+pub(super) const NOT_FORMATTED: &[&str] = &[
+    "Formatter would have printed the following content:",
+    "File content differs from formatting output",
+];
+
+/// The fields of `summary` in a JSON report.
+const SUMMARY_FIELDS: &[&str] = &[
+    "changed",
+    "unchanged",
+    "matches",
+    "duration",
+    "scannerDuration",
+    "errors",
+    "warnings",
+    "infos",
+    "skipped",
+    "suggestedFixesSkipped",
+    "diagnosticsNotPrinted",
+];
 
 /// Returns true when the first user arg is `"format"`.
 fn is_format_mode(args: &[String]) -> bool {
@@ -150,11 +176,14 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
 
 /// Three-tier parse for `biome check` / `biome lint` output.
 pub(crate) fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    if let Some(result) = try_parse_json(&output.stdout) {
-        return ParseResult::Full(result);
-    }
-
     let combined = combine_stdout_stderr(output);
+
+    if let Ok(report) = serde_json::from_str(output.stdout.trim()) {
+        return match parse_report(&report) {
+            Some(result) => ParseResult::Full(result),
+            None => ParseResult::Passthrough(combined.into_owned()),
+        };
+    }
 
     if let Some(result) = try_parse_text_regex(&combined) {
         return ParseResult::Degraded(
@@ -210,75 +239,101 @@ fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     ParseResult::Passthrough(combined.into_owned())
 }
 
-/// Tier 1 (check/lint): parse biome JSON diagnostics.
+/// Tier 1 (check/lint): read a JSON report, or `None` if a part of it is not known.
 ///
-/// `biome check --reporter=json` produces:
+/// biome 2.4 and later, `biome check --reporter=json`:
 /// ```json
-/// {"diagnostics":[{"category":"lint/...", "severity":"error", "description":"...",
-///   "location":{"file":"...","span":{"start":{"line":N,"column":N}}}}]}
+/// {"summary":{"errors":1,"warnings":0,"infos":0,"diagnosticsNotPrinted":0},"diagnostics":[
+///   {"severity":"error","message":"...","category":"lint/...","location":{"path":"a.ts",
+///    "start":{"line":2,"column":9},"end":{"line":2,"column":11}},"advices":[]}],"command":"check"}
 /// ```
-fn try_parse_json(stdout: &str) -> Option<LintResult> {
-    let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
-    let obj = value.as_object()?;
-
-    // Must have "diagnostics" key; null is treated as empty array
-    let diag_val = obj.get("diagnostics")?;
-    let diag_arr: &[serde_json::Value] = match diag_val {
-        serde_json::Value::Null => &[],
-        serde_json::Value::Array(arr) => arr.as_slice(),
+///
+/// The older form has `description` for `message`, and the location
+/// `{"file":"...","span":{"start":{"line":N,"column":N}}}`.
+fn parse_report(report: &Value) -> Option<LintResult> {
+    let diagnostics = match report.get("diagnostics")? {
+        Value::Null => &[],
+        Value::Array(diagnostics) => diagnostics.as_slice(),
         _ => return None,
     };
-
-    let mut issues: Vec<LintIssue> = Vec::new();
-
-    for entry in diag_arr {
-        let category = entry
-            .get("category")
-            .and_then(|v| v.as_str())
-            .unwrap_or(UNKNOWN_RULE);
-        let description = entry
-            .get("description")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let severity_str = entry.get("severity").and_then(|v| v.as_str()).unwrap_or("");
-
-        let severity = match severity_str {
-            "error" | "fatal" => LintSeverity::Error,
-            "warning" => LintSeverity::Warning,
-            _ => LintSeverity::Info,
-        };
-
-        let location = entry.get("location");
-        let file = location
-            .and_then(|l| l.get("file"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let line = location
-            .and_then(|l| l.get("span"))
-            .and_then(|s| s.get("start"))
-            .and_then(|s| s.get("line"))
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(0);
-
-        issues.push(LintIssue {
-            file,
-            line,
-            rule: category.to_string(),
-            message: description.to_string(),
-            severity,
-        });
+    let issues = diagnostics
+        .iter()
+        .map(read_diagnostic)
+        .collect::<Option<Vec<_>>>()?;
+    let known = knows_fields(report, &["summary", "diagnostics", "command"])
+        && report
+            .get("summary")
+            .is_none_or(|summary| counts_agree(summary, &issues));
+    if !known {
+        return None;
     }
+    summary_of_known_report("biome", issues)
+}
 
-    // Biome prints at most 20 diagnostics by default.
-    let not_printed = value
-        .pointer("/summary/diagnosticsNotPrinted")
-        .and_then(serde_json::Value::as_u64);
-    let reads_all = knows_fields(&value, &["summary", "diagnostics", "command"])
-        && not_printed.unwrap_or(0) == 0
-        && has_error(&issues);
-    Some(group_report("biome", issues, reads_all))
+/// Whether each count of the report is the number of issues that the parser read, and
+/// the report leaves out no diagnostic and no file.
+fn counts_agree(summary: &Value, issues: &[LintIssue]) -> bool {
+    let read = |severity| {
+        issues
+            .iter()
+            .filter(|issue| issue.severity == severity)
+            .count()
+    };
+    let expected = [
+        ("errors", read(LintSeverity::Error)),
+        ("warnings", read(LintSeverity::Warning)),
+        ("infos", read(LintSeverity::Info)),
+        ("skipped", 0),
+        ("diagnosticsNotPrinted", 0),
+    ];
+    knows_fields(summary, SUMMARY_FIELDS)
+        && expected.iter().all(|(field, count)| {
+            summary
+                .get(field)
+                .is_none_or(|value| value.as_u64() == Some(*count as u64))
+        })
+}
+
+/// Read one diagnostic of a JSON report, or `None` if a part of it is not known.
+fn read_diagnostic(diagnostic: &Value) -> Option<LintIssue> {
+    let text = |field| diagnostic.get(field).and_then(Value::as_str);
+    let severity = match text("severity")? {
+        "error" | "fatal" => LintSeverity::Error,
+        "warning" => LintSeverity::Warning,
+        "info" | "information" | "hint" => LintSeverity::Info,
+        _ => return None,
+    };
+    let rule = text("category")?;
+    let location = diagnostic.get("location")?;
+    let current = location.get("path").is_some();
+    if current {
+        let fields = ["severity", "message", "category", "location", "advices"];
+        if !knows_fields(diagnostic, &fields) || !knows_fields(location, &["path", "start", "end"])
+        {
+            return None;
+        }
+    }
+    let (file, place, message) = if current {
+        (location.get("path"), Some(location), text("message")?)
+    } else {
+        let message = text("description").unwrap_or_default();
+        (location.get("file"), location.get("span"), message)
+    };
+    let line = place
+        .and_then(|place| place.pointer("/start/line")?.as_u64())
+        .and_then(|line| u32::try_from(line).ok())
+        .unwrap_or(0);
+    // Line 0 is no place in the file.
+    if current && line == 0 && rule != FORMAT_CATEGORY {
+        return None;
+    }
+    Some(LintIssue {
+        file: file?.as_str()?.to_string(),
+        line,
+        rule: rule.to_string(),
+        message: message.to_string(),
+        severity,
+    })
 }
 
 /// Tier 2 (check/lint): regex on biome text output.
@@ -388,12 +443,84 @@ mod tests {
 
     use crate::cmd::lint::load_lint_fixture as load_fixture;
     use crate::cmd::test_utils::{make_output, make_output_full};
+    use crate::output::canonical::ReportsFailure;
+
+    /// Recorded from biome 2.6.9.
+    const REPORT: &str = include_str!("../../../tests/fixtures/plain_parity/biome_2_6_fail.json");
+
+    fn read_report(text: &str) -> Option<LintResult> {
+        parse_report(&serde_json::from_str(text).unwrap())
+    }
+
+    /// Each finding of the recorded report, and the same report with one part changed.
+    #[test]
+    fn a_report_with_a_part_that_a_summary_can_not_tell_gives_the_text_of_biome() {
+        assert!(read_report(REPORT).unwrap().is_complete());
+        let equals = "\"category\":\"lint/suspicious/noDoubleEquals\"";
+        let place = "\"path\":\"src/app.ts\",\"start\":{\"line\":5,\"column\":8}";
+        let any = "\"warning\",\"message\":\"Unexpected any";
+        for (part, changed) in [
+            ("\"errors\":4", "\"errors\":5"),
+            ("\"errors\":4", "\"errors\":\"4\""),
+            ("\"warnings\":1", "\"warnings\":0"),
+            ("\"infos\":1", "\"infos\":2"),
+            ("\"skipped\":0", "\"skipped\":1"),
+            ("\"diagnosticsNotPrinted\":0", "\"diagnosticsNotPrinted\":1"),
+            // A severity that skim does not know, an error as a warning, and one rule
+            // with two severities.
+            (any, "\"notice\",\"message\":\"Unexpected any"),
+            (any, "\"error\",\"message\":\"Unexpected any"),
+            (
+                "lint/suspicious/noExplicitAny",
+                "lint/suspicious/noDebugger",
+            ),
+            (equals, "\"category\":\"parse\""),
+            (equals, "\"category\":\"plugin\""),
+            (equals, "\"category\":\"internalError/io\""),
+            (equals, "\"category\":\"fs/cantRead\""),
+            (equals, "\"category\":null"),
+            (
+                "Formatter would have printed the following content:",
+                "Code formatting aborted due to parsing errors.",
+            ),
+            (
+                place,
+                "\"path\":\"src/app.ts\",\"start\":{\"line\":0,\"column\":0}",
+            ),
+            (place, "\"path\":\"src/app.ts\",\"start\":{\"column\":8}"),
+            (place, "\"path\":\"\",\"start\":{\"line\":5,\"column\":8}"),
+            // biome 2.3 gives the file and the byte offsets of the text.
+            (place, "\"path\":{\"file\":\"src/app.ts\"},\"span\":[90,92]"),
+        ] {
+            assert!(REPORT.contains(part), "{part}");
+            let report = REPORT.replacen(part, changed, 1);
+            for code in [Some(0), Some(1), None] {
+                let result = parse_check_impl(&make_output_full(&report, "", code));
+                assert!(result.is_passthrough(), "{changed}");
+                assert_eq!(result.content(), report);
+            }
+        }
+    }
+
+    /// biome 2.6.9 gives this message for `biome ci`.
+    #[test]
+    fn a_file_that_is_not_formatted_is_a_finding_of_check_and_ci() {
+        let [check, ci] = NOT_FORMATTED else {
+            panic!("a message without a recorded run");
+        };
+        let report = REPORT.replacen(check, ci, 1);
+        assert_ne!(report, REPORT);
+        assert_eq!(
+            read_report(&report).unwrap().as_ref(),
+            read_report(REPORT).unwrap().as_ref()
+        );
+    }
 
     /// biome_check_fail.json: generated from biome v1.7.0 on 2026-04-15.
     #[test]
     fn test_tier1_json_fail() {
         let input = load_fixture("biome_check_fail.json");
-        let result = try_parse_json(&input);
+        let result = read_report(&input);
         assert!(result.is_some(), "Expected Tier 1 JSON parse to succeed");
         let result = result.unwrap();
         assert_eq!(result.errors, 1, "Expected 1 error");
@@ -403,7 +530,7 @@ mod tests {
     #[test]
     fn test_tier1_json_empty_diagnostics() {
         let input = r#"{"diagnostics":[]}"#;
-        let result = try_parse_json(input);
+        let result = read_report(input);
         assert!(result.is_some());
         let result = result.unwrap();
         assert_eq!(result.errors, 0);
@@ -414,7 +541,7 @@ mod tests {
     #[test]
     fn test_tier1_json_null_diagnostics() {
         let input = r#"{"diagnostics":null}"#;
-        let result = try_parse_json(input);
+        let result = read_report(input);
         assert!(result.is_some());
         let result = result.unwrap();
         assert_eq!(result.errors, 0);
