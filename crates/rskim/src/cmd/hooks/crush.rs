@@ -2,8 +2,6 @@
 //!
 //! Crush uses PreToolUse hooks with a Claude Code-compatible format.
 //! Config: `.crush/crush.json`
-//! Input: `{ "tool_input": { "command": "..." } }`
-//! Response: `{ "updated_input": { "command": "..." } }`
 
 use super::{HookInput, HookProtocol, HookSupport};
 use crate::cmd::session::AgentKind;
@@ -25,18 +23,6 @@ impl HookProtocol for CrushHook {
 
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
-    }
-
-    fn format_response(
-        &self,
-        _tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value {
-        // No `decision`: Crush then applies the changed input and still asks as
-        // usual (since v0.63.0, the first version with hooks).
-        serde_json::json!({
-            "updated_input": { "command": rewritten_command }
-        })
     }
 
     fn registers_hook(&self) -> bool {
@@ -106,29 +92,6 @@ mod tests {
             }
         });
         assert!(hook().parse_input(&json).is_none());
-    }
-
-    #[test]
-    fn test_crush_asks_as_usual_for_a_changed_command() {
-        let inputs = [
-            None,
-            Some(serde_json::json!({ "command": "cargo test", "decision": "allow" })),
-        ];
-        for tool_input in &inputs {
-            for command in ["skim cargo test", "skim env", "skim curl https://e.com"] {
-                assert_eq!(
-                    hook().format_response(tool_input.as_ref(), command),
-                    serde_json::json!({ "updated_input": { "command": command } })
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_crush_format_response_no_permission_decision() {
-        // Crush must not emit Claude Code's permissionDecision field
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(response.get("permissionDecision").is_none());
     }
 
     #[test]

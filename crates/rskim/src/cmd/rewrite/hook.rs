@@ -2,7 +2,7 @@
 //!
 //! Runs as an agent PreToolUse hook via `HookProtocol`. Reads JSON from stdin,
 //! extracts the command field, rewrites if matched, and emits agent-specific
-//! hook-protocol JSON. Each agent's `format_response()` controls the response shape.
+//! hook-protocol JSON for Claude Code.
 //! A `PostToolUse` event goes to `post_hook::run_post_hook` instead.
 
 use std::io::Read;
@@ -338,21 +338,13 @@ pub(super) fn write_hook_response(response: &serde_json::Value) -> anyhow::Resul
 // Parse agent flag
 // ============================================================================
 
-/// Parse the `--agent <name>` flag from rewrite args.
-///
-/// Returns `None` if `--agent` is not present or the value is missing.
-/// Logs a warning for unknown agent names (never errors — hook mode must
-/// never fail). Callers default `None` to `AgentKind::ClaudeCode`.
+/// Use Claude Code for scripts that omit `--agent`. An explicit value must
+/// name a known agent, on both the before-run and after-run paths.
 pub(super) fn parse_agent_flag(args: &[String]) -> Option<AgentKind> {
-    let pos = args.iter().position(|a| a == "--agent")?;
-    let value = args.get(pos + 1)?;
-    let result = AgentKind::from_str(value);
-    if result.is_none() {
-        crate::cmd::hook_log::log_hook_warning(&format!(
-            "unknown --agent value '{value}', falling back to claude-code"
-        ));
+    if let Some(pos) = args.iter().position(|a| a == "--agent") {
+        return AgentKind::from_str(args.get(pos + 1)?);
     }
-    result
+    Some(AgentKind::ClaudeCode)
 }
 
 /// Maximum bytes the PreToolUse path reads from stdin (64 KiB).
@@ -507,7 +499,7 @@ pub(super) fn command_gates(command: &str) -> Result<(Vec<&str>, bool), Decline>
 enum HookRoute {
     /// A `PostToolUse` event from any agent; `run_post_hook` declines all but Claude Code.
     Post(serde_json::Value),
-    /// A PreToolUse input, or one with no event name.
+    /// A call to check before the tool runs.
     Pre(serde_json::Value),
     /// No path handles the input. `audit` is true when the Pre path records an
     /// empty audit line (JSON that did not parse).
@@ -524,9 +516,8 @@ fn event_name(input: &serde_json::Value) -> Option<&str> {
 ///
 /// A `PostToolUse` payload can exceed the Pre cap, so its event comes from the
 /// whole buffer. Every other input keeps the Pre path's view, the first
-/// [`HOOK_MAX_STDIN_BYTES`] bytes. Claude Code registers only Pre and Post, so
-/// another event name from it has no path; other agents name their events
-/// differently and keep the Pre path.
+/// [`HOOK_MAX_STDIN_BYTES`] bytes. Claude Code does not use its hook for failed
+/// tools or for stopped turns. Keep these events out of the before-run path.
 fn route_stdin(bytes: &[u8], agent: AgentKind) -> HookRoute {
     let whole = std::str::from_utf8(bytes)
         .ok()
@@ -548,9 +539,10 @@ fn route_stdin(bytes: &[u8], agent: AgentKind) -> HookRoute {
         }
     };
     match event_name(&json) {
-        None | Some("PreToolUse") => HookRoute::Pre(json),
-        Some(_) if agent == AgentKind::ClaudeCode => HookRoute::Skip { audit: false },
-        Some(_) => HookRoute::Pre(json),
+        Some("PostToolUseFailure" | "Stop") if agent == AgentKind::ClaudeCode => {
+            HookRoute::Skip { audit: false }
+        }
+        _ => HookRoute::Pre(json),
     }
 }
 
@@ -596,13 +588,9 @@ fn log_provenance_findings(agent_kind: AgentKind) {
 /// Drift is detected and logged to hook.log on every PreToolUse invocation. For
 /// diagnosis run `skim doctor`.
 ///
-/// When `agent` is None or ClaudeCode, uses existing Claude Code logic.
-/// Other agents passthrough (exit 0) until Phase 2 adds implementations.
-///
-/// SECURITY NOTE: Response shape is agent-specific — see each agent's
-/// `format_response()` in `hooks/`. Claude Code never sets `permissionDecision`;
-/// Copilot uses `permissionDecision: deny` (deny-with-suggestion pattern).
-pub(super) fn run_hook_mode(agent: Option<AgentKind>) -> anyhow::Result<ExitCode> {
+/// Only a Claude Code Bash call gets a before-run answer. Other calls can
+/// still update the session and wrapper information.
+pub(super) fn run_hook_mode(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
     use crate::cmd::hooks::{HookSupport, protocol_for_agent};
 
     // SKIM_PASSTHROUGH=1 disables all hook rewriting — the agent sees no hook response,
@@ -627,7 +615,6 @@ pub(super) fn run_hook_mode(agent: Option<AgentKind>) -> anyhow::Result<ExitCode
         std::process::exit(0);
     });
 
-    let agent_kind = agent.unwrap_or(AgentKind::ClaudeCode);
     let protocol = protocol_for_agent(agent_kind);
 
     // AwarenessOnly agents (Codex) have no hook mechanism — passthrough immediately
@@ -712,6 +699,19 @@ pub(super) fn run_hook_mode(agent: Option<AgentKind>) -> anyhow::Result<ExitCode
         );
     }
 
+    // Keep the wrapper verdict and session even when the hook sends no answer.
+    if let Err(field) = protocol.is_own_call(&json) {
+        if let Some(dir) = crate::cmd::resolve_cache_dir() {
+            warn_once_daily(
+                &dir,
+                "identity",
+                agent_kind.cli_name(),
+                &format!("hook call declined: missing or unexpected {field}"),
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let (tokens, has_operator_chars) = match command_gates(&command) {
         Ok(passed) => passed,
         Err(decline) => {
@@ -786,7 +786,7 @@ fn respond(
     rewritten_command: &str,
 ) -> Option<serde_json::Value> {
     match verdict {
-        Verdict::Clear => Some(protocol.format_response(tool_input, rewritten_command)),
+        Verdict::Clear => protocol.format_response(tool_input, rewritten_command),
         _ if !masks_output => None,
         Verdict::Ask => protocol.format_decision(tool_input, Decision::Ask { rewritten_command }),
         Verdict::Deny => protocol.format_decision(tool_input, Decision::Deny),
@@ -1020,9 +1020,9 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_agent_flag_absent() {
+    fn test_parse_agent_flag_absent_uses_claude_code() {
         let args = vec!["--hook".to_string()];
-        assert_eq!(parse_agent_flag(&args), None);
+        assert_eq!(parse_agent_flag(&args), Some(AgentKind::ClaudeCode));
     }
 
     #[test]
@@ -1877,7 +1877,9 @@ mod tests {
         );
 
         // The hook response JSON must contain no systemMessage or additionalContext.
-        let response = ClaudeCodeHook.format_response(None, "skim git status");
+        let response = ClaudeCodeHook
+            .format_response(None, "skim git status")
+            .unwrap();
         let json_str = response.to_string();
         assert!(
             !json_str.contains("systemMessage"),

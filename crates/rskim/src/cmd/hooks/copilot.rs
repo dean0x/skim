@@ -20,18 +20,6 @@
 //! ```
 //! Foreign hooks are other `*.json` files in the same `hooks/` directory.
 //!
-//! ## Response format
-//!
-//! On rewrite, `format_response` returns:
-//! ```json
-//! { "modifiedArgs": { "command": "<rewritten command>" } }
-//! ```
-//! No `permissionDecision` field is emitted — skim never self-approves.
-//! Copilot CLI joins Claude Code in the no-verb column: a permission verb is
-//! only emitted where the host protocol forces a decision field (Gemini, Crush,
-//! Cursor). `modifiedArgs` is respected by Copilot CLI >= v1.0.24; older CLIs
-//! silently ignore it (inert passthrough — not a breakage).
-//!
 //! ## Legacy migration
 //!
 //! Earlier versions of skim wrote Copilot hook artifacts to `~/.github/hooks/`
@@ -74,22 +62,6 @@ impl HookProtocol for CopilotCliHook {
 
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
-    }
-
-    fn format_response(
-        &self,
-        _tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value {
-        // modifiedArgs response: echo the tool-arguments shape with only the command rewritten.
-        // No permissionDecision field — skim never self-approves (no-verb column: only emit
-        // a permission verb where the host protocol forces a decision field, never voluntarily).
-        // Respected by Copilot CLI >= v1.0.24; older CLIs silently ignore it (inert passthrough).
-        serde_json::json!({
-            "modifiedArgs": {
-                "command": rewritten_command
-            }
-        })
     }
 
     fn generate_script(&self, version: &str, binary_path: &str) -> String {
@@ -359,46 +331,6 @@ mod tests {
             }
         });
         assert!(hook().parse_input(&json).is_none());
-    }
-
-    #[test]
-    fn test_copilot_format_response_returns_modified_args() {
-        let response = hook().format_response(None, "skim cargo test --all");
-        // Must return modifiedArgs with the rewritten command
-        assert_eq!(
-            response["modifiedArgs"]["command"], "skim cargo test --all",
-            "modifiedArgs.command must equal the rewritten command"
-        );
-    }
-
-    #[test]
-    fn test_copilot_format_response_no_reason_field() {
-        let response = hook().format_response(None, "skim cargo test");
-        // No reason field — modifiedArgs response is terse
-        assert!(
-            response.get("reason").is_none(),
-            "format_response must not include a reason field"
-        );
-    }
-
-    #[test]
-    fn test_copilot_format_response_no_permission_decision() {
-        // skim never self-approves — no permissionDecision in the response
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(
-            response.get("permissionDecision").is_none(),
-            "Copilot response must NOT include permissionDecision (no-verb column)"
-        );
-    }
-
-    #[test]
-    fn test_copilot_format_response_no_hook_specific_output() {
-        let response = hook().format_response(None, "skim cargo test");
-        // Copilot uses modifiedArgs, not hookSpecificOutput
-        assert!(
-            response.get("hookSpecificOutput").is_none(),
-            "copilot should not use hookSpecificOutput"
-        );
     }
 
     #[test]

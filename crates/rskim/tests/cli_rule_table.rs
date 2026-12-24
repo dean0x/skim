@@ -1160,8 +1160,8 @@ fn mutating_commands_have_no_before_run_change() {
             "gh api route -XGET",
             "eslint --fix-dry-run src",
         ] {
-            if rig.before_run(agent, command).stdout.is_empty() {
-                failures.push(format!("FAIL {agent} did not change {command}"));
+            if rig.before_run(agent, command).stdout.is_empty() != (agent != "claude-code") {
+                failures.push(format!("FAIL {agent} gave the wrong answer for {command}"));
             }
         }
     }

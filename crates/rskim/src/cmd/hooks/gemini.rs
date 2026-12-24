@@ -6,7 +6,6 @@
 //! - Config: `.gemini/settings.json`
 //! - Event: `BeforeTool`
 //! - Input: `{ "tool_name": "shell", "tool_input": { "command": "cargo test" } }`
-//! - Response: `{ "decision": "allow", "tool_input": { "command": "skim cargo test" } }`
 //!
 use super::{HookInput, HookProtocol, HookSupport};
 use crate::cmd::session::AgentKind;
@@ -25,22 +24,6 @@ impl HookProtocol for GeminiCliHook {
 
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
-    }
-
-    fn format_response(
-        &self,
-        _tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value {
-        // SECURITY: "decision": "allow" is REQUIRED by Gemini CLI's hook protocol.
-        // This is NOT the same as Claude Code's permissionDecision -- Gemini CLI's
-        // BeforeTool response schema requires an explicit decision field.
-        serde_json::json!({
-            "decision": "allow",
-            "tool_input": {
-                "command": rewritten_command
-            }
-        })
     }
 
     fn generate_script(&self, version: &str, binary_path: &str) -> String {
@@ -96,36 +79,6 @@ mod tests {
         });
         let input = hook().parse_input(&json).expect("should parse input");
         assert_eq!(input.command, "cargo test");
-    }
-
-    #[test]
-    fn test_gemini_format_response() {
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(response["decision"], "allow");
-        assert_eq!(response["tool_input"]["command"], "skim cargo test");
-    }
-
-    #[test]
-    fn test_gemini_format_response_has_required_decision_field() {
-        // SECURITY: Gemini CLI's BeforeTool protocol REQUIRES "decision": "allow"
-        // in every response. This is NOT Claude Code's permissionDecision -- it is
-        // a distinct, required field in Gemini CLI's schema.
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(
-            response.get("decision").and_then(|v| v.as_str()),
-            Some("allow"),
-            "Gemini CLI protocol requires 'decision' field set to 'allow'"
-        );
-    }
-
-    #[test]
-    fn test_gemini_format_response_no_permission_decision() {
-        // Gemini must not emit Claude Code's permissionDecision field
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(
-            response.get("permissionDecision").is_none(),
-            "Gemini response must not contain Claude Code's permissionDecision"
-        );
     }
 
     #[test]

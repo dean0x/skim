@@ -22,14 +22,6 @@ impl HookProtocol for CodexCliHook {
         None
     }
 
-    fn format_response(
-        &self,
-        _tool_input: Option<&serde_json::Value>,
-        _rewritten_command: &str,
-    ) -> serde_json::Value {
-        serde_json::Value::Null
-    }
-
     fn generate_script(&self, _version: &str, _binary_path: &str) -> String {
         String::new()
     }
@@ -61,12 +53,6 @@ mod tests {
             }
         });
         assert!(hook().parse_input(&json).is_none());
-    }
-
-    #[test]
-    fn test_codex_format_response_returns_null() {
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(response.is_null());
     }
 
     #[test]

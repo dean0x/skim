@@ -1,10 +1,6 @@
 //! Cursor hook protocol implementation.
 //!
 //! Cursor uses `preToolUse` hooks via `.cursor/hooks.json`.
-//! The hook reads JSON with command at top level (not nested under
-//! tool_input like Claude Code), rewrites if matched, and responds
-//! with `{ "permission": "allow", "updated_input": { "command": ... } }`.
-//!
 //! ## Config format (hooks.json)
 //!
 //! Cursor's hooks.json wraps entries in `{ "version": 1, "hooks": { "preToolUse": [...] } }`.
@@ -39,22 +35,6 @@ impl HookProtocol for CursorHook {
         Some(HookInput {
             command,
             session_id,
-        })
-    }
-
-    fn format_response(
-        &self,
-        _tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value {
-        // SECURITY: "permission": "allow" is REQUIRED by Cursor's hook protocol.
-        // This is NOT the same as Claude Code's permissionDecision -- Cursor's
-        // protocol requires an explicit permission field in every hook response.
-        serde_json::json!({
-            "permission": "allow",
-            "updated_input": {
-                "command": rewritten_command
-            }
         })
     }
 
@@ -160,43 +140,6 @@ mod tests {
             "command": 42
         });
         assert!(hook().parse_input(&json).is_none());
-    }
-
-    #[test]
-    fn test_cursor_format_response() {
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(response["permission"], "allow");
-        assert_eq!(response["updated_input"]["command"], "skim cargo test");
-    }
-
-    #[test]
-    fn test_cursor_format_response_has_required_permission_field() {
-        // SECURITY: Cursor's hook protocol REQUIRES "permission": "allow" in
-        // every response. This is NOT Claude Code's permissionDecision -- it is
-        // a distinct, required field in Cursor's schema.
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(
-            response.get("permission").and_then(|v| v.as_str()),
-            Some("allow"),
-            "Cursor protocol requires 'permission' field set to 'allow'"
-        );
-    }
-
-    #[test]
-    fn test_cursor_format_response_no_hook_specific_output() {
-        // Cursor uses permission/updated_input, not hookSpecificOutput
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(response.get("hookSpecificOutput").is_none());
-    }
-
-    #[test]
-    fn test_cursor_format_response_no_permission_decision() {
-        // Cursor must not emit Claude Code's permissionDecision field
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(
-            response.get("permissionDecision").is_none(),
-            "Cursor response must not contain Claude Code's permissionDecision"
-        );
     }
 
     #[test]

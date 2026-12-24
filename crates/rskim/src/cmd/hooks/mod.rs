@@ -9,14 +9,14 @@
 //! Claude Code `settings.json` / `hooks.<event>` format. Agents that use a
 //! different on-disk format override the relevant methods:
 //!
-//! | Agent       | Config file          | Event keys               | Matcher           | Hook artifacts dir | Response strategy     |
-//! |-------------|----------------------|--------------------------|-------------------|--------------------|-----------------------|
-//! | Claude Code | settings.json        | PreToolUse, PostToolUse  | Bash              | ~/.claude          | hookSpecificOutput    |
-//! | Cursor      | hooks.json           | preToolUse               | Shell             | ~/.config/Cursor   | permission: allow     |
-//! | Gemini CLI  | settings.json        | BeforeTool               | run_shell_command | ~/.gemini          | decision: allow       |
-//! | Copilot CLI | hooks/skim.json      | preToolUse               | bash (detect only)| ~/.copilot         | modifiedArgs (no verb)|
-//! | Crush       | none (no hook entry) | PreToolUse               | Bash              | ~/.crush           | updated_input, no verb|
-//! | Codex CLI   | (none)               | (none)                   | (none)            | (none)             | AwarenessOnly         |
+//! | Agent       | Config file          | Event keys               | Matcher           | Hook artifacts dir |
+//! |-------------|----------------------|--------------------------|-------------------|--------------------|
+//! | Claude Code | settings.json        | PreToolUse, PostToolUse  | Bash              | ~/.claude          |
+//! | Cursor      | hooks.json           | preToolUse               | Shell             | ~/.config/Cursor   |
+//! | Gemini CLI  | settings.json        | BeforeTool               | run_shell_command | ~/.gemini          |
+//! | Copilot CLI | hooks/skim.json      | preToolUse               | bash (detect only)| ~/.copilot         |
+//! | Crush       | none (no hook entry) | PreToolUse               | Bash              | ~/.crush           |
+//! | Codex CLI   | (none)               | (none)                   | (none)            | (none)             |
 //!
 //! Only Claude Code registers a second event: `PostToolUse`, where the hook can
 //! replace the captured output of a Bash call that already ran (see
@@ -27,12 +27,8 @@
 //! `dot_dir_name()` stays `".github"` for the rules-dir and project instructions;
 //! only `hook_config_dir()` redirects to `~/.copilot`.
 //!
-//! **No-verb doctrine**: skim emits a permission verb (`allow`/`deny`) only where the
-//! host protocol forces a decision field. Claude Code and Copilot CLI are in the
-//! no-verb column — they receive `modifiedArgs` or `hookSpecificOutput` only.
-//! One exception: for a command whose output skim must mask, Claude Code gets the
-//! `ask` or `deny` of the user's own rules (`format_decision`). It never gets
-//! `allow`.
+//! Only Claude Code gets a changed command. For a tool whose output skim
+//! must mask, the hook can pass on `ask` or `deny` from the user's own rules.
 
 pub(crate) mod claude;
 mod claude_rules;
@@ -118,6 +114,13 @@ pub(crate) trait HookProtocol {
 
     fn hook_support(&self) -> HookSupport;
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput>;
+
+    /// Check a call before the tool runs. On refusal, name the field in the log.
+    /// An agent can answer only if its hook can identify the call.
+    fn is_own_call(&self, _json: &serde_json::Value) -> Result<(), &'static str> {
+        Err("agent")
+    }
+
     /// Build the hook response for a rewrite to `rewritten_command`.
     ///
     /// `tool_input` is the agent's original `tool_input` value, when the hook
@@ -125,9 +128,11 @@ pub(crate) trait HookProtocol {
     /// the response copies its other fields from it.
     fn format_response(
         &self,
-        tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value;
+        _tool_input: Option<&serde_json::Value>,
+        _rewritten_command: &str,
+    ) -> Option<serde_json::Value> {
+        None
+    }
 
     /// The user's own ask and deny rules for the shell tool, read from the
     /// files of this host. `cwd` is the folder of the command, `None` when it is
