@@ -185,10 +185,10 @@ fn test_build_make_real_execution_success() {
 /// the gate being correct. Here stdout says which branch ran and stderr must
 /// agree with it, so no payload size can make the assertion pass falsely.
 ///
-/// On the `Keep` branch the reader loses each diagnostic's body — tsc's related
-/// spans and following context — and the marker discloses it. On the
-/// `Passthrough` branch the child's own bytes reach the reader intact, so a
-/// marker there would claim a loss that did not occur.
+/// On the `Keep` branch the reader loses a part of each diagnostic — for tsc the
+/// column — and the marker discloses it. On the `Passthrough` branch the child's
+/// own bytes reach the reader intact, so a marker there would claim a loss that
+/// did not occur.
 #[cfg(unix)]
 #[test]
 fn test_diagnostics_marker_fires_exactly_when_the_summary_is_served() {

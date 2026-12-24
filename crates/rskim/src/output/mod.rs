@@ -974,11 +974,8 @@ pub(crate) fn diagnostics_summary_marker(
 ///   (which arrives at `level: "failure-note"` and matches no arm of the level
 ///   match) are all dropped.
 /// - **tsc** — `tsc.rs::TSC_ERROR_RE` keeps `TSxxxx: msg (file:line)` per
-///   matching line. The captured column is discarded, and so is every line the
-///   pattern does not match: the indented related-information lines, the
-///   trailing `Found N errors.` summary, and errors carrying no file position.
-///   Source snippets are NOT in that list — the regex only matches tsc's
-///   non-pretty form, which emits none.
+///   matching line, so only the column goes. With any other line (an indented
+///   detail line, a source snippet) the reader gets the text of tsc.
 /// - **make** — `make.rs::try_tier1_diagnostics` keeps GCC/Clang diagnostic
 ///   lines, make failure lines and linker errors. The compiler's source-snippet
 ///   and caret-frame lines do not match `GCC_DIAGNOSTIC_RE` and go, together
@@ -1002,7 +999,7 @@ pub(crate) fn diagnostics_summary_marker(
 fn diagnostic_class_for(program: &str) -> &'static str {
     match program {
         "cargo" => "source snippets, help/note lines, explain hints dropped",
-        "tsc" => "related-info lines, columns and the error summary dropped",
+        "tsc" => "columns dropped",
         "make" => "source snippets, compiler invocations and progress lines dropped",
         "gradle" | "gradlew" => "task progress lines, stack traces and failure guidance dropped",
         "mvn" | "mvnw" | "maven" => "[INFO] module and phase context dropped",
@@ -1034,7 +1031,7 @@ mod diagnostics_summary_marker_tests {
         let m = diagnostics_summary_marker("tsc", 17, 0);
         assert!(m.contains("17 diagnostics"), "exact count: {m}");
         assert!(
-            m.contains("related-info lines"),
+            m.contains("(columns dropped)"),
             "tsc's own elided class, not cargo's: {m}"
         );
         assert!(

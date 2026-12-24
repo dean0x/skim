@@ -353,7 +353,7 @@ fn build_diagnostics_marker_comes_first() {
         .map(|i| {
             format!(
                 "src/api/client_{i}.ts({i},11): error TS2345: Argument of type 'string' is not \
-                 assignable to parameter of type 'number'.\n  The long related span of {i}.\n"
+                 assignable to parameter of type 'number'.\n"
             )
         })
         .collect();

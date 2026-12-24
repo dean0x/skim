@@ -714,7 +714,7 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
     const PYTEST: &[&str] = &["pytest"];
     const SWIFT: &[&str] = &["swift", "test"];
     const PLAYWRIGHT: &[&str] = &["playwright", "test"];
-    let cases: &[(&str, &[&str], String, &[&str])] = &[
+    let cases: &[FailedRun] = &[
         (
             "a go test fails first and passes later",
             GO,
@@ -832,10 +832,23 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
             &["Error: no title", "server log: connection refused"],
         ),
     ];
+    check_causes(cases);
+}
+
+/// A failed run: its name, the command, the text of the tool, and the causes in it.
+type FailedRun<'a> = (&'a str, &'a [&'a str], String, &'a [&'a str]);
+
+/// Each cause must show, word for word, and the exit code of the tool stays.
+fn check_causes(cases: &[FailedRun]) {
     let mut faults = Vec::new();
     for (case, argv, report, causes) in cases {
-        let (code, stdout, stderr) = run_fake(argv, report, "", "exit 1");
-        if code != Some(1) {
+        let exit = match argv[0] {
+            "cargo" => 101,
+            "tsc" => 2,
+            _ => 1,
+        };
+        let (code, stdout, stderr) = run_fake(argv, report, "", &format!("exit {exit}"));
+        if code != Some(exit) {
             faults.push(format!("{case}: exit code {code:?}"));
         }
         for cause in *causes {
@@ -845,6 +858,23 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The same for the build tools, the linters and the package tools.
+///
+/// The file is a recorded run of tsc 6.0.3.
+#[test]
+fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
+    use Text::File;
+    check_causes(&[(
+        "tsc tells on the next lines why a type does not fit",
+        &["tsc"],
+        File("build/failed_run/tsc_detail_lines.txt").read(),
+        &[
+            "        Type 'number' is not assignable to type 'string'.\n",
+            "    Argument of type 'boolean' is not assignable to parameter of type 'number'.\n",
+        ],
+    )]);
 }
 
 /// Tests of a Playwright report. The first one fails.
@@ -911,10 +941,13 @@ fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
 #[test]
 fn a_failed_build_never_looks_like_a_success() {
     use Text::{File, Inline};
+    // With fewer errors, the text of tsc is shorter than the summary.
     let tsc_fail = Inline(
-        "src/index.ts(10,5): error TS2322: Type '{ name: string; age: string; }' is not \
-         assignable to type 'User'.\n  Types of property 'age' are incompatible.\n    \
-         Type 'string' is not assignable to type 'number'.\n\
+        "src/index.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'.\n\
+         src/index.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n\
+         src/index.ts(14,9): error TS2304: Cannot find name 'user'.\n\
+         src/index.ts(21,9): error TS2304: Cannot find name 'role'.\n\
+         src/index.ts(35,3): error TS7006: Parameter 'x' implicitly has an 'any' type.\n\
          src/utils.ts(3,1): error TS1005: ',' expected.\n",
     );
     check(&[
@@ -1446,11 +1479,7 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
     use Text::File;
     let tsc: String = (1..30)
         .map(|line| {
-            format!(
-                "src/a.ts({line},5): error TS2322: Type 'A' is not assignable to type 'B'.\n  \
-                 Types of property 'age' are incompatible.\n    \
-                 Type 'string' is not assignable to type 'number'.\n"
-            )
+            format!("src/a.ts({line},5): error TS2322: Type 'A' is not assignable to type 'B'.\n")
         })
         .collect();
     // Without `-v`, go prints only the failed tests, and that is short enough.

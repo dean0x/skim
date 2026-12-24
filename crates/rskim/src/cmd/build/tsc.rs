@@ -73,8 +73,8 @@ static TSC_ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Parse tsc errors with the regex. Returns `None` if no line is an error.
 ///
-/// The summary is complete if each line is an error, an indented detail of the
-/// error above it, or blank.
+/// The summary is complete if each line is an error or blank. The indented lines
+/// below an error tell why a type does not fit, and the summary does not hold them.
 fn parse_errors(text: &str) -> Option<BuildResult> {
     let mut error_messages: Vec<String> = Vec::new();
     let mut complete = true;
@@ -86,8 +86,8 @@ fn parse_errors(text: &str) -> Option<BuildResult> {
                 _ => String::new(),
             };
             error_messages.push(format!("{}: {}{position}", &caps[3], &caps[4]));
-        } else if !line.trim().is_empty() {
-            complete &= line.starts_with("  ") && !error_messages.is_empty();
+        } else {
+            complete &= line.trim().is_empty();
         }
     }
 
@@ -203,8 +203,7 @@ mod tests {
 
     #[test]
     fn test_tsc_error_without_a_position_is_an_error() {
-        let text = "error TS6053: File 'a.ts' not found.\n  \
-                    The file is in the program because:\n    Root file specified\n\
+        let text = "error TS6053: File 'a.ts' not found.\n\n\
                     src/main.ts(5,1): error TS2304: Cannot find name 'x'.\n";
         let result = parse_errors(text).expect("two errors");
         assert_eq!(
@@ -218,11 +217,11 @@ mod tests {
     }
 
     #[test]
-    fn test_tsc_unknown_line_makes_the_summary_incomplete() {
+    fn test_tsc_line_that_is_no_error_makes_the_summary_incomplete() {
         let error = "src/main.ts(5,1): error TS2304: Cannot find name 'x'.\n";
         for text in [
             format!("{error}Error: Debug Failure.\n"),
-            format!("  no error above\n{error}"),
+            format!("{error}  The file is in the program because:\n"),
         ] {
             let result = parse_errors(&text).expect("one error");
             assert!(!result.is_complete(), "{text}");
