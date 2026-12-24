@@ -733,14 +733,6 @@ pub(super) fn finalize_git_output_passthrough(
     }
 }
 
-/// Convert an optional exit code to an ExitCode.
-fn map_exit_code(code: Option<i32>) -> ExitCode {
-    match code {
-        Some(0) => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
-    }
-}
-
 /// `stream` with URL user-info removed, or `None` when that changes nothing.
 ///
 /// Whole-stream, not [`shared::scrub_lines`]: that helper rewrites `\r\n` and
@@ -950,7 +942,7 @@ where
             rec.with_tier("passthrough"),
             output.duration,
         );
-        return Ok(map_exit_code(exit_code));
+        return Ok(ExitCode::from(exec::exit_code_from_status(exit_code)));
     }
 
     let stderr_only = (output.stdout.is_empty()
@@ -1202,31 +1194,12 @@ mod tests {
     }
 
     // ========================================================================
-    // user_has_flag / map_exit_code helpers
+    // user_has_flag helper
     // ========================================================================
 
     #[test]
     fn test_user_has_flag_empty_args() {
         assert!(!user_has_flag(&[], &["--flag"]));
-    }
-
-    #[test]
-    fn test_map_exit_code_success() {
-        let code = map_exit_code(Some(0));
-        // ExitCode doesn't impl PartialEq, so compare via Debug
-        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
-    }
-
-    #[test]
-    fn test_map_exit_code_failure() {
-        let code = map_exit_code(Some(1));
-        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::FAILURE));
-    }
-
-    #[test]
-    fn test_map_exit_code_none() {
-        let code = map_exit_code(None);
-        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::FAILURE));
     }
 
     // ========================================================================

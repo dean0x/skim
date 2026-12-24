@@ -1003,6 +1003,69 @@ fn gated_runs_forward_gits_error_status_and_not_a_one() {
     }
 }
 
+/// A failed compressed view gives the exit code of git.
+///
+/// These commands have no contract flag, so they reach the handlers and not
+/// `run_passthrough`.  A bare `1` hides the difference between "git refused the
+/// command" (128, 129) and the `1` that git itself gives.
+#[test]
+fn a_failed_git_view_gives_the_exit_code_of_git() {
+    let (_dir, repo) = contract_repo();
+    let outside = tempfile::tempdir().expect("tempdir must succeed");
+
+    let inside: &[&[&str]] = &[
+        &["status", "--no-such-flag"],
+        &["log", "no-such-rev"],
+        &["log", "--json", "no-such-rev"],
+        &["diff", "no-such-rev"],
+        &["diff", "--no-such-flag"],
+        &["diff", "--json", "no-such-rev"],
+        &["show", "no-such-rev"],
+        &["show", "--json", "no-such-rev"],
+        &["show", "HEAD:no-such-file.rs"],
+        &["fetch", "no-such-remote"],
+        &["push", "no-such-remote"],
+        &["commit", "--no-such-flag"],
+    ];
+    let no_repo: &[&[&str]] = &[
+        &["status"],
+        &["log"],
+        &["diff"],
+        &["show"],
+        &["fetch"],
+        &["push"],
+        &["commit", "-m", "x"],
+    ];
+
+    let mut wrong = Vec::new();
+    for (dir, cases) in [(repo.as_path(), inside), (outside.path(), no_repo)] {
+        for args in cases {
+            let label = args.join(" ");
+            // `--json` belongs to skim, so git does not get it.
+            let typed: Vec<&str> = args.iter().copied().filter(|a| *a != "--json").collect();
+            let raw = raw_git(dir, &typed).status.code();
+            assert!(
+                matches!(raw, Some(128 | 129)),
+                "raw control: `git {label}` must end with 128 or 129, got {raw:?}"
+            );
+            let skim = served(dir, args).status.code();
+            if skim != raw {
+                wrong.push(format!("git {label}: git {raw:?}, skim {skim:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A `1` of git stays a `1`: a commit with nothing to commit.
+#[test]
+fn a_commit_with_nothing_to_commit_still_gives_one() {
+    let (_dir, repo) = contract_repo();
+    let args = ["commit", "-m", "x", "--", "src/clean.rs"];
+    assert_eq!(raw_git(&repo, &args).status.code(), Some(1), "raw control");
+    assert_eq!(served(&repo, &args).status.code(), Some(1));
+}
+
 // ============================================================================
 // A failed gated run keeps the URL user-info scrub
 // ============================================================================
@@ -1618,25 +1681,15 @@ fn no_contract_flag_with_json_yields_a_false_log_envelope() {
         // A non-zero raw exit has two causes here and neither is skim's to
         // answer: git rejects the flag on `log` (`--porcelain`, `--null`), or
         // the flag IS an exit-code contract (`--exit-code`).  Neither reaches
-        // an envelope, so there is no claim to check — only that skim also
-        // fails.
-        //
-        // FAILURE, not git's exact code.  `cmd/git/mod.rs::map_exit_code` is
-        // `Some(0) => SUCCESS, _ => FAILURE`, so the whole git family collapses
-        // every non-zero child status to 1 and cannot forward git's `128`
-        // ("unrecognized argument") or `129` ("unknown option").  That is
-        // pre-existing, uniform across the armed and disarmed paths, and
-        // orthogonal to this gate — skim promises exact
-        // child-code forwarding only for the *wrapped build tools*, which the git
-        // family is not.  Asserting equality here would pin a contract skim
-        // does not offer; asserting failure pins the one it does.
+        // an envelope, so there is no claim to check — only that skim ends with
+        // git's own code.
         if !raw.status.success() {
-            assert!(
-                !skim.status.success(),
-                "`skim git {label}`: `git {}` exits {:?}, so skim must fail too \
+            assert_eq!(
+                skim.status.code(),
+                raw.status.code(),
+                "`skim git {label}`: `git {}` fails, so skim must give its exit code \
                  rather than inventing an answer.\n  stdout: {}\n  stderr: {}",
                 bare.join(" "),
-                raw.status.code(),
                 show(&skim.stdout),
                 show(&skim.stderr)
             );

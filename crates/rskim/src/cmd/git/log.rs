@@ -106,10 +106,7 @@ pub(super) fn run_log(
             rec.with_tier("passthrough"),
             output.duration,
         );
-        return Ok(match exit_code {
-            Some(0) => ExitCode::SUCCESS,
-            _ => ExitCode::FAILURE,
-        });
+        return Ok(ExitCode::from(exec::exit_code_from_status(exit_code)));
     }
 
     if output.stdout.is_empty()
