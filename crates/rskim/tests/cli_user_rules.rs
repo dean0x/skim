@@ -243,6 +243,48 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
     asks.assert_changed("head private.ts");
 }
 
+/// skim does not change a search, so a path rule for its file does not stop the change of
+/// the other commands. The host checks the answer, and there the search is as typed.
+#[test]
+fn a_search_next_to_a_changed_command_keeps_its_text_for_the_path_rule() {
+    let rules = ["Read(./private.txt)", "Read(**/private.txt)"];
+    for permissions in [json!({ "deny": rules }), json!({ "ask": rules })] {
+        let rig = Rig::with_rules(permissions.clone());
+        for search in [
+            "grep x private.txt",
+            "grep -rn 'x y' ./private.txt",
+            "rg \"$X\" private.txt",
+        ] {
+            for (typed, changed) in [
+                (
+                    format!("cargo test && {search}"),
+                    format!("skim cargo test && {search}"),
+                ),
+                (
+                    format!("{search}; cargo test"),
+                    format!("{search} ; skim cargo test"),
+                ),
+            ] {
+                let expected = json!({
+                    "hookEventName": "PreToolUse",
+                    "updatedInput": { "command": changed },
+                });
+                assert_eq!(rig.hook(&typed), Some(expected), "{permissions}: {typed}");
+            }
+            rig.assert_as_typed(search);
+        }
+    }
+    let denies = Rig::with_rules(json!({ "deny": rules }));
+    for command in [
+        "cat private.txt && cargo test",
+        "cargo test && cat private.txt",
+        "cargo test; head -n 5 ./private.txt",
+        "cargo test && grep x private.txt && tail private.txt",
+    ] {
+        denies.assert_as_typed(command);
+    }
+}
+
 /// Claude Code reads exit code 1 of a typed `grep` or `rg` as "no match", not as an error.
 #[test]
 fn a_search_runs_as_typed() {
