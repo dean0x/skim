@@ -114,6 +114,10 @@ pub(crate) fn run(
     // A package that does not compile has no test, so the counts alone read as
     // a success.
     let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
+    if !failed {
+        let plain = events.as_ref().map_or(text.as_str(), |run| &run.text);
+        result = result.map(|report| report.with_lines(&coverage_lines(plain)));
+    }
 
     let code = exit_source.code(failed);
     let notice = if failed {
@@ -181,8 +185,41 @@ static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
 fn without_passed_tests(text: &str) -> String {
     let lines: Vec<&str> = text
         .lines()
-        .filter(|line| !RE_NO_CAUSE.is_match(line))
+        .filter(|line| !RE_NO_CAUSE.is_match(line) && !RE_COVERAGE.is_match(line))
         .collect();
+    lines.join("\n")
+}
+
+/// A coverage that go prints: alone in its line, or in the last line of a package that
+/// passed or has no test. Group 1 is that package.
+static RE_COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:(?:ok  )?\t(\S+)\t.*\t)?",
+        r"(coverage: (?:[\d.]+% of statements|\[no statements\])",
+        r"(?: in .*?)?(?: \[no tests to run\])?)\s*$",
+    ))
+    .expect("valid regex")
+});
+
+/// The coverage of each package of a run that passed, one line for each package.
+fn coverage_lines(text: &str) -> String {
+    let mut lines = Vec::new();
+    // Without a package argument, only the line before the `ok` line has the coverage.
+    let mut alone = None;
+    for line in text.lines() {
+        if let Some(found) = RE_COVERAGE.captures(line) {
+            let coverage = found.get(2).map_or("", |coverage| coverage.as_str());
+            alone = found.get(1).is_none().then_some(coverage);
+            if let Some(package) = found.get(1) {
+                lines.push(format!("{}\t{coverage}", package.as_str()));
+            }
+        } else if let Some(coverage) = alone.take()
+            && let Some(package) = line.strip_prefix("ok  \t")
+        {
+            let package = package.split('\t').next().unwrap_or_default();
+            lines.push(format!("{package}\t{coverage}"));
+        }
+    }
     lines.join("\n")
 }
 
@@ -262,10 +299,19 @@ static LOG_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s{4,}\S+\.go:\d+: ").expect("valid regex"));
 
 impl PackageRun {
-    /// Add the text of a package that passed: its `ok` or `?` line.
+    /// Add the text of a package that passed: its last line, and its coverage if that
+    /// line does not have it.
     fn passed(&self, run: &mut EventRun) {
-        for (_, text) in &self.output {
-            if text.starts_with("ok  \t") || text.starts_with("?   \t") {
+        let mut coverage = "";
+        for (test, text) in &self.output {
+            let found = RE_COVERAGE.captures(text).filter(|_| test.is_none());
+            let has_coverage = found.as_ref().is_some_and(|found| found.get(1).is_some());
+            if has_coverage {
+                run.text.push_str(text);
+            } else if found.is_some() {
+                coverage = text;
+            } else if text.starts_with("ok  \t") || text.starts_with("?   \t") {
+                run.text.push_str(coverage);
                 run.text.push_str(text);
             }
         }
@@ -289,7 +335,10 @@ impl PackageRun {
             };
             let explained = match result {
                 Some(failed) => *failed,
-                None => test.is_none() && has_failed_test && RE_FAILED_PACKAGE.is_match(text),
+                None => {
+                    let of_package = RE_FAILED_PACKAGE.is_match(text) || RE_COVERAGE.is_match(text);
+                    test.is_none() && has_failed_test && of_package
+                }
             };
             match (shown, explained) {
                 (false, _) => {}
@@ -1277,7 +1326,22 @@ mod tests {
     /// A test can print a line with the start of a go line.
     #[test]
     fn the_context_of_a_text_report_keeps_a_printed_line() {
-        let printed = "=== RUN the server: connection refused ===\n--- PASS: 3 of 4 workers";
+        let printed = "=== RUN the server: connection refused ===\n--- PASS: 3 of 4 workers\n\
+                       coverage: 40.0% of statements is below the limit";
         assert_eq!(without_passed_tests(printed), printed);
+    }
+
+    /// The coverage of a failed package is not the coverage of the next package that
+    /// passed.
+    #[test]
+    fn each_coverage_line_has_the_name_of_its_own_package() {
+        let text = "coverage: 1.0% of statements\nexit status 1\nFAIL\tex.com/a\t0.1s\n\
+                    ok  \tex.com/b\t0.1s\n\
+                    coverage: 2.0% of statements in ./b, ./c\nok  \tex.com/c\t(cached)\n\
+                    coverage: 3.0% of statements is below the limit\nok  \tex.com/d\t0.1s\n";
+        assert_eq!(
+            coverage_lines(text),
+            "ex.com/c\tcoverage: 2.0% of statements in ./b, ./c"
+        );
     }
 }

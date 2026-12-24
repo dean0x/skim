@@ -348,3 +348,153 @@ fn a_run_that_passes_shows_or_names_the_warnings_of_go() {
         assert_eq!(run.code, Some(0));
     }
 }
+
+// ============================================================================
+// Coverage
+// ============================================================================
+
+/// The events and the text of passed packages with one test each. Each package is
+/// `ex.com/<name>` with the text after its time.
+#[cfg(unix)]
+fn covered(packages: &[(&str, &str)]) -> (String, String) {
+    let (mut events, mut text) = (String::new(), String::new());
+    for (name, coverage) in packages {
+        let package = format!("ex.com/{name}");
+        let ok = format!("ok  \t{package}\t0.150s\t{coverage}");
+        let own = coverage.trim_end_matches(" [no tests to run]");
+        events += &passed_package(&package, &[("TestAdd", "pass")], &["PASS", own, &ok]);
+        text += &format!("{ok}\n");
+    }
+    (events, text)
+}
+
+/// The caller asked for the coverage, so it shows with the name of its package: in the
+/// line of go, or below the counts if that is shorter.
+#[cfg(unix)]
+#[test]
+fn a_run_that_passes_shows_the_coverage_of_each_package() {
+    let packages = [
+        ("api", "coverage: 25.0% of statements"),
+        ("db", "coverage: 7.5% of statements in ./..."),
+        ("mail", "coverage: [no statements]"),
+        ("web", "coverage: 0.0% of statements [no tests to run]"),
+    ];
+    for count in 1..=packages.len() {
+        let packages = &packages[..count];
+        let (events, text) = covered(packages);
+        let run = run_fake_go(&["-cover", "./..."], &events, &text, "", 0);
+        if count < 3 {
+            assert_eq!(run.stdout, text);
+        } else {
+            let lines: String = packages
+                .iter()
+                .map(|(name, coverage)| format!("ex.com/{name}\t{coverage}\n"))
+                .collect();
+            let (counts, below) = run.stdout.split_once('\n').unwrap();
+            let expected = format!("pass: {count} fail: 0 skip: 0 ");
+            assert!(counts.starts_with(&expected), "{counts}");
+            assert_eq!(below, lines);
+        }
+        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    }
+}
+
+/// The count of the skipped tests stays, and the coverage stays next to it.
+#[cfg(unix)]
+#[test]
+fn a_run_with_a_skipped_test_shows_its_coverage() {
+    let coverage = "coverage: 25.0% of statements";
+    let ok = format!("ok  \tex.com/a\t0.150s\t{coverage}");
+    let tests = [("TestAdd", "pass"), ("TestServer", "skip")];
+    let events = passed_package("ex.com/a", &tests, &["PASS", coverage, &ok]);
+    let run = run_fake_go(&["-cover", "./..."], &events, "", "", 0);
+    assert_eq!(
+        run.stdout,
+        format!("pass: 1 fail: 0 skip: 1 150ms\nex.com/a\t{coverage}\n")
+    );
+}
+
+/// With `-v` go prints text. Without a package argument, the coverage is only on the line
+/// before the `ok` line.
+#[cfg(unix)]
+#[test]
+fn a_verbose_run_that_passes_shows_the_coverage_of_each_package() {
+    let test =
+        "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\ncoverage: 25.0% of statements\n";
+    let packages = format!(
+        "{test}ok  \tex.com/a\t0.150s\tcoverage: 25.0% of statements\n\
+         \tex.com/b\t\tcoverage: 0.0% of statements\n"
+    );
+    let folder = format!("{test}ok  \tex.com/a\t0.150s\n");
+    let covered = "pass: 1 fail: 0 skip: 0 150ms\nex.com/a\tcoverage: 25.0% of statements\n";
+    for (text, expected) in [
+        (
+            packages,
+            format!("{covered}ex.com/b\tcoverage: 0.0% of statements\n"),
+        ),
+        (folder, covered.to_string()),
+    ] {
+        let run = run_fake_go(&["-v", "-cover"], "", &text, "", 0);
+        assert_eq!(run.stdout, expected);
+        assert_eq!(run.code, Some(0));
+    }
+}
+
+/// The text of a failed run has the coverage lines of go. The view of a longer run does
+/// not have them, also not without the name of the package, and its hint says so.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_shows_the_coverage_as_go_does_or_the_hint() {
+    let coverage = "coverage: 25.0% of statements";
+    let failed = "=== RUN   TestBad\n    a_test.go:7: no\n--- FAIL: TestBad (0.00s)\nFAIL\n";
+    let last = format!("{coverage}\nFAIL\tex.com/bad\t0.2s\n");
+    let mut bad: String = failed
+        .lines()
+        .take(3)
+        .map(|line| {
+            let output = serde_json::to_string(&format!("{line}\n")).unwrap();
+            format!("{{\"Action\":\"output\",\"Package\":\"ex.com/bad\",\"Test\":\"TestBad\",\"Output\":{output}}}\n")
+        })
+        .collect();
+    bad += "{\"Action\":\"fail\",\"Package\":\"ex.com/bad\",\"Test\":\"TestBad\"}\n";
+    for line in ["FAIL", coverage, "FAIL\\tex.com/bad\\t0.2s"] {
+        bad += &format!(
+            "{{\"Action\":\"output\",\"Package\":\"ex.com/bad\",\"Output\":\"{line}\\n\"}}\n"
+        );
+    }
+    bad += "{\"Action\":\"fail\",\"Package\":\"ex.com/bad\"}\n";
+    let untested = format!("\tex.com/untested\t\t{coverage}");
+    let untested_events = passed_package("ex.com/untested", &[], &[&untested]);
+
+    let short = run_fake_go(
+        &["-cover", "./..."],
+        &format!("{untested_events}{bad}"),
+        "",
+        "",
+        1,
+    );
+    let own = failed.strip_prefix("=== RUN   TestBad\n").unwrap();
+    assert_eq!(short.stdout, format!("{untested}\n{own}{last}"));
+
+    let names: Vec<String> = (0..20).map(|i| format!("a{i}")).collect();
+    let packages: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), coverage)).collect();
+    let (passed, _) = covered(&packages);
+    let verbose = format!(
+        "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\n{coverage}\nok  \tex.com/a\t0.1s\t{coverage}\n"
+    );
+    for (args, text) in [
+        (["-cover", "./..."], ""),
+        (
+            ["-v", "-cover"],
+            &format!("{}{untested}\n{failed}{last}FAIL\n", verbose.repeat(9)),
+        ),
+    ] {
+        let events = format!("{passed}{untested_events}{bad}");
+        let run = run_fake_go(&args, &events, text, "", 1);
+        assert!(run.stdout.starts_with("pass: "), "{args:?}: {}", run.stdout);
+        assert!(run.stdout.contains("a_test.go:7: no"), "{}", run.stdout);
+        assert!(!run.stdout.contains("coverage: "), "{}", run.stdout);
+        assert!(run.stderr.contains("SKIM_PASSTHROUGH=1"), "{}", run.stderr);
+        assert_eq!(run.code, Some(1));
+    }
+}

@@ -133,6 +133,14 @@ impl TestResult {
         }
     }
 
+    /// Show `lines` below the summary.
+    pub(crate) fn with_lines(mut self, lines: &str) -> Self {
+        if !lines.is_empty() {
+            self.rendered = format!("{}\n{lines}", self.rendered);
+        }
+        self
+    }
+
     /// Recompute rendered field if empty (e.g., after deserialization)
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {

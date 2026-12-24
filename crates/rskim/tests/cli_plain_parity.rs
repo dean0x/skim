@@ -574,6 +574,36 @@ fn go_test_of_one_package_is_not_longer_than_go() {
     assert_eq!(run.stdout, plain.stdout);
 }
 
+/// `go test -cover` of go 1.27.4: packages with tests, without tests and without
+/// statements.
+#[test]
+fn go_test_shows_the_coverage_of_each_package() {
+    let tools = Tools::new();
+    let (json, text) = (read("go_cover.json"), read("go_cover.stdout"));
+    tools.stub("go", "-json", (&json, ""), (&text, ""), 0);
+    let argv = ["go", "test", "-cover", "./..."];
+    let run = tools.skim(&argv);
+
+    let view = "example.com/shop/invoice\tcoverage: 100.0% of statements\n\
+                example.com/shop/ledger\tcoverage: 25.0% of statements\n\
+                example.com/shop/onlytest\tcoverage: [no statements]\n\
+                example.com/shop/notest\tcoverage: 0.0% of statements\n";
+    assert_eq!(run.stdout, format!("pass: 3 fail: 0 skip: 0 66ms\n{view}"));
+    assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    assert_not_longer(&run, &tools.plain(&argv));
+}
+
+/// Without a package argument, the `ok` line of go has no coverage.
+#[test]
+fn go_test_of_the_current_folder_shows_the_coverage() {
+    let ok = "ok  \texample.com/shop/ledger\t0.129s\n";
+    let plain = format!("PASS\ncoverage: 25.0% of statements\n{ok}");
+    let (run, _) = go(&read("go_cover_folder.json"), (&plain, ""), 0);
+
+    assert_eq!(run.stdout, format!("coverage: 25.0% of statements\n{ok}"));
+    assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+}
+
 // ============================================================================
 // vitest, playwright, cypress
 // ============================================================================
