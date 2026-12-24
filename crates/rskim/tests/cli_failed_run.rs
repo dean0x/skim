@@ -704,7 +704,8 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
 /// for a harmless line. Each cause must show, in the summary or in the text of the
 /// tool.
 ///
-/// The files are recorded runs: go 1.27.4, swift 6.2.3 and pytest 8.4.2.
+/// The files are recorded runs: go 1.27.4, swift 6.2.3 and pytest 8.4.2. Playwright
+/// was not installed, so its reports are written from the known form.
 #[test]
 fn a_failed_run_shows_each_cause_that_its_tool_prints() {
     use Text::File;
@@ -712,6 +713,7 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
     const GO_VERBOSE: &[&str] = &["go", "test", "-v", "."];
     const PYTEST: &[&str] = &["pytest"];
     const SWIFT: &[&str] = &["swift", "test"];
+    const PLAYWRIGHT: &[&str] = &["playwright", "test"];
     let cases: &[(&str, &[&str], String, &[&str])] = &[
         (
             "a go test fails first and passes later",
@@ -807,6 +809,28 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
                 "-- Docs: see the server log\n",
             ],
         ),
+        (
+            "a playwright test fails first and passes later",
+            PLAYWRIGHT,
+            playwright_report(&[BROKEN, FLAKY]),
+            &["Error: no title", "loads cart", "Error: 502 from cart"],
+        ),
+        (
+            "a playwright test passes, but it is marked with test.fail()",
+            PLAYWRIGHT,
+            playwright_report(&[BROKEN, FIXED]),
+            &[
+                "Error: no title",
+                "known bug 12",
+                "\"expectedStatus\": \"failed\"",
+            ],
+        ),
+        (
+            "a playwright test prints the cause",
+            PLAYWRIGHT,
+            playwright_report(&[BROKEN, PRINTS]),
+            &["Error: no title", "server log: connection refused"],
+        ),
     ];
     let mut faults = Vec::new();
     for (case, argv, report, causes) in cases {
@@ -824,16 +848,56 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
 }
 
 /// Tests of a Playwright report. The first one fails.
+const BROKEN: &str = r#"{"title":"home","ok":false,"tests":[{"expectedStatus":"passed","status":"unexpected","results":[
+    {"status":"failed","error":{"message":"Error: no title"},"errors":[{"message":"Error: no title"}],"stdout":[],"stderr":[]}]}]}"#;
+const FLAKY: &str = r#"{"title":"loads cart","ok":true,"tests":[{"expectedStatus":"passed","status":"flaky","results":[
+    {"status":"failed","error":{"message":"Error: 502 from cart"},"errors":[{"message":"Error: 502 from cart"}],"stdout":[],"stderr":[]},
+    {"status":"passed","errors":[],"stdout":[],"stderr":[]}]}]}"#;
+const FIXED: &str = r#"{"title":"known bug 12","ok":false,"tests":[{"expectedStatus":"failed","status":"unexpected",
+    "annotations":[{"type":"fail"}],"results":[{"status":"passed","errors":[],"stdout":[],"stderr":[]}]}]}"#;
+const PRINTS: &str = r#"{"title":"prints","ok":false,"tests":[{"expectedStatus":"passed","status":"unexpected","results":[
+    {"status":"failed","error":{"message":"Error: no user"},"errors":[{"message":"Error: no user"}],
+    "stdout":[{"text":"server log: connection refused\n"}],"stderr":[]}]}]}"#;
+
+/// The JSON report of a Playwright run: `specs`, and then 20 tests that pass.
+fn playwright_report(specs: &[&str]) -> String {
+    let passed = r#"{"title":"ok","ok":true,"tests":[{"expectedStatus":"passed","status":"expected",
+        "results":[{"status":"passed","errors":[],"stdout":[],"stderr":[]}]}]}"#;
+    let count = |status: &str| {
+        let status = format!("\"status\":\"{status}\"");
+        specs.iter().filter(|spec| spec.contains(&status)).count()
+    };
+    let specs: Vec<serde_json::Value> = specs
+        .iter()
+        .chain(&[passed; 20])
+        .map(|spec| serde_json::from_str(spec).unwrap())
+        .collect();
+    let report = serde_json::json!({
+        "suites": [{"title": "a.spec.ts", "file": "a.spec.ts", "specs": specs}],
+        "errors": [],
+        "stats": {"duration": 900, "expected": 20, "skipped": 0,
+                  "unexpected": count("unexpected"), "flaky": count("flaky")},
+    });
+    serde_json::to_string_pretty(&report).unwrap()
+}
+
 /// More than one result of a test is no reason to drop the summary of a run that
 /// passed.
 #[test]
 fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
     let go = Text::File("test/failed_run/go_count_pass.json").read();
-    let cases: &[(&[&str], String, &str)] = &[(
-        &["go", "test", "-count=2", "."],
-        go,
-        "pass: 1 fail: 0 skip: 1 280ms\n",
-    )];
+    let cases: &[(&[&str], String, &str)] = &[
+        (
+            &["go", "test", "-count=2", "."],
+            go,
+            "pass: 1 fail: 0 skip: 1 280ms\n",
+        ),
+        (
+            &["playwright", "test"],
+            playwright_report(&[FLAKY]),
+            "pass: 21 fail: 0 skip: 0 900ms\n",
+        ),
+    ];
     for (argv, report, summary) in cases {
         let (code, stdout, stderr) = run_fake(argv, report, "", "exit 0");
         assert_eq!(

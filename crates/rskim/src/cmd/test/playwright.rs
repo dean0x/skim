@@ -14,7 +14,7 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
     ArgPreparation, TestKind, TestRunnerConfig, json_reports, result_of_reports, run_test_runner,
@@ -254,10 +254,25 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
             .reduce(u64::saturating_add),
     };
     let entries: Vec<TestEntry> = results.into_iter().flat_map(|r| r.entries).collect();
-    let mut result = result_of_reports(summary, entries, found.nothing_else);
-    // Only the report has the text that a test printed: `"stdout": [{"text": …}]`.
-    result.replaces_reports &= !cleaned.contains("\"text\":");
-    Some(result)
+    // The summary has the errors of the failed tests only. A flaky test has errors too,
+    // and it can fail the run (`--fail-on-flaky-tests`).
+    let shows_each_error = entries
+        .iter()
+        .all(|e| e.outcome == TestOutcome::Fail || e.detail.is_none());
+    // Only the report has what a test printed: `"stdout": [{"text": …}]`, or `buffer`
+    // for bytes.
+    let prints = ["\"text\":", "\"buffer\":"]
+        .iter()
+        .any(|key| cleaned.contains(key));
+    let result = result_of_reports(
+        summary,
+        entries,
+        found.nothing_else && shows_each_error && !prints,
+    );
+    // A failed test without an error passed, but it is marked with `test.fail()`, or the
+    // run stopped in it. Only the report tells which.
+    let complete = result.replaces_reports;
+    Some(result.complete_if(complete))
 }
 
 fn read_report(report: &PlaywrightReport) -> TestResult {
@@ -511,16 +526,46 @@ mod tests {
             result.entries[0].detail.as_deref(),
             Some("no title\nno total\ntimeout")
         );
-        assert!(result.replaces_reports);
+        assert!(result.replaces_reports && result.is_complete());
 
-        // The report says more: the text that the test printed, or a failure
-        // without a message.
+        // The report says more: what the test printed, or a failure without a
+        // message.
         for tries in [
             r#"{"status":"failed","error":{"message":"m"},"stdout":[{"text":"got 500"}]}"#,
+            r#"{"status":"failed","error":{"message":"m"},"stderr":[{"buffer":"Z290"}]}"#,
             r#"{"status":"passed"}"#,
         ] {
             let result = try_parse_json(&report(tries)).unwrap();
-            assert!(!result.replaces_reports, "{tries}");
+            assert!(!result.replaces_reports && !result.is_complete(), "{tries}");
+        }
+    }
+
+    /// The summary has a place for the errors of failed tests only.
+    #[test]
+    fn test_playwright_errors_of_a_flaky_test_are_only_in_the_report() {
+        let error = r#""error":{"message":"no title"}"#;
+        let flaky = format!(
+            r#"{{"title":"cart","tests":[{{"status":"flaky","results":[
+            {{"status":"failed",{error}}},{{"status":"passed"}}]}}]}}"#
+        );
+        let failed = format!(
+            r#"{{"title":"home","tests":[{{"status":"unexpected","results":[
+            {{"status":"failed",{error}}}]}}]}}"#
+        );
+        for (specs, stats, complete) in [
+            (failed.clone(), r#""unexpected":1"#, true),
+            (
+                format!("{flaky},{failed}"),
+                r#""unexpected":1,"flaky":1"#,
+                false,
+            ),
+        ] {
+            let json = format!(
+                r#"{{"suites":[{{"title":"a.spec.ts","specs":[{specs}]}}],"stats":{{{stats}}}}}"#
+            );
+            let result = try_parse_json(&json).unwrap();
+            assert_eq!(result.summary.fail, 1);
+            assert_eq!(result.is_complete(), complete, "{json}");
         }
     }
 
