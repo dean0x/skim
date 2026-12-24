@@ -75,7 +75,7 @@ fn run_linter_on(
     prepare_args(&mut prepared);
     let json_added = adds_json_format(args, &prepared);
     let silent_when_clean = json_added && SILENT_WHEN_CLEAN.contains(&config.program);
-    let reason_on_stderr = json_added && REASON_ON_STDERR.contains(&config.program);
+    let may_give_reason = json_added && REASON_ON_STDERR.contains(&config.program);
     let config = ToolRunConfig {
         // The reader did not ask for this JSON, so it never replaces the summary.
         skip_net_savings_guard: config.skip_net_savings_guard || json_added,
@@ -85,6 +85,8 @@ fn run_linter_on(
         let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
         let parsed = parse(&parser_input(output));
         let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
+        let no_files = matches!(&parsed, ParseResult::Full(report) if report.checked_no_files());
+        let gives_reason = may_give_reason && !output.stderr.trim().is_empty();
         let parsed = parsed.map(|report| {
             if may_be_silent && clean {
                 report.with_text(String::new())
@@ -92,8 +94,14 @@ fn run_linter_on(
                 report
             }
         });
+        // The reason also says that there was no file.
+        let parsed = if source.child_failed() && gives_reason && no_files && !ctx.json_output {
+            ParseResult::Passthrough(String::new())
+        } else {
+            parsed
+        };
         let shown = raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
-            if reason_on_stderr && clean && !output.stderr.trim().is_empty() {
+            if gives_reason && (clean || no_files) {
                 String::new()
             } else {
                 own_failure_text(output, json_added)

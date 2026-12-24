@@ -58,8 +58,15 @@ static RE_BIOME_TEXT_DIAG: LazyLock<Regex> =
 static RE_BIOME_FORMAT_SUMMARY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d+) files? are not formatted").unwrap());
 
-static RE_BIOME_FORMAT_SUCCESS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Formatted (\d+) files?").unwrap());
+/// `Formatted 3 files in 914µs. Fixed 2 files.`, or `No fixes applied.` at the end. biome 1
+/// gives only the first sentence.
+static RE_BIOME_FORMAT_SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
+    let end = r"\. (?:Fixed (?<fixed>\d+) files?|No fixes applied)\.";
+    Regex::new(&format!(
+        r"^Formatted (?<read>\d+) files? in \d+\p{{L}}{{1,2}}(?<end>{end})?$"
+    ))
+    .unwrap()
+});
 
 /// The category of each diagnostic of the formatter.
 pub(super) const FORMAT_CATEGORY: &str = "format";
@@ -228,18 +235,19 @@ fn prepare_format_args(cmd_args: &mut Vec<String>) {
 
 /// Three-tier parse for `biome format` output.
 fn parse_format_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    let combined = combine_stdout_stderr(output);
+    // The text as a terminal shows it: biome 2.6 has all of it on stderr.
+    let text = format!("{}{}", output.stdout, output.stderr);
 
-    if let Some(result) = try_parse_format_structured(&combined) {
+    if let Some(result) = try_parse_format_structured(&text) {
         return ParseResult::Full(result);
     }
 
     // Empty output on exit 0 = all files already formatted
-    if output.exit_code == Some(0) && combined.trim().is_empty() {
+    if output.exit_code == Some(0) && text.trim().is_empty() {
         return ParseResult::Full(LintResult::formatted("biome".to_string(), 0));
     }
 
-    ParseResult::Passthrough(combined.into_owned())
+    ParseResult::Passthrough(text)
 }
 
 /// Tier 1 (check/lint): read a JSON report, or `None` if a part of it is not known.
@@ -281,7 +289,18 @@ fn parse_report(report: &Value) -> Option<LintResult> {
             result = result.with_note(format!("{name}: {number}"));
         }
     }
+    let counts_no_file = ["changed", "unchanged"]
+        .iter()
+        .all(|field| report["summary"][field] == 0);
+    if counts_no_file && result.is_proven_clean() {
+        return Some(without_files());
+    }
     Some(result)
+}
+
+/// The result of a run that checked no file.
+fn without_files() -> LintResult {
+    LintResult::without_files("biome", "biome: no files checked")
 }
 
 /// Whether each count of the report is the number of issues that the parser read, and
@@ -390,19 +409,38 @@ fn try_parse_text_regex(text: &str) -> Option<LintResult> {
     Some(group_issues("biome", issues))
 }
 
+/// Read the text of `biome format --write`, or give `None` if it has a line that the
+/// summary does not tell. That line can be an error, and piped text has no exit code.
+fn read_write_run(text: &str) -> Option<LintResult> {
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("//"));
+    let caps = RE_BIOME_FORMAT_SUCCESS.captures(lines.next()?)?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let read: usize = caps["read"].parse().ok()?;
+    if read == 0 {
+        return Some(without_files());
+    }
+    let result = LintResult::formatted("biome".to_string(), read);
+    if caps.name("end").is_none() {
+        return Some(result);
+    }
+    let fixed = caps.name("fixed").map_or("0", |number| number.as_str());
+    // Both numbers are on one line. A second line makes the view longer than biome's own text.
+    let view = format!("biome OK ({read} files formatted, {fixed} fixed)");
+    let note = format!("changed files: {fixed}");
+    Some(result.with_note(note).with_text(view))
+}
+
 /// Tier 1 (format): parse biome format output.
 ///
-/// `biome format --write` may emit `Formatted N files in Xms`.
+/// `biome format --write` ends with `Formatted N files in Xms`.
 /// `biome format` (check mode) emits file paths followed by summary.
 fn try_parse_format_structured(text: &str) -> Option<LintResult> {
-    // Check for success pattern line-by-line so `^` anchors to the start of each
-    // line, not the start of the full text (which may begin with a `//` comment).
-    if let Some(n) = text.lines().find_map(|line| {
-        RE_BIOME_FORMAT_SUCCESS
-            .captures(line)
-            .map(|caps| caps[1].parse::<usize>().unwrap_or(0))
-    }) {
-        return Some(LintResult::formatted("biome".to_string(), n));
+    if text.lines().any(|line| line.starts_with("Formatted ")) {
+        return read_write_run(text);
     }
 
     // Check for "N files are not formatted" pattern (check mode failure)
@@ -517,6 +555,28 @@ mod tests {
         assert!(view.is_complete());
         for group in ["noDebugger (1 error):", "noDebugger (1 warning):"] {
             assert!(view.as_ref().contains(group), "{}", view.as_ref());
+        }
+    }
+
+    /// Recorded from biome 2.6.9, and the same report with one part changed.
+    #[test]
+    fn a_report_that_counts_no_file_is_not_a_clean_result() {
+        let none = include_str!("../../../tests/fixtures/plain_parity/biome_2_6_none.json");
+        let clean = "biome OK 0 issues";
+        for (part, changed, view) in [
+            ("", "", "biome: no files checked"),
+            ("\"unchanged\":0", "\"unchanged\":1", clean),
+            ("\"changed\":0,", "", clean),
+            ("\"unchanged\":0,", "", clean),
+            (
+                "\"changed\":0",
+                "\"changed\":1",
+                "biome OK 0 issues\nchanged files: 1",
+            ),
+        ] {
+            assert!(none.contains(part), "{part}");
+            let result = read_report(&none.replacen(part, changed, 1)).unwrap();
+            assert_eq!(result.as_ref(), view, "{changed}");
         }
     }
 

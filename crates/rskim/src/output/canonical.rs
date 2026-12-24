@@ -743,6 +743,11 @@ impl LintResult {
         result.complete_if(true)
     }
 
+    /// Whether the run checked no file.
+    pub(crate) fn checked_no_files(&self) -> bool {
+        self.no_files
+    }
+
     /// Whether the parser proved that the report has no finding.
     pub(crate) fn is_proven_clean(&self) -> bool {
         self.complete && !self.reports_failure() && self.notes.is_empty()

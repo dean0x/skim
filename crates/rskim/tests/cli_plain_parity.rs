@@ -2050,11 +2050,103 @@ fn a_biome_run_without_files_shows_the_reason_and_no_report() {
     );
     assert_not_longer(&run, &tools.plain(&["biome", "check", "src"]));
 
-    // Without a reason on stderr the JSON report shows.
+    // The data for `--json` says it too.
+    let run = tools.skim(&["biome", "check", "src", "--json"]);
+    let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!((&view["no_files"], run.code), (&true.into(), Some(1)));
+}
+
+/// Recorded runs of biome 2.6.9. `--no-errors-on-unmatched` gives exit code 0 and no reason.
+#[test]
+fn a_biome_run_that_checked_no_file_says_so_and_keeps_its_exit_code() {
+    let json = read("biome_2_6_none.json");
+    let error = read("biome_2_6_none.json.stderr");
+    let note = format!("{}\n", error.lines().next().unwrap());
+    let plain = "Checked 0 files in 597\u{b5}s. No fixes applied.\n";
+    let own_line = "biome: no files checked\n";
+    // The second run failed without a reason.
+    for code in [0, 1] {
+        let tools = Tools::new();
+        tools.stub("biome", "*json*", (&json, &note), ("", plain), code);
+        let argv = ["biome", "check", "--no-errors-on-unmatched", "src"];
+
+        let run = tools.skim(&argv);
+        assert_eq!(outcome(&run), (own_line, "", code));
+        assert_not_longer(&run, &tools.plain(&argv));
+
+        let run = tools.skim(&["biome", "check", "src", "--json"]);
+        let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!((&view["no_files"], run.code), (&true.into(), Some(code)));
+    }
+}
+
+/// Recorded runs with exit code 0. biome 2.4.4 and 2.5.14 print the line on stdout, 2.6.9
+/// on stderr.
+#[test]
+fn biome_format_shows_how_many_files_it_fixed() {
+    let warning = "biome.json:1:11 deserialize  DEPRECATED  \u{2501}\u{2501}\n\n  \
+                   ! The property experimentalScannerIgnores is deprecated.\n\n\
+                   Formatted 1 file in 1169\u{b5}s. Fixed 1 file.\n";
+    let checked = "Checked 1 file in 921\u{b5}s. No fixes applied.\n";
+    for (option, text, view) in [
+        (
+            "--write",
+            "Formatted 2 files in 914\u{b5}s. Fixed 2 files.\n",
+            "biome OK (2 files formatted, 2 fixed)\n",
+        ),
+        (
+            "--write",
+            "Formatted 3 files in 1s. Fixed 1 file.\n",
+            "biome OK (3 files formatted, 1 fixed)\n",
+        ),
+        (
+            "--write",
+            "Formatted 1 file in 825\u{b5}s. No fixes applied.\n",
+            "biome OK (1 files formatted, 0 fixed)\n",
+        ),
+        (
+            "--write",
+            "Formatted 0 files in 597\u{b5}s. No fixes applied.\n",
+            "biome: no files checked\n",
+        ),
+        // A line that the summary does not tell.
+        ("--write", warning, warning),
+        ("--colors=off", checked, checked),
+    ] {
+        for tool in [(text, ""), ("", text)] {
+            assert_shows(&["biome", "format", option, "src"], tool, (view, ""));
+        }
+    }
+}
+
+#[test]
+fn the_json_view_of_biome_format_has_the_number_of_fixed_files() {
     let tools = Tools::new();
-    let note = error.lines().next().unwrap();
-    tools.stub("biome", "*json*", (&json, note), ("", ""), 1);
-    assert_eq!(tools.skim(&["biome", "check", "src"]).all(), json);
+    let text = "Formatted 3 files in 914\u{b5}s. Fixed 2 files.\n";
+    tools.stub("biome", "*", ("", text), ("", text), 0);
+
+    let run = tools.skim(&["biome", "format", "--write", "src", "--json"]);
+
+    let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(view["files_formatted"], 3);
+    assert_eq!(view["notes"], serde_json::json!(["changed files: 2"]));
+}
+
+/// Piped text has no exit code. Recorded from biome 2.6.9: one file is not formatted, and
+/// one does not parse.
+#[test]
+fn piped_text_of_a_failed_biome_format_is_no_success() {
+    let text = "src/c.js:1:7 parse \u{2501}\u{2501}\n\n  \
+                \u{d7} Expected an identifier, an array pattern, or an object pattern but instead \
+                found '='.\n\nFormatted 3 files in 1009\u{b5}s. Fixed 1 file.\nFound 3 errors.\n\
+                format \u{2501}\u{2501}\n\n  \
+                \u{d7} Some errors were emitted while running checks.\n\n";
+    let run = common::skim_sandboxed(TempDir::new().unwrap().path())
+        .args(["biome", "format"])
+        .write_stdin(text)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), text);
 }
 
 /// Recorded runs with exit code 0. A warning or a note is not a failure.
