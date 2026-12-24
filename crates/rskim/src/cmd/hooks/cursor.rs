@@ -22,6 +22,10 @@ impl HookProtocol for CursorHook {
         HookSupport::RealHook
     }
 
+    fn registers_hook(&self) -> bool {
+        false
+    }
+
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         // Cursor puts command at top level, not nested under tool_input
         let command = json.get("command").and_then(|c| c.as_str())?.to_string();
@@ -59,31 +63,6 @@ impl HookProtocol for CursorHook {
     /// Cursor matches on `Shell` tool name.
     fn tool_matcher(&self) -> &'static str {
         "Shell"
-    }
-
-    /// Cursor's config entry is a flat object (no nested `"hooks"` array).
-    ///
-    /// Format: `{ "command": "<path>", "matcher": "Shell", "timeout": 5 }`
-    fn build_config_entry(&self, hook_script_path: &str) -> serde_json::Value {
-        serde_json::json!({
-            "command": hook_script_path,
-            "matcher": self.tool_matcher(),
-            "timeout": self.hook_timeout()
-        })
-    }
-
-    /// Cursor's `hooks.json` uses a top-level `"version"` field and wraps event
-    /// arrays under `"hooks": { "preToolUse": [...] }`.
-    ///
-    /// This differs from the Claude Code default which stores hooks directly at
-    /// the top level without a version wrapper. Delegates to the shared
-    /// `upsert_hook_versioned` helper.
-    fn upsert_hook(
-        &self,
-        config: &mut serde_json::Value,
-        hook_script_path: &str,
-    ) -> anyhow::Result<()> {
-        super::upsert_hook_versioned(config, hook_script_path, self)
     }
 
     /// Cursor entries are flat objects — skim entries have a top-level `"command"` field.
@@ -187,51 +166,6 @@ mod tests {
     #[test]
     fn test_cursor_tool_matcher() {
         assert_eq!(hook().tool_matcher(), "Shell");
-    }
-
-    #[test]
-    fn test_cursor_build_config_entry_flat_format() {
-        // Cursor entries must be flat — no nested "hooks" array
-        let entry = hook().build_config_entry("/home/user/.cursor/hooks/skim-rewrite.sh");
-        assert_eq!(entry["command"], "/home/user/.cursor/hooks/skim-rewrite.sh");
-        assert_eq!(entry["matcher"], "Shell");
-        assert!(entry.get("timeout").is_some(), "should have timeout field");
-        assert!(
-            entry.get("hooks").is_none(),
-            "Cursor entries must NOT have a nested 'hooks' array"
-        );
-    }
-
-    #[test]
-    fn test_cursor_upsert_hook_creates_version_wrapper() {
-        let mut config = serde_json::json!({});
-        hook()
-            .upsert_hook(&mut config, "/path/skim-rewrite.sh")
-            .unwrap();
-
-        assert_eq!(config["version"], 1, "Cursor config must have version: 1");
-        assert!(
-            config["hooks"]["preToolUse"].is_array(),
-            "entries should be under hooks.preToolUse"
-        );
-    }
-
-    #[test]
-    fn test_cursor_upsert_hook_idempotent() {
-        let mut config = serde_json::json!({});
-        hook()
-            .upsert_hook(&mut config, "/path/skim-rewrite.sh")
-            .unwrap();
-        hook()
-            .upsert_hook(&mut config, "/path/skim-rewrite.sh")
-            .unwrap();
-
-        let entries = config["hooks"]["preToolUse"].as_array().unwrap();
-        assert_eq!(
-            entries.len(),
-            1,
-            "running upsert twice should produce exactly one entry, not a duplicate"
-        );
     }
 
     #[test]

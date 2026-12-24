@@ -156,15 +156,24 @@ fn names_hook_script(hook: &Value, field: &str) -> bool {
 /// files that cannot be checked.
 pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
     for agent in [AgentKind::Cursor, AgentKind::CopilotCli] {
+        let mut changed = false;
+        let mut keep_scripts = false;
         for project in [true, false] {
-            let changes = retired_hook_changes(flags, env, agent, project);
-            match changes {
+            match retired_hook_changes(flags, env, agent, project) {
                 Ok(changes) => {
                     for (file, result) in changes {
-                        report_hook_change(flags, &file, result);
+                        keep_scripts |= result.as_ref().map_or(true, |effect| effect.still_named);
+                        changed |= result.as_ref().is_ok_and(|effect| effect.changed);
+                        report_hook_change(
+                            flags,
+                            &file,
+                            result.map(|effect| effect.changed),
+                            "hook entry from",
+                        );
                     }
                 }
                 Err(error) => {
+                    keep_scripts = true;
                     let _ = write_line_to_stderr(&format!(
                         "  Note: did not change the {} hooks: {}",
                         agent.display_name(),
@@ -173,10 +182,22 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
                 }
             }
         }
+        if flags.uninstall && !keep_scripts {
+            changed |= clean_retired_scripts(flags, env, agent);
+        }
+        if changed && !flags.dry_run && agent == AgentKind::CopilotCli {
+            println!("  To finish, restart open Copilot sessions.");
+        }
     }
 }
 
-type HookChange = (PathBuf, anyhow::Result<bool>);
+#[derive(Default)]
+struct HookEffect {
+    changed: bool,
+    still_named: bool,
+}
+
+type HookChange = (PathBuf, anyhow::Result<HookEffect>);
 
 fn retired_hook_changes(
     flags: &InitFlags,
@@ -223,33 +244,56 @@ fn prune_hook_file(
     dry_run: bool,
     agent: AgentKind,
     checked_path: impl Fn() -> anyhow::Result<PathBuf>,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<HookEffect> {
     let path = checked_path()?;
-    let input = match read_regular_bounded(&path, MAX_SETTINGS_SIZE) {
-        Ok(input) => input,
-        Err(ReadFailure::Missing) => return Ok(false),
-        Err(_) => anyhow::bail!("could not read a regular settings file"),
+    let Some(mut settings) = read_hook_file(&path)? else {
+        return Ok(HookEffect::default());
     };
-    let (text, _) = input
-        .into_text()
-        .map_err(|_| anyhow::anyhow!("settings are not UTF-8"))?;
-    let mut settings: Value = serde_json::from_str(&text)?;
     let changed = prune_before_hooks(&mut settings, agent);
     if changed && !dry_run {
         anyhow::ensure!(checked_path()? == path, "settings path changed");
         atomic_write_settings(&settings, &path)?;
     }
-    Ok(changed)
+    Ok(HookEffect {
+        changed,
+        still_named: names_script(&settings),
+    })
 }
 
-fn report_hook_change(flags: &InitFlags, file: &Path, result: anyhow::Result<bool>) {
+fn read_hook_file(path: &Path) -> anyhow::Result<Option<Value>> {
+    let input = match read_regular_bounded(path, MAX_SETTINGS_SIZE) {
+        Ok(input) => input,
+        Err(ReadFailure::Missing) => return Ok(None),
+        Err(_) => anyhow::bail!("could not read a regular settings file"),
+    };
+    let (text, _) = input
+        .into_text()
+        .map_err(|_| anyhow::anyhow!("settings are not UTF-8"))?;
+    Ok(Some(serde_json::from_str(&text)?))
+}
+
+// Check every hook event, including commands with arguments. A match keeps the script.
+fn names_script(settings: &Value) -> bool {
+    settings.get("hooks").is_some_and(|hooks| {
+        hooks
+            .to_string()
+            .split(|c: char| c.is_ascii_whitespace() || "\"'\\;|&()<>,[]{}".contains(c))
+            .any(|part| {
+                Path::new(part)
+                    .file_name()
+                    .is_some_and(|name| name == HOOK_SCRIPT_NAME)
+            })
+    })
+}
+
+fn report_hook_change(flags: &InitFlags, file: &Path, result: anyhow::Result<bool>, object: &str) {
     let path = display_path(file);
     match result {
         Ok(true) if flags.dry_run => {
-            println!("  [dry-run] Would remove the old skim hook entry from {path}")
+            println!("  [dry-run] Would remove the old skim {object} {path}")
         }
         Ok(true) => println!(
-            "  {} Removed the old skim hook entry from {path}",
+            "  {} Removed the old skim {object} {path}",
             check_mark(true)
         ),
         Ok(false) => {}
@@ -302,6 +346,98 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
         root.shift_remove("hooks");
     }
     changed
+}
+
+fn clean_retired_scripts(flags: &InitFlags, env: &DetectionEnv, agent: AgentKind) -> bool {
+    let mut changed = false;
+    let protocol = protocol_for_agent(agent);
+    for project in [true, false] {
+        let Ok(dir) = env.resolve(agent, project) else {
+            continue;
+        };
+        let hook_dir = protocol.hook_config_dir(&dir, project, env.override_for(agent).is_some());
+        let scope = project
+            .then(|| ProjectHookScope::for_current_folder(agent))
+            .transpose();
+        for config in
+            std::iter::once(hook_dir.as_path()).chain((dir != hook_dir).then_some(dir.as_path()))
+        {
+            let script = config.join("hooks").join(HOOK_SCRIPT_NAME);
+            let result = match &scope {
+                Ok(scope) => remove_retired_script(flags, agent, config, &script, scope.as_ref()),
+                Err(_) => continue,
+            };
+            changed |= result.as_ref().is_ok_and(|value| *value);
+            report_hook_change(flags, &script, result, "hook script");
+        }
+    }
+    changed
+}
+
+fn remove_retired_script(
+    flags: &InitFlags,
+    agent: AgentKind,
+    config: &Path,
+    script: &Path,
+    scope: Option<&ProjectHookScope>,
+) -> anyhow::Result<bool> {
+    use crate::cmd::integrity::{ScriptIntegrity, classify_script_integrity, remove_hash_manifest};
+    let input = match read_regular_bounded(script, MAX_SETTINGS_SIZE) {
+        Ok(input) => input,
+        Err(ReadFailure::Missing) => return Ok(false),
+        Err(_) => anyhow::bail!("could not read a regular hook script"),
+    };
+    if agent == AgentKind::CopilotCli && other_copilot_hooks_name_script(config)? {
+        return Ok(false);
+    }
+    match classify_script_integrity(config, agent.cli_name(), script) {
+        ScriptIntegrity::Verified => {}
+        ScriptIntegrity::NoManifest => {
+            let (text, _) = input
+                .into_text()
+                .map_err(|_| anyhow::anyhow!("script is not UTF-8"))?;
+            if !text
+                .lines()
+                .take(3)
+                .any(|line| line.starts_with("# skim-hook v"))
+            {
+                return Ok(false);
+            }
+        }
+        ScriptIntegrity::Tampered if flags.force => {}
+        ScriptIntegrity::Tampered => {
+            anyhow::bail!("the hook script changed; use --force to remove it")
+        }
+        ScriptIntegrity::Unreadable => anyhow::bail!("could not check the hook script"),
+    }
+    if !flags.dry_run {
+        if let Some(scope) = scope {
+            scope.recheck(agent)?;
+        }
+        std::fs::remove_file(script)?;
+        remove_hash_manifest(config, agent.cli_name())?;
+    }
+    Ok(true)
+}
+
+/// Keep the script if a different file in the hooks folder can still call it.
+fn other_copilot_hooks_name_script(config: &Path) -> anyhow::Result<bool> {
+    const MAX_HOOK_FILES: usize = 50;
+    let entries = std::fs::read_dir(config.join("hooks"))?;
+    for (index, entry) in entries.take(MAX_HOOK_FILES + 1).enumerate() {
+        anyhow::ensure!(
+            index < MAX_HOOK_FILES,
+            "could not check all Copilot hook files"
+        );
+        let path = entry?.path();
+        if path.extension() == Some("json".as_ref())
+            && path.file_name() != Some(SKIM_JSON_NAME.as_ref())
+            && read_hook_file(&path)?.as_ref().is_some_and(names_script)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Remove the policy file that earlier versions wrote for Gemini CLI.

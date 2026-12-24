@@ -2669,16 +2669,16 @@ fn test_project_hooks_refuse_outside_policy_and_rule_folders_with_retired_entrie
 fn test_project_hooks_replace_owned_final_links() {
     let fixture = ProjectHooks::new();
     let target = fixture.outside.join("user.json");
-    let paths = ["skim-rewrite.sh", "skim-copilot.sha256", "skim.json"]
-        .map(|name| fixture.link(&format!(".github/hooks/{name}"), &target));
+    let paths = ["skim-rewrite.sh", "skim-claude-code.sha256"]
+        .map(|name| fixture.link(&format!(".claude/hooks/{name}"), &target));
 
     fixture.check_outside(|| {
         fixture
-            .init(&["--agent", "copilot", "--yes", "--force"])
+            .init(&["--agent", "claude", "--yes", "--force"])
             .assert()
             .success();
     });
-    for (path, mode) in paths.iter().zip([0o755, 0o600, 0o600]) {
+    for (path, mode) in paths.iter().zip([0o755, 0o600]) {
         let meta = fs::symlink_metadata(path).unwrap();
         assert!(meta.is_file(), "expected a regular file: {path:?}");
         assert_eq!(meta.permissions().mode() & 0o777, mode, "{path:?}");
@@ -2734,10 +2734,10 @@ fn test_project_hooks_refuse_outside_config_links_present_or_dangling() {
 #[test]
 fn test_project_hooks_keep_outside_link_in_config_chain_on_install_and_uninstall() {
     let fixture = ProjectHooks::new();
-    project_init(&fixture.sandbox, &fixture.project, "cursor");
+    fs::create_dir(fixture.project.join(".cursor")).unwrap();
     let name = ".cursor/hooks.json";
     let real = fixture.project.join("hook-config.json");
-    fs::rename(fixture.project.join(name), &real).unwrap();
+    fs::write(&real, "{}").unwrap();
     let intermediate = fixture.outside.join("link.json");
     std::os::unix::fs::symlink(real, &intermediate).unwrap();
     fixture.link(name, &intermediate);
@@ -4864,8 +4864,7 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim hook has been uninstalled"))
-        .stdout(predicate::str::contains("Cleaned legacy").not());
+        .stdout(predicate::str::contains("Nothing to uninstall"));
 
     assert_eq!(snapshot_tree(&project), before);
 }
@@ -4874,10 +4873,8 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
 // The backup is named after the config file
 // ============================================================================
 
-/// Cursor backs up `hooks.json` to `hooks.json.bak`, and an old
-/// `settings.json.bak` stays as it is.
 #[test]
-fn test_init_backs_up_cursor_hooks_json_to_hooks_json_bak() {
+fn test_init_keeps_cursor_files_with_no_skim_hook() {
     let sandbox = Sandbox::bare();
     let cursor = sandbox.config_dir(".cursor");
     fs::write(cursor.join("hooks.json"), "{\"version\":1}\n").unwrap();
@@ -4887,11 +4884,11 @@ fn test_init_backs_up_cursor_hooks_json_to_hooks_json_bak() {
         .init()
         .args(["--yes", "--agent", "cursor"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("hooks.json -> hooks.json.bak"));
+        .success();
 
+    assert!(!cursor.join("hooks.json.bak").exists());
     assert_eq!(
-        fs::read_to_string(cursor.join("hooks.json.bak")).unwrap(),
+        fs::read_to_string(cursor.join("hooks.json")).unwrap(),
         "{\"version\":1}\n"
     );
     assert_eq!(
@@ -4927,19 +4924,20 @@ fn test_init_backs_up_gemini_settings_json_to_settings_json_bak() {
 #[test]
 fn test_dry_run_names_the_backup_file_of_the_agent() {
     let sandbox = Sandbox::bare();
-    let cursor = sandbox.config_dir(".cursor");
-    fs::write(cursor.join("hooks.json"), "{}\n").unwrap();
+    let gemini = sandbox.config_dir(".gemini");
+    fs::write(gemini.join("settings.json"), "{}\n").unwrap();
 
     sandbox
         .init()
-        .args(["--yes", "--dry-run", "--agent", "cursor"])
+        .args(["--yes", "--dry-run", "--agent", "gemini"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Would back up"))
-        .stdout(predicate::str::contains("hooks.json -> hooks.json.bak"));
+        .stdout(predicate::str::contains(
+            "settings.json -> settings.json.bak",
+        ));
 
-    assert!(!cursor.join("hooks.json.bak").exists());
-    assert!(!cursor.join("settings.json.bak").exists());
+    assert!(!gemini.join("settings.json.bak").exists());
 }
 
 /// A link at the backup name stops the install, and the file that the link
@@ -4948,28 +4946,28 @@ fn test_dry_run_names_the_backup_file_of_the_agent() {
 fn test_a_link_at_the_backup_name_stops_the_install() {
     let sandbox = Sandbox::bare();
     let project = sandbox.project_dir("proj");
-    let cursor = project.join(".cursor");
-    fs::create_dir_all(&cursor).unwrap();
-    fs::write(cursor.join("hooks.json"), "{}\n").unwrap();
+    let gemini = project.join(".gemini");
+    fs::create_dir_all(&gemini).unwrap();
+    fs::write(gemini.join("settings.json"), "{}\n").unwrap();
     let victim = sandbox.home().join("victim.txt");
     fs::write(&victim, "keep me\n").unwrap();
-    std::os::unix::fs::symlink(&victim, cursor.join("hooks.json.bak")).unwrap();
+    std::os::unix::fs::symlink(&victim, gemini.join("settings.json.bak")).unwrap();
 
     sandbox
         .init()
-        .args(["--project", "--yes", "--agent", "cursor"])
+        .args(["--project", "--yes", "--agent", "gemini"])
         .current_dir(&project)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("hooks.json.bak"));
+        .stderr(predicate::str::contains("settings.json.bak"));
 
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me\n");
     assert_eq!(
-        fs::read_to_string(cursor.join("hooks.json")).unwrap(),
+        fs::read_to_string(gemini.join("settings.json")).unwrap(),
         "{}\n"
     );
     assert!(
-        !cursor.join("rules/skim.mdc").exists(),
+        !gemini.join("GEMINI.md").exists(),
         "a stopped install must not write the guidance file"
     );
 }

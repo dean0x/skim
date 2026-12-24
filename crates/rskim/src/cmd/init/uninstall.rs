@@ -213,22 +213,12 @@ fn uninstall_agent(
     let settings_path = config_dir.join(protocol.config_filename());
     let hook_script_path = hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
 
-    // Check if anything is installed — dispatch on hook file style.
-    let registration_exists = if protocol.uses_dedicated_hook_file() {
-        false
-    } else {
-        // settings.json-based agents.
-        // `remove_old_crush_hooks` has handled an agent that gets no hook.
-        let settings = protocol
-            .registers_hook()
-            .then(|| read_settings_json(&settings_path))
-            .flatten();
-        settings.is_some_and(|json| {
+    let registration_exists = protocol.registers_hook()
+        && read_settings_json(&settings_path).is_some_and(|json| {
             !skim_event_keys(&json, protocol.as_ref(), has_skim_hook_entry).is_empty()
-        })
-    };
-
-    let script_exists = hook_script_path.exists();
+        });
+    let script_exists =
+        !matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli) && hook_script_path.exists();
 
     if !registration_exists && !script_exists {
         if agent == AgentKind::GeminiCli {
@@ -460,6 +450,9 @@ fn uninstall_guidance_without_hook(
             "  [dry-run] Would remove guidance from {}",
             display_path(&target.shown)
         ),
+        Some(_) if agent == AgentKind::Cursor => {
+            super::install::remove_guidance(agent, !flags.project, env, &still_using)?;
+        }
         Some(target) => remove_from(target, &still_using)?,
         None => {}
     }

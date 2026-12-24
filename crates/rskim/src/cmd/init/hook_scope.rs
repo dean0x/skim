@@ -82,7 +82,7 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
     ];
 
     let hook = protocol_for_agent(agent);
-    if hook.uses_dedicated_hook_file() {
+    if agent == AgentKind::CopilotCli {
         targets.push(UserFile(hooks.join(SKIM_JSON_NAME)));
     } else {
         targets.push(UserFile(dir.join(hook.config_filename())));

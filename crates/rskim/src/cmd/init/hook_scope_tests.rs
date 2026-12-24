@@ -7,9 +7,7 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use super::{
-    CURSOR_LEGACY_SETTINGS, HookTarget, PathRefusal, ProjectHookScope, project_hook_targets,
-};
+use super::{HookTarget, PathRefusal, ProjectHookScope, project_hook_targets};
 use crate::cmd::init::DetectionEnv;
 use crate::cmd::session::AgentKind::{
     self, ClaudeCode, CodexCli, CopilotCli, Crush, Cursor, GeminiCli,
@@ -407,10 +405,10 @@ fn assert_listed_paths(agent: AgentKind, root: &Path, targets: &[HookTarget]) {
 }
 
 fn exercise_writers(agent: AgentKind, root: &Path) {
-    use crate::cmd::hooks::{HookSupport, protocol_for_agent};
+    use crate::cmd::hooks::protocol_for_agent;
     use crate::cmd::init::helpers::{HOOK_SCRIPT_NAME, config_backup_name};
     use crate::cmd::init::install::execute_install;
-    use crate::cmd::init::state::{detect_state, read_settings_json};
+    use crate::cmd::init::state::detect_state;
     use crate::cmd::permissions::{
         PermissionsTier, PruneMode, SeedOutcome, permissions_protocol_for_agent,
     };
@@ -418,20 +416,9 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
 
     let dir = root.join(agent.dot_dir_name());
     let hook = protocol_for_agent(agent);
-    if hook.hook_support() == HookSupport::RealHook {
-        let uses_settings = !hook.uses_dedicated_hook_file();
-        if uses_settings {
-            fs::create_dir(&dir).unwrap();
-            fs::write(dir.join(hook.config_filename()), "{}").unwrap();
-        }
-        let legacy = dir.join(CURSOR_LEGACY_SETTINGS);
-        if agent == Cursor {
-            fs::write(
-                &legacy,
-                r#"{"theme":"fixture","hooks":{"PreToolUse":[{"hooks":[{"command":"skim-rewrite.sh"}]}]}}"#,
-            )
-            .unwrap();
-        }
+    if hook.registers_hook() {
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(hook.config_filename()), "{}").unwrap();
 
         let env = DetectionEnv::from_process();
         let state = detect_state(agent, true, &env).unwrap();
@@ -450,15 +437,7 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
 
         assert!(dir.join("hooks").join(HOOK_SCRIPT_NAME).is_file());
         assert!(detect_state(agent, true, &env).unwrap().hook_installed);
-        if uses_settings {
-            assert!(dir.join(config_backup_name(agent)).is_file());
-        }
-        if agent == Cursor {
-            assert_eq!(
-                read_settings_json(&legacy),
-                Some(serde_json::json!({ "theme": "fixture" }))
-            );
-        }
+        assert!(dir.join(config_backup_name(agent)).is_file());
     }
     let targets = project_hook_targets(agent);
     if let Some(protocol) = permissions_protocol_for_agent(agent) {

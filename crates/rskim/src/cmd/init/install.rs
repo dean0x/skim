@@ -7,19 +7,15 @@ use super::flags::{
     DetectionEnv, InitFlags, PermissionsTier, detect_installed_agents, resolve_single_agent,
 };
 use super::helpers::{
-    HOOK_SCRIPT_NAME, SETTINGS_BACKUP, atomic_write_settings, backup_config_file, check_mark,
-    config_backup_name, confirm_grant, confirm_proceed, display_entries, load_or_create_settings,
-    resolve_real_settings_path,
+    HOOK_SCRIPT_NAME, atomic_write_settings, backup_config_file, check_mark, config_backup_name,
+    confirm_grant, confirm_proceed, display_entries, load_or_create_settings,
 };
-use super::hook_scope::{
-    CURSOR_LEGACY_SETTINGS, ProjectHookScope, SettingsFile, settings_write_path,
-};
+use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
 use super::old_entries::{clean_retired_hooks, remove_old_crush_hooks, remove_old_policy};
-use super::state::{
-    DetectedState, ForeignPostHook, detect_state, has_skim_hook_entry, read_settings_json,
-};
+#[cfg(test)]
+use super::state::read_settings_json;
+use super::state::{DetectedState, ForeignPostHook, detect_state};
 use super::targets::{agent_names, install_targets};
-use crate::cmd::hooks::copilot::SKIM_JSON_NAME;
 use crate::cmd::hooks::{generate_hook_script, protocol_for_agent};
 use crate::cmd::session::{AgentKind, InstructionEnv};
 use crate::cmd::{display_path, sanitize_for_display};
@@ -173,22 +169,11 @@ fn print_install_summary(state: &DetectedState, agent: AgentKind, dev_requested:
             println!("    * Create hook script: {}", hook_script_path.display());
         }
         let protocol = protocol_for_agent(agent);
-        if protocol.uses_dedicated_hook_file() {
-            // Copilot CLI: registration via hooks/skim.json, not settings.json.
-            let skim_json = state.hook_config_dir.join("hooks").join(SKIM_JSON_NAME);
-            println!(
-                "    * Register hook: {} ({} entry)",
-                skim_json.display(),
-                protocol.hook_event_key(),
-            );
-        } else {
-            // Settings-based agents: patch settings.json with the correct event key.
-            println!(
-                "    * Patch settings: {} (add {} hook)",
-                state.settings_path.display(),
-                protocol.hook_event_keys().join(", "),
-            );
-        }
+        println!(
+            "    * Patch settings: {} (add {} hook)",
+            state.settings_path.display(),
+            protocol.hook_event_keys().join(", "),
+        );
     }
     println!();
 }
@@ -452,11 +437,6 @@ fn resolve_permissions_consent(
 
 /// Seed permissions into the agent config after consent has been obtained.
 ///
-/// # Ordering invariant
-///
-/// Must be called AFTER `patch_settings` for all agents, and AFTER
-/// `migrate_copilot_legacy` for Copilot CLI, so that new hook artifacts are
-/// in place before permissions are written.
 fn write_permissions(state: &DetectedState, tier: PermissionsTier) -> anyhow::Result<()> {
     let agent = agent_from_state(state)?;
     let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent) else {
@@ -623,6 +603,9 @@ fn run_install_single(
         );
     }
     if !protocol_for_agent(agent).registers_hook() {
+        if agent == AgentKind::CopilotCli {
+            prune_retired_permissions(agent, perm_dir, flags.dry_run, state.project_scope.as_ref());
+        }
         return install_without_hook(flags, agent, &state.skim_version, &env);
     }
     print_detected_state(&state);
@@ -811,6 +794,9 @@ fn install_without_hook(
         maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
     }
     if !is_written {
+        if agent == AgentKind::Cursor && global && !flags.no_guidance {
+            println!("{}", no_global_file_note(agent));
+        }
         print_already_up_to_date();
     } else if !flags.dry_run {
         print_completion_message(agent);
@@ -884,31 +870,7 @@ pub(super) fn execute_install(
     // B7: Create hook script
     create_hook_script(state, dev_requested)?;
 
-    // Legacy migration: if this is Cursor, clean skim entries from settings.json
-    // before writing to the correct hooks.json. This removes stale entries that
-    // may have been written in a previous skim version when Cursor was (incorrectly)
-    // treated as using the Claude Code settings.json / PreToolUse format.
-    if let Some(AgentKind::Cursor) = AgentKind::from_str(state.agent_cli_name) {
-        migrate_cursor_legacy_settings(&state.config_dir, state.project_scope.as_ref())?;
-    }
-
-    // B8: Patch settings.json (or hooks.json for Cursor)
     patch_settings(state)?;
-
-    // Legacy migration: if this is Copilot CLI, remove stale skim artifacts from
-    // ~/.github/ AFTER new artifacts have been written to ~/.copilot/.
-    // state.config_dir  = ~/.github (rules dir; legacy hook location)
-    // state.hook_config_dir = ~/.copilot (new hook artifact location)
-    //
-    // Ordering: migrate BEFORE write_permissions for Copilot, so that
-    // the new hook_config_dir is fully established before permissions are written.
-    if let Some(AgentKind::CopilotCli) = AgentKind::from_str(state.agent_cli_name) {
-        migrate_copilot_legacy(&state.config_dir, &state.hook_config_dir)?;
-    }
-
-    // Write permissions if consent was obtained.
-    // Ordering invariant: after patch_settings for all agents; after
-    // migrate_copilot_legacy for Copilot CLI (see comment above).
     if grant_permissions {
         write_permissions(state, tier)?;
     }
@@ -1322,268 +1284,6 @@ fn atomic_write_executable(script_path: &std::path::Path, content: &str) -> std:
 }
 
 // ============================================================================
-// Legacy Cursor migration (AC-9)
-// ============================================================================
-
-/// Remove skim hook entries from a JSON settings value, using the Claude Code
-/// format (nested `hooks` array under `hooks.<event_key>`).
-///
-/// This is the mirror of `remove_skim_from_settings` in `uninstall.rs`, but
-/// operating on a mutable `serde_json::Value` and a specific event key.
-fn remove_skim_entries_from_event(settings: &mut serde_json::Value, event_key: &str) -> bool {
-    let Some(obj) = settings.as_object_mut() else {
-        return false;
-    };
-
-    if let Some(hooks_obj) = obj.get_mut("hooks").and_then(|h| h.as_object_mut())
-        && let Some(arr) = hooks_obj.get_mut(event_key).and_then(|p| p.as_array_mut())
-    {
-        let before = arr.len();
-        arr.retain(|entry| !has_skim_hook_entry(entry));
-        let removed = arr.len() < before;
-        if arr.is_empty() {
-            hooks_obj.remove(event_key);
-        }
-        if hooks_obj.is_empty() {
-            obj.remove("hooks");
-        }
-        return removed;
-    }
-    false
-}
-
-/// Clean up skim hook entries from Cursor's legacy `settings.json`.
-///
-/// Earlier skim versions incorrectly wrote Cursor hook config to `settings.json`
-/// using the Claude Code / PreToolUse format. This migration removes those stale
-/// entries before writing to the correct `hooks.json` location, so both files
-/// are kept clean.
-///
-/// Non-fatal: if `settings.json` doesn't exist or can't be parsed, this is
-/// silently skipped (the correct `hooks.json` is still written).
-fn migrate_cursor_legacy_settings(
-    config_dir: &std::path::Path,
-    project_scope: Option<&ProjectHookScope>,
-) -> anyhow::Result<()> {
-    let legacy_path = config_dir.join(CURSOR_LEGACY_SETTINGS);
-    let checked_path = project_scope
-        .map(|scope| settings_write_path(Some(scope), SettingsFile::CursorLegacy, &legacy_path))
-        .transpose()?;
-    let read_path = checked_path.as_deref().unwrap_or(&legacy_path);
-    if !read_path.exists() {
-        return Ok(());
-    }
-
-    let Some(mut settings) = read_settings_json(read_path) else {
-        return Ok(()); // Unreadable or invalid — skip silently
-    };
-
-    // Remove skim entries from all legacy event keys (both casing variants)
-    let removed_pre = remove_skim_entries_from_event(&mut settings, "PreToolUse");
-    let removed_lower = remove_skim_entries_from_event(&mut settings, "preToolUse");
-
-    if removed_pre || removed_lower {
-        let real_path = match checked_path {
-            Some(path) => path,
-            None => resolve_real_settings_path(&legacy_path)?,
-        };
-        atomic_write_settings(&settings, &real_path)?;
-        println!(
-            "  {} Cleaned legacy settings.json entry (migrated to hooks.json)",
-            check_mark(true)
-        );
-    }
-
-    Ok(())
-}
-
-// ============================================================================
-// Legacy Copilot CLI migration
-// ============================================================================
-
-/// Returns `true` when `entry` is a Copilot CLI skim hook entry (uses the `bash` field).
-///
-/// Equivalent to `CopilotCliHook::is_skim_entry` but defined here to keep the migration
-/// helper self-contained and avoid importing the protocol.
-fn is_copilot_skim_entry(entry: &serde_json::Value) -> bool {
-    entry
-        .get("bash")
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| s.contains("skim-rewrite"))
-}
-
-/// Remove all Copilot-format skim entries from `settings` (in-place).
-///
-/// Handles both `"preToolUse"` and `"PreToolUse"` event keys.
-/// Cleans up empty event-key arrays and the empty `"hooks"` object afterwards.
-/// Returns `true` if any entries were removed.
-fn remove_copilot_skim_from_settings(settings: &mut serde_json::Value) -> bool {
-    fn hooks_array<'a>(s: &'a serde_json::Value, key: &str) -> Option<&'a [serde_json::Value]> {
-        s.get("hooks")
-            .and_then(|h| h.get(key))
-            .and_then(|v| v.as_array())
-            .map(|v| v.as_slice())
-    }
-    fn hooks_array_mut<'a>(
-        s: &'a mut serde_json::Value,
-        key: &str,
-    ) -> Option<&'a mut Vec<serde_json::Value>> {
-        s.get_mut("hooks")
-            .and_then(|h| h.get_mut(key))
-            .and_then(|v| v.as_array_mut())
-    }
-
-    let mut changed = false;
-    for event_key in ["preToolUse", "PreToolUse"] {
-        // Two-pass: read-only pass to detect, then mutable pass to remove.
-        // This avoids simultaneous mutable + immutable borrow of the same value.
-        if !hooks_array(settings, event_key)
-            .is_some_and(|arr| arr.iter().any(is_copilot_skim_entry))
-        {
-            continue;
-        }
-        changed = true;
-        if let Some(arr) = hooks_array_mut(settings, event_key) {
-            arr.retain(|e| !is_copilot_skim_entry(e));
-        }
-        // Clean up empty event-key array.
-        if hooks_array(settings, event_key).is_some_and(|a| a.is_empty())
-            && let Some(hooks) = settings.get_mut("hooks").and_then(|h| h.as_object_mut())
-        {
-            hooks.remove(event_key);
-        }
-    }
-    // Clean up empty hooks object.
-    let hooks_empty = settings
-        .get("hooks")
-        .and_then(|v| v.as_object())
-        .is_some_and(|h| h.is_empty());
-    if hooks_empty {
-        settings.as_object_mut().map(|o| o.remove("hooks"));
-    }
-    changed
-}
-
-/// Returns `true` when the parsed `.bak` value is "skim-shaped":
-/// it contains a Copilot-format skim entry, indicating skim wrote this backup.
-fn copilot_bak_is_skim_shaped(v: &serde_json::Value) -> bool {
-    v.get("hooks")
-        .and_then(|h| h.get("preToolUse").or_else(|| h.get("PreToolUse")))
-        .and_then(|arr| arr.as_array())
-        .is_some_and(|entries| entries.iter().any(is_copilot_skim_entry))
-}
-
-/// Returns `true` when `script_path` is safe to delete (skim-owned, unmodified).
-///
-/// Tries SHA-256 verification via the sidecar first (exact-match required).
-/// Falls back to checking for the `# skim-hook v` marker header when no sidecar
-/// exists (backward compat for installs that predate the sidecar feature).
-/// Returns `false` on any doubt (hash mismatch, read error, marker absent).
-fn legacy_script_is_skim_owned(
-    config_dir: &std::path::Path,
-    script_path: &std::path::Path,
-) -> bool {
-    let has_sidecar = crate::cmd::integrity::read_hash_manifest(config_dir, "copilot").is_some();
-    if has_sidecar {
-        matches!(
-            crate::cmd::integrity::verify_script_integrity(config_dir, "copilot", script_path),
-            Ok(true)
-        )
-    } else {
-        std::fs::read_to_string(script_path)
-            .ok()
-            .is_some_and(|c| c.contains("# skim-hook v"))
-    }
-}
-
-/// Migrate legacy Copilot CLI skim artifacts from `legacy_config_dir` (`~/.github`) to
-/// `new_hook_config_dir` (`~/.copilot`), removing each stale artifact under an independent
-/// conservative guard.
-///
-/// # Ordering guarantee
-///
-/// This function MUST be called AFTER all new artifacts have been written at
-/// `new_hook_config_dir`. If `hooks/skim-rewrite.sh` or `hooks/skim.json` are absent the
-/// function returns immediately without touching anything at the legacy location.
-///
-/// # Per-artifact removal guards (each independent)
-///
-/// 1. `settings.json` — skim `bash` entries removed surgically; all other keys preserved.
-/// 2. `settings.json.bak` — deleted only when the backup is skim-shaped (contains a skim
-///    `preToolUse` entry), indicating skim's own backup step created it.
-/// 3. `hooks/skim-rewrite.sh` — deleted only when SHA-verified (sidecar exists + hash
-///    matches) or, with no sidecar, when the script contains the `# skim-hook v` marker.
-/// 4. `hooks/skim-copilot.sha256` — always deleted (skim-owned metadata, no user content).
-/// 5. `hooks/` directory — `rmdir` (silent no-op when non-empty or missing; user files survive).
-fn migrate_copilot_legacy(
-    legacy_config_dir: &std::path::Path,
-    new_hook_config_dir: &std::path::Path,
-) -> anyhow::Result<()> {
-    // No-op when the legacy and new locations are the same directory.
-    // This occurs when COPILOT_CONFIG_DIR is set (both config_dir and
-    // hook_config_dir resolve to the override value), meaning the hook
-    // artifacts were already written to the correct location — there is
-    // nothing stale to clean up.
-    if legacy_config_dir == new_hook_config_dir {
-        return Ok(());
-    }
-
-    // Ordering guard: new artifacts must already exist before we touch the legacy location.
-    let new_script = new_hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
-    let new_skim_json = new_hook_config_dir.join("hooks").join("skim.json");
-    if !new_script.exists() || !new_skim_json.exists() {
-        return Ok(());
-    }
-
-    // ---- 1. settings.json: surgical skim entry removal ----
-    let settings_path = legacy_config_dir.join("settings.json");
-    if settings_path.is_file()
-        && let Some(mut settings) = read_settings_json(&settings_path)
-        && remove_copilot_skim_from_settings(&mut settings)
-        && let Ok(real_path) = resolve_real_settings_path(&settings_path)
-    {
-        // Non-fatal: new artifacts are already in place; stale entry is harmless.
-        let _ = atomic_write_settings(&settings, &real_path);
-        println!(
-            "  {} Cleaned legacy Copilot skim entry from {}",
-            check_mark(true),
-            settings_path.display()
-        );
-    }
-
-    // ---- 2. settings.json.bak: delete only if skim-shaped ----
-    let bak_path = legacy_config_dir.join(SETTINGS_BACKUP);
-    if bak_path.is_file() {
-        let is_skim = read_settings_json(&bak_path)
-            .as_ref()
-            .is_some_and(copilot_bak_is_skim_shaped);
-        if is_skim {
-            let _ = std::fs::remove_file(&bak_path);
-            println!(
-                "  {} Removed skim-owned legacy Copilot settings backup",
-                check_mark(true)
-            );
-        }
-    }
-
-    // ---- 3. hooks/skim-rewrite.sh: delete when hash-verified or marker-present ----
-    let legacy_hooks_dir = legacy_config_dir.join("hooks");
-    let legacy_script = legacy_hooks_dir.join(HOOK_SCRIPT_NAME);
-    if legacy_script.is_file() && legacy_script_is_skim_owned(legacy_config_dir, &legacy_script) {
-        let _ = std::fs::remove_file(&legacy_script);
-        println!("  {} Removed legacy Copilot hook script", check_mark(true));
-    }
-
-    // ---- 4. skim-copilot.sha256 sidecar: always remove (skim-owned metadata) ----
-    let _ = crate::cmd::integrity::remove_hash_manifest(legacy_config_dir, "copilot");
-
-    // ---- 5. hooks/ dir: rmdir — silent no-op when non-empty or missing ----
-    let _ = std::fs::remove_dir(&legacy_hooks_dir);
-
-    Ok(())
-}
-
-// ============================================================================
 // Settings.json patching (B8)
 // ============================================================================
 
@@ -1591,19 +1291,6 @@ fn patch_settings(state: &DetectedState) -> anyhow::Result<()> {
     let agent = agent_from_state(state)?;
     let protocol = protocol_for_agent(agent);
     let hook_script_path = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
-
-    // Agents that store hook registration in a dedicated file (e.g. Copilot CLI
-    // uses ~/.copilot/hooks/skim.json) bypass the settings.json write entirely.
-    if protocol.uses_dedicated_hook_file() {
-        protocol.install_hook_registration(
-            &state.hook_config_dir,
-            &hook_script_path.display().to_string(),
-        )?;
-        println!("  {} Registered hook in hooks/skim.json", check_mark(true),);
-        return Ok(());
-    }
-
-    // settings.json path — all other agents.
 
     // Ensure config dir exists
     if !state.config_dir.exists() {
@@ -1766,29 +1453,18 @@ pub(super) fn print_dry_run_actions(
     let protocol = protocol_for_agent(agent);
 
     println!("  [dry-run] Would create: {}", hook_script_path.display());
-    if protocol.uses_dedicated_hook_file() {
-        // Copilot CLI: write hooks/skim.json; no settings.json backup or patch.
-        let skim_json = state.hook_config_dir.join("hooks").join(SKIM_JSON_NAME);
+    if state.settings_exists {
         println!(
-            "  [dry-run] Would write: {} (register {} hook)",
-            skim_json.display(),
-            protocol.hook_event_key(),
-        );
-    } else {
-        // Settings-based agents: back up + patch settings.json.
-        if state.settings_exists {
-            println!(
-                "  [dry-run] Would back up: {} -> {}",
-                state.settings_path.display(),
-                config_backup_name(agent)
-            );
-        }
-        println!(
-            "  [dry-run] Would patch: {} (add {} hook)",
+            "  [dry-run] Would back up: {} -> {}",
             state.settings_path.display(),
-            protocol.hook_event_keys().join(", "),
+            config_backup_name(agent)
         );
     }
+    println!(
+        "  [dry-run] Would patch: {} (add {} hook)",
+        state.settings_path.display(),
+        protocol.hook_event_keys().join(", "),
+    );
     if !no_guidance {
         print_dry_run_guidance(agent, global, env)?;
     }
@@ -1934,43 +1610,6 @@ mod tests {
             "the checked target must gain the hook"
         );
         assert_eq!(settings["model"], "checked");
-        assert_eq!(fs::read(&replacement).unwrap(), replacement_bytes);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cursor_migration_edits_the_checked_legacy_settings_target() {
-        use std::{fs, os::unix::fs::symlink};
-
-        let project = tempfile::tempdir().unwrap();
-        let config_dir = project.path().join(".cursor");
-        fs::create_dir(&config_dir).unwrap();
-        let settings_path = config_dir.join(CURSOR_LEGACY_SETTINGS);
-        let checked = config_dir.join("checked.json");
-        let replacement = config_dir.join("replacement.json");
-        let legacy_settings = |theme| {
-            serde_json::json!({
-                "theme": theme,
-                "hooks": { "PreToolUse": [{ "hooks": [{ "command": "skim-rewrite.sh" }] }] }
-            })
-            .to_string()
-        };
-        let replacement_bytes = legacy_settings("replacement").into_bytes();
-        fs::write(&checked, legacy_settings("checked")).unwrap();
-        fs::write(&replacement, &replacement_bytes).unwrap();
-        symlink(&checked, &settings_path).unwrap();
-
-        let scope = ProjectHookScope::check(AgentKind::Cursor, project.path()).unwrap();
-        fs::remove_file(&settings_path).unwrap();
-        symlink(&replacement, &settings_path).unwrap();
-
-        migrate_cursor_legacy_settings(&config_dir, Some(&scope)).unwrap();
-
-        assert_eq!(
-            read_settings_json(&checked),
-            Some(serde_json::json!({ "theme": "checked" })),
-            "only the legacy skim hook must be removed from the checked target"
-        );
         assert_eq!(fs::read(&replacement).unwrap(), replacement_bytes);
     }
 
@@ -2313,257 +1952,6 @@ mod tests {
             result.is_ok(),
             "maybe_install_wrappers(Some(false), _) must return Ok without touching the filesystem"
         );
-    }
-
-    // ---- Legacy Copilot CLI migration ----
-
-    /// Populate the new hook artifact location with the minimum files needed to
-    /// satisfy `migrate_copilot_legacy`'s ordering guard.
-    fn setup_new_copilot_artifacts(new_dir: &tempfile::TempDir) {
-        let new_hooks = new_dir.path().join("hooks");
-        std::fs::create_dir_all(&new_hooks).unwrap();
-        std::fs::write(
-            new_hooks.join(HOOK_SCRIPT_NAME),
-            "#!/bin/sh\n# skim-hook v9.9.9\nexec skim rewrite --hook --agent copilot\n",
-        )
-        .unwrap();
-        std::fs::write(
-            new_hooks.join("skim.json"),
-            r#"{"version":1,"hooks":{"preToolUse":[{"type":"command","bash":"/tmp/skim-rewrite.sh"}]}}"#,
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_no_op_when_new_artifacts_missing() {
-        // Ordering guard: if new artifacts are absent, legacy location must not be touched.
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        // Do NOT call setup_new_copilot_artifacts — ordering guard must fire.
-
-        let legacy_hooks = legacy_dir.path().join("hooks");
-        std::fs::create_dir_all(&legacy_hooks).unwrap();
-        let settings = serde_json::json!({
-            "hooks": {
-                "preToolUse": [{"bash": legacy_hooks.join(HOOK_SCRIPT_NAME).display().to_string()}]
-            }
-        });
-        let settings_path = legacy_dir.path().join("settings.json");
-        std::fs::write(
-            &settings_path,
-            serde_json::to_string_pretty(&settings).unwrap(),
-        )
-        .unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-
-        // settings.json must be unchanged (still has the skim entry)
-        let on_disk: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
-        assert!(
-            on_disk["hooks"]["preToolUse"]
-                .as_array()
-                .is_some_and(|a| !a.is_empty()),
-            "settings.json must not be touched when new artifacts are absent"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_removes_settings_skim_entry() {
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        // Create legacy settings.json with a Copilot-format skim entry and user content.
-        let legacy_hooks = legacy_dir.path().join("hooks");
-        std::fs::create_dir_all(&legacy_hooks).unwrap();
-        let settings = serde_json::json!({
-            "hooks": {
-                "preToolUse": [
-                    {"bash": legacy_hooks.join(HOOK_SCRIPT_NAME).display().to_string(), "type": "command"}
-                ]
-            },
-            "user_key": "must_be_preserved"
-        });
-        let settings_path = legacy_dir.path().join("settings.json");
-        std::fs::write(
-            &settings_path,
-            serde_json::to_string_pretty(&settings).unwrap(),
-        )
-        .unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-
-        let result: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
-        // skim entry must be gone
-        assert!(
-            result.get("hooks").is_none()
-                || result["hooks"].get("preToolUse").is_none()
-                || result["hooks"]["preToolUse"]
-                    .as_array()
-                    .is_some_and(|a| a.is_empty()),
-            "skim preToolUse entry must be removed from settings.json"
-        );
-        // user content must survive
-        assert_eq!(
-            result.get("user_key").and_then(|v| v.as_str()),
-            Some("must_be_preserved"),
-            "non-skim keys must be preserved in settings.json"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_removes_sidecar_always() {
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        let legacy_hooks = legacy_dir.path().join("hooks");
-        std::fs::create_dir_all(&legacy_hooks).unwrap();
-        let sidecar = legacy_hooks.join("skim-copilot.sha256");
-        std::fs::write(&sidecar, "sha256:abc123  skim-rewrite.sh\n").unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-        assert!(!sidecar.exists(), "SHA sidecar must always be removed");
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_removes_script_when_hash_verified() {
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        let legacy_hooks = legacy_dir.path().join("hooks");
-        std::fs::create_dir_all(&legacy_hooks).unwrap();
-        let legacy_script = legacy_hooks.join(HOOK_SCRIPT_NAME);
-        std::fs::write(
-            &legacy_script,
-            "#!/bin/sh\n# skim-hook v1.0.0\nexec skim rewrite --hook --agent copilot\n",
-        )
-        .unwrap();
-        let hash = crate::cmd::integrity::compute_file_hash(&legacy_script).unwrap();
-        crate::cmd::integrity::write_hash_manifest(
-            legacy_dir.path(),
-            "copilot",
-            HOOK_SCRIPT_NAME,
-            &hash,
-        )
-        .unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-        assert!(
-            !legacy_script.exists(),
-            "SHA-verified legacy script must be removed"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_preserves_tampered_script() {
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        let legacy_hooks = legacy_dir.path().join("hooks");
-        std::fs::create_dir_all(&legacy_hooks).unwrap();
-        let legacy_script = legacy_hooks.join(HOOK_SCRIPT_NAME);
-        let original = "#!/bin/sh\n# skim-hook v1.0.0\nexec skim rewrite --hook\n";
-        std::fs::write(&legacy_script, original).unwrap();
-        // Write hash for the original content, then tamper.
-        let hash = crate::cmd::integrity::compute_file_hash(&legacy_script).unwrap();
-        crate::cmd::integrity::write_hash_manifest(
-            legacy_dir.path(),
-            "copilot",
-            HOOK_SCRIPT_NAME,
-            &hash,
-        )
-        .unwrap();
-        std::fs::write(&legacy_script, "#!/bin/sh\necho INJECTED\n").unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-        assert!(
-            legacy_script.exists(),
-            "tampered legacy script must be preserved (hash mismatch = user modification)"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_removes_script_by_marker_fallback() {
-        // No sidecar: fall back to the `# skim-hook v` marker header.
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        let legacy_hooks = legacy_dir.path().join("hooks");
-        std::fs::create_dir_all(&legacy_hooks).unwrap();
-        let legacy_script = legacy_hooks.join(HOOK_SCRIPT_NAME);
-        std::fs::write(
-            &legacy_script,
-            "#!/bin/sh\n# skim-hook v1.0.0\nexec skim rewrite --hook --agent copilot\n",
-        )
-        .unwrap();
-        // No sidecar written.
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-        assert!(
-            !legacy_script.exists(),
-            "marker-identified script (no sidecar) must be removed via fallback"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_deletes_bak_if_skim_shaped() {
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        let bak = serde_json::json!({
-            "hooks": {
-                "preToolUse": [
-                    {"bash": "/home/.github/hooks/skim-rewrite.sh", "type": "command"}
-                ]
-            }
-        });
-        let bak_path = legacy_dir.path().join(SETTINGS_BACKUP);
-        std::fs::write(&bak_path, serde_json::to_string_pretty(&bak).unwrap()).unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-        assert!(
-            !bak_path.exists(),
-            "skim-shaped .bak (contains skim preToolUse entry) must be deleted"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_preserves_bak_if_not_skim_shaped() {
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        // .bak contains only user settings — no skim entry.
-        let bak = serde_json::json!({"copilot": {"editor": "neovim"}});
-        let bak_path = legacy_dir.path().join(SETTINGS_BACKUP);
-        std::fs::write(&bak_path, serde_json::to_string_pretty(&bak).unwrap()).unwrap();
-
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path()).unwrap();
-        assert!(
-            bak_path.exists(),
-            "non-skim-shaped .bak (user settings only) must be preserved"
-        );
-    }
-
-    #[test]
-    fn test_migrate_copilot_legacy_idempotent() {
-        // Two consecutive calls must both succeed without errors.
-        let legacy_dir = tempfile::TempDir::new().unwrap();
-        let new_dir = tempfile::TempDir::new().unwrap();
-        setup_new_copilot_artifacts(&new_dir);
-
-        // No legacy artifacts — first and second call are both no-ops.
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path())
-            .expect("first call must not error");
-        super::migrate_copilot_legacy(legacy_dir.path(), new_dir.path())
-            .expect("second call (idempotent) must not error");
     }
 
     // ---- mode_transition ----

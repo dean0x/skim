@@ -242,24 +242,11 @@ pub(super) fn detect_state(
     let mut hook_installed = false;
     let mut hook_version = None;
 
-    let parsed_settings = if protocol.uses_dedicated_hook_file() {
-        None
-    } else {
-        read_settings_json(&settings_path)
-    };
-
-    let existing_hooks = if protocol.uses_dedicated_hook_file() {
-        // Copilot-style: detect from hooks/skim.json, not settings.json.
-        hook_installed = protocol.detect_hook_registration(&hook_config_dir);
-        if hook_installed {
-            // Version always comes from the script file (same for all agents).
-            hook_version = hook_script_contents
-                .as_deref()
-                .and_then(parse_version_from_script);
-        }
-        protocol.scan_foreign_hooks(&hook_config_dir)
-    } else {
-        // settings.json-style: existing detection code (behaviorally unchanged).
+    let parsed_settings = protocol
+        .registers_hook()
+        .then(|| read_settings_json(&settings_path))
+        .flatten();
+    let existing_hooks = {
         if let Some(ref json) = parsed_settings
             && let Some(arr) = json
                 .get("hooks")
@@ -1129,14 +1116,6 @@ mod tests {
     #[test]
     fn test_scan_existing_hooks_copilot_format() {
         // Copilot CLI format: non-skim entry uses top-level "bash" field.
-        //
-        // NOTE: the `/home/.github/hooks/skim-rewrite.sh` path is INTENTIONAL.
-        // `scan_existing_hooks` is called from the settings.json path in `detect_state`,
-        // which is only reached for agents that do NOT use a dedicated hook file. For
-        // Copilot CLI (which uses `hooks/skim.json`), this code path is bypassed.
-        // The `~/.github` literal here preserves the migration-window recognition behavior:
-        // `is_skim_entry` must continue to recognise legacy entries written to settings.json
-        // by older skim versions, so that `migrate_copilot_legacy` can surgically remove them.
         let settings = serde_json::json!({
             "hooks": {
                 "preToolUse": [

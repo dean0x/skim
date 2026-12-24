@@ -214,6 +214,59 @@ fn project_cleanup_leaves_a_copilot_hook_file_outside_the_project() {
     assert!(setup.path("proj/.github/hooks/skim.json").is_symlink());
 }
 
+#[test]
+fn init_writes_no_cursor_or_copilot_hook() {
+    let setup = Setup::new();
+    for (agent, config) in [("cursor", "proj/.cursor"), ("copilot", "proj/.github")] {
+        setup.init(&["--project", "--agent", agent]).success();
+        assert!(!setup.path(&format!("{config}/hooks")).exists());
+        assert!(!setup.path(&format!("{config}/hooks.json")).exists());
+    }
+}
+
+#[test]
+fn copilot_script_stays_at_init_and_goes_at_uninstall() {
+    let setup = Setup::new();
+    let script = ".copilot/hooks/skim-rewrite.sh";
+    setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+    setup.write(
+        ".copilot/hooks/skim.json",
+        r#"{"version":1,"hooks":{"preToolUse":[{"bash":"./hooks/skim-rewrite.sh"},{"bash":"./user.sh"}]}}"#,
+    );
+    setup
+        .init(&["--agent", "copilot", "--no-guidance"])
+        .success()
+        .stdout(contains("restart open Copilot sessions"));
+    assert_eq!(
+        setup.read(script),
+        "#!/usr/bin/env bash\n# skim-hook v3.14.0\n"
+    );
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "copilot"])
+        .success()
+        .stdout(contains("restart open Copilot sessions"));
+    assert!(!setup.path(script).exists());
+    assert_eq!(
+        setup.json(".copilot/hooks/skim.json")["hooks"]["preToolUse"],
+        json!([{"bash":"./user.sh"}])
+    );
+}
+
+#[test]
+fn uninstall_keeps_a_script_named_by_a_user_hook() {
+    let setup = Setup::new();
+    let script = "proj/.github/hooks/skim-rewrite.sh";
+    setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+    setup.write(
+        "proj/.github/hooks/user.json",
+        r#"{"version":1,"hooks":{"postToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#,
+    );
+    setup
+        .init(&["--uninstall", "--project", "--yes", "--agent", "copilot"])
+        .success();
+    assert!(setup.path(script).exists());
+}
+
 const CRUSH_FILES: [&str; 2] = ["proj/.crush/crush.json", ".crush/crush.json"];
 
 /// Put the old entry between two hooks of the user, with other content around.
