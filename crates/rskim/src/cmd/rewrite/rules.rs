@@ -489,7 +489,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python3", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output", "-O"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output", "-O", "-Ojson"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -498,7 +498,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output", "-O"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output", "-O", "-Ojson"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -507,7 +507,13 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output", "-O", BEFORE_RUN_ONLY_FLAGS, "--install-types"],
+        skip_if_flag_prefix: &[
+            "--output",
+            "-O",
+            "-Ojson",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--install-types",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
