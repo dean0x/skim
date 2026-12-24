@@ -171,8 +171,9 @@ impl ProjectHookScope {
                         && relative.file_name() == Some(CURSOR_LEGACY_SETTINGS.as_ref())
                     {
                         cursor_legacy = Some(checked);
-                    } else if agent == AgentKind::CopilotCli {
-                        // Copilot's only user file is its permission config.
+                    } else if agent == AgentKind::CopilotCli
+                        && relative.file_name() == Some(COPILOT_PERMISSIONS.as_ref())
+                    {
                         copilot_permissions = Some(checked);
                     }
                 }

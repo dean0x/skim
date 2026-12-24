@@ -109,15 +109,23 @@ pub(crate) fn write_hash_manifest(
     Ok(())
 }
 
-/// Read hash from manifest file. Returns `None` if the manifest is missing
-/// or cannot be parsed.
-pub(crate) fn read_hash_manifest(config_dir: &Path, agent_cli_name: &str) -> Option<String> {
+/// Only an absent record allows a check by the script header alone.
+fn read_hash_manifest(config_dir: &Path, agent_cli_name: &str) -> anyhow::Result<Option<String>> {
+    const MAX_MANIFEST_BYTES: u64 = 4096;
     let path = manifest_path(config_dir, agent_cli_name);
-    let content = std::fs::read_to_string(&path).ok()?;
-    content
+    let file = match safe_fs::read_regular_bounded(&path, MAX_MANIFEST_BYTES) {
+        Ok(file) => file,
+        Err(ReadFailure::Missing) => return Ok(None),
+        Err(_) => anyhow::bail!("could not read the hook record"),
+    };
+    let (content, _) = file
+        .into_text()
+        .map_err(|_| anyhow::anyhow!("invalid hook record"))?;
+    let hash = content
         .strip_prefix("sha256:")
         .and_then(|s| s.split_whitespace().next())
-        .map(|s| s.to_string())
+        .ok_or_else(|| anyhow::anyhow!("invalid hook record"))?;
+    Ok(Some(hash.to_owned()))
 }
 
 /// Four-state integrity classification for a hook script.
@@ -134,7 +142,7 @@ pub(crate) enum ScriptIntegrity {
     NoManifest,
     /// Script contents differ from the stored hash — tampered.
     Tampered,
-    /// Script file cannot be read (missing, permission denied, etc.).
+    /// Skim cannot read the script or its record.
     Unreadable,
 }
 
@@ -144,23 +152,25 @@ pub(crate) enum ScriptIntegrity {
 /// - `Verified`   — hash matches.
 /// - `NoManifest` — no manifest file (pre-manifest install; backward compat).
 /// - `Tampered`   — stored hash differs from current file hash.
-/// - `Unreadable` — script file cannot be read (I/O error).
-///
-/// The real signatures of the helpers this calls:
-/// - `read_hash_manifest(config_dir, agent_cli_name) -> Option<String>` — `None` when absent.
-/// - `compute_file_hash(path) -> anyhow::Result<String>` — `Err` on I/O failure.
+/// - `Unreadable` — skim cannot read the script or its record.
 pub(crate) fn classify_script_integrity(
     config_dir: &Path,
     agent_cli_name: &str,
     script_path: &Path,
 ) -> ScriptIntegrity {
-    let Some(stored) = read_hash_manifest(config_dir, agent_cli_name) else {
-        return ScriptIntegrity::NoManifest;
+    let stored = match read_hash_manifest(config_dir, agent_cli_name) {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return ScriptIntegrity::NoManifest,
+        Err(_) => return ScriptIntegrity::Unreadable,
     };
-    match compute_file_hash(script_path) {
-        Ok(cur) if cur == stored => ScriptIntegrity::Verified,
-        Ok(_) => ScriptIntegrity::Tampered,
-        Err(_) => ScriptIntegrity::Unreadable,
+    let Ok(file) = safe_fs::read_regular_bounded(script_path, crate::cmd::init::MAX_SETTINGS_SIZE)
+    else {
+        return ScriptIntegrity::Unreadable;
+    };
+    if format!("{:x}", Sha256::digest(file.bytes)) == stored {
+        ScriptIntegrity::Verified
+    } else {
+        ScriptIntegrity::Tampered
     }
 }
 
@@ -390,7 +400,7 @@ mod tests {
         let hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
         write_hash_manifest(config_dir, "claude-code", "skim-rewrite.sh", hash).unwrap();
 
-        let read_back = read_hash_manifest(config_dir, "claude-code");
+        let read_back = read_hash_manifest(config_dir, "claude-code").unwrap();
         assert_eq!(read_back, Some(hash.to_string()));
 
         // Verify manifest file content format
@@ -402,7 +412,7 @@ mod tests {
     #[test]
     fn test_read_hash_manifest_missing() {
         let dir = tempfile::TempDir::new().unwrap();
-        let result = read_hash_manifest(dir.path(), "nonexistent-agent");
+        let result = read_hash_manifest(dir.path(), "nonexistent-agent").unwrap();
         assert_eq!(result, None);
     }
 

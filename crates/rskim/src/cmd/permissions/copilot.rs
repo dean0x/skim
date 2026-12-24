@@ -29,6 +29,15 @@ pub(crate) fn remove_old_copilot_permissions(
         "unsupported permission record"
     );
     let path = checked_config()?;
+    // A link to an absent file is not an absent config. Keep the record so
+    // that the next run can finish after the user repairs the link.
+    if config_dir.join(CONFIG_FILENAME).is_symlink() {
+        anyhow::ensure!(path.is_file(), "could not read the linked permission file");
+        anyhow::ensure!(
+            path.canonicalize()? != sidecar.canonicalize()?,
+            "the permission file points to its record"
+        );
+    }
     let mut removed = Vec::new();
     if let Some(text) = read_text(&path)? {
         let mut projects: serde_json::Map<String, Value> = serde_json::from_str(&text)?;

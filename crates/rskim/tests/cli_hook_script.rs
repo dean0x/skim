@@ -96,12 +96,22 @@ fn the_script_uses_a_good_path_binary_when_the_pin_cannot_start() {
     let cannot_start = hook.home.path().join("cannot-start");
     make_executable(&cannot_start, b"#!/no-such-hook-interpreter\n");
 
-    let output = hook.run(Some(&cannot_start));
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(output.stderr.is_empty());
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        response["hookSpecificOutput"]["updatedInput"]["command"],
-        "skim cargo test"
-    );
+    let missing = hook.home.path().join("missing");
+    let not_executable = hook.home.path().join("not-executable");
+    fs::write(&not_executable, b"#!/bin/bash\n").unwrap();
+    for pin in [
+        None,
+        Some(missing.as_path()),
+        Some(&not_executable),
+        Some(&cannot_start),
+    ] {
+        let output = hook.run(pin);
+        assert_eq!(output.status.code(), Some(0), "{pin:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{pin:?}: {output:?}");
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            response["hookSpecificOutput"]["updatedInput"]["command"], "skim cargo test",
+            "{pin:?}"
+        );
+    }
 }

@@ -788,20 +788,25 @@ fn test_rewrite_hook_agent_claude_code_explicit() {
     let mut input: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/hooks/claude_pre_tool_use.json")).unwrap();
     input["cwd"] = serde_json::json!(cwd.path());
-    let output = common::skim_sandboxed(cwd.path())
-        .env("PATH", common::rewrite_stub_path())
-        .args(["rewrite", "--hook", "--agent", "claude-code"])
-        .write_stdin(input.to_string())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    assert!(output.stderr.is_empty());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let mut expected = input["tool_input"].clone();
-    expected["command"] = "skim cargo test".into();
-    assert_eq!(json["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert_eq!(json["hookSpecificOutput"]["updatedInput"], expected);
+    let expected = concat!(
+        r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"skim cargo test","description":"Run cargo test in the project"}}}"#,
+        "\n"
+    );
+    for agent in [
+        ["--agent", "claude-code"].as_slice(),
+        &["--agent=claude-code"],
+        &[],
+    ] {
+        common::skim_sandboxed(cwd.path())
+            .env("PATH", common::rewrite_stub_path())
+            .args(["rewrite", "--hook"])
+            .args(agent)
+            .write_stdin(input.to_string())
+            .assert()
+            .code(0)
+            .stderr("")
+            .stdout(expected);
+    }
 }
 
 fn assert_hook_silent(agent: &[&str], input: &serde_json::Value) {
@@ -840,7 +845,16 @@ fn other_agents_get_no_before_run_answer() {
         ("codex", common::claude_hook_input("cargo test")),
     ] {
         assert_hook_silent(&["--agent", agent], &input);
+        if agent != "codex" {
+            assert_hook_silent(&["--agent", "claude-code"], &input);
+        }
     }
+    let mut input = common::claude_hook_input("cargo test");
+    input["cursor_version"] = json!("1.0");
+    assert_hook_silent(&[], &input);
+    input.as_object_mut().unwrap().remove("cursor_version");
+    input["timestamp"] = json!(1);
+    assert_hook_silent(&[], &input);
 }
 
 #[test]
@@ -850,6 +864,10 @@ fn invalid_agent_values_get_no_before_run_answer() {
         ["--agent", "unknown-agent"].as_slice(),
         &["--agent", ""],
         &["--agent"],
+        &["--agent=unknown-agent"],
+        &["--agent="],
+        &["--agent=gemini"],
+        &["--agent=cursor", "--agent", "claude-code"],
     ] {
         assert_hook_silent(agent, &input);
     }

@@ -32,30 +32,14 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 mod common;
 
-/// The directory the sandbox points `var` at, created so it exists.
-///
-/// Creation is not incidental.  `detect_installed_agents` counts an agent only
-/// when its override "points to an existing directory", so an uncreated path
-/// reads as "that agent is not installed" — the difference between exercising
-/// the fan-out and exercising nothing.  Resolving through the sandbox table
-/// (rather than joining a literal) means the install writes where the sandbox
-/// says it writes, with no second copy of the mapping to drift.
-/// A directory inside the sandbox home that reads as a git project root.
-///
-/// `find_git_root_from_cwd` walks ancestors for a path with a `.git` entry and
-/// returns the first hit, so an empty `.git` directory satisfies it — no git
-/// invocation, and nothing outside the sandbox is reachable.
-///
-/// Copilot needs this: the I-25 pre-check returns before `confirm_grant` when
-/// the cwd is not in a repository, so a Copilot consent test run from the bare
-/// sandbox home would assert "nothing was written" about the git-root skip
-/// instead of about the TTY gate it names.
+/// A project with its own Git root in the sandbox.
 fn git_project_dir(home: &TempDir) -> std::path::PathBuf {
     let project = home.path().join("project");
     std::fs::create_dir_all(project.join(".git")).expect("project .git must be creatable");
     project
 }
 
+/// Create the agent folder so that auto-detection includes it.
 fn agent_config_dir(home: &TempDir, var: &str) -> std::path::PathBuf {
     let relative = common::SANDBOX_REDIRECTED_VARS
         .iter()
@@ -834,10 +818,55 @@ fn test_rerun_on_current_install_removes_entries_and_is_up_to_date() {
     assert_eq!(claude_allow(&cfg), left, "only rg and tree must be removed");
 }
 
+#[cfg(unix)]
+#[test]
+fn copilot_keeps_the_record_if_the_config_link_has_no_separate_file() {
+    for target in ["missing.json", "skim-permissions.json"] {
+        let home = TempDir::new().unwrap();
+        let dir = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+        write_older_seed_sidecar(&dir, &["Bash(skim df:*)"]);
+        let record = dir.join("skim-permissions.json");
+        let original = std::fs::read(&record).unwrap();
+        let link = dir.join("permissions-config.json");
+        std::os::unix::fs::symlink(dir.join(target), &link).unwrap();
+        common::skim_sandboxed(home.path())
+            .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("could not complete the cleanup"));
+        assert_eq!(std::fs::read(&record).unwrap(), original);
+        assert!(link.is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn copilot_keeps_the_record_if_the_project_file_is_outside_the_project() {
+    let home = TempDir::new().unwrap();
+    agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let project = git_project_dir(&home);
+    let config = project.join(".github");
+    std::fs::create_dir_all(&config).unwrap();
+    let outside = home.path().join("outside.json");
+    let original = r#"{"/first":{"allow":["Bash(skim df:*)"]}}"#;
+    std::fs::write(&outside, original).unwrap();
+    let link = config.join("permissions-config.json");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    write_older_seed_sidecar(&config, &["Bash(skim df:*)"]);
+    common::skim_sandboxed(home.path())
+        .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+        .current_dir(&project)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("permissions-config.json"));
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), original);
+    assert!(config.join("skim-permissions.json").is_file());
+    assert!(link.is_symlink());
+}
+
 /// When the removal of the entries that skim no longer seeds cannot read the
 /// config file, the install still completes. One stderr line names the agent
 /// and the file. Skim keeps the file and its record.
-
 #[test]
 fn test_install_completes_when_removal_cannot_read_the_config() {
     let home = TempDir::new().unwrap();

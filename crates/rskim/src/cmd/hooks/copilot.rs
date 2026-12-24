@@ -4,20 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use super::{HookInput, HookProtocol, HookSupport};
-use crate::cmd::session::AgentKind;
 
-/// Filename of the skim-owned hook registration for Copilot CLI.
-/// Skim uses this name to find its entries.
+/// Skim removes its old entries from this file, which can also hold user hooks.
 pub(crate) const SKIM_JSON_NAME: &str = "skim.json";
 
 /// Copilot CLI hook input.
 pub(crate) struct CopilotCliHook;
 
 impl HookProtocol for CopilotCliHook {
-    fn agent_kind(&self) -> AgentKind {
-        AgentKind::CopilotCli
-    }
-
     fn hook_support(&self) -> HookSupport {
         HookSupport::RealHook
     }
@@ -28,10 +22,6 @@ impl HookProtocol for CopilotCliHook {
 
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
-    }
-
-    fn generate_script(&self, version: &str, binary_path: &str) -> String {
-        super::generate_hook_script(version, "copilot", binary_path, super::HookMode::Strict)
     }
 
     // -------------------------------------------------------------------------
@@ -61,23 +51,6 @@ impl HookProtocol for CopilotCliHook {
                 .unwrap_or_else(|| resolved_config_dir.to_path_buf())
         }
     }
-
-    fn hook_event_key(&self) -> &'static str {
-        "preToolUse"
-    }
-
-    /// Copilot CLI matches on `bash` tool name.
-    fn tool_matcher(&self) -> &'static str {
-        "bash"
-    }
-
-    /// Copilot CLI config entry uses `"bash"` field (not `"command"`) and
-    fn is_skim_entry(&self, entry: &serde_json::Value) -> bool {
-        entry
-            .get("bash")
-            .and_then(|c| c.as_str())
-            .is_some_and(|c| c.contains("skim-rewrite"))
-    }
 }
 
 // ============================================================================
@@ -87,7 +60,6 @@ impl HookProtocol for CopilotCliHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::hooks::{InstallOpts, UninstallOpts};
 
     fn hook() -> CopilotCliHook {
         CopilotCliHook
@@ -127,110 +99,8 @@ mod tests {
     }
 
     #[test]
-    fn test_copilot_generate_script_pinned_binary() {
-        let script = hook().generate_script("2.0.0", "/usr/local/bin/skim");
-        assert!(script.contains("#!/usr/bin/env bash"));
-        assert!(script.contains("# skim-hook v2.0.0"));
-        assert!(script.contains("skim init --agent copilot"));
-        assert!(script.contains("SKIM_HOOK_VERSION=\"2.0.0\""));
-        assert!(script.contains("export SKIM_HOOK_BINARY="));
-        assert!(script.contains("export SKIM_HOOK_COMMIT="));
-        assert!(script.contains("exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent copilot"));
-        // PATH fallback must still be present.
-        assert!(script.contains("exec skim rewrite --hook --agent copilot"));
-    }
-
-    #[test]
-    fn test_copilot_agent_kind() {
-        assert_eq!(hook().agent_kind(), AgentKind::CopilotCli);
-    }
-
-    #[test]
-    fn test_copilot_install_default() {
-        let opts = InstallOpts {
-            version: "1.0.0".into(),
-            config_dir: "/tmp/.copilot".into(),
-            project_scope: false,
-            dry_run: false,
-        };
-        let result = hook().install(&opts).unwrap();
-        assert!(result.script_path.is_none());
-        assert!(!result.config_patched);
-    }
-
-    #[test]
-    fn test_copilot_uninstall_default() {
-        let opts = UninstallOpts {
-            config_dir: "/tmp/.copilot".into(),
-            force: false,
-        };
-        assert!(hook().uninstall(&opts).is_ok());
-    }
-
-    // ========================================================================
-    // Phase 4: Config lifecycle override tests (AC-4)
-    // ========================================================================
-
-    #[test]
     fn test_copilot_config_filename() {
         assert_eq!(hook().config_filename(), "settings.json");
-    }
-
-    #[test]
-    fn test_copilot_hook_event_key_is_lowercase() {
-        assert_eq!(hook().hook_event_key(), "preToolUse");
-    }
-
-    #[test]
-    fn test_copilot_tool_matcher() {
-        assert_eq!(hook().tool_matcher(), "bash");
-    }
-
-    #[test]
-    fn test_copilot_is_skim_entry_checks_bash_field() {
-        // Positive: bash field contains skim-rewrite
-        let skim_entry = serde_json::json!({
-            "type": "command",
-            "bash": "/home/user/.github/hooks/skim-rewrite.sh",
-            "matcher": "bash",
-            "timeoutSec": 5
-        });
-        assert!(hook().is_skim_entry(&skim_entry));
-
-        // Negative: bash field points to something else
-        let other_entry = serde_json::json!({
-            "type": "command",
-            "bash": "/home/user/hooks/other-hook.sh",
-            "matcher": "bash"
-        });
-        assert!(!hook().is_skim_entry(&other_entry));
-
-        // Negative: has "command" field with skim-rewrite (wrong format for Copilot)
-        let wrong_format = serde_json::json!({
-            "matcher": "Bash",
-            "hooks": [{"type": "command", "command": "/path/skim-rewrite.sh"}]
-        });
-        assert!(!hook().is_skim_entry(&wrong_format));
-    }
-    #[test]
-    fn test_copilot_detect_hook_reads_bash_field() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config = serde_json::json!({
-            "hooks": {
-                "preToolUse": [{
-                    "type": "command",
-                    "bash": "/home/.github/hooks/skim-rewrite.sh",
-                    "matcher": "bash",
-                    "timeoutSec": 5
-                }]
-            }
-        });
-        std::fs::write(
-            dir.path().join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-        assert!(hook().detect_hook(dir.path()));
     }
 
     // ========================================================================

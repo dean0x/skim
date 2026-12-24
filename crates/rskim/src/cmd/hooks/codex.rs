@@ -1,29 +1,19 @@
 //! Codex CLI hook protocol implementation (awareness-only).
 //!
-//! Codex CLI has no PreToolUse hook equivalent. This implementation
-//! returns awareness-only support with no-op methods for all hook operations.
+//! Codex CLI gets no reply from the hook.
 
 use super::{HookProtocol, HookSupport};
-use crate::cmd::session::AgentKind;
 
 /// Codex CLI awareness-only hook (no PreToolUse equivalent).
 pub(crate) struct CodexCliHook;
 
 impl HookProtocol for CodexCliHook {
-    fn agent_kind(&self) -> AgentKind {
-        AgentKind::CodexCli
-    }
-
     fn hook_support(&self) -> HookSupport {
         HookSupport::AwarenessOnly
     }
 
     fn parse_input(&self, _json: &serde_json::Value) -> Option<super::HookInput> {
         None
-    }
-
-    fn generate_script(&self, _version: &str, _binary_path: &str) -> String {
-        String::new()
     }
 }
 
@@ -34,7 +24,6 @@ impl HookProtocol for CodexCliHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::hooks::{InstallOpts, UninstallOpts};
 
     fn hook() -> CodexCliHook {
         CodexCliHook
@@ -53,38 +42,5 @@ mod tests {
             }
         });
         assert!(hook().parse_input(&json).is_none());
-    }
-
-    #[test]
-    fn test_codex_agent_kind() {
-        assert_eq!(hook().agent_kind(), AgentKind::CodexCli);
-    }
-
-    #[test]
-    fn test_codex_generate_script_empty() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(script.is_empty());
-    }
-
-    #[test]
-    fn test_codex_install_noop() {
-        let opts = InstallOpts {
-            version: "1.0.0".into(),
-            config_dir: "/tmp/.codex".into(),
-            project_scope: false,
-            dry_run: false,
-        };
-        let result = hook().install(&opts).unwrap();
-        assert!(result.script_path.is_none());
-        assert!(!result.config_patched);
-    }
-
-    #[test]
-    fn test_codex_uninstall_noop() {
-        let opts = UninstallOpts {
-            config_dir: "/tmp/.codex".into(),
-            force: false,
-        };
-        assert!(hook().uninstall(&opts).is_ok());
     }
 }

@@ -16,7 +16,6 @@
 use super::claude_rules::RulePlaces;
 use super::user_rules::UserRules;
 use super::{Decision, HookInput, HookProtocol, HookSupport};
-use crate::cmd::session::AgentKind;
 
 /// The Claude Code event that fires after a tool call has run and succeeded.
 pub(crate) const POST_TOOL_USE_EVENT: &str = "PostToolUse";
@@ -113,10 +112,6 @@ pub(crate) fn format_post_response(
 pub(crate) struct ClaudeCodeHook;
 
 impl HookProtocol for ClaudeCodeHook {
-    fn agent_kind(&self) -> AgentKind {
-        AgentKind::ClaudeCode
-    }
-
     fn hook_support(&self) -> HookSupport {
         HookSupport::RealHook
     }
@@ -213,10 +208,6 @@ impl HookProtocol for ClaudeCodeHook {
         output.insert("permissionDecisionReason".to_string(), reason.into());
         Some(response)
     }
-
-    fn generate_script(&self, version: &str, binary_path: &str) -> String {
-        super::generate_hook_script(version, "claude-code", binary_path, super::HookMode::Strict)
-    }
 }
 
 // ============================================================================
@@ -226,7 +217,6 @@ impl HookProtocol for ClaudeCodeHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::hooks::{InstallOpts, UninstallOpts};
 
     fn hook() -> ClaudeCodeHook {
         ClaudeCodeHook
@@ -274,11 +264,6 @@ mod tests {
         ] {
             assert!(hook().is_own_call(&input).is_err());
         }
-    }
-
-    #[test]
-    fn test_claude_agent_kind() {
-        assert_eq!(hook().agent_kind(), AgentKind::ClaudeCode);
     }
 
     #[test]
@@ -401,47 +386,6 @@ mod tests {
         assert_eq!(output["permissionDecision"], "deny");
         assert_eq!(output["hookEventName"], "PreToolUse");
         assert!(output.get("updatedInput").is_none());
-    }
-
-    #[test]
-    fn test_claude_generate_script_pinned_binary() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(script.contains("#!/usr/bin/env bash"));
-        assert!(script.contains("# skim-hook v1.0.0"));
-        assert!(script.contains("SKIM_HOOK_VERSION=\"1.0.0\""));
-        assert!(script.contains("export SKIM_HOOK_BINARY="));
-        assert!(script.contains("export SKIM_HOOK_COMMIT="));
-        assert!(script.contains("exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent claude-code"));
-        // PATH fallback must still be present.
-        assert!(script.contains("exec skim rewrite --hook --agent claude-code"));
-    }
-
-    #[test]
-    fn test_claude_generate_script_init_comment() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(script.contains("skim init --agent claude-code"));
-    }
-
-    #[test]
-    fn test_claude_install_default() {
-        let opts = InstallOpts {
-            version: "1.0.0".into(),
-            config_dir: "/tmp/.claude".into(),
-            project_scope: false,
-            dry_run: false,
-        };
-        let result = hook().install(&opts).unwrap();
-        assert!(result.script_path.is_none());
-        assert!(!result.config_patched);
-    }
-
-    #[test]
-    fn test_claude_uninstall_default() {
-        let opts = UninstallOpts {
-            config_dir: "/tmp/.claude".into(),
-            force: false,
-        };
-        assert!(hook().uninstall(&opts).is_ok());
     }
 
     // ------------------------------------------------------------------------

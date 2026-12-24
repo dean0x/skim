@@ -340,6 +340,65 @@ fn copilot_script_stays_at_init_and_goes_at_uninstall() {
 }
 
 #[test]
+fn cleanup_keeps_user_commands_that_mention_the_script() {
+    for (agent, file, field) in [
+        ("cursor", "proj/.cursor/hooks.json", "command"),
+        ("copilot", "proj/.github/hooks/skim.json", "bash"),
+    ] {
+        let setup = Setup::new();
+        let script = "./hooks/skim-rewrite.sh";
+        let keep = json!([
+            {field: "echo ./hooks/skim-rewrite.sh"},
+            {field: "/bin/bash ./hooks/skim-rewrite.sh"},
+            {field: "./prepare && ./hooks/skim-rewrite.sh"},
+            {field: "./hooks/skim-rewrite.sh --mine"},
+        ]);
+        let mut entries = keep.clone();
+        entries.as_array_mut().unwrap().push(json!({field: script}));
+        setup.write(file, &json!({"hooks":{"preToolUse":entries}}).to_string());
+        let path = format!(
+            "{}/hooks/skim-rewrite.sh",
+            file.split("/hooks").next().unwrap()
+        );
+        setup.write(&path, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+        setup
+            .init(&["--uninstall", "--yes", "--agent", agent])
+            .success();
+        assert_eq!(setup.json(file)["hooks"]["preToolUse"], keep);
+        assert!(setup.path(&path).is_file());
+    }
+}
+
+#[test]
+fn cleanup_keeps_the_other_command_in_a_copilot_entry() {
+    let setup = Setup::new();
+    let file = "proj/.github/hooks/skim.json";
+    setup.write(file, r#"{"hooks":{"preToolUse":[{"type":"command","bash":"./hooks/skim-rewrite.sh","powershell":"./user.ps1","timeoutSec":5}]}}"#);
+    setup.init(&["--agent", "copilot", "--project"]).success();
+    assert_eq!(
+        setup.json(file)["hooks"]["preToolUse"],
+        json!([
+            {"type":"command","powershell":"./user.ps1","timeoutSec":5}
+        ])
+    );
+}
+
+#[test]
+fn uninstall_keeps_the_script_if_its_record_is_not_valid() {
+    let setup = Setup::new();
+    let script = "proj/.github/hooks/skim-rewrite.sh";
+    let record = "proj/.github/hooks/skim-copilot.sha256";
+    setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+    setup.write(record, "incomplete");
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "copilot"])
+        .success()
+        .stderr(contains("could not check the hook script"));
+    assert!(setup.path(script).is_file());
+    assert_eq!(setup.read(record), "incomplete");
+}
+
+#[test]
 fn uninstall_keeps_a_script_named_by_a_user_hook() {
     for file in ["proj/.github/hooks/user.json", ".copilot/hooks/user.json"] {
         let setup = Setup::new();

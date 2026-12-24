@@ -177,9 +177,8 @@ fn agents_still_using_guidance(
 
 /// Whether an agent is still set up, given what reading its state returned.
 ///
-/// `skim init` registers an entry for each agent, also for Codex, which has no
-/// hook to run. Crush gets no entry, so its configuration folder counts. A state
-/// that cannot be read counts as set up.
+/// For an agent without a hook entry, its configuration folder counts.
+/// A state that cannot be read counts as set up.
 fn counts_as_set_up(is_set_up: anyhow::Result<bool>) -> bool {
     is_set_up.unwrap_or(true)
 }

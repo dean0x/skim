@@ -12,9 +12,8 @@
 //! (cat, head, tail) where simple prefix matching is insufficient.
 //!
 //! **Hook mode** (`--hook`): Runs as an agent PreToolUse hook via `HookProtocol`.
-//! Reads JSON from stdin, extracts the command field (agent-specific), rewrites if
-//! matched, and emits agent-specific hook-protocol JSON. Each agent's
-//! Claude Code gets the reply in its hook format.
+//! Reads JSON from stdin and extracts the command. Only a Claude Code Bash
+//! call can get a reply with a changed command.
 //! Claude Code's PostToolUse event goes to `post_hook` instead.
 //!
 //! **Tri-state classification** (`classify_command`, AD-RW-2): Exposes a richer

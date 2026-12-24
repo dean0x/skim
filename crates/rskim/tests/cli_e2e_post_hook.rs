@@ -497,6 +497,10 @@ fn invalid_agent_values_get_no_after_run_answer() {
         ["--agent", "unknown-agent"].as_slice(),
         &["--agent", ""],
         &["--agent"],
+        &["--agent=unknown-agent"],
+        &["--agent="],
+        &["--agent=gemini"],
+        &["--agent", "claude-code", "--agent=cursor"],
     ] {
         let output = common::skim_sandboxed(home.path())
             .env("PATH", common::rewrite_stub_path())

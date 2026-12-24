@@ -363,13 +363,24 @@ pub(super) fn write_hook_response(response: &serde_json::Value) -> anyhow::Resul
 // Parse agent flag
 // ============================================================================
 
-/// Use Claude Code for scripts that omit `--agent`. An explicit value must
-/// name a known agent, on both the before-run and after-run paths.
+/// Use Claude Code only when old scripts omit `--agent`. Both hook paths
+/// require one known agent if the script supplies the flag in either form.
 pub(super) fn parse_agent_flag(args: &[String]) -> Option<AgentKind> {
-    if let Some(pos) = args.iter().position(|a| a == "--agent") {
-        return AgentKind::from_str(args.get(pos + 1)?);
+    let mut agent = None;
+    for (index, arg) in args.iter().enumerate() {
+        let name = if arg == "--agent" {
+            args.get(index + 1)?.as_str()
+        } else if let Some(name) = arg.strip_prefix("--agent=") {
+            name
+        } else {
+            continue;
+        };
+        if agent.is_some() {
+            return None;
+        }
+        agent = Some(AgentKind::from_str(name)?);
     }
-    Some(AgentKind::ClaudeCode)
+    Some(agent.unwrap_or(AgentKind::ClaudeCode))
 }
 
 /// Maximum bytes the PreToolUse path reads from stdin (64 KiB).

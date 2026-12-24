@@ -73,7 +73,8 @@ fn crush_config(project: bool, env: &DetectionEnv) -> anyhow::Result<PathBuf> {
 
 fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<()> {
     let mut settings = load_or_create_settings(config)?;
-    if !remove_old_entry(&mut settings) {
+    let script = config.with_file_name("hooks").join(HOOK_SCRIPT_NAME);
+    if !remove_old_entry(&mut settings, &script) {
         return Ok(());
     }
     if flags.dry_run {
@@ -106,7 +107,7 @@ fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<()> {
 /// the parts that are then empty. Returns whether there was one.
 ///
 /// An entry with its own `command` is one that Crush reads, so it stays.
-fn remove_old_entry(settings: &mut Value) -> bool {
+fn remove_old_entry(settings: &mut Value, script: &Path) -> bool {
     const EVENT: &str = "PreToolUse";
 
     let Some(root) = settings.as_object_mut() else {
@@ -127,7 +128,7 @@ fn remove_old_entry(settings: &mut Value) -> bool {
             return true;
         };
         let count = commands.len();
-        commands.retain(|command| !starts_hook_script(command));
+        commands.retain(|command| !names_hook_script(command, "command", script));
         let is_changed = commands.len() < count;
         is_removed |= is_changed;
         !(is_changed && commands.is_empty())
@@ -142,18 +143,33 @@ fn remove_old_entry(settings: &mut Value) -> bool {
     is_removed
 }
 
-fn starts_hook_script(hook: &Value) -> bool {
-    names_hook_script(hook, "command")
-}
-
-fn names_hook_script(hook: &Value, field: &str) -> bool {
-    hook.get(field)
-        .and_then(Value::as_str)
-        .is_some_and(|command| {
-            Path::new(command.trim_matches(['"', '\'']))
-                .file_name()
-                .is_some_and(|name| name == HOOK_SCRIPT_NAME)
-        })
+fn names_hook_script(hook: &Value, field: &str, script: &Path) -> bool {
+    let Some(command) = hook.get(field).and_then(Value::as_str) else {
+        return false;
+    };
+    // Earlier versions wrote one path. Keep a user command that takes the
+    // script as an argument or runs it beside another command.
+    if Path::new(command) == script {
+        return true;
+    }
+    let path = match command.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let Some(path) = command[1..].strip_suffix(quote) else {
+                return false;
+            };
+            if path.contains(quote) {
+                return false;
+            }
+            path
+        }
+        _ if command.contains(char::is_whitespace)
+            || command.contains([';', '|', '&', '<', '>', '`', '"', '\'']) =>
+        {
+            return false;
+        }
+        _ => command,
+    };
+    Path::new(path).file_name() == Some(HOOK_SCRIPT_NAME.as_ref())
 }
 
 /// Check both scopes for the named agent, or for both agents if none is named.
@@ -290,7 +306,12 @@ fn retired_hook_changes(
                     .transpose()?;
                 settings_write_path(current.as_ref(), kind, &file)
             };
-            let result = prune_hook_file(flags.dry_run, agent, checked);
+            let script = if file.file_name() == Some(SKIM_JSON_NAME.as_ref()) {
+                file.with_file_name(HOOK_SCRIPT_NAME)
+            } else {
+                file.with_file_name("hooks").join(HOOK_SCRIPT_NAME)
+            };
+            let result = prune_hook_file(flags.dry_run, agent, &script, checked);
             (file, result)
         })
         .collect())
@@ -299,13 +320,14 @@ fn retired_hook_changes(
 fn prune_hook_file(
     dry_run: bool,
     agent: AgentKind,
+    script: &Path,
     checked_path: impl Fn() -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<HookEffect> {
     let path = checked_path()?;
     let Some(mut settings) = read_hook_file(&path)? else {
         return Ok(HookEffect::default());
     };
-    let changed = prune_before_hooks(&mut settings, agent);
+    let changed = prune_before_hooks(&mut settings, agent, script);
     if changed && !dry_run {
         anyhow::ensure!(checked_path()? == path, "settings path changed");
         atomic_write_settings(&settings, &path)?;
@@ -362,7 +384,18 @@ fn report_hook_change(flags: &InitFlags, file: &Path, result: anyhow::Result<boo
     }
 }
 
-fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
+/// Copilot can store a second command in the same entry. Keep its options too.
+fn keep_other_commands(entry: &mut Value, field: &str) -> bool {
+    let Some(object) = entry.as_object_mut() else {
+        return false;
+    };
+    object.shift_remove(field);
+    ["powershell", "command", "bash", "hooks"]
+        .iter()
+        .any(|key| object.contains_key(*key))
+}
+
+fn prune_before_hooks(settings: &mut Value, agent: AgentKind, script: &Path) -> bool {
     let Some(root) = settings.as_object_mut() else {
         return false;
     };
@@ -377,17 +410,23 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
         };
         let before = entries.len();
         entries.retain_mut(|entry| {
-            if agent == AgentKind::CopilotCli {
-                return !names_hook_script(entry, "bash");
-            }
-            if entry.get("command").is_some() {
-                return !starts_hook_script(entry);
+            let field = if agent == AgentKind::CopilotCli {
+                "bash"
+            } else {
+                "command"
+            };
+            if agent == AgentKind::CopilotCli || entry.get(field).is_some() {
+                if !names_hook_script(entry, field, script) {
+                    return true;
+                }
+                changed = true;
+                return keep_other_commands(entry, field);
             }
             let Some(commands) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
                 return true;
             };
             let before = commands.len();
-            commands.retain(|command| !starts_hook_script(command));
+            commands.retain(|command| !names_hook_script(command, "command", script));
             let removed = commands.len() < before;
             changed |= removed;
             !removed
