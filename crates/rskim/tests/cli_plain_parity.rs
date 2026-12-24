@@ -342,22 +342,15 @@ fn cargo_shows_a_message_of_two_targets_once() {
     assert_not_longer(&run, &tools.plain(&argv));
 }
 
-/// The reader got the text of cargo, so the recorded run saved nothing.
-#[test]
-fn a_cargo_run_that_shows_the_plain_text_records_no_saving() {
-    let tools = Tools::new();
-    let done = "    Finished in 0.1s\n";
-    let json = "{\"reason\":\"compiler-artifact\",\"fresh\":true}\n".repeat(20);
-    tools.stub("cargo", CARGO_JSON, (&json, done), ("", ""), 0);
+/// Run skim, and check that the recorded run saved nothing: the reader got the text of
+/// the tool.
+fn skim_records_no_saving(tools: &Tools, argv: &[&str]) -> Run {
     let db = tools.0.path().join("analytics.db");
     let envs = [
         ("SKIM_DISABLE_ANALYTICS", "0"),
         ("SKIM_ANALYTICS_DB", db.to_str().unwrap()),
     ];
-
-    let run = tools.skim_env(&["cargo", "check"], &envs);
-
-    assert_eq!(run.stdout, "");
+    let run = tools.skim_env(argv, &envs);
     let row: (String, i64, i64) = rusqlite::Connection::open(&db)
         .unwrap()
         .query_row(
@@ -369,6 +362,19 @@ fn a_cargo_run_that_shows_the_plain_text_records_no_saving() {
     assert_eq!(row.0, "passthrough");
     assert!(row.1 > 0);
     assert_eq!(row.1, row.2);
+    run
+}
+
+#[test]
+fn a_cargo_run_that_shows_the_plain_text_records_no_saving() {
+    let tools = Tools::new();
+    let done = "    Finished in 0.1s\n";
+    let json = "{\"reason\":\"compiler-artifact\",\"fresh\":true}\n".repeat(20);
+    tools.stub("cargo", CARGO_JSON, (&json, done), ("", ""), 0);
+
+    let run = skim_records_no_saving(&tools, &["cargo", "check"]);
+
+    assert_eq!(run.stdout, "");
 }
 
 /// Skim changes nothing in the JSON of a caller who asked for it.
@@ -863,6 +869,63 @@ fn a_clean_lint_report_that_the_caller_asked_for_gets_a_line() {
             .unwrap();
         assert_eq!(Run::from(output).all(), view, "{piped:?}");
     }
+}
+
+// ============================================================================
+// Runs that fail: the hint is a part of the view
+// ============================================================================
+
+/// One place that rustfmt would change.
+const RUSTFMT_DIFF: &str = "Diff in /w/src/main.rs:15:\n fn main() {\n-    let sum=add( 1,2 );\n\
+                            +    let sum = add(1, 2);\n     show(sum);\n }\n";
+
+/// The summary alone is shorter than each of these reports. With its hint it is not.
+#[test]
+fn a_short_failure_report_is_not_longer_than_the_plain_command() {
+    let prettier = "Checking formatting...\n[warn] a.js\n\
+                    [warn] Code style issues found in the above file. Run Prettier with --write to fix.\n";
+    let ruff = "Would reformat: src/main.py\nWould reformat: src/utils.py\n\
+                Would reformat: src/other.py\n3 files would be reformatted, 3 files left unchanged\n";
+    for (argv, stdout) in [
+        (["rustfmt", "--check", "a.rs"], RUSTFMT_DIFF),
+        (["prettier", "--check", "a.js"], prettier),
+        (["ruff", "format", "--check"], ruff),
+    ] {
+        let tools = Tools::new();
+        let error = "a line of the tool\n";
+        tools.stub(argv[0], "*", (stdout, error), (stdout, error), 1);
+
+        let run = skim_records_no_saving(&tools, &argv);
+
+        assert_eq!(run.code, Some(1), "{argv:?}");
+        assert_eq!(
+            (run.stdout.as_str(), run.stderr.as_str()),
+            (stdout, error),
+            "{argv:?}"
+        );
+    }
+}
+
+#[test]
+fn a_long_failure_report_gets_a_summary_and_one_hint() {
+    let tools = Tools::new();
+    let error = "a line of the tool\n";
+    let report = RUSTFMT_DIFF.repeat(4);
+    tools.stub("rustfmt", "*", (&report, error), (&report, error), 1);
+
+    let run = tools.skim(&["rustfmt", "--check", "a.rs"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stdout.starts_with("rustfmt 0 errors, 4 warnings\n"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stderr,
+        format!("[skim] compressed output (exit 1). SKIM_PASSTHROUGH=1 for full output.\n{error}")
+    );
+    assert_not_longer(&run, &tools.plain(&["rustfmt", "--check", "a.rs"]));
 }
 
 /// A test can write a warning on the stderr of vitest.

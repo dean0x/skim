@@ -1291,6 +1291,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             File("lint/prettier_check_pass.txt"),
         )
         .failing(prettier_fail, "src/utils/format.ts")
+        .json(JsonFlag::View)
         .script("prettier --check ."),
     ]);
 }

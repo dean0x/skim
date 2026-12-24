@@ -55,25 +55,17 @@ pub(crate) enum SavingsDecision {
 /// unified gate (A2).  Keep compressed IFF strictly smaller in BOTH bytes AND
 /// tokens; tie → Passthrough.  See `output/fidelity.rs` for full semantics.
 ///
-/// # The shared runner charges no stderr disclosure
+/// # The notices of a view
 ///
-/// [`crate::output::fidelity::decide`] prices only the two texts that it gets.
-/// `cmd/build` and `cmd/test/go.rs` put the notices of their view into
-/// `compressed`.  For [`run_parsed_command_with_mode`], the ADR-001 amendment of
-/// 2026-09-24 — charge the class-1 disclosure the `Keep` branch would emit
-/// against the decision — is **deliberately not applied**, rather than pending
-/// wiring.
+/// [`crate::output::fidelity::decide`] prices only the two texts that it gets. A
+/// line on stderr that only the view has is a part of the view, so the caller puts
+/// it into `compressed`: `cmd/build`, `cmd/test/go.rs` and
+/// [`run_parsed_command_with_mode`] do that. The line about hidden warnings of the
+/// shared runner does not count, because the raw text gets that line too.
 ///
-/// TODO(#519 follow-on): the command path's disclosure accounting is incomplete
-/// in a second, larger way that the ADR-011 egress census already records:
-/// success-line synthesis in this module writes to stdout *after* the guard has
-/// committed, so those bytes sit outside every size accounting.  Charging the
-/// stderr notice here without also closing the stdout hole would produce a
-/// partial accounting that reads as a complete one — worse than the honest gap,
-/// because it removes the reason to look again.  Fix both together or neither:
-/// [`crate::output::fidelity::decide_with_notice`] is the charging gate to reach
-/// for, and a `notice` parameter belongs on this signature only from the commit
-/// that first passes `Some` — not before it.
+/// TODO(#519 follow-on): the success line that this module writes for an empty
+/// stdout comes after the decision, so no size comparison holds it. It is only for
+/// exit code 0, and the hint is only for a failed run, so no run has both.
 pub(crate) fn savings_decision(raw: &str, compressed: &str) -> SavingsDecision {
     use crate::output::fidelity::{FidelityDecision, decide};
     match decide(raw, compressed) {
@@ -1408,7 +1400,7 @@ pub(crate) fn stream_passthrough_raw(
 /// Fix B (fix/rewrite-hook-falseneg).
 const BENIGN_EXIT1_PROGRAMS: &[&str] = &["grep", "rg", "diff"];
 
-/// Decide whether [`emit_compressed_hint_if_due`] should emit the compressed-output hint.
+/// Decide whether [`compressed_hint_if_due`] gives the compressed-output hint.
 ///
 /// This is the single source of truth for the notice-matrix decision (#317),
 /// extracted as a pure function so it is unit-testable without spawning a
@@ -1434,7 +1426,7 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
     code != 0 && tier_name != "passthrough" && !is_benign_exit1
 }
 
-/// Write the compressed-output hint when it is due, BEFORE the body.
+/// The compressed-output hint, or `None` if it is not due.
 ///
 /// Notice matrix (#317). Unexpected failures already raw-forwarded and
 /// returned, so a non-zero `code` here is an EXPECTED failure (a code the
@@ -1449,13 +1441,23 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
 /// `never_passthrough` closes `SKIM_PASSTHROUGH=1` for this handler, so the
 /// hint, which names it, would be false.
 ///
-/// The caller writes the hint before the body: an agent harness can join both
-/// streams in write order and show only the start of a large output. The
-/// served tier and the exit code are both final at that point.
-fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_name: &str) {
-    if hatch_open && should_emit_compressed_hint(program, code, tier_name) {
+/// The hint is a part of the view, so it counts in the size comparison.
+fn compressed_hint_if_due(
+    hatch_open: bool,
+    program: &str,
+    code: i32,
+    tier_name: &str,
+) -> Option<String> {
+    (hatch_open && should_emit_compressed_hint(program, code, tier_name))
+        .then(|| crate::output::compressed_output_hint(code))
+}
+
+/// Write the hint of [`compressed_hint_if_due`] BEFORE the body: an agent harness can
+/// join both streams in write order and show only the start of a large output.
+fn emit_compressed_hint(hint: Option<&str>) {
+    if let Some(hint) = hint {
         // ADR-011 class 1. A closed stderr is no reason to fail the command.
-        let _ = write_line_to_stderr(&crate::output::compressed_output_hint(code));
+        let _ = write_line_to_stderr(hint);
     }
 }
 
@@ -1463,7 +1465,7 @@ fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_
 /// not show, or `None` if it shows each one.
 ///
 /// Loss-bearing, so unconditional (ADR-011 class 1). Write it before the body, as
-/// [`emit_compressed_hint_if_due`] does.
+/// [`emit_compressed_hint`] does.
 pub(crate) fn hidden_warnings_notice(
     program: &str,
     format: OutputFormat,
@@ -1818,6 +1820,8 @@ where
     // amendment 2026-09-25, consequence (1)).
     let mut served_raw: Option<String> = None;
 
+    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+
     // Net-savings guard (Cluster C / #317):
     // Serialize first without writing, so we can apply savings_decision
     // before committing to stdout.
@@ -1894,19 +1898,19 @@ where
         } else {
             stdout_baseline
         };
-        // ADR-001 amendment 2026-09-24: the command path deliberately charges no
-        // stderr disclosure against this decision — see `savings_decision` for
-        // why a stderr-only charge would make a partial accounting read as a
-        // complete one while the success-line stdout hole (ADR-011 census) is
-        // still open.
+        // The hint shows only next to the view, so the view pays for it.
+        let view = match &hint {
+            Some(hint) => Cow::Owned(format!("{hint}\n{compressed_str}")),
+            None => Cow::Borrowed(&compressed_str),
+        };
         let decision = if stderr_only.is_some() && compressed_str.trim().is_empty() {
             SavingsDecision::Passthrough
         } else {
-            savings_decision(guard_raw, &compressed_str)
+            savings_decision(guard_raw, &view)
         };
         match decision {
             SavingsDecision::Keep => {
-                emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+                emit_compressed_hint(hint.as_deref());
                 if !forward_stderr {
                     emit_hidden_warnings_if_due(
                         program,
@@ -1921,9 +1925,8 @@ where
                 (compressed_str, tier_name)
             }
             SavingsDecision::Passthrough => {
-                // Emit raw verbatim; record analytics under "passthrough" tier
-                // so `should_emit_compressed_hint` stays silent (passthrough tier
-                // never gets the hint — the body is already verbatim raw).
+                // Emit raw verbatim, without the hint: the body is already the text
+                // of the tool. Record analytics under the "passthrough" tier.
                 // A1: emit user's literal output when available, not the injected
                 // command's stdout — the fallback must show what the user expected
                 // to see, not skim's internal machine-readable representation.
@@ -2049,7 +2052,7 @@ where
         }
     } else {
         // JSON or Passthrough(String): write normally, no guard needed.
-        emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+        emit_compressed_hint(hint.as_deref());
         // An empty body lets the child's stderr through below, so nothing is hidden.
         let stderr_follows = stderr_only.is_some() && result.content().trim().is_empty();
         if !forward_stderr && !stderr_follows {

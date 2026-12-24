@@ -840,7 +840,7 @@ pub(crate) fn hidden_bodies_marker(bodies: usize, commits: usize) -> Option<Stri
 /// that skim has compressed (expected failure path).
 ///
 /// Used by [`crate::cmd::test::shared::emit_failure_hint`] and the notice
-/// matrix in `crate::cmd::execution::emit_compressed_hint_if_due` to keep the
+/// matrix in `crate::cmd::execution::compressed_hint_if_due` to keep the
 /// hint string byte-identical across both paths — single source of truth
 /// (#317). Both write it before the body.
 pub(crate) fn compressed_output_hint(code: i32) -> String {
