@@ -474,6 +474,12 @@ mod tests {
             "biome format src/",
             "biome ci src/",
             "npx biome format src/",
+            // The caller asked for this format.
+            "biome check --reporter=json src/",
+            "eslint -f json src/",
+            "oxlint --format=json src/",
+            "oxlint -f json src/",
+            "npx oxlint -f json src/",
             "cargo build",
             "cargo nextest run",
             "cargo clippy",

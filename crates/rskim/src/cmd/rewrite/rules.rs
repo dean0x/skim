@@ -741,6 +741,7 @@ const LINT_RULES: &[RewriteRule] = &[
         rewrite_to: &["skim", "oxlint"],
         skip_if_flag_prefix: &[
             "--format",
+            "-f",
             BEFORE_RUN_ONLY_FLAGS,
             "--fix",
             "--fix-suggestions",
@@ -757,6 +758,7 @@ const LINT_RULES: &[RewriteRule] = &[
         rewrite_to: &["skim", "oxlint"],
         skip_if_flag_prefix: &[
             "--format",
+            "-f",
             BEFORE_RUN_ONLY_FLAGS,
             "--fix",
             "--fix-suggestions",
