@@ -151,11 +151,15 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 `-i`, `-S` (smart case), `-w`, `-F`, `-E`, `-g GLOB`, `-t TYPE` (repeat both; a leading `!` leaves files out; at most
 `MAX_FILTERS` = 64 together), `-l`, `-c`, `-C N` (0 to `MAX_CONTEXT` = 100), `--all`, `--full`, `--def`, `--json`,
 `--limit N` (at most `MAX_LIMIT` = 1,000,000), `--offset N`, `--root DIR`, `-n` (accepted, does nothing). Short boolean flags join
-(`-iwF`). `-l` and `-c` cannot combine with `--json`.
+(`-iwF`).
 
 - A pattern with ASCII whitespace and no `-F` or `-E` is a list of words: split on whitespace, drop empty parts, keep the
   first copy of each, at most `MAX_WORDS` = 16. One word left is a plain pattern.
 - `is_bare_identifier` (`^[\p{XID_Start}_$][\p{XID_Continue}$]*$`) selects the labelled view without `--all`.
+  `-E` and `-F` turn this off. Every other single pattern gives the labelled view with `--all`.
+- `-l` and `-c` list every file in path order and ignore `--limit` and `--offset`. The summary goes to stderr.
+  They refuse each other, a list of words, `-C`, `--all`, `--full`, `--def` and `--json`. The word view also refuses
+  `-C`, `--all` and `--full`.
 - `--def` requires the original pattern to be a bare identifier. It refuses the word view, `-l`, `-c`, `-E`, `-F`,
   and an explicit `--offset` (even `0`). These refusals exit 2 with a stderr message. Stdout is empty unless
   `--json` is present, in which case stdout has one `{"error":"…"}` line.
@@ -484,7 +488,7 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 - The gate for this module is the search scoreboard. A change to a view, a role rule, a bound, the universe or an exit
   code needs the scoreboard to stay green (see `search-scoreboard`).
 - `SEARCH_PATHS` includes `cmd/safe_fs.rs`, `cmd/graph/` and `cmd/registry.rs`. An init change to `safe_fs.rs` also runs the gate.
-  If search or graph adds a shared `crate::` import, check all three filter copies (see search-scoreboard KB-INV-6).
+  If search or graph adds a shared `crate::` import, check both filter copies (see search-scoreboard KB-INV-6).
 - **cmd-search KB-AP-6:** The walk error still contributes to `left_out` if the diagnostic cannot reach stderr.
   The real-binary test `a_closed_stderr_pipe_does_not_abort_the_debug_walk` compares the JSON result with the open-stderr result.
 - `hooks.rs` and `legacy_cache.rs` keep the old marker text and artifact names on purpose: removal must recognise what

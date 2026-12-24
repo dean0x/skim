@@ -10,8 +10,44 @@ updated: 2026-12-24
 
 # Agent Hook Install, Binary Pinning & Handshake (+ Permissions Seeding)
 
+## Three Interception Surfaces
+
+Skim intercepts a shell command in three ways. They share the per-tool handlers, but not the front end. Only the first one changes a command. Name the surface before you state what a change does or what a test covers.
+
+| | 1. Rewrite engine | 2. PATH wrappers | 3. After-run hook |
+|---|---|---|---|
+| Entry | `skim rewrite --hook` on `PreToolUse`, and the `skim rewrite` CLI | A link `<wrappers folder>/<tool>` to skim; `detect_argv0_dispatch()` in `main.rs` | The same script and argv as 1, with `hook_event_name` = `PostToolUse`; `run_post_hook` |
+| Input | The command text, before the run | The tool's own argv, and the real fd 1 | The captured `tool_response`, after the run |
+| Core call | `try_rewrite()` | `dispatch_for_wrapper()`; never `try_rewrite()` | `served_view()`; no spawn, no file read |
+| Can | See the shape of a pipeline; leave a command as typed | See where fd 1 goes; run the real tool with inherited stdio | Replace `stdout` and add one `[skim]` line to `stderr` |
+| Can not | See the real fd 1, a shell function or an alias | See the far end of a pipe; read a skim flag from argv | Run or change a command; write a file or an analytics row; give a permission decision |
+| Active for | Claude Code. In auto permission mode only commands whose output skim masks (`env`, `printenv`, `curl`) | Each shell with the wrappers folder first on `PATH`, also without a hook | Claude Code in auto permission mode only |
+| Tests | `cli_rewrite.rs`, `cli_e2e_rewrite.rs`, `cli_user_rules.rs`, `cli_hook_decline_signal.rs`, `cli_npx_local_bin.rs` | `cli_wrapper_argv0.rs`, `cli_wrapper_flag_zone.rs`, `cli_wrapper_path_loop.rs` | `cli_e2e_post_hook.rs` |
+
+Tests that drive surfaces 1 and 2: `cli_cross_surface_conformance.rs`, `cli_stdout_destination.rs` and `cli_rule_table.rs`. No test of surface 1 or 2 covers surface 3.
+
+A typed `skim <tool>` (`dispatch_explicit`) is not an interception surface. A test that runs `skim grep …` covers the handler and the explicit dispatch only.
+
+**What holds on which surface**
+- Flag preservation, the corruption bail, the bare `| cat` exception and the PATH check are properties of the text change. They exist on surface 1 only.
+- On surface 2 the flags arrive as argv, so there is no rewrite step that can lose them.
+- Surfaces 1 and 2 both protect exact bytes on stdout, by different means. Surface 1 scans the text. Surface 2 reads fd 1 and the force-raw marker. See "The Stdout Destination Gate and Force-Raw Sidecar".
+- Surface 3 shares `command_gates` and the rule table (`Purpose::AfterRun`) with surface 1.
+- Surface 3 serves only the commands in `POST_COMPRESS_RULES`, and `cat` of exactly one declaration file.
+- Surface 3 leaves these raw: a compound, a pipe, a redirect (also `2>&1`), a background run, an env prefix, and output that Claude Code moved to a file.
+- Surface 3 can not serve a failed run: `PostToolUseFailure` has no slot for a replacement.
+- The net-savings guard on surface 3 counts the `[skim]` line. A view that does not save more than that line is not served.
+
+**When you change a rule or a gate**
+- One rule row serves all surfaces, so `skip_if_flag_prefix` in `rules.rs` has two marker entries. `AFTER_RUN_ONLY` in the first slot keeps the row out of before-run rewrites.
+- Flags after `BEFORE_RUN_ONLY_FLAGS` stop only the before-run rewrite. The wrappers and the after-run view ignore them. Put a flag that writes files there.
+- The wrapper gates and the `require_flag` check use `arg_matches_flag`. The engine's `skip_if_flag_prefix` check is separate and also accepts `=` after a short flag.
+- Both sides stop the flag search at `--`.
+- Do not move the fd 1 gate above `detect_argv0_dispatch()`. `skim git log > out.txt` must save skim's view, because the user typed `skim`.
+
 ## Rules
 
+- **KB-INV-14** The three interception surfaces have separate front ends. A guarantee or a test of one surface says nothing about another. State the surface in each claim, and test each surface where the behaviour can differ. See "Three Interception Surfaces".
 - **KB-INV-1** `wrapper_flag_zone` in `main.rs` is empty: on the PATH-wrapper surface every argument belongs to the wrapped tool, and `SKIM_PASSTHROUGH=1` / `SKIM_DEBUG=1` are the only wrapper-surface controls. `--via-npx` is explicit-surface only: `dispatch_explicit` alone reads it, at one fixed position after the rewritten tool words, and the wrapper surface never does. `SKIM_DEPTH` is a counter that skim sets on every surface, not a control. Pinned by `test_wrapper_zone_is_empty`, `cli_wrapper_flag_zone.rs` and `test_wrapper_surface_never_reads_the_flag`.
 - **KB-AP-1** Do not give `wrapper_flag_zone` a prefix rule (leading flags, or up to the first positional): a separate-token value of a tool flag also starts with `-` (`grep -e --passthrough f`), so deleting it makes the tool read its pattern from stdin and answer wrongly at exit 0.
 - **KB-INV-2** The rewrite engine's PATH-resolvability check (`target_program_is_unresolvable`) runs only after a rule or a `cat`/`head`/`tail` handler has produced a rewrite; a command nothing rewrites returns `None` without touching the filesystem.
@@ -155,13 +191,65 @@ A marker left by a previously processed command (that the hook fired for) lives 
 
 **Sidecar reaping:** markers are reaped on a 300 s clock (`FORCE_RAW_MAX_AGE`). Previously `sessions/` was unbounded because cleanup only ran from `write_session_id`, which never fires when no session id is supplied.
 
+**Other exits that skip the write:** a `PostToolUse` input, another Claude Code event, and the 5 s watchdog (`HOOK_TIMEOUT_SECS`), which can stop the process before the write.
+
+**Keep the `set_force_raw` call before each return that follows the command extraction.** The call also clears the marker. A return above it leaves the marker of an earlier command, and the next command gets the wrong answer.
+
+**fd 1 wins where it can see.** The wrapper compresses only when fd 1 is a terminal or a FIFO. Each other sink (a file, `/dev/null`, a socket) gets raw bytes. The text scan fills one gap only: the far end of a pipe.
+
+**The text scan follows fd state from left to right.** `cmd 2>f >&2` sends stdout to a file, so `stdout_redirected_to_file` tracks fd 2 and does not only look for `>`.
+
+### `cat`, `head` and `tail` Rewrites (`handlers.rs`)
+
+- `cat` of a code file stays as typed, also beside other files. A reader who runs `cat` on code wants its exact bytes.
+- `cat` of declaration files only (`.d.ts`, `.d.mts`, `.d.cts`, `.pyi`) becomes `--mode=structure`.
+- `cat` of Markdown, JSON, YAML or TOML files only becomes `--mode=pseudo`, which does not change those bodies.
+- `head -N` and `tail -N` become `--mode=full --max-lines N` and `--mode=full --last-lines N`. A line slice must have the exact bytes, so do not use another mode.
+- `head` and `tail` without a count use 10, the POSIX default. Always emit the bound.
+- A signed count is never rewritten. `tail -n +5` means "from line 5", the opposite of a last-lines bound.
+
+### Wrapper Links (`init/wrappers.rs`)
+
+- Install writes only in the wrappers folder. It skips a file that is not a link, with a warning.
+- Install replaces each link at a tool name that does not point to this skim binary, also a link that skim did not make.
+- Uninstall removes a link only if the file stem of its target is `skim` or `rskim`. It keeps all other files and links.
+- `SKIM_WRAPPERS_DIR` replaces `~/.skim/bin` for install, uninstall, doctor and the PATH strip at start. An empty value counts as unset.
+
+### Agent Config Folders: Two Resolvers
+
+The variables are the agents' own names. Two resolvers read them, and they are not one namespace:
+
+| Resolver | Governs | Variables |
+|---|---|---|
+| `DetectionEnv` (`init/flags.rs`) | Hook script, settings, permission sidecar, agent detection | `CLAUDE_`, `CURSOR_`, `GEMINI_`, `COPILOT_`, `CODEX_` and `CRUSH_CONFIG_DIR` |
+| `InstructionEnv` (`session/types.rs`) | The guidance file only | `CLAUDE_`, `GEMINI_`, `COPILOT_` and `CRUSH_CONFIG_DIR`, and `CODEX_HOME` |
+
+- Codex uses a different variable in each resolver. `CODEX_HOME` alone leaves install and uninstall on the real `~/.codex`. Set both to the same path.
+- `CURSOR_CONFIG_DIR` does not move the Cursor guidance file. That file is `.cursor/rules/skim.mdc` in the current folder, with `--project` only.
+- With `--project`, both resolvers use the current folder and ignore the variables.
+- When one override is set, auto-detect finds only the agents that have an override.
+- `SKIM_GEMINI_DIR`, `SKIM_COPILOT_DIR` and the other session-source variables name transcript folders. They do not affect init, uninstall or doctor.
+- Use `DetectionEnv::resolve` for each config folder. Do not read a variable at a second place.
+
+### Test Sandbox: Environment and Current Folder
+
+A test of `skim init`, `skim init --uninstall`, `skim doctor` or `skim rewrite --hook` can change the real home folder. Build each such command with `common::skim_sandboxed`, or `skim_sandboxed_with_bin` for another binary. Do not write the environment by hand.
+
+- The sandbox has two parts, and the environment is only one. `skim init` and `--uninstall` also walk up from the current folder to a git root and remove an old search block from its hooks.
+- No variable stops that walk, so the sandbox sets the current folder to the temporary home. Without it, a test edits the git hooks of this checkout.
+- A `--project` test must set its own current folder, because the project files go there.
+- `tests/common/mod.rs` has the lists: `SANDBOX_REDIRECTED_VARS`, `SANDBOX_PINNED_VARS`, `SANDBOX_REMOVED_VARS` and `SANDBOX_INHERITED_VARS`.
+- If the binary reads a new environment variable, add it to one of the lists. `test_sandbox_env_block_classifies_every_env_var_the_binary_reads` fails until you do.
+- `SKIM_TEST_MANAGED_DIR` replaces the managed settings folders of Claude Code. Only debug builds read it.
+- `SKIM_DEPTH` and `SKIM_WRAPPER_PARENT` (`<tool>:<pid>`) are set by skim. The sandbox removes both, because a host value can refuse a start.
+
 ### `SKIM_CACHE_DIR` Requirement for Rewrite Hook Tests
 
 **Critical Invariant 2:** Any test invoking `skim rewrite --hook` must override `SKIM_CACHE_DIR`. The D5 force-raw sidecar is keyed `{ppid}.{tool}.raw`. Under a shared nextest runner, the PPID is the same across tests in the same binary — a marker written by one test is readable by a different test and silently flips the wrapper to raw passthrough.
 
 This caused four argv0-surface tests to fail while their hook-surface twins passed. The failure was not reproducible under `cargo test` (which forks per-test) but always reproducible under nextest. `cli_cross_surface_conformance.rs` sets `SKIM_CACHE_DIR` to a per-test temp dir.
 
-Any test shelling out to `skim init`/`--uninstall`/`doctor`/`rewrite --hook` must use `skim_sandboxed_with_bin` or set `SKIM_CACHE_DIR` explicitly.
+`skim_sandboxed` and `skim_sandboxed_with_bin` set it. `SKIM_CACHE_DIR` alone is not enough for a test of init, uninstall or doctor. See "Test Sandbox: Environment and Current Folder".
 
 ### `resolve_skim_binary()` — Single Source of Truth for Binary Path
 
@@ -189,6 +277,28 @@ state.hook_installed && state.matches_request(dev_requested)   // hook_is_curren
 ```
 `is_guidance_current` returns true for `--no-guidance` and for an agent with no file in the scope, and false when the path policy refuses the file (so the writer runs and prints the note). Wrappers are handled INSIDE the fast-path block (`maybe_install_wrappers` called before `print_already_up_to_date()`). A relative global guidance path is refused at the top of `run_install_single`, before `detect_state` and before any hook write.
 
+### Dev-Pinned Installs (`skim init --dev`)
+
+A rebuild at a new commit makes the commit pin stale at once. `--dev` waives the commit check for that case, and nothing else.
+
+- The version check, the pinned format and `pin_is_current()` stay in force.
+- The script keeps its real `SKIM_HOOK_COMMIT`. It gets one more line, `export SKIM_HOOK_DEV=1` (`HOOK_DEV_MARKER`). Do not put a placeholder in the commit field: the age of the install would be lost.
+- `honour_dev_declaration` is the only gate for the marker. It requires `ScriptIntegrity::Verified`. "Not tampered" is not enough: a script without a manifest does not get the waiver.
+- Dev mode is a property of the command, not a stored state. A plain `skim init` changes the hook back and prints `dev-pinned -> pinned`. Do not add an `--undev` flag.
+- `--dev --force` writes the pin again. Without `--force`, a current dev install takes the fast path.
+- `--dev` applies to each detected agent. All hooks pin the same binary, so one strict hook keeps doctor at exit 1.
+- Do not put `mode_matches` into `hook_is_current`. Doctor calls `hook_is_current` and has no request to match, so each dev install would show as stale.
+
+### Doctor Verdict
+
+- Exit 1: a version or commit mismatch, an unpinned hook, a tampered or unreadable script, a wrapper link to another skim binary, a binary behind HEAD, or a PATH winner without proof (KB-INV-10).
+- Notes only, exit code unchanged: a hook path mismatch, a missing manifest, a missing `PostToolUse` entry, foreign hooks, guidance, and old search hooks or index data of skim 2.x.
+- Doctor has no `--dev` flag. It reads what the installed hooks declare.
+- One dev-pinned hook changes the behind-HEAD count from drift to a note for the whole run. The count still prints.
+- Each line that a valid dev declaration can reach holds the text `dev-pinned`, also the lines that exit 1 (version mismatch, unpinned). Keep it there: `skim doctor | grep dev-pinned` is a CI check.
+- That check answers "is this machine on a dev pin", not "is this machine healthy". The exit code answers the second question.
+- A dev-pinned hook shows `⚠`, never `✓`. When no hook is dev-pinned, keep each line and the exit code as they are.
+
 ### ScriptIntegrity: Manifest, Not Script Text
 
 `ScriptIntegrity` four-state enum: `Verified`, `NoManifest`, `Tampered`, `Unreadable`. Doctor derives verdict from the `.sha256` manifest — not from the hook bytes (the hook bytes are exactly what a tamper modifies).
@@ -203,13 +313,13 @@ Terminal `"binary pin mismatch"` case is logically reachable only when version A
 
 ### The Stdout Destination Matrix
 
-`crates/rskim/tests/cli_stdout_destination.rs` pins 18 of 18 cells in a `(command-shape × surface)` matrix. The one remaining structural divergence: the socket cell (explicit-subcommand path is not `fstat`-gated — a parent installs that fd; no syntax exists for a text scan to see it).
+`crates/rskim/tests/cli_stdout_destination.rs` pins 9 stdout destinations on 2 surfaces, 18 cells: the wrapper surface, and `skim rewrite` with a run of its result. The after-run hook is not in the matrix. The one remaining structural divergence: the socket cell (explicit-subcommand path is not `fstat`-gated — a parent installs that fd; no syntax exists for a text scan to see it).
 
 ### Cross-Surface Conformance Testing
 
 `crates/rskim/tests/cli_cross_surface_conformance.rs` drives a (tool × arg set) matrix through **both** rewrite→execute and argv0 wrapper, asserting stdout bytes, exit code, and stderr class. Each legitimate divergence is pinned inline with its reason. `cli_wrapper_argv0.rs` includes D5 tests with fake `psql`/`mysql` on PATH, exercising `require_flags_for_tool` via env controls.
 
-The older `cli_both_surfaces_paired.rs` compared stdout only and its "hook surface" was `skim <tool>` (the subcommand path), not `skim rewrite`. The new conformance harness drives the actual `skim rewrite --hook` JSON path and the argv0 wrapper path independently. **Testing one surface does not verify the other** — they share per-tool handlers but have completely different dispatch front-ends.
+The older `cli_both_surfaces_paired.rs` compared stdout only and its "hook surface" was `skim <tool>` (the subcommand path), not `skim rewrite`. The conformance harness runs the `skim rewrite '<cmd>'` CLI, executes its result, and runs the argv0 wrapper. It does not send hook JSON: `cli_e2e_rewrite.rs` and `cli_rule_table.rs` cover `skim rewrite --hook`. **Testing one surface does not verify the other** — they share per-tool handlers but have completely different dispatch front-ends.
 
 ### Proxy Feature Gate
 
@@ -288,7 +398,7 @@ detect_state()
 
 **KB-AP-9 — a hand-rolled write or backup.** A fixed `.tmp` name is followed or replaced if an attacker or an earlier run left a link there; `fs::copy` and a later chmod leave a window with the wrong mode. Pinned by `write_atomic_uses_no_fixed_temporary_name`, `atomic_settings_write_leaves_a_fixed_temporary_file_untouched` and `a_link_at_the_backup_name_stops_the_backup_and_its_target_stays_unchanged`.
 
-**Calling `dispatch_inner()` directly on the wrapper surface.** It silently bypasses the D3 help/version passthrough, D4 tool skip flags, and D5 require-flag passthrough that `dispatch_for_wrapper()` applies. The wrapper entry point in `main.rs` is `dispatch_for_wrapper`.
+**Calling `dispatch_inner()` with the wrong `Surface`.** The tag selects the D3/D4/D5 gates, so `Surface::Explicit` on the wrapper surface skips all three. The wrapper entry point in `main.rs` is `dispatch_for_wrapper`, which sets the correct tag.
 
 **Calling `dispatch_for_wrapper()` on the explicit surface.** The explicit surface (`skim <tool>`) must call `dispatch_explicit`, not `dispatch_for_wrapper`. The D3/D4/D5 gates belong on the wrapper surface only.
 

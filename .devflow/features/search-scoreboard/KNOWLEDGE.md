@@ -74,7 +74,7 @@ It applies to new and reused clones. The clone guard verifies the tree and contr
 - **KB-INV-4** Every report, baseline and oracle-answer map is a `BTreeMap` or a struct, never a `HashMap`. The
   workspace `serde_json` has `preserve_order`, so a hash map would break byte-stable reports.
 - **KB-INV-5** A check whose data the page does not state fails. It never passes by default.
-- **KB-INV-6** Keep `SEARCH_PATHS` identical in `ci.yml`, the scoreboard README "CI" section and `CLAUDE.md`. The filter includes search and graph.
+- **KB-INV-6** Keep the two copies of `SEARCH_PATHS` identical: the `changes` job in `ci.yml` and the scoreboard README "CI" section. The filter includes search and graph.
 - **KB-INV-7** Rivals never writes golden files, the known-failures ledger or the baseline. It uses a separate clone folder, `.bench-corpus/rivals`.
 - **KB-INV-8** Keep frozen `complete` and `exit` on `GraphEntry`, not on its answer. Reject a missing or non-boolean `complete`, not a valid `false`.
 - **KB-INV-9** Keep graph samples out of search ratchets. Path contributes only graph parse costs. Impact and cycles contribute only to their own ratchets.
@@ -468,7 +468,7 @@ machine path. Bless from the CI `scoreboard-report` artifact, because ubuntu is 
 HEAD` is matched against `SEARCH_PATHS`. The `--no-renames` flag includes the old path of a renamed file.
 The filter includes `crates/rskim/src/cmd/search/`, `crates/rskim/src/cmd/graph/`, `crates/rskim/src/cmd/registry.rs` and shared dispatch and dependency files.
 It also includes `rskim-core`, `rskim-bench`, `rskim-oracle`, `rskim-research`, the root Cargo files, `ci.yml` and `.github/actions/setup-rust/`.
-If search or graph adds a `crate::` dependency from `rskim`, update all three filter copies (search-scoreboard KB-INV-6).
+If search or graph adds a `crate::` dependency from `rskim`, update both filter copies (search-scoreboard KB-INV-6).
 
 ```yaml
 scoreboard:

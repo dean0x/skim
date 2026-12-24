@@ -1414,8 +1414,8 @@ fn render_node_with_hunks(
 /// invocation of a view ADR-003 already records at 2-5x raw on large diffs,
 /// and the same budget is why [`write_hunk_boundary`] withholds its `@@` line
 /// on single-hunk files.  The reader-facing legend belongs in the docs —
-/// `README.md`'s `skim git diff` bullet and `CLAUDE.md`'s git-diff design
-/// constraint — not in the output.
+/// `README.md`'s `skim git diff` bullet and the file-wrapper-fidelity
+/// knowledge file — not in the output.
 ///
 /// Out-of-range line numbers are ignored rather than panicking: node spans come
 /// from tree-sitter and hunk numbers from git, and the two can disagree at the

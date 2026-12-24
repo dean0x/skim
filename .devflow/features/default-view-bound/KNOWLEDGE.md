@@ -5,7 +5,7 @@ description: "Use when changing the default skim FILE or stdin output limit, the
 category: domain-knowledge
 directories: [crates/rskim/src/, crates/rskim-core/src/transform/]
 created: 2026-11-18
-updated: 2026-11-29
+updated: 2026-12-24
 ---
 
 # Default single-input view output limit
@@ -34,7 +34,9 @@ updated: 2026-11-29
 
 The default character limit counts final stdout and the view notice. For `skim FILE` or `skim -`, it applies per input. For a directory, glob or explicit list, it applies to the whole run. A one-match glob or directory, or a list that dedups to one path, still uses the run path.
 
-Typed modes, `--symbol`, `--max-lines`, `--last-lines`, `--tokens` and hook file rewrites do not use the default character limit. Line limits stay per file. `--tokens N` on a multi-file read sets a separate limit on the whole stdout. `SKIM_PASSTHROUGH=1` and `--passthrough` serve raw output.
+The default limit applies to every sink: a terminal, a pipe and a file redirect. Do not make it depend on `isatty`.
+
+Typed modes, `--symbol`, `--max-lines`, `--last-lines`, `--tokens` and hook file rewrites do not use the default character limit. Line limits stay per file. `--tokens N` on a multi-file read sets a separate limit on the whole stdout. `SKIM_PASSTHROUGH=1` and `--passthrough` serve raw output. For stdin, `cmd::copy_stdin_raw` copies the bytes unchanged, with no size cap and no UTF-8 check.
 
 For a single input, `process.rs` (`default_view`) chooses the view. `cascade.rs` walks the modes, and `truncate_with_count_source` cuts whole lines. `cache.rs` stores and replays the outcome. For a batch, see `tokens-run-budget` for the shared run stage and its fit, rung and cut limits.
 
@@ -49,6 +51,8 @@ Skim reuses the first rung when its mode matches the requested mode and the guar
 
 ## Cut details
 
+- `--max-lines N` and `--last-lines N` print at most N lines in total, marker included, as `head -N` and `tail -N` do. The one exception is N=1: one content line plus the marker. Do not drop the marker, and do not print only the marker.
+- The marker of a `--max-lines` cut counts source lines if each selected span has a `source_range`, else view lines. The selection and the bound always use view lines. Before you change either, read the comment on `NodeSpan.source_range` in `truncate.rs`.
 - `LineMap` counts omitted source lines when the map covers the full LF-based view and the source has no lone CR. Map value 0 marks a synthetic line and does not advance the source cut. With no usable map, use `ViewLines`.
 - `SourceTotal` subtracts kept view lines from the source total in the token path. If the source has lone CR, use view counts instead.
 - A view with lone CR uses the raw segment cutter and has no valid LF-based map. A raw cut keeps the terminators. With `-n`, a raw cut numbers the kept segments and does not number the LF-terminated marker.
