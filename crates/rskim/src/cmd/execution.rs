@@ -14,6 +14,7 @@ use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
 use crate::output::ParseResult;
+use crate::output::canonical::ReportsFailure;
 use crate::output::fidelity::{Completeness, RemedyCtx, remedy_for};
 use crate::runner::{ChildStdin, CommandOutput, CommandRunner, Launch};
 
@@ -940,6 +941,43 @@ pub(crate) fn classify_exit(code: Option<i32>, expected: &[i32]) -> ExitDisposit
     }
 }
 
+/// Narrow a child's exit status to skim's own exit byte. Only a real `0` is `0`.
+///
+/// - `None`: a signal killed the child, so it has no code of its own. Gives `1`.
+/// - A negative status: Windows only, an NTSTATUS such as `-1073741819`
+///   (`STATUS_ACCESS_VIOLATION`). `clamp(0, 255)` reports that crash as a
+///   success; the lower bound of `1` here is the whole mechanism.
+/// - A status above 255 (Windows only) gives `255`. A bare `as u8` turns `256`
+///   into `0`.
+#[must_use]
+pub(crate) fn exit_code_from_status(status: Option<i32>) -> u8 {
+    match status {
+        None => 1,
+        Some(0) => 0,
+        Some(code) => code.clamp(1, 255) as u8,
+    }
+}
+
+/// Serve the tool's own text when a failed run has a summary without a failure.
+///
+/// Such a summary (`pass: 5 fail: 0`, `BUILD OK`, `OK 0 issues`) reads as a
+/// success and hides the cause: a compile error, a crash, a coverage limit.
+/// Every test, build and lint parser goes through this check.
+pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
+    result: ParseResult<T>,
+    child_failed: bool,
+    raw: impl FnOnce() -> String,
+) -> ParseResult<T> {
+    match &result {
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _)
+            if child_failed && !summary.reports_failure() =>
+        {
+            ParseResult::Passthrough(raw())
+        }
+        _ => result,
+    }
+}
+
 /// Merge stdout and stderr into a single string for fallback parsing.
 ///
 /// Returns a `Cow::Borrowed` reference to stdout when stderr is empty
@@ -1112,7 +1150,7 @@ fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
     if status == StdoutStatus::PipeClosed {
         return Ok(pipe_closed_exit());
     }
-    Ok(ExitCode::from(code.clamp(0, 255) as u8))
+    Ok(ExitCode::from(exit_code_from_status(Some(code))))
 }
 
 /// Streaming form of [`passthrough_raw`] — the `SKIM_PASSTHROUGH=1` escape hatch.
@@ -1222,9 +1260,7 @@ pub(crate) fn stream_passthrough_raw(
         );
     }
 
-    Ok(ExitCode::from(
-        done.exit_code.unwrap_or(1).clamp(0, 255) as u8
-    ))
+    Ok(ExitCode::from(exit_code_from_status(done.exit_code)))
 }
 
 /// Tools for which exit code 1 means "no match" / "differs" — a benign
@@ -1631,7 +1667,7 @@ where
     // `mut`: when the guard's `Passthrough` arm serves a RE-RUN's bytes instead
     // of this child's, the status is re-paired with the invocation whose bytes
     // the reader actually received.  See that arm.
-    let mut code = output.exit_code.unwrap_or(1).max(derived_exit);
+    let mut code = i32::from(exit_code_from_status(output.exit_code)).max(derived_exit);
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
@@ -1803,7 +1839,7 @@ where
                     // two calls cannot report one run's status over the other run's
                     // text.  `raw_override` needs no pairing: those bytes were
                     // captured by the handler, not produced by a second child here.
-                    code = resolved.exit_code.unwrap_or(1).max(derived_exit);
+                    code = i32::from(exit_code_from_status(resolved.exit_code)).max(derived_exit);
                 }
                 if raw_override.is_none() && raw_fallback.is_some() && rerun.is_none() {
                     // ADR-011 class 1 — UNCONDITIONAL.  A fallback was owed and
@@ -1934,7 +1970,7 @@ where
         duration: output.duration,
     });
 
-    Ok(ExitCode::from(code.clamp(0, 255) as u8))
+    Ok(ExitCode::from(exit_code_from_status(Some(code))))
 }
 
 /// Build a standardized analytics label: `"skim {family} {program} {rest}"`.

@@ -66,5 +66,45 @@ func TestAdd(t *testing.T) {
         .arg("./...")
         .assert()
         .success()
-        .stdout(predicate::str::contains("pass:"));
+        // One package: the text of go itself is shorter than a summary.
+        .stdout(predicate::str::starts_with("ok  \texample.com/test\t"));
+
+    // Test code that does not compile is a failure with its compiler error.
+    std::fs::write(
+        &go_test_file,
+        "package test\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { undefined_x() }\n",
+    )
+    .unwrap();
+    for args in [&["go", "test", "./..."][..], &["go", "test", "-v", "./..."]] {
+        common::skim()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout(
+                predicate::str::contains("undefined: undefined_x")
+                    .and(predicate::str::contains("[build failed]"))
+                    .and(predicate::str::contains("pass:").not())
+                    .and(predicate::str::contains("\"Action\"").not()),
+            );
+    }
+}
+
+/// Piped output has no exit code, so a failed package decides.
+#[test]
+fn piped_go_output_with_a_failed_package_is_a_failure() {
+    let json = include_str!("fixtures/plain_parity/go_build_failure.json");
+    let text = "=== RUN   TestOk\n--- PASS: TestOk (0.00s)\nPASS\nok  \texample.com/a\t0.1s\n\
+                FAIL\texample.com/bad [build failed]\nFAIL\n";
+    for input in [json, text] {
+        common::skim()
+            .args(["go", "test"])
+            .write_stdin(input)
+            .assert()
+            .code(1)
+            .stdout(
+                predicate::str::contains("FAIL\texample.com/bad [build failed]")
+                    .and(predicate::str::contains("fail: 0").not()),
+            );
+    }
 }

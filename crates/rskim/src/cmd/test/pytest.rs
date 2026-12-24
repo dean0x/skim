@@ -24,12 +24,13 @@ use std::time::Duration;
 
 use regex::Regex;
 
+use crate::cmd::execution::raw_unless_failure_is_shown;
 use crate::cmd::{combine_output, user_has_flag};
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::output::{ParseResult, strip_ansi};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, try_read_stdin};
+use super::shared::{self, ExitSource, try_read_stdin};
 
 // ============================================================================
 // Public entry point
@@ -58,27 +59,32 @@ pub(crate) fn run(
         print_pytest_help();
     }
 
-    let output = if let Some(raw) = try_read_stdin(args)? {
+    let (output, exit_source) = if let Some(raw) = try_read_stdin(args)? {
         // Piped stdin with non-empty content: wrap in a synthetic CommandOutput
         // so the rest of the function can treat it uniformly with spawned output.
-        CommandOutput {
+        let output = CommandOutput {
             stdout: raw,
             stderr: String::new(),
             exit_code: None,
             duration: Duration::ZERO,
-        }
+        };
+        (output, ExitSource::Stdin)
     } else {
         // Terminal, args present, or empty pipe: always run pytest.
         let final_args = build_args(args);
         let arg_refs: Vec<&str> = final_args.iter().map(String::as_str).collect();
-        run_pytest(&arg_refs)?
+        let output = run_pytest(&arg_refs)?;
+        let exit_source = ExitSource::Process(output.exit_code);
+        (output, exit_source)
     };
 
     let combined = combine_output(&output);
     // Strip ANSI escape codes before parsing so color sequences (e.g.,
     // `pytest --color=yes`) do not interfere with string matching.
     let cleaned = strip_ansi(&combined);
-    let result = parse(&cleaned);
+    let result = raw_unless_failure_is_shown(parse(&cleaned), exit_source.child_failed(), || {
+        cleaned.clone()
+    });
 
     if emit_result(&result, &output, &cleaned)? == crate::cmd::execution::StdoutStatus::PipeClosed {
         return Ok(crate::cmd::execution::pipe_closed_exit());
@@ -99,25 +105,15 @@ pub(crate) fn run(
     );
 
     // Exit code: mirror pytest's exit code if we ran it, or infer from parse
-    let code = match output.exit_code {
-        Some(code @ 0..=5) => ExitCode::from(code as u8),
-        Some(_) => ExitCode::FAILURE,
-        None => {
-            // Piped or signal-killed: infer from parse result
-            match &result {
-                ParseResult::Full(tr) | ParseResult::Degraded(tr, _) => {
-                    if tr.summary.fail > 0 {
-                        ExitCode::FAILURE
-                    } else {
-                        ExitCode::SUCCESS
-                    }
-                }
-                ParseResult::Passthrough(_) => ExitCode::FAILURE,
-                ParseResult::RawPassthrough => {
-                    unreachable!("pytest local parser never returns RawPassthrough")
-                }
-            }
+    let code = match (exit_source, &result) {
+        (ExitSource::Process(Some(code @ 0..=5)), _) => ExitCode::from(code as u8),
+        (ExitSource::Process(_), _) => ExitCode::FAILURE,
+        (ExitSource::Stdin, ParseResult::Full(tr) | ParseResult::Degraded(tr, _))
+            if tr.summary.fail == 0 =>
+        {
+            ExitCode::SUCCESS
         }
+        (ExitSource::Stdin, _) => ExitCode::FAILURE,
     };
 
     Ok(code)

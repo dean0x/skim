@@ -13,6 +13,7 @@ pub(crate) mod tsc;
 
 use std::process::ExitCode;
 
+use crate::cmd::execution::{exit_code_from_status, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
 use crate::output::canonical::BuildResult;
 use crate::runner::{CommandOutput, CommandRunner, Launch};
@@ -184,52 +185,6 @@ fn rolled_up_warnings(result: &ParseResult<BuildResult>) -> usize {
 // Exit-code policy
 // ============================================================================
 
-/// Narrow a child process's exit status to the `u8` code skim returns for it.
-///
-/// Out-of-range (Windows NTSTATUS, negative) is a failure, never a success.
-///
-/// Three kinds of input, one rule — **any** non-zero child status stays
-/// non-zero:
-///
-/// - `None` — the child was killed by a Unix signal and never chose a code
-///   (`CommandOutput::exit_code` is `None` only there; see `runner.rs`).
-///   Reported as `1`.
-/// - A **negative** `i32` — Windows only. `ExitStatus::code()` never returns
-///   `None` there and hands back the raw process status, so an NTSTATUS crash
-///   arrives negative: `STATUS_ACCESS_VIOLATION` is `-1073741819`,
-///   `STATUS_CONTROL_C_EXIT` is `-1073741510`. Both `i32::max(0)` and
-///   `clamp(0, 255)` map such a status to `0`, i.e. report a **crashed child as
-///   success**. `x86_64-pc-windows-msvc` is a shipped release target and a
-///   wrapped build tool is exactly what a CI job keys `$?` on, so that is a
-///   security-relevant gate inversion and the reason this helper exists.
-///   Reported as `1`.
-/// - `0..=255` — the child's own code, forwarded verbatim so `cargo`'s `101`
-///   and `make`'s `2` survive the wrapper. A status above `255` (also
-///   Windows-only) saturates to `255` rather than wrapping through a bare
-///   `as u8`, which would turn `256` into `0` — the same inversion from the
-///   other end.
-///
-/// `clamp(1, 255)` rather than `clamp(0, 255)` is the whole mechanism: the
-/// lower bound is what keeps a negative status non-zero.
-///
-/// Eight further `clamp(0, 255) as u8` exit sites carry the identical
-/// negative-reads-as-success hole and should adopt this helper:
-/// `cmd/execution.rs:921`, `:1021`, `:1539`; `cmd/dispatch.rs:405`, `:582`;
-/// `cmd/infra/gh/streaming.rs:562`; `cmd/test/shared.rs:479`;
-/// `cmd/file/passthrough_stream.rs:192`. It is defined here only because this is
-/// the module the fix landed in; its natural home is `cmd::execution`, beside
-/// `pipe_closed_exit`, and `pub(crate) mod build` makes it importable from all
-/// eight in the meantime.
-#[must_use]
-pub(crate) fn exit_code_from_status(status: Option<i32>) -> u8 {
-    match status {
-        // Signal kill: no code of the child's own, and not a success.
-        None => 1,
-        Some(0) => 0,
-        Some(code) => code.clamp(1, 255) as u8,
-    }
-}
-
 /// Resolve the process exit code for a parsed build run: `max(child, derived)`,
 /// with the child's status narrowed fail-closed by [`exit_code_from_status`].
 ///
@@ -362,7 +317,9 @@ pub(super) fn run_parsed_command(
         ..output
     };
 
-    let result = parser(&output);
+    let result = raw_unless_failure_is_shown(parser(&output), output.exit_code != Some(0), || {
+        super::combine_output(&output).into_owned()
+    });
 
     // Emit markers to stderr (warnings, notices)
     let _ = result.emit_markers(&mut std::io::stderr().lock());

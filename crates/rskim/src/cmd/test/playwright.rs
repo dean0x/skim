@@ -16,7 +16,7 @@ use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestRunnerConfig, extract_json_object, run_test_runner};
+use super::shared::{ArgPreparation, TestRunnerConfig, json_reports, run_test_runner};
 
 // ============================================================================
 // Tier-2 regex patterns
@@ -118,9 +118,20 @@ fn parse(raw: &str) -> ParseResult<TestResult> {
 /// Playwright JSON report structure (subset).
 #[derive(serde::Deserialize)]
 struct PlaywrightReport {
-    #[serde(default)]
-    suites: Vec<PlaywrightSuite>,
+    /// Only a suite has a title, so a title tells a suite of a cut report from
+    /// the report itself.
+    title: Option<String>,
+    suites: Option<Vec<PlaywrightSuite>>,
     stats: Option<PlaywrightStats>,
+    /// Errors outside a test: a spec that does not load, a failed global setup.
+    #[serde(default)]
+    errors: Vec<PlaywrightError>,
+}
+
+impl PlaywrightReport {
+    fn is_report(&self) -> bool {
+        self.title.is_none() && (self.suites.is_some() || self.stats.is_some())
+    }
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -154,8 +165,34 @@ struct PlaywrightSpec {
 
 #[derive(serde::Deserialize)]
 struct PlaywrightTest {
+    /// Verdict over all tries: `expected`, `unexpected`, `flaky` or `skipped`.
+    status: Option<String>,
+    /// One result for each try.
     #[serde(default)]
     results: Vec<PlaywrightResult>,
+}
+
+impl PlaywrightTest {
+    /// Whether the run stopped in the middle of this test. Playwright counts
+    /// such a test as skipped.
+    fn interrupted(&self) -> bool {
+        self.last_status() == Some("interrupted")
+    }
+
+    fn last_status(&self) -> Option<&str> {
+        self.results.last().and_then(|r| r.status.as_deref())
+    }
+
+    fn outcome(&self) -> TestOutcome {
+        if self.interrupted() {
+            return TestOutcome::Fail;
+        }
+        match self.status.as_deref().or(self.last_status()) {
+            Some("expected" | "flaky" | "passed") => TestOutcome::Pass,
+            Some("unexpected" | "failed" | "timedOut") => TestOutcome::Fail,
+            _ => TestOutcome::Skip,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -168,23 +205,42 @@ struct PlaywrightResult {
 struct PlaywrightError {
     message: Option<String>,
     snippet: Option<String>,
+    location: Option<PlaywrightLocation>,
+}
+
+#[derive(serde::Deserialize)]
+struct PlaywrightLocation {
+    file: String,
+    #[serde(default)]
+    line: usize,
+}
+
+impl PlaywrightError {
+    fn text(&self) -> String {
+        [self.message.as_deref(), self.snippet.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
 
-    // Find the JSON object via brace balance
-    let json_str = extract_json_object(&cleaned)?;
-    let report: PlaywrightReport = serde_json::from_str(json_str).ok()?;
+    let report = json_reports(&cleaned, PlaywrightReport::is_report)
+        .into_iter()
+        .next()?;
 
     let mut entries: Vec<TestEntry> = Vec::new();
-    collect_entries_from_suites(&report.suites, &mut entries);
+    let suites = report.suites.as_deref().unwrap_or_default();
+    let interrupted = collect_entries_from_suites(suites, &mut entries);
 
     let (pass, fail, skip) = if let Some(stats) = &report.stats {
         (
             stats.expected + stats.flaky,
-            stats.unexpected,
-            stats.skipped,
+            stats.unexpected + interrupted,
+            stats.skipped.saturating_sub(interrupted),
         )
     } else {
         // Compute from entries
@@ -202,6 +258,17 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
             .count();
         (pass, fail, skip)
     };
+
+    // `stats` counts tests only, so each error outside a test is one more failure.
+    let fail = fail + report.errors.len();
+    entries.extend(report.errors.iter().map(|error| TestEntry {
+        name: error.location.as_ref().map_or_else(
+            || "error outside a test".to_string(),
+            |at| format!("{}:{}", at.file, at.line),
+        ),
+        outcome: TestOutcome::Fail,
+        detail: Some(error.text()),
+    }));
 
     let duration_ms = report.stats.as_ref().map(|s| s.duration as u64);
 
@@ -223,51 +290,39 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
 /// bounded by the JSON guardrail, and test names are diagnostics.
 const MAX_SUITE_DEPTH: usize = 64;
 
-fn collect_entries_from_suites(suites: &[PlaywrightSuite], entries: &mut Vec<TestEntry>) {
-    collect_entries_from_suites_inner(suites, entries, 0);
+///
+/// Returns the number of interrupted tests.
+fn collect_entries_from_suites(suites: &[PlaywrightSuite], entries: &mut Vec<TestEntry>) -> usize {
+    collect_entries_from_suites_inner(suites, entries, 0)
 }
 
 fn collect_entries_from_suites_inner(
     suites: &[PlaywrightSuite],
     entries: &mut Vec<TestEntry>,
     depth: usize,
-) {
+) -> usize {
     if depth >= MAX_SUITE_DEPTH {
-        return;
+        return 0;
     }
+    let mut interrupted = 0;
     for suite in suites {
-        collect_entries_from_suites_inner(&suite.suites, entries, depth + 1);
+        interrupted += collect_entries_from_suites_inner(&suite.suites, entries, depth + 1);
         for spec in &suite.specs {
             for test in &spec.tests {
-                // Only use the first result per test
-                if let Some(result) = test.results.first() {
-                    let status = result.status.as_deref().unwrap_or("unknown");
-                    let outcome = match status {
-                        "expected" | "flaky" => TestOutcome::Pass,
-                        "unexpected" | "timedOut" => TestOutcome::Fail,
-                        _ => TestOutcome::Skip,
-                    };
-
-                    let detail = result.error.as_ref().map(|e| {
-                        let mut parts = Vec::new();
-                        if let Some(msg) = &e.message {
-                            parts.push(msg.clone());
-                        }
-                        if let Some(snippet) = &e.snippet {
-                            parts.push(snippet.clone());
-                        }
-                        parts.join("\n")
-                    });
-
-                    entries.push(TestEntry {
-                        name: spec.title.clone().unwrap_or_default(),
-                        outcome,
-                        detail,
-                    });
+                if test.interrupted() {
+                    interrupted += 1;
                 }
+                // The last try decides the test, so it has the error to show.
+                let error = test.results.last().and_then(|r| r.error.as_ref());
+                entries.push(TestEntry {
+                    name: spec.title.clone().unwrap_or_default(),
+                    outcome: test.outcome(),
+                    detail: error.map(PlaywrightError::text),
+                });
             }
         }
     }
+    interrupted
 }
 
 // ============================================================================
@@ -367,6 +422,51 @@ mod tests {
             "Detail should contain error message, got: {:?}",
             f.detail
         );
+    }
+
+    /// The names that Playwright really writes: the verdict is on the test, and
+    /// each try has `passed`, `failed`, `timedOut`, `skipped` or `interrupted`.
+    #[test]
+    fn test_playwright_real_states_and_errors_outside_a_test() {
+        let test = |title: &str, status: &str, tries: &str| {
+            format!(
+                r#"{{"title":"{title}","tests":[{{"status":"{status}","results":[{tries}]}}]}}"#
+            )
+        };
+        let failed = r#"{"status":"failed","error":{"message":"try broke"}}"#;
+        let json = format!(
+            r#"{{"suites":[{{"title":"a.spec.ts","specs":[{},{},{},{},{},{}]}}],
+            "errors":[{{"message":"SyntaxError: b.spec.ts","location":{{"file":"b.spec.ts","line":3,"column":1}}}}],
+            "stats":{{"expected":2,"unexpected":1,"flaky":1,"skipped":2,"duration":1}}}}"#,
+            test("ok", "expected", r#"{"status":"passed"}"#),
+            test("fails as marked", "expected", failed),
+            test(
+                "retried",
+                "flaky",
+                &format!(r#"{failed},{{"status":"passed"}}"#)
+            ),
+            test("broken", "unexpected", failed),
+            test("cut off", "skipped", r#"{"status":"interrupted"}"#),
+            test("skipped", "skipped", ""),
+        );
+        let result = try_parse_json(&json).unwrap();
+        let summary = &result.summary;
+        assert_eq!((summary.pass, summary.fail, summary.skip), (3, 3, 1));
+        let failures: Vec<&str> = result
+            .entries
+            .iter()
+            .filter(|e| e.outcome == TestOutcome::Fail)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(failures, ["broken", "cut off", "b.spec.ts:3"]);
+    }
+
+    /// A cut report has whole suites in it, and none of them is the report.
+    #[test]
+    fn test_playwright_cut_report_is_no_result() {
+        let cut = &PW_FAIL_JSON[..PW_FAIL_JSON.len() - 1];
+        assert!(try_parse_json(cut).is_none());
+        assert!(try_parse_json("{} {\"port\":3000}").is_none());
     }
 
     #[test]

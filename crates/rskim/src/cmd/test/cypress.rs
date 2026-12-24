@@ -17,8 +17,7 @@ use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
-    ArgPreparation, TestKind, TestRunnerConfig, extract_json_object, run_test_runner,
-    scrape_failures,
+    ArgPreparation, TestKind, TestRunnerConfig, json_reports, run_test_runner, scrape_failures,
 };
 
 // ============================================================================
@@ -112,9 +111,13 @@ fn parse(raw: &str) -> ParseResult<TestResult> {
 /// Mocha JSON reporter structure.
 #[derive(serde::Deserialize)]
 struct MochaReport {
+    /// Every report has it, so its presence tells a report from other JSON.
     stats: Option<MochaStats>,
     #[serde(default)]
     tests: Vec<MochaTest>,
+    /// The failed items. It has the failed hooks too, and `tests` does not.
+    #[serde(default)]
+    failures: Vec<MochaTest>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -141,56 +144,75 @@ struct MochaError {
     stack: Option<String>,
 }
 
-fn try_parse_json(raw: &str) -> Option<TestResult> {
-    let cleaned = crate::output::strip_ansi_cow(raw);
-
-    // Find balanced JSON object
-    let json_str = extract_json_object(&cleaned)?;
-    let report: MochaReport = serde_json::from_str(json_str).ok()?;
-
-    let stats = report.stats.unwrap_or_default();
-
-    let mut entries: Vec<TestEntry> = Vec::new();
-    for test in &report.tests {
-        let has_err = test
-            .err
+impl MochaTest {
+    fn failed(&self) -> bool {
+        self.err
             .as_ref()
-            .map(|e| e.message.is_some())
-            .unwrap_or(false);
-        let outcome = if has_err {
-            TestOutcome::Fail
-        } else {
-            TestOutcome::Pass
-        };
-
-        let detail = test.err.as_ref().and_then(|e| {
-            let mut parts = Vec::new();
-            if let Some(msg) = &e.message {
-                parts.push(msg.clone());
-            }
-            if let Some(stack) = &e.stack {
-                parts.push(stack.clone());
-            }
-            if parts.is_empty() {
-                None
-            } else {
-                Some(parts.join("\n"))
-            }
-        });
-
-        entries.push(TestEntry {
-            name: test.full_title.clone().unwrap_or_default(),
-            outcome,
-            detail,
-        });
+            .is_some_and(|e| e.message.is_some() || e.stack.is_some())
     }
 
-    let summary = TestSummary {
-        pass: stats.passes,
-        fail: stats.failures,
-        skip: stats.pending,
-        duration_ms: stats.duration.map(|d| d as u64),
+    fn entry(&self, outcome: TestOutcome) -> TestEntry {
+        let detail = self.err.as_ref().and_then(|e| {
+            let parts: Vec<&str> = [e.message.as_deref(), e.stack.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        });
+        TestEntry {
+            name: self.full_title.clone().unwrap_or_default(),
+            outcome,
+            detail,
+        }
+    }
+}
+
+/// Add up the reports of the run: Cypress prints one for each spec file.
+fn try_parse_json(raw: &str) -> Option<TestResult> {
+    let cleaned = crate::output::strip_ansi_cow(raw);
+    let reports = json_reports(&cleaned, |r: &MochaReport| r.stats.is_some());
+    if reports.is_empty() {
+        return None;
+    }
+
+    let mut entries: Vec<TestEntry> = Vec::new();
+    let mut summary = TestSummary {
+        pass: 0,
+        fail: 0,
+        skip: 0,
+        duration_ms: None,
     };
+    for report in &reports {
+        let first = entries.len();
+        entries.extend(report.tests.iter().map(|test| {
+            test.entry(if test.failed() {
+                TestOutcome::Fail
+            } else {
+                TestOutcome::Pass
+            })
+        }));
+        for item in &report.failures {
+            let known = entries[first..].iter().any(|e| {
+                e.outcome == TestOutcome::Fail && Some(&e.name) == item.full_title.as_ref()
+            });
+            if !known {
+                entries.push(item.entry(TestOutcome::Fail));
+            }
+        }
+        let failed = entries[first..]
+            .iter()
+            .filter(|e| e.outcome == TestOutcome::Fail)
+            .count();
+
+        if let Some(stats) = &report.stats {
+            summary.pass += stats.passes;
+            summary.fail += stats.failures.max(failed);
+            summary.skip += stats.pending;
+            if let Some(ms) = stats.duration {
+                summary.duration_ms = Some(summary.duration_ms.unwrap_or(0) + ms as u64);
+            }
+        }
+    }
 
     Some(TestResult::new(summary, entries))
 }
@@ -202,18 +224,15 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
 fn try_parse_regex(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
 
-    let pass = RE_CY_PASSING
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<usize>().ok())
-        .unwrap_or(0);
-    let fail = RE_CY_FAILING
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<usize>().ok())
-        .unwrap_or(0);
-    let skip = RE_CY_PENDING
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<usize>().ok())
-        .unwrap_or(0);
+    // One results block for each spec file.
+    let sum = |re: &Regex| -> usize {
+        re.captures_iter(&cleaned)
+            .filter_map(|c| c[1].parse::<usize>().ok())
+            .sum()
+    };
+    let pass = sum(&RE_CY_PASSING);
+    let fail = sum(&RE_CY_FAILING);
+    let skip = sum(&RE_CY_PENDING);
 
     if pass == 0 && fail == 0 && skip == 0 {
         return None;
@@ -275,6 +294,34 @@ mod tests {
                 .map(|d| d.contains("AssertionError"))
                 .unwrap_or(false)
         );
+    }
+
+    /// Two specs, and the second one fails in a hook.
+    #[test]
+    fn test_cypress_adds_each_spec_and_shows_a_failed_hook() {
+        let hook = r#"{"stats":{"passes":0,"failures":1,"pending":2,"duration":10},"tests":[],
+            "failures":[{"fullTitle":"Cart \"before each\" hook","err":{"message":"hook broke"}}]}"#;
+        let result = try_parse_json(&format!("{CY_PASS_JSON}\nlog {{x}}\n{hook}\n")).unwrap();
+        let summary = &result.summary;
+        assert_eq!((summary.pass, summary.fail, summary.skip), (3, 1, 2));
+        let last = result.entries.last().unwrap();
+        assert_eq!(last.outcome, TestOutcome::Fail);
+        assert_eq!(last.detail.as_deref(), Some("hook broke"));
+
+        // `failures` repeats the failed tests: they count once.
+        let repeated = CY_FAIL_JSON.replacen(
+            r#""tests":["#,
+            r#""failures":[{"fullTitle":"Login › should login successfully","err":{"message":"x"}}],"tests":["#,
+            1,
+        );
+        assert_eq!(try_parse_json(&repeated).unwrap().summary.fail, 1);
+    }
+
+    #[test]
+    fn test_cypress_text_adds_each_spec() {
+        let text = "Passing:  3\nFailing:  0\n\nPassing:  1\nFailing:  2\n";
+        let result = try_parse_regex(text).unwrap();
+        assert_eq!((result.summary.pass, result.summary.fail), (4, 2));
     }
 
     #[test]

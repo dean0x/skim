@@ -402,15 +402,12 @@ fn extract_subcmd<'a>(
 /// - `Err(NotFound)` → 127  (POSIX "command not found" convention)
 /// - `Err(_)`        → 1    (generic failure; caller should have printed the error)
 /// - `Ok(s)` with code `None` (signal kill) → 1
-/// - `Ok(s)` with code `Some(n)` → `n` clamped to `[0, 255]`
+/// - `Ok(s)` with code `Some(n)` → `0` for 0, else `n` clamped to `[1, 255]`
 pub(crate) fn spawn_status_to_code(status: std::io::Result<std::process::ExitStatus>) -> u8 {
     match status {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 127,
         Err(_) => 1,
-        Ok(s) => match s.code() {
-            Some(code) => code.clamp(0, 255) as u8,
-            None => 1, // killed by signal
-        },
+        Ok(s) => super::execution::exit_code_from_status(s.code()),
     }
 }
 
@@ -603,8 +600,9 @@ pub(crate) fn run_raw_passthrough(
         );
     }
 
-    let code = done.exit_code.unwrap_or(1).clamp(0, 255) as u8;
-    Ok(ExitCode::from(code))
+    Ok(ExitCode::from(super::execution::exit_code_from_status(
+        done.exit_code,
+    )))
 }
 
 /// Pass through an unknown subcommand to the underlying tool unchanged.

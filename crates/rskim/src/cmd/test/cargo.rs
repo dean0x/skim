@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::execution::raw_unless_failure_is_shown;
 use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
@@ -135,7 +136,13 @@ pub(crate) fn run(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output| parse_impl(output, is_nextest),
+        move |output| {
+            raw_unless_failure_is_shown(
+                parse_impl(output, is_nextest),
+                output.exit_code != Some(0),
+                || combined_text(output),
+            )
+        },
         // Stdin fabricates exit 0 (#317 Addendum 2): derive a failure exit
         // from the parsed summary so piped failing runs do not exit 0.
         |result| match result {
@@ -143,6 +150,17 @@ pub(crate) fn run(
             _ => None,
         },
     )
+}
+
+/// Stdout, then stderr. A newline joins them only if stdout has no final one,
+/// so the raw text gets no added byte.
+fn combined_text(output: &CommandOutput) -> String {
+    let joint = if output.stdout.is_empty() || output.stdout.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{}{joint}{}", output.stdout, output.stderr)
 }
 
 /// Three-tier parse function.
@@ -162,14 +180,8 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
         }
     }
 
-    // Tier 2: regex fallback on combined output. A newline joins the streams
-    // only if stdout has no final one, so tier 3 adds no byte to the plain text.
-    let joint = if output.stdout.is_empty() || output.stdout.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    let combined = format!("{}{joint}{}", output.stdout, output.stderr);
+    // Tier 2: regex fallback on combined output.
+    let combined = combined_text(output);
 
     if let Some(result) = try_parse_regex(&combined) {
         return ParseResult::Degraded(
@@ -251,14 +263,16 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
                     continue;
                 }
 
+                // One event for each test binary: add them, or a last suite that
+                // passes hides an earlier one that failed.
+                let count = |key| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 suite_found = true;
-                passed = value.get("passed").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                failed = value.get("failed").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                ignored = value.get("ignored").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                exec_time_ms = value
-                    .get("exec_time")
-                    .and_then(|v| v.as_f64())
-                    .map(|s| (s * 1000.0) as u64);
+                passed += count("passed");
+                failed += count("failed");
+                ignored += count("ignored");
+                if let Some(secs) = value.get("exec_time").and_then(|v| v.as_f64()) {
+                    exec_time_ms = Some(exec_time_ms.unwrap_or(0) + (secs * 1000.0) as u64);
+                }
             }
             _ => {}
         }

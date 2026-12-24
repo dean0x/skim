@@ -8,6 +8,12 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// A summary of a run that can say whether the run failed.
+pub(crate) trait ReportsFailure {
+    /// Whether the summary shows at least one failure.
+    fn reports_failure(&self) -> bool;
+}
+
 // ============================================================================
 // TestResult types
 // ============================================================================
@@ -129,6 +135,12 @@ impl TestResult {
         }
 
         output
+    }
+}
+
+impl ReportsFailure for TestResult {
+    fn reports_failure(&self) -> bool {
+        self.summary.fail > 0
     }
 }
 
@@ -449,6 +461,12 @@ impl BuildResult {
     }
 }
 
+impl ReportsFailure for BuildResult {
+    fn reports_failure(&self) -> bool {
+        !self.success
+    }
+}
+
 impl AsRef<str> for BuildResult {
     fn as_ref(&self) -> &str {
         &self.rendered
@@ -732,6 +750,12 @@ impl PkgResult {
         }
 
         output
+    }
+}
+
+impl ReportsFailure for LintResult {
+    fn reports_failure(&self) -> bool {
+        self.errors > 0 || self.warnings > 0
     }
 }
 

@@ -62,9 +62,11 @@ static GCC_DIAGNOSTIC_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(.+):(\d+):(\d+): ((?:fatal )?error|warning|note): (.+)$").expect("valid regex")
 });
 
-/// Make failure: `make[N]: *** [target] Error N` or `Stop`
+/// Make failure: `make[N]: *** [target] Error N`, `Stop`, or a missing rule or
+/// target (`make: *** No rule to make target 'x'.  Stop.`)
 static MAKE_FAILURE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^make(?:\[\d+\])?: \*\*\* \[.+\] (?:Error \d+|Stop)").expect("valid regex")
+    Regex::new(r"^make(?:\[\d+\])?: \*\*\* (?:\[.+\] (?:Error \d+|Stop)|No .+Stop\.)")
+        .expect("valid regex")
 });
 
 /// Makefile syntax error: `Makefile:5: *** missing separator.  Stop.`
@@ -130,9 +132,10 @@ fn parse_make(output: &CommandOutput) -> ParseResult<BuildResult> {
 
 /// Tier 1: Extract GCC/Clang diagnostics, make failure lines, and linker errors.
 ///
-/// Returns `Some(Full(...))` when any diagnostic pattern matches, or
-/// `Some(Full(success))` immediately on a noop line. Returns `None` if no
-/// make-related patterns are detected.
+/// Returns `Some(Full(...))` when any diagnostic pattern matches. A noop line
+/// ("up to date") gives a success only when no diagnostic matches and make
+/// exited 0: a recursive make can print it for one folder and fail in the next.
+/// Returns `None` if no make-related patterns are detected.
 fn try_tier1_diagnostics(
     combined: &str,
     exit_code: Option<i32>,
@@ -141,6 +144,7 @@ fn try_tier1_diagnostics(
     let mut warnings: usize = 0;
     let mut error_messages = Vec::with_capacity(16);
     let mut any_match = false;
+    let mut noop = false;
 
     for line in combined.lines() {
         if let Some(caps) = GCC_DIAGNOSTIC_RE.captures(line) {
@@ -164,21 +168,12 @@ fn try_tier1_diagnostics(
             any_match = true;
             errors += 1;
             error_messages.push(line.to_string());
-        } else if !any_match && MAKE_NOOP_RE.is_match(line) {
-            // Nothing-to-do / up-to-date → immediate success (only when no
-            // diagnostics have been collected; a trailing noop after real errors
-            // must not discard those accumulated diagnostics)
-            return Some(ParseResult::Full(BuildResult::new(
-                true,
-                0,
-                0,
-                None,
-                vec![],
-            )));
+        } else if MAKE_NOOP_RE.is_match(line) {
+            noop = true;
         }
     }
 
-    if !any_match {
+    if !any_match && !(noop && exit_code == Some(0)) {
         return None;
     }
 

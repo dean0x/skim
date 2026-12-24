@@ -14,7 +14,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::cmd::execution::raw_unless_failure_is_shown;
 use crate::output::ParseResult;
+use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
 
 use super::script_tool::{ScriptTool, extract_tool, resolve_script};
@@ -136,31 +138,44 @@ pub(super) fn run_script(
 /// regardless of whether a registry exists, so the trait would not reduce
 /// coupling in practice.
 fn parse_npm_output(output: &CommandOutput, tool: ScriptTool) -> ParseResult<String> {
+    /// The parser result as text. A failed script never gets a summary that
+    /// shows no failure.
+    fn shown<T: ReportsFailure + AsRef<str>>(
+        result: ParseResult<T>,
+        output: &CommandOutput,
+    ) -> ParseResult<String> {
+        stringify_result(raw_unless_failure_is_shown(
+            result,
+            output.exit_code != Some(0),
+            || crate::cmd::combine_output(output).into_owned(),
+        ))
+    }
+
     match tool {
         ScriptTool::Vitest | ScriptTool::Jest => {
             let combined = super::combine_output(output);
             let result = crate::cmd::test::vitest::parse(combined.as_ref());
-            stringify_result(result)
+            shown(result, output)
         }
         ScriptTool::Eslint => {
             let result = crate::cmd::lint::eslint::parse_impl(output);
-            stringify_result(result)
+            shown(result, output)
         }
         ScriptTool::Biome => {
             let result = crate::cmd::lint::biome::parse_check_impl(output);
-            stringify_result(result)
+            shown(result, output)
         }
         ScriptTool::Prettier => {
             let result = crate::cmd::lint::prettier::parse_check_impl(output);
-            stringify_result(result)
+            shown(result, output)
         }
         ScriptTool::Oxlint => {
             let result = crate::cmd::lint::oxlint::parse_impl(output);
-            stringify_result(result)
+            shown(result, output)
         }
         ScriptTool::Tsc => {
             let result = crate::cmd::build::tsc::parse_tsc(output);
-            stringify_result(result)
+            shown(result, output)
         }
         ScriptTool::Unknown => {
             // Passthrough: no recognised tool, return raw output unchanged.

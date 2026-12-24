@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use regex::Regex;
 
+use crate::cmd::execution::{exit_code_from_status, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult};
 use crate::runner::{CommandOutput, CommandRunner};
@@ -39,6 +40,16 @@ pub(super) enum ExitSource {
     Stdin,
     /// A process was spawned. `Some(n)` = exited with code `n`; `None` = signal-killed.
     Process(Option<i32>),
+}
+
+impl ExitSource {
+    /// Whether a spawned process ended with a non-zero code or by a signal.
+    pub(super) fn child_failed(self) -> bool {
+        match self {
+            ExitSource::Stdin | ExitSource::Process(Some(0)) => false,
+            ExitSource::Process(_) => true,
+        }
+    }
 }
 
 /// Argument-preparation strategy for a test runner command.
@@ -148,7 +159,10 @@ where
         (text, ExitSource::Process(code))
     };
 
-    let result = parse_fn(&raw_output);
+    let result =
+        raw_unless_failure_is_shown(parse_fn(&raw_output), exit_source.child_failed(), || {
+            raw_output.clone()
+        });
 
     // Track the effective analytics tier; may be overridden to "passthrough"
     // if the net-savings guard fires on the Full/Degraded arm.
@@ -275,13 +289,7 @@ where
 /// When `exit_source` is [`ExitSource::Stdin`] and `fail_count` is zero, the
 /// result is `SUCCESS` — no process was spawned so no non-zero exit can be observed.
 pub(super) fn resolve_exit_code(fail_count: usize, exit_source: ExitSource) -> ExitCode {
-    let process_failed = match exit_source {
-        ExitSource::Stdin => false,
-        ExitSource::Process(Some(0)) => false,
-        ExitSource::Process(_) => true, // non-zero or signal-killed
-    };
-
-    if fail_count > 0 || process_failed {
+    if fail_count > 0 || exit_source.child_failed() {
         ExitCode::from(exit_code_byte(exit_source))
     } else {
         ExitCode::SUCCESS
@@ -293,7 +301,7 @@ pub(super) fn resolve_exit_code(fail_count: usize, exit_source: ExitSource) -> E
 /// - `Process(Some(n))` → `n.clamp(1, 255) as u8`
 /// - `Process(None)` (signal kill) → `1`
 /// - `Stdin` (no process spawned) → `1`
-fn exit_code_byte(exit_source: ExitSource) -> u8 {
+pub(super) fn exit_code_byte(exit_source: ExitSource) -> u8 {
     match exit_source {
         ExitSource::Process(Some(n)) => n.clamp(1, 255) as u8,
         _ => 1,
@@ -482,8 +490,7 @@ pub(super) fn run_passthrough(
     {
         return Ok(crate::cmd::execution::pipe_closed_exit());
     }
-    let code = output.exit_code.unwrap_or(1).clamp(0, 255) as u8;
-    Ok(ExitCode::from(code))
+    Ok(ExitCode::from(exit_code_from_status(output.exit_code)))
 }
 
 /// Extract failing test entries from plain-text runner output when JSON parsing
@@ -676,46 +683,34 @@ pub(super) fn last_n_lines(text: &str, n: usize) -> &str {
     text
 }
 
-/// Extract the first balanced JSON object from `text`.
+/// Every JSON report in `text`: the objects that read as a `T` and pass
+/// `is_report`, in order.
 ///
-/// Used by Cypress and Playwright parsers to isolate the JSON report object
-/// from output that may contain preamble or trailing log lines. Handles
-/// nested objects and string literals with escaped characters.
-pub(super) fn extract_json_object(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let start = bytes.iter().position(|&b| b == b'{')?;
-
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escape_next = false;
-
-    for (i, &b) in bytes[start..].iter().enumerate() {
-        let idx = start + i;
-        if escape_next {
-            escape_next = false;
-            continue;
-        }
-        if in_string {
-            match b {
-                b'\\' => escape_next = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&text[start..=idx]);
+/// A runner can print one report for each spec, and log lines with braces come
+/// before, between and after them. So the first `{` is not always a report, and
+/// the first report is not always the whole result. A `{` that does not start a
+/// `T` is skipped. Work is linear: a failed read stops at the first bad byte, or
+/// at serde's nesting limit.
+pub(super) fn json_reports<T: serde::de::DeserializeOwned>(
+    text: &str,
+    is_report: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut reports = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = text[from..].find('{') {
+        let start = from + offset;
+        let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<T>();
+        from = match stream.next() {
+            Some(Ok(value)) => {
+                if is_report(&value) {
+                    reports.push(value);
                 }
+                start + stream.byte_offset()
             }
-            _ => {}
-        }
+            _ => start + 1,
+        };
     }
-    None
+    reports
 }
 
 #[cfg(test)]
@@ -1291,53 +1286,33 @@ mod tests {
     }
 
     // ========================================================================
-    // extract_json_object tests
-    //
-    // `extract_json_object` is used by the Cypress and Playwright parsers to
-    // isolate the JSON report from output that may include preamble log lines.
-    // Vitest's equivalent `extract_json_by_brace_balance` has 8 edge-case tests;
-    // these four tests establish the same coverage baseline for this function.
+    // json_reports
     // ========================================================================
 
-    #[test]
-    fn test_extract_json_object_simple() {
-        let input = r#"{"key":"value"}"#;
-        let result = extract_json_object(input);
-        assert_eq!(result, Some(r#"{"key":"value"}"#));
+    #[derive(serde::Deserialize)]
+    struct Report {
+        count: Option<usize>,
+    }
+
+    fn counts(text: &str) -> Vec<usize> {
+        json_reports(text, |r: &Report| r.count.is_some())
+            .into_iter()
+            .filter_map(|r| r.count)
+            .collect()
     }
 
     #[test]
-    fn test_extract_json_object_nested() {
-        let input = r#"{"outer":{"inner":"data"},"count":42}"#;
-        let result = extract_json_object(input);
-        assert_eq!(result, Some(r#"{"outer":{"inner":"data"},"count":42}"#));
+    fn json_reports_reads_every_report_between_other_text() {
+        let text = "{project} log { open\n{\"other\":{\"count\":9}}\n\
+                    {\"count\":1,\"s\":\"has } and \\\" {\"}\nmore\n{\"count\":2}\n";
+        assert_eq!(counts(text), [1, 2]);
     }
 
     #[test]
-    fn test_extract_json_object_garbage_prefix() {
-        // Preamble log lines precede the JSON object — common in cypress/playwright output.
-        let input =
-            "Starting Cypress run...\nConnecting to Cypress Cloud\n{\"stats\":{\"passes\":3}}\n";
-        let result = extract_json_object(input);
-        assert!(result.is_some(), "should find JSON despite garbage prefix");
-        assert!(
-            result.unwrap().starts_with('{'),
-            "extracted slice must start at opening brace"
-        );
-        // Verify the extracted object parses correctly
-        let parsed: Result<serde_json::Value, _> = serde_json::from_str(result.unwrap());
-        assert!(parsed.is_ok(), "extracted JSON must parse: {:?}", result);
-    }
-
-    #[test]
-    fn test_extract_json_object_unclosed_brace_returns_none() {
-        // An unclosed brace means depth never returns to 0 — None is returned.
-        let input = r#"{"key":"value", "nested": {"missing_close": true}"#;
-        let result = extract_json_object(input);
-        assert!(
-            result.is_none(),
-            "unclosed brace must return None, got: {result:?}"
-        );
+    fn json_reports_of_broken_or_plain_text_is_empty() {
+        for text in ["", "no json", "{\"count\": 1", "{\"count\": \"x\"}", "{{{{"] {
+            assert!(counts(text).is_empty(), "{text}");
+        }
     }
 
     // ========================================================================

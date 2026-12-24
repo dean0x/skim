@@ -203,6 +203,6 @@ pub(super) fn run_passthrough_streamed(
     );
 
     Ok(ExitCode::from(
-        done.exit_code.unwrap_or(1).clamp(0, 255) as u8
+        crate::cmd::execution::exit_code_from_status(done.exit_code),
     ))
 }

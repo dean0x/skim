@@ -21,13 +21,14 @@ pub(crate) mod swiftlint;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+use super::execution::raw_unless_failure_is_shown;
 use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
 use crate::output::ParseResult;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-/// A lint result with no issues cannot explain a failed check or format run.
-/// Keep the tool's diagnostics in place of the success summary.
+/// Run a linter through the shared pipeline. A lint result with no issues
+/// cannot explain a failed run, so the tool's diagnostics replace it.
 fn run_linter(
     config: ToolRunConfig<'_>,
     args: &[String],
@@ -36,14 +37,9 @@ fn run_linter(
     parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
 ) -> anyhow::Result<ExitCode> {
     run_tool(config, args, ctx, prepare_args, |output| {
-        let result = parse(output);
-        if output.exit_code.is_some_and(|code| code != 0)
-            && matches!(&result, ParseResult::Full(lint) | ParseResult::Degraded(lint, _)
-                if lint.errors == 0 && lint.warnings == 0)
-        {
-            return ParseResult::Passthrough(combine_stdout_stderr(output).into_owned());
-        }
-        result
+        raw_unless_failure_is_shown(parse(output), output.exit_code != Some(0), || {
+            combine_stdout_stderr(output).into_owned()
+        })
     })
 }
 
