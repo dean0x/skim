@@ -247,7 +247,9 @@ fn test_alignment_mypy_rewrite_and_handler() {
         .args(["mypy"])
         .write_stdin(fixture)
         .assert()
-        .stdout(predicate::str::contains("mypy"));
+        .stdout(predicate::str::contains(
+            "\n 25 error: \"None\" has no attribute \"strip\" [union-attr]\n",
+        ));
 }
 
 /// Verify that the rewrite keeps `golangci-lint run` and the handler parses its JSON.
@@ -266,7 +268,9 @@ fn test_alignment_golangci_rewrite_and_handler() {
         .args(["golangci-lint"])
         .write_stdin(fixture)
         .assert()
-        .stdout(predicate::str::contains("golangci"));
+        .stdout(predicate::str::contains(
+            "\n 55:2 unreachable code [govet]\n",
+        ));
 }
 
 // ============================================================================
