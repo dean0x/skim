@@ -1287,14 +1287,29 @@ fn a_typed_format_of_mypy_keeps_the_exit_code() {
 // golangci-lint 2: it does not know the format argument that skim adds
 // ============================================================================
 
-/// The stderr of golangci-lint 2.0.0 to 2.16.0 for `--out-format`, with exit code 3:
-/// one line from cobra and one from `main`. No check starts.
-const GOLANGCI_REFUSAL: &str = "Error: unknown flag: --out-format\n\
-                                Failed executing command with error: unknown flag: --out-format\n";
+/// The stderr of golangci-lint 2 for `--out-format`, with exit code 3, and its releases:
+/// one line from cobra and one from `cmd/golangci-lint/main.go`. No check starts.
+const GOLANGCI_REFUSALS: [(&str, &str); 2] = [
+    (
+        "2.0.0 to 2.1.6",
+        "Error: unknown flag: --out-format\n\
+         Failed executing command with error: unknown flag: --out-format\n",
+    ),
+    ("2.2.0 to 2.16.0", GOLANGCI_REFUSAL),
+];
 
-/// A golangci-lint that writes the arguments of each start to a log. It gives `known`
-/// as (stdout, stderr, exit code) for `--out-format` and `answer` without it.
+const GOLANGCI_REFUSAL: &str = "Error: unknown flag: --out-format\n\
+    The command is terminated due to an error: unknown flag: --out-format\n";
+
 fn golangci(known: (&str, &str, i32), answer: (&str, &str, i32)) -> Tools {
+    logged("golangci-lint", "--out-format*", known, answer)
+}
+
+/// A stub tool that writes the arguments of each start to a log. It gives `known` as
+/// (stdout, stderr, exit code) if an argument matches `flag` (a shell pattern). Without
+/// one it gives `answer`, and writes a line to a second log, as a tool that changes
+/// files. A negative exit code is the signal that ends the tool.
+fn logged(name: &str, flag: &str, known: (&str, &str, i32), answer: (&str, &str, i32)) -> Tools {
     let tools = Tools::new();
     let dir = tools.0.path().to_path_buf();
     for (kind, (out, err, _)) in [("known", known), ("answer", answer)] {
@@ -1303,21 +1318,27 @@ fn golangci(known: (&str, &str, i32), answer: (&str, &str, i32)) -> Tools {
     }
     let script = format!(
         "#!/bin/sh\ncd '{}' || exit 9\necho \"$*\" >> starts.log\nkind=answer code={}\n\
-         for a in \"$@\"; do case \"$a\" in --out-format*) kind=known code={};; esac; done\n\
-         cat $kind.out\ncat $kind.err >&2\nexit $code\n",
+         for a in \"$@\"; do case \"$a\" in {flag}) kind=known code={};; esac; done\n\
+         [ $kind = known ] || echo changed >> changes.log\n\
+         cat $kind.out\ncat $kind.err >&2\n\
+         [ $code -ge 0 ] || kill $code $$\nexit $code\n",
         dir.display(),
         answer.2,
         known.2,
     );
-    common::write_stub_script(&dir, "golangci-lint", &script);
+    common::write_stub_script(&dir, name, &script);
     tools
 }
 
 /// The arguments of each start since the last call.
 fn starts(tools: &Tools) -> Vec<String> {
-    let log = tools.0.path().join("starts.log");
-    let text = std::fs::read_to_string(&log).unwrap();
-    std::fs::remove_file(log).unwrap();
+    take_log(tools, "starts.log")
+}
+
+fn take_log(tools: &Tools, name: &str) -> Vec<String> {
+    let log = tools.0.path().join(name);
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(log);
     text.lines().map(String::from).collect()
 }
 
@@ -1328,20 +1349,23 @@ fn golangci_lint_2_gives_the_answer_of_the_typed_command() {
     let warning = "level=warning msg=\"[runner] The linter 'x' is deprecated\"\n";
     let config = "Error: can't load config: unsupported version of the configuration: \"\"\n\
                   Failed executing command with error: can't load config: unsupported version of the configuration: \"\"\n";
-    for answer in [
-        ("0 issues.\n", "", 0),
-        ("0 issues.\n", warning, 0),
-        // `--issues-exit-code=0`
-        (issue, "", 0),
-        (issue, "", 1),
-        (issue, warning, 1),
-        ("", config, 3),
-    ] {
-        let tools = golangci(("", GOLANGCI_REFUSAL, 3), answer);
-        for on_wrapper in [false, true] {
-            let run = tools.on_surface(on_wrapper, &["golangci-lint", "run", "./..."]);
-            assert_eq!(outcome(&run), answer);
-            assert_eq!(starts(&tools), ["run ./... --out-format json", "run ./..."]);
+    for (releases, refusal) in GOLANGCI_REFUSALS {
+        for answer in [
+            ("0 issues.\n", "", 0),
+            ("0 issues.\n", warning, 0),
+            // `--issues-exit-code=0`
+            (issue, "", 0),
+            (issue, "", 1),
+            (issue, warning, 1),
+            ("", config, 3),
+        ] {
+            let tools = golangci(("", refusal, 3), answer);
+            for on_wrapper in [false, true] {
+                let run = tools.on_surface(on_wrapper, &["golangci-lint", "run", "./..."]);
+                assert_eq!(outcome(&run), answer, "{releases}");
+                let expected = ["run ./... --out-format json", "run ./..."];
+                assert_eq!(starts(&tools), expected, "{releases}");
+            }
         }
     }
 
@@ -1369,19 +1393,69 @@ fn golangci_lint_starts_at_most_two_times() {
     assert_eq!(starts(&tools), ["run --out-format json", "run"]);
 }
 
-/// Only the exact refusal of the argument that skim added starts a second run.
+/// The refused start changes no file, so only the second start does.
+#[test]
+fn golangci_lint_2_fixes_the_files_one_time() {
+    let answer = ("0 issues.\n", "", 0);
+    let tools = golangci(("", GOLANGCI_REFUSAL, 3), answer);
+    for (argv, expected) in [
+        (
+            &["golangci-lint", "run", "--fix"][..],
+            ["run --fix --out-format json", "run --fix"],
+        ),
+        (
+            &["golangci-lint", "run", "--fix", "--", "./..."],
+            ["run --fix --out-format json -- ./...", "run --fix -- ./..."],
+        ),
+    ] {
+        for on_wrapper in [false, true] {
+            let run = tools.on_surface(on_wrapper, argv);
+            assert_eq!(outcome(&run), answer, "{argv:?}");
+            assert_eq!(starts(&tools), expected);
+            assert_eq!(take_log(&tools, "changes.log"), ["changed"]);
+        }
+    }
+}
+
+#[test]
+fn a_signal_that_ends_the_second_run_of_golangci_lint_shows_one_time() {
+    let issue = "main.go:5:2: ineffectual assignment to x (ineffassign)\n";
+    let tools = golangci(("", GOLANGCI_REFUSAL, 3), (issue, "", -15));
+    let run = tools.skim(&["golangci-lint", "run"]);
+    assert_eq!((run.stdout.as_str(), run.code), (issue, Some(1)));
+    let notices = run.stderr.matches("killed by signal").count();
+    assert_eq!(
+        (notices, run.stderr.lines().count()),
+        (1, 1),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(starts(&tools), ["run --out-format json", "run"]);
+}
+
+/// The words around the refusal and the exit code can change in a later release.
+#[test]
+fn golangci_lint_starts_again_for_each_text_that_refuses_the_added_argument() {
+    let answer = ("0 issues.\n", "", 0);
+    let more = format!("level=warning msg=\"x\"\n{GOLANGCI_REFUSAL}");
+    for refusal in [
+        ("", "Error: unknown flag: --out-format\n", 3),
+        ("", &more, 3),
+        ("", GOLANGCI_REFUSAL, 1),
+    ] {
+        let tools = golangci(refusal, answer);
+        let run = tools.skim(&["golangci-lint", "run"]);
+        assert_eq!(outcome(&run), answer, "{refusal:?}");
+        assert_eq!(starts(&tools), ["run --out-format json", "run"]);
+    }
+}
+
+/// Only a refusal of the argument that skim added starts a second run.
 #[test]
 fn another_failure_of_golangci_lint_starts_no_second_run() {
     let other = GOLANGCI_REFUSAL.replace("--out-format", "--print-issued-lines");
-    let logged = "level=error msg=\"Running error: unknown flag: --out-format\"\n";
-    let longer = GOLANGCI_REFUSAL.replace("--out-format", "--out-format-x");
-    let more = format!("{GOLANGCI_REFUSAL}level=error msg=\"x\"\n");
     for failure in [
         ("", other.as_str(), 3),
-        ("", logged, 3),
-        ("", &longer, 3),
-        ("", &more, 3),
-        ("", GOLANGCI_REFUSAL, 1),
         ("", GOLANGCI_REFUSAL, 0),
         ("cmd/main.go:1:1: x (govet)\n", GOLANGCI_REFUSAL, 3),
     ] {
@@ -1394,6 +1468,12 @@ fn another_failure_of_golangci_lint_starts_no_second_run() {
             assert_eq!(outcome(&run), failure);
         }
     }
+
+    // A tool that a signal ended did not refuse the argument.
+    let tools = golangci(("", GOLANGCI_REFUSAL, -15), ("the second run\n", "", 0));
+    let run = tools.skim(&["golangci-lint", "run"]);
+    assert_eq!((run.stdout.as_str(), run.code), ("", Some(1)));
+    assert_eq!(starts(&tools), ["run --out-format json"]);
 
     // Version 1 knows the argument.
     let tools = golangci((GOLANGCI_REPORT, "", 1), ("the second run\n", "", 0));

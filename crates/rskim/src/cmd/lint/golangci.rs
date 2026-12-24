@@ -78,18 +78,18 @@ pub(crate) fn run(
     run_linter_on(route, CONFIG, &args, ctx, prepare_args, parse_impl)
 }
 
-/// What golangci-lint 2 prints for `--out-format`: a line of cobra, and one of `main`.
-const REFUSAL: &str = "Error: unknown flag: --out-format\n\
-                       Failed executing command with error: unknown flag: --out-format\n";
-
-/// Version 2 refuses `--out-format` with exit code 3 (`Failure` in
-/// `pkg/exitcodes/exitcodes.go`), before it reads its config file.
+/// Version 2 refuses `--out-format` before it reads its config file or starts a check, so
+/// the refused run changes no file. The words of cobra tell it. The line that `main` adds
+/// is not the same in each release, so it does not count.
+///
+/// A run that a signal ended has no exit code, and is not a refusal.
 ///
 /// Its own argument for JSON (`--output.json.path stdout`) is not a replacement: the
 /// count of the issues and the formats of a config file go to stdout too.
 fn effect_of_format(output: &CommandOutput) -> Option<FlagEffect> {
-    let refused =
-        output.exit_code == Some(3) && output.stdout.is_empty() && output.stderr == REFUSAL;
+    let refused = output.exit_code.is_some_and(|code| code != 0)
+        && output.stdout.is_empty()
+        && output.stderr.contains("unknown flag: --out-format");
     refused.then_some(FlagEffect::Refused)
 }
 
