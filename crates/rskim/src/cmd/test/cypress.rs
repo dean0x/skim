@@ -14,10 +14,10 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
-    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, has_each_failure, json_reports,
+    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, json_reports, result_of_reports,
     run_test_runner, scrape_failures,
 };
 
@@ -219,8 +219,10 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
         }
     }
 
-    let complete = nothing_else && has_each_failure(&summary, &entries);
-    Some(TestResult::new(summary, entries).complete_if(complete))
+    let mut result = result_of_reports(summary, entries, nothing_else);
+    // Chai cuts a long value in the message, and the report has it as a whole.
+    result.replaces_reports &= !cleaned.contains("\"actual\":");
+    Some(result)
 }
 
 // ============================================================================
@@ -321,6 +323,19 @@ mod tests {
             1,
         );
         assert_eq!(try_parse_json(&repeated).unwrap().summary.fail, 1);
+    }
+
+    /// Chai cuts a long value in the message, so the report says more.
+    #[test]
+    fn a_report_with_the_compared_values_stays() {
+        assert!(try_parse_json(CY_FAIL_JSON).unwrap().replaces_reports);
+        let compared = CY_FAIL_JSON.replacen(
+            r#""err":{"message""#,
+            r#""err":{"actual":"{\n  \"total\": 7\n}","message""#,
+            1,
+        );
+        assert_ne!(compared, CY_FAIL_JSON);
+        assert!(!try_parse_json(&compared).unwrap().replaces_reports);
     }
 
     #[test]

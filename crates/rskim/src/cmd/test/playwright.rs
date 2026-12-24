@@ -14,10 +14,10 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
-    ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, json_reports, run_test_runner,
+    ArgPreparation, TestKind, TestRunnerConfig, json_reports, result_of_reports, run_test_runner,
 };
 
 // ============================================================================
@@ -202,7 +202,11 @@ impl PlaywrightTest {
 #[derive(serde::Deserialize)]
 struct PlaywrightResult {
     status: Option<String>,
+    /// The first of `errors`.
     error: Option<PlaywrightError>,
+    /// A soft assertion does not stop the test, so a try can have more errors.
+    #[serde(default)]
+    errors: Vec<PlaywrightError>,
 }
 
 #[derive(serde::Deserialize)]
@@ -249,8 +253,10 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
             .reduce(u64::saturating_add),
     };
     let entries: Vec<TestEntry> = results.into_iter().flat_map(|r| r.entries).collect();
-    let complete = found.nothing_else && has_each_failure(&summary, &entries);
-    Some(TestResult::new(summary, entries).complete_if(complete))
+    let mut result = result_of_reports(summary, entries, found.nothing_else);
+    // Only the report has the text that a test printed: `"stdout": [{"text": …}]`.
+    result.replaces_reports &= !cleaned.contains("\"text\":");
+    Some(result)
 }
 
 fn read_report(report: &PlaywrightReport) -> TestResult {
@@ -334,12 +340,17 @@ fn collect_entries_from_suites_inner(
                 if test.interrupted() {
                     interrupted += 1;
                 }
-                // The last try decides the test, so it has the error to show.
-                let error = test.results.last().and_then(|r| r.error.as_ref());
+                // Each try can fail for another reason.
+                let errors = test.results.iter().flat_map(|r| match &r.errors[..] {
+                    [] => r.error.as_slice(),
+                    errors => errors,
+                });
+                let mut texts: Vec<String> = errors.map(PlaywrightError::text).collect();
+                texts.dedup();
                 entries.push(TestEntry {
                     name: spec.title.clone().unwrap_or_default(),
                     outcome: test.outcome(),
-                    detail: error.map(PlaywrightError::text),
+                    detail: (!texts.is_empty()).then(|| texts.join("\n")),
                 });
             }
         }
@@ -478,6 +489,38 @@ mod tests {
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(failures, ["broken", "cut off", "b.spec.ts:3"]);
+    }
+
+    /// A soft assertion does not stop the test, and each try can fail for another
+    /// reason.
+    #[test]
+    fn test_playwright_shows_each_error_of_a_test() {
+        let report = |tries: &str| {
+            format!(
+                r#"{{"suites":[{{"title":"a.spec.ts","specs":[{{"title":"cart","tests":[
+                {{"status":"unexpected","results":[{tries}]}}]}}]}}],"stats":{{"unexpected":1}}}}"#
+            )
+        };
+        let tries = r#"{"status":"failed","error":{"message":"no title"},
+            "errors":[{"message":"no title"},{"message":"no total"}]},
+            {"status":"failed","error":{"message":"no total"}},
+            {"status":"timedOut","error":{"message":"timeout"}}"#;
+        let result = try_parse_json(&report(tries)).unwrap();
+        assert_eq!(
+            result.entries[0].detail.as_deref(),
+            Some("no title\nno total\ntimeout")
+        );
+        assert!(result.replaces_reports);
+
+        // The report says more: the text that the test printed, or a failure
+        // without a message.
+        for tries in [
+            r#"{"status":"failed","error":{"message":"m"},"stdout":[{"text":"got 500"}]}"#,
+            r#"{"status":"passed"}"#,
+        ] {
+            let result = try_parse_json(&report(tries)).unwrap();
+            assert!(!result.replaces_reports, "{tries}");
+        }
     }
 
     /// A cut report has whole suites in it, and none of them is the report.

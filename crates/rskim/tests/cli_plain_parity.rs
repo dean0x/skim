@@ -282,6 +282,51 @@ fn go_test_of_one_package_is_not_longer_than_go() {
 // vitest, playwright, cypress
 // ============================================================================
 
+const VITEST_FAIL: &str = include_str!("fixtures/cmd/test/vitest_fail.json");
+
+#[test]
+fn a_failed_vitest_run_shows_no_json_report() {
+    let tools = Tools::new();
+    let noise = "stderr | a.test.js\nconsole noise of a failing test\n";
+    for (tool, flag) in [("vitest", "--reporter=json"), ("jest", "--json")] {
+        tools.stub(tool, flag, (VITEST_FAIL, noise), ("", ""), 1);
+
+        let run = tools.skim(&[tool, "run"]);
+
+        assert_eq!(run.code, Some(1));
+        assert_eq!(
+            run.stdout,
+            "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n"
+        );
+        assert!(run.stderr.ends_with(noise), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn a_json_report_that_the_caller_asked_for_stays() {
+    let tools = Tools::new();
+    tools.stub("vitest", "--reporter=json", (VITEST_FAIL, ""), ("", ""), 1);
+
+    let run = tools.skim(&["vitest", "run", "--reporter=json"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
+    assert!(run.stdout.contains(VITEST_FAIL.trim()), "{}", run.stdout);
+}
+
+#[test]
+fn a_json_report_next_to_an_unknown_line_stays() {
+    let tools = Tools::new();
+    let out = format!("the database is not there\n{VITEST_FAIL}");
+    tools.stub("vitest", "--reporter=json", (&out, ""), ("", ""), 1);
+
+    let run = tools.skim(&["vitest", "run"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
+    assert!(run.stdout.contains(out.trim()), "{}", run.stdout);
+}
+
 #[test]
 fn a_vitest_file_that_does_not_load_keeps_its_error() {
     let tools = Tools::new();
@@ -298,6 +343,7 @@ fn a_vitest_file_that_does_not_load_keeps_its_error() {
     assert!(run.stdout.starts_with("pass: 1 fail: 1"), "{}", run.stdout);
     assert!(run.stdout.contains("FAIL: /w/a.test.js"), "{}", run.stdout);
     assert!(run.stdout.contains("Failed to load url ./nope.js"));
+    assert!(!run.stdout.contains("testResults"), "{}", run.stdout);
 }
 
 #[test]
@@ -319,6 +365,7 @@ fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
     assert!(run.stdout.contains("FAIL: logs in"), "{}", run.stdout);
     assert!(run.stdout.contains("expected 1 to be 2"));
     assert!(run.stdout.contains("SyntaxError: b.spec.ts"));
+    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 #[test]
@@ -347,6 +394,7 @@ fn cypress_counts_and_shows_the_failures_of_each_spec() {
     ] {
         assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
     }
+    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 // ============================================================================

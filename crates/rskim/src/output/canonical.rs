@@ -103,6 +103,10 @@ pub(crate) struct TestResult {
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
     #[serde(skip)]
     complete: bool,
+    /// Whether the summary holds each failure text of the JSON reports, so the
+    /// reports tell nothing more. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    pub(crate) replaces_reports: bool,
 }
 
 impl TestResult {
@@ -124,6 +128,7 @@ impl TestResult {
             context,
             rendered,
             complete: false,
+            replaces_reports: false,
         }
     }
 
@@ -1810,6 +1815,7 @@ mod tests {
             context: None,
             rendered: String::new(),
             complete: false,
+            replaces_reports: false,
         };
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();

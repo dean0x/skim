@@ -20,7 +20,7 @@ use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResul
 
 use super::shared::{
     ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
-    has_each_failure, json_reports, run_test_runner, scrape_failures,
+    has_each_failure, json_reports, result_of_reports, run_test_runner, scrape_failures,
 };
 
 // ============================================================================
@@ -235,12 +235,17 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
     // Jest repeats the failure texts in the message of the file, each below a `●`
     // line. Any other message next to a failed test has no place in the summary.
     let messages_show = reports.iter().flat_map(|r| &r.test_results).all(|suite| {
-        suite.message.trim().is_empty()
-            || suite.message.contains('●')
-            || entries.iter().any(|e| e.name == suite.name)
+        let message = suite.message.trim();
+        let tests = suite.assertion_results.iter();
+        let texts: usize = tests.map(|a| a.failure_messages.len()).sum();
+        message.is_empty()
+            || (1..=texts).contains(&message.matches('●').count())
+            || entries
+                .iter()
+                .any(|e| e.name == suite.name && e.detail.as_deref() == Some(message))
     });
-    let complete = nothing_else && messages_show && has_each_failure(&summary, &entries);
-    Some(TestResult::new(summary, entries).complete_if(complete))
+    let reads_all = nothing_else && messages_show;
+    Some(result_of_reports(summary, entries, reads_all))
 }
 
 // ============================================================================
@@ -440,6 +445,28 @@ mod tests {
             failed.detail.as_deref(),
             Some("Failed to load url ./nope.js")
         );
+    }
+
+    /// The summary replaces the report only if it holds each message of a file.
+    #[test]
+    fn test_tier1_a_message_with_another_failure_keeps_the_report() {
+        for (message, replaces) in [
+            ("", true),
+            ("  ● adds\\n\\n    Expected 3", true),
+            (
+                "  ● adds\\n\\n    Expected 3\\n  ● Test suite failed to run",
+                false,
+            ),
+            ("the afterAll hook broke", false),
+        ] {
+            let input = format!(
+                r#"{{"numPassedTests":0,"numFailedTests":1,"testResults":[
+                {{"name":"/w/a.test.js","status":"failed","message":"{message}","assertionResults":[
+                {{"status":"failed","fullName":"adds","failureMessages":["Expected 3"]}}]}}]}}"#
+            );
+            let result = try_parse_json(&input).unwrap();
+            assert_eq!(result.replaces_reports, replaces, "{message}");
+        }
     }
 
     #[test]

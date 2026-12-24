@@ -84,7 +84,8 @@ pub(super) struct TestRunnerConfig<'a> {
 /// 3. Spawn — otherwise, spawn the process via `spawn_runner`.
 /// 4. Parse — call `parse_fn` on the raw output string.
 /// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
-///    call [`emit_failure_context`] when failures are present. The stderr of a
+///    call [`emit_failure_context`] when failures are present, except for JSON
+///    that only skim asked for and that the summary replaces. The stderr of a
 ///    failed process goes to stderr, after the body. For a process that passed,
 ///    one line before the summary counts the warnings of its stderr.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
@@ -133,10 +134,12 @@ where
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
+    let mut skim_added_a_flag = false;
     let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
         (text, String::new(), ExitSource::Stdin)
     } else {
         let prepared = (arg_prep.normal)(args);
+        skim_added_a_flag = prepared.len() > (arg_prep.passthrough)(args).len();
         let output = spawn_runner(config, &prepared)?;
         let source = ExitSource::Process(output.exit_code);
         (text_to_parse(&output), output.stderr, source)
@@ -202,7 +205,10 @@ where
                 }
             }
 
+            // The user did not ask for the JSON, and the summary has its failures.
+            let only_json = skim_added_a_flag && test_result.replaces_reports;
             if failed
+                && !only_json
                 && emit_failure_context(&raw_output)?
                     == crate::cmd::execution::StdoutStatus::PipeClosed
             {
@@ -726,6 +732,25 @@ pub(super) fn last_n_lines(text: &str, n: usize) -> &str {
 pub(super) fn has_each_failure(summary: &TestSummary, entries: &[TestEntry]) -> bool {
     let failed = entries.iter().filter(|e| e.outcome == TestOutcome::Fail);
     failed.count() == summary.fail
+}
+
+/// The result of a run that printed JSON reports.
+///
+/// `reads_all` is the proof of the parser that the text has no failure outside
+/// `entries`.
+pub(super) fn result_of_reports(
+    summary: TestSummary,
+    entries: Vec<TestEntry>,
+    reads_all: bool,
+) -> TestResult {
+    let complete = reads_all && has_each_failure(&summary, &entries);
+    let each_has_a_text = entries
+        .iter()
+        .filter(|e| e.outcome == TestOutcome::Fail)
+        .all(|e| e.detail.as_ref().is_some_and(|d| !d.trim().is_empty()));
+    let mut result = TestResult::new(summary, entries).complete_if(complete);
+    result.replaces_reports = complete && each_has_a_text;
+    result
 }
 
 /// The JSON reports in a text.
