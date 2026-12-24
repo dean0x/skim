@@ -20,30 +20,40 @@ pub(crate) mod swiftlint;
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
+use regex::Regex;
+
+use super::execution::{
+    adds_json_format, own_failure_text, parser_input, raw_unless_failure_is_shown,
+};
 use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
 use crate::output::ParseResult;
-use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity};
+use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
 use crate::runner::CommandOutput;
 
-/// A lint result with no issues cannot explain a failed check or format run.
-/// Keep the tool's diagnostics in place of the success summary.
+/// Run a linter through the shared pipeline. A lint result with no issues
+/// cannot explain a failed run, so the tool's diagnostics replace it.
 fn run_linter(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
-    prepare_args: impl FnOnce(&mut Vec<String>),
+    prepare_args: impl Fn(&mut Vec<String>),
     parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
 ) -> anyhow::Result<ExitCode> {
+    let mut prepared = args.to_vec();
+    prepare_args(&mut prepared);
+    let json_added = adds_json_format(args, &prepared);
+    let config = ToolRunConfig {
+        // The reader did not ask for this JSON, so it never replaces the summary.
+        skip_net_savings_guard: config.skip_net_savings_guard || json_added,
+        ..config
+    };
     run_tool(config, args, ctx, prepare_args, |output| {
-        let result = parse(output);
-        if output.exit_code.is_some_and(|code| code != 0)
-            && matches!(&result, ParseResult::Full(lint) | ParseResult::Degraded(lint, _)
-                if lint.errors == 0 && lint.warnings == 0)
-        {
-            return ParseResult::Passthrough(combine_stdout_stderr(output).into_owned());
-        }
-        result
+        let parsed = parse(&parser_input(output));
+        raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+            own_failure_text(output, json_added)
+        })
     })
 }
 
@@ -188,6 +198,114 @@ fn print_help() {
 
 /// Re-export the shared `combine_output` under the name callers expect.
 pub(crate) use super::combine_output as combine_stdout_stderr;
+
+/// The rule of an issue that has no rule in the report.
+pub(crate) const UNKNOWN_RULE: &str = "(unknown)";
+
+/// The linters of golangci-lint that have one kind of finding, so the name of the
+/// linter tells it. `govet`, `staticcheck`, `revive`, `gosec` and others have many
+/// kinds, and `typecheck` is a compile error.
+const GOLANGCI_FINDINGS: &[&str] = &[
+    "bodyclose",
+    "errcheck",
+    "gci",
+    "gofmt",
+    "gofumpt",
+    "goimports",
+    "ineffassign",
+    "lll",
+    "misspell",
+    "unconvert",
+    "unused",
+];
+
+/// The codes of mypy that tell what is wrong at a place. `arg-type`, `assignment`,
+/// `attr-defined`, `union-attr` and others are not here: only the message has the
+/// types or the name that do not fit. `misc` and `syntax` tell nothing.
+const MYPY_FINDINGS: &[&str] = &[
+    "func-returns-value",
+    "ignore-without-code",
+    "import-not-found",
+    "import-untyped",
+    "name-defined",
+    "no-redef",
+    "no-untyped-call",
+    "no-untyped-def",
+    "possibly-undefined",
+    "redundant-cast",
+    "return",
+    "type-arg",
+    "unreachable",
+    "unused-coroutine",
+    "unused-ignore",
+    "used-before-def",
+    "var-annotated",
+];
+
+/// `lint/suspicious/noDoubleEquals`. The category `format` is not a finding: it also
+/// says that a file does not parse.
+static RE_BIOME_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:lint|assist)/[\w/]+$").unwrap());
+
+/// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`
+static RE_ESLINT_RULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:@?[\w.-]+/)*[\w-]+$").unwrap());
+
+/// `Style/StringLiterals`, `RSpec/Rails/HttpStatus`
+static RE_RUBOCOP_COP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:[A-Z]\w*/)+[A-Z]\w*$").unwrap());
+
+/// `F401`
+static RE_RUFF_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]+\d+$").unwrap());
+
+/// `force_cast`
+static RE_SWIFTLINT_RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9_]+$").unwrap());
+
+/// Whether the rule of an issue tells what is wrong, so that the reader does not
+/// need the message. A rule of an unknown form does not.
+fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
+    let rule = issue.rule.as_str();
+    match tool {
+        "biome" => RE_BIOME_RULE.is_match(rule),
+        // An error about a rule (`Definition for rule 'x' was not found.`) has the
+        // name of that rule too, and only its message holds the name in quotes.
+        "eslint" | "oxlint" => {
+            RE_ESLINT_RULE.is_match(rule)
+                && !["'", "\""]
+                    .iter()
+                    .any(|quote| issue.message.contains(&format!("{quote}{rule}{quote}")))
+        }
+        "golangci-lint" => GOLANGCI_FINDINGS.contains(&rule),
+        "mypy" => MYPY_FINDINGS.contains(&rule),
+        "prettier" | "rustfmt" => rule == "formatting",
+        // `Lint/Syntax` is a file that does not parse.
+        "rubocop" => RE_RUBOCOP_COP.is_match(rule) && rule != "Lint/Syntax",
+        // `E902` and `E999` are a file that ruff can not read or parse.
+        "ruff" => rule == "formatting" || RE_RUFF_CODE.is_match(rule) && !rule.starts_with("E9"),
+        "swiftlint" => RE_SWIFTLINT_RULE.is_match(rule),
+        _ => false,
+    }
+}
+
+/// Group the issues of a report. The summary is complete if `reads_all` says that
+/// the parser knows each other part of the report and that no issue is missing.
+///
+/// The summary names the rule and the file of an issue, but not its message. So
+/// each issue needs a file and a rule that tells the finding.
+pub(crate) fn group_report(tool: &str, issues: Vec<LintIssue>, reads_all: bool) -> LintResult {
+    let explained = issues
+        .iter()
+        .all(|issue| !issue.file.is_empty() && rule_tells_the_finding(tool, issue));
+    group_issues(tool, issues).complete_if(reads_all && explained)
+}
+
+/// Whether an issue is an error. For most linters a warning is no cause of a
+/// failed run.
+pub(crate) fn has_error(issues: &[LintIssue]) -> bool {
+    issues
+        .iter()
+        .any(|issue| issue.severity == LintSeverity::Error)
+}
 
 /// Group individual lint issues by rule into a `LintResult`.
 ///
@@ -358,5 +476,193 @@ mod tests {
             "lint::run dispatch keys and KNOWN_LINTERS are out of sync — \
              add the new linter to both the match statement and KNOWN_LINTERS"
         );
+    }
+
+    #[test]
+    fn only_a_rule_of_a_known_form_tells_the_finding() {
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "biome",
+                &[
+                    "lint/suspicious/noDoubleEquals",
+                    "assist/source/organizeImports",
+                ],
+                &["parse", "format", "internalError/fs", "plugin"],
+            ),
+            (
+                "eslint",
+                &[
+                    "eqeqeq",
+                    "import/no-unresolved",
+                    "@typescript-eslint/no-explicit-any",
+                    "@next/next/no-img-element",
+                ],
+                &["Parsing error:"],
+            ),
+            ("oxlint", &["eqeqeq"], &["eslint(eqeqeq)"]),
+            (
+                "golangci-lint",
+                &["errcheck", "unused", "ineffassign", "gofmt", "goimports"],
+                &[
+                    "typecheck",
+                    "govet",
+                    "staticcheck",
+                    "revive",
+                    "gosec",
+                    "new",
+                ],
+            ),
+            (
+                "mypy",
+                &["name-defined", "import-not-found", "return"],
+                &["misc", "syntax", "arg-type", "union-attr", "new-code"],
+            ),
+            ("prettier", &["formatting"], &["other"]),
+            ("rustfmt", &["formatting"], &["other"]),
+            (
+                "rubocop",
+                &["Style/StringLiterals", "RSpec/Rails/HttpStatus"],
+                &["Lint/Syntax", "Syntax", "fatal"],
+            ),
+            (
+                "ruff",
+                &["F401", "E501", "PLR0913", "formatting"],
+                &["invalid-syntax", "E902", "E999", "io-error"],
+            ),
+            ("swiftlint", &["force_cast"], &["Force Cast"]),
+            ("a new linter", &[], &["F401", "formatting"]),
+        ];
+        for (tool, known, unknown) in cases {
+            for (rules, tells) in [
+                (known, true),
+                (unknown, false),
+                (&[UNKNOWN_RULE, ""].as_slice(), false),
+            ] {
+                for rule in *rules {
+                    let issue = LintIssue {
+                        file: "a".to_string(),
+                        line: 1,
+                        rule: rule.to_string(),
+                        message: "m".to_string(),
+                        severity: LintSeverity::Error,
+                    };
+                    let result = group_report(tool, vec![issue], true);
+                    assert_eq!(result.is_complete(), tells, "{tool}: {rule:?}");
+                }
+            }
+        }
+    }
+
+    /// Each parser with a report that it knows, and the same report with a part
+    /// that it does not know.
+    #[test]
+    fn a_summary_is_complete_only_if_the_parser_knows_the_whole_report() {
+        type Parse = fn(&CommandOutput) -> ParseResult<LintResult>;
+        let eslint_json = r#"[{"filePath":"/a.js","messages":[{"ruleId":"semi","severity":2,"message":"m","line":1}],"errorCount":1,"warningCount":0}]"#;
+        let eslint_text = "/a.js\n  1:7  error  Missing semicolon  semi\n\n\
+                           ✖ 1 problem (1 error, 0 warnings)\n";
+        let biome = r#"{"summary":{"errors":1},"diagnostics":[{"category":"lint/a","severity":"error","location":{"file":"a.ts"}}],"command":"check"}"#;
+        let golangci = r#"{"Issues":[{"FromLinter":"errcheck","Text":"m","Pos":{"Filename":"a.go","Line":1}}],"Report":{"Linters":[]}}"#;
+        let rubocop = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/A"}]}],"summary":{"offense_count":1}}"#;
+        let ruff = r#"[{"code":"F401","message":"m","filename":"a.py","location":{"row":1}}]"#;
+        let swiftlint =
+            r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error"}]"#;
+        let oxlint =
+            r#"[{"filePath":"a.ts","messages":[{"ruleId":"eqeqeq","severity":2,"line":1}]}]"#;
+        let mypy = r#"{"file":"a.py","line":1,"message":"m","code":"return","severity":"error"}"#;
+        // A type that `reveal_type` prints.
+        let mypy_with_note = r#"{"file":"a.py","line":2,"message":"Revealed type is \"int\"","code":null,"severity":"note"}
+{"file""#;
+        let prettier = "Checking formatting...\n[warn] a.ts\n\
+                        [warn] Code style issues found in the above file. Run Prettier.\n";
+        let cases: &[(Parse, &str, &str, &str)] = &[
+            // A parse error has no rule.
+            (eslint::parse_impl, eslint_json, "\"semi\"", "null"),
+            (
+                eslint::parse_impl,
+                eslint_json,
+                "\"m\"",
+                "\"Definition for rule 'semi' was not found.\"",
+            ),
+            (
+                eslint::parse_impl,
+                eslint_text,
+                "Missing semicolon",
+                "Definition for rule 'semi' was not found",
+            ),
+            (
+                eslint::parse_impl,
+                eslint_json,
+                "\"errorCount\":1",
+                "\"errorCount\":2",
+            ),
+            (
+                eslint::parse_impl,
+                eslint_json,
+                "\"warningCount\"",
+                "\"crash\"",
+            ),
+            // Only the limit of warnings can fail this run.
+            (
+                eslint::parse_impl,
+                eslint_json,
+                "\"severity\":2",
+                "\"severity\":1",
+            ),
+            (eslint::parse_impl, eslint_text, "\n\n", "\nOops!\n"),
+            (eslint::parse_impl, eslint_text, "(1 error", "(2 errors"),
+            (
+                biome::parse_check_impl,
+                biome,
+                "\"errors\":1",
+                "\"diagnosticsNotPrinted\":3",
+            ),
+            (biome::parse_check_impl, biome, "\"command\"", "\"error\""),
+            (
+                golangci::parse_impl,
+                golangci,
+                "\"Linters\":[]",
+                "\"Error\":\"no go.mod\"",
+            ),
+            (golangci::parse_impl, golangci, "\"Line\":1", "\"Row\":1"),
+            (
+                rubocop::parse_impl,
+                rubocop,
+                "\"offense_count\":1",
+                "\"offense_count\":2",
+            ),
+            (
+                rubocop::parse_impl,
+                rubocop,
+                "{\"files\"",
+                "{\"errors\":[],\"files\"",
+            ),
+            (ruff::parse_check_impl, ruff, "[{", "[{\"error\":\"m\"},{"),
+            (swiftlint::parse_impl, swiftlint, "\"rule_id\"", "\"error\""),
+            (swiftlint::parse_impl, swiftlint, "Error", "Warning"),
+            (oxlint::parse_impl, oxlint, "\"eqeqeq\"", "null"),
+            (mypy::parse_impl, mypy, "{\"file\"", "Traceback:\n{\"file\""),
+            (mypy::parse_impl, mypy, "{\"file\"", mypy_with_note),
+            (
+                prettier::parse_check_impl,
+                prettier,
+                "Checking formatting...",
+                "Oops",
+            ),
+        ];
+        for (parse, known, part, unknown_part) in cases {
+            assert!(known.contains(part), "{known} has no {part}");
+            for (report, complete) in [
+                (known.to_string(), true),
+                (known.replacen(part, unknown_part, 1), false),
+            ] {
+                let output = crate::cmd::test_utils::make_output_full(&report, "", Some(1));
+                let (ParseResult::Full(result) | ParseResult::Degraded(result, _)) = parse(&output)
+                else {
+                    panic!("no summary for {report}");
+                };
+                assert_eq!(result.is_complete(), complete, "{report}");
+            }
+        }
     }
 }

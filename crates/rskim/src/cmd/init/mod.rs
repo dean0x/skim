@@ -240,7 +240,7 @@ pub(super) fn command() -> clap::Command {
             clap::Arg::new("agent")
                 .long("agent")
                 .value_name("NAME")
-                .help("Target agent (default: claude-code)"),
+                .help("Set up one agent only (default: each agent that skim finds)"),
         )
         .arg(
             clap::Arg::new("yes")

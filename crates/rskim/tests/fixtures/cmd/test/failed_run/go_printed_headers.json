@@ -1,0 +1,16 @@
+{"Time":"2026-12-24T09:04:21.285382Z","Action":"start","Package":"example.com/p"}
+{"Time":"2026-12-24T09:04:21.678832Z","Action":"run","Package":"example.com/p","Test":"TestLogin"}
+{"Time":"2026-12-24T09:04:21.679107Z","Action":"output","Package":"example.com/p","Test":"TestLogin","Output":"=== RUN   TestLogin\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:21.679527Z","Action":"output","Package":"example.com/p","Test":"TestLogin","Output":"=== server log: connection refused by db:5432 ===\n"}
+{"Time":"2026-12-24T09:04:21.679573Z","Action":"output","Package":"example.com/p","Test":"TestLogin","Output":"    a_test.go:10: want 200, got 500\n","OutputType":"error"}
+{"Time":"2026-12-24T09:04:21.679609Z","Action":"output","Package":"example.com/p","Test":"TestLogin","Output":"--- FAIL: TestLogin (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:21.679629Z","Action":"fail","Package":"example.com/p","Test":"TestLogin","Elapsed":0}
+{"Time":"2026-12-24T09:04:21.679657Z","Action":"run","Package":"example.com/p","Test":"TestOk"}
+{"Time":"2026-12-24T09:04:21.679673Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"=== RUN   TestOk\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:21.679692Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"--- worker: the queue is closed\n"}
+{"Time":"2026-12-24T09:04:21.679709Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"    a_test.go:15: only with -v\n"}
+{"Time":"2026-12-24T09:04:21.679729Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"--- PASS: TestOk (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:21.679748Z","Action":"pass","Package":"example.com/p","Test":"TestOk","Elapsed":0}
+{"Time":"2026-12-24T09:04:21.679766Z","Action":"output","Package":"example.com/p","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:21.680794Z","Action":"output","Package":"example.com/p","Output":"FAIL\texample.com/p\t0.395s\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:21.680843Z","Action":"fail","Package":"example.com/p","Elapsed":0.395}

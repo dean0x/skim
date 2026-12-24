@@ -1,0 +1,22 @@
+{"Time":"2026-12-24T09:04:53.261473Z","Action":"start","Package":"example.com/p"}
+{"Time":"2026-12-24T09:04:53.540022Z","Action":"run","Package":"example.com/p","Test":"TestA"}
+{"Time":"2026-12-24T09:04:53.540398Z","Action":"output","Package":"example.com/p","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540536Z","Action":"output","Package":"example.com/p","Test":"TestA","Output":"--- PASS: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540574Z","Action":"pass","Package":"example.com/p","Test":"TestA","Elapsed":0}
+{"Time":"2026-12-24T09:04:53.540626Z","Action":"run","Package":"example.com/p","Test":"TestB"}
+{"Time":"2026-12-24T09:04:53.540645Z","Action":"output","Package":"example.com/p","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540663Z","Action":"output","Package":"example.com/p","Test":"TestB","Output":"    a_test.go:7: no db\n"}
+{"Time":"2026-12-24T09:04:53.540683Z","Action":"output","Package":"example.com/p","Test":"TestB","Output":"--- SKIP: TestB (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540703Z","Action":"skip","Package":"example.com/p","Test":"TestB","Elapsed":0}
+{"Time":"2026-12-24T09:04:53.540732Z","Action":"run","Package":"example.com/p","Test":"TestA"}
+{"Time":"2026-12-24T09:04:53.540752Z","Action":"output","Package":"example.com/p","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540782Z","Action":"output","Package":"example.com/p","Test":"TestA","Output":"--- PASS: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540802Z","Action":"pass","Package":"example.com/p","Test":"TestA","Elapsed":0}
+{"Time":"2026-12-24T09:04:53.540821Z","Action":"run","Package":"example.com/p","Test":"TestB"}
+{"Time":"2026-12-24T09:04:53.540838Z","Action":"output","Package":"example.com/p","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540856Z","Action":"output","Package":"example.com/p","Test":"TestB","Output":"    a_test.go:7: no db\n"}
+{"Time":"2026-12-24T09:04:53.540875Z","Action":"output","Package":"example.com/p","Test":"TestB","Output":"--- SKIP: TestB (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.540895Z","Action":"skip","Package":"example.com/p","Test":"TestB","Elapsed":0}
+{"Time":"2026-12-24T09:04:53.540913Z","Action":"output","Package":"example.com/p","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:04:53.54159Z","Action":"output","Package":"example.com/p","Output":"ok  \texample.com/p\t0.280s\n"}
+{"Time":"2026-12-24T09:04:53.541642Z","Action":"pass","Package":"example.com/p","Elapsed":0.28}

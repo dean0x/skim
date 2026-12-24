@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/bad [example.com/bad.test]","Action":"build-output","Output":"# example.com/bad [example.com/bad.test]\n"}
+{"ImportPath":"example.com/bad [example.com/bad.test]","Action":"build-output","Output":"./a_test.go:6:12: cannot use \"2\" (untyped string constant) as int value in argument to Add\n"}
+{"ImportPath":"example.com/bad [example.com/bad.test]","Action":"build-fail"}
+{"Time":"2026-12-24T03:19:31.751219+02:00","Action":"start","Package":"example.com/bad"}
+{"Time":"2026-12-24T03:19:31.751335+02:00","Action":"output","Package":"example.com/bad","Output":"FAIL\texample.com/bad [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:19:31.751355+02:00","Action":"fail","Package":"example.com/bad","Elapsed":0,"FailedBuild":"example.com/bad [example.com/bad.test]"}

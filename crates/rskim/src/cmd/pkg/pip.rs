@@ -9,9 +9,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -21,8 +22,6 @@ use crate::runner::CommandOutput;
 static RE_PIP_INSTALLED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Successfully installed\s+(.+)").unwrap());
 static RE_PIP_WARNING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^WARNING:").unwrap());
-static RE_PIP_REQUIREMENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\S+\s+\S+\s+has\s+requirement\s+").unwrap());
 
 // ============================================================================
 // Public entry point
@@ -192,21 +191,14 @@ fn try_parse_check_regex(text: &str) -> Option<PkgResult> {
         ));
     }
 
-    // Count lines matching the structured requirement pattern first,
-    // then fall back to looser "has requirement" / "which is not installed" matching.
-    let issues = RE_PIP_REQUIREMENT.find_iter(text).count();
-    let issues = if issues > 0 {
-        issues
-    } else {
-        let fallback = text
-            .lines()
-            .filter(|l| l.contains("has requirement") || l.contains("which is not installed"))
-            .count();
-        if fallback == 0 {
-            return None;
-        }
-        fallback
-    };
+    // Two forms: a version that does not fit, and a package that is missing.
+    let issues = text
+        .lines()
+        .filter(|l| l.contains("has requirement") || l.contains("which is not installed"))
+        .count();
+    if issues == 0 {
+        return None;
+    }
 
     let details: Vec<String> = text
         .lines()
@@ -294,13 +286,16 @@ fn try_parse_list_json(stdout: &str) -> Option<PkgResult> {
         details.push(format!("{name} {version} -> {latest}"));
     }
 
+    const FIELDS: &[&str] = &["name", "version", "latest_version", "latest_filetype"];
+    let complete = arr.iter().all(|pkg| knows_fields(pkg, FIELDS));
     let count = details.len();
-    Some(PkgResult::new(
+    let result = PkgResult::new(
         "pip".to_string(),
         PkgOperation::Outdated { count },
         true,
         details,
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 fn try_parse_list_regex(text: &str) -> Option<PkgResult> {
@@ -458,5 +453,15 @@ mod tests {
             "Expected Passthrough, got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn both_forms_of_a_broken_requirement_count() {
+        let text = "a 1.0 has requirement b>=2, but you have b 1.0.\nc 1.0 requires d, which is not installed.\n";
+        let result = try_parse_check_regex(text).unwrap();
+        assert!(matches!(
+            result.operation,
+            PkgOperation::Check { issues: 2 }
+        ));
     }
 }

@@ -52,6 +52,17 @@ const USER_VIEW_TEXT: &str = "Test #93 OPEN opened by octocat";
 /// injected `--json` is present, and appends one byte per invocation to
 /// `$GH_CALL_LOG` so the number of runs is observable.
 fn install_gh_stub(dir: &std::path::Path, json_payload: &str) {
+    install_gh_stub_with(dir, json_payload, ("", ""), 0);
+}
+
+/// [`install_gh_stub`] with the stderr of the `--json` run and of the user's own
+/// run, and the exit code of the user's own run.
+fn install_gh_stub_with(
+    dir: &std::path::Path,
+    json_payload: &str,
+    (json_err, user_err): (&str, &str),
+    user_code: i32,
+) {
     let script = String::new()
         + "#!/bin/sh\n"
         + "printf 'x' >> \"$GH_CALL_LOG\"\n"
@@ -60,13 +71,14 @@ fn install_gh_stub(dir: &std::path::Path, json_payload: &str) {
         + "    printf '%s' '"
         + json_payload
         + "'\n"
+        + &format!("    printf '%s' '{json_err}' >&2\n")
         + "    exit 0\n"
         + "  fi\n"
         + "done\n"
         + "printf '%s\\n' '"
         + USER_VIEW_TEXT
         + "'\n"
-        + "exit 0\n";
+        + &format!("printf '%s' '{user_err}' >&2\nexit {user_code}\n");
     common::write_stub_script(dir, "gh", &script);
 }
 
@@ -154,6 +166,29 @@ fn catch_all_list_route_serves_the_users_command() {
         calls, 2,
         "the injected run plus one re-run of the user's argv"
     );
+}
+
+/// The body, the stderr and the exit code are those of one run: the user's own
+/// command. `gh` exits 8 for checks that fail or are pending.
+#[test]
+fn the_stderr_of_a_failed_second_run_shows_once_as_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let user_err = "\u{1b}[31mX\u{1b}[0m 1 check failed\n  see the log\n";
+    let errors = ("a note about the json fields\n", user_err);
+    install_gh_stub_with(dir.path(), MINIMAL_JSON, errors, 8);
+
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args(["gh", "issue", "view", "93"])
+        .env("PATH", common::stub_path(dir.path()))
+        .env("GH_CALL_LOG", dir.path().join("calls.log"));
+    let run = common::run_bounded(cmd);
+
+    assert_eq!(run.status.code(), Some(8));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{USER_VIEW_TEXT}\n")
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stderr), user_err);
 }
 
 // ============================================================================

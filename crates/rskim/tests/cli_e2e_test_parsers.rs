@@ -85,8 +85,8 @@ fn test_cargo_nextest_fail_passthrough_via_stdin() {
         .args(["--debug", "cargo", "test"])
         .write_stdin(fixture)
         .assert()
-        // Exit code 0 from synthetic stdin exit code
-        .code(0)
+        // Piped text has no exit code, so its `FAIL` line decides.
+        .code(1)
         .stdout(predicate::str::contains("FAIL"))
         .stderr(predicate::str::contains("[skim:notice]"));
 }
@@ -360,12 +360,10 @@ fn test_no_stderr_hint_on_success() {
 fn test_no_stderr_hint_on_passthrough() {
     // Unparseable input triggers tier 3 passthrough in vitest's own run().
     //
-    // Fix #3.1: passthrough with ExitSource::Stdin now returns exit 0 (no
-    // spawned process to report failure; resolve_exit_code defers to process
-    // exit, which is absent/0 for pure stdin paths).
+    // Piped text without a line for a failure gives exit 0.
     //
-    // The hint-suppression invariant is UNCHANGED: vitest passthrough bypasses
-    // run_parsed_command_with_mode entirely, so the hint is never emitted here.
+    // Vitest passthrough bypasses run_parsed_command_with_mode entirely, so the
+    // hint is never emitted here.
     skim_cmd()
         .args(["vitest", "run"])
         .write_stdin("completely unparseable garbage output that matches nothing\n")

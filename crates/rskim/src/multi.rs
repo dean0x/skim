@@ -25,12 +25,12 @@ use crate::output::{
     emitted_views_notice, run_trailer_line, run_view_marker, within_output_limit,
 };
 use crate::process::{
-    ProcessOptions, ProcessResult, line_segments, process_file, report_token_stats,
+    ProcessOptions, ProcessResult, process_file, raw_line_cut_of, report_token_stats,
     run_budget_applies,
 };
 use crate::run_budget::{
-    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, body_boundary, core_cut_share, piece_separator,
-    plan_char_cut, plan_cut,
+    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, ViewHead, ViewTail, body_boundary,
+    core_cut_share, cut_content, piece_separator, plan_char_cut, plan_cut, view_lines,
 };
 
 /// Options for multi-file processing
@@ -341,8 +341,7 @@ fn pass_one_set<'a>(files: &[RunFile<'a>], budget: RunBudget, count: &Counter<'_
                 make_piece(
                     f.prefix.clone(),
                     Cow::Borrowed(&f.pass_1.output),
-                    None,
-                    true,
+                    CutRule::Never,
                     budget,
                     files.get(idx + 1).map(|next| next.prefix.as_str()),
                     count,
@@ -401,12 +400,39 @@ fn piece_count(prefix: &str, body: &str, budget: RunBudget, count: &Counter<'_>)
     }
 }
 
+/// How the planner can shorten a body that is over its share.
+enum CutRule {
+    /// Show the body whole, or do not show the file.
+    Never,
+    /// Cut whole lines.
+    Lines {
+        language: Option<Language>,
+        bound: LineBound,
+    },
+}
+
+/// What a `--max-lines` or `--last-lines` bound hides from a view.
+enum LineBound {
+    /// No bound applies, or the full view is inside the bound.
+    Nothing,
+    /// `--max-lines`. The bounded view can have gaps, so a cut of it can not
+    /// count its hidden lines. A cut starts from this text instead.
+    Head(ViewHead),
+    /// `--last-lines`.
+    Tail(ViewTail),
+}
+
+/// The largest floor of a `--last-lines` body that shows its last line. A longer
+/// last line gives way to a marker, so that one file can not hide all the others.
+/// It does not depend on N, so a larger N never shows fewer files. Chosen default,
+/// not measured.
+const MAX_LAST_LINE_FLOOR: usize = 100;
+
 /// The floor includes a separator when its whole body or marker needs one.
 fn make_piece<'a>(
     prefix: String,
     output: Cow<'a, str>,
-    language: Option<Language>,
-    fixed: bool,
+    rule: CutRule,
     budget: RunBudget,
     next_prefix: Option<&str>,
     count: &Counter<'_>,
@@ -419,90 +445,199 @@ fn make_piece<'a>(
         })
     };
     let whole_floor = cost.saturating_add(join(&output));
-    let floor = if fixed {
-        whole_floor
-    } else {
-        let chars = matches!(budget, RunBudget::Chars(_));
-        let raw = chars && language.is_none();
-        // Raw cuts keep the hint and always end the marker with a newline.
-        let mut marker = elision_marker_line(
-            language,
-            if raw {
-                line_segments(&output).count()
-            } else {
-                output.lines().count()
-            },
-            ElidedSide::Truncated,
-            raw.then_some(ELISION_HINT),
-        );
-        if chars && (raw || output.ends_with('\n')) {
-            marker.push('\n');
-        }
-        whole_floor.min(piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker)))
+    let CutRule::Lines { language, bound } = rule else {
+        return Piece {
+            prefix,
+            body: Body::Fixed(output),
+            cut_language: None,
+            head: None,
+            tail: None,
+            count: cost,
+            floor: whole_floor,
+        };
     };
+    let chars = matches!(budget, RunBudget::Chars(_));
+    let raw = language.is_none();
+    let (total, head, tail) = match bound {
+        LineBound::Nothing => (view_lines(&output, language).count(), None, None),
+        LineBound::Head(head) => (head.total, Some(head), None),
+        LineBound::Tail(tail) => (tail.total, None, Some(tail)),
+    };
+    // Raw cuts keep the hint and always end the marker with a newline.
+    let mut marker = elision_marker_line(
+        language,
+        total,
+        ElidedSide::Truncated,
+        raw.then_some(ELISION_HINT),
+    );
+    if raw || (chars && output.ends_with('\n')) {
+        marker.push('\n');
+    }
+    let marker_floor = piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker));
+    // The reader asked for the end of the file, so the last line goes before one
+    // more file.
+    let cut_floor = tail
+        .as_ref()
+        .and_then(|tail| {
+            let last = tail.last(language, 1).shown(language);
+            let floor = count(&prefix)?
+                .saturating_add(count(&last)?)
+                .saturating_add(join(&last));
+            (floor <= MAX_LAST_LINE_FLOOR).then_some(floor)
+        })
+        .unwrap_or(marker_floor);
     Piece {
         prefix,
-        body: if fixed {
-            Body::Fixed(output)
-        } else {
-            Body::Whole(output)
-        },
+        body: Body::Whole(output),
         cut_language: language,
+        head,
+        tail,
         count: cost,
-        floor,
+        floor: whole_floor.min(cut_floor),
     }
 }
 
-/// A pre-cut is transient. Only the plain transform above it can enter cache.
+/// Keep at most the text that fits N of each file, so that a run does not hold every
+/// file in memory. A borrowed raw body holds nothing. A pre-cut is transient: only the
+/// plain transform above it can enter cache.
 fn precut_piece<'a>(
     mut piece: Piece<'a>,
     n: usize,
     budget: RunBudget,
     count: &Counter<'_>,
 ) -> Piece<'a> {
-    if let (Body::Whole(text), Some(language)) = (&piece.body, piece.cut_language) {
-        let body_count = count(text).unwrap_or(usize::MAX);
-        if body_count > n {
-            let total_view_lines = text.lines().count();
-            let mut kept = truncate_with_count_source(
-                text,
+    let language = piece.cut_language;
+    let Body::Whole(text) = &piece.body else {
+        return piece;
+    };
+    if language.is_none() && matches!(text, Cow::Borrowed(_)) {
+        return piece;
+    }
+    let body_count = count(text).unwrap_or(usize::MAX);
+    if body_count <= n {
+        return piece;
+    }
+    let fits = |s: &str| count(s).is_some_and(|cost| cost <= n);
+    let (total_view_lines, kept, marker, tail) = if let Some(tail) = &piece.tail {
+        match tail.cut(language, fits) {
+            Some(cut) => (tail.total, cut.shown(language), String::new(), Some(cut)),
+            None => (tail.total, String::new(), tail.marker_only(language), None),
+        }
+    } else {
+        let (base, total) = piece.cut_base(text);
+        let total = total.unwrap_or_else(|| view_lines(base, language).count());
+        let mut kept = match language {
+            Some(language) => truncate_with_count_source(
+                base,
                 language,
-                core_cut_share(budget, text, n),
+                core_cut_share(budget, base, n),
                 |s| count(s).unwrap_or(usize::MAX),
                 Some(body_count),
                 Some(ELISION_HINT),
-                TruncationCountSource::ViewLines,
+                TruncationCountSource::SourceTotal(total),
             )
             .unwrap_or_else(|_| {
-                elision_marker_line(
-                    Some(language),
-                    total_view_lines,
-                    ElidedSide::Truncated,
-                    None,
-                )
-            });
-            let marked_count = count(&kept).unwrap_or(usize::MAX);
-            piece.count = piece_count(&piece.prefix, &kept, budget, count);
-            let marker_start = kept
-                .strip_suffix('\n')
-                .unwrap_or(&kept)
-                .rfind('\n')
-                .map_or(0, |i| i + 1);
-            let marker = kept.split_off(marker_start);
-            piece.body = Body::PreCut {
-                kept,
-                marker,
-                total_view_lines,
-                marked_count,
-            };
-        }
-    }
+                elision_marker_line(Some(language), total, ElidedSide::Truncated, None)
+            }),
+            None => raw_line_cut_of(base, None, Some(total), 0, fits),
+        };
+        let marker = kept.split_off(cut_content(&kept, language.is_none()).len());
+        (total, kept, marker, None)
+    };
+    let shown = format!("{kept}{marker}");
+    piece.count = piece_count(&piece.prefix, &shown, budget, count);
+    piece.body = Body::PreCut {
+        marked_count: count(&shown).unwrap_or(usize::MAX),
+        kept: kept.into_boxed_str().into_string(),
+        marker,
+        total_view_lines,
+    };
+    piece.head = None;
+    piece.tail = tail;
     piece
 }
 
+/// The body that a token run shows for a file with no view at this rung.
+///
+/// `emptied` files show their next fuller view, and at last the raw text, as
+/// `cascade_for_token_budget` does for one file. A file with no language or
+/// with a failed transform shows the requested view. No body comes from
+/// pass 1: that body depends on N, so a larger N could make it too large for
+/// the run (#760).
+fn fuller_view(
+    file: &RunFile<'_>,
+    rung: Mode,
+    emptied: bool,
+    opts: ProcessOptions,
+    transform: &Transform<'_>,
+) -> Option<(Mode, ProcessResult)> {
+    let view = |mode| {
+        transform(file.path, ProcessOptions { mode, ..opts })
+            .ok()
+            .filter(|pr| !pr.output.trim().is_empty())
+            .map(|pr| (mode, pr))
+    };
+    if !emptied {
+        return view(opts.mode);
+    }
+    opts.mode
+        .cascade_from_here()
+        .iter()
+        .rev()
+        .skip_while(|&&mode| mode != rung)
+        .skip(1)
+        .copied()
+        .chain([Mode::Full])
+        .find_map(view)
+}
+
+/// Compare the view of `path` with the same view without its line bound.
+fn line_bound(
+    path: &Path,
+    mode: Mode,
+    language: Option<Language>,
+    opts: ProcessOptions,
+    transform: &Transform<'_>,
+) -> LineBound {
+    let Some(limit) = opts.trunc.max_lines.or(opts.trunc.last_lines) else {
+        return LineBound::Nothing;
+    };
+    let trunc = crate::cascade::TruncationOptions {
+        max_lines: None,
+        last_lines: None,
+        ..opts.trunc
+    };
+    let full_opts = ProcessOptions {
+        mode,
+        trunc,
+        ..opts
+    };
+    let Ok(full) = transform(path, full_opts) else {
+        return LineBound::Nothing;
+    };
+    let text = full.output;
+    let total = view_lines(&text, language).count();
+    if total <= limit {
+        return LineBound::Nothing;
+    }
+    // The marker is one of the `limit` lines. A limit of one shows one line and
+    // the marker, as `--max-lines 1` does.
+    let keep = limit.saturating_sub(1).max(1);
+    if opts.trunc.max_lines.is_none() {
+        return LineBound::Tail(ViewTail::of(text, language, keep));
+    }
+    let end = view_lines(&text, language).take(keep).map(str::len).sum();
+    // A copy, because `String::truncate` keeps the memory of the whole file.
+    LineBound::Head(ViewHead {
+        text: text[..end].to_owned(),
+        total,
+    })
+}
+
 /// Keep pass 1, at most two probes (about 2N each plus one in-flight body per
-/// worker), one cut base, and one transient file per worker. Rungs borrow
-/// retained pass-1 bodies until the planner selects or cuts them.
+/// worker), one cut base, and one transient file per worker. Rungs of a
+/// character run borrow retained pass-1 bodies until the planner selects or
+/// cuts them. Rungs of a token run make a [`fuller_view`] instead.
 fn run_rung<'a>(
     files: &[RunFile<'a>],
     mode: Mode,
@@ -516,9 +651,8 @@ fn run_rung<'a>(
         RungKind::Probe => stage.limits.rung,
         RungKind::CutBase => stage.limits.cut,
     };
-    let has_line_bound = opts.trunc.max_lines.is_some() || opts.trunc.last_lines.is_some();
     let tokens = matches!(stage.budget, RunBudget::Tokens(_));
-    debug_assert!(tokens || !has_line_bound);
+    debug_assert!(tokens || opts.trunc.max_lines.or(opts.trunc.last_lines).is_none());
     let stop = AtomicBool::new(false);
     let sum = AtomicUsize::new(0);
     let workers: Vec<_> = files
@@ -528,40 +662,46 @@ fn run_rung<'a>(
             let language = opts
                 .explicit_lang
                 .or_else(|| detect_language_from_path(file.path));
-            let mut rung_opts = opts;
+            let mut plain_opts = opts;
+            plain_opts.trunc.token_budget = None;
+            plain_opts.show_stats = false;
+            let mut rung_opts = plain_opts;
             rung_opts.mode =
                 if language.is_some_and(|l| l.is_serde_based()) && serde_rungs(mode).len() == 1 {
                     Mode::Structure
                 } else {
                     mode
                 };
-            rung_opts.trunc.token_budget = None;
-            rung_opts.show_stats = false;
             let rung = language.and_then(|_| transform(file.path, rung_opts).ok());
             let emptied = rung.as_ref().is_some_and(|pr| {
                 !file.pass_1.output.trim().is_empty() && pr.output.trim().is_empty()
             });
             let kept_pass_1 = rung.is_none() || emptied;
-            // Token runs preserve retained pass-1 bytes and source-line markers as a unit.
-            let fixed = tokens && (kept_pass_1 || has_line_bound);
-            let (output, differs) = match rung {
-                Some(pr) if !emptied => (Cow::Owned(pr.output), pr.view_differs),
-                _ => (
+            let (view_mode, view) = match rung {
+                Some(pr) if !emptied => (rung_opts.mode, Some(pr)),
+                _ => tokens
+                    .then(|| fuller_view(file, mode, emptied, plain_opts, transform))
+                    .flatten()
+                    .map_or((opts.mode, None), |(mode, pr)| (mode, Some(pr))),
+            };
+            let (output, differs) = view.map_or(
+                (
                     Cow::Borrowed(file.pass_1.output.as_str()),
                     file.pass_1.view_differs,
                 ),
-            };
+                |pr| (Cow::Owned(pr.output), pr.view_differs),
+            );
             let is_empty = file.pass_1.output.trim().is_empty() || emptied;
             // Every worker transforms even after the stop, so emptiness is complete
             // and independent of the pool size. Dropped bodies cannot pass fitting.
             if matches!(kind, RungKind::Probe) && stop.load(Ordering::Relaxed) {
                 return (None, differs, kept_pass_1, is_empty);
             }
+            let bound = line_bound(file.path, view_mode, language, plain_opts, transform);
             let mut piece = make_piece(
                 file.prefix.clone(),
                 output,
-                language,
-                fixed,
+                CutRule::Lines { language, bound },
                 stage.budget,
                 files.get(idx + 1).map(|next| next.prefix.as_str()),
                 count,
@@ -1894,7 +2034,7 @@ mod tests {
     }
 
     #[test]
-    fn rung_errors_and_unknown_paths_keep_fixed_pass_one_bodies() {
+    fn a_token_rung_takes_pass_one_only_if_every_view_fails() {
         let pr = result("pass 1\n");
         let files = [run_file("a.rs", &pr), run_file("script", &pr)];
         let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -1910,11 +2050,12 @@ mod tests {
             },
             &|s| Some(s.len()),
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // `a.rs` tries its rung and the requested view, `script` only the latter.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
         assert!(
             set.pieces
                 .iter()
-                .all(|p| matches!(&p.body, Body::Fixed(s) if s == "pass 1\n"))
+                .all(|p| matches!(&p.body, Body::Whole(s) if s == "pass 1\n"))
         );
         assert_eq!(set.kept_pass_1, [true, true]);
         assert!(!set.is_empty);
@@ -2025,7 +2166,7 @@ mod tests {
     }
 
     #[test]
-    fn line_bound_rung_bodies_stay_fixed() {
+    fn a_line_bound_marker_counts_the_lines_outside_the_bound() {
         let pr = result("pass 1\n");
         let files = [run_file("a.rs", &pr)];
         for last in [false, true] {
@@ -2041,10 +2182,56 @@ mod tests {
                 RungKind::CutBase,
                 RunStage::new(RunBudget::Tokens(10), Limits::uniform),
                 opts,
-                &|_, _| Ok(result("bounded body\n")),
+                &|_, opts| {
+                    let bounded = opts.trunc.max_lines.or(opts.trunc.last_lines).is_some();
+                    Ok(result(&"view line\n".repeat(if bounded { 3 } else { 9 })))
+                },
                 &|s| Some(s.len()),
             );
-            assert!(matches!(&set.pieces[0].body, Body::Fixed(s) if s == "bounded body\n"));
+            let Body::PreCut { kept, marker, .. } = &set.pieces[0].body else {
+                panic!("expected a cut body, got {:?}", set.pieces[0].body);
+            };
+            assert_eq!(kept, "");
+            assert!(marker.contains("(9 lines truncated)"), "{marker}");
+        }
+    }
+
+    #[test]
+    fn a_token_cut_base_keeps_only_a_small_part_of_a_large_file() {
+        let pr = result("pass 1\n");
+        for (path, bound) in [
+            ("a.unknown", None),
+            ("a.unknown", Some(false)),
+            ("a.unknown", Some(true)),
+            ("a.rs", None),
+            ("a.rs", Some(false)),
+            ("a.rs", Some(true)),
+        ] {
+            let files = [run_file(path, &pr)];
+            let mut opts = run_options();
+            match bound {
+                Some(true) => opts.trunc.last_lines = Some(5),
+                Some(false) => opts.trunc.max_lines = Some(5),
+                None => {}
+            }
+            let set = run_rung(
+                &files,
+                opts.mode,
+                RungKind::CutBase,
+                RunStage::new(RunBudget::Tokens(200), Limits::uniform),
+                opts,
+                &|_, _| Ok(result(&"a line of the view\n".repeat(20_000))),
+                &|s| Some(s.len()),
+            );
+            let piece = &set.pieces[0];
+            let Body::PreCut { kept, marker, .. } = &piece.body else {
+                panic!("{path} {bound:?}: {:?}", piece.body);
+            };
+            assert!(kept.contains("a line of the view"), "{path} {bound:?}");
+            let tail = piece.tail.as_ref().map_or(0, |tail| tail.text.capacity());
+            let head = piece.head.as_ref().map_or(0, |head| head.text.capacity());
+            let held = kept.capacity() + marker.capacity() + tail + head;
+            assert!(held <= 1_000, "{path} {bound:?}: {held} bytes");
         }
     }
 

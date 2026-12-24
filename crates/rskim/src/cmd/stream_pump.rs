@@ -5,7 +5,7 @@
 //! | sink | byte contract |
 //! |---|---|
 //! | [`crate::cmd::file::passthrough_stream`] | the pure-passthrough file family (`grep`, `rg`, `find`, `ls`, `wc`, `df`, `du`, `ps`); reproduces `emit_raw_passthrough`'s trailing-newline guard |
-//! | `execution::stream_passthrough_raw` | the `SKIM_PASSTHROUGH=1` escape hatch, for **every** family; reproduces `passthrough_raw`'s byte-exact contract (no trailing-newline guard on either stream) |
+//! | `execution::stream_passthrough_raw` | the `SKIM_PASSTHROUGH=1` escape hatch, for **every** family, and `go test` with `-bench` or `-list`; reproduces `passthrough_raw`'s byte-exact contract (no trailing-newline guard on either stream) |
 //!
 //! They differ only in what they do *after* the stream ends — notices, the
 //! trailing-newline guard, analytics.  The part that is easy to get wrong — the
@@ -82,9 +82,7 @@ use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 
 use crate::cmd::execution::is_broken_pipe;
-use crate::runner::{
-    ChildGuard, ChildStdin, MAX_OUTPUT_BYTES, ensure_chain_open, note_finished_child,
-};
+use crate::runner::{ChildGuard, MAX_OUTPUT_BYTES, ensure_chain_open, note_finished_child};
 
 /// Chunk size for the stdout pump and the stderr drain (64 KiB).
 ///
@@ -234,7 +232,6 @@ pub(crate) struct StreamSpec<'a> {
     /// Environment overrides applied to the child, matching
     /// `CommandRunner::run_with_env`.  Pass `&[]` when there are none.
     pub env_overrides: &'a [(&'a str, &'a str)],
-    pub stdin: ChildStdin,
 }
 
 /// A run whose stdout reached the reader in full.
@@ -296,7 +293,7 @@ pub(crate) fn stream_child(
     ensure_chain_open().map_err(io::Error::other)?;
     let mut cmd = Command::new(spec.program);
     cmd.args(spec.args)
-        .stdin(Stdio::from(spec.stdin))
+        .stdin(crate::cmd::stdin_wait::child_stdin())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for &(key, value) in spec.env_overrides {

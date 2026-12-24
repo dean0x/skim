@@ -63,6 +63,8 @@ fn fixed_piece(text: String, cost: usize) -> Piece<'static> {
         prefix: String::new(),
         body: Body::Fixed(text.into()),
         cut_language: None,
+        head: None,
+        tail: None,
         count: cost,
         floor: cost,
     }

@@ -246,3 +246,113 @@ fn env_and_printenv_wait_for_late_data_and_mask_it() {
         assert!(!home.path().join("calls").exists());
     }
 }
+
+/// Commands that read piped text to its end, with the name of the tool.
+const FILTER_ROUTES: &[(&[&str], &str)] = &[
+    (&["pytest"], "pytest"),
+    (&["cargo", "test"], "cargo"),
+    (&["go", "test"], "go"),
+    (&["swift", "test"], "swift"),
+    (&["vitest", "run"], "vitest"),
+    (&["npm", "test"], "npm"),
+    (&["npm", "install"], "npm"),
+    (&["gh", "run", "watch"], "gh"),
+    (&["ruff", "format"], "ruff"),
+    (&["printenv"], "printenv"),
+    // Under the escape hatch only these read piped text. The other tools start
+    // at once with the stdin of the caller.
+    (&["pytest", "--passthrough"], "pytest"),
+    (&["cargo", "test", "--passthrough"], "cargo"),
+    (&["go", "test", "--passthrough"], "go"),
+    (&["swift", "test", "--passthrough"], "swift"),
+    (&["vitest", "run", "--passthrough"], "vitest"),
+    (&["printenv", "--passthrough"], "printenv"),
+];
+
+/// The tool ends with 7 if its stdin is not `/dev/null`, else with 3.
+const NULL_STDIN_STUB: &str = "#!/bin/sh\nprintf 'run\\n' >> calls\ntest /dev/null -ef /dev/fd/0 || exit 7\nprintf 'cause of the stop\\n' >&2\nexit 3\n";
+
+#[test]
+fn silent_socket_starts_the_tool_of_each_filter_route() {
+    // Each run waits for the window, so the routes run side by side.
+    thread::scope(|scope| {
+        for (args, tool) in FILTER_ROUTES {
+            scope.spawn(move || {
+                let home = tempfile::tempdir().unwrap();
+                common::write_stub_script(home.path(), tool, NULL_STDIN_STUB);
+                let (reader, _writer) = UnixStream::pair().unwrap();
+                let stdin = OwnedFd::from(reader);
+                let out = run(home.path(), args, stdin, common::RUN_TIMEOUT);
+                assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+                let calls = fs::read(home.path().join("calls")).unwrap();
+                assert_eq!(calls, b"run\n", "{args:?}: {out:?}");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(stderr.matches(NOTICE).count(), 1, "{args:?}: {out:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn socket_with_a_report_keeps_the_filter_role() {
+    let report = b"============ 2 passed in 0.01s ============\n";
+    let home = tempfile::tempdir().unwrap();
+    stub(home.path(), "pytest");
+    let (reader, mut writer) = UnixStream::pair().unwrap();
+    // The first part is there at the start. The end comes after the window.
+    let (first, rest) = report.split_at(20);
+    writer.write_all(first).unwrap();
+    let out = thread::scope(|scope| {
+        let command = scope.spawn(|| {
+            run(
+                home.path(),
+                &["pytest"],
+                OwnedFd::from(reader),
+                common::RUN_TIMEOUT,
+            )
+        });
+        thread::sleep(LATE);
+        writer.write_all(rest).unwrap();
+        drop(writer);
+        command.join().unwrap()
+    });
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("2 passed")
+            || String::from_utf8_lossy(&out.stdout).contains("pass: 2"),
+        "{out:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains(NOTICE),
+        "{out:?}"
+    );
+    assert!(!home.path().join("calls").exists());
+}
+
+#[test]
+fn slow_pipe_keeps_the_filter_role() {
+    for args in [&["pytest"][..], &["pytest", "--passthrough"]] {
+        let home = tempfile::tempdir().unwrap();
+        stub(home.path(), "pytest");
+        let (reader, mut writer) = io::pipe().unwrap();
+        let out = thread::scope(|scope| {
+            let command = scope.spawn(|| run(home.path(), args, reader, common::RUN_TIMEOUT));
+            thread::sleep(LATE);
+            writer
+                .write_all(b"============ 2 passed in 0.01s ============\n")
+                .unwrap();
+            drop(writer);
+            command.join().unwrap()
+        });
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("2 passed") || stdout.contains("pass: 2"),
+            "{args:?}: {out:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains(NOTICE),
+            "{out:?}"
+        );
+        assert!(!home.path().join("calls").exists(), "{args:?}: {out:?}");
+    }
+}

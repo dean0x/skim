@@ -8,9 +8,10 @@
 
 use std::process::ExitCode;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -163,8 +164,22 @@ fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
     // Use details.len() instead of summing severity buckets so entries with
     // unknown/unrecognised severity are still counted.
     let total = details.len();
+    // `--deny` makes a warning fail the run, and the summary does not show it.
+    let has_warnings = value
+        .get("warnings")
+        .and_then(|v| v.as_object())
+        .is_some_and(|kinds| !kinds.is_empty());
+    let reported = vulns.get("count").and_then(|v| v.as_u64());
+    const FIELDS: &[&str] = &[
+        "database",
+        "lockfile",
+        "settings",
+        "vulnerabilities",
+        "warnings",
+    ];
+    let complete = reported == Some(total as u64) && !has_warnings && knows_fields(&value, FIELDS);
 
-    Some(PkgResult::new(
+    let result = PkgResult::new(
         "cargo".to_string(),
         PkgOperation::Audit {
             critical,
@@ -175,7 +190,8 @@ fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
         },
         true,
         details,
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 /// Extract a single vulnerability entry from cargo audit JSON.

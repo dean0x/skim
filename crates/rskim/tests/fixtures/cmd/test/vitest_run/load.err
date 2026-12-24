@@ -1,0 +1,13 @@
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  t/load.test.js [ t/load.test.js ]
+Error: Cannot find module './nope.js' imported from /w/t/load.test.js
+ ❯ t/load.test.js:1:1
+      1| import "./nope.js";
+       | ^
+      2| import { it } from "vitest";
+      3| it("adds", () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

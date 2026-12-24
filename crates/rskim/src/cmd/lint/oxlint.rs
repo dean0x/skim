@@ -17,9 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "oxlint",
@@ -98,17 +99,14 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             .unwrap_or("")
             .to_string();
 
-        let messages = file_entry
-            .get("messages")
-            .and_then(|v| v.as_array())
-            .map(|a| a.as_slice())
-            .unwrap_or(&[]);
+        // An entry without a message list is another format, not a clean file.
+        let messages = file_entry.get("messages")?.as_array()?;
 
         for msg in messages {
             let rule_id = msg
                 .get("ruleId")
                 .and_then(|v| v.as_str())
-                .unwrap_or("(unknown)")
+                .unwrap_or(UNKNOWN_RULE)
                 .to_string();
             let message = msg
                 .get("message")
@@ -138,7 +136,11 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         }
     }
 
-    Some(group_issues("oxlint", issues))
+    let reads_all = arr
+        .iter()
+        .all(|file| knows_fields(file, super::eslint::FILE_FIELDS))
+        && has_error(&issues);
+    Some(group_report("oxlint", issues, reads_all))
 }
 
 /// Tier 2: regex on oxlint fancy (Rust-style) text output.
@@ -299,5 +301,11 @@ mod tests {
         assert!(result.is_some());
         let result = result.unwrap();
         assert_eq!(result.groups[0].locations[0], "src/my file.ts:5");
+    }
+
+    #[test]
+    fn a_list_of_another_shape_is_not_a_clean_result() {
+        let json = r#"[{"message":"m","code":"c","severity":"warning","filename":"a.ts"}]"#;
+        assert!(try_parse_json(json).is_none());
     }
 }

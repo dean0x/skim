@@ -1,8 +1,9 @@
 use std::process::ExitCode;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -96,12 +97,33 @@ fn try_parse_ls_json(stdout: &str) -> Option<PkgResult> {
         }
     }
 
-    Some(PkgResult::new(
+    // npm lists the problems of all levels at the top too, and the `error` field
+    // only repeats them.
+    let shows = |problem: &serde_json::Value| {
+        let text = problem.as_str();
+        text.is_some_and(|text| details.iter().any(|detail| detail.contains(text)))
+    };
+    let shows_each_problem = value
+        .get("problems")
+        .and_then(|v| v.as_array())
+        .is_none_or(|problems| problems.iter().all(shows));
+    let error_repeats_them = value
+        .get("error")
+        .is_none_or(|error| error.get("code").and_then(|v| v.as_str()) == Some("ELSPROBLEMS"));
+    let complete = shows_each_problem
+        && error_repeats_them
+        && knows_fields(
+            &value,
+            &["name", "version", "dependencies", "problems", "error"],
+        );
+
+    let result = PkgResult::new(
         "npm".to_string(),
         PkgOperation::List { total, flagged },
         true,
         details,
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 /// Tree-drawing characters `npm ls` draws its dependency tree with, in both

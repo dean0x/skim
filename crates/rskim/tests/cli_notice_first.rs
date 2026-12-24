@@ -349,15 +349,15 @@ fn expected_failure_puts_the_compressed_output_hint_first() {
 #[test]
 fn build_diagnostics_marker_comes_first() {
     let dir = TempDir::new().unwrap();
-    let tsc_stderr: String = (0..60)
+    let tsc_stdout: String = (0..60)
         .map(|i| {
             format!(
                 "src/api/client_{i}.ts({i},11): error TS2345: Argument of type 'string' is not \
-                 assignable to parameter of type 'number'.\n  The long related span of {i}.\n"
+                 assignable to parameter of type 'number'.\n"
             )
         })
         .collect();
-    common::make_stub(dir.path(), "tsc", "", &tsc_stderr, 2);
+    common::make_stub(dir.path(), "tsc", &tsc_stdout, "", 2);
     let path = common::stub_path(dir.path());
     let runs = run_both_ways(
         dir.path(),
@@ -422,6 +422,46 @@ fn vitest_failure_hint_comes_before_the_summary() {
     );
     assert_ne!(runs.code, Some(0));
     assert_line_first(&runs, "compressed output (exit");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_line_about_hidden_warnings_of_a_test_run_comes_before_the_summary() {
+    let (vitest, _, report) = common::vitest_run("pass");
+    let go: String = (0..9)
+        .map(|i| {
+            format!(
+                "{{\"Action\":\"output\",\"Package\":\"ex.com/a{i}\",\"Output\":\"ok  \\tex.com/a{i}\\t0.1s\\n\"}}\n\
+                 {{\"Action\":\"pass\",\"Package\":\"ex.com/a{i}\",\"Test\":\"TestA\"}}\n\
+                 {{\"Action\":\"pass\",\"Package\":\"ex.com/a{i}\",\"Elapsed\":0.1}}\n"
+            )
+        })
+        .collect();
+    let dir = TempDir::new().unwrap();
+    let path = common::stub_path(dir.path());
+    for (args, stdout, view) in [
+        (["vitest", "run"], &vitest, "pass: 1 fail: 0"),
+        (["go", "test"], &go, "pass: 9 fail: 0"),
+    ] {
+        let warning = "tool: warning: old\n";
+        if args[0] == "vitest" {
+            common::make_vitest_stub(dir.path(), stdout, warning, &report, 0);
+        } else {
+            common::make_stub(dir.path(), args[0], stdout, warning, 0);
+        }
+        let runs = run_both_ways(
+            dir.path(),
+            Call {
+                args: &args,
+                envs: &[("PATH", path.as_str())],
+                stdin: None,
+            },
+        );
+        assert_eq!(runs.code, Some(0), "{args:?}");
+        assert!(runs.stdout.starts_with(view), "{args:?}: {}", runs.stdout);
+        assert_notice_first(&runs);
+        assert_line_first(&runs, "1 warning not shown");
+    }
 }
 
 #[test]

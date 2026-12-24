@@ -30,6 +30,10 @@ use crate::runner::CommandRunner;
 /// Without `--json`, an option outside [`COMMIT_SELECTION_FLAGS`] serves git's
 /// own output: see [`only_selects_commits`].
 ///
+/// The short view has no commit bodies. If a listed commit has one, a class-1
+/// marker on stderr says so (#761). `--oneline` gets no marker, because the
+/// caller asked for subjects only. `--json` has its own marker.
+///
 /// Large-output degrade (ADR-002 / reliability-01 / #317): when `git log`
 /// output exceeds the 64 MiB pipe cap, this function emits the bytes read so
 /// far followed by an unconditional elision marker (ADR-011) rather than
@@ -60,7 +64,10 @@ pub(super) fn run_log(
     let (filtered_args, output_format) = extract_output_format(&stripped_args);
 
     let mut full_args: Vec<String> = global_flags.to_vec();
-    full_args.extend(["log".to_string(), injected_log_format(args).to_string()]);
+    full_args.extend([
+        "log".to_string(),
+        injected_log_format(args, output_format).to_string(),
+    ]);
     full_args.extend_from_slice(&filtered_args);
 
     let label = super::build_analytics_label("log", args, show_stats, rec.enabled);
@@ -71,7 +78,8 @@ pub(super) fn run_log(
     // stderr is a real problem worth surfacing.
     let runner = CommandRunner::new();
     let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
-    let (output, stdout_truncated) = runner.run_stdout_degrade("git", &arg_refs)?;
+    let (mut output, stdout_truncated) = runner.run_stdout_degrade("git", &arg_refs)?;
+    let marks = take_body_marks(&mut output.stdout);
 
     // Forward real git errors (non-zero exit when WE did not truncate stdout).
     // When stdout was truncated, the child exited via SIGPIPE (our doing) and
@@ -192,6 +200,11 @@ pub(super) fn run_log(
             (json, parse_tier)
         }
         OutputFormat::Text => {
+            // Before stdout: a harness can hide the end of a large output.
+            // A closed stderr must not stop the log, so its status is not used.
+            if let Some(marker) = crate::output::hidden_bodies_marker(marks.bodies, marks.commits) {
+                let _ = exec::write_line_to_stderr(&marker);
+            }
             let s = result.to_string();
             let tier_str: Option<&'static str> = if parse_tier.is_some_and(|t| t == "passthrough") {
                 // Already passthrough tier — skip guard, print as-is.
@@ -330,6 +343,13 @@ fn only_selects_commits(args: &[String]) -> bool {
 /// One line per commit: abbreviated hash, subject, relative date, author.
 const LOG_FORMAT_DEFAULT: &str = "--format=%h %s (%cr) <%an>";
 
+/// [`LOG_FORMAT_DEFAULT`] with the first two columns of the body between NULs.
+///
+/// [`take_body_marks`] reads and removes this mark. Two columns are the least
+/// that git can give. The full body would use up the capture limit, and the log
+/// would then show fewer commits.
+const LOG_FORMAT_BODY_MARK: &str = "--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00";
+
 /// `--format` injected when the user asked for `--oneline`.
 ///
 /// `git log --oneline` is `--pretty=oneline --abbrev-commit`, i.e. the
@@ -366,12 +386,44 @@ fn is_oneline_flag(arg: &str) -> bool {
 /// This is deliberately not a second `git log` invocation (the `raw_override`
 /// treatment `git status` gets): `git log` is unbounded by history, so a second
 /// invocation can be arbitrarily expensive.
-fn injected_log_format(args: &[String]) -> &'static str {
+fn injected_log_format(args: &[String], output_format: OutputFormat) -> &'static str {
     if args.iter().any(|a| is_oneline_flag(a.as_str())) {
         LOG_FORMAT_ONELINE
+    } else if output_format == OutputFormat::Text {
+        LOG_FORMAT_BODY_MARK
     } else {
         LOG_FORMAT_DEFAULT
     }
+}
+
+/// The commits that [`take_body_marks`] found, and those with a body.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BodyMarks {
+    commits: usize,
+    bodies: usize,
+}
+
+/// Remove the marks of [`LOG_FORMAT_BODY_MARK`] and count the commits with a body.
+///
+/// A commit message has no NUL, so each second part of the text is a mark. All
+/// other text stays as git wrote it, also a line that git adds between two
+/// commits (`log.showSignature`).
+fn take_body_marks(stdout: &mut String) -> BodyMarks {
+    let mut marks = BodyMarks::default();
+    if !stdout.contains('\0') {
+        return marks;
+    }
+    let mut kept = String::with_capacity(stdout.len());
+    for (idx, part) in stdout.split('\0').enumerate() {
+        if idx % 2 == 0 {
+            kept.push_str(part);
+        } else {
+            marks.commits += 1;
+            marks.bodies += usize::from(!part.trim().is_empty());
+        }
+    }
+    *stdout = kept;
+    marks
 }
 
 /// Return `true` when `line` matches the `%h`-format commit-header shape:
@@ -524,13 +576,52 @@ mod tests {
     #[test]
     fn injected_log_format_honours_oneline_density() {
         let args = vec!["--oneline".to_string(), "-6".to_string()];
-        assert_eq!(injected_log_format(&args), LOG_FORMAT_ONELINE);
+        for output in [OutputFormat::Text, OutputFormat::Json] {
+            assert_eq!(injected_log_format(&args, output), LOG_FORMAT_ONELINE);
+        }
     }
 
     #[test]
     fn injected_log_format_defaults_when_oneline_absent() {
         let args = vec!["-6".to_string()];
-        assert_eq!(injected_log_format(&args), LOG_FORMAT_DEFAULT);
+        assert_eq!(
+            injected_log_format(&args, OutputFormat::Json),
+            LOG_FORMAT_DEFAULT
+        );
+        assert_eq!(
+            injected_log_format(&args, OutputFormat::Text),
+            LOG_FORMAT_BODY_MARK
+        );
+        assert!(LOG_FORMAT_BODY_MARK.starts_with(LOG_FORMAT_DEFAULT));
+    }
+
+    #[test]
+    fn body_marks_are_counted_and_removed() {
+        // The second commit has a line that git prints for `log.showSignature`.
+        let mut stdout = "a1 cut (1 day ago) <T>\0..\n\n\0\n\
+                          Good signature\r\n\
+                          b2 short (1 day ago) <T>\0a\nb\n\0\n\
+                          c3 none (1 day ago) <T>\0  \0\n\
+                          d4 one (1 day ago) <T>\0x\n \0\n"
+            .to_string();
+        let marks = BodyMarks {
+            commits: 4,
+            bodies: 3,
+        };
+        assert_eq!(take_body_marks(&mut stdout), marks);
+        assert_eq!(
+            stdout,
+            "a1 cut (1 day ago) <T>\nGood signature\r\nb2 short (1 day ago) <T>\n\
+             c3 none (1 day ago) <T>\nd4 one (1 day ago) <T>\n"
+        );
+    }
+
+    #[test]
+    fn text_without_body_marks_stays_as_it_is() {
+        let text = "a1 subject\r\nno newline at the end";
+        let mut stdout = text.to_string();
+        assert_eq!(take_body_marks(&mut stdout), BodyMarks::default());
+        assert_eq!(stdout, text);
     }
 
     /// Pin the density claim itself, not just the string: `git log --oneline`
@@ -568,7 +659,7 @@ mod tests {
             .collect();
         assert_eq!(stripped, vec!["-6"], "--oneline is stripped from argv");
         assert_eq!(
-            injected_log_format(&args),
+            injected_log_format(&args, OutputFormat::Text),
             LOG_FORMAT_ONELINE,
             "and the format it asked for is what replaces it"
         );

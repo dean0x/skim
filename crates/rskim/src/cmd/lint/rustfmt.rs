@@ -19,7 +19,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -59,6 +59,11 @@ pub(crate) fn run(
 /// Three-tier parse function for rustfmt check output.
 fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let combined = combine_stdout_stderr(output);
+
+    // A file that does not parse has no diff, so the count of diffs hides it.
+    if combined.lines().any(|line| line.starts_with("error")) {
+        return ParseResult::Passthrough(combined.into_owned());
+    }
 
     if let Some(result) = try_parse_structured(&combined) {
         return ParseResult::Full(result);
@@ -107,6 +112,7 @@ fn try_parse_structured(text: &str) -> Option<LintResult> {
     }
 
     let mut issues: Vec<LintIssue> = Vec::new();
+    let mut knows_each_line = true;
 
     for line in text.lines() {
         if let Some(caps) = RE_RUSTFMT_DIFF_HEADER.captures(line) {
@@ -121,10 +127,13 @@ fn try_parse_structured(text: &str) -> Option<LintResult> {
                 message: format!("formatting difference at line {line_num}"),
                 severity: LintSeverity::Warning,
             });
+        } else {
+            // A line of the diff.
+            knows_each_line &= line.is_empty() || line.starts_with([' ', '+', '-']);
         }
     }
 
-    Some(group_issues("rustfmt", issues))
+    Some(group_report("rustfmt", issues, knows_each_line))
 }
 
 // ============================================================================
@@ -290,5 +299,18 @@ mod tests {
             "Expected Degraded parse result, got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_gives_the_own_text() {
+        // Recorded from rustfmt: a diff for one file, a parse error for the next.
+        let output = CommandOutput {
+            stdout: "Diff in /a/a.rs:1:\n-fn  main(){}\n+fn main() {}\n".to_string(),
+            stderr: "error: this file contains an unclosed delimiter\n --> /a/b.rs:1:9\n"
+                .to_string(),
+            exit_code: Some(1),
+            duration: std::time::Duration::ZERO,
+        };
+        assert!(parse_check_impl(&output).is_passthrough());
     }
 }

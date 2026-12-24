@@ -1,0 +1,11 @@
+
+ RUN  v4.1.12 /w
+
+ ❯ t/diff.test.js (1 test | 1 failed) 5ms
+   × maps a user 4ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  08:48:44
+   Duration  115ms (transform 13ms, setup 0ms, import 19ms, tests 5ms, environment 0ms)
+

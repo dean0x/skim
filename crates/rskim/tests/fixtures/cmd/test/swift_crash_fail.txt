@@ -1,0 +1,24 @@
+[0/1] Planning build
+error: Exited with unexpected signal code 5
+Test Suite 'All tests' started at 2026-12-24 05:26:07.094.
+Test Suite 'LibPackageTests.xctest' started at 2026-12-24 05:26:07.095.
+Test Suite 'ATests' started at 2026-12-24 05:26:07.095.
+Test Case '-[LibTests.ATests testA1]' started.
+Test Case '-[LibTests.ATests testA1]' passed (0.001 seconds).
+Test Case '-[LibTests.ATests testA2]' started.
+/path/to/Lib/Tests/LibTests/A.swift:3: -[LibTests.ATests testA2] : Test skipped - no
+Test Case '-[LibTests.ATests testA2]' skipped (0.001 seconds).
+Test Suite 'ATests' passed at 2026-12-24 05:26:07.097.
+	 Executed 2 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'BTests' started at 2026-12-24 05:26:07.097.
+Test Case '-[LibTests.BTests testB1]' started.
+LibTests/A.swift:6: Fatal error: boom
+◇ Test run started.
+↳ Testing Library Version: 1501
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Test good() started.
+◇ Test bad() started.
+✔ Test good() passed after 0.001 seconds.
+✘ Test bad() recorded an issue at C.swift:4:75: Expectation failed: 1 == 2
+✘ Test bad() failed after 0.001 seconds with 1 issue.
+✘ Test run with 2 tests in 0 suites failed after 0.001 seconds with 1 issue.

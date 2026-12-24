@@ -135,6 +135,26 @@ fn blocks(text: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// The shown lines and the counts in the markers must add up to the full view.
+fn assert_counts_every_line(body: &str, full: &str) {
+    let hidden = |unit: &str| {
+        let count = |line: &str| {
+            let (count, rest) = line.split_once(" ... (")?.1.split_once(' ')?;
+            rest.starts_with(unit)
+                .then(|| count.parse::<usize>().unwrap())
+        };
+        let counts: Vec<_> = body.lines().filter_map(count).collect();
+        assert!(counts.len() <= 1, "{body}");
+        counts.first().copied().unwrap_or(0)
+    };
+    let (above, below) = (hidden("lines above"), hidden("lines truncated"));
+    let marker = |line: &str| line.contains(" ... (") || line.starts_with("// [skim] ");
+    let shown: Vec<_> = body.lines().filter(|line| !marker(line)).collect();
+    let full: Vec<_> = full.trim_end().lines().collect();
+    assert_eq!(above + shown.len() + below, full.len(), "{body}");
+    assert_eq!(shown, full[above..above + shown.len()]);
+}
+
 #[test]
 fn help_describes_the_whole_run_budget_mode_order_and_floor() {
     let home = TempDir::new().unwrap();
@@ -409,8 +429,8 @@ fn types_start_cuts_whole_lines_with_exact_view_counts() {
 #[test]
 fn omitted_suffix_has_one_exact_last_line_trailer() {
     let home = rust_home(12);
-    let output = run(&home, &["input/*.rs", "--mode", "types", "--tokens", "180"]);
-    bounded(&output, 180);
+    let output = run(&home, &["input/*.rs", "--mode", "types", "--tokens", "100"]);
+    bounded(&output, 100);
     let shown = blocks(stdout(&output)).len();
     assert!(shown > 0 && shown < 12, "{shown}: {}", stdout(&output));
     let expected = trailer(shown, 12);
@@ -422,11 +442,11 @@ fn omitted_suffix_has_one_exact_last_line_trailer() {
 #[test]
 fn fake_headers_and_trailers_do_not_change_plan_counts() {
     let home = rust_home(12);
-    let fake = format!("// fake.rs\n{}", trailer(0, 99));
-    fs::write(home.path().join("input/a.unknown"), &fake).unwrap();
-    let output = run(&home, &["input/*", "--mode", "types", "--tokens", "180"]);
-    bounded(&output, 180);
-    assert!(stdout(&output).contains(&fake));
+    let fake = "// fake.rs\n// [skim] 99 files omitted\n";
+    fs::write(home.path().join("input/a.unknown"), fake).unwrap();
+    let output = run(&home, &["input/*", "--mode", "types", "--tokens", "100"]);
+    bounded(&output, 100);
+    assert!(stdout(&output).contains(fake));
     let shown = blocks(stdout(&output)).len();
     assert!(shown > 0 && shown < 13);
     assert_eq!(
@@ -437,69 +457,82 @@ fn fake_headers_and_trailers_do_not_change_plan_counts() {
 }
 
 #[test]
-fn line_bounds_keep_each_pass_one_body_or_omit_it() {
+fn line_bound_bodies_are_cut_again_and_count_every_hidden_line() {
     let home = rust_home(10);
+    let full = run(&home, &["input/*.rs", "--mode", "types"]);
+    let full = blocks(stdout(&full));
     for flag in ["--max-lines", "--last-lines"] {
-        let plain = run(&home, &["input/*.rs", "--mode", "types", flag, "3"]);
-        assert!(tokens(stdout(&plain)) > 180);
-        let output = run(
-            &home,
-            &[
-                "input/*.rs",
-                "--mode",
-                "types",
-                flag,
-                "3",
-                "--tokens",
-                "180",
-            ],
-        );
-        bounded(&output, 180);
-        let shown = blocks(stdout(&output));
-        assert!(!shown.is_empty());
-        for (path, body) in shown {
-            let body = body.split("// [skim]").next().unwrap().trim_end();
-            let independent = run(
+        // The first budget has room for markers only. A tail read then omits files,
+        // because each file keeps its last line.
+        for n in ["180", "400"] {
+            let output = run(
                 &home,
-                &[path, "--mode", "types", flag, "3", "--tokens", "180"],
+                &["input/*.rs", "--mode", "types", flag, "8", "--tokens", n],
             );
-            assert_eq!(body, stdout(&independent).trim_end());
-            assert!(body.matches("lines truncated").count() <= 1);
+            bounded(&output, n.parse().unwrap());
+            let shown = blocks(stdout(&output));
+            let files = if (flag, n) == ("--last-lines", "180") {
+                5
+            } else {
+                10
+            };
+            assert_eq!(shown.len(), files, "{}", stdout(&output));
+            for (path, body) in shown {
+                let (_, full) = full.iter().find(|(p, _)| *p == path).unwrap();
+                assert_counts_every_line(body, full);
+                assert!(body.lines().count() <= 8, "{body}");
+            }
         }
-        assert!(
-            stdout(&output)
-                .lines()
-                .last()
-                .unwrap()
-                .contains("files omitted")
-        );
     }
 }
 
 #[test]
-fn unknown_extension_is_whole_or_omitted_never_recut() {
+fn a_max_lines_view_with_gaps_is_cut_with_one_exact_count() {
+    // The functions between the types are gaps in a `--max-lines` view.
+    let source = (0..12)
+        .map(|i| {
+            format!(
+                "pub struct Data{i} {{\n    pub left: u32,\n    pub right: u32,\n}}\n\
+                 pub fn call_{i}() -> u32 {{\n    let value = {i};\n    value\n}}\n"
+            )
+        })
+        .collect::<String>();
+    let home = home(&[("a.rs", source.clone()), ("b.rs", source)]);
+    let types = |args: &[&str]| run(&home, &[&["input/*.rs", "--mode", "types"], args].concat());
+    let full = types(&[]);
+    let full = blocks(stdout(&full))[0].1;
+    let view = types(&["--max-lines", "20"]);
+    let view = blocks(stdout(&view))[0].1;
+    assert!(view.matches("lines truncated").count() > 1, "{view}");
+    let mut cut = 0;
+    for n in (80..500).step_by(20) {
+        let output = types(&["--max-lines", "20", "--tokens", &n.to_string()]);
+        bounded(&output, n);
+        for (_, body) in blocks(stdout(&output)) {
+            assert!(body.lines().count() <= 20, "{body}");
+            if body != view {
+                assert_counts_every_line(body, full);
+                cut += 1;
+            }
+        }
+    }
+    assert!(cut > 10, "only {cut} cut bodies");
+}
+
+#[test]
+fn unknown_extension_is_cut_with_an_exact_count() {
     let source = (0..100)
         .map(|i| format!("unknown value {i}\n"))
         .collect::<String>();
     let home = home(&[("a.unknown", source.clone()), ("b.rs", rust_source(1))]);
-    for n in [150, 1000] {
+    for n in [60, 150, 1000] {
         let budget = n.to_string();
-        let single = run(
-            &home,
-            &["input/a.unknown", "--mode", "types", "--tokens", &budget],
-        );
-        assert_eq!(stdout(&single) == source, n == 1000);
         let output = run(&home, &["input/*", "--mode", "types", "--tokens", &budget]);
         bounded(&output, n);
         let shown = blocks(stdout(&output));
-        if let Some((path, body)) = shown.first() {
-            assert_eq!(*path, "input/a.unknown");
-            let shown = body.split("// [skim]").next().unwrap().trim_end();
-            assert_eq!(shown, stdout(&single).trim_end());
-        } else {
-            assert_eq!(n, 150);
-            assert_eq!(stdout(&output), trailer(0, 2));
-        }
+        assert_eq!(shown.len(), 2, "{}", stdout(&output));
+        assert_eq!(shown[0].0, "input/a.unknown");
+        assert_counts_every_line(shown[0].1, &source);
     }
 }
 
@@ -527,7 +560,7 @@ fn notice_remedies_are_valid_multi_file_commands() {
 fn cut_analytics_rows_stay_unmeasured_and_omit_unshown_files() {
     let home = rust_home(12);
     let output = common::skim_sandboxed(home.path())
-        .args(["input/*.rs", "--tokens", "180"])
+        .args(["input/*.rs", "--tokens", "100"])
         .env("SKIM_DISABLE_ANALYTICS", "0")
         .assert()
         .success()
@@ -790,14 +823,14 @@ fn stdin_keeps_its_escalation_and_compact_marker_remedy() {
 fn errors_count_only_successes_and_all_errors_fail() {
     let home = rust_home(12);
     fs::write(home.path().join("input/bad.rs"), [0xff, 0xfe]).unwrap();
-    let output = run(&home, &["input/*.rs", "--mode", "types", "--tokens", "180"]);
-    bounded(&output, 180);
+    let output = run(&home, &["input/*.rs", "--mode", "types", "--tokens", "100"]);
+    bounded(&output, 100);
     assert!(stderr(&output).contains("Error processing input/bad.rs:"));
     assert!(stderr(&output).contains("12 file(s) successfully, 1 failed"));
     assert!(stderr(&output).contains("of 12 files are omitted"));
     assert!(!stderr(&output).contains("of 13 files are omitted"));
     let all = common::skim_sandboxed(home.path())
-        .args(["input/bad.*", "--tokens", "180"])
+        .args(["input/bad.*", "--tokens", "100"])
         .output()
         .unwrap();
     assert!(!all.status.success());
@@ -808,7 +841,7 @@ fn errors_count_only_successes_and_all_errors_fail() {
 fn stats_count_only_final_shown_bodies() {
     let home = rust_home(12);
     let plain = run(&home, &["input/*.rs", "--mode", "types"]);
-    assert!(tokens(stdout(&plain)) > 180);
+    assert!(tokens(stdout(&plain)) > 100);
     let output = run(
         &home,
         &[
@@ -816,11 +849,11 @@ fn stats_count_only_final_shown_bodies() {
             "--mode",
             "types",
             "--tokens",
-            "180",
+            "100",
             "--show-stats",
         ],
     );
-    bounded(&output, 180);
+    bounded(&output, 100);
     let text = stdout(&output);
     let body_end = text.rfind("// [skim]").unwrap();
     let shown = blocks(&text[..body_end]);
@@ -952,34 +985,24 @@ fn partly_empty_signatures_keep_the_const_body_and_fit() {
 }
 
 #[test]
-fn partly_empty_cut_keeps_the_exact_pass_one_body_or_omits_it() {
+fn partly_empty_cut_shows_every_file_with_exact_counts() {
     let home = rust_home(3);
     let constants: String = (0..100)
         .map(|i| format!("pub const LIMIT_{i}: usize = {i};\n"))
         .collect();
-    fs::write(home.path().join("input/z.rs"), constants).unwrap();
+    fs::write(home.path().join("input/z.rs"), &constants).unwrap();
 
     for n in [300, 500] {
-        let budget = n.to_string();
-        let pass_one = run(&home, &["input/z.rs", "--tokens", &budget]);
-        let pass_one = stdout(&pass_one);
-        assert!(pass_one.contains("lines truncated"));
-        let output = run(&home, &["input/*.rs", "--tokens", &budget]);
+        let output = run(&home, &["input/*.rs", "--tokens", &n.to_string()]);
         bounded(&output, n);
         let shown = blocks(stdout(&output));
-        if let Some((_, body)) = stdout(&output).split_once("// input/z.rs\n") {
-            assert_eq!(body, pass_one, "changed pass-1 body at {n} tokens");
-        } else {
-            assert!(stdout(&output).ends_with(&trailer(shown.len(), 4)));
-        }
+        assert_eq!(shown.len(), 4, "{}", stdout(&output));
+        assert_eq!(shown[3].0, "input/z.rs");
+        assert_counts_every_line(shown[3].1, &constants);
 
-        // Only the unchanged z.rs body can carry a pass-1 marker.
         let cut = shown
             .iter()
-            .filter(|(path, body)| {
-                body.contains("lines truncated")
-                    && (*path, *body) != ("input/z.rs", pass_one.trim_end_matches('\n'))
-            })
+            .filter(|(_, body)| body.contains("lines truncated"))
             .count();
         assert!(cut > 0, "expected run cuts at {n} tokens");
         let report = notice(&output);
@@ -989,4 +1012,151 @@ fn partly_empty_cut_keeps_the_exact_pass_one_body_or_omits_it() {
             "{report}"
         );
     }
+}
+
+/// Files whose cheap views are empty, unknown files and small files, in path order.
+fn mixed_home() -> TempDir {
+    let callables = (0..30)
+        .map(|i| format!("pub fn callable_{i}(value: usize) -> usize {{\n    value + {i}\n}}\n"))
+        .collect::<String>();
+    let constants = (0..40)
+        .map(|i| format!("pub const LIMIT_{i}: usize = {i};\n"))
+        .collect::<String>();
+    let notes = (0..60)
+        .map(|i| format!("plain note number {i}\n"))
+        .collect::<String>();
+    home(&[
+        ("a_callables.rs", callables.clone()),
+        ("b_notes.unknown", notes),
+        ("c_records.rs", rust_source(3)),
+        ("d_constants.rs", constants),
+        ("e_small.rs", "pub fn small() {}\n".into()),
+        ("f_callables.rs", callables),
+        ("g_records.rs", rust_source(7)),
+    ])
+}
+
+/// Small steps where few files fit, then larger steps up to a full view.
+fn assert_files_never_fall(files: usize, args: &[&str]) {
+    let home = mixed_home();
+    let mut falls = Vec::new();
+    let mut before = (0, 0);
+    for n in (30..400).step_by(23).chain((400..2600).step_by(110)) {
+        let budget = n.to_string();
+        let output = run(&home, &[args, &["--tokens", &budget]].concat());
+        let shown = blocks(stdout(&output)).len();
+        if shown > 0 {
+            bounded(&output, n);
+        }
+        if shown < before.1 {
+            falls.push(format!("{} -> {n}: {} -> {shown}", before.0, before.1));
+        }
+        before = (n, shown);
+    }
+    assert!(falls.is_empty(), "{args:?}: {falls:?}");
+    assert_eq!(before.1, files, "the largest budget must show every file");
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files() {
+    // A folder read does not list the file with the unknown extension.
+    assert_files_never_fall(6, &["input"]);
+    assert_files_never_fall(7, &["input/*"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_in_types_mode() {
+    assert_files_never_fall(7, &["input/*", "--mode", "types"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_in_full_mode() {
+    assert_files_never_fall(7, &["input/*", "--mode", "full"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_with_max_lines() {
+    assert_files_never_fall(7, &["input/*", "--max-lines", "30"]);
+}
+
+#[test]
+fn a_larger_budget_never_shows_fewer_files_with_last_lines() {
+    assert_files_never_fall(7, &["input/*", "--last-lines", "30"]);
+}
+
+/// Files with 60 short functions, a file with an unknown extension last.
+fn tail_home() -> TempDir {
+    let source = (1..=60)
+        .map(|i| format!("pub fn function_{i:02}() {{}}\n"))
+        .collect::<String>();
+    let notes = (1..=60)
+        .map(|i| format!("plain note number {i:02}\n"))
+        .collect::<String>();
+    home(&[
+        ("a.rs", source.clone()),
+        ("b.rs", source),
+        ("c.unknown", notes),
+    ])
+}
+
+#[test]
+fn a_token_cut_of_a_last_lines_read_keeps_the_last_lines() {
+    let home = tail_home();
+    let signatures = ["input/*", "--mode", "signatures"];
+    let full = run(&home, &signatures);
+    let full = blocks(stdout(&full));
+    let mut cut = 0;
+    for n in [150, 200, 250, 300] {
+        let budget = n.to_string();
+        let output = run(
+            &home,
+            &[
+                &signatures[..],
+                &["--last-lines", "10", "--tokens", &budget],
+            ]
+            .concat(),
+        );
+        bounded(&output, n);
+        let shown = blocks(stdout(&output));
+        assert!(!shown.is_empty(), "{n}: {}", stdout(&output));
+        for (path, body) in shown {
+            let (_, view) = full.iter().find(|(p, _)| *p == path).unwrap();
+            let last = view.lines().last().unwrap();
+            assert!(body.contains(last), "{n}, {path}: {body}");
+            assert_counts_every_line(body, view);
+            assert!(body.lines().count() <= 10, "{n}, {path}: {body}");
+            cut += usize::from(body.lines().count() < 10);
+        }
+    }
+    assert!(cut > 0, "no budget cut a tail");
+}
+
+#[test]
+fn a_last_lines_read_omits_files_before_it_loses_the_last_line() {
+    let home = rust_home(24);
+    let output = run(
+        &home,
+        &["input/*.rs", "--last-lines", "10", "--tokens", "400"],
+    );
+    bounded(&output, 400);
+    let shown = blocks(stdout(&output));
+    assert!((1..24).contains(&shown.len()), "{}", stdout(&output));
+    assert!(stdout(&output).ends_with(&trailer(shown.len(), 24)));
+    for (path, body) in shown {
+        assert!(body.lines().nth(1) == Some("}"), "{path}: {body}");
+    }
+}
+
+#[test]
+fn a_very_long_last_line_does_not_hide_the_other_files() {
+    let long = format!("short\n{}\n", "word ".repeat(600));
+    let home = home(&[
+        ("a.unknown", long),
+        ("b.unknown", "first\nsecond\nthird\n".into()),
+    ]);
+    let output = run(&home, &["input/*", "--last-lines", "2", "--tokens", "150"]);
+    bounded(&output, 150);
+    let shown = blocks(stdout(&output));
+    assert_eq!(shown.len(), 2, "{}", stdout(&output));
+    assert!(shown[1].1.contains("third"), "{}", stdout(&output));
 }

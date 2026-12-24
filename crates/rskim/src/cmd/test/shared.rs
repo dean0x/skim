@@ -17,29 +17,19 @@ use std::time::Instant;
 
 use regex::Regex;
 
+use crate::cmd::execution::{
+    ExitSource, OutputFormat, emit_hidden_warnings_if_due, emit_signal_notice_if_due,
+    exit_code_from_status, is_npm_header, raw_unless_failure_is_shown,
+};
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
+
+use super::report_file::{ReportFile, ReportToFile};
 
 // ============================================================================
 // Shared run_test_runner pipeline
 // ============================================================================
-
-/// Source of the exit code for a test-runner invocation.
-///
-/// Replaces `Option<Option<i32>>` to make each case unambiguous in debug output
-/// and match arms:
-/// - [`ExitSource::Stdin`] — output came from piped stdin; no process exit code.
-/// - [`ExitSource::Process`]`(Some(n))` — process exited normally with code `n`.
-/// - [`ExitSource::Process`]`(None)` — process was killed by a signal (no numeric
-///   code).
-#[derive(Debug, Clone, Copy)]
-pub(super) enum ExitSource {
-    /// No process was spawned — output arrived from stdin.
-    Stdin,
-    /// A process was spawned. `Some(n)` = exited with code `n`; `None` = signal-killed.
-    Process(Option<i32>),
-}
 
 /// Argument-preparation strategy for a test runner command.
 ///
@@ -73,6 +63,8 @@ where
 pub(super) struct TestRunnerConfig<'a> {
     /// The binary name to invoke (e.g. `"vitest"`, `"swift"`, `"dotnet"`).
     pub program: &'a str,
+    /// The form of the tool's text (jest and vitest share one).
+    pub kind: TestKind,
     /// Human-readable install hint emitted in the error when the binary is not
     /// found (e.g. `"Install vitest locally (npm install -D vitest)"`).
     pub install_hint: &'a str,
@@ -82,6 +74,9 @@ pub(super) struct TestRunnerConfig<'a> {
     /// Extra environment variables to set when spawning the process. Pass `&[]`
     /// if none are needed.
     pub env_overrides: &'a [(&'a str, &'a str)],
+    /// Set for a tool that writes its JSON report to a file for skim. `None` if the
+    /// tool prints its report, or if the user chose where it goes.
+    pub report_to_file: Option<ReportToFile>,
 }
 
 /// Orchestrate the full test-runner pipeline.
@@ -91,10 +86,16 @@ pub(super) struct TestRunnerConfig<'a> {
 ///    returns immediately.
 /// 2. Stdin — if the caller has piped stdin (`try_read_stdin`), use that as
 ///    the raw output.
-/// 3. Spawn — otherwise, spawn the process via `spawn_runner`.
-/// 4. Parse — call `parse_fn` on the raw output string.
+/// 3. Spawn — otherwise, spawn the process via `spawn_runner`. With
+///    `report_to_file`, read the report from its file.
+/// 4. Parse — use the result of the report file, else call `parse_fn` on the raw
+///    output string.
 /// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
-///    call [`emit_failure_context`] when failures are present.
+///    call [`emit_failure_context`] when failures are present, except for JSON
+///    that only skim asked for and that the summary replaces. A report in a file
+///    never shows, and no line about that file. The stderr of a failed process
+///    goes to stderr, after the body. For a process that passed, one line before
+///    the summary counts the warnings of its stderr.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -112,12 +113,8 @@ pub(super) struct TestRunnerConfig<'a> {
 ///
 /// # Exit-code semantics
 ///
-/// A non-zero or missing (signal-killed) exit code from the spawned process is
-/// treated as a failure even when the parser reports zero failed tests. This
-/// prevents skim from returning `SUCCESS` when the runner is terminated
-/// abnormally (e.g. OOM kill, timeout, compilation error before any test runs).
-/// The stdin path has no process exit code and therefore does not apply this
-/// override.
+/// The exit code of a spawned process is the exit code of skim, whatever the
+/// parser counts. Piped text has none, so [`piped_text_failed`] decides.
 pub(super) fn run_test_runner<F, G>(
     config: &TestRunnerConfig<'_>,
     args: &[String],
@@ -132,44 +129,68 @@ where
 {
     // Passthrough mode: bypass compression, run the raw command and forward output.
     if crate::cmd::is_passthrough_mode() {
-        return run_passthrough(args, arg_prep.passthrough, |arg_refs| {
-            spawn_runner_raw(config, arg_refs)
-        });
+        let piped = try_read_stdin(args)?;
+        return run_passthrough(
+            config.program,
+            args,
+            piped,
+            arg_prep.passthrough,
+            |arg_refs| spawn_runner_raw(config, arg_refs),
+        );
     }
 
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
-    let (raw_output, exit_source) = if let Some(stdin_content) = try_read_stdin(args)? {
-        (stdin_content, ExitSource::Stdin)
+    let mut skim_added_a_flag = false;
+    let mut report = None;
+    let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
+        (text, String::new(), ExitSource::Stdin)
     } else {
-        let prepared = (arg_prep.normal)(args);
-        let (text, code) = spawn_runner(config, &prepared)?;
-        (text, ExitSource::Process(code))
+        let mut prepared = (arg_prep.normal)(args);
+        let report_file = config.report_to_file.and_then(ReportFile::create);
+        prepared.extend(report_file.iter().flat_map(ReportFile::flags));
+        skim_added_a_flag = prepared.len() > (arg_prep.passthrough)(args).len();
+        let mut output = spawn_runner(config, &prepared)?;
+        if let Some(file) = report_file {
+            let read = file.take(&output.stdout);
+            output.stdout = read.stdout;
+            report = read.report;
+        }
+        let source = ExitSource::Process(output.exit_code);
+        (text_to_parse(&output), output.stderr, source)
     };
+    emit_signal_notice_if_due(true, config.program, exit_source);
 
-    let result = parse_fn(&raw_output);
+    let parsed = match report {
+        Some(summary) => ParseResult::Full(summary),
+        // A short text is in the failure context as a whole.
+        None => parse_fn(&raw_output).map(|summary| {
+            let proof = summary.is_complete() || context_shows_the_rest(&raw_output, |_| false);
+            summary.complete_if(proof)
+        }),
+    };
+    let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
+    let code = exit_source.code(failed);
+    let result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
 
     // Track the effective analytics tier; may be overridden to "passthrough"
     // if the net-savings guard fires on the Full/Degraded arm.
     let mut effective_tier = result.tier_name();
 
-    let exit_code = match &result {
+    match &result {
         ParseResult::Full(test_result) | ParseResult::Degraded(test_result, _) => {
-            let stderr = io::stderr();
-            let mut handle = stderr.lock();
-            let _ = result.emit_markers(&mut handle);
+            let _ = result.emit_markers(&mut io::stderr().lock());
 
-            let ec = resolve_exit_code(test_result.summary.fail, exit_source);
-            let failed = ec != ExitCode::SUCCESS;
             // The hint goes before the summary and the failure context, so a
             // harness that shows only the start of a large output still shows it.
             if failed {
-                emit_failure_hint(exit_code_byte(exit_source) as i32);
+                emit_failure_hint(code.into());
             }
 
             // Net-savings guard (Cluster C / #317):
-            // "raw" baseline = raw_output (combined stdout+stderr, ANSI-stripped).
+            // "raw" baseline = raw_output (stdout+stderr, ANSI-stripped). The stderr
+            // of a failed run follows both views, so it is in neither side.
             // Exempt: already-passthrough tier (handled in the arm below).
             // Preserve emit_failure_context — it writes to stdout AFTER the
             // main result, and reads from raw_output (not the compressed string),
@@ -178,6 +199,14 @@ where
             let decision = crate::cmd::execution::savings_decision(&raw_output, &compressed_str);
             match decision {
                 crate::cmd::execution::SavingsDecision::Keep => {
+                    if !failed {
+                        emit_hidden_warnings_if_due(
+                            config.program,
+                            OutputFormat::Text,
+                            &crate::output::strip_ansi_cow(&stderr),
+                            &compressed_str,
+                        );
+                    }
                     if crate::cmd::execution::write_line_to_stdout(&compressed_str)?
                         == crate::cmd::execution::StdoutStatus::PipeClosed
                     {
@@ -195,39 +224,24 @@ where
                 }
             }
 
+            // The user did not ask for the JSON, and the summary has its failures.
+            let only_json = skim_added_a_flag && test_result.replaces_reports;
             if failed
+                && !only_json
                 && emit_failure_context(&raw_output)?
                     == crate::cmd::execution::StdoutStatus::PipeClosed
             {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
-            ec
         }
         ParseResult::Passthrough(raw) => {
-            // Passthrough: the parser could not structurally parse the output —
-            // emit verbatim raw.  The exit code must reflect the REAL process
-            // exit, not a hardcoded FAILURE.  A PASSING suite that skim merely
-            // could not parse should still exit 0 so downstream tooling (CI,
-            // scripts) sees the correct result.
-            //
-            // resolve_exit_code(0, exit_source) means:
-            //   - 0 parser failures (we have no structural data to say otherwise)
-            //   - defer entirely to the process exit: 0 → SUCCESS, non-zero/signal → FAILURE
-            // This matches the Full/Degraded arm's semantics when fail_count == 0.
-            //
-            // Known trade-off: a runner that FAILS but exits 0 AND produces unparseable
-            // output will be reported as SUCCESS via this arm.  This is intentional:
-            // the alternative (hardcoding FAILURE here) broke CI on PASSING suites that
-            // skim could not structurally parse — a far more common case.  A misbehaving
-            // runner that lies about its exit code is outside skim's control; the raw
-            // output is forwarded verbatim so the agent can inspect it directly.
-            if crate::cmd::execution::write_line_to_stdout(raw)?
-                == crate::cmd::execution::StdoutStatus::PipeClosed
+            if !raw.is_empty()
+                && crate::cmd::execution::write_line_to_stdout(raw)?
+                    == crate::cmd::execution::StdoutStatus::PipeClosed
             {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
             let _ = result.emit_markers(&mut io::stderr().lock());
-            resolve_exit_code(0, exit_source)
         }
         ParseResult::RawPassthrough => {
             // RawPassthrough: payload-less passthrough — serve raw_output byte-faithfully.
@@ -238,9 +252,15 @@ where
             if status == crate::cmd::execution::StdoutStatus::PipeClosed {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
-            resolve_exit_code(0, exit_source)
         }
-    };
+    }
+
+    if failed
+        && crate::cmd::execution::write_to_stderr(&stderr)?
+            == crate::cmd::execution::StdoutStatus::PipeClosed
+    {
+        return Ok(crate::cmd::execution::pipe_closed_exit());
+    }
 
     if show_stats {
         let (orig, comp) = crate::tokens::count_token_pair(&raw_output, result.content());
@@ -255,67 +275,80 @@ where
         start.elapsed(),
     );
 
-    Ok(exit_code)
+    Ok(ExitCode::from(code))
 }
 
 // ============================================================================
-// Exit-code resolution helpers
+// Failures in piped text
 // ============================================================================
 
-/// Determine the final [`ExitCode`] for a parsed test result.
+/// Whether piped text shows a failed run: the summary counts a failure, or the
+/// tool printed a line for one.
+pub(super) fn piped_text_failed(
+    parsed: &ParseResult<TestResult>,
+    kind: TestKind,
+    text: &str,
+) -> bool {
+    let counts_a_failure = matches!(
+        parsed,
+        ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.reports_failure()
+    );
+    counts_a_failure || text_shows_failure(text, kind)
+}
+
+/// Whether `text` has a line that the tool prints for a failed test or run.
 ///
-/// Returns `FAILURE` (or a specific non-zero code) when either:
-/// - `fail_count > 0` — the parser found at least one failing test, OR
-/// - `exit_source` is [`ExitSource::Process`] with a non-zero or missing code.
-///
-/// This prevents skim from returning `SUCCESS` when the runner exits non-zero
-/// even though the parser reports zero failures (e.g. OOM kill before tests run,
-/// compilation error, or framework-level panic).
-///
-/// When `exit_source` is [`ExitSource::Stdin`] and `fail_count` is zero, the
-/// result is `SUCCESS` — no process was spawned so no non-zero exit can be observed.
-pub(super) fn resolve_exit_code(fail_count: usize, exit_source: ExitSource) -> ExitCode {
-    let process_failed = match exit_source {
-        ExitSource::Stdin => false,
-        ExitSource::Process(Some(0)) => false,
-        ExitSource::Process(_) => true, // non-zero or signal-killed
+/// Each pattern has the form of such a line, so a test name with `failed` in it
+/// or a count of 0 is not a failure.
+fn text_shows_failure(text: &str, kind: TestKind) -> bool {
+    let lines = match kind {
+        TestKind::Cargo => {
+            r"^(?:test .+ \.\.\. FAILED|test result: FAILED\.|error: (?:test failed, to rerun|could not compile |\d+ targets? failed|test run failed)|\s*(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[|\s*Summary \[.*\b[1-9]\d* (?:failed|timed out)\b)"
+        }
+        TestKind::Pytest => {
+            r"^(?:(?:FAILED|ERROR) \S+(?:\.py|::)|\S+::.* (?:FAILED|ERROR)\s*(?:\[ *\d+%\]\s*)?$|=*\s*(?:\d+ \w+, )*[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s|FAIL Required test coverage|ERROR: Coverage failure)"
+        }
+        TestKind::Go => r"^(?:\s*--- FAIL: |FAIL(?:\t|\s*$))",
+        TestKind::Vitest => {
+            r"^\s*(?:FAIL\s+\S|[✕✗×]\s|(?:Tests:?|Test Suites:|Test Files)\s+(?:\d+ \w+(?:, | \| ))*[1-9]\d* failed\b|Errors\s+[1-9]\d* errors?\s*$)"
+        }
+        // Not the `✘` lines: the next try of the same test can pass.
+        TestKind::Playwright => {
+            r"^\s*[1-9]\d* (?:(?:failed|interrupted)\s*$|errors? (?:was|were) not a part of any test)"
+        }
+        TestKind::Cypress => r"^\W*(?:Failing:\s+[1-9]|[1-9]\d* (?:failing\s*$|of \d+ failed\b))",
+        TestKind::Dotnet => {
+            r"^\s+Failed\s+\S.*\[[<\d]|\bFailed:\s*[1-9]\d*,\s*Passed:|: error (?:[A-Z]+\d*)?: |[Tt]est [Rr]un (?:was )?[Aa]borted|^Test Run Failed|^Build FAILED"
+        }
+        TestKind::Swift => {
+            r"^(?:Test (?:Case|Suite) '.+' failed\b|\S+ +(?:Test|Suite) .* failed after [\d.]+ seconds(?: with .*)?\.\s*$|\S.*\.swift:\d+:\d+: error: |error: )"
+        }
     };
+    let text = crate::output::strip_ansi_cow(text);
+    let shows_failure = Regex::new(&format!("(?m){lines}"))
+        .expect("valid failure lines")
+        .is_match(&text);
+    shows_failure || (matches!(kind, TestKind::Swift) && super::swift::stopped_in_a_suite(&text))
+}
 
-    if fail_count > 0 || process_failed {
-        ExitCode::from(exit_code_byte(exit_source))
+/// The text to parse, without ANSI escape codes.
+///
+/// The stderr of a failed child always shows as the child wrote it, so it is not
+/// a part of the text. A run that passed gives both streams as one text.
+pub(super) fn text_to_parse(output: &CommandOutput) -> String {
+    if ExitSource::Process(output.exit_code).child_failed() {
+        crate::output::strip_ansi(&output.stdout)
     } else {
-        ExitCode::SUCCESS
+        crate::output::strip_ansi(&crate::cmd::combine_output(output))
     }
 }
 
-/// Extract a clamped 1–255 exit code byte from an [`ExitSource`].
-///
-/// - `Process(Some(n))` → `n.clamp(1, 255) as u8`
-/// - `Process(None)` (signal kill) → `1`
-/// - `Stdin` (no process spawned) → `1`
-fn exit_code_byte(exit_source: ExitSource) -> u8 {
-    match exit_source {
-        ExitSource::Process(Some(n)) => n.clamp(1, 255) as u8,
-        _ => 1,
-    }
-}
-
-/// Spawn the test runner, combine stdout+stderr, and strip ANSI escape codes.
-///
-/// Used by the normal (non-passthrough) path of [`run_test_runner`]. Returns
-/// the clean combined output paired with the process exit code. The exit code
-/// is `None` when the process was killed by a signal before exiting normally.
-///
-/// Returning the exit code lets [`run_test_runner`] treat a non-zero or missing
-/// exit as a failure even when the parser reports zero failed tests (e.g. the
-/// runner was OOM-killed before executing any test cases).
-fn spawn_runner(
-    config: &TestRunnerConfig<'_>,
-    args: &[String],
-) -> anyhow::Result<(String, Option<i32>)> {
+/// Spawn the test runner for the normal (non-passthrough) path of
+/// [`run_test_runner`].
+fn spawn_runner(config: &TestRunnerConfig<'_>, args: &[String]) -> anyhow::Result<CommandOutput> {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let runner = CommandRunner::new();
-    let output = if config.node_fallback {
+    if config.node_fallback {
         runner.run_with_node_fallback(config.program, &arg_refs)
     } else if config.env_overrides.is_empty() {
         runner.run(config.program, &arg_refs)
@@ -328,11 +361,7 @@ fn spawn_runner(
             config.program,
             config.install_hint
         )
-    })?;
-
-    let exit_code = output.exit_code;
-    let combined = crate::cmd::combine_output(&output);
-    Ok((crate::output::strip_ansi(&combined), exit_code))
+    })
 }
 
 /// Spawn the test runner for the passthrough path, returning a [`CommandOutput`].
@@ -366,25 +395,26 @@ fn spawn_runner_raw(
 /// Each runner has a distinct output format for failed tests, so kind-sensitive
 /// regex patterns are required to avoid false positives across runners.
 ///
-/// Variants `Pytest` and `Go` are provided for completeness and future use.
-/// Currently only `Cargo`, `Vitest`, and `Cypress` are consumed by Tier-2 regex
-/// paths; `Go`'s Tier-2 already extracts test names directly and `Pytest` uses
-/// passthrough for its Tier-2. `Swift` and `Dotnet` use their own local regexes
-/// instead of scrape_failures.
+/// Only `Cargo`, `Vitest`, and `Cypress` read the names of failed tests with
+/// [`scrape_failures`]. The other parsers read them with their own patterns.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TestKind {
     /// `cargo test` plain-text format: `test <path> ... FAILED`
     Cargo,
     /// `pytest` plain-text format: `FAILED tests/test_foo.py::test_bar - ...`
-    #[allow(dead_code)]
     Pytest,
     /// `go test` plain-text format: `--- FAIL: TestFoo (0.01s)`
-    #[allow(dead_code)]
     Go,
     /// `vitest` / `jest` plain-text format: `✕ <describe> > <name>` or `✗ <name>`
     Vitest,
     /// `cypress run` text format: failure names scraped from indented lines
     Cypress,
+    /// `playwright test` text format: `  1 failed`
+    Playwright,
+    /// `dotnet test` text format: `  Failed Ns.Class.Method [2 ms]`
+    Dotnet,
+    /// `swift test` text format of XCTest and Swift Testing
+    Swift,
 }
 
 /// Per-kind failure patterns — compiled once.
@@ -458,15 +488,19 @@ pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> 
 /// error rather than silently swallowing it. Full exit-code semantics are only
 /// available on the spawn path (sub-case 2).
 ///
+/// `program` is the name for the notice about a signal.
+/// `piped` is the text of [`try_read_stdin`].
 /// `prepare_args` transforms the user args into the final argument list that
 /// `run_cmd` receives (e.g., adding `--reporter=json` or `--tb=short`).
 /// `run_cmd` receives the prepared args as `&[&str]` and returns a `CommandOutput`.
 pub(super) fn run_passthrough(
+    program: &str,
     args: &[String],
+    piped: Option<String>,
     prepare_args: impl FnOnce(&[String]) -> Vec<String>,
     run_cmd: impl FnOnce(&[&str]) -> anyhow::Result<CommandOutput>,
 ) -> anyhow::Result<ExitCode> {
-    if let Some(raw) = try_read_stdin(args)? {
+    if let Some(raw) = piped {
         if crate::cmd::execution::write_to_stdout(&raw)?
             == crate::cmd::execution::StdoutStatus::PipeClosed
         {
@@ -477,13 +511,13 @@ pub(super) fn run_passthrough(
     let final_args = prepare_args(args);
     let arg_refs: Vec<&str> = final_args.iter().map(String::as_str).collect();
     let output = run_cmd(&arg_refs)?;
+    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
     if crate::cmd::execution::write_to_stdout(&crate::cmd::combine_output(&output))?
         == crate::cmd::execution::StdoutStatus::PipeClosed
     {
         return Ok(crate::cmd::execution::pipe_closed_exit());
     }
-    let code = output.exit_code.unwrap_or(1).clamp(0, 255) as u8;
-    Ok(ExitCode::from(code))
+    Ok(ExitCode::from(exit_code_from_status(output.exit_code)))
 }
 
 /// Extract failing test entries from plain-text runner output when JSON parsing
@@ -515,6 +549,7 @@ pub(super) fn scrape_failures(text: &str, kind: TestKind) -> Vec<TestEntry> {
         TestKind::Go => &*RE_GO_FAIL,
         TestKind::Vitest => &*RE_VITEST_FAIL,
         TestKind::Cypress => &*RE_CYPRESS_FAIL,
+        TestKind::Playwright | TestKind::Dotnet | TestKind::Swift => return Vec::new(),
     };
 
     let mut entries: Vec<TestEntry> = Vec::new();
@@ -552,7 +587,12 @@ const FAILURE_CONTEXT_HEAD_LINES: usize = 300;
 /// Lines that mark the start of failure diagnostics across the supported
 /// runners (cargo, go, pytest, vitest/jest, dotnet). A false-early match only
 /// WIDENS the section — never loses the real error below it.
+///
+/// Pytest prints a coverage failure before or after its failed tests, and not
+/// in one of them.
 const FAILURE_MARKERS: &[&str] = &[
+    "Coverage failure:",
+    "coverage: platform ",
     "FAILED",
     "--- FAIL:",
     "panicked at",
@@ -575,16 +615,7 @@ const FAILURE_MARKERS: &[&str] = &[
 /// Returns `None` when the output is empty/whitespace.
 pub(super) fn failure_context_body(raw_output: &str) -> Option<String> {
     let cleaned = crate::output::strip_ansi_cow(raw_output);
-
-    let section: &str = cleaned
-        .lines()
-        .find(|line| FAILURE_MARKERS.iter().any(|m| line.contains(m)))
-        .map(|first_marker_line| {
-            // Slice from the marker line's start to the end of output.
-            let offset = first_marker_line.as_ptr() as usize - cleaned.as_ptr() as usize;
-            &cleaned[offset..]
-        })
-        .unwrap_or_else(|| last_n_lines(&cleaned, MAX_FAILURE_CONTEXT_LINES));
+    let section = failure_section(&cleaned);
 
     if section.trim().is_empty() {
         return None;
@@ -607,6 +638,46 @@ pub(super) fn failure_context_body(raw_output: &str) -> Option<String> {
         marker,
         tail.trim_end()
     ))
+}
+
+/// The text from the first failure marker to the end, or the last lines.
+fn failure_section(cleaned: &str) -> &str {
+    cleaned
+        .lines()
+        .find(|line| FAILURE_MARKERS.iter().any(|m| line.contains(m)))
+        .map(|first_marker_line| &cleaned[offset_in(cleaned, first_marker_line)..])
+        .unwrap_or_else(|| last_n_lines(cleaned, MAX_FAILURE_CONTEXT_LINES))
+}
+
+/// Where `part`, a slice of `text`, starts.
+fn offset_in(text: &str, part: &str) -> usize {
+    part.as_ptr() as usize - text.as_ptr() as usize
+}
+
+/// Whether the failure context ([`failure_context_body`]) shows each line that
+/// the parser does not know.
+///
+/// `known` gets the lines in order. It accepts a line that the summary holds, and
+/// a line with a form that never tells a cause.
+pub(super) fn context_shows_the_rest(
+    raw_output: &str,
+    mut known: impl FnMut(&str) -> bool,
+) -> bool {
+    let cleaned = crate::output::strip_ansi_cow(raw_output);
+    let section = failure_section(&cleaned);
+    let start = offset_in(&cleaned, section);
+    let cut = if section.lines().count() <= FAILURE_CONTEXT_WHOLE_THRESHOLD {
+        0..0
+    } else {
+        let head = section.lines().nth(FAILURE_CONTEXT_HEAD_LINES);
+        let tail = last_n_lines(section, MAX_FAILURE_CONTEXT_LINES);
+        head.map_or(start, |line| offset_in(&cleaned, line))..offset_in(&cleaned, tail)
+    };
+    cleaned.lines().all(|line| {
+        let at = offset_in(&cleaned, line);
+        let shown = at >= start && !cut.contains(&at);
+        known(line) || shown || line.trim().is_empty()
+    })
 }
 
 /// Write the compressed-output hint of a failed test run to stderr.
@@ -676,46 +747,81 @@ pub(super) fn last_n_lines(text: &str, n: usize) -> &str {
     text
 }
 
-/// Extract the first balanced JSON object from `text`.
+/// Whether each failure that the summary counts has an entry.
+pub(super) fn has_each_failure(summary: &TestSummary, entries: &[TestEntry]) -> bool {
+    let failed = entries.iter().filter(|e| e.outcome == TestOutcome::Fail);
+    failed.count() == summary.fail
+}
+
+/// The result of a run that printed JSON reports.
 ///
-/// Used by Cypress and Playwright parsers to isolate the JSON report object
-/// from output that may contain preamble or trailing log lines. Handles
-/// nested objects and string literals with escaped characters.
-pub(super) fn extract_json_object(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let start = bytes.iter().position(|&b| b == b'{')?;
+/// `reads_all` is the proof of the parser that the text has no failure outside
+/// `entries`.
+pub(super) fn result_of_reports(
+    summary: TestSummary,
+    entries: Vec<TestEntry>,
+    reads_all: bool,
+) -> TestResult {
+    let complete = reads_all && has_each_failure(&summary, &entries);
+    let each_has_a_text = entries
+        .iter()
+        .filter(|e| e.outcome == TestOutcome::Fail)
+        .all(|e| e.detail.as_ref().is_some_and(|d| !d.trim().is_empty()));
+    let mut result = TestResult::new(summary, entries).complete_if(complete);
+    result.replaces_reports = complete && each_has_a_text;
+    result
+}
 
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escape_next = false;
+/// The JSON reports in a text.
+pub(super) struct JsonReports<T> {
+    pub reports: Vec<T>,
+    /// Whether the text holds nothing else: only blank lines, and the two lines that
+    /// npm prints before a script.
+    pub nothing_else: bool,
+}
 
-    for (i, &b) in bytes[start..].iter().enumerate() {
-        let idx = start + i;
-        if escape_next {
-            escape_next = false;
-            continue;
-        }
-        if in_string {
-            match b {
-                b'\\' => escape_next = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&text[start..=idx]);
-                }
-            }
-            _ => {}
-        }
+/// Every JSON report in `text`: the objects that read as a `T` and pass
+/// `is_report`, in order.
+///
+/// A runner can print one report for each spec, and log lines with braces come
+/// before, between and after them. So the first `{` is not always a report, and
+/// the first report is not always the whole result. A `{` that does not start a
+/// `T` is skipped. Work is linear: a failed read stops at the first bad byte, or
+/// at serde's nesting limit.
+pub(super) fn json_reports<T: serde::de::DeserializeOwned>(
+    text: &str,
+    is_report: impl Fn(&T) -> bool,
+) -> JsonReports<T> {
+    let mut reports = Vec::new();
+    let mut other_text = String::new();
+    let mut from = 0;
+    while let Some(offset) = text[from..].find('{') {
+        let start = from + offset;
+        let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<T>();
+        let (end, report) = match stream.next() {
+            Some(Ok(value)) => (
+                start + stream.byte_offset(),
+                Some(value).filter(|value| is_report(value)),
+            ),
+            _ => (start + 1, None),
+        };
+        other_text.push_str(&text[from..if report.is_some() { start } else { end }]);
+        reports.extend(report);
+        from = end;
     }
-    None
+    other_text.push_str(&text[from..]);
+    let mut lines = other_text.lines();
+    let mut nothing_else = true;
+    while let Some(line) = lines.next() {
+        nothing_else &= line.trim().is_empty()
+            || lines
+                .next()
+                .is_some_and(|command| is_npm_header(line, command));
+    }
+    JsonReports {
+        reports,
+        nothing_else,
+    }
 }
 
 #[cfg(test)]
@@ -724,76 +830,90 @@ mod tests {
     use crate::cmd::test_utils::make_output_full;
 
     // ========================================================================
-    // resolve_exit_code tests
-    //
-    // Tests for the extracted exit-code decision logic, covering the
-    // "zero failures + non-zero exit" path that was previously only
-    // indirectly exercised through run_passthrough.
+    // Failures in piped text (the end-to-end cases: cli_piped_test_reports.rs)
     // ========================================================================
 
     #[test]
-    fn test_resolve_exit_code_zero_fail_exit_zero_is_success() {
-        // Parser reports 0 failures, process exited 0 → SUCCESS.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(0)));
-        assert_eq!(code, ExitCode::SUCCESS);
+    fn the_words_decide_for_piped_text_only() {
+        let failed = ExitSource::Stdin.failed(|| true);
+        assert_eq!((failed, ExitSource::Stdin.code(failed)), (true, 1));
+        for (status, code) in [(Some(0), 0), (Some(2), 2), (Some(255), 255), (None, 1)] {
+            let child = ExitSource::Process(status);
+            let failed = child.failed(|| unreachable!("the exit code decides"));
+            assert_eq!((failed, child.code(failed)), (code != 0, code));
+        }
+    }
+
+    /// The forms that the end-to-end cases do not have.
+    #[test]
+    fn a_line_that_a_tool_prints_for_a_failure_shows() {
+        for (kind, text) in [
+            (TestKind::Cargo, "        SIGSEGV [   0.006s] a b::c"),
+            (TestKind::Cargo, "error: 2 targets failed:"),
+            (TestKind::Pytest, "ERROR tests/a.py - ImportError: x"),
+            (TestKind::Pytest, "tests/a.py::test_b FAILED      [ 50%]"),
+            (
+                TestKind::Pytest,
+                "ERROR: Coverage failure: total of 50 is less than fail-under=90",
+            ),
+            (TestKind::Go, "    --- FAIL: TestA/sub (0.00s)"),
+            (TestKind::Go, "\u{1b}[31mFAIL\u{1b}[0m\r"),
+            (TestKind::Vitest, " Test Files  2 passed | 1 failed (3)"),
+            (TestKind::Vitest, "     Errors  1 error"),
+            (
+                TestKind::Playwright,
+                "  1 error was not a part of any test, see above for details",
+            ),
+            (TestKind::Cypress, "  │ Failing:      1        │"),
+            (TestKind::Dotnet, "Test Run Failed."),
+            (
+                TestKind::Swift,
+                "✘ Test \"a b\" failed after 0.001 seconds with 2 issues (including 1 known issue).",
+            ),
+            (
+                TestKind::Swift,
+                "error: Exited with unexpected signal code 5",
+            ),
+        ] {
+            assert!(text_shows_failure(text, kind), "{kind:?}: {text}");
+        }
     }
 
     #[test]
-    fn test_resolve_exit_code_zero_fail_nonzero_exit_is_failure() {
-        // Parser reports 0 failures but process exited 1 (e.g. compilation error
-        // before any tests ran). Must return FAILURE rather than SUCCESS.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(1)));
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_zero_fail_exit_two_preserves_code() {
-        // Process exited 2 (common for "compilation failed") with 0 parser failures.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(2)));
-        assert_eq!(code, ExitCode::from(2u8));
-    }
-
-    #[test]
-    fn test_resolve_exit_code_zero_fail_signal_kill_is_failure() {
-        // Signal-killed process (Process(None)) with 0 parser failures → FAILURE.
-        let code = resolve_exit_code(0, ExitSource::Process(None));
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_nonzero_fail_exit_zero_is_failure() {
-        // Parser found failures; process exited 0 → still FAILURE.
-        let code = resolve_exit_code(3, ExitSource::Process(Some(0)));
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_stdin_path_zero_fail_is_success() {
-        // Stdin path (no process spawned), parser found 0 failures → SUCCESS.
-        let code = resolve_exit_code(0, ExitSource::Stdin);
-        assert_eq!(code, ExitCode::SUCCESS);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_stdin_path_nonzero_fail_is_failure() {
-        // Stdin path, parser found failures → FAILURE.
-        let code = resolve_exit_code(2, ExitSource::Stdin);
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_resolve_exit_code_clamps_exit_255() {
-        // Exit code 255 is the max allowed; should be preserved.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(255)));
-        assert_eq!(code, ExitCode::from(255u8));
+    fn a_name_or_a_zero_count_is_no_failure() {
+        for (kind, text) in [
+            (TestKind::Cargo, "        TRY 1 FAIL [   0.006s] a b::c"),
+            (
+                TestKind::Cargo,
+                "     Summary [   0.010s] 3 tests run: 3 passed, 0 failed, 1 skipped",
+            ),
+            // The live log of a test that passes, and an expected failure.
+            (TestKind::Pytest, "ERROR    root:a.py:5 text"),
+            (TestKind::Pytest, "3 passed, 1 xfailed in 0.10s"),
+            (TestKind::Go, "    a_test.go:5: FAIL"),
+            (TestKind::Vitest, " ✓ a.test.ts > shows 1 failed 2ms"),
+            (TestKind::Vitest, "Tests  3 passed | 0 failed | 3 total"),
+            (TestKind::Playwright, "  ✓  1 a.spec.ts:3:5 › 1 failed (1s)"),
+            (TestKind::Cypress, "  │ Failing:      0        │"),
+            (
+                TestKind::Dotnet,
+                "Passed!  - Failed:     0, Passed:     5, Skipped:     0",
+            ),
+            (
+                TestKind::Swift,
+                "✔ Test \"x failed after 3 seconds\" passed after 0.001 seconds.",
+            ),
+        ] {
+            assert!(!text_shows_failure(text, kind), "{kind:?}: {text}");
+        }
     }
 
     // ========================================================================
     // run_passthrough tests (spawn branch)
     //
-    // In Rust unit tests stdin is never piped (it's the test harness terminal),
-    // so `try_read_stdin` always returns Ok(None) and `run_passthrough` always
-    // takes the spawn branch. The stdin branch is covered by E2E tests in
+    // A unit test gives the piped text (here: none), because the stdin of the
+    // test program can be a socket that never ends. The stdin branch is covered
+    // by E2E tests in
     // cli_e2e_test_parsers (test_vitest_passthrough_* and
     // test_pytest_passthrough_*) which pipe stdin via `write_stdin`.
     // ========================================================================
@@ -801,7 +921,9 @@ mod tests {
     #[test]
     fn test_run_passthrough_spawn_exit_zero_returns_success() {
         let code = run_passthrough(
+            "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("ok output\n", "", Some(0))),
         )
@@ -812,7 +934,9 @@ mod tests {
     #[test]
     fn test_run_passthrough_spawn_exit_nonzero_preserves_code() {
         let code = run_passthrough(
+            "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("fail output\n", "", Some(2))),
         )
@@ -825,8 +949,14 @@ mod tests {
     fn test_run_passthrough_spawn_exit_none_returns_failure() {
         // When the command is killed by a signal, exit_code is None.
         // run_passthrough falls back to exit code 1 (FAILURE).
-        let code = run_passthrough(&[], |a| a.to_vec(), |_| Ok(make_output_full("", "", None)))
-            .expect("run_passthrough should not error");
+        let code = run_passthrough(
+            "tool",
+            &[],
+            None,
+            |a| a.to_vec(),
+            |_| Ok(make_output_full("", "", None)),
+        )
+        .expect("run_passthrough should not error");
         assert_eq!(code, ExitCode::FAILURE);
     }
 
@@ -836,7 +966,9 @@ mod tests {
         // run_cmd receives it.
         let mut received_args: Vec<String> = Vec::new();
         let code = run_passthrough(
+            "tool",
             &["base-arg".to_string()],
+            None,
             |a| {
                 let mut v = a.to_vec();
                 v.push("--injected".to_string());
@@ -862,7 +994,9 @@ mod tests {
     #[test]
     fn test_run_passthrough_spawn_run_cmd_error_propagates() {
         let result = run_passthrough(
+            "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Err(anyhow::anyhow!("spawn failed: binary not found")),
         );
@@ -1165,7 +1299,9 @@ mod tests {
         let mut received_args: Vec<String> = Vec::new();
 
         let exit_code = run_passthrough(
+            "tool",
             &user_args,
+            None,
             // identity — mimics vitest's passthrough_prepare_args
             |a| a.to_vec(),
             |arg_refs| {
@@ -1203,7 +1339,9 @@ mod tests {
         let mut received_args: Vec<String> = Vec::new();
 
         let exit_code = run_passthrough(
+            "tool",
             &user_args,
+            None,
             // subcommand-only — mimics playwright's passthrough_prepare_args
             |a| {
                 let mut v = vec!["test".to_string()];
@@ -1259,7 +1397,9 @@ mod tests {
     #[test]
     fn test_passthrough_signal_kill_returns_failure() {
         let code = run_passthrough(
+            "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("partial output\n", "", None)),
         )
@@ -1278,7 +1418,9 @@ mod tests {
     #[test]
     fn test_passthrough_compilation_error_exit_code_preserved() {
         let code = run_passthrough(
+            "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("error: could not compile\n", "", Some(2))),
         )
@@ -1291,120 +1433,108 @@ mod tests {
     }
 
     // ========================================================================
-    // extract_json_object tests
-    //
-    // `extract_json_object` is used by the Cypress and Playwright parsers to
-    // isolate the JSON report from output that may include preamble log lines.
-    // Vitest's equivalent `extract_json_by_brace_balance` has 8 edge-case tests;
-    // these four tests establish the same coverage baseline for this function.
+    // The proof that a failed run hides nothing
     // ========================================================================
 
     #[test]
-    fn test_extract_json_object_simple() {
-        let input = r#"{"key":"value"}"#;
-        let result = extract_json_object(input);
-        assert_eq!(result, Some(r#"{"key":"value"}"#));
+    fn a_line_that_the_failure_context_leaves_out_is_not_hidden() {
+        let lines = |n: usize| "test ok\n".repeat(n);
+        let known = |line: &str| line == "test ok" || line == "in a block";
+        let block = "in a block\n".repeat(400);
+        for (text, shown) in [
+            // The context shows the last lines and all after the first marker.
+            (format!("{}no disk\n{}", lines(80), lines(10)), true),
+            (
+                format!("{}FAILED a\nno disk\n{}", lines(80), lines(80)),
+                true,
+            ),
+            // An unknown line before that part, or in the part that is cut out.
+            (format!("no disk\n{}", lines(80)), false),
+            (format!("no disk\n{}FAILED a\n", lines(10)), false),
+            (format!("FAILED a\n{block}no disk\n{block}"), false),
+            // Only known lines.
+            (format!("FAILED a\n{block}{block}"), true),
+            (String::new(), true),
+        ] {
+            let start: String = text.chars().take(40).collect();
+            assert_eq!(context_shows_the_rest(&text, known), shown, "{start:?}");
+        }
     }
 
     #[test]
-    fn test_extract_json_object_nested() {
-        let input = r#"{"outer":{"inner":"data"},"count":42}"#;
-        let result = extract_json_object(input);
-        assert_eq!(result, Some(r#"{"outer":{"inner":"data"},"count":42}"#));
-    }
-
-    #[test]
-    fn test_extract_json_object_garbage_prefix() {
-        // Preamble log lines precede the JSON object — common in cypress/playwright output.
-        let input =
-            "Starting Cypress run...\nConnecting to Cypress Cloud\n{\"stats\":{\"passes\":3}}\n";
-        let result = extract_json_object(input);
-        assert!(result.is_some(), "should find JSON despite garbage prefix");
-        assert!(
-            result.unwrap().starts_with('{'),
-            "extracted slice must start at opening brace"
-        );
-        // Verify the extracted object parses correctly
-        let parsed: Result<serde_json::Value, _> = serde_json::from_str(result.unwrap());
-        assert!(parsed.is_ok(), "extracted JSON must parse: {:?}", result);
-    }
-
-    #[test]
-    fn test_extract_json_object_unclosed_brace_returns_none() {
-        // An unclosed brace means depth never returns to 0 — None is returned.
-        let input = r#"{"key":"value", "nested": {"missing_close": true}"#;
-        let result = extract_json_object(input);
-        assert!(
-            result.is_none(),
-            "unclosed brace must return None, got: {result:?}"
-        );
+    fn only_the_stderr_of_a_failed_child_stays_apart() {
+        let text = |exit_code| {
+            text_to_parse(&make_output_full(
+                "\u{1b}[31mout\u{1b}[0m",
+                "err",
+                exit_code,
+            ))
+        };
+        for failed in [Some(1), None] {
+            assert_eq!(text(failed), "out");
+        }
+        assert_eq!(text(Some(0)), "out\nerr");
     }
 
     // ========================================================================
-    // Cluster D: passthrough arm exit-code correctness (#3.1)
-    //
-    // Root cause: the Passthrough arm previously hardcoded ExitCode::FAILURE,
-    // discarding the real exit_source. A PASSING suite that skim couldn't
-    // structurally parse would therefore exit 1 and be reported as failed.
-    //
-    // Fix: Passthrough arm now uses resolve_exit_code(0, exit_source), which
-    // defers entirely to the process exit when there are no parser-reported
-    // failures.  These tests drive the same resolve_exit_code path (the fix
-    // replaces the hardcoded FAILURE with a call to this function), so they
-    // exercise the corrected behaviour without needing a live process.
+    // json_reports
     // ========================================================================
 
-    /// Passthrough + process exits 0 → SUCCESS.
-    ///
-    /// Before the fix: hardcoded FAILURE even when the suite passed.
-    /// After the fix: resolve_exit_code(0, Process(Some(0))) → SUCCESS.
-    ///
-    /// Surfaces the exact bug: a PASSING vitest suite whose output skim
-    /// couldn't structurally parse would exit 1 with "[skim] compressed output
-    /// (exit 1)" — confusing CI into thinking the suite failed.
-    #[test]
-    fn test_passthrough_arm_passing_suite_exit_zero_gives_success() {
-        // Simulate: parser returned Passthrough, process exited 0.
-        let code = resolve_exit_code(0, ExitSource::Process(Some(0)));
-        assert_eq!(
-            code,
-            ExitCode::SUCCESS,
-            "passthrough + exit 0 must give SUCCESS (not the hardcoded FAILURE from pre-fix)"
-        );
+    #[derive(serde::Deserialize)]
+    struct Report {
+        count: Option<usize>,
     }
 
-    /// Passthrough + process exits 1 (test failures) → FAILURE.
-    /// The real exit code is preserved even on the passthrough arm.
-    #[test]
-    fn test_passthrough_arm_failing_suite_exit_nonzero_gives_failure() {
-        let code = resolve_exit_code(0, ExitSource::Process(Some(1)));
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "passthrough + exit 1 (test failures) must give FAILURE"
-        );
+    fn counts(text: &str) -> Vec<usize> {
+        json_reports(text, |r: &Report| r.count.is_some())
+            .reports
+            .into_iter()
+            .filter_map(|r| r.count)
+            .collect()
     }
 
-    /// Passthrough + process exits 2 (compilation error before tests ran) → exit 2.
     #[test]
-    fn test_passthrough_arm_compilation_error_exit_code_preserved() {
-        let code = resolve_exit_code(0, ExitSource::Process(Some(2)));
-        assert_eq!(
-            code,
-            ExitCode::from(2u8),
-            "compilation error exit code 2 must be forwarded through passthrough arm"
-        );
+    fn json_reports_reads_every_report_between_other_text() {
+        let text = "{project} log { open\n{\"other\":{\"count\":9}}\n\
+                    {\"count\":1,\"s\":\"has } and \\\" {\"}\nmore\n{\"count\":2}\n";
+        assert_eq!(counts(text), [1, 2]);
     }
 
-    /// Passthrough + signal-kill → FAILURE (clamped to 1).
     #[test]
-    fn test_passthrough_arm_signal_kill_gives_failure() {
-        let code = resolve_exit_code(0, ExitSource::Process(None));
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "signal-killed process must give FAILURE on passthrough arm"
-        );
+    fn json_reports_says_whether_the_text_holds_nothing_else() {
+        let nothing_else =
+            |text: &str| json_reports(text, |r: &Report| r.count.is_some()).nothing_else;
+        for text in [
+            "{\"count\":1}",
+            "\n> pkg@1.0.0 test\n> vitest run\n\n{\"count\":1}\n{\"count\":2}\n",
+            "\n> @a/b@0.1.0-rc.1 test:unit\n> jest --json\n\n{\"count\":1}\n\
+             \n> @a/c@2.0.0 test\n> jest\n\n{\"count\":1}\n",
+        ] {
+            assert!(nothing_else(text), "{text}");
+        }
+        for text in [
+            "{\"count\":1}\nlast words\n",
+            "first words {\"count\":1}",
+            "{\"count\":1}{\"cause\":\"disk\"}",
+            "{\"count\":1} {",
+            // A test prints these lines.
+            "> Error: the queue is closed\n{\"count\":1}",
+            "> Error: the queue is closed\n> retry\n{\"count\":1}",
+            "> pkg@1.0.0 test\n> jest\n> Error: the queue is closed\n{\"count\":1}",
+            "> pkg@1.0.0 test\nError: the queue is closed\n{\"count\":1}",
+            "> pkg@1.0.0 test\n{\"count\":1}",
+            "> root@db:5432 refused\n> retry\n{\"count\":1}",
+            "> the pkg@1.0.0 test\n> retry\n{\"count\":1}",
+        ] {
+            assert!(!nothing_else(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn json_reports_of_broken_or_plain_text_is_empty() {
+        for text in ["", "no json", "{\"count\": 1", "{\"count\": \"x\"}", "{{{{"] {
+            assert!(counts(text).is_empty(), "{text}");
+        }
     }
 
     // ========================================================================

@@ -1,0 +1,6 @@
+--- FAIL: TestAdd (0.00s)
+    a_test.go:7: no
+FAIL
+FAIL	example.com/gofail	0.138s
+FAIL	example.com/gofail/b [build failed]
+FAIL

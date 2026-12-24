@@ -1,0 +1,10 @@
+
+ RUN  v4.1.12 /w
+
+ ❯ t/load.test.js (0 test)
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  08:48:45
+   Duration  113ms (transform 19ms, setup 0ms, import 0ms, tests 0ms, environment 0ms)
+

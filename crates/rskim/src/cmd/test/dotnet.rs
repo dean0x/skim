@@ -8,6 +8,7 @@
 //! - **Tier 2 (Degraded)**: Regex on console summary lines.
 //! - **Tier 3 (Passthrough)**: Returns raw output unchanged.
 
+use std::collections::HashSet;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -15,9 +16,11 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestRunnerConfig, run_test_runner};
+use super::shared::{
+    ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, run_test_runner,
+};
 
 // ============================================================================
 // Regex patterns
@@ -35,17 +38,56 @@ static RE_DOTNET_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Failed test: `  Failed ClassName.MethodName [Nms]`
+/// (a theory has spaces in its name: `Th(x: 2)`).
 static RE_DOTNET_FAILED_TEST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s+Failed\s+(\S+)\s*\[").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"^\s+Failed\s+(\S.*?)\s*\[").expect("valid regex"));
+
+/// A project that did not build, or a test host that stopped before its last
+/// test: `X.cs(1,40): error CS0029: ...`, `The active test run was aborted.`
+/// Such a project has no counts, so the counts of the other projects are not
+/// the whole result.
+static RE_DOTNET_NOT_COMPLETE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r": error (?:[A-Z]+\d+)?: |[Tt]est [Rr]un (?:was )?[Aa]borted").expect("valid regex")
+});
+
+/// The lines of a run that never tell a cause: the restore and build steps, the
+/// banner of the test host, a compiler warning, and the results that count.
+static RE_DOTNET_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:Determining projects to restore|All projects are up-to-date|Restored \S|",
+        r"\S+ -> \S|Build (?:started|succeeded)|\d+ (?:Warning|Error)\(s\)|Time Elapsed |",
+        r"Test run for |Microsoft \(R\) |Copyright \(|VSTest version |",
+        r"Starting test execution|A total of \d+ test files? matched|Results File: |",
+        r"\S.*: warning [A-Z]+\d*: |\[xUnit\.net [\d:.]+\].* \[(?:SKIP|FAIL)\]$|",
+        r"(?:Passed|Skipped) \S.*\[|(?:Passed|Failed|Skipped)!? +- Failed: )",
+    ))
+    .expect("valid regex")
+});
+
+/// The start of a project: `Test run for /a/P1.dll (.NETCoreApp,Version=v8.0)`.
+static RE_DOTNET_PROJECT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Test run for (.+) \(").expect("valid regex"));
+
+/// A project that runs no test. It prints one of these lines and no counts:
+/// ``No test matches the given testcase filter `X` in /a/P1.dll``
+/// `No test is available in /a/P1.dll. Make sure that test discoverer ...`
+static RE_DOTNET_NO_TEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?m)^No test (?:matches the given testcase filter `.*` in |is available in )",
+        r"(.+?)(?:\. Make sure that .*|\r)?$",
+    ))
+    .expect("valid regex")
+});
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-/// Maximum TRX file size in bytes. The read + format! produces ~2× the file
-/// size in heap, so keep this modest. Reduced from 50 MB to 10 MB to cap
-/// peak heap at ~20 MB for TRX content.
+/// Maximum size in bytes of all TRX files of one run.
 const TRX_MAX_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
+
+/// Maximum number of TRX files of one run (one for each project and framework).
+const TRX_MAX_FILES: usize = 64;
 
 // ============================================================================
 // Public entry point
@@ -59,9 +101,11 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program: "dotnet",
+        kind: TestKind::Dotnet,
         install_hint: "Install .NET SDK from https://dotnet.microsoft.com/download",
         node_fallback: false,
         env_overrides: &[("DOTNET_CLI_UI_LANGUAGE", "en-US")],
+        report_to_file: None,
     };
 
     run_test_runner(
@@ -87,22 +131,35 @@ pub(crate) fn run(
                 final_args
             },
         },
-        |raw| {
-            // TRX detection: if the spawn produced a Results File path, open
-            // it once (collapses TOCTOU), check size on the open handle, then
-            // read. Pass content directly to the parser — no sentinel markers
-            // and no format! doubling of peak memory.
-            let trx = extract_trx_path(raw).and_then(|p| read_trx_file(&p));
-            parse(raw, trx.as_deref())
-        },
+        |raw| parse(raw, &read_trx_files(raw, TRX_MAX_BYTES).unwrap_or_default()),
     )
 }
 
-fn extract_trx_path(text: &str) -> Option<String> {
-    RE_TRX_PATH.captures(text).and_then(|c| {
-        let raw = c[1].trim().to_string();
-        validate_trx_path(&raw).then_some(raw)
-    })
+/// Read each TRX file that the output names, one for each project and framework.
+///
+/// Returns `None` when one file can not be read, there are too many files, or all
+/// files together have more than `max_bytes`: the other files are then not the
+/// whole result.
+fn read_trx_files(text: &str, max_bytes: u64) -> Option<Vec<String>> {
+    let mut paths: Vec<&str> = RE_TRX_PATH
+        .captures_iter(text)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().trim()))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    if paths.len() > TRX_MAX_FILES {
+        return None;
+    }
+
+    let mut left = max_bytes;
+    paths
+        .into_iter()
+        .map(|path| {
+            let xml = read_trx_file(path, left)?;
+            left = left.saturating_sub(xml.len() as u64);
+            Some(xml)
+        })
+        .collect()
 }
 
 /// Validate a TRX file path before reading it.
@@ -168,9 +225,9 @@ fn validate_trx_path(path: &str) -> bool {
 ///
 /// Opens the file once and checks its size via the open file handle — no
 /// TOCTOU window between a path-level size check and the actual read.
-/// Returns `None` if the path fails validation, the file is too large, or the
-/// content is not valid UTF-8.
-fn read_trx_file(path: &str) -> Option<String> {
+/// Returns `None` if the path fails validation, the file has more than
+/// `max_bytes`, or the content is not valid UTF-8.
+fn read_trx_file(path: &str, max_bytes: u64) -> Option<String> {
     use std::fs::File;
     use std::io::Read;
 
@@ -181,7 +238,7 @@ fn read_trx_file(path: &str) -> Option<String> {
     let mut file = File::open(path).ok()?;
     // Check size on the open handle — no TOCTOU between stat and read.
     let len = file.metadata().ok()?.len();
-    if len > TRX_MAX_BYTES {
+    if len > max_bytes {
         return None;
     }
 
@@ -192,40 +249,114 @@ fn read_trx_file(path: &str) -> Option<String> {
 
 /// Three-tier parser.
 ///
-/// `trx` carries pre-read TRX XML when the caller already opened the file
-/// (the normal CLI path). Pass `None` for stdin / direct-XML input.
-fn parse(raw: &str, trx: Option<&str>) -> ParseResult<TestResult> {
-    // Tier 1: TRX XML — prefer explicitly-passed content, then detect inline.
-    if let Some(result) = try_parse_trx(raw, trx) {
-        return ParseResult::Full(result);
+/// `trx` holds the XML of each TRX file of the run. It is empty for stdin input
+/// and when the files could not be read.
+///
+/// Counts are given only when they cover the whole run. If a project did not
+/// build, a test host stopped, or a project has no counts, the result is the
+/// tool's own text. A project that runs no test needs no counts, but a run
+/// without any test does not read as a pass: it also gives the own text.
+fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
+    let cleaned = crate::output::strip_ansi_cow(raw);
+    let own_text = || ParseResult::Passthrough(raw.to_string());
+    if RE_DOTNET_NOT_COMPLETE.is_match(&cleaned) {
+        return own_text();
     }
 
-    // Tier 2: Regex on console output
-    if let Some(result) = try_parse_regex(raw) {
-        return ParseResult::Degraded(
-            result,
+    let projects = cleaned.matches("Test run for ").count();
+    let without_test = projects_without_test(&cleaned);
+    let files = try_parse_trx(raw, trx).filter(has_a_test);
+    let console =
+        try_parse_regex(&cleaned, projects.saturating_sub(without_test)).filter(has_a_test);
+    match (files, console) {
+        // Tier 1: TRX XML. The console lines, when present, must agree.
+        (Some(files), Some(console)) if same_counts(&files.summary, &console.summary) => {
+            // `TreatNoTestsAsError` fails a run for a project without a test.
+            let complete = without_test == 0
+                && has_each_failure(&files.summary, &files.entries)
+                && text_adds_no_cause(&cleaned);
+            ParseResult::Full(files.complete_if(complete))
+        }
+        (Some(files), None) if trx.len() >= projects => ParseResult::Full(files),
+        // Tier 2: the summary lines on the console.
+        (_, Some(console)) => ParseResult::Degraded(
+            console,
             vec!["dotnet: TRX parse failed, using regex".to_string()],
-        );
+        ),
+        _ => own_text(),
     }
-
-    ParseResult::Passthrough(raw.to_string())
 }
 
-/// Attempt TRX XML parse.
+/// The number of projects of this run that the text names as projects without a
+/// test to run.
+fn projects_without_test(cleaned: &str) -> usize {
+    let paths = |form: &Regex| -> HashSet<&str> {
+        form.captures_iter(cleaned)
+            .filter_map(|c| c.get(1).map(|path| path.as_str()))
+            .collect()
+    };
+    paths(&RE_DOTNET_NO_TEST)
+        .intersection(&paths(&RE_DOTNET_PROJECT))
+        .count()
+}
+
+fn has_a_test(result: &TestResult) -> bool {
+    let counts = &result.summary;
+    counts.pass > 0 || counts.fail > 0 || counts.skip > 0
+}
+
+/// Whether the console text tells nothing that the TRX files do not tell: each
+/// line has a known form, or is in the paragraph of a failed test.
+fn text_adds_no_cause(cleaned: &str) -> bool {
+    let mut in_failed_test = false;
+    cleaned.lines().all(|line| {
+        if RE_DOTNET_NO_CAUSE.is_match(line) || line.trim().is_empty() {
+            in_failed_test = false;
+        } else if RE_DOTNET_FAILED_TEST.is_match(line) {
+            in_failed_test = true;
+        } else {
+            return in_failed_test;
+        }
+        true
+    })
+}
+
+fn same_counts(a: &TestSummary, b: &TestSummary) -> bool {
+    (a.pass, a.fail, a.skip) == (b.pass, b.fail, b.skip)
+}
+
+/// Parse all TRX files of the run and add them up, or parse inline XML in `raw`
+/// (`cat results.trx | skim dotnet test`).
 ///
-/// Uses `trx` when provided (caller already read the file). Falls back to
-/// detecting inline XML in `raw` for stdin / direct-XML use cases.
-fn try_parse_trx(raw: &str, trx: Option<&str>) -> Option<TestResult> {
-    if let Some(xml) = trx {
-        return parse_trx_xml(xml);
+/// Returns `None` when one file is not valid.
+fn try_parse_trx(raw: &str, trx: &[String]) -> Option<TestResult> {
+    if trx.is_empty() {
+        let inline = raw.trim_start().starts_with("<?xml") || raw.contains("<TestRun");
+        return inline.then(|| parse_trx_xml(raw)).flatten();
     }
 
-    // Inline XML detection for stdin piping (e.g. `cat results.trx | skim dotnet`)
-    if raw.trim_start().starts_with("<?xml") || raw.contains("<TestRun") {
-        return parse_trx_xml(raw);
-    }
+    let results: Vec<TestResult> = trx
+        .iter()
+        .map(|xml| parse_trx_xml(xml))
+        .collect::<Option<_>>()?;
+    let summary = add_summaries(results.iter().map(|r| &r.summary));
+    let entries = results.into_iter().flat_map(|r| r.entries).collect();
+    Some(TestResult::new(summary, entries))
+}
 
-    None
+fn add_summaries<'a>(parts: impl Iterator<Item = &'a TestSummary>) -> TestSummary {
+    let empty = TestSummary {
+        pass: 0,
+        fail: 0,
+        skip: 0,
+        duration_ms: None,
+    };
+    parts.fold(empty, |sum, part| TestSummary {
+        pass: sum.pass + part.pass,
+        fail: sum.fail + part.fail,
+        skip: sum.skip + part.skip,
+        duration_ms: None,
+    })
 }
 
 /// Counters parsed from a TRX `<Counters>` element.
@@ -235,8 +366,8 @@ struct TrxCounters {
     failed: usize,
 }
 
-/// Parse the `total`, `passed`, and `failed` attributes from a `<Counters>`
-/// element. Returns `None` if the element carries no recognisable attributes.
+/// Parse the counts of a `<Counters>` element. `failed` includes the tests with
+/// an error, with a timeout and those that were aborted. Returns `None` if the element carries no recognisable attributes.
 fn parse_counters_element<'a>(
     attrs: impl Iterator<Item = quick_xml::events::attributes::Attribute<'a>>,
 ) -> Option<TrxCounters> {
@@ -260,10 +391,10 @@ fn parse_counters_element<'a>(
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0);
             }
-            b"failed" => {
-                failed = std::str::from_utf8(&attr.value)
+            b"failed" | b"error" | b"timeout" | b"aborted" => {
+                failed += std::str::from_utf8(&attr.value)
                     .ok()
-                    .and_then(|s| s.parse().ok())
+                    .and_then(|s| s.parse::<usize>().ok())
                     .unwrap_or(0);
             }
             _ => {}
@@ -295,7 +426,7 @@ fn parse_unit_test_result_attrs<'a>(
             b"outcome" => {
                 outcome = std::str::from_utf8(&attr.value).ok().map(|s| match s {
                     "Passed" => TestOutcome::Pass,
-                    "Failed" => TestOutcome::Fail,
+                    "Failed" | "Error" | "Timeout" | "Aborted" => TestOutcome::Fail,
                     _ => TestOutcome::Skip,
                 });
             }
@@ -413,15 +544,12 @@ fn parse_trx_xml(xml: &str) -> Option<TestResult> {
         ),
         None => {
             // Derive from entries when no <Counters> element was found
-            let p = entries
-                .iter()
-                .filter(|e| e.outcome == TestOutcome::Pass)
-                .count();
-            let f = entries
-                .iter()
-                .filter(|e| e.outcome == TestOutcome::Fail)
-                .count();
-            (p, f, 0)
+            let count = |outcome| entries.iter().filter(|e| e.outcome == outcome).count();
+            (
+                count(TestOutcome::Pass),
+                count(TestOutcome::Fail),
+                count(TestOutcome::Skip),
+            )
         }
     };
 
@@ -439,19 +567,29 @@ fn parse_trx_xml(xml: &str) -> Option<TestResult> {
 // Tier 2: Regex fallback
 // ============================================================================
 
-fn try_parse_regex(raw: &str) -> Option<TestResult> {
-    let cleaned = crate::output::strip_ansi_cow(raw);
-
-    let caps = RE_DOTNET_SUMMARY.captures(&cleaned)?;
-    let fail: usize = caps[1].parse().ok()?;
-    let pass: usize = caps[2].parse().ok()?;
-    let skip: usize = caps
-        .get(3)
-        .and_then(|m| m.as_str().parse().ok())
-        .unwrap_or(0);
+/// Add up the summary lines, one for each project and framework.
+///
+/// Returns `None` without a summary line, and when there are fewer of them than
+/// `projects`, the number of projects that run a test: one of them has no counts.
+fn try_parse_regex(cleaned: &str, projects: usize) -> Option<TestResult> {
+    let parts: Vec<TestSummary> = RE_DOTNET_SUMMARY
+        .captures_iter(cleaned)
+        .map(|caps| {
+            Some(TestSummary {
+                fail: caps[1].parse().ok()?,
+                pass: caps[2].parse().ok()?,
+                skip: caps.get(3).map_or(Some(0), |m| m.as_str().parse().ok())?,
+                duration_ms: None,
+            })
+        })
+        .collect::<Option<_>>()?;
+    if parts.is_empty() || parts.len() < projects {
+        return None;
+    }
+    let summary = add_summaries(parts.iter());
 
     // Scrape failing test names
-    let entries: Vec<TestEntry> = if fail > 0 {
+    let entries: Vec<TestEntry> = if summary.fail > 0 {
         cleaned
             .lines()
             .filter_map(|line| {
@@ -465,13 +603,6 @@ fn try_parse_regex(raw: &str) -> Option<TestResult> {
             .collect()
     } else {
         vec![]
-    };
-
-    let summary = TestSummary {
-        pass,
-        fail,
-        skip,
-        duration_ms: None,
     };
 
     Some(TestResult::new(summary, entries))
@@ -543,7 +674,7 @@ mod tests {
 
     #[test]
     fn test_dotnet_tier2_regex() {
-        let result = try_parse_regex(DOTNET_CONSOLE_SUMMARY);
+        let result = try_parse_regex(DOTNET_CONSOLE_SUMMARY, 1);
         assert!(result.is_some(), "Expected regex parse to succeed");
         let r = result.unwrap();
         assert_eq!(r.summary.pass, 5);
@@ -552,7 +683,7 @@ mod tests {
 
     #[test]
     fn test_dotnet_tier3_passthrough() {
-        let result = parse("completely unparseable output", None);
+        let result = parse("completely unparseable output", &[]);
         assert!(
             result.is_passthrough(),
             "Expected Passthrough, got {}",
@@ -562,8 +693,8 @@ mod tests {
 
     #[test]
     fn test_dotnet_parse_full_on_trx_stdin() {
-        // When TRX XML is piped as stdin (no separate file — trx=None)
-        let result = parse(TRX_PASS, None);
+        // When TRX XML is piped as stdin (no separate file)
+        let result = parse(TRX_PASS, &[]);
         assert!(
             result.is_full(),
             "Expected Full on direct TRX XML, got {}",
@@ -573,7 +704,7 @@ mod tests {
 
     #[test]
     fn test_dotnet_parse_degraded_on_console() {
-        let result = parse(DOTNET_CONSOLE_SUMMARY, None);
+        let result = parse(DOTNET_CONSOLE_SUMMARY, &[]);
         assert!(
             result.is_degraded(),
             "Expected Degraded on console output, got {}",
@@ -584,12 +715,183 @@ mod tests {
     #[test]
     fn test_dotnet_parse_full_on_explicit_trx() {
         // When TRX content is passed explicitly (the normal CLI path)
-        let result = parse("Results File: /some/TestResults/run.trx", Some(TRX_PASS));
+        let result = parse(
+            "Results File: /some/TestResults/run.trx",
+            &[TRX_PASS.to_string()],
+        );
         assert!(
             result.is_full(),
             "Expected Full when trx content provided explicitly, got {}",
             result.tier_name()
         );
+    }
+
+    // --- a run with more than one project ---
+
+    /// Recorded from dotnet 7.0.305 with two xUnit projects.
+    const TWO_PROJECTS: &str =
+        include_str!("../../../tests/fixtures/cmd/test/dotnet_two_projects_fail.txt");
+
+    fn counts(result: &ParseResult<TestResult>) -> (usize, usize, usize) {
+        match result {
+            ParseResult::Full(r) | ParseResult::Degraded(r, _) => {
+                (r.summary.pass, r.summary.fail, r.summary.skip)
+            }
+            _ => panic!("no counts"),
+        }
+    }
+
+    #[test]
+    fn the_console_lines_of_all_projects_are_added() {
+        let result = parse(TWO_PROJECTS, &[]);
+        assert!(result.is_degraded());
+        assert_eq!(counts(&result), (4, 2, 1));
+        let ParseResult::Degraded(r, _) = result else {
+            unreachable!()
+        };
+        let names: Vec<&str> = r.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["P2.T.Bad", "P2.T.Th(x: 2)"]);
+    }
+
+    #[test]
+    fn the_result_files_of_all_projects_are_added() {
+        let files = [TRX_PASS.to_string(), TRX_FAIL.to_string()];
+        let result = parse("", &files);
+        assert!(result.is_full());
+        assert_eq!(counts(&result), (4, 1, 0));
+    }
+
+    #[test]
+    fn the_console_lines_win_over_result_files_with_other_counts() {
+        // Two projects wrote the same file: only the last one is left.
+        let result = parse(TWO_PROJECTS, &[TRX_FAIL.to_string()]);
+        assert!(result.is_degraded());
+        assert_eq!(counts(&result), (4, 2, 1));
+    }
+
+    #[test]
+    fn a_project_without_counts_gives_the_own_text() {
+        let failed = "Failed!  - Failed: 1, Passed: 1, Skipped: 0, Total: 2, Duration: 2 ms\n";
+        for cause in [
+            "Test run for /a/P1.dll (x)\nTest run for /b/P2.dll (x)\n",
+            "/a/T.cs(1,40): error CS0029: Cannot convert [/a/P1.csproj]\n",
+            "The active test run was aborted. Reason: Test host process crashed\n",
+            "Test Run Aborted.\n",
+        ] {
+            let raw = format!("{cause}{failed}");
+            assert!(parse(&raw, &[]).is_passthrough(), "{cause}");
+        }
+        let one_file = [TRX_FAIL.to_string()];
+        let two_runs = "Test run for /a/P1.dll (x)\nTest run for /b/P2.dll (x)\n";
+        assert!(parse(two_runs, &one_file).is_passthrough());
+    }
+
+    // --- a project that runs no test ---
+
+    /// Recorded from dotnet 7.0.305: the filter matches no test of P2.
+    const FILTER_NO_MATCH: &str =
+        include_str!("../../../tests/fixtures/cmd/test/dotnet_filter_no_match.txt");
+
+    /// Recorded from dotnet 7.0.305: P3 has no test.
+    const NO_TESTS: &str = include_str!("../../../tests/fixtures/cmd/test/dotnet_no_tests.txt");
+
+    const TRX_NO_TESTS: &str = r#"<TestRun><ResultSummary outcome="Completed"><Counters total="0" executed="0" passed="0" failed="0" /></ResultSummary></TestRun>"#;
+
+    #[test]
+    fn a_project_that_runs_no_test_needs_no_counts() {
+        assert_eq!(counts(&parse(FILTER_NO_MATCH, &[])), (2, 0, 0));
+        assert_eq!(counts(&parse(NO_TESTS, &[])), (3, 0, 0));
+        // The project can have a result file without a test, or no file.
+        let three = TRX_PASS.to_string();
+        for files in [vec![three.clone()], vec![three, TRX_NO_TESTS.to_string()]] {
+            let result = parse(NO_TESTS, &files);
+            assert!(result.is_full());
+            assert_eq!(counts(&result), (3, 0, 0));
+        }
+    }
+
+    #[test]
+    fn a_run_without_any_test_gives_the_own_text() {
+        let passed = FILTER_NO_MATCH
+            .lines()
+            .find(|line| line.starts_with("Passed!"))
+            .unwrap();
+        let none = FILTER_NO_MATCH.replace(
+            passed,
+            "No test matches the given testcase filter `X` in /path/to/All/P1/bin/Debug/net7.0/P1.dll",
+        );
+        let file = || TRX_NO_TESTS.to_string();
+        for files in [vec![], vec![file()], vec![file(), file()]] {
+            assert!(parse(&none, &files).is_passthrough());
+        }
+        assert!(parse(TRX_NO_TESTS, &[]).is_passthrough());
+    }
+
+    /// Only the known line about a project of this run takes the place of counts.
+    #[test]
+    fn an_uncertain_line_about_no_tests_gives_the_own_text() {
+        let line = "No test matches the given testcase filter `FullyQualifiedName~P1` in ";
+        assert!(FILTER_NO_MATCH.contains(line));
+        for other in [
+            format!("> {line}"),
+            format!("{line}/path/to/Other"),
+            "No test matches ".to_string(),
+        ] {
+            let raw = FILTER_NO_MATCH.replace(line, &other);
+            assert!(parse(&raw, &[]).is_passthrough(), "{other}");
+        }
+        // P4 has no counts and no such line.
+        let raw = format!("Test run for /path/to/All/P4.dll (x)\n{FILTER_NO_MATCH}");
+        assert!(parse(&raw, &[]).is_passthrough());
+        assert!(parse(&raw, &[TRX_PASS.to_string(), TRX_NO_TESTS.to_string()]).is_passthrough());
+    }
+
+    /// `TreatNoTestsAsError` makes such a project a cause of its own.
+    #[test]
+    fn a_failed_run_with_a_project_that_runs_no_test_is_not_complete() {
+        let failed =
+            "  Failed MyTests.TestDivide [1 ms]\n  Error Message:\n   Expected 2 but was 3\n";
+        let total = "Failed!  - Failed: 1, Passed: 1, Skipped: 0, Total: 2, Duration: 2 ms\n";
+        let none = "No test is available in /b/P2.dll. Make sure that test discoverer\n";
+        let two = "Test run for /a/P1.dll (x)\nTest run for /b/P2.dll (x)\n";
+        let files = [TRX_FAIL.to_string()];
+        let complete = |raw: &str| match parse(raw, &files) {
+            ParseResult::Full(r) => r.is_complete(),
+            _ => panic!("no result files"),
+        };
+        assert!(complete(&format!("{failed}{total}")));
+        assert!(!complete(&format!("{two}{failed}{none}\n{total}")));
+        assert!(!complete(&format!("{two}{failed}\n{none}{total}")));
+    }
+
+    #[test]
+    fn error_timeout_and_aborted_count_as_failed() {
+        let xml = r#"<TestRun><ResultSummary><Counters total="5" passed="1" failed="1" error="1" timeout="1" aborted="1" /></ResultSummary></TestRun>"#;
+        assert_eq!(counts(&parse(xml, &[])), (1, 4, 0));
+        let xml = r#"<TestRun><Results>
+<UnitTestResult testName="A" outcome="Timeout" />
+<UnitTestResult testName="B" outcome="Error" />
+<UnitTestResult testName="C" outcome="Aborted" />
+<UnitTestResult testName="D" outcome="NotExecuted" /></Results></TestRun>"#;
+        assert_eq!(counts(&parse(xml, &[])), (0, 3, 1));
+    }
+
+    // --- the limits of the result files ---
+
+    #[test]
+    fn the_size_limit_is_for_all_result_files_together() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let results = dir.path().join("TestResults");
+        std::fs::create_dir(&results).unwrap();
+        let mut text = String::new();
+        for name in ["a.trx", "b.trx"] {
+            let path = results.join(name);
+            std::fs::write(&path, "0123456789").unwrap();
+            text.push_str(&format!("Results File: {}\n", path.display()));
+        }
+        assert_eq!(read_trx_files(&text, 20).map(|files| files.len()), Some(2));
+        assert_eq!(read_trx_files(&text, 19), None);
+        assert_eq!(read_trx_files(&text, 9), None);
     }
 
     // --- validate_trx_path tests ---

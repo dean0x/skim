@@ -11,7 +11,9 @@ mod yarn;
 
 use std::process::ExitCode;
 
+use crate::cmd::execution::{parser_input, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
+use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
 
 /// Known package manager tools that the pkg handler can dispatch to.
@@ -83,8 +85,8 @@ pub(super) struct PkgSubcommandConfig<'a> {
     /// declares the full `1..=31` range. Threaded into `classify_exit` so a
     /// findings exit is compressed instead of raw-forwarded.
     pub expected_exit_codes: &'a [i32],
-    /// Whether to forward child stderr verbatim on the compressed path (#317).
-    /// All pkg subcommands are stdout-only parsers, so this is `false` at every
+    /// Whether to forward the stderr of a child that passed (#317). The stderr of a
+    /// failed child always shows. This is `false` at every
     /// construction site — but it must be explicit so every site is auditable and
     /// uniform with `ToolRunConfig` / `ParsedCommandConfig`.
     pub forward_stderr: bool,
@@ -97,6 +99,10 @@ pub(super) struct PkgSubcommandConfig<'a> {
 ///
 /// Builds the argument list, applies flag injection, detects stdin,
 /// and delegates to `run_parsed_command_with_mode`.
+///
+/// A failed run gives the tool's own text if the parser did not prove its
+/// summary. JSON on stdout is always a report that the reader asked for. An error
+/// report, `{"error": {"summary": ...}}`, is not a package list in piped text too.
 pub(super) fn run_pkg_subcommand<T>(
     config: PkgSubcommandConfig<'_>,
     user_args: &[String],
@@ -106,7 +112,7 @@ pub(super) fn run_pkg_subcommand<T>(
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
 ) -> anyhow::Result<ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + ReportsFailure,
 {
     let mut cmd_args: Vec<String> = vec![config.subcommand.to_string()];
     cmd_args.extend(user_args.iter().cloned());
@@ -130,9 +136,9 @@ where
             // outdated packages, pip check conflicts), the severity-bitmask
             // range for `yarn audit`. See `PkgSubcommandConfig`.
             expected_exit_codes: config.expected_exit_codes,
-            // All pkg parsers consume stdout only; stderr is never forwarded.
-            // Threaded from the construction site so every caller is explicit
-            // and auditable (#317).
+            // Only for a child that passed; the stderr of a failed child always
+            // shows. Threaded from the construction site so every caller is
+            // explicit and auditable (#317).
             forward_stderr: config.forward_stderr,
             skip_net_savings_guard: false,
             // pkg commands (audit, install, etc.) always produce structured output on success.
@@ -140,8 +146,28 @@ where
             raw_override: None,
             never_passthrough: false,
         },
-        |output| parse_fn(output),
+        |output| {
+            if is_error_report(&output.stdout) {
+                return ParseResult::Passthrough(output.stdout.clone());
+            }
+            let parsed = parse_fn(&parser_input(output));
+            raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+                output.stdout.clone()
+            })
+        },
     )
+}
+
+/// Whether `stdout` is the JSON that npm prints when the command itself failed:
+/// `{"error": {"code": "E404", "summary": "...", "detail": "..."}}`.
+///
+/// A package with the name `error` has no `summary`. `npm ls` adds the same key
+/// to its package list, and its parser reads that list.
+fn is_error_report(stdout: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
+        return false;
+    };
+    value.pointer("/error/summary").is_some() && value.get("dependencies").is_none()
 }
 
 fn print_help() {
@@ -238,5 +264,20 @@ mod tests {
         let combined = combine_output(&output);
         assert!(matches!(combined, Cow::Owned(_)));
         assert_eq!(combined.as_ref(), "hello\nwarning");
+    }
+
+    #[test]
+    fn an_error_report_is_not_a_package_list() {
+        assert!(is_error_report(
+            r#"{"error":{"code":"E404","summary":"Not Found","detail":""}}"#
+        ));
+        for list in [
+            r#"{"error":{"current":"1.0.0","latest":"2.0.0"}}"#,
+            r#"{"dependencies":{},"error":{"code":"ELSPROBLEMS","summary":"missing: x"}}"#,
+            "{}",
+            "npm error code E404",
+        ] {
+            assert!(!is_error_report(list), "{list}");
+        }
     }
 }

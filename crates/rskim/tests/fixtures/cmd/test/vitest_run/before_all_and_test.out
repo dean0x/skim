@@ -1,0 +1,12 @@
+
+ RUN  v4.1.12 /w
+
+ ❯ t/both.test.js (2 tests | 1 failed | 1 skipped) 5ms
+     ↓ lists
+   × total 2ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 skipped (2)
+   Start at  08:48:45
+   Duration  111ms (transform 12ms, setup 0ms, import 18ms, tests 5ms, environment 0ms)
+

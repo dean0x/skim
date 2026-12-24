@@ -23,12 +23,13 @@ use std::time::Instant;
 use super::PassthroughSpec;
 use crate::cmd::RunContext;
 use crate::cmd::execution::{
-    ExitDisposition, classify_exit, format_analytics_label, is_broken_pipe, pipe_closed_exit,
+    ExitDisposition, ExitSource, classify_exit, emit_signal_notice_if_due, format_analytics_label,
+    is_broken_pipe, pipe_closed_exit,
 };
 use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
-use crate::runner::{ChildStdin, Launch};
+use crate::runner::Launch;
 
 /// Run a pure-passthrough file tool, streaming its stdout to skim's stdout.
 ///
@@ -68,7 +69,6 @@ pub(super) fn run_passthrough_streamed(
     spec: &PassthroughSpec<'_>,
     args: &[String],
     ctx: &RunContext,
-    stdin: ChildStdin,
 ) -> anyhow::Result<ExitCode> {
     let launch = match Launch::resolve(spec.program, args) {
         Ok(launch) => launch,
@@ -87,7 +87,6 @@ pub(super) fn run_passthrough_streamed(
             program: &launch.spawn,
             args: &launch.argv,
             env_overrides: &[],
-            stdin,
         },
         &mut sink,
     )?;
@@ -120,32 +119,14 @@ pub(super) fn run_passthrough_streamed(
     // trailing-newline guard.
     let disposition = classify_exit(done.exit_code, spec.expected_exit_codes);
     let unexpected = disposition == ExitDisposition::UnexpectedFailure;
-    if unexpected {
-        match done.exit_code {
-            Some(code) => {
-                // Lossless raw fallback — debug-gated banner (ADR-011 class 2).
-                crate::debug_log!(
-                    "[skim] {} exited {code}; raw output (not compressed).",
-                    spec.program
-                );
-            }
-            None => {
-                // Loss-bearing: killed mid-write, so stdout may be partial.
-                // Unconditional per ADR-011 class 1.  The remedy is
-                // interpolated from `ELISION_HINT` rather than spelled out:
-                // that constant is the single source of truth for every
-                // class-1 marker's escape hatch, and this site said "for raw
-                // output" where the constant says "for full output".  The
-                // buffered twin in `cmd/execution.rs` interpolates the same
-                // constant, so the two sinks stay byte-identical here too.
-                eprintln!(
-                    "[skim] {} killed by signal; output may be partial — {}",
-                    spec.program,
-                    crate::output::ELISION_HINT
-                );
-            }
-        }
+    if let (true, Some(code)) = (unexpected, done.exit_code) {
+        // Lossless raw fallback — debug-gated banner (ADR-011 class 2).
+        crate::debug_log!(
+            "[skim] {} exited {code}; raw output (not compressed).",
+            spec.program
+        );
     }
+    emit_signal_notice_if_due(true, spec.program, ExitSource::Process(done.exit_code));
 
     // The buffered sink routes an unexpected failure through `passthrough_raw`
     // (no trailing-newline guard) and everything else through
@@ -203,6 +184,6 @@ pub(super) fn run_passthrough_streamed(
     );
 
     Ok(ExitCode::from(
-        done.exit_code.unwrap_or(1).clamp(0, 255) as u8
+        crate::cmd::execution::exit_code_from_status(done.exit_code),
     ))
 }

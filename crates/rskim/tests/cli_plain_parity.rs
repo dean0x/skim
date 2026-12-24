@@ -1,0 +1,630 @@
+//! What skim shows of `cargo test`, `go test`, the JavaScript test tools and
+//! `ruff check`: the errors and the counts of the plain command, and one line for
+//! each group of hidden warnings.
+//!
+//! The stub tools answer like the real ones: they print the machine format
+//! only when skim (or the caller) asks for it, and the plain text otherwise.
+//! So a test that sees JSON on skim's stdout proves that skim asked for it and
+//! then showed it.
+#![cfg(unix)]
+
+use std::path::Path;
+use tempfile::TempDir;
+mod common;
+
+/// What one run printed, and its exit code.
+struct Run {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn from(output: std::process::Output) -> Self {
+        Self {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).unwrap(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.stdout.len() + self.stderr.len()
+    }
+
+    fn all(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
+/// A folder with stub tools at the front of PATH.
+struct Tools(TempDir);
+
+impl Tools {
+    fn new() -> Self {
+        Self(TempDir::new().unwrap())
+    }
+
+    /// A tool that prints `machine` when an argument matches `flag` (a shell
+    /// pattern) and `plain` otherwise. Each answer is (stdout, stderr).
+    fn stub(
+        &self,
+        name: &str,
+        flag: &str,
+        machine: (&str, &str),
+        plain: (&str, &str),
+        code: i32,
+    ) -> &Self {
+        for (kind, (out, err)) in [("machine", machine), ("plain", plain)] {
+            std::fs::write(self.file(name, kind, "out"), out).unwrap();
+            std::fs::write(self.file(name, kind, "err"), err).unwrap();
+        }
+        let script = format!(
+            "#!/bin/sh\nkind=plain\nfor a in \"$@\"; do case \"$a\" in {flag}) kind=machine;; esac; done\n\
+             cat '{dir}/{name}.'$kind.out\ncat '{dir}/{name}.'$kind.err >&2\nexit {code}\n",
+            dir = self.0.path().display(),
+        );
+        common::write_stub_script(self.0.path(), name, &script);
+        self
+    }
+
+    fn file(&self, name: &str, kind: &str, stream: &str) -> std::path::PathBuf {
+        self.0.path().join(format!("{name}.{kind}.{stream}"))
+    }
+
+    fn plain(&self, argv: &[&str]) -> Run {
+        let mut cmd = std::process::Command::new(self.0.path().join(argv[0]));
+        cmd.args(&argv[1..]);
+        Run::from(common::run_bounded(cmd))
+    }
+
+    fn skim(&self, argv: &[&str]) -> Run {
+        let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
+        cmd.args(argv).env("PATH", common::stub_path(self.0.path()));
+        Run::from(common::run_bounded(cmd))
+    }
+}
+
+fn assert_not_longer(skim: &Run, plain: &Run) {
+    assert!(
+        skim.bytes() <= plain.bytes(),
+        "skim printed {} bytes, the plain command {}\n--- skim\n{}\n--- plain\n{}",
+        skim.bytes(),
+        plain.bytes(),
+        skim.all(),
+        plain.all()
+    );
+}
+
+fn read(path: &str) -> String {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plain_parity");
+    std::fs::read_to_string(base.join(path)).unwrap()
+}
+
+// ============================================================================
+// cargo test
+// ============================================================================
+
+const CARGO_JSON: &str = "--message-format=json";
+
+#[test]
+fn cargo_test_shows_the_compile_error_as_plain_text() {
+    let tools = Tools::new();
+    let (json, json_err) = (read("cargo_error.json"), read("cargo_error.json.stderr"));
+    let plain = read("cargo_error.stderr");
+    tools.stub("cargo", CARGO_JSON, (&json, &json_err), ("", &plain), 101);
+
+    let run = tools.skim(&["cargo", "test"]);
+
+    assert_eq!(run.code, Some(101));
+    assert!(!run.all().contains("\"reason\""), "{}", run.all());
+    assert!(run.all().contains("error[E0308]: mismatched types"));
+    assert!(run.all().contains("expected `i64`, found `&str`"));
+    assert_not_longer(&run, &tools.plain(&["cargo", "test"]));
+}
+
+#[test]
+fn cargo_test_list_is_not_longer_than_the_plain_list() {
+    let tools = Tools::new();
+    let list = "tests::a: test\ntests::b: test\n\n2 tests, 0 benchmarks\n";
+    let progress =
+        "    Finished `test` profile target(s) in 0.00s\n     Running unittests src/lib.rs\n";
+    let artifact = format!("{{\"reason\":\"compiler-artifact\",\"fresh\":true}}\n{list}");
+    tools.stub(
+        "cargo",
+        CARGO_JSON,
+        (&artifact, progress),
+        (list, progress),
+        0,
+    );
+
+    let run = tools.skim(&["cargo", "test", "--", "--list"]);
+
+    assert_eq!(run.code, Some(0));
+    assert!(run.stdout.contains(list), "{}", run.stdout);
+    assert!(!run.all().contains("\"reason\""));
+    assert_not_longer(&run, &tools.plain(&["cargo", "test", "--", "--list"]));
+}
+
+fn libtest(passed: usize, failed: usize) -> String {
+    let mut text = format!("\nrunning {} tests\n", passed + failed);
+    for i in 0..passed {
+        text.push_str(&format!("test tests::adds_a_pair_{i:02} ... ok\n"));
+    }
+    if failed > 0 {
+        text.push_str(
+            "test tests::breaks ... FAILED\n\nfailures:\n\n---- tests::breaks stdout ----\n\n\
+             thread 'tests::breaks' panicked at src/lib.rs:6:5:\nassertion failed\n\n\nfailures:\n    tests::breaks\n",
+        );
+    }
+    let word = if failed > 0 { "FAILED" } else { "ok" };
+    text.push_str(&format!(
+        "\ntest result: {word}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+    ));
+    text
+}
+
+/// The stderr of a failed run shows, so no warning is hidden there.
+#[test]
+fn cargo_test_names_the_hidden_compiler_warnings() {
+    let notice = "[skim] cargo: 2 warnings not shown \u{2014} SKIM_PASSTHROUGH=1 for full output";
+    let warnings = read("cargo_warnings.stderr");
+    for (failed, code) in [(0, 0), (1, 101)] {
+        let tools = Tools::new();
+        let out = libtest(20, failed);
+        tools.stub("cargo", CARGO_JSON, (&out, ""), (&out, &warnings), code);
+
+        let run = tools.skim(&["cargo", "test"]);
+
+        assert_eq!(run.code, Some(code));
+        assert!(run.stdout.starts_with("pass: 20"), "{}", run.stdout);
+        let shown = [notice, warnings.trim()].map(|text| run.stderr.matches(text).count());
+        let expected = if code == 0 { [1, 0] } else { [0, 1] };
+        assert_eq!(shown, expected, "exit {code}: {}", run.stderr);
+        assert_not_longer(&run, &tools.plain(&["cargo", "test"]));
+    }
+}
+
+#[test]
+fn cargo_test_without_warnings_prints_no_notice() {
+    let tools = Tools::new();
+    let out = libtest(20, 0);
+    let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n    Finished `test` profile in 0.10s\n";
+    tools.stub("cargo", CARGO_JSON, (&out, progress), (&out, progress), 0);
+
+    let run = tools.skim(&["cargo", "test"]);
+
+    assert!(run.stdout.starts_with("pass: 20"));
+    assert_eq!(run.stderr, "");
+}
+
+// ============================================================================
+// cargo check
+// ============================================================================
+
+#[test]
+fn cargo_check_keeps_the_format_that_the_caller_asked_for() {
+    let tools = Tools::new();
+    let json = "{\"reason\":\"compiler-artifact\",\"fresh\":true}\n";
+    tools.stub("cargo", CARGO_JSON, (json, ""), ("", ""), 0);
+
+    let run = tools.skim(&["cargo", "check", CARGO_JSON]);
+
+    assert_eq!(run.stdout, json);
+}
+
+// ============================================================================
+// go test
+// ============================================================================
+
+fn go(json: &str, plain: (&str, &str), code: i32) -> (Run, Run) {
+    let tools = Tools::new();
+    tools.stub("go", "-json", (json, ""), plain, code);
+    let argv = ["go", "test", "./..."];
+    (tools.skim(&argv), tools.plain(&argv))
+}
+
+#[test]
+fn go_test_shows_a_build_failure_and_keeps_the_exit_code() {
+    let build = "# example.com/bad [example.com/bad.test]\n\
+                 ./a_test.go:6:12: cannot use \"2\" (untyped string constant) as int value in argument to Add\n";
+    let (run, plain) = go(
+        &read("go_build_failure.json"),
+        ("FAIL\texample.com/bad [build failed]\nFAIL\n", build),
+        1,
+    );
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains(build), "{}", run.stdout);
+    assert!(run.stdout.contains("[build failed]"));
+    assert!(!run.all().contains("\"Action\""), "{}", run.all());
+    assert_not_longer(&run, &plain);
+}
+
+#[test]
+fn go_test_shows_a_build_failure_next_to_a_failed_test() {
+    let (run, plain) = go(
+        &read("go_mixed_failure.json"),
+        (
+            &read("go_mixed_failure.stdout"),
+            &read("go_mixed_failure.stderr"),
+        ),
+        1,
+    );
+
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stdout.contains("undefined: undefined_x"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("a_test.go:7: no"), "{}", run.stdout);
+    assert!(!run.all().contains("\"Action\""), "{}", run.all());
+    assert_not_longer(&run, &plain);
+}
+
+#[test]
+fn go_test_of_one_package_is_not_longer_than_go() {
+    let json = "{\"Action\":\"start\",\"Package\":\"example.com/ok\"}\n\
+        {\"Action\":\"run\",\"Package\":\"example.com/ok\",\"Test\":\"TestAdd\"}\n\
+        {\"Action\":\"output\",\"Package\":\"example.com/ok\",\"Test\":\"TestAdd\",\"Output\":\"=== RUN   TestAdd\\n\"}\n\
+        {\"Action\":\"pass\",\"Package\":\"example.com/ok\",\"Test\":\"TestAdd\",\"Elapsed\":0}\n\
+        {\"Action\":\"output\",\"Package\":\"example.com/ok\",\"Output\":\"PASS\\n\"}\n\
+        {\"Action\":\"output\",\"Package\":\"example.com/ok\",\"Output\":\"ok  \\texample.com/ok\\t0.131s\\n\"}\n\
+        {\"Action\":\"pass\",\"Package\":\"example.com/ok\",\"Elapsed\":0.131}\n";
+    let (run, plain) = go(json, ("ok  \texample.com/ok\t0.131s\n", ""), 0);
+
+    assert_eq!(run.code, Some(0));
+    assert_eq!(run.stdout, plain.stdout);
+}
+
+// ============================================================================
+// vitest, playwright, cypress
+// ============================================================================
+
+const VITEST_FAIL: &str = include_str!("fixtures/cmd/test/vitest_fail.json");
+
+#[test]
+fn a_failed_jest_run_shows_no_json_report() {
+    let tools = Tools::new();
+    let noise = "stderr | a.test.js\nconsole noise of a failing test\n";
+    tools.stub("jest", "--json", (VITEST_FAIL, noise), ("", ""), 1);
+
+    let run = tools.skim(&["jest", "run"]);
+
+    assert_eq!(run.code, Some(1));
+    assert_eq!(
+        run.stdout,
+        "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n"
+    );
+    assert!(run.stderr.ends_with(noise), "{}", run.stderr);
+}
+
+/// Skim adds nothing to a failed vitest run: no summary, no report and no line
+/// about the report.
+#[test]
+fn a_failed_vitest_run_shows_the_plain_text() {
+    let tools = Tools::new();
+    let (out, err, report) = common::vitest_run("to_equal");
+    common::make_vitest_stub(tools.0.path(), &out, &err, &report, 1);
+
+    let run = tools.skim(&["vitest", "run"]);
+
+    let plain = tools.plain(&["vitest", "run"]);
+    assert_eq!((run.code, plain.code), (Some(1), Some(1)));
+    assert_eq!(run.stdout, format!("{}\n", plain.stdout));
+    assert_eq!(run.stderr, plain.stderr);
+}
+
+/// The counts replace the text, so a run with many files is not longer.
+#[test]
+fn a_vitest_run_that_passes_shows_its_counts_only() {
+    let tools = Tools::new();
+    let (out, _, report) = common::vitest_run("pass");
+    let file = " ✓ t/pass.test.js (2 tests | 1 skipped) 2ms\n";
+    assert!(out.contains(file));
+    for text in [out.clone(), out.replace(file, &file.repeat(200))] {
+        common::make_vitest_stub(tools.0.path(), &text, "", &report, 0);
+
+        let run = tools.skim(&["vitest", "run"]);
+
+        assert_eq!(run.code, Some(0));
+        assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1\n");
+        assert_eq!(run.stderr, "");
+    }
+}
+
+#[test]
+fn a_json_report_that_the_caller_asked_for_stays() {
+    let tools = Tools::new();
+    tools.stub("vitest", "--reporter=json", (VITEST_FAIL, ""), ("", ""), 1);
+
+    let run = tools.skim(&["vitest", "run", "--reporter=json"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
+    assert!(run.stdout.contains(VITEST_FAIL.trim()), "{}", run.stdout);
+}
+
+#[test]
+fn a_json_report_next_to_an_unknown_line_stays() {
+    let tools = Tools::new();
+    let out = format!("the database is not there\n{VITEST_FAIL}");
+    tools.stub("jest", "--json", (&out, ""), ("", ""), 1);
+
+    let run = tools.skim(&["jest", "run"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
+    assert!(run.stdout.contains(out.trim()), "{}", run.stdout);
+}
+
+#[test]
+fn a_jest_file_that_does_not_load_keeps_its_error() {
+    let tools = Tools::new();
+    let json = "{\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"testResults\":[\
+        {\"name\":\"/w/ok.test.js\",\"status\":\"passed\",\"message\":\"\",\"assertionResults\":[\
+        {\"status\":\"passed\",\"fullName\":\"ok\",\"failureMessages\":[]}]},\
+        {\"name\":\"/w/a.test.js\",\"status\":\"failed\",\"message\":\"Failed to load url ./nope.js\",\
+        \"assertionResults\":[]}]}";
+    tools.stub("jest", "--json", (json, ""), ("", ""), 1);
+
+    let run = tools.skim(&["jest", "run"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.starts_with("pass: 1 fail: 1"), "{}", run.stdout);
+    assert!(run.stdout.contains("FAIL: /w/a.test.js"), "{}", run.stdout);
+    assert!(run.stdout.contains("Failed to load url ./nope.js"));
+    assert!(!run.stdout.contains("testResults"), "{}", run.stdout);
+}
+
+#[test]
+fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
+    let tools = Tools::new();
+    let json = r#"{
+  "suites": [{"title": "a.spec.ts", "specs": [
+    {"title": "logs in", "tests": [{"status": "unexpected", "results": [
+      {"status": "failed", "error": {"message": "expected 1 to be 2"}}]}]}]}],
+  "errors": [{"message": "SyntaxError: b.spec.ts: Unexpected token"}],
+  "stats": {"expected": 0, "unexpected": 1, "flaky": 0, "skipped": 0, "duration": 12.0}
+}
+"#;
+    tools.stub("playwright", "--reporter=json", (json, ""), ("", ""), 1);
+
+    let run = tools.skim(&["playwright", "test"]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains("FAIL: logs in"), "{}", run.stdout);
+    assert!(run.stdout.contains("expected 1 to be 2"));
+    assert!(run.stdout.contains("SyntaxError: b.spec.ts"));
+    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
+}
+
+#[test]
+fn cypress_counts_and_shows_the_failures_of_each_spec() {
+    let tools = Tools::new();
+    let spec = |name: &str, passes: usize| {
+        format!(
+            "{{\n  \"stats\": {{\"passes\": {passes}, \"failures\": 2, \"pending\": 0}},\n  \"tests\": [\
+             {{\"fullTitle\": \"{name} works\", \"err\": {{\"message\": \"{name} broke\"}}}}],\n  \
+             \"failures\": [{{\"fullTitle\": \"{name} works\", \"err\": {{\"message\": \"{name} broke\"}}}},\
+             {{\"fullTitle\": \"{name} before each hook\", \"err\": {{\"message\": \"{name} hook broke\"}}}}]\n}}\n"
+        )
+    };
+    let json = format!("{}{}", spec("login", 2), spec("cart", 3));
+    tools.stub("cypress", "json", (&json, ""), ("", ""), 2);
+
+    let run = tools.skim(&["cypress", "run"]);
+
+    assert_eq!(run.code, Some(2));
+    assert!(run.stdout.starts_with("pass: 5 fail: 4"), "{}", run.stdout);
+    for text in [
+        "login broke",
+        "cart broke",
+        "login hook broke",
+        "cart hook broke",
+    ] {
+        assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
+    }
+    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
+}
+
+// ============================================================================
+// Linters
+// ============================================================================
+
+#[test]
+fn a_clean_ruff_check_prints_no_json() {
+    let tools = Tools::new();
+    tools.stub("ruff", "json", ("[]", ""), ("All checks passed!\n", ""), 0);
+
+    let run = tools.skim(&["ruff", "check", "."]);
+    assert_eq!(run.stdout, "ruff OK 0 issues\n");
+    assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
+
+    let asked = tools.skim(&["ruff", "check", "--output-format", "json", "."]);
+    assert_eq!(asked.stdout, "[]");
+}
+
+#[test]
+fn a_failed_linter_without_an_issue_prints_no_json() {
+    let tools = Tools::new();
+    tools.stub(
+        "ruff",
+        "json",
+        ("[]", "ruff failed: bad cache\n"),
+        ("", ""),
+        1,
+    );
+
+    let run = tools.skim(&["ruff", "check", "."]);
+
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.all().contains("ruff failed: bad cache"),
+        "{}",
+        run.all()
+    );
+    assert!(!run.stdout.contains("[]"), "{}", run.stdout);
+}
+
+#[test]
+fn a_linter_names_the_hidden_warnings_of_its_stderr() {
+    let tools = Tools::new();
+    let warning = "warning: `one-blank-line-before-class` (D203) and `no-blank-line-before-class` are incompatible.\n";
+    tools.stub(
+        "ruff",
+        "json",
+        ("[]", warning),
+        ("All checks passed!\n", warning),
+        0,
+    );
+
+    let run = tools.skim(&["ruff", "check", "."]);
+
+    assert_eq!(run.stdout, "ruff OK 0 issues\n");
+    assert_eq!(
+        run.stderr,
+        "[skim] ruff: 1 warning not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n"
+    );
+    assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
+}
+
+// ============================================================================
+// Runs that pass: exact stdout, stderr and exit code
+// ============================================================================
+
+/// The one line about warnings that the view does not show.
+fn not_shown(tool: &str, warnings: &str) -> String {
+    format!("[skim] {tool}: {warnings} not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n")
+}
+
+/// Run `argv` over a stub that prints `tool` as (stdout, stderr) and exits with 0,
+/// and compare what skim shows with `expected`, also as (stdout, stderr).
+fn assert_shows(argv: &[&str], tool: (&str, &str), expected: (&str, &str)) {
+    let tools = Tools::new();
+    tools.stub(argv[0], "*", tool, tool, 0);
+    let run = tools.skim(argv);
+    assert_eq!(
+        (run.stdout.as_str(), run.stderr.as_str()),
+        expected,
+        "{argv:?}"
+    );
+    assert_eq!(run.code, Some(0), "{argv:?}");
+}
+
+const GOLANGCI_CLEAN: &str = r#"{"Issues":[],"Report":{"Linters":[]}}"#;
+
+#[test]
+fn a_linter_run_that_passes_shows_its_count_and_no_json() {
+    let convention = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/StringLiterals","severity":"convention","message":"Prefer single quotes.","location":{"start_line":3}}]}],"summary":{"offense_count":1}}"#;
+    let cases: &[(&[&str], &str, &str)] = &[
+        (&["eslint", "."], "[]", "eslint OK 0 issues\n"),
+        (&["oxlint", "."], "[]", "oxlint OK 0 issues\n"),
+        (&["swiftlint"], "[\n\n]", "swiftlint OK 0 issues\n"),
+        (
+            &["golangci-lint", "run"],
+            GOLANGCI_CLEAN,
+            "golangci-lint OK 0 issues\n",
+        ),
+        (
+            &["rubocop"],
+            r#"{"files":[{"path":"a.rb","offenses":[]}],"summary":{"offense_count":0}}"#,
+            "rubocop OK 0 issues\n",
+        ),
+        (
+            &["rubocop", "--fail-level", "error"],
+            convention,
+            "rubocop 0 errors, 1 warnings\n Style/StringLiterals (1 warning):\n  a.rb:3\n",
+        ),
+    ];
+    for (argv, stdout, view) in cases {
+        assert_shows(argv, (stdout, ""), (view, ""));
+    }
+}
+
+/// A test can write a warning on the stderr of vitest.
+#[test]
+fn a_vitest_run_that_passes_counts_the_warnings_that_it_hides() {
+    let tools = Tools::new();
+    let (out, _, report) = common::vitest_run("pass");
+    let warning = "\u{1b}[33mwarning\u{1b}[39m: a timer is open\n";
+    common::make_vitest_stub(tools.0.path(), &out, warning, &report, 0);
+
+    let run = tools.skim(&["vitest", "run"]);
+
+    assert_eq!(run.code, Some(0));
+    assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1\n");
+    assert_eq!(run.stderr, not_shown("vitest", "1 warning"));
+}
+
+#[test]
+fn a_run_that_passes_counts_the_warnings_that_it_hides() {
+    let npm = "\nadded 5 packages, removed 1 package, and audited 60 packages in 1s\n\n\
+               12 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
+    for (argv, tool, view, notice) in [
+        (
+            &["golangci-lint", "run"][..],
+            (
+                GOLANGCI_CLEAN,
+                "level=warning msg=\"[runner] The linter 'scopelint' is deprecated\"\n\
+                 level=info msg=\"[runner] level=warning hides nothing here\"\n",
+            ),
+            "golangci-lint OK 0 issues\n",
+            not_shown("golangci-lint", "1 warning"),
+        ),
+        (
+            &["npm", "install"],
+            (
+                npm,
+                "npm warn deprecated glob@7.2.3: old\nnpm warn deprecated rimraf@3.0.2: old\n",
+            ),
+            "npm install added: 5 removed: 1 changed: 0 warnings: 0\n",
+            not_shown("npm", "2 warnings"),
+        ),
+        // The stderr of pytest shows as it is.
+        (
+            &["pytest"],
+            ("5 passed in 0.10s\n", "warning: a plugin is old\n"),
+            "pass: 5 fail: 0 skip: 0 100ms\n",
+            "warning: a plugin is old\n".to_string(),
+        ),
+    ] {
+        assert_shows(argv, tool, (view, &notice));
+    }
+}
+
+/// The parser reads these warnings from stderr, and the view shows each one by its
+/// place or by its text. Only a warning that has neither in the view is hidden.
+#[test]
+fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
+    let swiftlint = "swiftlint 0 errors, 1 warnings\n line_length (1 warning):\n  a.swift:1\n";
+    let issue = "a.swift:1:2: warning: Line is too long (line_length)\n";
+    let docker = "Sending build context to Docker daemon  2.048kB\n\
+                  Step 1/2 : FROM python:3.12\n ---> 5c6d7e8f9a0b\n\
+                  Step 2/2 : RUN pip install a\n ---> Running in 1a2b3c4d5e6f\n\
+                  Collecting a\nInstalling collected packages: a\nSuccessfully installed a-1.0\n\
+                  WARNING: Running pip as the 'root' user can break permissions\n\
+                  Successfully built 0123456789ab\nSuccessfully tagged demo:latest\n";
+    let docker_view = "docker build 2 steps (legacy)\n step 1: Step 1/2: FROM python:3.12\n \
+                       step 2: Step 2/2: RUN pip install a\n image: 0123456789ab\n \
+                       warning: Running pip as the 'root' user can break permissions\n";
+    let mixed = format!("warning: rule 'x' is not known\n{issue}");
+    for (argv, stderr, view, notice) in [
+        (&["swiftlint"][..], issue, swiftlint, String::new()),
+        (
+            &["swiftlint"],
+            &mixed,
+            swiftlint,
+            not_shown("swiftlint", "1 warning"),
+        ),
+        (
+            &["docker", "build", "."],
+            docker,
+            docker_view,
+            String::new(),
+        ),
+    ] {
+        assert_shows(argv, ("", stderr), (view, &notice));
+    }
+}

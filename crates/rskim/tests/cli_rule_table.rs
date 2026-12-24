@@ -203,7 +203,7 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
     match command {
         ["aws", ..] | ["mypy", ..] => &[&["--output", "json"]],
         ["biome", ..] => &[&["--reporter=json"]],
-        ["cargo", "build" | "check" | "clippy" | "test", ..] => &[&["--message-format=json"]],
+        ["cargo", "build" | "check" | "clippy", ..] => &[&["--message-format=json"]],
         ["cypress", ..] | ["swiftlint", ..] => &[&["--reporter", "json"]],
         ["docker", "images" | "ps", ..] | ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
         ["dotnet", "test", ..] => &[&["--logger", "trx"]],
@@ -228,7 +228,7 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ]],
         ["gh", "run", "view", ..] => &[&["--json", "name,status,conclusion,event,jobs,databaseId"]],
         ["git", "diff" | "show", ..] => &[&["--no-color"]],
-        ["git", "log", ..] => &[&["--format=%h %s (%cr) <%an>"]],
+        ["git", "log", ..] => &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00"]],
         ["git", "push", ..] => &[&["--porcelain"]],
         ["go", "test", ..] => &[&["-json"]],
         ["golangci-lint", ..] => &[&["--out-format", "json"]],

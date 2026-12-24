@@ -17,9 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "golangci-lint",
@@ -129,7 +130,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let linter = entry
             .get("FromLinter")
             .and_then(|v| v.as_str())
-            .unwrap_or("(unknown)");
+            .unwrap_or(UNKNOWN_RULE);
         let text = entry.get("Text").and_then(|v| v.as_str()).unwrap_or("");
         let Some(pos) = entry.get("Pos") else {
             continue;
@@ -157,7 +158,15 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    Some(group_issues("golangci-lint", issues))
+    // Each issue fails the run, whatever its severity. `Report` has a field
+    // `Error` when a linter did not run.
+    let report_is_known = obj
+        .get("Report")
+        .is_none_or(|report| report.is_null() || knows_fields(report, &["Linters", "Warnings"]));
+    let reads_all = knows_fields(&value, &["Issues", "Report"])
+        && report_is_known
+        && issues.len() == issues_arr.len();
+    Some(group_report("golangci-lint", issues, reads_all))
 }
 
 // ============================================================================

@@ -97,7 +97,7 @@ mod search;
 mod session;
 pub(crate) mod session_sidecar;
 mod stats;
-mod stdin_wait;
+pub(crate) mod stdin_wait;
 pub(crate) mod test;
 pub(crate) mod ux;
 
@@ -156,12 +156,17 @@ use std::sync::LazyLock;
 /// Note: this is a generic predicate shared by every tool family that supports
 /// piped stdin (test, lint, infra, pkg, gh). The `run` exception's rationale is
 /// rooted in test-runner semantics, but the check is applied uniformly wherever
-/// stdin-eligibility is decided. This predicate does not wait for input.
-/// Read-only query routes apply their readiness window after this check.
+/// stdin-eligibility is decided.
+///
+/// A socket that stays silent for the window of [`stdin_wait`] is not read: the
+/// answer is `false`, one notice goes to stderr, and each tool that skim starts
+/// gets a null stdin. The answer is the same for the whole process. For all other
+/// kinds of stdin this predicate does not wait.
+/// Read-only query routes apply the same window to a pipe after this check.
 pub(crate) fn should_read_stdin(args: &[String]) -> bool {
     use std::io::IsTerminal;
     let no_real_args = args.is_empty() || (args.len() == 1 && args[0] == "run");
-    !std::io::stdin().is_terminal() && no_real_args
+    no_real_args && !std::io::stdin().is_terminal() && !stdin_wait::is_silent_socket()
 }
 
 /// Maximum bytes read from stdin.
@@ -672,30 +677,21 @@ mod tests {
         }
     }
 
-    /// `args == ["run"]` is the vitest/jest finite-mode subcommand. It should be
-    /// treated the same as empty args — the only decider is whether stdin is a
-    /// terminal. In `cargo test` stdin is a terminal → false, same as empty args.
+    /// `args == ["run"]` is the vitest/jest finite-mode subcommand, not a real
+    /// argument, so it gives the same answer as empty args.
     #[test]
-    fn test_should_read_stdin_run_subcommand_defers_to_terminal() {
-        use std::io::IsTerminal;
-        let args = vec!["run".to_string()];
-        // In `cargo test` stdin is typically a terminal → result should be false.
-        // The important invariant: ["run"] behaves like [] (not like real args).
+    fn test_should_read_stdin_run_subcommand_is_no_real_argument() {
         assert_eq!(
-            should_read_stdin(&args),
-            !std::io::stdin().is_terminal(),
-            "['run'] should defer to is_terminal(), just like empty args"
+            should_read_stdin(&["run".to_string()]),
+            should_read_stdin(&[])
         );
     }
 
     #[test]
-    fn test_should_read_stdin_empty_args_defers_to_terminal() {
+    fn test_should_read_stdin_never_reads_a_terminal_or_a_silent_socket() {
         use std::io::IsTerminal;
-        let result = should_read_stdin(&[]);
-        // In `cargo test`, stdin is typically a terminal → false.
-        // The point is that empty args don't unconditionally force stdin mode;
-        // it still checks is_terminal().
-        assert_eq!(result, !std::io::stdin().is_terminal());
+        let refused = std::io::stdin().is_terminal() || stdin_wait::is_silent_socket();
+        assert_eq!(should_read_stdin(&[]), !refused);
     }
 
     // ========================================================================

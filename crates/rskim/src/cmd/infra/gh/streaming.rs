@@ -450,6 +450,7 @@ pub(super) fn run_streamed_spawned(
     }
     let child_proc = match Command::new(cmd)
         .args(args)
+        .stdin(crate::cmd::stdin_wait::child_stdin())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -573,11 +574,7 @@ pub(super) fn run_streamed_spawned(
     match child.0.wait() {
         Ok(status) => {
             guard.record();
-            match status.code() {
-                Some(0) => ExitCode::SUCCESS,
-                Some(code) => ExitCode::from(code.clamp(0, 255) as u8),
-                None => ExitCode::FAILURE,
-            }
+            ExitCode::from(crate::cmd::execution::exit_code_from_status(status.code()))
         }
         Err(_) => {
             guard.record();

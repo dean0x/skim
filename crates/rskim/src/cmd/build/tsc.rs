@@ -1,14 +1,12 @@
 //! TypeScript compiler output compression (#51)
 //!
-//! Three-tier parser for `tsc` output:
+//! Two-tier parser for `tsc` output:
 //!
-//! - **Tier 1 (regex on stderr):** Parse tsc error format
-//!   `file(line,col): error TSxxxx: message` from stderr.
+//! - **Tier 1 (regex on stdout):** Parse tsc error format
+//!   `file(line,col): error TSxxxx: message` or `error TSxxxx: message` from
+//!   stdout, where tsc writes its errors.
 //!
-//! - **Tier 2 (regex on combined):** Same regex on combined stdout+stderr
-//!   in case tsc writes to an unexpected stream.
-//!
-//! - **Tier 3 (passthrough):** Return raw output when nothing can be parsed.
+//! - **Tier 2 (passthrough):** Return raw output when nothing can be parsed.
 
 use std::process::ExitCode;
 use std::sync::LazyLock;
@@ -17,7 +15,7 @@ use regex::Regex;
 
 use super::run_parsed_command;
 use crate::output::ParseResult;
-use crate::output::canonical::BuildResult;
+use crate::output::canonical::{BuildResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -26,7 +24,7 @@ use crate::runner::CommandOutput;
 
 /// Run `tsc` with output compression.
 ///
-/// tsc writes errors to stderr in its standard format. No flag injection
+/// tsc writes errors to stdout in its standard format. No flag injection
 /// is needed (unlike cargo).
 pub(crate) fn run(
     args: &[String],
@@ -45,20 +43,14 @@ pub(crate) fn run(
 }
 
 // ============================================================================
-// Three-tier parser
+// Two-tier parser
 // ============================================================================
 
-/// Parse tsc output through three degradation tiers.
+/// Parse tsc output through two degradation tiers.
 pub(crate) fn parse_tsc(output: &CommandOutput) -> ParseResult<BuildResult> {
-    // Tier 1: Regex on stderr (primary tsc output stream)
-    if let Some(result) = try_tier1_regex(&output.stderr) {
-        return result;
-    }
-
-    // Tier 2: Regex on combined stdout+stderr (in case tsc writes to unexpected stream)
-    let combined = format!("{}\n{}", output.stdout, output.stderr);
-    if let Some(result) = try_tier2_combined(&combined) {
-        return result;
+    // Tier 1: Regex on stdout
+    if let Some(result) = parse_errors(&output.stdout) {
+        return ParseResult::Full(result);
     }
 
     // If both stdout and stderr are empty/whitespace, reflect the exit code.
@@ -69,92 +61,43 @@ pub(crate) fn parse_tsc(output: &CommandOutput) -> ParseResult<BuildResult> {
         return ParseResult::Full(result);
     }
 
-    // Tier 3: Passthrough
-    let passthrough = if output.stderr.is_empty() {
-        output.stdout.clone()
-    } else if output.stdout.is_empty() {
-        output.stderr.clone()
-    } else {
-        combined
-    };
-
-    ParseResult::Passthrough(passthrough)
+    // Tier 2: Passthrough
+    ParseResult::Passthrough(crate::cmd::combine_output(output).into_owned())
 }
 
-/// Compiled tsc error line pattern: `file(line,col): error TSxxxx: message`
-///
-/// Shared between tier 1 and tier 2 parsers. Compiled once via `LazyLock`.
+/// Compiled tsc error line pattern: `file(line,col): error TSxxxx: message`.
+/// An error about the configuration or a missing file has no position.
 static TSC_ERROR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)$").expect("valid regex")
+    Regex::new(r"^(?:(.+)\((\d+),\d+\): )?error (TS\d+): (.+)$").expect("valid regex")
 });
 
-/// Tier 1: Parse tsc errors from stderr using regex.
+/// Parse tsc errors with the regex. Returns `None` if no line is an error.
 ///
-/// tsc writes errors in the format:
-/// `src/index.ts(10,5): error TS2304: Cannot find name 'foo'.`
-///
-/// Returns `Full` if any lines match the tsc error pattern.
-/// Empty stderr is NOT handled here -- it is checked after tier 2 in `parse_tsc`.
-fn try_tier1_regex(stderr: &str) -> Option<ParseResult<BuildResult>> {
-    if stderr.trim().is_empty() {
-        return None;
-    }
-
-    let mut error_count: usize = 0;
+/// The summary is complete if each line is an error or blank. The indented lines
+/// below an error tell why a type does not fit, and the summary does not hold them.
+fn parse_errors(text: &str) -> Option<BuildResult> {
     let mut error_messages: Vec<String> = Vec::new();
-    let mut any_match = false;
+    let mut complete = true;
 
-    for line in stderr.lines() {
+    for line in text.lines() {
         if let Some(caps) = TSC_ERROR_RE.captures(line) {
-            any_match = true;
-            error_count += 1;
-
-            let file = caps.get(1).map_or("", |m| m.as_str());
-            let line_num = caps.get(2).map_or("", |m| m.as_str());
-            let ts_code = caps.get(4).map_or("", |m| m.as_str());
-            let message = caps.get(5).map_or("", |m| m.as_str());
-
-            error_messages.push(format!("{ts_code}: {message} ({file}:{line_num})"));
+            let position = match (caps.get(1), caps.get(2)) {
+                (Some(file), Some(line)) => format!(" ({}:{})", file.as_str(), line.as_str()),
+                _ => String::new(),
+            };
+            error_messages.push(format!("{}: {}{position}", &caps[3], &caps[4]));
+        } else {
+            complete &= line.trim().is_empty();
         }
     }
 
-    if !any_match {
+    if error_messages.is_empty() {
         return None;
     }
-
-    let result = BuildResult::new(false, 0, error_count, None, error_messages);
-    Some(ParseResult::Full(result))
-}
-
-/// Tier 2: Same regex on combined stdout+stderr.
-///
-/// Fallback in case tsc output goes to an unexpected stream.
-fn try_tier2_combined(combined: &str) -> Option<ParseResult<BuildResult>> {
-    let mut error_count: usize = 0;
-    let mut error_messages: Vec<String> = Vec::new();
-
-    for line in combined.lines() {
-        if let Some(caps) = TSC_ERROR_RE.captures(line) {
-            error_count += 1;
-
-            let file = caps.get(1).map_or("", |m| m.as_str());
-            let line_num = caps.get(2).map_or("", |m| m.as_str());
-            let ts_code = caps.get(4).map_or("", |m| m.as_str());
-            let message = caps.get(5).map_or("", |m| m.as_str());
-
-            error_messages.push(format!("{ts_code}: {message} ({file}:{line_num})"));
-        }
-    }
-
-    if error_count == 0 {
-        return None;
-    }
-
-    let result = BuildResult::new(false, 0, error_count, None, error_messages);
-    Some(ParseResult::Degraded(
-        result,
-        vec!["tsc: structured parse failed, using combined stdout+stderr".to_string()],
-    ))
+    Some(
+        BuildResult::new(false, 0, error_messages.len(), None, error_messages)
+            .complete_if(complete),
+    )
 }
 
 // ============================================================================
@@ -167,13 +110,13 @@ mod tests {
     use crate::cmd::test_utils::{load_fixture, make_output_full};
 
     // ========================================================================
-    // Tier 1: Regex on stderr
+    // Tier 1: Regex on stdout
     // ========================================================================
 
     #[test]
     fn test_tier1_tsc_errors() {
-        let stderr = load_fixture("build", "tsc_errors.txt");
-        let output = make_output_full("", &stderr, Some(2));
+        let stdout = load_fixture("build", "tsc_errors.txt");
+        let output = make_output_full(&stdout, "", Some(2));
         let result = parse_tsc(&output);
 
         assert!(
@@ -226,8 +169,8 @@ mod tests {
 
     #[test]
     fn test_tsc_group_by_file() {
-        let stderr = load_fixture("build", "tsc_errors.txt");
-        let output = make_output_full("", &stderr, Some(2));
+        let stdout = load_fixture("build", "tsc_errors.txt");
+        let output = make_output_full(&stdout, "", Some(2));
         let result = parse_tsc(&output);
 
         if let ParseResult::Full(build_result) = &result {
@@ -258,34 +201,39 @@ mod tests {
         }
     }
 
-    // ========================================================================
-    // Tier 2: Combined fallback
-    // ========================================================================
+    #[test]
+    fn test_tsc_error_without_a_position_is_an_error() {
+        let text = "error TS6053: File 'a.ts' not found.\n\n\
+                    src/main.ts(5,1): error TS2304: Cannot find name 'x'.\n";
+        let result = parse_errors(text).expect("two errors");
+        assert_eq!(
+            result.error_messages,
+            [
+                "TS6053: File 'a.ts' not found.",
+                "TS2304: Cannot find name 'x'. (src/main.ts:5)",
+            ]
+        );
+        assert!(result.is_complete());
+    }
 
     #[test]
-    fn test_tier2_tsc_errors_on_stdout() {
-        // tsc output on stdout instead of stderr (unusual but possible)
-        let tsc_output = "src/main.ts(5,1): error TS2304: Cannot find name 'x'.\n";
-        let output = make_output_full(tsc_output, "", Some(2));
-        let result = parse_tsc(&output);
-
-        assert!(
-            result.is_degraded(),
-            "expected Degraded for stdout-only tsc errors, got {:?}",
-            result.tier_name()
-        );
-        if let ParseResult::Degraded(build_result, markers) = &result {
-            assert_eq!(build_result.errors, 1, "expected 1 error");
-            assert!(markers.iter().any(|m| m.contains("combined")));
+    fn test_tsc_line_that_is_no_error_makes_the_summary_incomplete() {
+        let error = "src/main.ts(5,1): error TS2304: Cannot find name 'x'.\n";
+        for text in [
+            format!("{error}Error: Debug Failure.\n"),
+            format!("{error}  The file is in the program because:\n"),
+        ] {
+            let result = parse_errors(&text).expect("one error");
+            assert!(!result.is_complete(), "{text}");
         }
     }
 
     // ========================================================================
-    // Tier 3: Passthrough
+    // Tier 2: Passthrough
     // ========================================================================
 
     #[test]
-    fn test_tier3_passthrough() {
+    fn test_tier2_passthrough() {
         // Non-tsc output that doesn't match any pattern
         let output = make_output_full("", "some random error text\n", Some(1));
         let result = parse_tsc(&output);

@@ -1,0 +1,13 @@
+.F                                                                       [100%]
+=================================== FAILURES ===================================
+__________________________________ test_login __________________________________
+test_a.py:14: in test_login
+    x["user"]
+E   KeyError: 'user'
+----------------------------- Captured stdout call -----------------------------
+
+1 error in 0.30s: no answer from db:5432
+-- Docs: see the server log
+=========================== short test summary info ============================
+FAILED test_a.py::test_login - KeyError: 'user'
+1 failed, 1 passed in 0.01s

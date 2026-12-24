@@ -1,0 +1,25 @@
+
+ RUN  v5.1.2 /w
+      Coverage enabled with v8
+
+ ✓ t/cov.test.js (1 test) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  08:48:43
+   Duration  110ms (worker 41%, import 32%, transform 17%, tests 10%)
+
+ % Coverage report from v8
+----------|---------|----------|---------|---------|-------------------
+File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+----------|---------|----------|---------|---------|-------------------
+All files |      60 |      100 |      50 |      50 |                   
+ math.js  |      60 |      100 |      50 |      50 | 3-4               
+----------|---------|----------|---------|---------|-------------------
+
+=============================== Coverage summary ===============================
+Statements   : 60% ( 3/5 )
+Branches     : 100% ( 0/0 )
+Functions    : 50% ( 1/2 )
+Lines        : 50% ( 2/4 )
+================================================================================
