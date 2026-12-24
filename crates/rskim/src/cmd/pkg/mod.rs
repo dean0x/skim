@@ -11,7 +11,7 @@ mod yarn;
 
 use std::process::ExitCode;
 
-use crate::cmd::execution::{adds_json_format, own_failure_text, raw_unless_failure_is_shown};
+use crate::cmd::execution::{parser_input, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
@@ -100,8 +100,9 @@ pub(super) struct PkgSubcommandConfig<'a> {
 /// Builds the argument list, applies flag injection, detects stdin,
 /// and delegates to `run_parsed_command_with_mode`.
 ///
-/// A failed run whose summary shows no failure gives the tool's own text, and so
-/// does an error report: `{"error": {"summary": ...}}` is not a package list.
+/// A failed run gives the tool's own text if the parser did not prove its
+/// summary. JSON on stdout is always a report that the reader asked for. An error
+/// report, `{"error": {"summary": ...}}`, is not a package list in piped text too.
 pub(super) fn run_pkg_subcommand<T>(
     config: PkgSubcommandConfig<'_>,
     user_args: &[String],
@@ -116,7 +117,6 @@ where
     let mut cmd_args: Vec<String> = vec![config.subcommand.to_string()];
     cmd_args.extend(user_args.iter().cloned());
     inject_flags(&mut cmd_args);
-    let json_added = adds_json_format(user_args, &cmd_args);
 
     let stdin = config.stdin.for_args(user_args);
 
@@ -148,10 +148,11 @@ where
         },
         |output| {
             if is_error_report(&output.stdout) {
-                return ParseResult::Passthrough(own_failure_text(output, json_added));
+                return ParseResult::Passthrough(output.stdout.clone());
             }
-            raw_unless_failure_is_shown(parse_fn(output), output.exit_code != Some(0), || {
-                own_failure_text(output, json_added)
+            let parsed = parse_fn(&parser_input(output));
+            raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+                output.stdout.clone()
             })
         },
     )

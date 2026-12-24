@@ -9,9 +9,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -285,13 +286,16 @@ fn try_parse_list_json(stdout: &str) -> Option<PkgResult> {
         details.push(format!("{name} {version} -> {latest}"));
     }
 
+    const FIELDS: &[&str] = &["name", "version", "latest_version", "latest_filetype"];
+    let complete = arr.iter().all(|pkg| knows_fields(pkg, FIELDS));
     let count = details.len();
-    Some(PkgResult::new(
+    let result = PkgResult::new(
         "pip".to_string(),
         PkgOperation::Outdated { count },
         true,
         details,
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 fn try_parse_list_regex(text: &str) -> Option<PkgResult> {

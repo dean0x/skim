@@ -8,37 +8,18 @@
 //!
 //! Each known parser returns a different `ParseResult<T>` where `T` is a
 //! canonical type (e.g. `TestResult`, `LintResult`, `BuildResult`). These are
-//! unified into `ParseResult<String>` via `stringify_result` before being
-//! passed to `run_parsed_command_with_exit`.
+//! unified into `ParseResult<String>` before being passed to
+//! `run_parsed_command_with_exit`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::cmd::execution::{ExitSource, raw_unless_failure_is_shown};
+use crate::cmd::execution::{ExitSource, parser_input, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
 
-use super::script_tool::{ScriptTool, extract_tool, resolve_script};
-
-/// Convert a `ParseResult<T: AsRef<str>>` into a `ParseResult<String>`.
-///
-/// Preserves tier and degradation markers. This unification step is needed
-/// because different parsers return different canonical types (`TestResult`,
-/// `LintResult`, etc.) and `run_parsed_command_with_exit` requires a single
-/// concrete type.
-fn stringify_result<T: AsRef<str>>(result: ParseResult<T>) -> ParseResult<String> {
-    match result {
-        ParseResult::Full(v) => ParseResult::Full(v.as_ref().to_string()),
-        ParseResult::Degraded(v, markers) => ParseResult::Degraded(v.as_ref().to_string(), markers),
-        ParseResult::Passthrough(s) => ParseResult::Passthrough(s),
-        ParseResult::RawPassthrough => {
-            unreachable!(
-                "stringify_result callers (npm local parsers) never produce RawPassthrough"
-            )
-        }
-    }
-}
+use super::script_tool::{NpmScript, ScriptTool, resolve_script};
 
 /// Run `npm test` or `npm run <script>` with output compression.
 ///
@@ -46,7 +27,7 @@ fn stringify_result<T: AsRef<str>>(result: ParseResult<T>) -> ParseResult<String
 /// For `test` and `t`, the script name is `test`.
 ///
 /// The function resolves the script body from `package.json`, identifies the
-/// underlying tool via [`extract_tool`], and selects the matching parser.
+/// underlying tool via [`NpmScript::tool`], and selects the matching parser.
 pub(super) fn run_script(
     subcmd: &str,
     args: &[String],
@@ -73,9 +54,7 @@ pub(super) fn run_script(
         crate::debug_log!("skim: npm run: current_dir() failed ({e}), using '.' as cwd");
         PathBuf::from(".")
     });
-    let tool = resolve_script(&cwd, script_name)
-        .map(|script| extract_tool(&script))
-        .unwrap_or(ScriptTool::Unknown);
+    let script = resolve_script(&cwd, script_name);
 
     // Build the npm command args: [subcmd, ...user_args]
     let mut cmd_args: Vec<String> = Vec::with_capacity(args.len() + 1);
@@ -114,17 +93,48 @@ pub(super) fn run_script(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output, source| {
-            let parsed = parse_npm_output(output, source, tool);
-            (parsed, source.failed(|| false))
-        },
+        move |output, source| parse_script_output(output, source, script.as_ref()),
     )
+}
+
+/// The parsed output of a script, and whether the script failed.
+///
+/// Piped text has no exit code. A test runner that failed says so in its report.
+fn parse_script_output(
+    output: &CommandOutput,
+    source: ExitSource,
+    script: Option<&NpmScript>,
+) -> (ParseResult<String>, bool) {
+    let failed = source.failed(|| {
+        script.is_some_and(NpmScript::runs_tests)
+            && crate::cmd::test::vitest::piped_text_failed(&super::combine_output(output))
+    });
+    let tool = match script {
+        // The parser of one tool does not know the failure of another command.
+        Some(script) if !failed || script.is_one_command() => script.tool(),
+        _ => ScriptTool::Unknown,
+    };
+    (parse_npm_output(output, source, tool), failed)
+}
+
+/// `text` without the two lines that npm prints before a script starts:
+/// `> app@1.0.0 test` and `> vitest run`.
+fn without_npm_header(text: &str) -> &str {
+    let mut lines = text.trim_start().splitn(3, '\n');
+    match (lines.next(), lines.next(), lines.next()) {
+        (Some(name), Some(command), Some(rest))
+            if name.starts_with("> ") && command.starts_with("> ") =>
+        {
+            rest
+        }
+        _ => text,
+    }
 }
 
 /// Select the appropriate parser based on the detected tool.
 ///
 /// Each branch converts the parser's native `ParseResult<T>` to
-/// `ParseResult<String>` via `stringify_result`.
+/// `ParseResult<String>`.
 ///
 /// # Design: direct function imports vs trait dispatch
 ///
@@ -145,52 +155,59 @@ fn parse_npm_output(
     source: ExitSource,
     tool: ScriptTool,
 ) -> ParseResult<String> {
-    /// The parser result as text. A failed script never gets a summary that
-    /// shows no failure. Piped text has no exit code, so it keeps its summary.
+    /// The parser result as text. A failed script gets its summary only if the
+    /// parser proved it. Piped text has no exit code, so it keeps its summary.
     fn shown<T: ReportsFailure + AsRef<str>>(
         result: ParseResult<T>,
-        output: &CommandOutput,
+        own_text: &str,
         source: ExitSource,
     ) -> ParseResult<String> {
-        stringify_result(match source {
+        let result = match source {
             ExitSource::Stdin => result,
-            ExitSource::Process(code) => {
-                raw_unless_failure_is_shown(result, code != Some(0), || {
-                    crate::cmd::combine_output(output).into_owned()
-                })
+            ExitSource::Process(_) => {
+                raw_unless_failure_is_shown(result, source.child_failed(), || own_text.to_string())
             }
-        })
+        };
+        result.map(|summary| summary.as_ref().to_string())
     }
+
+    let mut input = parser_input(output);
+    let own_text = super::combine_output(&input).into_owned();
+    if source.child_failed() {
+        let input = input.to_mut();
+        input.stdout = without_npm_header(&input.stdout).to_string();
+    }
+    let (output, own_text) = (input.as_ref(), own_text.as_str());
 
     match tool {
         ScriptTool::Vitest | ScriptTool::Jest => {
             let combined = super::combine_output(output);
             let result = crate::cmd::test::vitest::parse(combined.as_ref());
-            shown(result, output, source)
+            shown(result, own_text, source)
         }
         ScriptTool::Eslint => {
             let result = crate::cmd::lint::eslint::parse_impl(output);
-            shown(result, output, source)
+            shown(result, own_text, source)
         }
         ScriptTool::Biome => {
             let result = crate::cmd::lint::biome::parse_check_impl(output);
-            shown(result, output, source)
+            shown(result, own_text, source)
         }
         ScriptTool::Prettier => {
             let result = crate::cmd::lint::prettier::parse_check_impl(output);
-            shown(result, output, source)
+            shown(result, own_text, source)
         }
         ScriptTool::Oxlint => {
             let result = crate::cmd::lint::oxlint::parse_impl(output);
-            shown(result, output, source)
+            shown(result, own_text, source)
         }
         ScriptTool::Tsc => {
             let result = crate::cmd::build::tsc::parse_tsc(output);
-            shown(result, output, source)
+            shown(result, own_text, source)
         }
         ScriptTool::Unknown => {
             // Passthrough: no recognised tool, return raw output unchanged.
-            ParseResult::Passthrough(super::combine_output(output).into_owned())
+            ParseResult::Passthrough(own_text.to_string())
         }
     }
 }
@@ -207,31 +224,6 @@ mod tests {
     /// The output of a child.
     fn parse_run(output: &CommandOutput, tool: ScriptTool) -> ParseResult<String> {
         parse_npm_output(output, ExitSource::Process(output.exit_code), tool)
-    }
-
-    #[test]
-    fn test_stringify_result_full() {
-        let result: ParseResult<&str> = ParseResult::Full("hello");
-        let stringified = stringify_result(result);
-        assert!(stringified.is_full());
-        assert_eq!(stringified.content(), "hello");
-    }
-
-    #[test]
-    fn test_stringify_result_degraded() {
-        let result: ParseResult<&str> =
-            ParseResult::Degraded("partial", vec!["marker".to_string()]);
-        let stringified = stringify_result(result);
-        assert!(stringified.is_degraded());
-        assert_eq!(stringified.content(), "partial");
-    }
-
-    #[test]
-    fn test_stringify_result_passthrough() {
-        let result: ParseResult<&str> = ParseResult::Passthrough("raw".to_string());
-        let stringified = stringify_result(result);
-        assert!(stringified.is_passthrough());
-        assert_eq!(stringified.content(), "raw");
     }
 
     #[test]
@@ -263,7 +255,7 @@ mod tests {
     /// the raw combined output so nothing is silently dropped.
     #[test]
     fn test_parse_npm_output_unknown_stderr_only_has_leading_newline() {
-        let output = make_output_full("", "error: something went wrong\n", Some(1));
+        let output = make_output_full("", "error: something went wrong\n", Some(0));
         let result = parse_run(&output, ScriptTool::Unknown);
         assert!(
             result.is_passthrough(),
@@ -287,8 +279,8 @@ mod tests {
     fn test_parse_npm_output_vitest_uses_vitest_parser() {
         // vitest_regex_fail.txt is a plain-text vitest summary (tier 2 input).
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
-        let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_run(&output, ScriptTool::Vitest);
+        let output = make_output_full(&fixture, "", Some(0));
+        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Vitest);
         // The vitest regex parser recognises this fixture — expect Degraded.
         assert!(
             result.is_degraded(),
@@ -301,8 +293,8 @@ mod tests {
     fn test_parse_npm_output_jest_uses_vitest_parser() {
         // Jest delegates to the same vitest parser; the regex tier handles plain text.
         let fixture = load_fixture("test", "vitest_regex_fail.txt");
-        let output = make_output_full(&fixture, "", Some(1));
-        let result = parse_run(&output, ScriptTool::Jest);
+        let output = make_output_full(&fixture, "", Some(0));
+        let result = parse_npm_output(&output, ExitSource::Stdin, ScriptTool::Jest);
         assert!(
             result.is_degraded(),
             "Expected Degraded (regex tier) for jest with vitest-format fixture, got {}",
@@ -364,15 +356,29 @@ mod tests {
 
     #[test]
     fn test_parse_npm_output_tsc_produces_full() {
-        // tsc_errors.txt contains `file(line,col): error TSxxxx` on stderr — tier 1 (Full).
+        // tsc_errors.txt contains `file(line,col): error TSxxxx` — tier 1 (Full).
         let fixture = load_fixture("build", "tsc_errors.txt");
-        // tsc writes errors to stderr.
-        let output = make_output_full("", &fixture, Some(2));
+        let output = make_output_full(&fixture, "", Some(2));
         let result = parse_run(&output, ScriptTool::Tsc);
         assert!(
             result.is_full(),
-            "Expected Full parse for tsc error fixture (tier 1 regex on stderr), got {}",
+            "Expected Full parse for tsc error fixture (tier 1 regex), got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn test_npm_header_is_no_unknown_line_of_the_tool() {
+        let report = load_fixture("lint", "eslint_fail.json");
+        let header = "\n> app@1.0.0 lint\n> eslint -f json .\n\n";
+        let output = make_output_full(&format!("{header}{report}"), "", Some(1));
+        assert!(parse_run(&output, ScriptTool::Eslint).is_full());
+
+        // Only the two lines of the header go away, and the own text keeps them.
+        let text = format!("{header}> cause\n{report}");
+        let output = make_output_full(&text, "", Some(1));
+        let result = parse_run(&output, ScriptTool::Eslint);
+        assert!(result.is_passthrough());
+        assert_eq!(result.content(), text);
     }
 }

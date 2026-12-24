@@ -74,6 +74,11 @@ pub(crate) fn run(
 // Three-tier parser
 // ============================================================================
 
+/// Whether the piped text of a vitest or jest run shows a failure.
+pub(crate) fn piped_text_failed(text: &str) -> bool {
+    super::shared::piped_text_failed(&parse(text), TestKind::Vitest, text)
+}
+
 /// Parse vitest/jest output through three degradation tiers.
 pub(crate) fn parse(raw: &str) -> ParseResult<TestResult> {
     // Tier 1: Try JSON parse
