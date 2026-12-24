@@ -646,7 +646,7 @@ id = "skim-C22"
 query = "commit age weight"
 relevant = '(?i)decay_weight|half_life|recency_component'
 first = ["crates/rskim-search/src/temporal/scoring.rs"]
-def = { name = "decay_weight", path = "crates/rskim-search/src/temporal/scoring.rs", line = 64, first_line = 62, end_line = 77 }
+def = { name = "decay_weight", path = "crates/rskim-search/src/temporal/scoring.rs", line = 64, first_line = 64, end_line = 77 }
 
 # Waits for the signal that stops the proxy server.
 [[concept]]
