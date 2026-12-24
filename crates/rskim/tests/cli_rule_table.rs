@@ -228,7 +228,7 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ]],
         ["gh", "run", "view", ..] => &[&["--json", "name,status,conclusion,event,jobs,databaseId"]],
         ["git", "diff" | "show", ..] => &[&["--no-color"]],
-        ["git", "log", ..] => &[&["--format=%h %s (%cr) <%an>"]],
+        ["git", "log", ..] => &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b"]],
         ["git", "push", ..] => &[&["--porcelain"]],
         ["go", "test", ..] => &[&["-json"]],
         ["golangci-lint", ..] => &[&["--out-format", "json"]],

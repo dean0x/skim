@@ -42,6 +42,9 @@ pub(crate) struct Piece<'a> {
     /// The lines of the view without `--max-lines`. `None` counts the lines of
     /// `body`, which is the full view if no line bound applies.
     pub(crate) cut_total: Option<usize>,
+    /// The marker for a `--last-lines` body that shows no line. It also counts
+    /// the lines above the bound, so `cut_total` stays `None` for this body.
+    pub(crate) tail_marker: Option<String>,
     pub(crate) count: usize,
     pub(crate) floor: usize,
 }
@@ -66,6 +69,17 @@ impl Piece<'_> {
             TruncationCountSource::ViewLines,
             TruncationCountSource::SourceTotal,
         )
+    }
+
+    /// Put [`Piece::tail_marker`] in place of a cut that keeps no line.
+    pub(crate) fn count_tail(&self, cut: String) -> String {
+        match &self.tail_marker {
+            Some(marker) if cut_content(&cut, self.cut_language.is_none()).is_empty() => {
+                let eol = if cut.ends_with('\n') { "\n" } else { "" };
+                format!("{marker}{eol}")
+            }
+            _ => cut,
+        }
     }
 }
 
@@ -333,7 +347,7 @@ fn cut_piece(
         )?,
     };
     Some(PlannedBody {
-        replacement: Some(output),
+        replacement: Some(p.count_tail(output)),
         cut: true,
     })
 }
@@ -739,6 +753,7 @@ mod tests {
             body,
             cut_language: Some(Language::Rust),
             cut_total: None,
+            tail_marker: None,
             count: prefix.len().saturating_add(output.len()),
             floor,
         }
@@ -914,8 +929,9 @@ mod tests {
             .collect();
         let plan = plan_cut(&pieces, 1000, &count);
         assert_eq!(plan.output, run_trailer_line(0, 8).unwrap());
-        assert_eq!(*joined_sizes.lock().unwrap(), vec![8, 7, 6, 5]);
-        assert_eq!(joined_sizes.lock().unwrap().len(), 1 + MAX_DROP_RETRIES);
+        // The full set without a trailer reserve, then with it, then the drops.
+        assert_eq!(*joined_sizes.lock().unwrap(), vec![8, 8, 7, 6, 5]);
+        assert_eq!(joined_sizes.lock().unwrap().len(), 2 + MAX_DROP_RETRIES);
         assert_eq!(plan.omitted, 8);
     }
 

@@ -405,10 +405,12 @@ fn piece_count(prefix: &str, body: &str, budget: RunBudget, count: &Counter<'_>)
 enum CutRule {
     /// Show the body whole, or do not show the file.
     Never,
-    /// Cut whole lines. `total` is [`Piece::cut_total`].
+    /// Cut whole lines. `unbounded` has the lines of the view without the
+    /// `--max-lines` or `--last-lines` bound. It is `None` if no bound applies.
     Lines {
         language: Option<Language>,
-        total: Option<usize>,
+        unbounded: Option<usize>,
+        tail: bool,
     },
 }
 
@@ -429,12 +431,18 @@ fn make_piece<'a>(
         })
     };
     let whole_floor = cost.saturating_add(join(&output));
-    let CutRule::Lines { language, total } = rule else {
+    let CutRule::Lines {
+        language,
+        unbounded,
+        tail,
+    } = rule
+    else {
         return Piece {
             prefix,
             body: Body::Fixed(output),
             cut_language: None,
             cut_total: None,
+            tail_marker: None,
             count: cost,
             floor: whole_floor,
         };
@@ -446,14 +454,15 @@ fn make_piece<'a>(
     } else {
         output.lines().count()
     };
-    let total = total.map(|total| total.max(lines));
+    let unbounded = unbounded.map(|total| total.max(lines));
     // Raw cuts keep the hint and always end the marker with a newline.
     let mut marker = elision_marker_line(
         language,
-        total.unwrap_or(lines),
+        unbounded.unwrap_or(lines),
         ElidedSide::Truncated,
         raw.then_some(ELISION_HINT),
     );
+    let tail_marker = (tail && unbounded.is_some()).then(|| marker.clone());
     if raw || (chars && output.ends_with('\n')) {
         marker.push('\n');
     }
@@ -462,7 +471,8 @@ fn make_piece<'a>(
         prefix,
         body: Body::Whole(output),
         cut_language: language,
-        cut_total: total,
+        cut_total: unbounded.filter(|_| !tail),
+        tail_marker,
         count: cost,
         floor: whole_floor.min(marker_floor),
     }
@@ -496,6 +506,7 @@ fn precut_piece<'a>(
                     None,
                 )
             });
+            kept = piece.count_tail(kept);
             let marked_count = count(&kept).unwrap_or(usize::MAX);
             piece.count = piece_count(&piece.prefix, &kept, budget, count);
             let marker_start = kept
@@ -549,8 +560,8 @@ fn fuller_view(
         .find_map(view)
 }
 
-/// The lines of the view of `path` without `--max-lines` ([`Piece::cut_total`]).
-/// A tail bound has its own marker for the lines above, so it needs no total.
+/// The lines of the view of `path` without its `--max-lines` or `--last-lines`
+/// bound. `None` if the run has no line bound.
 fn unbounded_view_lines(
     path: &Path,
     mode: Mode,
@@ -558,9 +569,10 @@ fn unbounded_view_lines(
     opts: ProcessOptions,
     transform: &Transform<'_>,
 ) -> Option<usize> {
-    opts.trunc.max_lines?;
+    opts.trunc.max_lines.or(opts.trunc.last_lines)?;
     let trunc = crate::cascade::TruncationOptions {
         max_lines: None,
+        last_lines: None,
         ..opts.trunc
     };
     let full = transform(
@@ -642,11 +654,16 @@ fn run_rung<'a>(
             if matches!(kind, RungKind::Probe) && stop.load(Ordering::Relaxed) {
                 return (None, differs, kept_pass_1, is_empty);
             }
-            let total = unbounded_view_lines(file.path, view_mode, language, plain_opts, transform);
+            let unbounded =
+                unbounded_view_lines(file.path, view_mode, language, plain_opts, transform);
             let mut piece = make_piece(
                 file.prefix.clone(),
                 output,
-                CutRule::Lines { language, total },
+                CutRule::Lines {
+                    language,
+                    unbounded,
+                    tail: opts.trunc.last_lines.is_some(),
+                },
                 stage.budget,
                 files.get(idx + 1).map(|next| next.prefix.as_str()),
                 count,
@@ -1979,7 +1996,7 @@ mod tests {
     }
 
     #[test]
-    fn rung_errors_and_unknown_paths_keep_fixed_pass_one_bodies() {
+    fn a_token_rung_takes_pass_one_only_if_every_view_fails() {
         let pr = result("pass 1\n");
         let files = [run_file("a.rs", &pr), run_file("script", &pr)];
         let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -1995,11 +2012,12 @@ mod tests {
             },
             &|s| Some(s.len()),
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // `a.rs` tries its rung and the requested view, `script` only the latter.
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
         assert!(
             set.pieces
                 .iter()
-                .all(|p| matches!(&p.body, Body::Fixed(s) if s == "pass 1\n"))
+                .all(|p| matches!(&p.body, Body::Whole(s) if s == "pass 1\n"))
         );
         assert_eq!(set.kept_pass_1, [true, true]);
         assert!(!set.is_empty);
@@ -2110,7 +2128,7 @@ mod tests {
     }
 
     #[test]
-    fn line_bound_rung_bodies_stay_fixed() {
+    fn a_line_bound_marker_counts_the_lines_outside_the_bound() {
         let pr = result("pass 1\n");
         let files = [run_file("a.rs", &pr)];
         for last in [false, true] {
@@ -2126,10 +2144,17 @@ mod tests {
                 RungKind::CutBase,
                 RunStage::new(RunBudget::Tokens(10), Limits::uniform),
                 opts,
-                &|_, _| Ok(result("bounded body\n")),
+                &|_, opts| {
+                    let bounded = opts.trunc.max_lines.or(opts.trunc.last_lines).is_some();
+                    Ok(result(&"view line\n".repeat(if bounded { 3 } else { 9 })))
+                },
                 &|s| Some(s.len()),
             );
-            assert!(matches!(&set.pieces[0].body, Body::Fixed(s) if s == "bounded body\n"));
+            let Body::PreCut { kept, marker, .. } = &set.pieces[0].body else {
+                panic!("expected a cut body, got {:?}", set.pieces[0].body);
+            };
+            assert_eq!(kept, "");
+            assert!(marker.contains("(9 lines truncated)"), "{marker}");
         }
     }
 

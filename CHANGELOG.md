@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A larger `--tokens` budget on a folder, a glob or a list of files no longer shows fewer files (#760).
+  Before, one file that was too large could remove itself and all later files, and some budgets showed no file at all.
+  Skim now cuts such a file and counts its hidden lines.
+  This also applies to files with an unknown extension and to runs with `--max-lines` or `--last-lines`.
+- `skim git log` now says when it hides commit bodies (#761).
+  One stderr line gives the count and names `SKIM_PASSTHROUGH=1`.
+  There is no line if no listed commit has a body, or with `--oneline`.
+- `skim init --help` now says that `skim init` sets up each agent that it finds.
+
+### Documentation
+
+- The README and `skim git diff --help` now say that skim prints git's own diff when the skim view is not smaller.
+- The README no longer lists an MCP server mode, because skim does not have one.
+
 ## [3.13.0] - 2026-12-23
 
 Commands such as `git push`, `npm install` and `cargo fmt` now run exactly as you typed them. The rewrite hook does not change them. When an agent runs `cat` on a code file, it gets the exact file.

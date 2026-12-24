@@ -814,6 +814,17 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String {
     elision_marker_unbounded_with_remedy(shown_desc, unit, ELISION_HINT)
 }
 
+/// Marker for a `git log` view that leaves out commit bodies (ADR-011 class 1).
+/// `None` if no listed commit has a body.
+pub(crate) fn hidden_bodies_marker(bodies: usize, commits: usize) -> Option<String> {
+    (bodies > 0).then(|| {
+        format!(
+            "[skim] git log: commit bodies are hidden ({bodies} of {commits} commits have one) \
+             — {ELISION_HINT}"
+        )
+    })
+}
+
 /// Canonical compressed-output hint emitted to stderr for a non-zero exit
 /// that skim has compressed (expected failure path).
 ///

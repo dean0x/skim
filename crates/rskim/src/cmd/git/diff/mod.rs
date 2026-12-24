@@ -126,6 +126,8 @@ fn print_diff_help() {
     println!("                       (default)    Hunk-scoped view (breadcrumb + changed lines)");
     println!("                       structure    + unchanged functions as signatures");
     println!("                       full         Entire files with change markers");
+    println!("                     Skim prints a view only if it is smaller than git's own");
+    println!("                     diff. Otherwise it prints git's diff unchanged.");
     println!("    --json           Machine-readable JSON output");
     println!("    --show-stats     Show token savings statistics");
     println!();
