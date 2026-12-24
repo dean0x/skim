@@ -1,0 +1,2 @@
+# example.com/gofail/b [example.com/gofail/b.test]
+b/b_test.go:5:28: undefined: undefined_x

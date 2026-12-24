@@ -1,0 +1,19 @@
+{"ImportPath":"example.com/gofail/b [example.com/gofail/b.test]","Action":"build-output","Output":"# example.com/gofail/b [example.com/gofail/b.test]\n"}
+{"ImportPath":"example.com/gofail/b [example.com/gofail/b.test]","Action":"build-output","Output":"b/b_test.go:5:28: undefined: undefined_x\n"}
+{"ImportPath":"example.com/gofail/b [example.com/gofail/b.test]","Action":"build-fail"}
+{"Time":"2026-12-24T03:24:24.389924+02:00","Action":"start","Package":"example.com/gofail"}
+{"Time":"2026-12-24T03:24:24.390067+02:00","Action":"start","Package":"example.com/gofail/b"}
+{"Time":"2026-12-24T03:24:24.390107+02:00","Action":"output","Package":"example.com/gofail/b","Output":"FAIL\texample.com/gofail/b [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.390134+02:00","Action":"fail","Package":"example.com/gofail/b","Elapsed":0,"FailedBuild":"example.com/gofail/b [example.com/gofail/b.test]"}
+{"Time":"2026-12-24T03:24:24.600781+02:00","Action":"run","Package":"example.com/gofail","Test":"TestAdd"}
+{"Time":"2026-12-24T03:24:24.600869+02:00","Action":"output","Package":"example.com/gofail","Test":"TestAdd","Output":"=== RUN   TestAdd\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.600934+02:00","Action":"output","Package":"example.com/gofail","Test":"TestAdd","Output":"    a_test.go:7: no\n","OutputType":"error"}
+{"Time":"2026-12-24T03:24:24.600967+02:00","Action":"output","Package":"example.com/gofail","Test":"TestAdd","Output":"--- FAIL: TestAdd (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.60098+02:00","Action":"fail","Package":"example.com/gofail","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-24T03:24:24.600989+02:00","Action":"run","Package":"example.com/gofail","Test":"TestOk"}
+{"Time":"2026-12-24T03:24:24.600995+02:00","Action":"output","Package":"example.com/gofail","Test":"TestOk","Output":"=== RUN   TestOk\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.601009+02:00","Action":"output","Package":"example.com/gofail","Test":"TestOk","Output":"--- PASS: TestOk (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.601017+02:00","Action":"pass","Package":"example.com/gofail","Test":"TestOk","Elapsed":0}
+{"Time":"2026-12-24T03:24:24.601023+02:00","Action":"output","Package":"example.com/gofail","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.601433+02:00","Action":"output","Package":"example.com/gofail","Output":"FAIL\texample.com/gofail\t0.211s\n","OutputType":"frame"}
+{"Time":"2026-12-24T03:24:24.601453+02:00","Action":"fail","Package":"example.com/gofail","Elapsed":0.212}

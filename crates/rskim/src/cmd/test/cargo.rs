@@ -20,10 +20,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::{
-    OutputFormat, ParsedCommandConfig, inject_flag_before_separator, run_parsed_command_with_exit,
-    user_has_flag,
-};
+use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
 use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::CommandOutput;
@@ -91,9 +88,9 @@ pub(crate) fn cargo_expected_exit_codes(is_nextest: bool) -> &'static [i32] {
 /// Run `skim cargo test [args...]` or `skim cargo nextest run [args...]`.
 ///
 /// Builds the cargo command, executes it, and parses the output using
-/// three-tier degradation. For nextest, skips JSON injection entirely.
-/// For standard cargo test, injects `--message-format=json` to get build
-/// artifact JSON on stdout (test results still come as plain text).
+/// three-tier degradation. No format flag is added: libtest writes its results
+/// to stdout as text, and cargo keeps its compiler text on stderr. With
+/// `--message-format=json` a compile error reached the reader as cargo's JSON.
 ///
 /// `is_nextest` is threaded explicitly from `dispatch_cargo` directly — the
 /// "test" and "nextest" dispatch arms call this function without going through
@@ -106,14 +103,7 @@ pub(crate) fn run(
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
-    let mut cmd_args = build_cargo_args(args, is_nextest);
-
-    // For standard cargo test (not nextest), inject --message-format=json
-    // to suppress human-formatted build progress on stdout. This makes the
-    // test harness text output cleaner to parse. Skip if user already set it.
-    if !is_nextest && !user_has_flag(&cmd_args, &["--message-format"]) {
-        inject_flag_before_separator(&mut cmd_args, "--message-format=json");
-    }
+    let cmd_args = build_cargo_args(args, is_nextest);
 
     // Determine whether to read from stdin or execute the command.
     // Delegates to cmd::should_read_stdin for the same guard used by all
@@ -172,12 +162,14 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
         }
     }
 
-    // Tier 2: regex fallback on combined output
-    let combined = if output.stderr.is_empty() {
-        output.stdout.clone()
+    // Tier 2: regex fallback on combined output. A newline joins the streams
+    // only if stdout has no final one, so tier 3 adds no byte to the plain text.
+    let joint = if output.stdout.is_empty() || output.stdout.ends_with('\n') {
+        ""
     } else {
-        format!("{}\n{}", output.stdout, output.stderr)
+        "\n"
     };
+    let combined = format!("{}{joint}{}", output.stdout, output.stderr);
 
     if let Some(result) = try_parse_regex(&combined) {
         return ParseResult::Degraded(
@@ -191,7 +183,7 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
 }
 
 // ============================================================================
-// Tier 1: JSON NDJSON parsing (standard cargo test --message-format=json)
+// Tier 1: JSON NDJSON parsing (libtest `--format json`)
 // ============================================================================
 
 /// Attempt to parse cargo test JSON (NDJSON) output.
@@ -928,56 +920,6 @@ this line is stderr, not captured in stdout detail
             "Expected Passthrough, got {}",
             result.tier_name()
         );
-    }
-
-    // ========================================================================
-    // Flag inspection helpers
-    // ========================================================================
-
-    #[test]
-    fn test_flag_injection_skipped() {
-        // When user already has --message-format=json2, we should NOT inject another
-        let args = vec![
-            "test".to_string(),
-            "--message-format=json2".to_string(),
-            "--".to_string(),
-            "--nocapture".to_string(),
-        ];
-        assert!(
-            user_has_flag(&args, &["--message-format"]),
-            "Should detect existing --message-format flag"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_not_triggered_for_different_flag() {
-        let args = vec!["test".to_string(), "--release".to_string()];
-        assert!(
-            !user_has_flag(&args, &["--message-format"]),
-            "Should not detect --message-format when only --release is present"
-        );
-    }
-
-    #[test]
-    fn test_separator_args_preserved() {
-        let mut args = vec![
-            "test".to_string(),
-            "--".to_string(),
-            "--nocapture".to_string(),
-        ];
-        inject_flag_before_separator(&mut args, "--message-format=json");
-        // --message-format=json should be before --
-        assert_eq!(args[1], "--message-format=json");
-        assert_eq!(args[2], "--");
-        assert_eq!(args[3], "--nocapture");
-    }
-
-    #[test]
-    fn test_inject_flag_no_separator() {
-        let mut args = vec!["test".to_string(), "--release".to_string()];
-        inject_flag_before_separator(&mut args, "--message-format=json");
-        // Should be appended at the end
-        assert_eq!(args.last().unwrap(), "--message-format=json");
     }
 
     // ========================================================================

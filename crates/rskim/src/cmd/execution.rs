@@ -1289,6 +1289,25 @@ fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_
     }
 }
 
+/// Name the warnings of the child's stderr that the served view does not show.
+///
+/// Loss-bearing, so unconditional (ADR-011 class 1), and written before the
+/// body, as [`emit_compressed_hint_if_due`] is.
+fn emit_hidden_warnings_if_due(program: &str, format: OutputFormat, stderr: &str, shown: &str) {
+    let count = crate::output::warnings::hidden_warnings(stderr, shown);
+    if count > 0 {
+        let remedy = remedy_for(&RemedyCtx {
+            tool: program,
+            output_format: format,
+            passthrough_reproduces_argv: format == OutputFormat::Text
+                || super::dispatch::passthrough_strips_json(program),
+        });
+        let _ = write_line_to_stderr(&crate::output::warnings::hidden_warnings_marker(
+            program, count, &remedy,
+        ));
+    }
+}
+
 /// Parameters for recording token savings and emitting the analytics event.
 ///
 /// Bundles the fields that [`record_and_report`] needs, replacing the
@@ -1715,6 +1734,14 @@ where
         match decision {
             SavingsDecision::Keep => {
                 emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+                if !forward_stderr {
+                    emit_hidden_warnings_if_due(
+                        program,
+                        output_format,
+                        &output.stderr,
+                        &compressed_str,
+                    );
+                }
                 if write_to_stdout(&compressed_str)? == StdoutStatus::PipeClosed {
                     return Ok(pipe_closed_exit());
                 }
@@ -1828,6 +1855,8 @@ where
                         Some(raw) => (!raw.stderr.is_empty()).then(|| raw.stderr.clone()),
                         None => stderr_only.take(),
                     };
+                } else if !forward_stderr {
+                    emit_hidden_warnings_if_due(program, output_format, &output.stderr, &served);
                 }
                 let (tier, status) = emit_raw_passthrough_exact(&served)?;
                 if status == StdoutStatus::PipeClosed {
@@ -1839,6 +1868,11 @@ where
     } else {
         // JSON or Passthrough(String): write normally, no guard needed.
         emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+        // An empty body lets the child's stderr through below, so nothing is hidden.
+        let stderr_follows = stderr_only.is_some() && result.content().trim().is_empty();
+        if !forward_stderr && !stderr_follows {
+            emit_hidden_warnings_if_due(program, output_format, &output.stderr, result.content());
+        }
         let (s, status) = render_output(&result, output_format, program)?;
         if status == StdoutStatus::PipeClosed {
             return Ok(pipe_closed_exit());
