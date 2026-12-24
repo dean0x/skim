@@ -14,8 +14,9 @@ use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
 use crate::output::ParseResult;
+use crate::output::canonical::ReportsFailure;
 use crate::output::fidelity::{Completeness, RemedyCtx, remedy_for};
-use crate::runner::{ChildStdin, CommandOutput, CommandRunner, Launch};
+use crate::runner::{CommandOutput, CommandRunner, Launch};
 
 // ============================================================================
 // Net-savings guard (#317 / Cluster C)
@@ -629,6 +630,7 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     /// When `true`, forward child stderr verbatim to skim's stderr on the
     /// compressed path. Set for tools whose parsers only consume stdout, so
     /// warnings/diagnostics on stderr are never silently dropped. (#317)
+    /// The stderr of a failed child is forwarded for every tool.
     pub forward_stderr: bool,
     /// When `true`, skip the net-savings guard for this command (#317 / Cluster C).
     ///
@@ -753,13 +755,10 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
 ///    command for nothing.  [`run_tool_inner`] enforces this by comparing the
 ///    argv before and after `prepare_args`, not by trusting the route opt-in.
 ///
-/// 3. **`forward_stderr: false`.** `resolve` returns the re-run's stdout and
-///    drops its stderr, which is never read on any path.  A `forward_stderr:
-///    true` family would therefore forward the *injected* run's diagnostics
-///    beside the *re-run's* body — two invocations' output presented as one, on
-///    the single branch that exists to show the user their own command.
-///    [`run_tool_inner`] carries a `debug_assert!` for this; pair the two
-///    streams before lifting it.
+/// 3. **`forward_stderr: false`.** The stderr of a failed or empty re-run
+///    replaces the stderr of the injected run, so that both streams come from one
+///    run.  No `forward_stderr: true` family has a test for this pair, and
+///    [`run_tool_inner`] carries a `debug_assert!` for it.
 ///
 /// 4. **Not a streaming sink** (PF-021).  `resolve` buffers the child's output
 ///    rather than streaming it.  That is sound only because its consumer
@@ -940,6 +939,169 @@ pub(crate) fn classify_exit(code: Option<i32>, expected: &[i32]) -> ExitDisposit
     }
 }
 
+/// Narrow a child's exit status to skim's own exit byte. Only a real `0` is `0`.
+///
+/// - `None`: a signal killed the child, so it has no code of its own. Gives `1`.
+/// - A negative status: Windows only, an NTSTATUS such as `-1073741819`
+///   (`STATUS_ACCESS_VIOLATION`). `clamp(0, 255)` reports that crash as a
+///   success; the lower bound of `1` here is the whole mechanism.
+/// - A status above 255 (Windows only) gives `255`. A bare `as u8` turns `256`
+///   into `0`.
+#[must_use]
+pub(crate) fn exit_code_from_status(status: Option<i32>) -> u8 {
+    match status {
+        None => 1,
+        Some(0) => 0,
+        Some(code) => code.clamp(1, 255) as u8,
+    }
+}
+
+/// Where the output of a tool comes from, and so what says how the run ended.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ExitSource {
+    /// Piped text. It has no exit code.
+    Stdin,
+    /// A child of skim with its exit code, or `None` if a signal stopped it.
+    Process(Option<i32>),
+}
+
+impl ExitSource {
+    /// Whether the run failed. The exit code of a child is the truth. Only for
+    /// piped text do the words decide.
+    pub(crate) fn failed(self, words_say_so: impl FnOnce() -> bool) -> bool {
+        match self {
+            ExitSource::Stdin => words_say_so(),
+            ExitSource::Process(code) => code != Some(0),
+        }
+    }
+
+    /// Whether this is a child that failed. Its stderr always shows.
+    pub(crate) fn child_failed(self) -> bool {
+        matches!(self, ExitSource::Process(code) if code != Some(0))
+    }
+
+    /// The exit code of skim: the code of the child, or 1 for piped text of a
+    /// failed run.
+    pub(crate) fn code(self, failed: bool) -> u8 {
+        match self {
+            ExitSource::Stdin => u8::from(failed),
+            ExitSource::Process(code) => exit_code_from_status(code),
+        }
+    }
+}
+
+/// Say on stderr that a signal stopped `program`. Call it before the output.
+///
+/// The reader can miss a part of the output, so the notice is unconditional.
+/// `hatch_open` says if `SKIM_PASSTHROUGH=1` is a remedy: it is not if the
+/// handler refuses it, or if this run uses it already.
+pub(crate) fn emit_signal_notice_if_due(hatch_open: bool, program: &str, source: ExitSource) {
+    if !matches!(source, ExitSource::Process(None)) {
+        return;
+    }
+    let mut notice = format!("[skim] {program} killed by signal; output may be partial");
+    if hatch_open {
+        notice = format!("{notice} — {}", crate::output::ELISION_HINT);
+    }
+    // A closed stderr is no reason to fail the command.
+    let _ = write_line_to_stderr(&notice);
+}
+
+/// Serve the tool's own text when the summary does not agree with the run.
+///
+/// A failed run gets its summary only if the summary shows a failure and the
+/// parser proved that no cause on stdout is missing
+/// ([`ReportsFailure::is_complete`]). Else a compile error, a crash or a coverage
+/// limit can stay hidden, or the run reads as a success (`pass: 5 fail: 0`,
+/// `OK warnings: 0 errors: 0`, `eslint OK 0 issues`).
+/// A run that passed and has a summary of a failed run is a wrong reading of the
+/// text.
+///
+/// `raw` gives the text on stdout. The stderr of a failed child is not a part of
+/// it, because the caller always shows that text on stderr.
+/// Every test, build, lint and package parser goes through this check.
+pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
+    result: ParseResult<T>,
+    failed: bool,
+    raw: impl FnOnce() -> String,
+) -> ParseResult<T> {
+    let agrees = match &result {
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) if failed => {
+            summary.reports_failure() && summary.is_complete()
+        }
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
+            !summary.reads_as_failed_run()
+        }
+        ParseResult::Passthrough(_) => !failed,
+        ParseResult::RawPassthrough => true,
+    };
+    if agrees {
+        result
+    } else {
+        ParseResult::Passthrough(raw())
+    }
+}
+
+/// Whether skim added an argument that asks the tool for JSON.
+pub(crate) fn adds_json_format(typed: &[String], prepared: &[String]) -> bool {
+    prepared
+        .iter()
+        .any(|arg| arg.contains("json") && !typed.contains(arg))
+}
+
+/// Whether `value` is an object with no other field than `known`.
+///
+/// A field that a parser does not know can hold the cause of a failure.
+pub(crate) fn knows_fields(value: &serde_json::Value, known: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|fields| fields.keys().all(|key| known.contains(&key.as_str())))
+}
+
+/// Whether two lines are the header that npm prints before a script starts:
+/// `> app@1.0.0 test` and `> vitest run`.
+///
+/// A test can print a line that starts with `> ` too, so the first line must hold
+/// the name, the version and the script.
+pub(crate) fn is_npm_header(script: &str, command: &str) -> bool {
+    let mut words = script.split(' ');
+    let names_a_script = match (words.next(), words.next(), words.next(), words.next()) {
+        (Some(">"), Some(package), Some(script), None) => {
+            let version = package.rsplit_once('@').map(|(_, version)| version);
+            version.is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+                && !script.is_empty()
+        }
+        _ => false,
+    };
+    names_a_script && command.starts_with("> ")
+}
+
+/// The output that a parser reads. For a failed child that is only stdout: its
+/// stderr always shows next to the summary, so the summary does not hold it.
+pub(crate) fn parser_input(output: &CommandOutput) -> Cow<'_, CommandOutput> {
+    if output.exit_code == Some(0) || output.stderr.is_empty() {
+        return Cow::Borrowed(output);
+    }
+    Cow::Owned(CommandOutput {
+        stdout: output.stdout.clone(),
+        stderr: String::new(),
+        ..*output
+    })
+}
+
+/// The stdout of a failed run as the body of the answer. The stderr of the child
+/// follows on stderr.
+///
+/// JSON that skim asked for (`json_added`) and that holds nothing says nothing
+/// about the failure, so it goes away. All other JSON can hold the cause.
+pub(crate) fn own_failure_text(output: &CommandOutput, json_added: bool) -> String {
+    if json_added && matches!(output.stdout.trim(), "[]" | "{}") {
+        String::new()
+    } else {
+        output.stdout.clone()
+    }
+}
+
 /// Merge stdout and stderr into a single string for fallback parsing.
 ///
 /// Returns a `Cow::Borrowed` reference to stdout when stderr is empty
@@ -959,6 +1121,8 @@ pub(crate) fn combine_output(output: &CommandOutput) -> Cow<'_, str> {
 /// falls through silently to the spawn path so the real command runs with
 /// its actual exit code instead of producing empty output.
 ///
+/// `hatch_open` goes to [`emit_signal_notice_if_due`].
+///
 /// Returns [`ControlFlow::Break`] with the exit code to return when the run is
 /// already over, and [`ControlFlow::Continue`] with the output to parse
 /// otherwise. Three runs end here:
@@ -975,16 +1139,18 @@ fn obtain_output(
     env_overrides: &[(&str, &str)],
     install_hint: &str,
     stdin: ResolvedStdin,
-) -> anyhow::Result<ControlFlow<ExitCode, CommandOutput>> {
+    hatch_open: bool,
+) -> anyhow::Result<ControlFlow<ExitCode, (CommandOutput, ExitSource)>> {
     if stdin.reads_stdin() {
         let stdin_buf = read_stdin_bounded()?;
         if stdin_buf.bytes().any(|b| !b.is_ascii_whitespace()) {
-            return Ok(ControlFlow::Continue(CommandOutput {
+            let output = CommandOutput {
                 stdout: stdin_buf,
                 stderr: String::new(),
                 exit_code: Some(0),
                 duration: std::time::Duration::ZERO,
-            }));
+            };
+            return Ok(ControlFlow::Continue((output, ExitSource::Stdin)));
         }
     }
 
@@ -994,13 +1160,16 @@ fn obtain_output(
     };
     let runner = CommandRunner::new();
     let argv = launch.argv_refs();
-    let output = match stdin.child_stdin() {
-        ChildStdin::Inherit => runner.run_with_env(&launch.spawn, &argv, env_overrides),
-        ChildStdin::Null => runner.run_with_null_stdin(&launch.spawn, &argv, env_overrides),
-    };
+    let output = runner.run_with_env(&launch.spawn, &argv, env_overrides);
     match output {
-        Ok(out) if launch.npx_failed(&out) => passthrough_raw(&out).map(ControlFlow::Break),
-        Ok(out) => Ok(ControlFlow::Continue(out)),
+        Ok(out) => {
+            let source = ExitSource::Process(out.exit_code);
+            emit_signal_notice_if_due(hatch_open, program, source);
+            if launch.npx_failed(&out) {
+                return passthrough_raw(&out).map(ControlFlow::Break);
+            }
+            Ok(ControlFlow::Continue((out, source)))
+        }
         Err(e) => {
             if crate::runner::is_spawn_error(&e) {
                 eprintln!("{}", launch.spawn_error_line());
@@ -1112,10 +1281,12 @@ fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
     if status == StdoutStatus::PipeClosed {
         return Ok(pipe_closed_exit());
     }
-    Ok(ExitCode::from(code.clamp(0, 255) as u8))
+    Ok(ExitCode::from(exit_code_from_status(Some(code))))
 }
 
-/// Streaming form of [`passthrough_raw`] — the `SKIM_PASSTHROUGH=1` escape hatch.
+/// Streaming form of [`passthrough_raw`], for a run that skim does not compress:
+/// the `SKIM_PASSTHROUGH=1` escape hatch of every tool, and `skim go test` with
+/// `-bench` or `-list`.
 ///
 /// Spawns `program` and pumps its stdout straight through, byte for byte, with
 /// the same contract [`passthrough_raw`] renders: no trailing-newline guard on
@@ -1153,7 +1324,6 @@ pub(crate) fn stream_passthrough_raw(
     args: &[String],
     env_overrides: &[(&str, &str)],
     install_hint: &str,
-    stdin: ChildStdin,
 ) -> anyhow::Result<ExitCode> {
     let launch = match Launch::resolve(program, args) {
         Ok(launch) => launch,
@@ -1165,7 +1335,6 @@ pub(crate) fn stream_passthrough_raw(
             program: &launch.spawn,
             args: &launch.argv,
             env_overrides,
-            stdin,
         },
         &mut sink,
     )?;
@@ -1193,6 +1362,7 @@ pub(crate) fn stream_passthrough_raw(
     // Release the stdout lock (the pump flushes per chunk, so nothing is
     // pending) before touching stderr, preserving stream ordering.
     drop(sink);
+    emit_signal_notice_if_due(false, program, ExitSource::Process(done.exit_code));
 
     if !done.stderr.is_empty() {
         let mut err = io::stderr().lock();
@@ -1222,9 +1392,7 @@ pub(crate) fn stream_passthrough_raw(
         );
     }
 
-    Ok(ExitCode::from(
-        done.exit_code.unwrap_or(1).clamp(0, 255) as u8
-    ))
+    Ok(ExitCode::from(exit_code_from_status(done.exit_code)))
 }
 
 /// Tools for which exit code 1 means "no match" / "differs" — a benign
@@ -1286,6 +1454,41 @@ fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_
     if hatch_open && should_emit_compressed_hint(program, code, tier_name) {
         // ADR-011 class 1. A closed stderr is no reason to fail the command.
         let _ = write_line_to_stderr(&crate::output::compressed_output_hint(code));
+    }
+}
+
+/// The line that names the warnings of the child's stderr that the served view does
+/// not show, or `None` if it shows each one.
+///
+/// Loss-bearing, so unconditional (ADR-011 class 1). Write it before the body, as
+/// [`emit_compressed_hint_if_due`] does.
+pub(crate) fn hidden_warnings_notice(
+    program: &str,
+    format: OutputFormat,
+    stderr: &str,
+    shown: &str,
+) -> Option<String> {
+    let count = crate::output::warnings::hidden_warnings(stderr, shown);
+    (count > 0).then(|| {
+        let remedy = remedy_for(&RemedyCtx {
+            tool: program,
+            output_format: format,
+            passthrough_reproduces_argv: format == OutputFormat::Text
+                || super::dispatch::passthrough_strips_json(program),
+        });
+        crate::output::warnings::hidden_warnings_marker(program, count, &remedy)
+    })
+}
+
+/// Write [`hidden_warnings_notice`] when it is due.
+pub(crate) fn emit_hidden_warnings_if_due(
+    program: &str,
+    format: OutputFormat,
+    stderr: &str,
+    shown: &str,
+) {
+    if let Some(notice) = hidden_warnings_notice(program, format, stderr, shown) {
+        let _ = write_line_to_stderr(&notice);
     }
 }
 
@@ -1374,24 +1577,22 @@ pub(crate) fn run_parsed_command_with_mode<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_exit(config, parse, |_| None)
+    run_parsed_command_with_exit(config, |output, source| {
+        (parse(output), source.failed(|| false))
+    })
 }
 
-/// [`run_parsed_command_with_mode`] with a parser-derived exit code (#317).
+/// [`run_parsed_command_with_mode`] for a parser that also says if the run failed.
 ///
-/// `derive_exit` inspects the parsed result and may return a non-zero exit
-/// code. The final exit is `max(child_exit, derived)` — needed on the stdin
-/// path, where `obtain_output` fabricates `exit_code: Some(0)` and a piped
-/// failing test run would otherwise exit 0.
+/// Its answer sets the exit code for piped text only: see [`ExitSource::code`].
 pub(crate) fn run_parsed_command_with_exit<T>(
     config: ParsedCommandConfig<'_>,
-    parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
-    derive_exit: impl FnOnce(&ParseResult<T>) -> Option<i32>,
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_fallback(config, parse, derive_exit, None)
+    run_parsed_command_with_fallback(config, parse, None)
 }
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
@@ -1407,8 +1608,7 @@ where
 /// already mutated the copy this function receives).
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
-    parse: impl FnOnce(&CommandOutput) -> ParseResult<T>,
-    derive_exit: impl FnOnce(&ParseResult<T>) -> Option<i32>,
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     raw_fallback: Option<RawFallback<'_>>,
 ) -> anyhow::Result<ExitCode>
 where
@@ -1460,17 +1660,19 @@ where
             }
             return Ok(ExitCode::SUCCESS);
         }
-        return stream_passthrough_raw(
-            program,
-            args,
-            env_overrides,
-            install_hint,
-            stdin.child_stdin(),
-        );
+        return stream_passthrough_raw(program, args, env_overrides, install_hint);
     }
 
-    let output = match obtain_output(program, args, env_overrides, install_hint, stdin)? {
-        ControlFlow::Continue(output) => output,
+    let hatch_open = !never_passthrough && !passthrough;
+    let (output, source) = match obtain_output(
+        program,
+        args,
+        env_overrides,
+        install_hint,
+        stdin,
+        hatch_open,
+    )? {
+        ControlFlow::Continue(obtained) => obtained,
         ControlFlow::Break(code) => return Ok(code),
     };
 
@@ -1492,33 +1694,12 @@ where
     // parse.  The exit code below keeps the child's code (a signal kill
     // reports 1).
     let disposition = classify_exit(output.exit_code, expected_exit_codes);
-    if never_passthrough && disposition == ExitDisposition::UnexpectedFailure {
-        if output.exit_code.is_none() {
-            // Loss-bearing, so unconditional (ADR-011).  No remedy is named:
-            // the escape hatch is closed for this handler.
-            eprintln!("[skim] {program} killed by signal; output may be partial");
-        }
-    } else if disposition == ExitDisposition::UnexpectedFailure {
-        match output.exit_code {
-            Some(code) => {
-                // Lossless raw fallback (tool exited unexpectedly): the raw bytes
-                // are forwarded intact, so this is an informational banner — debug-gated
-                // per ADR-011 (no-loss notices are suppressed by default).
-                crate::debug_log!("[skim] {program} exited {code}; raw output (not compressed).");
-            }
-            None => {
-                // Loss-bearing: the process was killed mid-write, so stdout may be
-                // partial.  Unconditional per ADR-011 — signal kill is data-loss class,
-                // not a lossless banner.  The remedy is interpolated from
-                // `ELISION_HINT` rather than spelled out: that constant is the
-                // single source of truth for every class-1 marker's escape
-                // hatch, and this site said "for raw output" where the constant
-                // says "for full output".
-                eprintln!(
-                    "[skim] {program} killed by signal; output may be partial — {}",
-                    crate::output::ELISION_HINT
-                );
-            }
+    if disposition == ExitDisposition::UnexpectedFailure && !never_passthrough {
+        if let Some(code) = output.exit_code {
+            // Lossless raw fallback (tool exited unexpectedly): the raw bytes
+            // are forwarded intact, so this is an informational banner — debug-gated
+            // per ADR-011 (no-loss notices are suppressed by default).
+            crate::debug_log!("[skim] {program} exited {code}; raw output (not compressed).");
         }
         let label = format_analytics_label(family, program, &args.join(" "));
         // Collapse to one clone: raw tier records raw == compressed.
@@ -1533,6 +1714,11 @@ where
         );
         return passthrough_raw(&output);
     }
+
+    // The stderr of a failed child can hold a cause, so it always shows, after
+    // the body. No parser and no size comparison decides about it.
+    let stderr_always_shows = forward_stderr;
+    let forward_stderr = forward_stderr || source.child_failed();
 
     // Child stderr to forward verbatim on the compressed path (#317).
     // Captured before ANSI stripping so the forwarded bytes are faithful.
@@ -1587,7 +1773,7 @@ where
         }
     };
 
-    let result = parse(&output);
+    let (result, failed) = parse(&output, source);
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -1605,14 +1791,18 @@ where
          stripped bytes (tabs included).  Build this config via passthrough_config."
     );
 
+    // A parser of an infrastructure tool can put both streams in the body.
+    if !stderr_always_shows
+        && matches!(&result, ParseResult::Passthrough(body) if body.contains(&output.stderr))
+    {
+        stderr_to_forward = None;
+    }
+
     let _ = result.emit_markers(&mut io::stderr().lock());
-    // max(child, derived): the stdin path fabricates child exit 0, so a
-    // parser-derived failure code (e.g. cargo fail count > 0) wins (#317).
-    let derived_exit = derive_exit(&result).unwrap_or(0);
     // `mut`: when the guard's `Passthrough` arm serves a RE-RUN's bytes instead
     // of this child's, the status is re-paired with the invocation whose bytes
     // the reader actually received.  See that arm.
-    let mut code = output.exit_code.unwrap_or(1).max(derived_exit);
+    let mut code = i32::from(source.code(failed));
     let label = format_analytics_label(family, program, &args.join(" "));
     let tier_name = result.tier_name();
 
@@ -1715,6 +1905,14 @@ where
         match decision {
             SavingsDecision::Keep => {
                 emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+                if !forward_stderr {
+                    emit_hidden_warnings_if_due(
+                        program,
+                        output_format,
+                        &output.stderr,
+                        &compressed_str,
+                    );
+                }
                 if write_to_stdout(&compressed_str)? == StdoutStatus::PipeClosed {
                     return Ok(pipe_closed_exit());
                 }
@@ -1776,7 +1974,7 @@ where
                     // two calls cannot report one run's status over the other run's
                     // text.  `raw_override` needs no pairing: those bytes were
                     // captured by the handler, not produced by a second child here.
-                    code = resolved.exit_code.unwrap_or(1).max(derived_exit);
+                    code = i32::from(exit_code_from_status(resolved.exit_code));
                 }
                 if raw_override.is_none() && raw_fallback.is_some() && rerun.is_none() {
                     // ADR-011 class 1 — UNCONDITIONAL.  A fallback was owed and
@@ -1800,9 +1998,9 @@ where
                     // is the only remedy that is true here.
                     eprintln!(
                         "[skim] {program}: serving the output of the argv skim injected, \
-                         not of the `{program}` command you typed — the re-run that would \
-                         have produced your own bytes did not run (SKIM_DEBUG=1 for the \
-                         reason); run '{program}' directly for your own command's output"
+                         not of the `{program}` command you typed — the second run, of your \
+                         own command, gave no output that skim can serve (SKIM_DEBUG=1 for \
+                         the reason); run '{program}' directly for your own command's output"
                     );
                 }
 
@@ -1823,11 +2021,22 @@ where
                 // passthrough file family, whose streamed sink appends a newline
                 // by design and whose streamed/buffered parity for one command
                 // is pinned by `t7b_missing_trailing_newline_is_added_exactly_once`.
-                if served.is_empty() && !forward_stderr {
-                    stderr_to_forward = match &rerun {
-                        Some(raw) => (!raw.stderr.is_empty()).then(|| raw.stderr.clone()),
-                        None => stderr_only.take(),
-                    };
+                //
+                // The stderr that follows is the one of the run that gave the body.
+                match &rerun {
+                    Some(raw) if forward_stderr || served.is_empty() || code != 0 => {
+                        stderr_to_forward = (!raw.stderr.is_empty()).then(|| raw.stderr.clone());
+                    }
+                    None if forward_stderr => {}
+                    None if served.is_empty() => stderr_to_forward = stderr_only.take(),
+                    _ => {
+                        emit_hidden_warnings_if_due(
+                            program,
+                            output_format,
+                            &output.stderr,
+                            &served,
+                        );
+                    }
                 }
                 let (tier, status) = emit_raw_passthrough_exact(&served)?;
                 if status == StdoutStatus::PipeClosed {
@@ -1839,6 +2048,11 @@ where
     } else {
         // JSON or Passthrough(String): write normally, no guard needed.
         emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+        // An empty body lets the child's stderr through below, so nothing is hidden.
+        let stderr_follows = stderr_only.is_some() && result.content().trim().is_empty();
+        if !forward_stderr && !stderr_follows {
+            emit_hidden_warnings_if_due(program, output_format, &output.stderr, result.content());
+        }
         let (s, status) = render_output(&result, output_format, program)?;
         if status == StdoutStatus::PipeClosed {
             return Ok(pipe_closed_exit());
@@ -1900,7 +2114,7 @@ where
         duration: output.duration,
     });
 
-    Ok(ExitCode::from(code.clamp(0, 255) as u8))
+    Ok(ExitCode::from(exit_code_from_status(Some(code))))
 }
 
 /// Build a standardized analytics label: `"skim {family} {program} {rest}"`.
@@ -2251,8 +2465,7 @@ where
             raw_override: config.raw_override,
             never_passthrough: config.never_passthrough,
         },
-        parse_fn,
-        |_| None,
+        |output, source| (parse_fn(output), source.failed(|| false)),
         raw_fallback,
     )
 }
@@ -2264,6 +2477,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::canonical::BuildResult;
 
     /// Concrete fn-pointer type for [`emit_json_envelope`]; named here to keep
     /// the coercion in the signature-pin test readable and to satisfy the
@@ -2538,6 +2752,134 @@ mod tests {
         let line =
             should_synthesize_success(0, "   \n".trim().is_empty(), Some("mypy OK 0 issues"));
         assert_eq!(line, Some("mypy OK 0 issues"));
+    }
+
+    // ========================================================================
+    // raw_unless_failure_is_shown tests
+    // ========================================================================
+
+    fn build_without_errors() -> ParseResult<BuildResult> {
+        ParseResult::Full(BuildResult::new(true, 1, 0, None, vec![]))
+    }
+
+    fn build_with_an_error(complete: bool) -> BuildResult {
+        BuildResult::new(false, 0, 1, None, vec!["no such file".into()]).complete_if(complete)
+    }
+
+    #[test]
+    fn a_failed_child_with_a_complete_summary_keeps_it() {
+        for result in [
+            ParseResult::Full(build_with_an_error(true)),
+            ParseResult::Degraded(build_with_an_error(true), vec![]),
+        ] {
+            let shown = raw_unless_failure_is_shown(result, true, || {
+                unreachable!("the summary holds each cause")
+            });
+            assert!(!shown.is_passthrough());
+            assert!(shown.content().contains("no such file"));
+        }
+    }
+
+    #[test]
+    fn a_failed_child_with_an_incomplete_summary_gives_its_own_text() {
+        for result in [
+            ParseResult::Full(build_with_an_error(false)),
+            ParseResult::Degraded(build_with_an_error(false), vec![]),
+            ParseResult::Passthrough("the text that the parser chose".into()),
+        ] {
+            let shown = raw_unless_failure_is_shown(result, true, || "own text".to_string());
+            assert!(shown.is_passthrough());
+            assert_eq!(shown.content(), "own text");
+        }
+    }
+
+    #[test]
+    fn a_complete_summary_without_a_failure_does_not_explain_a_failed_child() {
+        let result = BuildResult::new(true, 1, 0, None, vec![]).complete_if(true);
+        let shown =
+            raw_unless_failure_is_shown(ParseResult::Full(result), true, || "own text".to_string());
+        assert_eq!(shown.content(), "own text");
+    }
+
+    #[test]
+    fn a_failed_child_with_a_summary_without_a_failure_gives_its_own_text() {
+        let result =
+            raw_unless_failure_is_shown(build_without_errors(), true, || "own text".to_string());
+        assert!(result.is_passthrough());
+        assert_eq!(result.content(), "own text");
+    }
+
+    #[test]
+    fn a_child_that_passed_keeps_its_summary() {
+        let result = raw_unless_failure_is_shown(build_without_errors(), false, || {
+            unreachable!("a run that passes needs no own text")
+        });
+        assert!(result.is_full());
+        assert_eq!(result.content(), "OK warnings: 1 errors: 0");
+    }
+
+    #[test]
+    fn a_child_that_passed_with_a_summary_of_a_failed_run_gives_its_own_text() {
+        for errors in [0, 1] {
+            let failed = ParseResult::Full(BuildResult::new(false, 0, errors, None, vec![]));
+            let result = raw_unless_failure_is_shown(failed, false, || "own text".to_string());
+            assert!(result.is_passthrough(), "errors: {errors}");
+        }
+    }
+
+    #[test]
+    fn the_own_text_drops_only_the_empty_json_that_skim_asked_for() {
+        let own = |stdout: &str, json_added: bool| {
+            let output = CommandOutput {
+                stdout: stdout.to_string(),
+                stderr: "warning: old config".to_string(),
+                exit_code: Some(1),
+                duration: std::time::Duration::ZERO,
+            };
+            own_failure_text(&output, json_added)
+        };
+        for empty in ["[]\n", "{}\n", ""] {
+            assert_eq!(own(empty, true).trim(), "", "{empty:?}");
+        }
+        for report in ["{\"error\":\"no lockfile\"}\n", "[1]\n", "no config\n"] {
+            assert_eq!(own(report, true), report);
+        }
+        assert_eq!(own("[]\n", false), "[]\n");
+    }
+
+    // ========================================================================
+    // exit_code_from_status: only a real 0 is 0
+    // ========================================================================
+
+    #[test]
+    fn test_signal_kill_is_a_failure() {
+        // `exit_code` is `None` only on a Unix signal kill (runner.rs).
+        assert_eq!(exit_code_from_status(None), 1);
+    }
+
+    #[test]
+    fn test_child_codes_are_forwarded_verbatim() {
+        // 101 is a failed compile of cargo, and 2 is make without a makefile.
+        for code in [0, 1, 2, 101, 255] {
+            assert_eq!(i32::from(exit_code_from_status(Some(code))), code);
+        }
+    }
+
+    #[test]
+    fn test_negative_windows_status_never_reads_as_success() {
+        // On Windows a crash arrives as a negative NTSTATUS, for example
+        // STATUS_ACCESS_VIOLATION or STATUS_CONTROL_C_EXIT.
+        for status in [-1_073_741_819, -1_073_741_510, -1, i32::MIN] {
+            assert_eq!(exit_code_from_status(Some(status)), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn test_out_of_range_high_status_saturates_instead_of_wrapping() {
+        // A bare `as u8` turns 256 into 0.
+        for status in [256, i32::MAX] {
+            assert_eq!(exit_code_from_status(Some(status)), 255, "{status}");
+        }
     }
 
     // ========================================================================

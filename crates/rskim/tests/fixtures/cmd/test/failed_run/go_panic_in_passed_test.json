@@ -1,0 +1,29 @@
+{"Time":"2026-12-24T09:02:36.486851Z","Action":"start","Package":"example.com/p"}
+{"Time":"2026-12-24T09:02:36.730706Z","Action":"run","Package":"example.com/p","Test":"TestBad"}
+{"Time":"2026-12-24T09:02:36.730781Z","Action":"output","Package":"example.com/p","Test":"TestBad","Output":"=== RUN   TestBad\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730859Z","Action":"output","Package":"example.com/p","Test":"TestBad","Output":"    a_test.go:8: want 1, got 2\n","OutputType":"error"}
+{"Time":"2026-12-24T09:02:36.730884Z","Action":"output","Package":"example.com/p","Test":"TestBad","Output":"--- FAIL: TestBad (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730897Z","Action":"fail","Package":"example.com/p","Test":"TestBad","Elapsed":0}
+{"Time":"2026-12-24T09:02:36.730909Z","Action":"run","Package":"example.com/p","Test":"TestWorker"}
+{"Time":"2026-12-24T09:02:36.730915Z","Action":"output","Package":"example.com/p","Test":"TestWorker","Output":"=== RUN   TestWorker\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730922Z","Action":"output","Package":"example.com/p","Test":"TestWorker","Output":"=== PAUSE TestWorker\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730927Z","Action":"pause","Package":"example.com/p","Test":"TestWorker"}
+{"Time":"2026-12-24T09:02:36.730932Z","Action":"run","Package":"example.com/p","Test":"TestQuick"}
+{"Time":"2026-12-24T09:02:36.730937Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"=== RUN   TestQuick\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730947Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"=== PAUSE TestQuick\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730952Z","Action":"pause","Package":"example.com/p","Test":"TestQuick"}
+{"Time":"2026-12-24T09:02:36.730956Z","Action":"cont","Package":"example.com/p","Test":"TestWorker"}
+{"Time":"2026-12-24T09:02:36.730961Z","Action":"output","Package":"example.com/p","Test":"TestWorker","Output":"=== CONT  TestWorker\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.730966Z","Action":"cont","Package":"example.com/p","Test":"TestQuick"}
+{"Time":"2026-12-24T09:02:36.73097Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"=== CONT  TestQuick\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:36.782851Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"--- PASS: TestQuick (0.05s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:37.03585Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"panic: worker lost its database\n"}
+{"Time":"2026-12-24T09:02:37.03591Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"\n"}
+{"Time":"2026-12-24T09:02:37.035918Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"goroutine 21 [running]:\n"}
+{"Time":"2026-12-24T09:02:37.035925Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"example.com/p.TestWorker.func1()\n"}
+{"Time":"2026-12-24T09:02:37.035932Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"\t/w/a_test.go:14 +0x38\n"}
+{"Time":"2026-12-24T09:02:37.035962Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"created by example.com/p.TestWorker in goroutine 19\n"}
+{"Time":"2026-12-24T09:02:37.035971Z","Action":"output","Package":"example.com/p","Test":"TestQuick","Output":"\t/w/a_test.go:12 +0x28\n"}
+{"Time":"2026-12-24T09:02:37.036442Z","Action":"pass","Package":"example.com/p","Test":"TestQuick","Elapsed":0.05}
+{"Time":"2026-12-24T09:02:37.036453Z","Action":"output","Package":"example.com/p","Output":"FAIL\texample.com/p\t0.549s\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:37.036462Z","Action":"fail","Package":"example.com/p","Elapsed":0.55}

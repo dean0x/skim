@@ -29,9 +29,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "biome",
@@ -234,7 +235,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let category = entry
             .get("category")
             .and_then(|v| v.as_str())
-            .unwrap_or("(unknown)");
+            .unwrap_or(UNKNOWN_RULE);
         let description = entry
             .get("description")
             .and_then(|v| v.as_str())
@@ -270,7 +271,14 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    Some(group_issues("biome", issues))
+    // Biome prints at most 20 diagnostics by default.
+    let not_printed = value
+        .pointer("/summary/diagnosticsNotPrinted")
+        .and_then(serde_json::Value::as_u64);
+    let reads_all = knows_fields(&value, &["summary", "diagnostics", "command"])
+        && not_printed.unwrap_or(0) == 0
+        && has_error(&issues);
+    Some(group_report("biome", issues, reads_all))
 }
 
 /// Tier 2 (check/lint): regex on biome text output.
@@ -287,7 +295,12 @@ fn try_parse_text_regex(text: &str) -> Option<LintResult> {
 
             // Skip lines that look like context (indented with spaces, start with numbers)
             // The rule field starts with "lint/" or similar category prefix
-            if !rule.contains('/') && !rule.starts_with("lint") && !rule.starts_with("format") {
+            // or is "parse", for a file that does not parse
+            if !rule.contains('/')
+                && !rule.starts_with("lint")
+                && !rule.starts_with("format")
+                && rule != "parse"
+            {
                 continue;
             }
 
@@ -406,6 +419,15 @@ mod tests {
         let result = result.unwrap();
         assert_eq!(result.errors, 0);
         assert_eq!(result.warnings, 0);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_counts_next_to_a_rule() {
+        let text = "a.js:1:9 parse ━━━━\n\n  x expected a name\n\n\
+                    b.js:2:1 lint/style/useConst ━━━━\n";
+        let result = try_parse_text_regex(text).unwrap();
+        assert_eq!(result.errors + result.warnings, 2);
+        assert!(result.to_string().contains("parse"), "{result}");
     }
 
     #[test]

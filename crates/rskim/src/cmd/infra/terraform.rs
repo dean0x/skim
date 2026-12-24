@@ -30,7 +30,7 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     family: "infra",
     skip_ansi_strip: false,
     command_type: CommandType::Infra,
-    expected_exit_codes: &[2],
+    expected_exit_codes: &[],
     forward_stderr: false,
     skip_net_savings_guard: false,
     synthesize_success_line: None,
@@ -63,9 +63,21 @@ pub(crate) fn run(
     let subcmd = args.first().map(|s| s.as_str()).unwrap_or("");
 
     match subcmd {
-        "plan" => run_tool(CONFIG, args, ctx, prepare_args, parse_plan),
+        "plan" => run_tool(plan_config(args), args, ctx, prepare_args, parse_plan),
         "apply" => run_tool(CONFIG, args, ctx, prepare_args, parse_apply),
         _ => run_tool(CONFIG, args, ctx, prepare_args, passthrough_parse),
+    }
+}
+
+/// Exit code 2 means "changes found" only with `-detailed-exitcode`. In each
+/// other run it is a failure.
+fn plan_config(args: &[String]) -> ToolRunConfig<'static> {
+    let detailed = args
+        .iter()
+        .any(|arg| arg.trim_start_matches('-').starts_with("detailed-exitcode"));
+    ToolRunConfig {
+        expected_exit_codes: if detailed { &[2] } else { &[] },
+        ..CONFIG
     }
 }
 

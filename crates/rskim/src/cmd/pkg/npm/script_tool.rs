@@ -36,8 +36,40 @@ pub(super) enum ScriptTool {
     Unknown,
 }
 
+/// A script of `package.json`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NpmScript {
+    /// The command line.
+    body: String,
+    /// Whether npm runs a `pre` or a `post` script with it.
+    has_hooks: bool,
+}
+
+impl NpmScript {
+    /// See [`extract_tool`].
+    pub(super) fn tool(&self) -> ScriptTool {
+        extract_tool(&self.body)
+    }
+
+    /// Whether one of its commands is a test runner that skim knows.
+    pub(super) fn runs_tests(&self) -> bool {
+        split_shell_ops(&self.body)
+            .filter_map(segment_tool)
+            .any(|tool| matches!(tool, ScriptTool::Vitest | ScriptTool::Jest))
+    }
+
+    /// Whether the script has only one command. If not, a failure can come from
+    /// another command than [`NpmScript::tool`].
+    pub(super) fn is_one_command(&self) -> bool {
+        !self.has_hooks
+            && !self.body.contains(['&', '|', ';', '\n', '`'])
+            && !self.body.contains("$(")
+            && !self.body.contains("npm run")
+    }
+}
+
 /// Walk up the directory tree from `start_dir`, find the first `package.json`,
-/// and return the body of the script named `name`.
+/// and return the script named `name`.
 ///
 /// Returns `None` when:
 /// - No `package.json` is found within 20 levels.
@@ -46,7 +78,7 @@ pub(super) enum ScriptTool {
 /// - The script does not exist in the `scripts` map.
 ///
 /// Errors are logged to stderr when `SKIM_DEBUG` is enabled.
-pub(super) fn resolve_script(start_dir: &Path, name: &str) -> Option<String> {
+pub(super) fn resolve_script(start_dir: &Path, name: &str) -> Option<NpmScript> {
     let mut dir = start_dir.to_path_buf();
     for _ in 0..20 {
         let candidate = dir.join("package.json");
@@ -88,7 +120,7 @@ struct PkgScripts {
 ///
 /// Extracted from [`resolve_script`] to reduce nesting depth. All failures
 /// return `None` with an optional debug log.
-fn try_parse_script(path: &std::path::Path, name: &str) -> Option<String> {
+fn try_parse_script(path: &std::path::Path, name: &str) -> Option<NpmScript> {
     use std::io::Read as _;
 
     let file = match std::fs::File::open(path) {
@@ -136,7 +168,11 @@ fn try_parse_script(path: &std::path::Path, name: &str) -> Option<String> {
         }
     };
 
-    pkg.scripts.get(name).cloned()
+    let body = pkg.scripts.get(name)?.clone();
+    let has_hooks = ["pre", "post"]
+        .iter()
+        .any(|hook| pkg.scripts.contains_key(&format!("{hook}{name}")));
+    Some(NpmScript { body, has_hooks })
 }
 
 /// Split `script` on shell compound operators (`&&`, `||`, `;`).
@@ -192,10 +228,19 @@ fn split_shell_ops(script: &str) -> impl Iterator<Item = &str> {
     segments.into_iter()
 }
 
-/// Tokenize a shell script body and identify the first recognised tool.
+/// Identify the first recognised tool of a shell script body.
 ///
-/// The function splits the script on compound operators (`&&`, `||`, `;`),
-/// then for each segment:
+/// The function splits the script on compound operators (`&&`, `||`, `;`) and
+/// returns the first recognised tool found across all segments (see
+/// [`segment_tool`]), or `ScriptTool::Unknown` when nothing is recognised.
+pub(super) fn extract_tool(script: &str) -> ScriptTool {
+    // Single `&` is NOT a separator.
+    split_shell_ops(script)
+        .find_map(segment_tool)
+        .unwrap_or(ScriptTool::Unknown)
+}
+
+/// Tokenize one command and identify its tool:
 /// 1. Splits on whitespace.
 /// 2. Skips env assignments (`KEY=VALUE` tokens that contain `=` and do not
 ///    start with `-`).
@@ -203,50 +248,32 @@ fn split_shell_ops(script: &str) -> impl Iterator<Item = &str> {
 /// 4. Extracts the file-stem of the first remaining token (handles
 ///    `node_modules/.bin/vitest` → `vitest`).
 /// 5. Matches the stem against known tool names.
-///
-/// Returns the first recognised tool found across all segments, or
-/// `ScriptTool::Unknown` when nothing is recognised.
-pub(super) fn extract_tool(script: &str) -> ScriptTool {
+fn segment_tool(segment: &str) -> Option<ScriptTool> {
     // Wrappers that precede the actual tool binary.
     const WRAPPERS: &[&str] = &["cross-env", "env", "npx", "pnpx", "bunx", "node"];
 
-    // Split on compound shell operators — single `&` is NOT a separator.
-    let segments = split_shell_ops(script);
+    let command = segment.split_whitespace().find(|token| {
+        let assignment = token.contains('=') && !token.starts_with('-');
+        !assignment && !WRAPPERS.contains(token)
+    })?;
+    // The file stem (last path component), without an extension that a launcher
+    // may keep.
+    let stem = command.rsplit('/').next().unwrap_or(command);
+    let stem = [".js", ".mjs", ".cjs"]
+        .iter()
+        .find_map(|extension| stem.strip_suffix(extension))
+        .unwrap_or(stem);
 
-    for segment in segments {
-        let mut tokens = segment.split_whitespace();
-        for token in &mut tokens {
-            // Skip env assignments (contains `=` and does not start with `-`).
-            if token.contains('=') && !token.starts_with('-') {
-                continue;
-            }
-            // Skip known wrappers.
-            if WRAPPERS.contains(&token) {
-                continue;
-            }
-            // Extract the file stem (last path component without extension).
-            let stem = token.rsplit('/').next().unwrap_or(token);
-            // Strip any `.js`, `.mjs`, `.cjs` extension that launchers may keep.
-            let stem = stem
-                .strip_suffix(".js")
-                .or_else(|| stem.strip_suffix(".mjs"))
-                .or_else(|| stem.strip_suffix(".cjs"))
-                .unwrap_or(stem);
-
-            match stem {
-                "vitest" => return ScriptTool::Vitest,
-                "jest" => return ScriptTool::Jest,
-                "eslint" => return ScriptTool::Eslint,
-                "biome" => return ScriptTool::Biome,
-                "prettier" => return ScriptTool::Prettier,
-                "oxlint" => return ScriptTool::Oxlint,
-                "tsc" => return ScriptTool::Tsc,
-                // Unknown token — stop processing this segment (it's the actual command).
-                _ => break,
-            }
-        }
+    match stem {
+        "vitest" => Some(ScriptTool::Vitest),
+        "jest" => Some(ScriptTool::Jest),
+        "eslint" => Some(ScriptTool::Eslint),
+        "biome" => Some(ScriptTool::Biome),
+        "prettier" => Some(ScriptTool::Prettier),
+        "oxlint" => Some(ScriptTool::Oxlint),
+        "tsc" => Some(ScriptTool::Tsc),
+        _ => None,
     }
-    ScriptTool::Unknown
 }
 
 // ============================================================================
@@ -432,11 +459,11 @@ mod tests {
 
         assert_eq!(
             resolve_script(dir.path(), "test"),
-            Some("vitest --run".to_string())
+            Some(script("vitest --run"))
         );
         assert_eq!(
             resolve_script(dir.path(), "lint"),
-            Some("eslint src/".to_string())
+            Some(script("eslint src/"))
         );
     }
 
@@ -460,7 +487,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(resolve_script(&child, "test"), Some("jest".to_string()));
+        assert_eq!(resolve_script(&child, "test"), Some(script("jest")));
     }
 
     #[test]
@@ -510,6 +537,48 @@ mod tests {
         content.extend(std::iter::repeat_n(' ', padding));
         assert_eq!(content.len(), MAX_PKG_JSON_BYTES as usize);
         std::fs::write(dir.path().join("package.json"), content.as_bytes()).unwrap();
-        assert_eq!(resolve_script(dir.path(), "test"), Some("jest".to_string()));
+        assert_eq!(resolve_script(dir.path(), "test"), Some(script("jest")));
+    }
+
+    fn script(body: &str) -> NpmScript {
+        NpmScript {
+            body: body.to_string(),
+            has_hooks: false,
+        }
+    }
+
+    #[test]
+    fn test_resolve_script_sees_the_hooks_of_a_script() {
+        let dir = tempfile::tempdir().unwrap();
+        for (hook, has_hooks) in [("pretest", true), ("posttest", true), ("prebuild", false)] {
+            let package = serde_json::json!({ "scripts": { "test": "jest", hook: "tsc" } });
+            std::fs::write(dir.path().join("package.json"), package.to_string()).unwrap();
+            let found = resolve_script(dir.path(), "test").unwrap();
+            assert_eq!(found.has_hooks, has_hooks, "{hook}");
+            assert_eq!(found.is_one_command(), !has_hooks, "{hook}");
+        }
+    }
+
+    #[test]
+    fn test_is_one_command() {
+        assert!(script("cross-env CI=1 vitest run --reporter=json").is_one_command());
+        for body in [
+            "eslint . && jest",
+            "eslint .; jest",
+            "eslint . || true",
+            "eslint . | tee log",
+            "eslint . & jest",
+            "eslint $(git ls-files)",
+            "eslint . --rule `cat rule`",
+            "npx npm run lint",
+        ] {
+            assert!(!script(body).is_one_command(), "{body}");
+        }
+    }
+
+    #[test]
+    fn test_runs_tests_in_any_command() {
+        assert!(script("eslint . && CI=1 jest").runs_tests());
+        assert!(!script("eslint jest.config.js").runs_tests());
     }
 }

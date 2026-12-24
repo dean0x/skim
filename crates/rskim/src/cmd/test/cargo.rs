@@ -20,15 +20,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::{
-    OutputFormat, ParsedCommandConfig, inject_flag_before_separator, run_parsed_command_with_exit,
-    user_has_flag,
-};
+use crate::cmd::execution::{ExitSource, knows_fields, raw_unless_failure_is_shown};
+use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::CommandOutput;
 
-use super::shared::{TestKind, failure_context_body, scrape_failures};
+use super::shared::{
+    TestKind, context_shows_the_rest, failure_context_body, has_each_failure, piped_text_failed,
+    scrape_failures,
+};
 
 // Static regex patterns compiled once via LazyLock (avoids per-call compilation).
 static RE_PASSED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s+passed").unwrap());
@@ -43,6 +44,19 @@ static RE_CARGO_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 /// contain spaces (e.g. `src/lib.rs - module (line 10)`).
 static RE_FAILURE_BLOCK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^---- (.+?) (?:stdout|stderr) ----$").expect("valid regex"));
+
+/// The lines of a libtest run that never tell a cause: the steps of cargo, the
+/// start and the counts of a test binary, the result of a test, the list of the
+/// failed tests, and the lines of cargo that repeat that tests failed.
+static RE_CARGO_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?: *(?:Blocking|Compiling|Downloaded|Downloading|Finished|Locking|Running|",
+        r"Updating|Doc-tests) .*|running \d+ tests?|test result: .*|failures:|",
+        r"test .* \.\.\. (?:ok|FAILED|ignored.*)|test .* has been running for over .*|",
+        r"error: test failed, to rerun .*|error: \d+ targets? failed:|    `.*`)$",
+    ))
+    .expect("valid regex")
+});
 
 /// Build the cargo command arguments for a test run.
 ///
@@ -91,9 +105,9 @@ pub(crate) fn cargo_expected_exit_codes(is_nextest: bool) -> &'static [i32] {
 /// Run `skim cargo test [args...]` or `skim cargo nextest run [args...]`.
 ///
 /// Builds the cargo command, executes it, and parses the output using
-/// three-tier degradation. For nextest, skips JSON injection entirely.
-/// For standard cargo test, injects `--message-format=json` to get build
-/// artifact JSON on stdout (test results still come as plain text).
+/// three-tier degradation. No format flag is added: libtest writes its results
+/// to stdout as text, and cargo keeps its compiler text on stderr. With
+/// `--message-format=json` a compile error reached the reader as cargo's JSON.
 ///
 /// `is_nextest` is threaded explicitly from `dispatch_cargo` directly — the
 /// "test" and "nextest" dispatch arms call this function without going through
@@ -106,14 +120,7 @@ pub(crate) fn run(
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
-    let mut cmd_args = build_cargo_args(args, is_nextest);
-
-    // For standard cargo test (not nextest), inject --message-format=json
-    // to suppress human-formatted build progress on stdout. This makes the
-    // test harness text output cleaner to parse. Skip if user already set it.
-    if !is_nextest && !user_has_flag(&cmd_args, &["--message-format"]) {
-        inject_flag_before_separator(&mut cmd_args, "--message-format=json");
-    }
+    let cmd_args = build_cargo_args(args, is_nextest);
 
     // Determine whether to read from stdin or execute the command.
     // Delegates to cmd::should_read_stdin for the same guard used by all
@@ -145,14 +152,25 @@ pub(crate) fn run(
             raw_override: None,
             never_passthrough: false,
         },
-        move |output| parse_impl(output, is_nextest),
-        // Stdin fabricates exit 0 (#317 Addendum 2): derive a failure exit
-        // from the parsed summary so piped failing runs do not exit 0.
-        |result| match result {
-            ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.summary.fail > 0 => Some(1),
-            _ => None,
+        move |output, source| {
+            let parsed = parse_impl(output, is_nextest);
+            let failed =
+                source.failed(|| piped_text_failed(&parsed, TestKind::Cargo, &output.stdout));
+            let shown = raw_unless_failure_is_shown(parsed, failed, || output.stdout.clone());
+            (shown, failed)
         },
     )
+}
+
+/// Stdout, then stderr. A newline joins them only if stdout has no final one,
+/// so the raw text gets no added byte.
+fn combined_text(output: &CommandOutput) -> String {
+    let joint = if output.stdout.is_empty() || output.stdout.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{}{joint}{}", output.stdout, output.stderr)
 }
 
 /// Three-tier parse function.
@@ -172,11 +190,12 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
         }
     }
 
-    // Tier 2: regex fallback on combined output
-    let combined = if output.stderr.is_empty() {
+    // Tier 2: regex fallback on combined output. The stderr of a failed run shows
+    // apart from the summary, so it is not a part of the text.
+    let combined = if ExitSource::Process(output.exit_code).child_failed() {
         output.stdout.clone()
     } else {
-        format!("{}\n{}", output.stdout, output.stderr)
+        combined_text(output)
     };
 
     if let Some(result) = try_parse_regex(&combined) {
@@ -191,8 +210,24 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
 }
 
 // ============================================================================
-// Tier 1: JSON NDJSON parsing (standard cargo test --message-format=json)
+// Tier 1: JSON NDJSON parsing (libtest `--format json`)
 // ============================================================================
+
+/// The fields of the libtest events.
+const LIBTEST_FIELDS: &[&str] = &[
+    "type",
+    "event",
+    "name",
+    "stdout",
+    "exec_time",
+    "test_count",
+    "shuffle_seed",
+    "passed",
+    "failed",
+    "ignored",
+    "measured",
+    "filtered_out",
+];
 
 /// Attempt to parse cargo test JSON (NDJSON) output.
 ///
@@ -205,11 +240,15 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
     let mut failed: usize = 0;
     let mut ignored: usize = 0;
     let mut exec_time_ms: Option<u64> = None;
+    // Whether each line is an event of a test or a suite, with known fields.
+    let mut only_events = true;
 
     for line in stdout.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            only_events &= line.trim().is_empty();
             continue;
         };
+        only_events &= knows_fields(&value, LIBTEST_FIELDS);
 
         let Some(type_field) = value.get("type").and_then(|v| v.as_str()) else {
             continue;
@@ -259,14 +298,16 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
                     continue;
                 }
 
+                // One event for each test binary: add them, or a last suite that
+                // passes hides an earlier one that failed.
+                let count = |key| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                 suite_found = true;
-                passed = value.get("passed").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                failed = value.get("failed").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                ignored = value.get("ignored").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                exec_time_ms = value
-                    .get("exec_time")
-                    .and_then(|v| v.as_f64())
-                    .map(|s| (s * 1000.0) as u64);
+                passed += count("passed");
+                failed += count("failed");
+                ignored += count("ignored");
+                if let Some(secs) = value.get("exec_time").and_then(|v| v.as_f64()) {
+                    exec_time_ms = Some(exec_time_ms.unwrap_or(0) + (secs * 1000.0) as u64);
+                }
             }
             _ => {}
         }
@@ -283,7 +324,8 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
         duration_ms: exec_time_ms,
     };
 
-    Some(TestResult::new(summary, entries))
+    let complete = only_events && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 // ============================================================================
@@ -349,6 +391,9 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
 
     // Track stdout capture blocks for failure detail.
     let mut capture = CaptureState::Idle;
+    // Whether each line has a known form. The stderr of a test is not in the
+    // summary, so a line of it is an unknown one.
+    let mut only_known_lines = true;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -413,7 +458,12 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
             total_failed = summary.1;
             total_skipped = summary.2;
             duration_ms = summary.3;
+            continue;
         }
+
+        only_known_lines &= trimmed.is_empty()
+            || trimmed.starts_with("Starting ")
+            || trimmed.starts_with("Finished ");
     }
 
     // Finalize any pending stdout capture.
@@ -430,7 +480,8 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
         duration_ms,
     };
 
-    Some(TestResult::new(summary, entries))
+    let complete = only_known_lines && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 /// Push a deduplicated nextest entry into `entries`.
@@ -634,7 +685,37 @@ fn try_parse_regex(text: &str) -> Option<TestResult> {
         None
     };
 
-    Some(TestResult::with_context(summary, entries, context))
+    // Each block of a failed test went to an entry, or the context shows it.
+    let known = known_cargo_lines();
+    let each_line_shows = match context {
+        Some(_) => context_shows_the_rest(text, known),
+        None => details.is_empty() && text.lines().all(known),
+    };
+    let complete = each_line_shows && has_each_failure(&summary, &entries);
+    Some(TestResult::with_context(summary, entries, context).complete_if(complete))
+}
+
+/// Accepts the lines of a libtest run that hold no cause, and the lines of a
+/// block: the output of a failed test, and a compiler warning.
+fn known_cargo_lines() -> impl FnMut(&str) -> bool {
+    let mut in_failed_test = false;
+    let mut in_list = false;
+    let mut in_warning = false;
+    move |line| {
+        if RE_FAILURE_BLOCK_HEADER.is_match(line) {
+            in_failed_test = true;
+        } else if line == "failures:" || line.starts_with("test result:") {
+            in_failed_test = false;
+            in_list = line == "failures:";
+        }
+        let blank = line.trim().is_empty();
+        in_warning = !blank && (in_warning || line.starts_with("warning: "));
+        in_failed_test
+            || in_warning
+            || blank
+            || (in_list && line.starts_with("    "))
+            || RE_CARGO_NO_CAUSE.is_match(line)
+    }
 }
 
 // ============================================================================
@@ -658,6 +739,18 @@ mod tests {
         let result = result.unwrap();
         assert!(result.summary.pass > 0, "Expected at least one pass");
         assert_eq!(result.summary.fail, 0, "Expected zero failures");
+    }
+
+    #[test]
+    fn a_later_suite_that_passes_does_not_hide_a_failed_one() {
+        let suites = r#"{"type":"test","event":"failed","name":"a::x","stdout":"boom"}
+{"type":"suite","event":"failed","passed":2,"failed":1,"ignored":1,"exec_time":0.25}
+{"type":"test","event":"ok","name":"b::y"}
+{"type":"suite","event":"ok","passed":3,"failed":0,"ignored":0,"exec_time":0.5}
+"#;
+        let summary = try_parse_json(suites).unwrap().summary;
+        assert_eq!((summary.pass, summary.fail, summary.skip), (5, 1, 1));
+        assert_eq!(summary.duration_ms, Some(750));
     }
 
     #[test]
@@ -928,56 +1021,6 @@ this line is stderr, not captured in stdout detail
             "Expected Passthrough, got {}",
             result.tier_name()
         );
-    }
-
-    // ========================================================================
-    // Flag inspection helpers
-    // ========================================================================
-
-    #[test]
-    fn test_flag_injection_skipped() {
-        // When user already has --message-format=json2, we should NOT inject another
-        let args = vec![
-            "test".to_string(),
-            "--message-format=json2".to_string(),
-            "--".to_string(),
-            "--nocapture".to_string(),
-        ];
-        assert!(
-            user_has_flag(&args, &["--message-format"]),
-            "Should detect existing --message-format flag"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_not_triggered_for_different_flag() {
-        let args = vec!["test".to_string(), "--release".to_string()];
-        assert!(
-            !user_has_flag(&args, &["--message-format"]),
-            "Should not detect --message-format when only --release is present"
-        );
-    }
-
-    #[test]
-    fn test_separator_args_preserved() {
-        let mut args = vec![
-            "test".to_string(),
-            "--".to_string(),
-            "--nocapture".to_string(),
-        ];
-        inject_flag_before_separator(&mut args, "--message-format=json");
-        // --message-format=json should be before --
-        assert_eq!(args[1], "--message-format=json");
-        assert_eq!(args[2], "--");
-        assert_eq!(args[3], "--nocapture");
-    }
-
-    #[test]
-    fn test_inject_flag_no_separator() {
-        let mut args = vec!["test".to_string(), "--release".to_string()];
-        inject_flag_before_separator(&mut args, "--message-format=json");
-        // Should be appended at the end
-        assert_eq!(args.last().unwrap(), "--message-format=json");
     }
 
     // ========================================================================

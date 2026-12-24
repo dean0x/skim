@@ -868,6 +868,82 @@ fn make_hermetic_repo_with_commits(n: usize) -> (tempfile::TempDir, std::path::P
     (dir, path)
 }
 
+/// A repo with one commit per message, the first message first.
+fn repo_with_messages(messages: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir must succeed");
+    hermetic_git_in(dir.path(), &["init", "-b", "main"]);
+    hermetic_git_in(dir.path(), &["config", "user.email", "test@example.com"]);
+    hermetic_git_in(dir.path(), &["config", "user.name", "Test"]);
+    for message in messages {
+        hermetic_git_in(dir.path(), &["commit", "--allow-empty", "-m", message]);
+    }
+    dir
+}
+
+/// Stdout and stderr of a `skim git log` that must exit 0.
+fn skim_log(repo: &tempfile::TempDir, args: &[&str]) -> (String, String) {
+    let output = hermetic_skim()
+        .current_dir(repo.path())
+        .args(["git", "log"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "skim git log {args:?} must exit 0");
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// The short view hides commit bodies, so it must say so (#761).
+#[test]
+fn test_git_log_says_that_commit_bodies_are_hidden() {
+    let repo = repo_with_messages(&[
+        "first subject",
+        "second subject\n\nThe reason for the change.\nMore text.",
+        "third subject\n\na\n\nb",
+    ]);
+    let (stdout, stderr) = skim_log(&repo, &[]);
+    assert_eq!(
+        stderr,
+        "[skim] git log: commit bodies are hidden (2 of 3 commits have one) \
+         — SKIM_PASSTHROUGH=1 for full output\n"
+    );
+    for subject in ["first subject", "second subject", "third subject"] {
+        assert!(stdout.contains(subject), "{stdout}");
+    }
+    assert!(
+        !stdout.contains('\0') && !stdout.contains(".."),
+        "{stdout:?}"
+    );
+    assert!(!stdout.contains("reason"), "{stdout}");
+
+    // The notice covers the listed commits only.
+    let (_, stderr) = skim_log(&repo, &["-n", "1", "--skip", "2"]);
+    assert_eq!(stderr, "");
+    // `--oneline` asks for subjects only.
+    let (_, stderr) = skim_log(&repo, &["--oneline"]);
+    assert_eq!(stderr, "");
+
+    let raw = hermetic_skim()
+        .current_dir(repo.path())
+        .args(["git", "log"])
+        .env("SKIM_PASSTHROUGH", "1")
+        .output()
+        .unwrap();
+    let raw = String::from_utf8(raw.stdout).unwrap();
+    assert!(raw.contains("The reason for the change."), "{raw}");
+}
+
+#[test]
+fn test_git_log_without_bodies_has_no_notice() {
+    let repo = repo_with_messages(&["first subject", "second subject"]);
+    let (stdout, stderr) = skim_log(&repo, &[]);
+    assert_eq!(stderr, "");
+    assert!(stdout.contains("first subject") && stdout.contains("second subject"));
+    assert!(!stdout.contains('\0'), "{stdout:?}");
+}
+
 /// Fix 4 regression: `skim git log --oneline` on a repo with 25 commits shows
 /// ALL 25 — the old silent `-n 20` cap must no longer inject.
 #[test]

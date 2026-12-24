@@ -8,6 +8,7 @@
 //! the GHSA ID from `via[i]["url"]` using RE_GHSA. For advisories without a
 //! GHSA URL (legacy numeric `source` IDs), the fallback is `NPM-{source}`.
 //! For entries with no extractable identifier, `"unknown"` is used.
+//! Each advisory of a package has its own line, with its own severity.
 //! The same advisory-ID convention applies to `pnpm audit` (see `pkg/pnpm.rs`).
 
 use std::process::ExitCode;
@@ -15,9 +16,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -85,6 +87,28 @@ fn parse_audit(output: &CommandOutput) -> ParseResult<PkgResult> {
     ParseResult::Passthrough(combined.into_owned())
 }
 
+/// `GHSA-29mw-wpgm-hmr9 lodash: Prototype Pollution (critical)`, with the severity of
+/// the advisory. `None` if `item` is no advisory with a title.
+///
+/// The ID comes from the GitHub URL, else from the number of the npm advisory.
+fn advisory_line(package: &str, item: &serde_json::Value) -> Option<String> {
+    let text = |field| item.get(field).and_then(serde_json::Value::as_str);
+    let title = text("title").filter(|title| !title.is_empty())?;
+    let severity = text("severity").unwrap_or("unknown");
+    let ghsa = text("url").and_then(|url| RE_GHSA.captures(url));
+    let source = item.get("source").and_then(|source| {
+        source
+            .as_u64()
+            .or_else(|| source.as_str().and_then(|text| text.parse().ok()))
+    });
+    let id = match (ghsa, source) {
+        (Some(ghsa), _) => ghsa[1].to_string(),
+        (None, Some(number)) => format!("NPM-{number}"),
+        (None, None) => "unknown".to_string(),
+    };
+    Some(format!("{id} {package}: {title} ({severity})"))
+}
+
 fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
     let value: serde_json::Value = serde_json::from_str(stdout).ok()?;
 
@@ -96,6 +120,8 @@ fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
     let mut moderate: usize = 0;
     let mut low: usize = 0;
     let mut details: Vec<String> = Vec::new();
+    // Whether each item of `via` is in the details, or in the entry of its package.
+    let mut knows_each_item = true;
 
     for (name, vuln) in vulns {
         let severity = vuln
@@ -111,64 +137,48 @@ fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
             _ => {}
         }
 
-        // Extract advisory ID and title from via array. Entries can be either
-        // objects (advisories with a `title`, `url`, and optionally `source` field)
-        // or plain strings (transitive dependency names).
-        //
-        // Advisory ID extraction order (mirrors cargo audit design decision):
-        // 1. GHSA ID from first matching via[i]["url"] (RE_GHSA pattern).
-        // 2. Numeric source → formatted as `NPM-{source}`.
-        // 3. Last-resort "unknown".
-        let via_array = vuln.get("via").and_then(|v| v.as_array());
-
-        let advisory_id = via_array
-            .and_then(|arr| {
-                arr.iter().find_map(|entry| {
-                    // Try to get GHSA from the url field.
-                    if let Some(url) = entry.get("url").and_then(|u| u.as_str())
-                        && let Some(caps) = RE_GHSA.captures(url)
-                    {
-                        return Some(caps[1].to_string());
-                    }
-                    // Fall back to numeric source → NPM-{source}.
-                    entry
-                        .get("source")
-                        .and_then(|s| {
-                            s.as_u64()
-                                .or_else(|| s.as_str().and_then(|s| s.parse().ok()))
-                        })
-                        .map(|n| format!("NPM-{n}"))
-                })
-            })
-            .unwrap_or_else(|| "unknown".to_string());
-
-        let title = via_array
-            .and_then(|arr| {
-                arr.iter()
-                    .find_map(|entry| {
-                        // Object entry: { "title": "...", ... }
-                        entry
-                            .get("title")
-                            .and_then(|t| t.as_str())
-                            .map(String::from)
-                    })
-                    .or_else(|| {
-                        // String entry: transitive dep name (e.g. "lodash")
-                        arr.first()
-                            .and_then(|v| v.as_str())
-                            .map(|s| format!("via {s}"))
-                    })
-            })
-            .unwrap_or_else(|| "unknown".to_string());
-
-        details.push(format!("{advisory_id} {name}: {title} ({severity})"));
+        // One line for each advisory of the package. A package without its own
+        // advisory names the vulnerable packages that it depends on.
+        let via = vuln.get("via").and_then(serde_json::Value::as_array);
+        let mut advisories = Vec::new();
+        let mut packages = Vec::new();
+        for item in via.into_iter().flatten() {
+            if let Some(line) = advisory_line(name, item) {
+                advisories.push(line);
+            } else if let Some(package) = item.as_str() {
+                // The entry of that package tells its advisories.
+                knows_each_item &= vulns.contains_key(package);
+                packages.push(package);
+            } else {
+                knows_each_item = false;
+            }
+        }
+        if advisories.is_empty() {
+            knows_each_item &= !packages.is_empty();
+            let title = if packages.is_empty() {
+                "unknown".to_string()
+            } else {
+                format!("via {}", packages.join(", "))
+            };
+            advisories.push(format!("unknown {name}: {title} ({severity})"));
+        }
+        details.extend(advisories);
     }
 
-    // Use details.len() instead of summing severity buckets so entries with
-    // unknown/unrecognised severity are still counted.
-    let total = details.len();
+    // npm counts packages, not advisories. A package with an unknown severity is
+    // in no bucket, but it counts.
+    let total = vulns.len();
+    let reported = value
+        .pointer("/metadata/vulnerabilities/total")
+        .and_then(serde_json::Value::as_u64);
+    let complete = knows_each_item
+        && reported == Some(total as u64)
+        && knows_fields(
+            &value,
+            &["auditReportVersion", "vulnerabilities", "metadata"],
+        );
 
-    Some(PkgResult::new(
+    let result = PkgResult::new(
         "npm".to_string(),
         PkgOperation::Audit {
             critical,
@@ -179,7 +189,8 @@ fn try_parse_audit_json(stdout: &str) -> Option<PkgResult> {
         },
         true,
         details,
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 fn try_parse_audit_regex(text: &str) -> Option<PkgResult> {
@@ -278,6 +289,59 @@ mod tests {
         let result = result.unwrap();
         let display = format!("{result}");
         assert!(display.contains("total: 0"));
+    }
+
+    /// The report of npm for the packages in `vulnerabilities`.
+    fn audit(vulnerabilities: &serde_json::Value) -> PkgResult {
+        let total = vulnerabilities.as_object().unwrap().len();
+        let report = serde_json::json!({
+            "auditReportVersion": 2,
+            "vulnerabilities": vulnerabilities,
+            "metadata": {"vulnerabilities": {"total": total}},
+        });
+        try_parse_audit_json(&report.to_string()).unwrap()
+    }
+
+    #[test]
+    fn test_audit_json_shows_each_advisory_with_its_own_severity() {
+        let result = audit(&serde_json::json!({
+            "express": {"severity": "critical", "via": ["qs", "send"]},
+            "qs": {"severity": "critical", "via": [
+                {"title": "Slow", "severity": "low", "source": 7},
+                "send",
+                {"title": "Pollution", "severity": "critical",
+                 "url": "https://github.com/advisories/GHSA-jf85-cpcp-j695"},
+            ]},
+            "send": {"severity": "high", "via": [{"title": "XSS", "severity": "high"}]},
+        }));
+        assert_eq!(
+            result.to_string(),
+            "npm audit critical: 2 high: 1 moderate: 0 low: 0 total: 3\n \
+             unknown express: via qs, send (critical)\n \
+             NPM-7 qs: Slow (low)\n \
+             GHSA-jf85-cpcp-j695 qs: Pollution (critical)\n \
+             unknown send: XSS (high)"
+        );
+        assert!(result.is_complete());
+    }
+
+    #[test]
+    fn test_audit_json_with_an_unknown_item_is_not_complete() {
+        let advisory = serde_json::json!({"title": "Slow", "severity": "low"});
+        for via in [
+            serde_json::json!([advisory, {"severity": "low"}]),
+            serde_json::json!([advisory, {"title": "", "severity": "low"}]),
+            serde_json::json!([advisory, 7]),
+            // No entry tells the advisory of this package.
+            serde_json::json!([advisory, "send"]),
+            serde_json::json!(["send"]),
+            serde_json::json!([]),
+            serde_json::Value::Null,
+        ] {
+            let result = audit(&serde_json::json!({"qs": {"severity": "low", "via": via}}));
+            assert!(!result.is_complete(), "{via}");
+            assert!(result.to_string().contains(" qs: "), "{result}");
+        }
     }
 
     // ========================================================================

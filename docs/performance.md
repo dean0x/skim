@@ -46,7 +46,7 @@ Skim is built for speed. Fast parsing, efficient transformations, and intelligen
 | Second run (cached)   | 5ms   | **48.8x faster** |
 | Third run (cached)    | 5ms   | 48.8x faster  |
 
-**Real-world impact on 80-file project (Chorus):**
+**Real-world impact on a project of 80 files:**
 - **First run:** 72ms (parsing + transformation)
 - **Cached run:** 16ms (only cache reads)
 - **Speedup:** 4.5x
@@ -60,7 +60,7 @@ See [Caching](./caching.md) for detailed caching internals.
 
 ## Real-World Token Reduction
 
-### Production TypeScript Codebase (Chorus Project)
+### Production TypeScript Codebase
 
 **Project stats:**
 - **Files:** 80 TypeScript files

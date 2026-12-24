@@ -1,0 +1,16 @@
+Test run for /path/to/All/P1/bin/Debug/net7.0/P1.dll (.NETCoreApp,Version=v7.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+Test run for /path/to/All/P2/bin/Debug/net7.0/P2.dll (.NETCoreApp,Version=v7.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 ms - P1.dll (net7.0)
+No test matches the given testcase filter `FullyQualifiedName~P1` in /path/to/All/P2/bin/Debug/net7.0/P2.dll
+

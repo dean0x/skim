@@ -10,6 +10,7 @@ pub(crate) mod dotnet;
 pub(crate) mod go;
 pub(crate) mod playwright;
 pub(crate) mod pytest;
+mod report_file;
 mod shared;
 pub(crate) mod swift;
 pub(crate) mod vitest;

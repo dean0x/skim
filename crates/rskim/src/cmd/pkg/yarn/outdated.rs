@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -60,6 +60,7 @@ fn try_parse_ndjson(stdout: &str) -> Option<PkgResult> {
     let mut any_json = false;
     let mut outdated_count = 0usize;
     let mut outdated_packages: Vec<String> = Vec::new();
+    let mut knows_each_line = true;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -67,11 +68,14 @@ fn try_parse_ndjson(stdout: &str) -> Option<PkgResult> {
             continue;
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            knows_each_line = false;
             continue;
         };
         any_json = true;
 
-        if v.get("type").and_then(|t| t.as_str()) == Some("table")
+        let kind = v.get("type").and_then(|t| t.as_str());
+        knows_each_line &= matches!(kind, Some("table" | "info"));
+        if kind == Some("table")
             && let Some(body) = v
                 .get("data")
                 .and_then(|d| d.get("body"))
@@ -97,14 +101,15 @@ fn try_parse_ndjson(stdout: &str) -> Option<PkgResult> {
         .map(|p| format!("outdated: {p}"))
         .collect();
 
-    Some(PkgResult::new(
+    let result = PkgResult::new(
         "yarn".to_string(),
         PkgOperation::Outdated {
             count: outdated_count,
         },
         true,
         messages,
-    ))
+    );
+    Some(result.complete_if(knows_each_line))
 }
 
 fn try_parse_regex(text: &str) -> Option<PkgResult> {

@@ -12,6 +12,7 @@ pub(crate) mod canonical;
 pub(crate) mod fidelity;
 pub(crate) mod guardrail;
 pub(crate) mod tee;
+pub(crate) mod warnings;
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -250,6 +251,16 @@ pub(crate) enum ParseResult<T> {
 }
 
 impl<T> ParseResult<T> {
+    /// Change the parsed value. The tier, the markers and a raw text stay.
+    pub(crate) fn map<U>(self, change: impl FnOnce(T) -> U) -> ParseResult<U> {
+        match self {
+            ParseResult::Full(value) => ParseResult::Full(change(value)),
+            ParseResult::Degraded(value, markers) => ParseResult::Degraded(change(value), markers),
+            ParseResult::Passthrough(text) => ParseResult::Passthrough(text),
+            ParseResult::RawPassthrough => ParseResult::RawPassthrough,
+        }
+    }
+
     /// Returns `true` if this is a `Full` result.
     pub(crate) fn is_full(&self) -> bool {
         matches!(self, ParseResult::Full(_))
@@ -814,6 +825,17 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String {
     elision_marker_unbounded_with_remedy(shown_desc, unit, ELISION_HINT)
 }
 
+/// Marker for a `git log` view that leaves out commit bodies (ADR-011 class 1).
+/// `None` if no listed commit has a body.
+pub(crate) fn hidden_bodies_marker(bodies: usize, commits: usize) -> Option<String> {
+    (bodies > 0).then(|| {
+        format!(
+            "[skim] git log: commit bodies are hidden ({bodies} of {commits} commits have one) \
+             — {ELISION_HINT}"
+        )
+    })
+}
+
 /// Canonical compressed-output hint emitted to stderr for a non-zero exit
 /// that skim has compressed (expected failure path).
 ///
@@ -947,16 +969,14 @@ pub(crate) fn diagnostics_summary_marker(
 /// class 1). Each arm was read off that parser rather than inferred:
 ///
 /// - **cargo** — `cargo.rs::format_diagnostic` renders `level[code]: msg in
-///   file:line` and keeps nothing else: the `rendered` source-snippet/caret
-///   frame, the `help:`/`note:` children and the `rustc --explain` pointer
-///   (which arrives at `level: "failure-note"` and matches no arm of the level
-///   match) are all dropped.
+///   file:line`, with the label of the error site, and keeps nothing else: the
+///   source-snippet/caret frame, the `help:`/`note:` children and the
+///   `rustc --explain` pointer (`level: "failure-note"`) are all dropped. An error
+///   that needs these lines keeps the text of rustc, and the marker does not count
+///   it (`BuildResult::errors_in_full`).
 /// - **tsc** — `tsc.rs::TSC_ERROR_RE` keeps `TSxxxx: msg (file:line)` per
-///   matching line. The captured column is discarded, and so is every line the
-///   pattern does not match: the indented related-information lines, the
-///   trailing `Found N errors.` summary, and errors carrying no file position.
-///   Source snippets are NOT in that list — the regex only matches tsc's
-///   non-pretty form, which emits none.
+///   matching line, so only the column goes. With any other line (an indented
+///   detail line, a source snippet) the reader gets the text of tsc.
 /// - **make** — `make.rs::try_tier1_diagnostics` keeps GCC/Clang diagnostic
 ///   lines, make failure lines and linker errors. The compiler's source-snippet
 ///   and caret-frame lines do not match `GCC_DIAGNOSTIC_RE` and go, together
@@ -980,7 +1000,7 @@ pub(crate) fn diagnostics_summary_marker(
 fn diagnostic_class_for(program: &str) -> &'static str {
     match program {
         "cargo" => "source snippets, help/note lines, explain hints dropped",
-        "tsc" => "related-info lines, columns and the error summary dropped",
+        "tsc" => "columns dropped",
         "make" => "source snippets, compiler invocations and progress lines dropped",
         "gradle" | "gradlew" => "task progress lines, stack traces and failure guidance dropped",
         "mvn" | "mvnw" | "maven" => "[INFO] module and phase context dropped",
@@ -1012,7 +1032,7 @@ mod diagnostics_summary_marker_tests {
         let m = diagnostics_summary_marker("tsc", 17, 0);
         assert!(m.contains("17 diagnostics"), "exact count: {m}");
         assert!(
-            m.contains("related-info lines"),
+            m.contains("(columns dropped)"),
             "tsc's own elided class, not cargo's: {m}"
         );
         assert!(

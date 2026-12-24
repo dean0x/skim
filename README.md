@@ -136,17 +136,18 @@ Its notes do not change files or the exit code. Fix broken markers by hand befor
 - Extracts vulnerabilities, version conflicts, and dependency issues
 
 ### Git Output Compression (`skim git`)
-- **`skim git diff`** -- AST-aware: renders hunk-scoped context (AST breadcrumb — prefixed `~`, marking a declaration header skim pulled in from outside the hunk rather than a line git printed — plus the changed lines), bounded by a guardrail so output never exceeds the raw diff size; strips diff noise
-  - `--mode structure` adds unchanged functions as signatures for context
-  - `--mode full` shows entire files with change markers
+- **`skim git diff`** -- makes a view of the changed lines and prints it only if it is smaller than git's own diff. Otherwise skim prints git's diff unchanged. This occurs often: for 14 commits of this repository, the view was smaller 6 times and saved 4% to 9% of the bytes
+  - The view shows the changed lines of each hunk. A line with the prefix `~` is a declaration header from outside the hunk, which git did not print
+  - `--mode structure` adds unchanged functions as signatures, and `--mode full` adds the rest of each file. The same size rule applies, and these views are larger. For the same 14 commits, skim printed git's diff each time
   - Supports `--staged`, commit ranges (`HEAD~3`, `main..feature`)
-  - **Line numbers: one column, two coordinate spaces — the prefix says which.** `-` numbers index the old file; `+` and space numbers index the new one (`~` breadcrumb lines carry no number). So the column repeats, and runs backward across a `-`/`+` boundary: that is the two axes interleaving, not a misnumbering. A second column is not emitted — it needs 76 B against a measured raw-diff margin of 68 B or less — and the `@@` header is withheld on single-hunk files, so there the prefix is the only cue. The raw-hunk view keeps the function or type that git names after `@@`, also on a single-hunk file. That view serves a file with no parser, a file over 100 KB, a file after the first 200, and a file where the AST view falls back (the source does not match the diff, no node changed, or the render check fails)
+  - **Line numbers in the view: one column, two coordinate spaces — the prefix says which.** `-` numbers index the old file; `+` and space numbers index the new one (`~` breadcrumb lines carry no number). So the column repeats, and runs backward across a `-`/`+` boundary: that is the two axes interleaving, not a misnumbering. A second column is not emitted — it needs 76 B against a measured raw-diff margin of 68 B or less — and the `@@` header is withheld on single-hunk files, so there the prefix is the only cue. The raw-hunk view keeps the function or type that git names after `@@`, also on a single-hunk file. That view serves a file with no parser, a file over 100 KB, a file after the first 200, and a file where the AST view falls back (the source does not match the diff, no node changed, or the render check fails)
 - **`skim git show`** -- two modes, only one of which compresses by default:
   - Commit mode (default, e.g. `skim git show HEAD`): strips commit header noise and renders the diff with the AST-aware pipeline
   - File-content mode (e.g. `skim git show HEAD:src/main.rs`): Skim returns the blob's **exact bytes**, even for binary data or a blob without a final newline. Above 64 MiB, skim returns a raw byte prefix and prints one notice on stderr. Use `--mode=<m>` to request a view. If the blob is not valid UTF-8, skim returns raw bytes and prints a notice. If skim serves a view that changes the blob, it prints a notice.
   - Three-tier degradation (commit mode only): AST-aware render → raw hunk render → guardrail passthrough
 - **Machine-contract flags serve git's own bytes verbatim**, on every git subcommand skim compresses, ahead of and independent of the net-savings guard (ADR-022): `--porcelain`, `--null`/`-z`, `--stat`, `--shortstat`, `--numstat`, `--name-only`, `--name-status`, `--patch-with-stat`, `--patch-with-raw`, `--raw`, `--check`, `--quiet`/`-q`, `--exit-code`, `--graph`, `--format`, `--pretty`, `--word-diff`, `--word-diff-regex`, `--output-indicator-new`, `--output-indicator-old`, `--output-indicator-context`. So `git log --stat` reaches the reader, `--porcelain` output is byte-exact, and `git push -q` / `git commit --quiet` stay silent
 - Otherwise compresses `git status` and `git log`. `git log` keeps its short view only when each option selects, orders or shortens commits (`-5`, `--since`, `--author`, `-S`, `--oneline`). Any other option, such as `-p`, `-L` or `--date`, and any option that skim does not know gives git's own output
+- The short view of `git log` has no commit bodies. If a listed commit has a body, one stderr line says so. To see the bodies, use `SKIM_PASSTHROUGH=1 git log`. With `--oneline` there is no such line
 - All subcommands support `--json` for machine-readable output
 
 ### Codebase Heatmap (`skim heatmap`)
@@ -568,8 +569,11 @@ If the check reaches its 10,000-entry limit before it checks all entries, skim r
 For wrapped tools, `--help` and `-h` after `--` belong to the tool.
 A help flag that skim supports can show skim help before `--`.
 
-On Unix, some read-only queries can wait up to 300 ms for data on an open pipe or socket.
-This applies to `npm ls`/`list`/`outdated`, `yarn outdated`, `pnpm outdated`, `pip list`, `ls` and `tree` when skim can read stdin.
+On Unix, skim can wait up to 300 ms for data on stdin:
+
+- An open socket: each command that can read stdin.
+- An open pipe: only `npm ls`/`list`/`outdated`, `yarn outdated`, `pnpm outdated`, `pip list`, `ls` and `tree`. For other commands that can read stdin, skim waits until the pipe closes.
+
 If no data or EOF arrives in time, skim runs the tool once with stdin set to null and prints one notice on stderr.
 If data or EOF arrives in time, skim reads stdin as usual.
 On Windows and other non-Unix systems, the read can still block.
@@ -583,7 +587,7 @@ On Windows and other non-Unix systems, the read can still block.
 - `--last-lines N` - Emit at most N lines from the tail; when content is elided, one slot goes to the elision marker. The same `N=1` exception applies — the carve-out is a property of the bound, not of the direction
 - `--tokens N` - One budget covers the whole output of a run, including headers, line numbers and markers
 - `--symbol NAME` - Print the raw source lines of a named declaration or Markdown section in one file. `Type::name` or `Type.name` selects a declaration inside one container. If two or more declarations have the name, skim prints all of them, each after a header line. One stderr notice states how many lines skim did not show. `--max-lines`, `--last-lines` and `--line-numbers` apply to the selected lines. Exit code 1: no declaration or heading has the name. Exit code 2: the command is not a symbol read (stdin, two or more files, a glob, a directory, an empty name, `--tokens`, or a `--mode` other than `full`). Exit code 3: JSON, YAML, TOML, a file with no detected language, or Markdown at the nesting limit. Known limits: raw source only. Skim cannot find functions in C and C++ files because their names are inside the declarator. The range does not include attributes, doc comments or decorators above a declaration. See the [usage guide](docs/usage.md#symbol-read).
-- `--passthrough` - Bypass compression and exec the real tool with raw argv (equivalent to `SKIM_PASSTHROUGH=1`). **Not universal:** `env`/`printenv` keep credential redaction regardless of passthrough state, and the multi-level dispatchers (`cargo`, `dotnet`, `go`, `swift`) still serve the compressed summary whenever stdin is not a TTY — which is every agent harness, CI job, and pipeline. Run the tool directly when you need raw bytes from a build tool
+- `--passthrough` - Bypass compression and exec the real tool with raw argv (equivalent to `SKIM_PASSTHROUGH=1`). **Not universal:** `env`/`printenv` keep credential redaction regardless of passthrough state, and the multi-level dispatchers (`cargo`, `dotnet`, `go`, `swift`) still serve the compressed summary when stdin is a pipe, a file or `/dev/null` — as in most agent harnesses, CI jobs and pipelines. Run the tool directly when you need raw bytes from a build tool
 - `--debug` - Enable raw-fallback diagnostic banners on stderr (loss-bearing elision markers are always emitted regardless)
 - `--no-cache` - Disable caching
 - `--show-stats` - Show token reduction stats
@@ -665,6 +669,7 @@ Skim starts at `--mode` if set, else structure.
 When skim steps down to signatures and types also fits, it serves the view that keeps more declarations. A typed `--mode=signatures` is not changed.
 If the run is too large, skim tries smaller views, then cuts whole lines with exact counts.
 It can omit trailing files and count them on the last stdout line.
+With `--last-lines`, a cut keeps the end of each file, and skim omits trailing files first.
 A changed run gets one stderr notice.
 
 For a tiny multi-file budget, only the omitted-files line prints.
@@ -1069,7 +1074,6 @@ cargo bench
   - A dev-pinned hook shows `⚠ … dev-pinned (binary commit <sha>)`. The line gives the pinned commit and the build commit. Use `skim doctor | grep dev-pinned` to check for a dev pin.
   - Doctor also reports PostToolUse hooks of other tools that can select Bash, in either scope or in `settings.local.json`. These notices do not change the exit code. Claude Code gives the model one PostToolUse result per call, so another hook can replace skim's output. Doctor does not check plugin hooks.
 - `skim rewrite` — command rewriting engine with `--hook` mode
-- MCP server mode for agent-native workflows
 
 ✅ **Analytics & Intelligence:**
 - `skim heatmap` — git history risk analysis: a short ranked view, `--detail` sections, per-file cards and a token-bounded `--map`

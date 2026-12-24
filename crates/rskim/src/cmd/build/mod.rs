@@ -11,8 +11,12 @@ pub(crate) mod make;
 pub(crate) mod maven;
 pub(crate) mod tsc;
 
+use std::borrow::Cow;
 use std::process::ExitCode;
 
+use crate::cmd::execution::{
+    ExitSource, emit_signal_notice_if_due, exit_code_from_status, raw_unless_failure_is_shown,
+};
 use crate::output::ParseResult;
 use crate::output::canonical::BuildResult;
 use crate::runner::{CommandOutput, CommandRunner, Launch};
@@ -145,7 +149,10 @@ fn print_help() {
 #[must_use]
 fn summarised_diagnostics(result: &ParseResult<BuildResult>) -> usize {
     match result {
-        ParseResult::Full(r) | ParseResult::Degraded(r, _) => r.errors + r.warnings,
+        // An entry with the whole text of the tool lost nothing.
+        ParseResult::Full(r) | ParseResult::Degraded(r, _) => {
+            r.errors.saturating_sub(r.errors_in_full) + r.warnings
+        }
         ParseResult::Passthrough(_) | ParseResult::RawPassthrough => 0,
     }
 }
@@ -178,102 +185,6 @@ fn rolled_up_warnings(result: &ParseResult<BuildResult>) -> usize {
         ParseResult::Full(r) | ParseResult::Degraded(r, _) if r.warnings_rolled_up => r.warnings,
         _ => 0,
     }
-}
-
-// ============================================================================
-// Exit-code policy
-// ============================================================================
-
-/// Narrow a child process's exit status to the `u8` code skim returns for it.
-///
-/// Out-of-range (Windows NTSTATUS, negative) is a failure, never a success.
-///
-/// Three kinds of input, one rule — **any** non-zero child status stays
-/// non-zero:
-///
-/// - `None` — the child was killed by a Unix signal and never chose a code
-///   (`CommandOutput::exit_code` is `None` only there; see `runner.rs`).
-///   Reported as `1`.
-/// - A **negative** `i32` — Windows only. `ExitStatus::code()` never returns
-///   `None` there and hands back the raw process status, so an NTSTATUS crash
-///   arrives negative: `STATUS_ACCESS_VIOLATION` is `-1073741819`,
-///   `STATUS_CONTROL_C_EXIT` is `-1073741510`. Both `i32::max(0)` and
-///   `clamp(0, 255)` map such a status to `0`, i.e. report a **crashed child as
-///   success**. `x86_64-pc-windows-msvc` is a shipped release target and a
-///   wrapped build tool is exactly what a CI job keys `$?` on, so that is a
-///   security-relevant gate inversion and the reason this helper exists.
-///   Reported as `1`.
-/// - `0..=255` — the child's own code, forwarded verbatim so `cargo`'s `101`
-///   and `make`'s `2` survive the wrapper. A status above `255` (also
-///   Windows-only) saturates to `255` rather than wrapping through a bare
-///   `as u8`, which would turn `256` into `0` — the same inversion from the
-///   other end.
-///
-/// `clamp(1, 255)` rather than `clamp(0, 255)` is the whole mechanism: the
-/// lower bound is what keeps a negative status non-zero.
-///
-/// Eight further `clamp(0, 255) as u8` exit sites carry the identical
-/// negative-reads-as-success hole and should adopt this helper:
-/// `cmd/execution.rs:921`, `:1021`, `:1539`; `cmd/dispatch.rs:405`, `:582`;
-/// `cmd/infra/gh/streaming.rs:562`; `cmd/test/shared.rs:479`;
-/// `cmd/file/passthrough_stream.rs:192`. It is defined here only because this is
-/// the module the fix landed in; its natural home is `cmd::execution`, beside
-/// `pipe_closed_exit`, and `pub(crate) mod build` makes it importable from all
-/// eight in the meantime.
-#[must_use]
-pub(crate) fn exit_code_from_status(status: Option<i32>) -> u8 {
-    match status {
-        // Signal kill: no code of the child's own, and not a success.
-        None => 1,
-        Some(0) => 0,
-        Some(code) => code.clamp(1, 255) as u8,
-    }
-}
-
-/// Resolve the process exit code for a parsed build run: `max(child, derived)`,
-/// with the child's status narrowed fail-closed by [`exit_code_from_status`].
-///
-/// This is the same shape `execution::run_parsed_command_with_fallback` uses
-/// (and the same `derive_exit` shape `cmd/test/cargo.rs` passes it).
-///
-/// # The child's code is the floor
-///
-/// Collapsing the result to `ExitCode::SUCCESS`/`FAILURE` flattened every
-/// non-zero child exit to 1: `skim cargo check` on a crate that fails to
-/// compile reported 1 instead of cargo's 101, and `skim make` with no makefile
-/// reported 1 instead of make's 2 — callers keying on `$?` saw a code the raw
-/// tool never produced.
-///
-/// # The parser's verdict raises, and deliberately never lowers
-///
-/// The derived code is the floor's complement, not a replacement: a parser that
-/// saw failure still forces a non-zero exit when the child exited 0. Build
-/// parsers do produce that combination — gradle prints `BUILD FAILED` on a zero
-/// exit, and maven omits `BUILD SUCCESS` — so the `max` is required.
-///
-/// The **lowering** direction is gone on purpose, and this is the only record of
-/// it: before the widening, a `ParseResult::Full(r)` with `r.success` could pull
-/// the exit back down to 0, masking a non-zero child code. Only `cargo` can
-/// reach that state at all — it derives `success` from the NDJSON
-/// `build-finished` event independently of the child's code (`cargo.rs:438-441`,
-/// `:499`), while gradle/maven/make/tsc all conjoin `exit_code == Some(0)` — and
-/// when it does, the child's code is the answer a caller asked for. A parser
-/// verdict must never be able to turn a failing child into a passing `$?`.
-/// `test_parser_success_does_not_lower_a_non_zero_child_code` pins that.
-///
-/// `Passthrough` / `RawPassthrough` fall to `_`: they carry no parser verdict of
-/// their own, so the child's code is the whole answer.
-///
-/// Taking the `max` in `u8` space after narrowing is equivalent to taking it in
-/// `i32` space and narrowing after, because `derived` is only ever 0 or 1 and
-/// the narrowing maps every failing status to at least 1.
-#[must_use]
-fn resolve_exit_code(child: Option<i32>, result: &ParseResult<BuildResult>) -> u8 {
-    let derived: u8 = match result {
-        ParseResult::Full(r) | ParseResult::Degraded(r, _) if !r.success => 1,
-        _ => 0,
-    };
-    exit_code_from_status(child).max(derived)
 }
 
 /// Execute an external command, parse its output, and emit the result.
@@ -343,6 +254,9 @@ pub(super) fn run_parsed_command(
         }
     };
 
+    // No remedy: off a terminal, a build tool does not see `SKIM_PASSTHROUGH=1`.
+    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
+
     // A failed npx start is npm's text, not the tool's: nothing for a parser to
     // summarise. Forward both streams as they came and pass the exit code on.
     if launch.npx_failed(&output) {
@@ -362,7 +276,10 @@ pub(super) fn run_parsed_command(
         ..output
     };
 
-    let result = parser(&output);
+    let source = ExitSource::Process(output.exit_code);
+    let result = raw_unless_failure_is_shown(parser(&output), source.child_failed(), || {
+        output.stdout.clone()
+    });
 
     // Emit markers to stderr (warnings, notices)
     let _ = result.emit_markers(&mut std::io::stderr().lock());
@@ -399,10 +316,18 @@ pub(super) fn run_parsed_command(
     // `result` for the rest of the function.
     let rolled_up = rolled_up_warnings(&result);
 
-    let content = result.content();
+    let body = result.content();
+    // The stderr of a failed child always shows, so both sides of the size
+    // comparison and the counts hold it.
+    let stderr_follows = source.child_failed() && !output.stderr.is_empty();
+    let content = if stderr_follows {
+        Cow::Owned(format!("{body}\n{}", output.stderr))
+    } else {
+        Cow::Borrowed(body)
+    };
     let tier_name = result.tier_name();
     let effective_tier = if tier_name != "passthrough" {
-        match crate::cmd::execution::savings_decision(raw_cow.as_ref(), content) {
+        match crate::cmd::execution::savings_decision(raw_cow.as_ref(), &content) {
             crate::cmd::execution::SavingsDecision::Keep => {
                 // ADR-011 class-1 disclosure, gated on TWO conditions.
                 //
@@ -436,8 +361,14 @@ pub(super) fn run_parsed_command(
                         &crate::output::diagnostics_summary_marker(program, diagnostics, rolled_up),
                     );
                 }
-                if !content.is_empty()
-                    && crate::cmd::execution::write_line_to_stdout(content)?
+                if !body.is_empty()
+                    && crate::cmd::execution::write_line_to_stdout(body)?
+                        == crate::cmd::execution::StdoutStatus::PipeClosed
+                {
+                    return Ok(crate::cmd::execution::pipe_closed_exit());
+                }
+                if stderr_follows
+                    && crate::cmd::execution::write_to_stderr(&output.stderr)?
                         == crate::cmd::execution::StdoutStatus::PipeClosed
                 {
                     return Ok(crate::cmd::execution::pipe_closed_exit());
@@ -566,16 +497,13 @@ pub(super) fn run_parsed_command(
         let served: &str = if effective_tier == "passthrough" {
             raw_cow.as_ref()
         } else {
-            content
+            &content
         };
         let (orig, comp) = crate::tokens::count_token_pair(raw_cow.as_ref(), served);
         crate::process::report_token_stats(orig, comp, "");
     }
 
-    // Exit code: [`resolve_exit_code`] owns the whole rule — the child's code is
-    // the floor, a negative (Windows NTSTATUS) child code is a failure rather
-    // than a success, and the parser's verdict may only raise it. Both
-    // directions and the removed lowering branch are documented there.
+    // The exit code of the child is the truth, whatever the parser counts.
     //
     // FORWARDING THE CHILD'S CODE OVERLAPS SKIM'S OWN EXIT TABLE, deliberately.
     // `skim make` with no makefile now exits 2 — the code CLAUDE.md's exit-code
@@ -586,7 +514,7 @@ pub(super) fn run_parsed_command(
     // documented table is what has to widen, not this line. CLAUDE.md and the
     // CHANGELOG both have to say that the build family forwards the child's code
     // and that 2 is therefore no longer skim-exclusive.
-    let code = resolve_exit_code(output.exit_code, &result);
+    let code = exit_code_from_status(output.exit_code);
 
     // Record analytics (fire-and-forget, non-blocking).
     // Use effective_tier (may be "passthrough" if the net-savings guard fired).
@@ -595,7 +523,7 @@ pub(super) fn run_parsed_command(
     crate::analytics::try_record_command(
         rec.with_tier(effective_tier),
         raw_cow.into_owned(),
-        content.to_string(),
+        content.into_owned(),
         super::format_analytics_label("build", program, &args.join(" ")),
         output.duration,
     );
@@ -611,121 +539,6 @@ pub(super) fn run_parsed_command(
 mod tests {
     use super::*;
 
-    /// A `BuildResult` carrying only the verdict the exit rule reads.
-    fn verdict(success: bool) -> BuildResult {
-        BuildResult::new(success, 0, 0, None, Vec::new())
-    }
-
-    // ------------------------------------------------------------------------
-    // exit_code_from_status — any non-zero child status stays non-zero
-    // ------------------------------------------------------------------------
-
-    #[test]
-    fn test_signal_kill_is_a_failure() {
-        // `exit_code` is `None` only on a Unix signal kill (runner.rs).
-        assert_eq!(exit_code_from_status(None), 1);
-    }
-
-    #[test]
-    fn test_zero_stays_zero() {
-        assert_eq!(exit_code_from_status(Some(0)), 0);
-    }
-
-    #[test]
-    fn test_child_codes_are_forwarded_verbatim() {
-        // cargo's 101 (compile failure) and make's 2 (no makefile) are the codes
-        // the widening exists to preserve.
-        assert_eq!(exit_code_from_status(Some(101)), 101);
-        assert_eq!(exit_code_from_status(Some(2)), 2);
-        assert_eq!(exit_code_from_status(Some(1)), 1);
-        assert_eq!(exit_code_from_status(Some(255)), 255);
-    }
-
-    #[test]
-    fn test_negative_windows_status_never_reads_as_success() {
-        // Windows `ExitStatus::code()` returns the raw process status, so an
-        // NTSTATUS crash arrives negative (STATUS_ACCESS_VIOLATION,
-        // STATUS_CONTROL_C_EXIT). `max(0)` and `clamp(0, 255)` each map those to
-        // 0 — a crashed child reported as a passing build.
-        for status in [-1_073_741_819, -1_073_741_510, -1, i32::MIN] {
-            let code = exit_code_from_status(Some(status));
-            assert_ne!(code, 0, "negative status must not exit 0");
-            assert_eq!(code, 1, "negative status must exit 1");
-        }
-    }
-
-    #[test]
-    fn test_out_of_range_high_status_saturates_instead_of_wrapping() {
-        // A bare `as u8` would turn 256 into 0 — the same inversion from the
-        // other end of the range.
-        assert_ne!(exit_code_from_status(Some(256)), 0);
-        assert_eq!(exit_code_from_status(Some(256)), 255);
-        assert_eq!(exit_code_from_status(Some(i32::MAX)), 255);
-    }
-
-    // ------------------------------------------------------------------------
-    // resolve_exit_code — the two arms a crashed build actually reaches
-    // ------------------------------------------------------------------------
-
-    #[test]
-    fn test_negative_child_code_is_non_zero_on_the_passthrough_arm() {
-        // `Passthrough` sets no derived verdict, so nothing else raises the
-        // floor above zero: this arm is where the inversion was observable.
-        let result = ParseResult::<BuildResult>::Passthrough("raw".to_string());
-        let code = resolve_exit_code(Some(-1_073_741_819), &result);
-        assert_ne!(code, 0, "a crashed child must not exit 0");
-        assert_eq!(code, 1);
-    }
-
-    #[test]
-    fn test_negative_child_code_is_non_zero_on_the_raw_passthrough_arm() {
-        let result = ParseResult::<BuildResult>::RawPassthrough;
-        let code = resolve_exit_code(Some(-1_073_741_819), &result);
-        assert_ne!(code, 0, "a crashed child must not exit 0");
-        assert_eq!(code, 1);
-    }
-
-    #[test]
-    fn test_signal_kill_is_non_zero_on_both_passthrough_arms() {
-        let passthrough = ParseResult::<BuildResult>::Passthrough(String::new());
-        assert_eq!(resolve_exit_code(None, &passthrough), 1);
-        let raw = ParseResult::<BuildResult>::RawPassthrough;
-        assert_eq!(resolve_exit_code(None, &raw), 1);
-    }
-
-    #[test]
-    fn test_parser_success_does_not_lower_a_non_zero_child_code() {
-        // Pins the WIDENING as deliberate. Pre-widening, `Full(r)` with
-        // `r.success` could pull the exit down to 0. Only cargo reaches that
-        // state — it derives `success` from the NDJSON `build-finished` event
-        // independently of the child's code — and when it does, the child's 101
-        // is the answer the caller asked for.
-        let result = ParseResult::Full(verdict(true));
-        assert_eq!(resolve_exit_code(Some(101), &result), 101);
-    }
-
-    #[test]
-    fn test_parser_failure_raises_a_zero_child_code() {
-        // gradle prints `BUILD FAILED` on a zero exit; maven omits
-        // `BUILD SUCCESS`. The derived verdict is what keeps those non-zero.
-        let full = ParseResult::Full(verdict(false));
-        assert_eq!(resolve_exit_code(Some(0), &full), 1);
-        let degraded = ParseResult::Degraded(verdict(false), vec!["m".to_string()]);
-        assert_eq!(resolve_exit_code(Some(0), &degraded), 1);
-    }
-
-    #[test]
-    fn test_parser_failure_does_not_mask_a_larger_child_code() {
-        let degraded = ParseResult::Degraded(verdict(false), vec!["m".to_string()]);
-        assert_eq!(resolve_exit_code(Some(101), &degraded), 101);
-    }
-
-    #[test]
-    fn test_clean_run_exits_zero() {
-        let result = ParseResult::Full(verdict(true));
-        assert_eq!(resolve_exit_code(Some(0), &result), 0);
-    }
-
     // ------------------------------------------------------------------------
     // summarised_diagnostics
     // ------------------------------------------------------------------------
@@ -734,6 +547,8 @@ mod tests {
     fn test_summarised_diagnostics_counts_errors_and_warnings() {
         let inner = BuildResult::new(false, 3, 2, None, Vec::new());
         assert_eq!(summarised_diagnostics(&ParseResult::Full(inner)), 5);
+        let inner = BuildResult::new(false, 3, 2, None, Vec::new()).with_errors_in_full(2);
+        assert_eq!(summarised_diagnostics(&ParseResult::Full(inner)), 3);
     }
 
     #[test]
@@ -741,7 +556,7 @@ mod tests {
         // The `Keep` arm gates the ADR-011 marker on `> 0`: a clean build drops
         // no diagnostic bodies, so a marker there would claim a loss that did
         // not happen.
-        let result = ParseResult::Full(verdict(true));
+        let result = ParseResult::Full(BuildResult::new(true, 0, 0, None, Vec::new()));
         assert_eq!(summarised_diagnostics(&result), 0);
     }
 

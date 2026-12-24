@@ -12,7 +12,7 @@ directories:
   - crates/rskim/src/cascade.rs
   - crates/rskim/src/runner.rs
 created: 2026-07-25
-updated: 2026-11-29
+updated: 2026-12-24
 ---
 
 # File-Wrapper Output Fidelity
@@ -20,7 +20,7 @@ updated: 2026-11-29
 ## Rules
 
 - **KB-INV-1** `git::run_passthrough` serves a successful run byte-for-byte; the URL user-info scrub touches both streams only on a non-zero exit, through `scrubbed_if_changed` (whole stream, no copy when nothing changes).
-- **KB-INV-2** `run_passthrough` returns git's own exit code through `crate::cmd::build::exit_code_from_status`, so `--quiet`/`--exit-code` callers can tell "differences found" (1) from an error (128); pinned by `gated_runs_forward_gits_error_status_and_not_a_one` in `cli_git_contract_flags.rs`.
+- **KB-INV-2** `run_passthrough` returns git's own exit code through `crate::cmd::execution::exit_code_from_status`, so `--quiet`/`--exit-code` callers can tell "differences found" (1) from an error (128); pinned by `gated_runs_forward_gits_error_status_and_not_a_one` in `cli_git_contract_flags.rs`.
 - **KB-INV-3** Blob extraction and stdin passthrough for `skim -` and `skim log` write bytes without text decoding. Do not send them through the text capture layer.
 - **KB-INV-4** The explicit wrapper help checks match supported flags only before `--`. `wants_skim_help` matches `--help` and `-h`; file, infra and database dispatchers intercept only `--help`.
 - **KB-AP-1** Do not collapse the git passthrough exit code to 0/1 (the old `map_exit_code` shape): a caller loses the code that carries the answer.
@@ -221,7 +221,7 @@ Fires when the served view differs from raw bytes (byte-comparison, not hook-rew
 
 **`run_passthrough` is the one sink for the ADR-022 gate AND the five pre-existing per-command gates** (`show.rs`'s `PASSTHROUGH_FLAGS`/`ShowMode::MultiRef`, `fetch.rs`'s `--dry-run`/`-q`/`--quiet`, `commit.rs`'s and `push.rs`'s `--help`). Filtering inside `run_passthrough` rather than at each call site means a call site cannot reintroduce the leak by forgetting to filter, and narrowing `MACHINE_CONTRACT_FLAGS` cannot bring it back either.
 
-**What `run_passthrough` writes and returns.** On exit 0, both streams go out byte-for-byte and the analytics record carries the buffer unchanged. On any other exit (including signal kill, `exit_code: None`), `scrubbed_if_changed` applies the shared URL user-info scrub to each *whole* stream, as `run_parsed_command` already does for a failed run; it returns `None` when nothing changes, so the original buffer is written and recorded without a copy. The exit code is `ExitCode::from(crate::cmd::build::exit_code_from_status(exit_code))`: git's own code, clamped to 1..=255, with a signal kill mapped to 1 (fail-closed) — not the 0/1 collapse of `map_exit_code`, which other git handlers still use (`show.rs` imports it). `show.rs` keeps its own `PASSTHROUGH_FLAGS` list — `MACHINE_CONTRACT_FLAGS` is now a strict superset reached first, so `show.rs` is unaffected; `--raw` was the last entry `show.rs` carried alone before being hoisted here.
+**What `run_passthrough` writes and returns.** On exit 0, both streams go out byte-for-byte and the analytics record carries the buffer unchanged. On any other exit (including signal kill, `exit_code: None`), `scrubbed_if_changed` applies the shared URL user-info scrub to each *whole* stream, as `run_parsed_command` already does for a failed run; it returns `None` when nothing changes, so the original buffer is written and recorded without a copy. The exit code is `ExitCode::from(crate::cmd::execution::exit_code_from_status(exit_code))`: git's own code, clamped to 1..=255, with a signal kill mapped to 1 (fail-closed) — not the 0/1 collapse of `map_exit_code`, which other git handlers still use (`show.rs` imports it). `show.rs` keeps its own `PASSTHROUGH_FLAGS` list — `MACHINE_CONTRACT_FLAGS` is now a strict superset reached first, so `show.rs` is unaffected; `--raw` was the last entry `show.rs` carried alone before being hoisted here.
 
 ### git status: CONFLICTING_SHORT_OPTS and AheadBehind
 
@@ -232,6 +232,8 @@ Conflicting flags stripped before forwarding: `CONFLICTING_SHORT_OPTS = &['s', '
 ### git log: run_stdout_degrade + Unconditional Elision Marker
 
 Uses `runner.run_stdout_degrade()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ceiling. When truncated, an **unconditional elision marker** is appended (ADR-011 class-1). No commit count cap (ADR-010). Gated by ADR-022 ahead of dispatch — `log`'s own former `--format`/`--pretty` gate is hoisted into the shared one; `log::commit_shape_is_broken_by` is the predicate consulted by `json_envelope_would_misreport` (above) to decide which of `log`'s contract flags stay armed under `--json`.
+
+**Hidden commit bodies (#761).** The text view has no commit bodies. `LOG_FORMAT_BODY_MARK` adds the first two columns of the body, between two NULs, to the injected format. `take_body_marks` counts the commits with a body and removes only the marks, before the parser and the guard see the text. A line that git adds between two commits (`log.showSignature`) stays. If the count is not zero, `hidden_bodies_marker` gives one unconditional stderr line (ADR-011 class 1) before stdout. `--oneline` and `--json` use a format without the mark. Do not inject the full `%b`: it uses up the 64 MiB capture, and the log then shows fewer commits.
 
 ### git show `<rev>:<path>` — ADR-022 Verbatim Default (supersedes `AD-GIT-SHOW-PSEUDO`)
 
@@ -312,7 +314,7 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 - `crates/rskim/src/output/fidelity.rs` — `decide()` (unified L2 gate); `Completeness` (replaces deleted `ViewClass`); `FidelityDecision`; `remedy_for`; `RemedyCtx`; `passthrough_strips_json` (colocated in dispatch.rs); `view_differs`
 - `crates/rskim/src/output/mod.rs` — `ParseResult` enum; `strip_escape_sequences` (ESC-scoped, preserves TABs, `MAX_SEQ_SCAN=2048`); `lossy_view_marker` (text mode; handles single and multi-file); `lossy_json_view_marker` (JSON mode); `mode_class_label`; `elision_marker`
 - `crates/rskim/src/cmd/dispatch.rs` — `dispatch_for_wrapper()` (thin tag → `Surface::Wrapper`); `dispatch_explicit()` (→ `Surface::Explicit`); private `dispatch_inner(surface, …)` (shared core; D3/D4/D5 wrapper gates live here behind `if surface == Surface::Wrapper`); `redaction_is_mandatory()`; `Surface` enum; `strip_skim_flags` (8 flag types); `passthrough_strips_json`; `MULTI_LEVEL_DISPATCHERS`; `HANDLER_CONSUMED_TOKENS`
-- `crates/rskim/src/cmd/execution.rs` — `emit_json_envelope(json, completeness, tool, elided, terminate)` (single JSON sink); `LineTermination`; `stream_passthrough_raw`; `emit_raw_passthrough`; `emit_raw_passthrough_exact` (byte-exact sink for the ADR-001 `Passthrough` verdict); `emit_raw_passthrough_split` (stdout/stderr on separate descriptors); `savings_decision`; `RawPassthrough` fast-path; ANSI strip step; `raw_override` consumers; `never_passthrough` gate
+- `crates/rskim/src/cmd/execution.rs` — `emit_json_envelope(json, completeness, tool, elided, terminate)` (single JSON sink); `LineTermination`; `stream_passthrough_raw`; `emit_raw_passthrough`; `emit_raw_passthrough_exact` (byte-exact sink for the ADR-001 `Passthrough` verdict); `emit_raw_passthrough_split` (stdout/stderr on separate descriptors); `emit_signal_notice_if_due` (the one writer of the signal line); `savings_decision`; `RawPassthrough` fast-path; ANSI strip step; `raw_override` consumers; `never_passthrough` gate
 - `crates/rskim/src/process.rs` — `passthrough_with_truncation(text, language, max_lines, last_lines)` (uses `elision_marker_line`; CRLF-safe via `split_inclusive`); `write_result_and_stats`; guardrail integration; `view_differs` computation
 - `crates/rskim/src/cascade.rs` — `cascade_for_token_budget`; empty-output guard (`saw_empty_output`); `compact_marker_without_hint`; `fallback_line_truncate`; ADR-016 stderr channel split
 - `crates/rskim-core/src/transform/utils.rs` — `elision_marker_line(language, elided, side, hint)` — canonical elision marker builder; language-prefix/suffix; Markdown hint-inside-comment rule

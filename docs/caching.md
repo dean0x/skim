@@ -52,7 +52,7 @@ Use `--clear-cache` to remove parser cache entries.
 
 ### Real-World Performance
 
-On the Chorus project (80 TypeScript files):
+On a project of 80 TypeScript files:
 - **First run**: 72ms
 - **Cached run**: 16ms
 - **Speedup**: 4.5x

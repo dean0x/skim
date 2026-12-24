@@ -1,8 +1,9 @@
 use std::process::ExitCode;
 
+use crate::cmd::execution::knows_fields;
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{PkgOperation, PkgResult};
+use crate::output::canonical::{PkgOperation, PkgResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 use super::combine_output;
@@ -76,13 +77,24 @@ fn try_parse_outdated_json(stdout: &str) -> Option<PkgResult> {
         details.push(format!("{name} {current} -> {latest}"));
     }
 
+    const FIELDS: &[&str] = &[
+        "current",
+        "wanted",
+        "latest",
+        "dependent",
+        "location",
+        "type",
+        "homepage",
+    ];
+    let complete = obj.values().all(|pkg| knows_fields(pkg, FIELDS));
     let count = details.len();
-    Some(PkgResult::new(
+    let result = PkgResult::new(
         "npm".to_string(),
         PkgOperation::Outdated { count },
         true,
         details,
-    ))
+    );
+    Some(result.complete_if(complete))
 }
 
 fn try_parse_outdated_regex(text: &str) -> Option<PkgResult> {

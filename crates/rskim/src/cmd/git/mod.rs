@@ -833,9 +833,9 @@ pub(super) fn run_passthrough(
         output.duration,
     );
 
-    Ok(ExitCode::from(crate::cmd::build::exit_code_from_status(
-        exit_code,
-    )))
+    Ok(ExitCode::from(
+        crate::cmd::execution::exit_code_from_status(exit_code),
+    ))
 }
 
 /// Options for [`run_parsed_command`] that bundle infrequently-varied flags.

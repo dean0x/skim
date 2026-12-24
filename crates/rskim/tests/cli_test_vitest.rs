@@ -117,11 +117,8 @@ fn test_skim_test_vitest_stdin_regex_fallback() {
 
 #[test]
 fn test_skim_test_vitest_stdin_passthrough() {
-    // Fix #3.1: passthrough with ExitSource::Stdin now returns exit 0.
-    // Unparseable stdin has no spawned process to report failure; resolve_exit_code
-    // defers to the process exit which is absent (0) for pure stdin paths.
-    // The verbatim raw content is still forwarded to stdout, and the [skim:notice]
-    // marker is still emitted to stderr via emit_markers.
+    // Piped text without a line for a failure gives exit 0. The text goes to
+    // stdout unchanged, and the [skim:notice] marker goes to stderr.
     let input = "completely unparseable output";
 
     skim_cmd()
@@ -162,33 +159,327 @@ fn test_skim_test_jest_alias_works() {
 // Args prevent stdin mode (regression: subprocess stdin detection bug)
 // ============================================================================
 
-#[test]
-fn test_vitest_with_args_does_not_read_stdin() {
-    // assert_cmd provides non-terminal stdin by default. Without write_stdin,
-    // stdin is non-terminal but EMPTY. `should_read_stdin(["run"])` returns true
-    // (run is treated as a routing hint, not a real arg), but `try_read_stdin`
-    // finds empty stdin → returns Ok(None) → falls through to the spawn path.
-    //
-    // The key assertion: stdout must NOT be empty. Skim spawns vitest run (which
-    // is not installed), producing an error message on stdout.
-    common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .arg("vitest")
-        .arg("run")
-        .assert()
-        .failure()
-        .stdout(predicate::str::is_empty().not());
+/// Run `skim <tool> run` over a fake tool, with an empty stdin that is not a
+/// terminal. `run` is no real argument, so skim looks at stdin first.
+///
+/// The arguments on stdout prove that skim started the tool. Each stream of the
+/// tool and its exit code must come back as they are. The path of the report file
+/// is different in each run, so it is not in `args`.
+#[cfg(unix)]
+fn assert_empty_stdin_starts_the_tool(tool: &str, args: &str) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let script = "#!/bin/sh\necho \"no report for: $*\"\necho 'no test files' >&2\nexit 3\n";
+    common::write_stub_script(dir.path(), tool, script);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args([tool, "run"])
+        .env("PATH", common::stub_path(dir.path()))
+        .env("SKIM_DISABLE_ANALYTICS", "1");
+    let output = common::run_bounded(cmd);
+
+    assert_eq!(output.status.code(), Some(3));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let shown = stdout.split(" --outputFile=").next();
+    assert_eq!(
+        shown.map(str::trim_end),
+        Some(format!("no report for: {args}").as_str())
+    );
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "no test files\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn test_vitest_with_args_does_not_read_stdin() {
+    assert_empty_stdin_starts_the_tool("vitest", "run --reporter=default --reporter=json");
+}
+
+#[cfg(unix)]
 #[test]
 fn test_jest_with_args_does_not_read_stdin() {
-    common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .arg("jest")
-        .arg("run")
-        .assert()
-        .failure()
-        .stdout(predicate::str::is_empty().not());
+    assert_empty_stdin_starts_the_tool("jest", "run --json");
+}
+
+// ============================================================================
+// The report file
+// ============================================================================
+
+/// A fake `vitest`, the folder where it runs, and the folder for temporary files.
+#[cfg(unix)]
+struct FakeVitest {
+    home: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+const PASS_SUMMARY: &str = "pass: 1 fail: 0 skip: 1\n";
+
+#[cfg(unix)]
+impl FakeVitest {
+    /// Print `text` and write `report`, as vitest does, then run `end`. The script
+    /// runs in the folder of the test.
+    fn new(text: &str, report: &str, end: &str) -> Self {
+        Self::with_steps(text, report, |report_steps| format!("{report_steps}{end}"))
+    }
+
+    /// `steps` gets the steps that write the report. It gives all steps that follow
+    /// the text.
+    fn with_steps(text: &str, report: &str, steps: impl FnOnce(&str) -> String) -> Self {
+        let home = tempfile::TempDir::new().unwrap();
+        std::fs::write(home.path().join("fake.out"), text).unwrap();
+        std::fs::write(home.path().join("fake.json"), report).unwrap();
+        let script = format!(
+            "{}if [ -n \"$text\" ]; then cat fake.out; fi\n\
+             if [ -n \"$file\" ]; then ls -ld \"${{file%/*}}\" > folder.txt; fi\n{}",
+            common::VITEST_FLAGS,
+            steps(&common::vitest_report_steps(home.path())),
+        );
+        Self::in_folder(home, "vitest", &script)
+    }
+
+    fn with_tool(tool: &str, script: &str) -> Self {
+        Self::in_folder(tempfile::TempDir::new().unwrap(), tool, script)
+    }
+
+    fn in_folder(home: tempfile::TempDir, tool: &str, script: &str) -> Self {
+        std::fs::create_dir(home.path().join("tmp")).unwrap();
+        common::write_stub_script(home.path(), tool, script);
+        Self { home }
+    }
+
+    /// The exit code, the stdout and the stderr of `skim <args>`.
+    ///
+    /// No run leaves a file in the project or in the folder for temporary files.
+    /// Skim adds a line end to the text of a tool.
+    fn skim(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let home = self.home.path();
+        let mut cmd = common::skim_sandboxed_std(home, &common::skim_bin());
+        cmd.args(args)
+            .env("PATH", common::stub_path(home))
+            .env("TMPDIR", home.join("tmp"))
+            .env("SKIM_DISABLE_ANALYTICS", "1");
+        let output = common::run_bounded(cmd);
+
+        assert!(!home.join(".vitest").exists(), "a report in the project");
+        let left = std::fs::read_dir(home.join("tmp")).unwrap().count();
+        assert_eq!(left, 0, "a folder stays in the temporary folder");
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    fn file(&self, name: &str) -> String {
+        std::fs::read_to_string(self.home.path().join(name)).unwrap()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_file_gives_the_summary_of_a_run_that_passes() {
+    let (text, _, report) = common::vitest_run("pass");
+    let vitest = FakeVitest::new(&text, &report, "");
+
+    let run = vitest.skim(&["vitest", "run"]);
+
+    assert_eq!(run, (Some(0), PASS_SUMMARY.to_string(), String::new()));
+    // No other user can read the report or put a link in its place.
+    let folder = vitest.file("folder.txt");
+    assert!(folder.starts_with("drwx------"), "{folder}");
+}
+
+/// The report does not have each cause, so no part of it shows: vitest prints its
+/// own counts and errors.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_shows_the_text_of_vitest_and_not_its_report() {
+    let (text, _, report) = common::vitest_run("to_equal");
+    let vitest = FakeVitest::new(&text, &report, "echo 'a note' >&2\nexit 1\n");
+
+    let run = vitest.skim(&["vitest", "run"]);
+
+    assert_eq!(run, (Some(1), format!("{text}\n"), "a note\n".to_string()));
+}
+
+/// The text can be longer than a failure context, and a step after the report can
+/// print a cause.
+#[cfg(unix)]
+#[test]
+fn the_text_of_a_failed_run_shows_as_a_whole() {
+    let lines: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    let (_, _, report) = common::vitest_run("to_equal");
+    let vitest = FakeVitest::new(&lines, &report, "echo 'the teardown broke'\nexit 1\n");
+
+    let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
+
+    let expected = format!("{lines}the teardown broke\n\n");
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
+    assert!(stdout == expected, "{} bytes", stdout.len());
+}
+
+/// An old vitest does not know `--outputFile`. It prints the report after its text.
+#[cfg(unix)]
+#[test]
+fn a_report_on_stdout_gives_the_summary_of_a_run_that_passes_only() {
+    for (case, code) in [("pass", 0), ("to_equal", 1)] {
+        let (text, _, report) = common::vitest_run(case);
+        let steps = |_: &str| format!("cat fake.json\nexit {code}\n");
+        let vitest = FakeVitest::with_steps(&text, &report, steps);
+
+        let run = vitest.skim(&["vitest", "run"]);
+
+        let stdout = match code {
+            0 => PASS_SUMMARY.to_string(),
+            _ => format!("{text}{report}\n"),
+        };
+        assert_eq!(run, (Some(code), stdout, String::new()));
+    }
+}
+
+/// Without a readable report, the streams of vitest show as they are.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_without_a_readable_report_shows_its_own_text() {
+    let (text, _, report) = common::vitest_run("to_equal");
+    let names_file = "echo \"JSON report written to $file\"\n";
+    for (case, steps) in [
+        ("no report", String::new()),
+        (
+            "not JSON",
+            format!("echo '{{\"num' > \"$file\"\n{names_file}"),
+        ),
+        (
+            "other JSON",
+            format!("echo '{{}}' > \"$file\"\n{names_file}"),
+        ),
+        (
+            "a link",
+            format!("ln -s \"$PWD/fake.json\" \"$file\"\n{names_file}"),
+        ),
+        ("a folder", format!("mkdir \"$file\"\n{names_file}")),
+    ] {
+        let steps = |_: &str| format!("{steps}echo 'a broken config' >&2\nexit 3\n");
+        let vitest = FakeVitest::with_steps(&text, &report, steps);
+
+        let run = vitest.skim(&["vitest", "run"]);
+
+        let expected = (
+            Some(3),
+            format!("{text}\n"),
+            "a broken config\n".to_string(),
+        );
+        assert_eq!(run, expected, "{case}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_passes_without_a_readable_report_shows_its_own_text() {
+    let (text, _, _) = common::vitest_run("pass");
+    let vitest = FakeVitest::new(&text, "", "");
+
+    let run = vitest.skim(&["vitest", "run"]);
+
+    assert_eq!(run, (Some(0), format!("{text}\n"), String::new()));
+}
+
+/// vitest does not put an error outside the tests in the report.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_with_no_failure_in_the_report_is_not_a_pass() {
+    let (text, _, report) = common::vitest_run("pass");
+    let end = "echo 'the coverage is too low' >&2\nexit 1\n";
+    let vitest = FakeVitest::new(&text, &report, end);
+
+    let run = vitest.skim(&["vitest", "run"]);
+
+    let stderr = "the coverage is too low\n".to_string();
+    assert_eq!(run, (Some(1), format!("{text}\n"), stderr));
+}
+
+/// The config of a project can send the report to another file (vitest 4 and 5).
+#[cfg(unix)]
+#[test]
+fn the_line_about_another_report_file_stays() {
+    let (text, _, _) = common::vitest_run("pass");
+    let line = "JSON report written to /w/report.json";
+    for code in [0, 1] {
+        let steps = |_: &str| format!("echo '{line}'\nexit {code}\n");
+        let vitest = FakeVitest::with_steps(&text, "", steps);
+
+        let run = vitest.skim(&["vitest", "run"]);
+
+        let expected = format!("{text}{line}\n\n");
+        assert_eq!(run, (Some(code), expected, String::new()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_vitest_that_a_signal_stops_leaves_no_folder() {
+    let end = |_: &str| ": > \"$file\"\nkill -9 $$\n".to_string();
+    let vitest = FakeVitest::with_steps("RUN v5\n", "", end);
+
+    let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
+
+    assert_eq!((code, stdout.as_str()), (Some(1), "RUN v5\n\n"));
+    let notice = "[skim] vitest killed by signal; output may be partial — \
+                  SKIM_PASSTHROUGH=1 for full output\n";
+    assert_eq!(stderr, notice);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reporter_or_an_output_file_of_the_user_runs_as_typed() {
+    for flags in [
+        &["--reporter=verbose"][..],
+        &["--reporter", "json"],
+        &["--reporters=dot"],
+        &["--outputFile=x.json"],
+        &["--outputFile", "x.json"],
+        &["--outputFile.json=x.json"],
+        &["--output-file=x.json"],
+    ] {
+        let vitest = FakeVitest::with_tool("vitest", "#!/bin/sh\necho \"args: $*\"\nexit 1\n");
+
+        let (code, stdout, stderr) = vitest.skim(&[&["vitest", "run"], flags].concat());
+
+        let typed = format!("args: run {}\n\n", flags.join(" "));
+        assert_eq!((code, stdout, stderr), (Some(1), typed, String::new()));
+    }
+}
+
+/// Skim cannot add a flag to the script, so vitest prints its text. If the script
+/// asks for JSON, vitest 5 prints only the path of the report.
+#[cfg(unix)]
+#[test]
+fn a_failed_npm_script_shows_the_stdout_of_vitest() {
+    let text = "
+ RUN  v5.1.2 /w
+
+ ❯ a.test.js (2 tests | 1 failed) 5ms
+   × divides 3ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  a.test.js > divides
+AssertionError: expected 2 to be 3 // Object.is equality
+";
+    let path = "JSON report written to /w/.vitest/json/output.json\n";
+    for (script, vitest_prints) in [("vitest run", text), ("vitest run --reporter=json", path)] {
+        let npm_prints = format!("\n> app@1.0.0 test\n> {script}\n\n{vitest_prints}");
+        let npm = FakeVitest::with_tool("npm", "#!/bin/sh\ncat npm.txt\nexit 1\n");
+        let home = npm.home.path();
+        std::fs::write(home.join("npm.txt"), &npm_prints).unwrap();
+        let package = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        std::fs::write(home.join("package.json"), package).unwrap();
+
+        for args in [&["npm", "test"][..], &["npm", "run", "test"]] {
+            let (code, stdout, _) = npm.skim(args);
+
+            assert_eq!(code, Some(1), "{args:?} {script}");
+            assert_eq!(stdout.trim_end(), npm_prints.trim_end(), "{args:?}");
+        }
+    }
 }

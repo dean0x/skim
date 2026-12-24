@@ -872,10 +872,10 @@ pub fn format_date() -> String { /* ... */ }
 
 ## Real-World Example
 
-Processing the Chorus project (80 TypeScript files):
+A project of 80 TypeScript files:
 
 ```bash
-$ skim /workspace/chorus/src/ --show-stats
+$ skim /workspace/my-app/src/ --show-stats
 
 [skim] 63,198 tokens → 25,119 tokens (60.3% reduction) across 80 file(s)
 ```

@@ -16,9 +16,13 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, run_test_runner, scrape_failures};
+use super::report_file::ReportToFile;
+use super::shared::{
+    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
+    has_each_failure, json_reports, result_of_reports, run_test_runner, scrape_failures,
+};
 
 // ============================================================================
 // Public entry point
@@ -36,9 +40,22 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     let config = TestRunnerConfig {
         program,
+        kind: TestKind::Vitest,
         install_hint: &format!("Install {program} locally (npm install -D {program}) or globally"),
         node_fallback: true,
         env_overrides: &[],
+        report_to_file: (program == "vitest" && !chooses_a_report(args)).then_some(ReportToFile {
+            // Not `--outputFile.json`: an `outputFile` of the config that is one path
+            // wins over that form, and the report then replaces, for example, `junit.xml`.
+            flags: |path| {
+                vec![
+                    "--reporter=default".to_string(),
+                    "--reporter=json".to_string(),
+                    format!("--outputFile={path}"),
+                ]
+            },
+            parse: parse_report_file,
+        }),
     };
 
     run_test_runner(
@@ -49,26 +66,59 @@ pub(crate) fn run(
         ArgPreparation {
             // Passthrough: no subcommand to prepend, no flags to inject.
             passthrough: |a: &[String]| a.to_vec(),
-            // Normal: inject the JSON reporter flag for the normal spawn path.
+            // Normal: jest prints its JSON report. The flags of vitest are above.
             normal: |a: &[String]| {
                 let mut final_args = a.to_vec();
-                if program == "jest" {
-                    if !user_has_flag(a, &["--json"]) {
-                        final_args.push("--json".to_string());
-                    }
-                } else if !user_has_flag(a, &["--reporter"]) {
-                    final_args.push("--reporter=json".to_string());
+                if program == "jest" && !user_has_flag(a, &["--json"]) {
+                    final_args.push("--json".to_string());
                 }
                 final_args
             },
         },
-        parse,
+        parse_with_context,
     )
+}
+
+/// Whether the user chose a reporter or an output file of vitest. `--outputFile`
+/// also has a form for one reporter: `--outputFile.json=x`.
+fn chooses_a_report(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let name = arg.split(['=', '.']).next().unwrap_or(arg);
+        matches!(
+            name,
+            "--reporter" | "--reporters" | "--outputFile" | "--output-file"
+        )
+    })
 }
 
 // ============================================================================
 // Three-tier parser
 // ============================================================================
+
+/// The lines of a text report that never tell a cause: tests that pass or do not
+/// run, and totals.
+static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:[✓√○↓]\s.*|(?:PASS|RUN)\s.*|❯\s.*\(\d+ tests?\b.*|Ran all test suites.*|",
+        r"(?:Tests|Test Files|Test Suites|Time|Start at|Duration):?\s.*)$",
+    ))
+    .expect("valid regex")
+});
+
+/// [`parse`] for a run that shows the failure context below the summary.
+fn parse_with_context(raw: &str) -> ParseResult<TestResult> {
+    parse(raw).map(|result| {
+        let proof = result.is_complete()
+            || has_each_failure(&result.summary, &result.entries)
+                && context_shows_the_rest(raw, |line| RE_NO_CAUSE.is_match(line));
+        result.complete_if(proof)
+    })
+}
+
+/// Whether the piped text of a vitest or jest run shows a failure.
+pub(crate) fn piped_text_failed(text: &str) -> bool {
+    super::shared::piped_text_failed(&parse(text), TestKind::Vitest, text)
+}
 
 /// Parse vitest/jest output through three degradation tiers.
 pub(crate) fn parse(raw: &str) -> ParseResult<TestResult> {
@@ -99,57 +149,79 @@ pub(crate) fn parse(raw: &str) -> ParseResult<TestResult> {
 struct VitestJson {
     #[serde(default)]
     num_passed_tests: usize,
-    #[serde(default)]
-    num_failed_tests: usize,
+    /// Every report has it, so its presence tells a report from other JSON.
+    num_failed_tests: Option<usize>,
     #[serde(default)]
     num_pending_tests: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     test_results: Vec<VitestTestSuite>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VitestTestSuite {
-    #[serde(default)]
+    /// Path of the test file.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    name: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    status: String,
+    /// Why the file failed.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    message: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
     assertion_results: Vec<VitestAssertion>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VitestAssertion {
+    #[serde(deserialize_with = "null_as_empty")]
     status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     full_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     failure_messages: Vec<String>,
 }
 
-/// Try to extract and parse JSON from the raw output.
+/// Read `null` as an empty list or an empty text, so that one such field does not
+/// make the whole report unreadable.
+fn null_as_empty<'de, D, T>(field: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    let value: Option<T> = serde::Deserialize::deserialize(field)?;
+    Ok(value.unwrap_or_default())
+}
+
+/// The result of the report that vitest wrote to a file.
 ///
-/// Handles pnpm workspace resolution lines, dotenv loading messages, and other
-/// prefix noise by using brace-balance counting to find the outermost JSON object.
-/// If the first balanced `{...}` candidate is not valid Vitest JSON (e.g., a
-/// `{project}` tag in a pnpm log), subsequent candidates are tried.
+/// Never complete. The report has no difference of a `toEqual`, no error of a
+/// `beforeAll` in a `describe`, no error outside a test and no coverage limit. Only
+/// the text of vitest has them.
+fn parse_report_file(text: &str) -> Option<TestResult> {
+    try_parse_json(text).map(|result| result.complete_if(false))
+}
+
+/// Add up the JSON reports of the run: a workspace prints one for each package.
+///
+/// Workspace lines, dotenv messages and other text can come before a report.
+///
+/// A test file that does not load has no assertion, and `numFailedTests` does
+/// not count it. It becomes one failed entry with the file's own message.
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
+    let JsonReports {
+        reports,
+        nothing_else,
+    } = json_reports(&cleaned, |r: &VitestJson| r.num_failed_tests.is_some());
+    if reports.is_empty() {
+        return None;
+    }
 
-    // Iterate over brace-balanced candidates until one parses as Vitest JSON.
-    let mut search_from = 0;
-    let parsed: VitestJson = loop {
-        let json_str = extract_json_by_brace_balance_from(&cleaned, search_from)?;
-        if let Ok(v) = serde_json::from_str::<VitestJson>(json_str) {
-            break v;
-        }
-        // Advance past this candidate's starting `{` and try the next one.
-        let candidate_start = cleaned[search_from..]
-            .find(json_str)
-            .map(|off| search_from + off)
-            .unwrap_or(search_from);
-        search_from = candidate_start + 1;
-    };
-
+    let mut failed_files = 0;
     let mut entries = Vec::new();
-    for suite in &parsed.test_results {
+    for suite in reports.iter().flat_map(|report| &report.test_results) {
         for assertion in &suite.assertion_results {
             let outcome = match assertion.status.as_str() {
                 "passed" => TestOutcome::Pass,
@@ -170,95 +242,40 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
                 detail,
             });
         }
+
+        let has_failed_test = suite.assertion_results.iter().any(|a| a.status == "failed");
+        if suite.status == "failed" && !has_failed_test {
+            failed_files += 1;
+            entries.push(TestEntry {
+                name: suite.name.clone(),
+                outcome: TestOutcome::Fail,
+                detail: Some(suite.message.trim().to_string()).filter(|m| !m.is_empty()),
+            });
+        }
     }
 
+    let sum = |count: fn(&VitestJson) -> usize| reports.iter().map(count).sum::<usize>();
     let summary = TestSummary {
-        pass: parsed.num_passed_tests,
-        fail: parsed.num_failed_tests,
-        skip: parsed.num_pending_tests,
+        pass: sum(|r| r.num_passed_tests),
+        fail: sum(|r| r.num_failed_tests.unwrap_or(0)) + failed_files,
+        skip: sum(|r| r.num_pending_tests),
         duration_ms: None,
     };
 
-    Some(TestResult::new(summary, entries))
-}
-
-/// Extract a brace-balanced JSON object from the input, starting the scan at
-/// byte offset `search_from`.
-///
-/// Scans for each `{` from `search_from` onward, then counts braces (respecting
-/// string literals to avoid being confused by `{` and `}` inside quoted strings)
-/// to find the matching closing `}`. If a `{` does not produce a balanced pair,
-/// scanning continues from the next `{` candidate.
-fn extract_json_by_brace_balance_from(input: &str, search_from: usize) -> Option<&str> {
-    let bytes = input.as_bytes();
-    let mut pos = search_from;
-
-    while pos < bytes.len() {
-        let start = pos + bytes[pos..].iter().position(|&b| b == b'{')?;
-
-        if let Some(end) = find_balanced_end(bytes, start) {
-            return Some(&input[start..=end]);
-        }
-
-        // This `{` didn't balance -- advance past it and try the next one.
-        pos = start + 1;
-    }
-
-    None
-}
-
-/// Convenience wrapper: extract from the beginning of the input.
-#[cfg(test)]
-fn extract_json_by_brace_balance(input: &str) -> Option<&str> {
-    extract_json_by_brace_balance_from(input, 0)
-}
-
-/// Starting from `bytes[start]` (which must be `b'{'`), scan forward using
-/// brace-balance counting with string-literal awareness. Returns the index of
-/// the matching `}` if found, or `None` if the braces never balance.
-fn find_balanced_end(bytes: &[u8], start: usize) -> Option<usize> {
-    debug_assert_eq!(bytes[start], b'{');
-
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escape_next = false;
-    let mut i = start;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-
-        if escape_next {
-            escape_next = false;
-            i += 1;
-            continue;
-        }
-
-        if in_string {
-            match b {
-                b'\\' => escape_next = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            i += 1;
-            continue;
-        }
-
-        match b {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-
-        i += 1;
-    }
-
-    None
+    // Jest repeats the failure texts in the message of the file, each below a `●`
+    // line. Any other message next to a failed test has no place in the summary.
+    let messages_show = reports.iter().flat_map(|r| &r.test_results).all(|suite| {
+        let message = suite.message.trim();
+        let tests = suite.assertion_results.iter();
+        let texts: usize = tests.map(|a| a.failure_messages.len()).sum();
+        message.is_empty()
+            || (1..=texts).contains(&message.matches('●').count())
+            || entries
+                .iter()
+                .any(|e| e.name == suite.name && e.detail.as_deref() == Some(message))
+    });
+    let reads_all = nothing_else && messages_show;
+    Some(result_of_reports(summary, entries, reads_all))
 }
 
 // ============================================================================
@@ -281,66 +298,70 @@ static COMMA_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("COMMA_RE is a valid regex")
 });
 
+/// Each summary line of tests, also in a form that has no counts here.
+static TESTS_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"Tests:?\s+\d+\s+[a-z]").expect("TESTS_LINE_RE is a valid regex"));
+
+/// A failed test file in the text summary: `Test Suites: 1 failed` (jest) or
+/// `Test Files  1 failed` (vitest).
+static FAILED_FILES_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*Test (?:Suites:|Files)\s+[1-9]\d* failed")
+        .expect("FAILED_FILES_RE is a valid regex")
+});
+
 /// Try to parse test summary from plain text output using regex patterns.
+///
+/// A failed file with no failed test gives `None`: the counts alone read as a
+/// success.
 ///
 /// When failures are detected, individual test names are scraped via
 /// [`scrape_failures`] so the Tier-2 result includes a list of failing
 /// tests rather than an empty entries list (AD-Commit2, 2026-04-11).
 fn try_parse_regex(raw: &str) -> Option<TestResult> {
+    parse_counts(raw).filter(|r| r.summary.fail > 0 || !FAILED_FILES_RE.is_match(raw))
+}
+
+/// Add up the summary lines, one for each run in the text.
+///
+/// `None` if one of them has a form that is not read here: the counts of the
+/// others are then not the whole result.
+fn parse_counts(raw: &str) -> Option<TestResult> {
     // Strip ANSI once here; pass `cleaned` into `scrape_failures` so it can
     // skip its own ANSI-strip pass (fast-path in shared::scrape_failures detects
     // the absence of ESC bytes and borrows the slice directly — no second scan).
     let cleaned = crate::output::strip_ansi(raw);
 
-    // Pattern 1: "Tests  3 passed | 0 failed | 3 total"
-    if let Some(caps) = PIPE_RE.captures(&cleaned) {
-        let pass: usize = caps[1].parse().ok()?;
-        let fail: usize = caps[2].parse().ok()?;
-        let total: usize = caps[3].parse().ok()?;
-        let skip = total.saturating_sub(pass + fail);
-
-        let summary = TestSummary {
-            pass,
-            fail,
-            skip,
-            duration_ms: None,
-        };
-        let entries = if fail > 0 {
-            scrape_failures(&cleaned, TestKind::Vitest)
-        } else {
-            vec![]
-        };
-        return Some(TestResult::new(summary, entries));
+    let mut lines = 0;
+    let mut summary = TestSummary {
+        pass: 0,
+        fail: 0,
+        skip: 0,
+        duration_ms: None,
+    };
+    for caps in PIPE_RE
+        .captures_iter(&cleaned)
+        .chain(COMMA_RE.captures_iter(&cleaned))
+    {
+        // The counts of failed and of all tests are optional.
+        let number = |group| caps.get(group).map(|m| m.as_str().parse::<usize>());
+        let pass = number(1)?.ok()?;
+        let fail = number(2).unwrap_or(Ok(0)).ok()?;
+        let total = number(3).unwrap_or(Ok(pass + fail)).ok()?;
+        lines += 1;
+        summary.pass += pass;
+        summary.fail += fail;
+        summary.skip += total.saturating_sub(pass + fail);
+    }
+    if lines == 0 || lines < TESTS_LINE_RE.find_iter(&cleaned).count() {
+        return None;
     }
 
-    // Pattern 2: "Tests:\s+N passed(?:,\s+N failed)?(?:,\s+N total)?"
-    if let Some(caps) = COMMA_RE.captures(&cleaned) {
-        let pass: usize = caps[1].parse().ok()?;
-        let fail: usize = caps
-            .get(2)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(0);
-        let total: usize = caps
-            .get(3)
-            .and_then(|m| m.as_str().parse().ok())
-            .unwrap_or(pass + fail);
-        let skip = total.saturating_sub(pass + fail);
-
-        let summary = TestSummary {
-            pass,
-            fail,
-            skip,
-            duration_ms: None,
-        };
-        let entries = if fail > 0 {
-            scrape_failures(&cleaned, TestKind::Vitest)
-        } else {
-            vec![]
-        };
-        return Some(TestResult::new(summary, entries));
-    }
-
-    None
+    let entries = if summary.fail > 0 {
+        scrape_failures(&cleaned, TestKind::Vitest)
+    } else {
+        vec![]
+    };
+    Some(TestResult::new(summary, entries))
 }
 
 // ============================================================================
@@ -431,116 +452,76 @@ mod tests {
         }
     }
 
-    // ========================================================================
-    // Brace balance extraction tests
-    // ========================================================================
+    /// Other JSON on the console comes first: it is not the report.
+    #[test]
+    fn test_tier1_skips_json_that_is_no_report() {
+        let input = "{project} {} {\"port\":3000} { open\n\
+                     {\"numPassedTests\":1,\"numFailedTests\":2,\"testResults\":[]}";
+        let result = try_parse_json(input).unwrap();
+        assert_eq!((result.summary.pass, result.summary.fail), (1, 2));
+        assert!(try_parse_json("{} {\"port\":3000}").is_none());
+    }
 
     #[test]
-    fn test_brace_balance_nested_objects() {
-        let input = r#"noise {"outer": {"inner": {"deep": 1}}, "key": "val"} trailing"#;
-        let extracted = extract_json_by_brace_balance(input).unwrap();
+    fn test_tier1_file_that_does_not_load_is_a_failure() {
+        let input = r#"{"numPassedTests":1,"numFailedTests":0,"testResults":[
+            {"name":"/w/a.test.js","status":"failed","message":"Failed to load url ./nope.js","assertionResults":[]},
+            {"name":"/w/b.test.js","status":"passed","message":"","assertionResults":[{"status":"passed","fullName":"b"}]}]}"#;
+        let result = try_parse_json(input).unwrap();
+        assert_eq!((result.summary.pass, result.summary.fail), (1, 1));
+        let failed = &result.entries[0];
+        assert_eq!(failed.name, "/w/a.test.js");
         assert_eq!(
-            extracted,
-            r#"{"outer": {"inner": {"deep": 1}}, "key": "val"}"#
+            failed.detail.as_deref(),
+            Some("Failed to load url ./nope.js")
         );
-
-        // Verify it's valid JSON
-        let parsed: serde_json::Value = serde_json::from_str(extracted).unwrap();
-        assert!(parsed.is_object());
     }
 
+    /// The summary replaces the report only if it holds each message of a file.
     #[test]
-    fn test_brace_balance_string_with_braces() {
-        let input = r#"prefix {"value": "has { and } chars", "num": 42} suffix"#;
-        let extracted = extract_json_by_brace_balance(input).unwrap();
-        assert_eq!(extracted, r#"{"value": "has { and } chars", "num": 42}"#);
-
-        // Verify it's valid JSON
-        let parsed: serde_json::Value = serde_json::from_str(extracted).unwrap();
-        assert_eq!(parsed["num"], 42);
-    }
-
-    #[test]
-    fn test_brace_balance_escaped_quotes_in_string() {
-        let input = r#"{"msg": "she said \"hello {world}\""}"#;
-        let extracted = extract_json_by_brace_balance(input).unwrap();
-        assert_eq!(extracted, input);
-    }
-
-    #[test]
-    fn test_brace_balance_no_json() {
-        let input = "no json here at all";
-        assert!(extract_json_by_brace_balance(input).is_none());
-    }
-
-    #[test]
-    fn test_brace_balance_unclosed_brace() {
-        let input = r#"{"key": "value"#;
-        assert!(extract_json_by_brace_balance(input).is_none());
-    }
-
-    #[test]
-    fn test_brace_balance_deeply_nested() {
-        // 20 levels of nesting -- verifies brace counter handles deep structures
-        let mut json = String::new();
-        for _ in 0..20 {
-            json.push_str(r#"{"d":"#);
+    fn test_tier1_a_message_with_another_failure_keeps_the_report() {
+        for (message, replaces) in [
+            ("", true),
+            ("  ● adds\\n\\n    Expected 3", true),
+            (
+                "  ● adds\\n\\n    Expected 3\\n  ● Test suite failed to run",
+                false,
+            ),
+            ("the afterAll hook broke", false),
+        ] {
+            let input = format!(
+                r#"{{"numPassedTests":0,"numFailedTests":1,"testResults":[
+                {{"name":"/w/a.test.js","status":"failed","message":"{message}","assertionResults":[
+                {{"status":"failed","fullName":"adds","failureMessages":["Expected 3"]}}]}}]}}"#
+            );
+            let result = try_parse_json(&input).unwrap();
+            assert_eq!(result.replaces_reports, replaces, "{message}");
         }
-        json.push('1');
-        for _ in 0..20 {
-            json.push('}');
-        }
-
-        let input = format!("prefix noise {json} trailing");
-        let extracted = extract_json_by_brace_balance(&input).unwrap();
-        assert_eq!(extracted, json);
-
-        // Verify it's valid JSON
-        let parsed: serde_json::Value = serde_json::from_str(extracted).unwrap();
-        assert!(parsed.is_object());
     }
 
     #[test]
-    fn test_brace_balance_prefix_noise_with_unbalanced_brace() {
-        // Prefix contains a truly unbalanced `{` (no matching `}` before the JSON).
-        // The retry logic should skip past the unbalanced brace and find the real JSON.
-        let input = "some output { incomplete prefix\n\
-                     {\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"testResults\":[]}";
-        let extracted = extract_json_by_brace_balance(input).unwrap();
-        assert!(
-            extracted.starts_with(r#"{"numPassedTests""#),
-            "should skip the unbalanced prefix brace and find the JSON object, got: {extracted}"
-        );
+    fn test_tier1_null_field_reads_as_empty() {
+        let input = r#"{"numPassedTests":2,"numFailedTests":0,"testResults":[
+            {"name":"/w/a.test.js","status":"failed","message":null,"assertionResults":null,"testResults":null},
+            {"name":null,"status":null,"message":null,"assertionResults":[
+                {"status":"passed","fullName":null,"failureMessages":null},
+                {"status":"passed","fullName":"b","failureMessages":[]}]}]}"#;
+        let result = try_parse_json(input).expect("a report");
+        assert_eq!((result.summary.pass, result.summary.fail), (2, 1));
+        let failed = &result.entries[0];
+        assert_eq!(failed.name, "/w/a.test.js");
+        assert_eq!((failed.outcome, &failed.detail), (TestOutcome::Fail, &None));
 
-        // Verify it's valid JSON
-        let parsed: serde_json::Value = serde_json::from_str(extracted).unwrap();
-        assert_eq!(parsed["numPassedTests"], 1);
+        let no_suites = r#"{"numPassedTests":0,"numFailedTests":0,"testResults":null}"#;
+        assert!(parse(no_suites).is_full());
     }
 
+    /// The text summary counts tests only, so a failed file next to tests that
+    /// pass is no result: the plain text goes out.
     #[test]
-    fn test_brace_balance_prefix_balanced_non_json() {
-        // Prefix contains a balanced `{...}` that is not valid JSON (e.g., `{project}`).
-        // The brace extractor returns it since it balances, but serde rejects it.
-        // The `try_parse_json` retry loop then finds the real JSON as the next candidate.
-        let input = r#"{project} output
-{"numTotalTestSuites":1,"numPassedTestSuites":1,"numFailedTestSuites":0,"numPassedTests":1,"numFailedTests":0,"numPendingTests":0,"testResults":[]}"#;
-
-        // At the brace-balance level, `{project}` is the first balanced match.
-        let extracted = extract_json_by_brace_balance(input).unwrap();
-        assert_eq!(extracted, "{project}");
-
-        // Through the full parser, serde rejects `{project}` and the retry loop
-        // advances to find the real JSON as the next candidate.
-        let result = parse(input);
-        assert!(
-            result.is_full(),
-            "expected Full after serde rejects prefix, got {}",
-            result.tier_name()
-        );
-        if let ParseResult::Full(test_result) = result {
-            assert_eq!(test_result.summary.pass, 1);
-            assert_eq!(test_result.summary.fail, 0);
-        }
+    fn test_tier2_failed_file_without_failed_test_is_not_a_pass() {
+        let jest = "Test Suites: 1 failed, 1 passed, 2 total\nTests:       3 passed, 3 total\n";
+        assert!(parse(jest).is_passthrough());
     }
 
     #[test]
@@ -668,34 +649,12 @@ Duration: 1.5s";
     // Flag injection tests
     // ========================================================================
 
+    /// A coverage reporter does not choose the reporter of the tests.
     #[test]
-    fn test_flag_injection_skipped_when_reporter_present() {
-        let args = vec![
-            "--reporter=verbose".to_string(),
-            "--run".to_string(),
-            "math".to_string(),
-        ];
-        assert!(
-            user_has_flag(&args, &["--reporter"]),
-            "should detect --reporter=verbose"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_skipped_bare_flag() {
-        let args = vec!["--reporter".to_string(), "json".to_string()];
-        assert!(
-            user_has_flag(&args, &["--reporter"]),
-            "should detect bare --reporter"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_needed_when_no_reporter() {
-        let args = vec!["--run".to_string(), "math".to_string()];
-        assert!(
-            !user_has_flag(&args, &["--reporter"]),
-            "should not detect --reporter when absent"
-        );
+    fn test_flag_injection_needed_without_a_reporter_of_the_tests() {
+        for args in [&["--run", "math"][..], &["--coverage.reporter=text"]] {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            assert!(!chooses_a_report(&args), "{args:?}");
+        }
     }
 }

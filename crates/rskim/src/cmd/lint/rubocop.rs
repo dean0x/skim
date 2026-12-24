@@ -17,9 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "rubocop",
@@ -39,9 +40,10 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 };
 
 /// `file:line:col: S: CopName: message`
-/// Letter codes: C=convention, W=warning, E=error, F=fatal
-static RE_RUBOCOP_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(.+):(\d+):\d+: ([CWEF]): (.+?): (.+)$").expect("valid regex"));
+/// Letter codes: C=convention, R=refactor, W=warning, E=error, F=fatal, I=info
+static RE_RUBOCOP_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(.+):(\d+):\d+: ([CRWEFI]): (.+?): (.+)$").expect("valid regex")
+});
 
 /// Run `skim rubocop [args...]`.
 pub(crate) fn run(
@@ -112,7 +114,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             let cop_name = offense
                 .get("cop_name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("(unknown)");
+                .unwrap_or(UNKNOWN_RULE);
             let severity_str = offense
                 .get("severity")
                 .and_then(|v| v.as_str())
@@ -139,14 +141,20 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         }
     }
 
-    Some(group_issues("rubocop", issues))
+    // Each offense fails the run, whatever its severity.
+    let total = v
+        .pointer("/summary/offense_count")
+        .and_then(serde_json::Value::as_u64);
+    let reads_all = knows_fields(&v, &["metadata", "files", "summary"])
+        && total.is_none_or(|total| total == issues.len() as u64);
+    Some(group_report("rubocop", issues, reads_all))
 }
 
 fn severity_to_enum(s: &str) -> LintSeverity {
     match s {
         "error" | "fatal" => LintSeverity::Error,
-        "warning" => LintSeverity::Warning,
-        _ => LintSeverity::Info, // convention, refactor, etc.
+        "info" => LintSeverity::Info,
+        _ => LintSeverity::Warning, // warning, convention, refactor
     }
 }
 
@@ -169,7 +177,7 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
             let message = caps[5].to_string();
 
             let severity = match letter {
-                "C" | "W" => LintSeverity::Warning,
+                "C" | "R" | "W" => LintSeverity::Warning,
                 "E" | "F" => LintSeverity::Error,
                 _ => LintSeverity::Info,
             };
@@ -222,8 +230,8 @@ mod tests {
         assert!(result.is_some(), "Expected JSON parse to succeed");
         let r = result.unwrap();
         assert_eq!(r.errors, 1);
-        // Convention → Info, not counted as warning
-        assert_eq!(r.warnings, 0);
+        // Convention → Warning
+        assert_eq!(r.warnings, 1);
         assert_eq!(r.groups.len(), 2);
     }
 
@@ -304,5 +312,13 @@ mod tests {
                 "--autocorrect-all"
             ]
         ));
+    }
+
+    #[test]
+    fn convention_and_refactor_offenses_count_as_warnings() {
+        let json = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"A","severity":"convention","message":"m","location":{"start_line":1}},{"cop_name":"B","severity":"refactor","message":"m","location":{"start_line":2}}]}]}"#;
+        assert_eq!(try_parse_json(json).unwrap().warnings, 2);
+        let text = "a.rb:1:1: C: A: m\na.rb:2:1: R: B: m\n";
+        assert_eq!(try_parse_regex(text).unwrap().warnings, 2);
     }
 }

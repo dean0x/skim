@@ -681,7 +681,8 @@ pub(super) fn print_help() {
     println!("Options:");
     println!("  --global            Install to user-level config directory (default)");
     println!("  --project           Install to project-level config directory");
-    println!("  --agent <name>      Target agent (default: claude-code)");
+    println!("  --agent <name>      Set up one agent only (default: each agent that skim finds)");
+    println!("                      --uninstall alone uses the first agent that skim finds");
     println!("                      Supported: claude-code, cursor, gemini, copilot, codex, crush");
     println!(
         "  --yes, -y           Skip confirmation (uninstall only; install is always non-interactive)"
@@ -719,8 +720,9 @@ pub(super) fn print_help() {
     // an already-dev-pinned hook is the revert (ADR-019 — dev-ness is a property
     // of the invocation, so the absence of `--dev` IS the revert request). Listing
     // it twice with two descriptions read as two different commands.
-    println!("  skim init                          Install for Claude Code (recommended);");
+    println!("  skim init                          Install for each agent that skim finds;");
     println!("                                     also reverts a dev-pinned hook to strict");
+    println!("  skim init --agent claude-code      Install for Claude Code only");
     println!("  skim init --agent cursor           Install for Cursor");
     println!("  skim init --agent gemini           Install for Gemini CLI");
     println!("  skim init --project                Install project-level hook");

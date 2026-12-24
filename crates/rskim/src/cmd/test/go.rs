@@ -4,19 +4,27 @@
 //! on `--- PASS/FAIL/SKIP` lines (Tier 2), and passes through raw output
 //! when nothing can be parsed (Tier 3).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::ExitCode;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
 
-use crate::cmd::{combine_output, inject_flag_before_separator};
+use crate::cmd::execution::{
+    ExitSource, OutputFormat, SavingsDecision, StdoutStatus, emit_raw_passthrough,
+    emit_signal_notice_if_due, hidden_warnings_notice, pipe_closed_exit,
+    raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw, write_line_to_stderr,
+    write_line_to_stdout, write_to_stderr,
+};
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, try_read_stdin};
+use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
+
+/// What to do when the `go` binary is not found.
+const INSTALL_HINT: &str = "install Go from https://go.dev/dl/";
 
 // ============================================================================
 // Public entry point
@@ -26,16 +34,26 @@ use super::shared::{self, try_read_stdin};
 ///
 /// Injects `-json` if the user hasn't already set `-json` or `-v`,
 /// then runs the command through [`CommandRunner`] and parses output
-/// via three-tier degradation.
+/// via three-tier degradation. A benchmark run or a list prints the text of go
+/// itself ([`asks_for_benchmarks_or_list`]).
 pub(crate) fn run(
     args: &[String],
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
+    if asks_for_benchmarks_or_list(args) {
+        let go_args: Vec<String> = std::iter::once("test".to_string())
+            .chain(args.iter().cloned())
+            .collect();
+        return stream_passthrough_raw("go", &go_args, &[], INSTALL_HINT);
+    }
+
     // Passthrough mode: run `go test` without flag injections and forward raw output.
     if crate::cmd::is_passthrough_mode() {
         return shared::run_passthrough(
+            "go",
             args,
+            try_read_stdin(args)?,
             |a| {
                 std::iter::once("test".to_string())
                     .chain(a.iter().cloned())
@@ -45,107 +63,342 @@ pub(crate) fn run(
         );
     }
 
-    // Piped stdin with non-empty content: wrap in a synthetic CommandOutput so
-    // the rest of the function can treat it uniformly with spawned output.
-    let output = if let Some(raw) = try_read_stdin(args)? {
-        CommandOutput {
-            stdout: raw,
-            stderr: String::new(),
-            exit_code: None,
-            duration: Duration::ZERO,
-        }
+    let (text, stderr, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {
+        (raw, String::new(), ExitSource::Stdin, Duration::ZERO)
     } else {
-        // Build `go test [args...]`, injecting `-json` before any `--` separator
-        // unless the user already set `-json` or `-v`.
+        // Build `go test [args...]`, with `-json` unless the user already set
+        // `-json` or `-v`.
         //
         // Go flags use `-flag=false` to explicitly disable a flag, so we use
         // go-specific detection that treats `-v=false` as NOT having `-v`.
         let go_args = build_go_args(args);
         let go_args_ref: Vec<&str> = go_args.iter().map(String::as_str).collect();
-        run_go(&go_args_ref)?
+        let output = run_go(&go_args_ref)?;
+        let exit_source = ExitSource::Process(output.exit_code);
+        let text = shared::text_to_parse(&output);
+        (text, output.stderr, exit_source, output.duration)
+    };
+    let spawned = matches!(exit_source, ExitSource::Process(_));
+    emit_signal_notice_if_due(true, "go", exit_source);
+
+    let events = read_events(&text);
+    // What the reader gets in place of a summary. The events are a format that
+    // skim asked for, so they go out as the text of plain `go test`.
+    let raw: &str = match &events {
+        Some(run) if !(spawned && go_has_flag(args, "-json")) => &run.text,
+        _ => &text,
     };
 
-    // Combine stdout and stderr for parsing (go test writes to both).
-    let combined: String = combine_output(&output).into_owned();
-
-    let parsed = parse(&combined);
-
-    // Emit the result
-    let exit_code = match &parsed {
-        ParseResult::Full(result) | ParseResult::Degraded(result, _) => {
-            // The hint goes before the summary and the failure context, so a
-            // harness that shows only the start of a large output still shows it.
-            // Pass the actual exit code (e.g. 2 for compilation errors) so the
-            // hint reflects the real status rather than a hardcoded 1.
-            if result.summary.fail > 0 {
-                super::shared::emit_failure_hint(output.exit_code.unwrap_or(1));
-            }
-            // `AsRef<str>` and `Display` both yield `TestResult::rendered`
-            // verbatim, so this is byte-identical to the former `println!`.
-            if crate::cmd::execution::write_line_to_stdout(result.as_ref())?
-                == crate::cmd::execution::StdoutStatus::PipeClosed
-            {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
-            // Emit degradation markers to stderr
-            let mut stderr = std::io::stderr().lock();
-            let _ = parsed.emit_markers(&mut stderr);
-
-            if result.summary.fail > 0 {
-                // Append raw failure context so the agent can see actual error
-                // messages without needing to re-run with SKIM_PASSTHROUGH=1.
-                if super::shared::emit_failure_context(&combined)?
-                    == crate::cmd::execution::StdoutStatus::PipeClosed
-                {
-                    return Ok(crate::cmd::execution::pipe_closed_exit());
-                }
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            }
-        }
-        ParseResult::Passthrough(raw) => {
-            if crate::cmd::execution::write_line_to_stdout(raw)?
-                == crate::cmd::execution::StdoutStatus::PipeClosed
-            {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
-            let mut stderr = std::io::stderr().lock();
-            let _ = parsed.emit_markers(&mut stderr);
-            // Mirror the original process exit code
-            match output.exit_code {
-                Some(0) => ExitCode::SUCCESS,
-                _ => ExitCode::FAILURE,
-            }
-        }
-        ParseResult::RawPassthrough => {
-            unreachable!("go test local parser never returns RawPassthrough")
-        }
+    // The failure context: the part that the summary of a failed run does not hold.
+    let rest = match &events {
+        Some(run) => run.unexplained.clone(),
+        None => without_passed_tests(&text),
     };
+    let parsed = match parse(&text) {
+        ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
+        parsed => parsed.map(|report| {
+            let proof = match &events {
+                Some(run) => run.has_each_failure_in(&report.summary),
+                None => fail_lines(&rest) == report.summary.fail,
+            };
+            report.complete_if(proof)
+        }),
+    };
+    // Piped text that is not go output says nothing about the run, so it is no
+    // success.
+    let failed = exit_source.failed(|| {
+        parsed.is_passthrough()
+            || events.as_ref().is_some_and(|run| run.failed)
+            || piped_text_failed(&parsed, TestKind::Go, raw)
+    });
+
+    // A package that does not compile has no test, so the counts alone read as
+    // a success.
+    let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
+
+    let code = exit_source.code(failed);
+    let context =
+        Some(rest).filter(|rest| failed && !result.is_passthrough() && !rest.trim().is_empty());
+    // The text of go holds these warnings. A summary has only counts.
+    let hidden_warnings = if failed || result.is_passthrough() {
+        None
+    } else {
+        let stderr = crate::output::strip_ansi_cow(&stderr);
+        hidden_warnings_notice("go", OutputFormat::Text, &stderr, result.content())
+    };
+    // The text of plain `go test` does not name the skipped tests of a run that
+    // passed, so there the summary with their count stays, also if it is longer.
+    let only_summary_counts_skips =
+        !failed && matches!(&result, ParseResult::Full(report) if report.summary.skip > 0);
+    if spawned
+        && (events.is_some() || failed)
+        && !only_summary_counts_skips
+        && !result.is_passthrough()
+    {
+        let mut shown = result.content().to_string();
+        if failed {
+            shown.push_str(&crate::output::compressed_output_hint(code.into()));
+        }
+        shown.push_str(hidden_warnings.as_deref().unwrap_or_default());
+        shown.push_str(context.as_deref().unwrap_or_default());
+        if savings_decision(raw, &shown) == SavingsDecision::Passthrough {
+            result = ParseResult::Passthrough(raw.to_string());
+        }
+    }
+
+    let _ = result.emit_markers(&mut std::io::stderr().lock());
+    let status = if result.is_passthrough() {
+        emit_raw_passthrough(raw)?.1
+    } else {
+        // The notices go before the summary and the failure context, so a
+        // harness that shows only the start of a large output still shows them.
+        if failed {
+            shared::emit_failure_hint(code.into());
+        }
+        if let Some(notice) = &hidden_warnings {
+            // A closed stderr is no reason to fail the command.
+            let _ = write_line_to_stderr(notice);
+        }
+        let shown = match &context {
+            Some(text) => format!(
+                "{}\n\n--- failure context ---\n{}",
+                result.content(),
+                text.trim_end()
+            ),
+            None => result.content().to_string(),
+        };
+        write_line_to_stdout(&shown)?
+    };
+    if status == StdoutStatus::PipeClosed
+        || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
+    {
+        return Ok(pipe_closed_exit());
+    }
 
     if show_stats {
-        let (orig, comp) = crate::tokens::count_token_pair(&combined, parsed.content());
+        let (orig, comp) = crate::tokens::count_token_pair(raw, result.content());
         crate::process::report_token_stats(orig, comp, "");
     }
 
     // Record analytics (fire-and-forget, non-blocking).
     crate::analytics::try_record_command(
-        rec.with_tier(parsed.tier_name()),
-        combined,
-        parsed.content().to_string(),
+        rec.with_tier(result.tier_name()),
+        raw.to_string(),
+        result.content().to_string(),
         crate::cmd::format_analytics_label("test", "go", &args.join(" ")),
-        output.duration,
+        duration,
     );
 
-    Ok(exit_code)
+    Ok(ExitCode::from(code))
+}
+
+/// A line that go prints and that never tells a cause: the start or the stop of a
+/// test, and a test or a package that did not fail. A test can print a line with the
+/// same first word and another text.
+static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)(?: +\S+)?|--- (?:PASS|SKIP): \S+ \([\d.]+s\)|",
+        r"PASS|ok  \t.*|\?   \t.*)\s*$",
+    ))
+    .expect("valid regex")
+});
+
+/// A text report without the lines that never tell a cause.
+fn without_passed_tests(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !RE_NO_CAUSE.is_match(line))
+        .collect();
+    lines.join("\n")
+}
+
+/// The number of tests that a text report shows as failed.
+fn fail_lines(text: &str) -> usize {
+    text.lines()
+        .filter(|line| line.contains("--- FAIL: "))
+        .count()
+}
+
+/// The lines that go prints for a package because one of its tests failed.
+static RE_FAILED_PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:FAIL(?:\t\S+\t[\d.]+s)?|exit status 1)\s*$").expect("valid regex")
+});
+
+// ============================================================================
+// The events of `-json` as the text of plain `go test`
+// ============================================================================
+
+/// One event of `go test -json`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Event {
+    action: String,
+    #[serde(default)]
+    package: String,
+    test: Option<String>,
+    #[serde(default)]
+    output: String,
+}
+
+/// A `-json` run as text.
+#[derive(Default)]
+struct EventRun {
+    /// What plain `go test` prints, without its last `FAIL` line. A test that did not
+    /// end also has its `=== RUN` line.
+    text: String,
+    /// The part of `text` that no failed test explains: compiler output, what the
+    /// other tests printed, and packages that failed without a failed test.
+    unexplained: String,
+    /// Whether a build or a package failed.
+    failed: bool,
+    /// The number of failed results.
+    failed_tests: usize,
+    /// Whether a test has more than one result (`-count=2`). An entry of the summary
+    /// has a place for one result.
+    reran: bool,
+}
+
+impl EventRun {
+    /// Add a text that no failed test explains.
+    fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.unexplained.push_str(text);
+    }
+
+    /// Whether a summary with these counts has an entry for each failure that
+    /// `unexplained` does not show.
+    fn has_each_failure_in(&self, summary: &TestSummary) -> bool {
+        !self.reran && self.failed_tests == summary.fail
+    }
+}
+
+/// The output of one package until its last event.
+#[derive(Default)]
+struct PackageRun {
+    /// Each output with its test, if it has one, and the number of results that the
+    /// test had at that time.
+    output: Vec<(Option<(String, usize)>, String)>,
+    /// The results of each test, in order. `true` for a failure, `false` for a test
+    /// that passed or was skipped.
+    results: HashMap<String, Vec<bool>>,
+}
+
+/// A line of `t.Log`. Plain `go test` does not print it for a test that passed.
+static LOG_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s{4,}\S+\.go:\d+: ").expect("valid regex"));
+
+impl PackageRun {
+    /// Add the text of a package that passed: its `ok` or `?` line.
+    fn passed(&self, run: &mut EventRun) {
+        for (_, text) in &self.output {
+            if text.starts_with("ok  \t") || text.starts_with("?   \t") {
+                run.text.push_str(text);
+            }
+        }
+    }
+
+    /// Add the text of a package that failed or has no last event.
+    ///
+    /// Go gives a text to the test that printed last. So the panic of a goroutine can
+    /// be a text of a test that passed, and only a failed test explains its text.
+    fn failed(&self, run: &mut EventRun) {
+        let has_failed_test = self.results.values().flatten().any(|failed| *failed);
+        for (test, text) in &self.output {
+            let result = test
+                .as_ref()
+                .and_then(|(name, at)| self.results.get(name)?.get(*at));
+            let did_not_end = test.is_some() && result.is_none();
+            let shown = if RE_NO_CAUSE.is_match(text) {
+                did_not_end && text.trim_start().starts_with("=== RUN ")
+            } else {
+                result != Some(&false) || !LOG_LINE_RE.is_match(text)
+            };
+            let explained = match result {
+                Some(failed) => *failed,
+                None => test.is_none() && has_failed_test && RE_FAILED_PACKAGE.is_match(text),
+            };
+            match (shown, explained) {
+                (false, _) => {}
+                (true, true) => run.text.push_str(text),
+                (true, false) => run.push(text),
+            }
+        }
+    }
+}
+
+/// Read the events of a `-json` run. `None` when the output has no event.
+///
+/// Events of packages that run at the same time are mixed, and plain `go test`
+/// prints one package at a time. So the text of a package goes out at its last
+/// event.
+fn read_events(output: &str) -> Option<EventRun> {
+    let mut run = EventRun::default();
+    let mut found = false;
+    let mut open: BTreeMap<String, PackageRun> = BTreeMap::new();
+
+    for line in output.lines() {
+        let Ok(event) = serde_json::from_str::<Event>(line.trim()) else {
+            // Not an event: go printed it as text (older versions do that with
+            // compiler errors).
+            if !line.trim().is_empty() {
+                run.push(&format!("{line}\n"));
+            }
+            continue;
+        };
+        found = true;
+        match (event.action.as_str(), event.test) {
+            ("build-output", _) => run.push(&event.output),
+            ("build-fail", _) => run.failed = true,
+            ("output", test) => {
+                let package = open.entry(event.package).or_default();
+                let test = test.map(|name| {
+                    let results = package.results.get(&name).map_or(0, Vec::len);
+                    (name, results)
+                });
+                package.output.push((test, event.output));
+            }
+            (action @ ("pass" | "skip" | "fail"), Some(test)) => {
+                let package = open.entry(event.package).or_default();
+                let results = package.results.entry(test).or_default();
+                results.push(action == "fail");
+                run.reran |= results.len() > 1;
+                run.failed_tests += usize::from(action == "fail");
+            }
+            ("pass" | "skip", None) => {
+                if let Some(package) = open.remove(&event.package) {
+                    package.passed(&mut run);
+                }
+            }
+            ("fail", None) => {
+                run.failed = true;
+                if let Some(package) = open.remove(&event.package) {
+                    package.failed(&mut run);
+                }
+            }
+            ("start" | "run" | "pause" | "cont" | "bench" | "attr" | "artifacts", _) => {}
+            // An event that skim does not know.
+            _ => run.push(&format!("{line}\n")),
+        }
+    }
+    for package in open.values() {
+        package.failed(&mut run);
+    }
+    found.then_some(run)
 }
 
 // ============================================================================
 // Command preparation and execution
 // ============================================================================
 
-/// Build the final argument list for `go test`, injecting `-json` before any
-/// `--` separator unless the user already set `-json` or `-v`.
+/// The arguments that `go test` reads. It gives `-args`, `--args` or `--` and all
+/// arguments after it to the test binary.
+fn own_args(user_args: &[String]) -> &[String] {
+    let mut parts = user_args.split(|arg| matches!(arg.as_str(), "-args" | "--args" | "--"));
+    parts.next().unwrap_or_default()
+}
+
+/// Build the final argument list for `go test`, with `-json` after the arguments
+/// that go reads unless the user already set `-json` or `-v`.
 ///
 /// Prepends `"test"` so the returned slice can be passed directly to
 /// `CommandRunner::run("go", ...)`.
@@ -155,7 +408,7 @@ fn build_go_args(user_args: &[String]) -> Vec<String> {
         .collect();
 
     if !go_has_flag(user_args, "-json") && !go_has_flag(user_args, "-v") {
-        inject_flag_before_separator(&mut go_args, "-json");
+        go_args.insert(1 + own_args(user_args).len(), "-json".to_string());
     }
 
     go_args
@@ -168,7 +421,7 @@ fn build_go_args(user_args: &[String]) -> Vec<String> {
 fn run_go(args: &[&str]) -> anyhow::Result<CommandOutput> {
     CommandRunner::new().run("go", args).map_err(|e| {
         if crate::runner::is_spawn_error(&e) {
-            anyhow::anyhow!("{}\nHint: install Go from https://go.dev/dl/", e)
+            anyhow::anyhow!("{e}\nHint: {INSTALL_HINT}")
         } else {
             e
         }
@@ -186,9 +439,11 @@ fn run_go(args: &[&str]) -> anyhow::Result<CommandOutput> {
 /// treats `-v=false` as the flag NOT being set, which is required for
 /// correct `-json` injection logic. The shared version does not handle
 /// this because `=false` is not a convention outside Go tooling.
+///
+/// Only the arguments that go reads count ([`own_args`]).
 fn go_has_flag(args: &[String], flag: &str) -> bool {
     let prefix = format!("{flag}=");
-    args.iter().any(|a| {
+    own_args(args).iter().any(|a| {
         if a == flag {
             return true;
         }
@@ -198,6 +453,22 @@ fn go_has_flag(args: &[String], flag: &str) -> bool {
         }
         false
     })
+}
+
+/// Whether the user asks for benchmarks or for the list of the tests.
+///
+/// The counts of a summary do not hold the lines of such a run. Go reads both flags
+/// with one or two dashes, with or without `test.` before the name.
+///
+/// Only the arguments that go reads count ([`own_args`]).
+fn asks_for_benchmarks_or_list(args: &[String]) -> bool {
+    own_args(args)
+        .iter()
+        .filter(|arg| arg.starts_with('-'))
+        .any(|arg| {
+            let name = arg.trim_start_matches('-').split('=').next();
+            matches!(name, Some("bench" | "test.bench" | "list" | "test.list"))
+        })
 }
 
 // ============================================================================
@@ -235,7 +506,8 @@ fn parse(output: &str) -> ParseResult<TestResult> {
 ///
 /// Each line is a JSON object with Action, Package, Test (optional),
 /// Output (optional), and Elapsed (optional) fields. We track test
-/// outcomes by (Package, Test) key and collect output for failed tests.
+/// outcomes by (Package, Test) key and collect output for failed tests. A test
+/// that failed one time counts as failed, also if it passes later.
 fn try_parse_ndjson(output: &str) -> Option<TestResult> {
     let mut test_outcomes: HashMap<String, TestOutcome> = HashMap::new();
     let mut test_outputs: HashMap<String, Vec<String>> = HashMap::new();
@@ -267,17 +539,17 @@ fn try_parse_ndjson(output: &str) -> Option<TestResult> {
             let key = format!("{package}::{name}");
 
             match action {
-                "pass" => {
+                "pass" | "fail" | "skip" => {
                     found_any_event = true;
-                    test_outcomes.insert(key, TestOutcome::Pass);
-                }
-                "fail" => {
-                    found_any_event = true;
-                    test_outcomes.insert(key, TestOutcome::Fail);
-                }
-                "skip" => {
-                    found_any_event = true;
-                    test_outcomes.insert(key, TestOutcome::Skip);
+                    let result = match action {
+                        "pass" => TestOutcome::Pass,
+                        "fail" => TestOutcome::Fail,
+                        _ => TestOutcome::Skip,
+                    };
+                    let outcome = test_outcomes.entry(key).or_insert(result);
+                    if *outcome != TestOutcome::Fail {
+                        *outcome = result;
+                    }
                 }
                 "output" => {
                     // Output is bounded by CommandRunner's 64 MiB cap on total
@@ -324,7 +596,7 @@ fn try_parse_ndjson(output: &str) -> Option<TestResult> {
                 lines
                     .iter()
                     .map(|l| l.trim_end().to_string())
-                    .filter(|l| !l.is_empty())
+                    .filter(|l| !l.is_empty() && !RE_NO_CAUSE.is_match(l))
                     .collect::<Vec<_>>()
                     .join("\n")
             })
@@ -470,6 +742,135 @@ fn try_parse_regex(output: &str) -> Option<TestResult> {
 mod tests {
     use super::*;
     use crate::cmd::test_utils::load_fixture;
+
+    // ========================================================================
+    // Events as plain text
+    // ========================================================================
+
+    /// Events of package `p`, one for each `(action, test, output)`.
+    fn events(list: &[(&str, &str, &str)]) -> String {
+        list.iter()
+            .map(|(action, test, output)| {
+                let mut event = serde_json::json!({"Action": action, "Package": "p"});
+                if !test.is_empty() {
+                    event["Test"] = (*test).into();
+                }
+                if !output.is_empty() {
+                    event["Output"] = (*output).into();
+                }
+                format!("{event}\n")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn events_of_a_failed_package_keep_the_text_of_plain_go() {
+        let run = read_events(&events(&[
+            ("output", "TestOk", "=== RUN   TestOk\n"),
+            ("output", "TestOk", "printed by the test\n"),
+            ("output", "TestOk", "    a_test.go:3: only with -v\n"),
+            ("output", "TestOk", "--- PASS: TestOk (0.00s)\n"),
+            ("pass", "TestOk", ""),
+            ("output", "TestBad", "    a_test.go:7: no\n"),
+            ("output", "TestBad", "--- FAIL: TestBad (0.00s)\n"),
+            ("fail", "TestBad", ""),
+            ("output", "", "FAIL\n"),
+            ("output", "", "FAIL\tp\t0.2s\n"),
+            ("fail", "", ""),
+        ]))
+        .unwrap();
+        assert!(run.failed);
+        assert_eq!(
+            run.text,
+            "printed by the test\n    a_test.go:7: no\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\tp\t0.2s\n"
+        );
+        assert_eq!(run.unexplained, "printed by the test\n");
+    }
+
+    /// A test that never ends has no result of its own, so its text is the only
+    /// trace of the cause.
+    #[test]
+    fn events_of_a_test_without_a_result_are_unexplained() {
+        let run = read_events(&events(&[
+            ("output", "TestBad", "--- FAIL: TestBad (0.00s)\n"),
+            ("fail", "TestBad", ""),
+            ("output", "TestSlow", "=== RUN   TestSlow\n"),
+            ("output", "TestSlow", "panic: test timed out after 1s\n"),
+            ("output", "", "FAIL\tp\t1.2s\n"),
+            ("fail", "", ""),
+        ]))
+        .unwrap();
+        assert_eq!(
+            run.unexplained,
+            "=== RUN   TestSlow\npanic: test timed out after 1s\n"
+        );
+    }
+
+    /// The text of each result goes with that result, and a failure stays a failure.
+    #[test]
+    fn events_of_a_test_that_ran_again_keep_the_text_of_each_failure() {
+        let result = |action: &'static str, log: &'static str, end: &'static str| {
+            [
+                ("output", "TestA", "=== RUN   TestA\n"),
+                ("output", "TestA", log),
+                ("output", "TestA", end),
+                (action, "TestA", ""),
+            ]
+        };
+        let failed = result("fail", "    a_test.go:7: no\n", "--- FAIL: TestA (0.00s)\n");
+        let passed = result("pass", "    a_test.go:9: ok\n", "--- PASS: TestA (0.00s)\n");
+        let end = [("output", "", "FAIL\tp\t0.2s\n"), ("fail", "", "")];
+        for results in [[failed, passed], [passed, failed]] {
+            let output = events(&[results.concat(), end.to_vec()].concat());
+            let run = read_events(&output).unwrap();
+            assert_eq!(
+                run.text,
+                "    a_test.go:7: no\n--- FAIL: TestA (0.00s)\nFAIL\tp\t0.2s\n"
+            );
+            let summary = try_parse_ndjson(&output).unwrap().summary;
+            assert_eq!((summary.pass, summary.fail), (0, 1));
+            assert!(!run.has_each_failure_in(&summary));
+        }
+    }
+
+    /// The exit code 1 and the `FAIL` lines come with each failed test. Other lines
+    /// of the package, and an event that skim does not know, can be a cause.
+    #[test]
+    fn events_of_a_package_are_explained_only_if_go_prints_them_for_a_failed_test() {
+        let bad = [
+            ("output", "TestBad", "--- FAIL: TestBad (0.00s)\n"),
+            ("fail", "TestBad", ""),
+        ];
+        for (text, unexplained) in [
+            ("exit status 1\n", ""),
+            ("exit status 66\n", "exit status 66\n"),
+            ("FAIL: no database\n", "FAIL: no database\n"),
+            ("FAIL\tp [build failed]\n", "FAIL\tp [build failed]\n"),
+        ] {
+            let end = [("output", "", text), ("fail", "", "")];
+            let run = read_events(&events(&[bad, end].concat())).unwrap();
+            assert_eq!(run.unexplained, unexplained);
+        }
+        let run = read_events(&events(&[("new-event", "TestBad", "no database\n")])).unwrap();
+        assert!(run.unexplained.contains("no database"));
+    }
+
+    /// Older versions of go print a compiler error as text between the events.
+    #[test]
+    fn events_keep_the_lines_that_are_no_event() {
+        let run = read_events(&format!(
+            "# p\n./a_test.go:6:1: undefined: x\n{}",
+            events(&[("output", "", "FAIL\tp [build failed]\n"), ("fail", "", "")])
+        ))
+        .unwrap();
+        assert!(run.failed);
+        assert_eq!(run.text, run.unexplained);
+        assert_eq!(
+            run.text,
+            "# p\n./a_test.go:6:1: undefined: x\nFAIL\tp [build failed]\n"
+        );
+        assert!(read_events("ok  \tp\t0.1s\n").is_none());
+    }
 
     // ========================================================================
     // Tier 1: NDJSON tests
@@ -873,25 +1274,36 @@ mod tests {
     }
 
     #[test]
-    fn test_build_go_args_injects_json_before_separator() {
-        let args = vec![
-            "./...".to_string(),
-            "--".to_string(),
-            "-run".to_string(),
-            "TestFoo".to_string(),
-        ];
-        let go_args = build_go_args(&args);
-        let json_pos = go_args
-            .iter()
-            .position(|a| a == "-json")
-            .expect("-json must be present");
-        let sep_pos = go_args
-            .iter()
-            .position(|a| a == "--")
-            .expect("-- must be present");
-        assert!(
-            json_pos < sep_pos,
-            "expected -json (pos {json_pos}) before -- (pos {sep_pos}), got: {go_args:?}"
+    fn arguments_after_a_separator_belong_to_the_test_binary() {
+        for separator in ["-args", "--args", "--"] {
+            for flag in ["-json", "-v", "-n=1"] {
+                let args = ["./...", separator, flag, "-args"].map(String::from);
+                assert_eq!(
+                    build_go_args(&args),
+                    ["test", "./...", "-json", separator, flag, "-args"]
+                );
+            }
+            let args = ["-v", separator, "-n=1"].map(String::from);
+            assert_eq!(build_go_args(&args), ["test", "-v", separator, "-n=1"]);
+        }
+    }
+
+    /// Go prints the output of a test before its `--- FAIL` line.
+    #[test]
+    fn the_context_of_a_text_report_keeps_all_but_the_passed_tests() {
+        let text = "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n    \
+                    b_test.go:5: expected 1\n--- FAIL: TestB (0.00s)\nFAIL\n\
+                    ok  \tex.com/a\t0.1s\nFAIL\tex.com/b [build failed]\n";
+        assert_eq!(
+            without_passed_tests(text),
+            "    b_test.go:5: expected 1\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\tex.com/b [build failed]"
         );
+    }
+
+    /// A test can print a line with the start of a go line.
+    #[test]
+    fn the_context_of_a_text_report_keeps_a_printed_line() {
+        let printed = "=== RUN the server: connection refused ===\n--- PASS: 3 of 4 workers";
+        assert_eq!(without_passed_tests(printed), printed);
     }
 }

@@ -65,8 +65,8 @@ pub use transform::utils::{ElidedSide, elision_marker_line, get_comment_prefix};
 /// carve-out, the source-space elision count (ADR-017), and the #511
 /// literal-aware pull-back for free.
 pub use transform::truncate::{
-    TruncationCountSource, simple_last_line_truncate, simple_last_line_truncate_with_start,
-    simple_line_truncate,
+    TruncationCountSource, last_lines_window, simple_last_line_truncate,
+    simple_last_line_truncate_with_start, simple_line_truncate,
 };
 
 /// Return the structural priority of a tree-sitter node kind (1–5).

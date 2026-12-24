@@ -29,17 +29,14 @@ mod common;
 /// `Cargo.toml` also includes an explicit `[workspace]` table that severs any
 /// upward workspace walk cargo might attempt.
 ///
-/// # What this still uniquely proves (four properties)
+/// # What this proves with a real cargo (three properties)
 ///
-/// 1. Real cargo accepts `--message-format=json` injected by `build_cargo_args`
-///    + `inject_flag_before_separator` (`crates/rskim/src/cmd/test/cargo.rs`).
-/// 2. `RE_CARGO_SUMMARY` (tier-2 regex) matches genuine stable-toolchain
+/// 1. `RE_CARGO_SUMMARY` (tier-2 regex) matches genuine stable-toolchain
 ///    libtest summary output (`test result: ok. 1 passed; 0 failed; 0 ignored;
 ///    …`), rendering `pass: 1 fail: 0 skip: 0` on stdout.
-/// 3. Exit-code handling on a real passing `cargo test` (`expected_exit_codes =
-///    &[101]` path) plus the ADR-001 net-savings guard against a real baseline.
-/// 4. `should_read_stdin` declines stdin when args are present so cargo is
-///    actually spawned (no stdin path taken).
+/// 2. A real run that passes exits 0, and the net-savings guard keeps the summary
+///    of its text.
+/// 3. An empty piped stdin is no report, so skim starts cargo.
 #[test]
 fn test_skim_test_cargo_real_cargo_trivial_crate() {
     let dir = common::trivial_cargo_project();

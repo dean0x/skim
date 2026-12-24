@@ -17,7 +17,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -86,7 +86,7 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 ///
 /// SwiftLint `--reporter json` produces an array:
 /// ```json
-/// [{"file": "...", "line": N, "rule_id": "...", "type": "warning", "reason": "..."}]
+/// [{"file": "...", "line": N, "rule_id": "...", "severity": "Warning", "type": "Line Length", "reason": "..."}]
 /// ```
 fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let arr: Vec<serde_json::Value> = serde_json::from_str(stdout.trim()).ok()?;
@@ -98,17 +98,18 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let rule_id = entry
             .get("rule_id")
             .and_then(|v| v.as_str())
-            .unwrap_or("(unknown)");
-        let type_str = entry
-            .get("type")
+            .unwrap_or(UNKNOWN_RULE);
+        let severity_str = entry
+            .get("severity")
+            .or_else(|| entry.get("type"))
             .and_then(|v| v.as_str())
             .unwrap_or("warning");
         let reason = entry.get("reason").and_then(|v| v.as_str()).unwrap_or("");
 
-        let severity = match type_str {
-            "error" => LintSeverity::Error,
-            "warning" => LintSeverity::Warning,
-            _ => LintSeverity::Info,
+        let severity = if severity_str.eq_ignore_ascii_case("error") {
+            LintSeverity::Error
+        } else {
+            LintSeverity::Warning
         };
 
         issues.push(LintIssue {
@@ -120,7 +121,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    Some(group_issues("swiftlint", issues))
+    let reads_all = has_error(&issues);
+    Some(group_report("swiftlint", issues, reads_all))
 }
 
 // ============================================================================
@@ -249,5 +251,12 @@ mod tests {
             &args,
             &["--reporter", "--fix", "--autocorrect"]
         ));
+    }
+
+    #[test]
+    fn the_severity_key_wins_over_the_type_key() {
+        let json = r#"[{"file":"a.swift","line":1,"rule_id":"line_length","severity":"Warning","type":"Line Length","reason":"r"},{"file":"a.swift","line":2,"rule_id":"force_cast","severity":"Error","type":"Force Cast","reason":"r"}]"#;
+        let result = try_parse_json(json).unwrap();
+        assert_eq!((result.errors, result.warnings), (1, 1));
     }
 }

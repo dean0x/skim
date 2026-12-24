@@ -89,13 +89,13 @@ fn test_exit_code_cargo_nextest_fail_via_stdin() {
     // When piped via stdin (no args), `is_nextest` is false because the cargo
     // parser checks args for "nextest". Without the nextest flag, the text
     // falls through to passthrough (no JSON suite events, no `test result:`
-    // regex match). Exit code is 0 from synthetic stdin exit code.
+    // regex match). Piped text has no exit code, so its `FAIL` line decides.
     let fixture = include_str!("fixtures/cmd/test/cargo_nextest_fail.txt");
     skim_cmd()
         .args(["--debug", "cargo", "test"])
         .write_stdin(fixture)
         .assert()
-        .code(0)
+        .code(1)
         .stderr(predicate::str::contains("[skim:notice]"));
 }
 
@@ -141,8 +141,7 @@ fn test_exit_code_vitest_fail_json() {
 fn test_exit_code_vitest_passthrough_garbage() {
     // Vitest passthrough with unparseable stdin and no real process: exit 0.
     //
-    // Fix #3.1: the passthrough path calls resolve_exit_code(0, ExitSource::Stdin).
-    // There is no spawned process to report failure; a passing suite that skim
+    // The text has no line for a failure, and a passing suite that skim
     // merely could not parse must not be reported as failed to downstream CI.
     skim_cmd()
         .args(["vitest", "run"])

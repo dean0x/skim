@@ -971,7 +971,7 @@ fn run_cut_and_omission_match_cold_and_warm_and_read_rung_cache() {
         "--mode",
         "types",
         "--tokens",
-        "180",
+        "140",
         "--jobs",
         "1",
     ];
@@ -990,7 +990,7 @@ fn run_cut_and_omission_match_cold_and_warm_and_read_rung_cache() {
         "--mode",
         "types",
         "--tokens",
-        "180",
+        "140",
         "--jobs",
         "4",
     ];
@@ -1038,7 +1038,7 @@ fn run_cut_with_an_extensionless_shebang_matches_cold_and_warm() {
 #[test]
 fn run_level_cuts_do_not_replace_plain_types_cache_entries() {
     let home = run_budget_home();
-    let cut = read_ok(&home, &["input/*.rs", "--mode", "types", "--tokens", "180"]);
+    let cut = read_ok(&home, &["input/*.rs", "--mode", "types", "--tokens", "140"]);
     assert!(cut.stdout.contains("lines truncated"));
     assert!(cut.stdout.contains("files omitted"));
     let cached = read_ok(&home, &["input/*.rs", "--mode", "types"]);

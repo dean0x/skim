@@ -17,9 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "eslint",
@@ -41,7 +42,8 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 // Static regex patterns compiled once via LazyLock.
 static RE_ESLINT_LINE: LazyLock<Regex> = LazyLock::new(|| {
     // Matches: "  12:7  warning  'x' is defined but never used  no-unused-vars"
-    Regex::new(r"^\s+(\d+):\d+\s+(error|warning)\s+(.+?)\s{2,}(\S+)\s*$").unwrap()
+    // A parse error has no rule: "  1:9  error  Parsing error: Unexpected token ;"
+    Regex::new(r"^\s+(\d+):\d+\s+(error|warning)\s+(.+?)(?:\s{2,}(\S+))?\s*$").unwrap()
 });
 
 /// AD-LINT-21 (2026-04-15) — Path-aware regex patterns: `.+` replaces `[^\s]+` so that
@@ -50,6 +52,32 @@ static RE_ESLINT_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// over-matching of lines with trailing whitespace (mirrors `RE_PRETTIER_WARN`).
 static RE_ESLINT_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(/.+\S|[A-Z]:\\.+\S)$").unwrap());
+
+/// The totals of the default formatter: `✖ 5 problems (2 errors, 3 warnings)`.
+static RE_ESLINT_TOTALS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^✖ \d+ problems? \((\d+) errors?, \d+ warnings?\)$").unwrap());
+
+/// The hint of the default formatter about `--fix`.
+static RE_ESLINT_FIX_HINT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*\d+ errors? and \d+ warnings? potentially fixable with the `--fix` option\.$")
+        .unwrap()
+});
+
+/// The fields of a file in the JSON report.
+pub(super) const FILE_FIELDS: &[&str] = &[
+    "filePath",
+    "messages",
+    "suppressedMessages",
+    "errorCount",
+    "fatalErrorCount",
+    "warningCount",
+    "fixableErrorCount",
+    "fixableWarningCount",
+    "source",
+    "output",
+    "usedDeprecatedRules",
+    "stats",
+];
 
 /// Run `skim eslint [args...]`.
 pub(crate) fn run(
@@ -120,13 +148,12 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             let rule_id = msg
                 .get("ruleId")
                 .and_then(|v| v.as_str())
-                .unwrap_or("(unknown)");
+                .unwrap_or(UNKNOWN_RULE);
             let Some(message) = msg.get("message").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let Some(line) = msg.get("line").and_then(|v| v.as_u64()) else {
-                continue;
-            };
+            // A message about the whole file (an ignored file) has no line.
+            let line = msg.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
 
             issues.push(LintIssue {
                 file: file_path.to_string(),
@@ -138,7 +165,22 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         }
     }
 
-    Some(group_issues("eslint", issues))
+    // ESLint counts the errors of each file too.
+    let error_count: u64 = arr
+        .iter()
+        .filter_map(|file| file.get("errorCount")?.as_u64())
+        .sum();
+    let reads_all = arr.iter().all(|file| knows_fields(file, FILE_FIELDS))
+        && error_count > 0
+        && error_count == count_errors(&issues);
+    Some(group_report("eslint", issues, reads_all))
+}
+
+fn count_errors(issues: &[LintIssue]) -> u64 {
+    let errors = issues
+        .iter()
+        .filter(|issue| issue.severity == LintSeverity::Error);
+    errors.count() as u64
 }
 
 // ============================================================================
@@ -155,6 +197,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
 fn try_parse_regex(text: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
     let mut current_file = String::new();
+    let mut total_errors = 0;
+    let mut knows_each_line = true;
 
     for line in text.lines() {
         // Try to match a file path line
@@ -172,7 +216,7 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
                 _ => LintSeverity::Info,
             };
             let message = caps[3].to_string();
-            let rule = caps[4].to_string();
+            let rule = caps.get(4).map_or(UNKNOWN_RULE, |m| m.as_str()).to_string();
 
             issues.push(LintIssue {
                 file: current_file.clone(),
@@ -181,6 +225,10 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
                 message,
                 severity,
             });
+        } else if let Some(caps) = RE_ESLINT_TOTALS.captures(line) {
+            total_errors = caps[1].parse().unwrap_or(0);
+        } else {
+            knows_each_line &= line.trim().is_empty() || RE_ESLINT_FIX_HINT.is_match(line);
         }
     }
 
@@ -188,7 +236,8 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
         return None;
     }
 
-    Some(group_issues("eslint", issues))
+    let reads_all = knows_each_line && total_errors > 0 && total_errors == count_errors(&issues);
+    Some(group_report("eslint", issues, reads_all))
 }
 
 // ============================================================================
@@ -295,5 +344,22 @@ mod tests {
             all_locs.iter().any(|l| l.contains("auth handler.ts")),
             "Expected location to contain 'auth handler.ts', got: {all_locs:?}"
         );
+    }
+
+    #[test]
+    fn a_parse_error_without_a_rule_counts() {
+        // Recorded from eslint 8.57.1.
+        let text = "\n/a/c.js\n  1:9  error  Parsing error: Unexpected token ;\n\n/a/d.js\n  1:1  error  Unexpected var, use let or const instead  no-var\n";
+        let result = try_parse_regex(text).unwrap();
+        assert_eq!(result.errors, 2);
+        assert!(result.as_ref().contains("/a/c.js:1"));
+        assert!(result.as_ref().contains("no-var"));
+    }
+
+    #[test]
+    fn a_message_without_a_line_counts() {
+        let json =
+            r#"[{"filePath":"/a/x.js","messages":[{"severity":1,"message":"File ignored"}]}]"#;
+        assert_eq!(try_parse_json(json).unwrap().warnings, 1);
     }
 }

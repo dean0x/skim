@@ -1,0 +1,11 @@
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+__________________________________ test_login __________________________________
+test_a.py:3: in test_login
+    assert False
+E   assert False
+----------------------------- Captured stdout call -----------------------------
+===== server log: connection refused by db:5432 =====
+=========================== short test summary info ============================
+FAILED test_a.py::test_login - assert False
+1 failed, 1 passed in 0.01s

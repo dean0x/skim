@@ -1,0 +1,14 @@
+=== RUN   TestBad
+    a_test.go:7: want 1, got 2
+--- FAIL: TestBad (0.00s)
+=== RUN   TestFlaky
+    a_test.go:12: connection refused
+--- FAIL: TestFlaky (0.00s)
+=== RUN   TestBad
+    a_test.go:7: want 1, got 2
+--- FAIL: TestBad (0.00s)
+=== RUN   TestFlaky
+--- PASS: TestFlaky (0.00s)
+FAIL
+FAIL	example.com/p	0.192s
+FAIL

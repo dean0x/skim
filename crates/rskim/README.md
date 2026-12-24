@@ -124,6 +124,7 @@ Skim starts at `--mode` if set, else structure.
 When skim steps down to signatures and types also fits, it serves the view that keeps more declarations. A typed `--mode=signatures` is not changed.
 If the run is too large, skim tries smaller views, then cuts whole lines with exact counts.
 It can omit trailing files and count them on the last stdout line.
+With `--last-lines`, a cut keeps the end of each file, and skim omits trailing files first.
 A changed run gets one stderr notice.
 
 For a tiny multi-file budget, only the omitted-files line prints.

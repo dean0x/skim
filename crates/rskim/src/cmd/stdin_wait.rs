@@ -1,6 +1,11 @@
-//! Bound only the first-byte wait on stdin for read-only query routes.
+//! Bound the wait for the first byte on stdin.
+//!
+//! A read-only query waits this long on a pipe or a socket. Every other route
+//! that reads stdin waits this long on a socket only: some hosts start skim with
+//! an open socket that never sends data or closes. A shell pipe is not a socket,
+//! and its first byte can come minutes later (`cargo test | skim cargo test`).
 
-use crate::runner::ChildStdin;
+use std::process::Stdio;
 
 /// Select the filter policy only when the existing argument and terminal rules allow it.
 #[derive(Clone, Copy)]
@@ -20,34 +25,38 @@ impl StdinRead {
     }
 }
 
-/// A resolved filter decision. A silent query must not pass its stdin to the child.
+/// A resolved filter decision.
 #[derive(Clone, Copy)]
 pub(crate) enum ResolvedStdin {
     ToEof,
-    Spawn(ChildStdin),
+    Spawn,
 }
 
 impl ResolvedStdin {
     pub(crate) fn reads_stdin(self) -> bool {
         matches!(self, Self::ToEof)
     }
-
-    pub(crate) fn child_stdin(self) -> ChildStdin {
-        match self {
-            Self::ToEof => ChildStdin::Inherit,
-            Self::Spawn(stdin) => stdin,
-        }
-    }
 }
 
 impl From<StdinRead> for ResolvedStdin {
     fn from(policy: StdinRead) -> Self {
         match policy {
-            StdinRead::No => Self::Spawn(ChildStdin::Inherit),
             StdinRead::ToEof => Self::ToEof,
             StdinRead::IfReady if ready() => Self::ToEof,
-            StdinRead::IfReady => Self::Spawn(ChildStdin::Null),
+            StdinRead::No | StdinRead::IfReady => Self::Spawn,
         }
+    }
+}
+
+/// The stdin for a tool that skim starts.
+///
+/// After a silent window the tool must not get the open stdin, because it could
+/// wait on it, or read data that comes late. Without a window, stdin is inherited.
+pub(crate) fn child_stdin() -> Stdio {
+    if window_was_silent() {
+        Stdio::null()
+    } else {
+        Stdio::inherit()
     }
 }
 
@@ -56,12 +65,24 @@ fn ready() -> bool {
     true
 }
 
+#[cfg(not(unix))]
+fn window_was_silent() -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+pub(super) fn is_silent_socket() -> bool {
+    false
+}
+
 #[cfg(unix)]
-use unix::ready;
+pub(super) use unix::is_silent_socket;
+#[cfg(unix)]
+use unix::{ready, window_was_silent};
 
 #[cfg(unix)]
 mod unix {
-    use std::fs::File;
+    use std::fs::{File, FileType};
     use std::io;
     use std::os::fd::{AsFd as _, AsRawFd as _};
     use std::os::unix::fs::FileTypeExt as _;
@@ -91,15 +112,26 @@ mod unix {
         *cache.get_or_init(probe)
     }
 
+    /// Whether stdin is a socket that sent nothing in the window.
+    pub(in crate::cmd) fn is_silent_socket() -> bool {
+        stdin_file().is_some_and(|(_, kind)| kind.is_socket()) && !ready()
+    }
+
+    /// Whether a window ran and nothing came. This never waits.
+    pub(super) fn window_was_silent() -> bool {
+        READINESS.get() == Some(&false)
+    }
+
+    fn stdin_file() -> Option<(File, FileType)> {
+        let stdin = File::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
+        let kind = stdin.metadata().ok()?.file_type();
+        Some((stdin, kind))
+    }
+
     fn probe_stdin() -> bool {
-        let Ok(fd) = io::stdin().as_fd().try_clone_to_owned() else {
+        let Some((stdin, kind)) = stdin_file() else {
             return true;
         };
-        let stdin = File::from(fd);
-        let Ok(metadata) = stdin.metadata() else {
-            return true;
-        };
-        let kind = metadata.file_type();
         if !(kind.is_fifo() || kind.is_socket()) {
             return true;
         }
