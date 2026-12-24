@@ -16,7 +16,7 @@ use crate::cmd::stream_pump::{
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::output::fidelity::{Completeness, RemedyCtx, remedy_for};
-use crate::runner::{ChildStdin, CommandOutput, CommandRunner, Launch};
+use crate::runner::{CommandOutput, CommandRunner, Launch};
 
 // ============================================================================
 // Net-savings guard (#317 / Cluster C)
@@ -1142,10 +1142,7 @@ fn obtain_output(
     };
     let runner = CommandRunner::new();
     let argv = launch.argv_refs();
-    let output = match stdin.child_stdin() {
-        ChildStdin::Inherit => runner.run_with_env(&launch.spawn, &argv, env_overrides),
-        ChildStdin::Null => runner.run_with_null_stdin(&launch.spawn, &argv, env_overrides),
-    };
+    let output = runner.run_with_env(&launch.spawn, &argv, env_overrides);
     match output {
         Ok(out) => {
             let source = ExitSource::Process(out.exit_code);
@@ -1307,7 +1304,6 @@ pub(crate) fn stream_passthrough_raw(
     args: &[String],
     env_overrides: &[(&str, &str)],
     install_hint: &str,
-    stdin: ChildStdin,
 ) -> anyhow::Result<ExitCode> {
     let launch = match Launch::resolve(program, args) {
         Ok(launch) => launch,
@@ -1319,7 +1315,6 @@ pub(crate) fn stream_passthrough_raw(
             program: &launch.spawn,
             args: &launch.argv,
             env_overrides,
-            stdin,
         },
         &mut sink,
     )?;
@@ -1629,13 +1624,7 @@ where
             }
             return Ok(ExitCode::SUCCESS);
         }
-        return stream_passthrough_raw(
-            program,
-            args,
-            env_overrides,
-            install_hint,
-            stdin.child_stdin(),
-        );
+        return stream_passthrough_raw(program, args, env_overrides, install_hint);
     }
 
     let hatch_open = !never_passthrough && !passthrough;

@@ -254,9 +254,7 @@ pub(super) fn run_passthrough_tool(
     });
 
     match sink {
-        PassthroughSink::Streamed => {
-            passthrough_stream::run_passthrough_streamed(&spec, args, ctx, stdin.child_stdin())
-        }
+        PassthroughSink::Streamed => passthrough_stream::run_passthrough_streamed(&spec, args, ctx),
         PassthroughSink::Buffered => {
             let route = match spec.stdin {
                 StdinRead::IfReady => ToolRoute::Query(stdin),

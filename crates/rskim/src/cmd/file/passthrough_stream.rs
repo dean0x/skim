@@ -29,7 +29,7 @@ use crate::cmd::execution::{
 use crate::cmd::stream_pump::{
     PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail,
 };
-use crate::runner::{ChildStdin, Launch};
+use crate::runner::Launch;
 
 /// Run a pure-passthrough file tool, streaming its stdout to skim's stdout.
 ///
@@ -69,7 +69,6 @@ pub(super) fn run_passthrough_streamed(
     spec: &PassthroughSpec<'_>,
     args: &[String],
     ctx: &RunContext,
-    stdin: ChildStdin,
 ) -> anyhow::Result<ExitCode> {
     let launch = match Launch::resolve(spec.program, args) {
         Ok(launch) => launch,
@@ -88,7 +87,6 @@ pub(super) fn run_passthrough_streamed(
             program: &launch.spawn,
             args: &launch.argv,
             env_overrides: &[],
-            stdin,
         },
         &mut sink,
     )?;

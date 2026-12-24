@@ -450,6 +450,7 @@ pub(super) fn run_streamed_spawned(
     }
     let child_proc = match Command::new(cmd)
         .args(args)
+        .stdin(crate::cmd::stdin_wait::child_stdin())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

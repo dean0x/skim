@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 
 use super::execution::{is_broken_pipe, pipe_closed_exit};
 use super::stream_pump::{PUMP_BUF_BYTES, StreamOutcome, StreamSpec, stream_child, write_tail};
-use crate::runner::{ChildStdin, Launch, NpxTool, VIA_NPX_FLAG};
+use crate::runner::{Launch, NpxTool, VIA_NPX_FLAG};
 
 #[cfg(feature = "proxy")]
 use super::proxy;
@@ -544,7 +544,6 @@ pub(crate) fn run_raw_passthrough(
             program,
             args,
             env_overrides: env,
-            stdin: ChildStdin::Inherit,
         },
         &mut sink,
     )?;
@@ -1299,7 +1298,6 @@ fn dispatch_inner(
             passthrough_args,
             &[],
             PASSTHROUGH_INSTALL_HINT,
-            ChildStdin::Inherit,
         );
     }
 
