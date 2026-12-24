@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::run_parsed_command;
+use super::{BuildParser, run_parsed_command};
 use crate::cmd::{combine_output, inject_flag_before_separator, user_has_flag};
 use crate::output::ParseResult;
 use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
@@ -105,7 +105,7 @@ pub(crate) fn run_fmt(
         "install Rust from https://rustup.rs",
         show_stats,
         rec,
-        parse_fmt,
+        BuildParser::of(parse_fmt),
     )
 }
 
@@ -134,8 +134,10 @@ fn run_with_json_format(
     let mut full_args = vec![subcmd.to_string()];
     full_args.extend_from_slice(args);
 
+    let mut parser = BuildParser::of(parse);
     if !user_has_flag(&full_args, &["--message-format"]) {
         inject_flag_before_separator(&mut full_args, "--message-format=json");
+        parser.plain = Some(plain_output);
     }
 
     run_parsed_command(
@@ -145,8 +147,33 @@ fn run_with_json_format(
         "install Rust from https://rustup.rs",
         show_stats,
         rec,
-        parse,
+        parser,
     )
+}
+
+/// The output of cargo without the JSON that skim asked for: the text of each
+/// compiler message goes to stderr, where cargo prints it, in front of the other
+/// lines of cargo.
+///
+/// Only an event that holds no text for the reader goes away. A line that is not
+/// JSON, an event of an unknown kind and a message without its text stay on stdout.
+fn plain_output(output: &CommandOutput) -> CommandOutput {
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    for line in output.stdout.split_inclusive('\n') {
+        let event = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
+        let rendered = event.pointer("/message/rendered").and_then(|v| v.as_str());
+        match (event.get("reason").and_then(|v| v.as_str()), rendered) {
+            (Some("compiler-message"), Some(text)) => stderr.push_str(text),
+            (Some("compiler-artifact" | "build-script-executed" | "build-finished"), _) => {}
+            _ => stdout.push_str(line),
+        }
+    }
+    stderr.push_str(&output.stderr);
+    CommandOutput {
+        stdout,
+        stderr,
+        ..*output
+    }
 }
 
 // ============================================================================

@@ -952,8 +952,25 @@ const HANDLER_CONSUMED_TOKENS: &[(&str, &str)] = &[("cypress", "run"), ("playwri
 /// [`super::should_read_stdin`] is the single authoritative predicate; the only
 /// thing this wrapper adds is normalising argv to the slice the HANDLER sees
 /// (see [`handler_visible_args`]).
+///
+/// The build tools have no filter role: `cmd/build` always starts the tool.
 fn handler_reads_stdin(subcommand: &str, args: &[String]) -> bool {
-    super::should_read_stdin(handler_visible_args(subcommand, args))
+    !is_build_tool(subcommand, args)
+        && super::should_read_stdin(handler_visible_args(subcommand, args))
+}
+
+/// Whether the command goes to `cmd/build`.
+fn is_build_tool(subcommand: &str, args: &[String]) -> bool {
+    match subcommand {
+        "gradle" | "gradlew" | "make" | "mvn" | "mvnw" | "tsc" => true,
+        "cargo" => args.first().is_some_and(|sub| {
+            matches!(
+                sub.as_str(),
+                "build" | "b" | "check" | "c" | "fmt" | "clippy"
+            )
+        }),
+        _ => false,
+    }
 }
 
 /// The argv slice the category handler will actually receive.

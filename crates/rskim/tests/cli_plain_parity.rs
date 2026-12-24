@@ -78,9 +78,27 @@ impl Tools {
         Run::from(common::run_bounded(cmd))
     }
 
-    fn skim(&self, argv: &[&str]) -> Run {
+    fn skim_env(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
         let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
-        cmd.args(argv).env("PATH", common::stub_path(self.0.path()));
+        cmd.args(argv)
+            .env("PATH", common::stub_path(self.0.path()))
+            .envs(envs.iter().copied());
+        Run::from(common::run_bounded(cmd))
+    }
+
+    fn skim(&self, argv: &[&str]) -> Run {
+        self.skim_env(argv, &[])
+    }
+
+    /// skim as the tool itself, through a PATH wrapper.
+    fn wrapper(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+        let links = TempDir::new().unwrap();
+        let link = links.path().join(argv[0]);
+        std::os::unix::fs::symlink(common::skim_bin(), &link).unwrap();
+        let mut cmd = common::skim_sandboxed_std(self.0.path(), &link);
+        cmd.args(&argv[1..])
+            .env("PATH", common::stub_path(self.0.path()))
+            .envs(envs.iter().copied());
         Run::from(common::run_bounded(cmd))
     }
 }
@@ -199,8 +217,99 @@ fn cargo_test_without_warnings_prints_no_notice() {
 }
 
 // ============================================================================
-// cargo check
+// cargo build, check, clippy
 // ============================================================================
+
+const TINY_WARNING: &str = "{\"reason\":\"compiler-message\",\"message\":{\"rendered\":\"warning: tiny\\n\\n\",\
+    \"level\":\"warning\",\"message\":\"tiny\",\"code\":null,\"spans\":[],\"children\":[]}}\n\
+    {\"reason\":\"build-finished\",\"success\":true}\n";
+
+#[test]
+fn cargo_check_shows_plain_text_when_the_summary_is_longer() {
+    let tools = Tools::new();
+    let done = "    Finished in 0.1s\n";
+    let plain = format!("warning: tiny\n\n{done}");
+    tools.stub("cargo", CARGO_JSON, (TINY_WARNING, done), ("", &plain), 0);
+
+    let run = tools.skim(&["cargo", "check"]);
+
+    assert_eq!(run.code, Some(0));
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, plain);
+}
+
+/// A failed run whose summary is not complete: the text of cargo, and each line
+/// that is not an event of cargo.
+#[test]
+fn a_failed_cargo_build_shows_no_json_events() {
+    let tools = Tools::new();
+    let unknown = "{\"reason\":\"new-event\",\"why\":\"disk full\"}\n";
+    let json = format!("a line of a tool\n{unknown}{TINY_WARNING}");
+    let error = "error: could not compile `demo` (lib)\n";
+    tools.stub("cargo", CARGO_JSON, (&json, error), ("", error), 101);
+
+    let run = tools.skim(&["cargo", "build"]);
+
+    assert_eq!(run.code, Some(101));
+    assert_eq!(run.stdout, format!("a line of a tool\n{unknown}"));
+    assert_eq!(run.stderr, format!("warning: tiny\n\n{error}"));
+}
+
+#[test]
+fn passthrough_reaches_the_build_tools_without_a_terminal() {
+    let tools = Tools::new();
+    let warnings = read("cargo_warnings.stderr");
+    tools.stub("cargo", CARGO_JSON, ("{}\n", ""), ("", &warnings), 0);
+    let make = ("cc -c a.c\n", "a.c:1:1: warning: x\n");
+    tools.stub("make", "never", ("", ""), make, 2);
+    let on = [("SKIM_PASSTHROUGH", "1")];
+
+    for argv in [&["cargo", "check"][..], &["cargo", "b"], &["make"]] {
+        let plain = tools.plain(argv);
+        for (surface, run) in [
+            ("explicit", tools.skim_env(argv, &on)),
+            ("wrapper", tools.wrapper(argv, &on)),
+        ] {
+            assert_eq!(run.stdout, plain.stdout, "{surface} {argv:?}");
+            assert_eq!(run.stderr, plain.stderr, "{surface} {argv:?}");
+            assert_eq!(run.code, plain.code, "{surface} {argv:?}");
+        }
+    }
+}
+
+#[test]
+fn build_notice_names_the_way_that_works() {
+    let tools = Tools::new();
+    let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
+    tools.stub("cargo", CARGO_JSON, (&json, ""), ("", &plain), 0);
+
+    let run = tools.skim(&["cargo", "check"]);
+
+    assert!(run.stdout.contains("warnings: 2"), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("2 diagnostics summarised")
+            && run.stderr.contains("SKIM_PASSTHROUGH=1 for full output"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("directly"), "{}", run.stderr);
+    assert_not_longer(&run, &tools.plain(&["cargo", "check"]));
+}
+
+/// A warning of cargo itself is on stderr, and no summary has it.
+#[test]
+fn a_good_cargo_build_counts_the_warnings_of_cargo_that_it_hides() {
+    let tools = Tools::new();
+    let finished = "{\"reason\":\"build-finished\",\"success\":true}\n";
+    let progress = "   Compiling demo v0.1.0 (/tmp/demo)\n".repeat(20);
+    let err = format!("warning: unused manifest key: package.nme\n{progress}");
+    tools.stub("cargo", CARGO_JSON, (finished, &err), ("", &err), 0);
+
+    let run = tools.skim(&["cargo", "build"]);
+
+    assert_eq!(run.stdout, "OK warnings: 0 errors: 0\n");
+    assert_eq!(run.stderr, not_shown("cargo", "1 warning"));
+}
 
 #[test]
 fn cargo_check_keeps_the_format_that_the_caller_asked_for() {

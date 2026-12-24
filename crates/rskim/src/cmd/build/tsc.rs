@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::run_parsed_command;
+use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
 use crate::output::canonical::{BuildResult, ReportsFailure};
 use crate::runner::CommandOutput;
@@ -38,7 +38,7 @@ pub(crate) fn run(
         "npm install -g typescript",
         show_stats,
         rec,
-        parse_tsc,
+        BuildParser::of(parse_tsc),
     )
 }
 
