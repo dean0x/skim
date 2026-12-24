@@ -453,6 +453,82 @@ fn a_verbose_run_that_passes_shows_the_coverage_of_each_package() {
     }
 }
 
+/// A `TestMain` can print a line like the one of go. With a package argument, go hides what
+/// a passed package prints, and its coverage is in the `ok` line.
+#[cfg(unix)]
+#[test]
+fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
+    let (mut events, mut text, mut verbose) = (String::new(), String::new(), String::new());
+    let printed = "coverage: 1.0% of statements";
+    let hidden = format!("{printed} in \u{1b}]0;title\u{7}");
+    for package in (0..6).map(|i| format!("ex.com/a{i}")) {
+        let ok = format!("ok  \t{package}\t0.150s");
+        let lines = [printed, "PASS", printed, &hidden, &ok];
+        events += &passed_package(&package, &[("TestAdd", "pass")], &lines);
+        text += &format!("{ok}\n");
+        verbose += &format!("--- PASS: TestAdd (0.00s)\n{}\n", lines.join("\n"));
+    }
+    for args in [
+        &["./..."][..],
+        &["."],
+        &["-cover=false", "./a"],
+        &["-run", "TestAdd", "./a"],
+        &["./a", "-run=TestAdd", "-count", "1"],
+        &["-race", "./a", "-args", "x"],
+        &["-v", "./..."],
+        // skim does not know if this flag takes a value.
+        &["-v", "-unknown", "./..."],
+    ] {
+        let text = if args[0] == "-v" { &verbose } else { &text };
+        let run = run_fake_go(args, &events, text, "", 0);
+        let counts = "pass: 6 fail: 0 skip: 0 ";
+        assert!(run.stdout.starts_with(counts), "{args:?}: {}", run.stdout);
+        assert_eq!(run.stdout.lines().count(), 1, "{args:?}: {}", run.stdout);
+        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    }
+
+    // One package: the text of go is as short as the counts.
+    let one = passed_package(
+        "ex.com/a",
+        &[],
+        &["PASS", printed, "ok  \tex.com/a\t0.150s"],
+    );
+    let run = run_fake_go(&["."], &one, "", "", 0);
+    assert_eq!(run.stdout, "ok  \tex.com/a\t0.150s\n");
+}
+
+/// Without a package argument, go prints the coverage after `PASS`. The value of a flag and
+/// an argument of the test binary are no packages.
+#[cfg(unix)]
+#[test]
+fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
+    let ok = "ok  \tex.com/a\t0.150s";
+    let (coverage, other) = (
+        "coverage: 25.0% of statements",
+        "coverage: 1.0% of statements",
+    );
+    let lines = [other, "PASS", coverage, other, "teardown", ok];
+    let events = passed_package("ex.com/a", &[("TestAdd", "pass")], &lines);
+    let verbose = format!("--- PASS: TestAdd (0.00s)\n{}\n", lines.join("\n"));
+    for args in [
+        &["-cover"][..],
+        &["-cover", "-run", "TestAdd"],
+        &["-coverprofile", "c.out", "-count", "1"],
+        &["--coverprofile", "c.out", "-test.run", "TestAdd"],
+        &["-cover", "-args", "./x"],
+        &["-v", "-cover", "-timeout", "30s"],
+    ] {
+        let run = run_fake_go(args, &events, &verbose, "", 0);
+        let expected = if args[0] == "-v" {
+            format!("pass: 1 fail: 0 skip: 0 150ms\nex.com/a\t{coverage}\n")
+        } else {
+            format!("{coverage}\n{ok}\n")
+        };
+        assert_eq!(run.stdout, expected, "{args:?}");
+        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    }
+}
+
 /// The text of a failed run has the coverage lines of go. The view of a longer run does
 /// not have them, also not without the name of the package, and its hint says so.
 #[cfg(unix)]

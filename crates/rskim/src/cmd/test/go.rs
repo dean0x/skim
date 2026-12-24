@@ -16,8 +16,8 @@ use crate::cmd::execution::{
     hidden_warnings_notice, pipe_closed_exit, raw_unless_failure_is_shown, stream_passthrough_raw,
     write_to_stderr,
 };
-use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::{ParseResult, escape_text};
 use crate::runner::{CommandOutput, CommandRunner};
 
 use super::shared::{self, TestKind, View, piped_text_failed, try_read_stdin};
@@ -71,7 +71,8 @@ pub(crate) fn run(
     let spawned = matches!(exit_source, ExitSource::Process(_));
     emit_signal_notice_if_due(true, "go", exit_source);
 
-    let events = read_events(&text);
+    let in_folder = !names_a_package(args);
+    let events = read_events(&text, in_folder);
     // What the reader gets in place of a summary. The events are a format that
     // skim asked for, so they go out as the text of plain `go test`.
     let raw: &str = match &events {
@@ -105,10 +106,13 @@ pub(crate) fn run(
     // A package that does not compile has no test, so the counts alone read as
     // a success.
     let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
-    let coverage = if failed {
-        String::new()
-    } else {
-        coverage_lines(events.as_ref().map_or(text.as_str(), |run| &run.text))
+    let coverage = match &events {
+        _ if failed => String::new(),
+        Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),
+        None => {
+            let own = coverage_of_folder(text.lines()).filter(|_| in_folder);
+            coverage_lines(&text, own)
+        }
     };
     result = result.map(|report| report.with_lines(&coverage));
 
@@ -186,34 +190,50 @@ fn without_passed_tests(text: &str) -> String {
 }
 
 /// A coverage that go prints: alone in its line, or in the last line of a package that
-/// passed or has no test. Group 1 is that package.
+/// passed or has no test. Group 1 is that package. After ` in ` go prints the patterns of
+/// `-coverpkg`, with a comma between two of them.
 static RE_COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:(?:ok  )?\t(\S+)\t.*\t)?",
         r"(coverage: (?:[\d.]+% of statements|\[no statements\])",
-        r"(?: in .*?)?(?: \[no tests to run\])?)\s*$",
+        r"(?: in [^\s\p{Cc}]+(?:, [^\s\p{Cc}]+)*)?(?: \[no tests to run\])?)\s*$",
     ))
     .expect("valid regex")
 });
 
+/// The line with only the coverage. Without a package argument, go prints it after `PASS`,
+/// and the `ok` line has no coverage. A test can print such a line at another place.
+fn coverage_of_folder<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut after_pass = false;
+    lines
+        .filter(|line| {
+            let is_next = std::mem::replace(&mut after_pass, line.trim_end().ends_with("PASS"));
+            let found = RE_COVERAGE.captures(line).filter(|_| is_next);
+            found.is_some_and(|found| found.get(1).is_none())
+        })
+        .last()
+}
+
 /// The coverage of each package of a run that passed, one line for each package.
-fn coverage_lines(text: &str) -> String {
-    let mut lines = Vec::new();
-    // Without a package argument, only the line before the `ok` line has the coverage.
-    let mut alone = None;
-    for line in text.lines() {
-        if let Some(found) = RE_COVERAGE.captures(line) {
-            let coverage = found.get(2).map_or("", |coverage| coverage.as_str());
-            alone = found.get(1).is_none().then_some(coverage);
-            if let Some(package) = found.get(1) {
-                lines.push(format!("{}\t{coverage}", package.as_str()));
-            }
-        } else if let Some(coverage) = alone.take()
-            && let Some(package) = line.strip_prefix("ok  \t")
-        {
-            let package = package.split('\t').next().unwrap_or_default();
-            lines.push(format!("{package}\t{coverage}"));
-        }
+/// `of_folder` is the coverage from [`coverage_of_folder`]: go prints that form only in a
+/// run of one package.
+fn coverage_lines(text: &str, of_folder: Option<&str>) -> String {
+    let line = |package: &str, coverage: &str| {
+        let (package, coverage) = (escape_text(package), escape_text(coverage.trim_end()));
+        format!("{package}\t{coverage}")
+    };
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter_map(|text| RE_COVERAGE.captures(text))
+        .filter_map(|found| Some(line(found.get(1)?.as_str(), found.get(2)?.as_str())))
+        .collect();
+    let mut passed = text
+        .lines()
+        .filter_map(|text| text.strip_prefix("ok  \t")?.split('\t').next());
+    if let (Some(coverage), Some(package), None) = (of_folder, passed.next(), passed.next())
+        && lines.is_empty()
+    {
+        lines.push(line(package, coverage));
     }
     lines.join("\n")
 }
@@ -262,6 +282,8 @@ struct EventRun {
     /// Whether a test has more than one result (`-count=2`). An entry of the summary
     /// has a place for one result.
     reran: bool,
+    /// The line from [`coverage_of_folder`].
+    folder_coverage: Option<String>,
 }
 
 impl EventRun {
@@ -294,19 +316,21 @@ static LOG_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s{4,}\S+\.go:\d+: ").expect("valid regex"));
 
 impl PackageRun {
-    /// Add the text of a package that passed: its last line, and its coverage if that
-    /// line does not have it.
-    fn passed(&self, run: &mut EventRun) {
-        let mut coverage = "";
+    /// Add the text of a package that passed: its last line, and in a run without a package
+    /// argument the coverage before it.
+    fn passed(&self, run: &mut EventRun, in_folder: bool) {
+        if in_folder {
+            let own = self.output.iter().filter(|(test, _)| test.is_none());
+            let coverage = coverage_of_folder(own.map(|(_, text)| text.as_str()));
+            run.text.push_str(coverage.unwrap_or_default());
+            run.folder_coverage = coverage.map(String::from);
+        }
         for (test, text) in &self.output {
             let found = RE_COVERAGE.captures(text).filter(|_| test.is_none());
-            let has_coverage = found.as_ref().is_some_and(|found| found.get(1).is_some());
-            if has_coverage {
-                run.text.push_str(text);
-            } else if found.is_some() {
-                coverage = text;
-            } else if text.starts_with("ok  \t") || text.starts_with("?   \t") {
-                run.text.push_str(coverage);
+            if found.is_some_and(|found| found.get(1).is_some())
+                || text.starts_with("ok  \t")
+                || text.starts_with("?   \t")
+            {
                 run.text.push_str(text);
             }
         }
@@ -348,8 +372,8 @@ impl PackageRun {
 ///
 /// Events of packages that run at the same time are mixed, and plain `go test`
 /// prints one package at a time. So the text of a package goes out at its last
-/// event.
-fn read_events(output: &str) -> Option<EventRun> {
+/// event. `in_folder` says that the command has no package argument.
+fn read_events(output: &str, in_folder: bool) -> Option<EventRun> {
     let mut run = EventRun::default();
     let mut found = false;
     let mut open: BTreeMap<String, PackageRun> = BTreeMap::new();
@@ -384,7 +408,7 @@ fn read_events(output: &str) -> Option<EventRun> {
             }
             ("pass" | "skip", None) => {
                 if let Some(package) = open.remove(&event.package) {
-                    package.passed(&mut run);
+                    package.passed(&mut run, in_folder);
                 }
             }
             ("fail", None) => {
@@ -413,6 +437,70 @@ fn read_events(output: &str) -> Option<EventRun> {
 fn own_args(user_args: &[String]) -> &[String] {
     let mut parts = user_args.split(|arg| matches!(arg.as_str(), "-args" | "--args" | "--"));
     parts.next().unwrap_or_default()
+}
+
+/// The flags of `go test` that take a value. [`asks_for_benchmarks_or_list`] knows the
+/// two others.
+const VALUE_FLAGS: &[&str] = &[
+    "C",
+    "asmflags",
+    "benchtime",
+    "blockprofile",
+    "blockprofilerate",
+    "buildmode",
+    "compiler",
+    "count",
+    "covermode",
+    "coverpkg",
+    "coverprofile",
+    "cpu",
+    "cpuprofile",
+    "exec",
+    "fuzz",
+    "fuzzminimizetime",
+    "fuzztime",
+    "gccgoflags",
+    "gcflags",
+    "installsuffix",
+    "ldflags",
+    "memprofile",
+    "memprofilerate",
+    "mod",
+    "modfile",
+    "mutexprofile",
+    "mutexprofilefraction",
+    "o",
+    "outputdir",
+    "overlay",
+    "p",
+    "parallel",
+    "pgo",
+    "pkgdir",
+    "run",
+    "shuffle",
+    "skip",
+    "tags",
+    "timeout",
+    "toolexec",
+    "trace",
+    "vet",
+];
+
+/// Whether the command names a package. Then the coverage is in the `ok` line of go.
+///
+/// A word after a flag that skim does not know counts as a package: in doubt, a line that
+/// a test prints does not show as the coverage of go.
+fn names_a_package(args: &[String]) -> bool {
+    let mut is_value = false;
+    own_args(args).iter().any(|arg| {
+        if std::mem::take(&mut is_value) {
+            return false;
+        }
+        let name = arg.trim_start_matches('-');
+        let name = name.strip_prefix("test.").unwrap_or(name);
+        is_value = arg.starts_with('-') && VALUE_FLAGS.contains(&name);
+        !arg.starts_with('-')
+    })
 }
 
 /// Build the final argument list for `go test`, with `-json` after the arguments
@@ -764,6 +852,11 @@ mod tests {
     // ========================================================================
     // Events as plain text
     // ========================================================================
+
+    /// The events of a command with a package argument.
+    fn read_events(output: &str) -> Option<EventRun> {
+        super::read_events(output, false)
+    }
 
     /// Events of package `p`, one for each `(action, test, output)`.
     fn events(list: &[(&str, &str, &str)]) -> String {
@@ -1322,21 +1415,42 @@ mod tests {
     #[test]
     fn the_context_of_a_text_report_keeps_a_printed_line() {
         let printed = "=== RUN the server: connection refused ===\n--- PASS: 3 of 4 workers\n\
-                       coverage: 40.0% of statements is below the limit";
+                       coverage: 40.0% of statements is below the limit\n\
+                       coverage: 40.0% of statements in total is below the limit";
         assert_eq!(without_passed_tests(printed), printed);
     }
 
-    /// The coverage of a failed package is not the coverage of the next package that
-    /// passed.
+    /// A line with only the coverage belongs to the one package of the folder. Text of a test
+    /// can not hide or move what the reader sees.
     #[test]
-    fn each_coverage_line_has_the_name_of_its_own_package() {
-        let text = "coverage: 1.0% of statements\nexit status 1\nFAIL\tex.com/a\t0.1s\n\
-                    ok  \tex.com/b\t0.1s\n\
-                    coverage: 2.0% of statements in ./b, ./c\nok  \tex.com/c\t(cached)\n\
-                    coverage: 3.0% of statements is below the limit\nok  \tex.com/d\t0.1s\n";
-        assert_eq!(
-            coverage_lines(text),
-            "ex.com/c\tcoverage: 2.0% of statements in ./b, ./c"
-        );
+    fn a_coverage_has_the_name_of_its_package_and_no_control_character() {
+        let own = Some("coverage: 25.0% of statements\n");
+        for (text, of_folder, expected) in [
+            ("ok  \tp\t0.1s\n", own, "p\tcoverage: 25.0% of statements"),
+            ("ok  \tp\t0.1s\n", None, ""),
+            ("ok  \tp\t0.1s\nok  \tq\t0.1s\n", own, ""),
+            (
+                "ok  \tp\t0.1s\tcoverage: 2.0% of statements in ./b, ./c\n",
+                own,
+                "p\tcoverage: 2.0% of statements in ./b, ./c",
+            ),
+            (
+                "ok  \tp\u{202e}\t0.1s\tcoverage: 2.0% of statements in ./\u{202e}b\n",
+                None,
+                "p\\u{202e}\tcoverage: 2.0% of statements in ./\\u{202e}b",
+            ),
+            (
+                "ok  \tp\t0.1s\tcoverage: 2.0% of statements in \u{1b}[2J\n",
+                None,
+                "",
+            ),
+            (
+                "ok  \tp\t0.1s\tcoverage: 2.0% of statements is low\n",
+                None,
+                "",
+            ),
+        ] {
+            assert_eq!(coverage_lines(text, of_folder), expected, "{text}");
+        }
     }
 }

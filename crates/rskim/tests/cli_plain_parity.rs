@@ -603,7 +603,10 @@ fn go_test_shows_the_coverage_of_each_package() {
 fn go_test_of_the_current_folder_shows_the_coverage() {
     let ok = "ok  \texample.com/shop/ledger\t0.129s\n";
     let plain = format!("PASS\ncoverage: 25.0% of statements\n{ok}");
-    let (run, _) = go(&read("go_cover_folder.json"), (&plain, ""), 0);
+    let tools = Tools::new();
+    let json = read("go_cover_folder.json");
+    tools.stub("go", "-json", (&json, ""), (&plain, ""), 0);
+    let run = tools.skim(&["go", "test", "-cover"]);
 
     assert_eq!(run.stdout, format!("coverage: 25.0% of statements\n{ok}"));
     assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
