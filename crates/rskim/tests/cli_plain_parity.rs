@@ -1844,8 +1844,10 @@ fn passthrough_without_a_path_starts_the_typed_command() {
     .map(|tool| (vec![tool], "*", report));
     let both_versions = [refusal, (GOLANGCI_REPORT, "", 1)]
         .map(|known| (vec!["golangci-lint", "run"], "--out-format*", known));
+    let biome = BIOME_WORDS.map(|word| (vec!["biome", word], "--reporter*", report));
 
-    for (argv, added, known) in without_arguments.into_iter().chain(both_versions) {
+    let commands = without_arguments.into_iter().chain(both_versions);
+    for (argv, added, known) in commands.chain(biome) {
         let answer = ("a line of the tool\n", "a warning of the tool\n", 1);
         let tools = logged(argv[0], added, known, answer);
         for (surface, run) in [
@@ -1968,9 +1970,15 @@ fn passthrough_with_a_silent_pipe_starts_the_typed_command() {
     assert_eq!(starts(&tools), [""]);
 }
 
+/// The subcommands of biome that have a parser. A command with one of them and no path can
+/// have piped text.
+const BIOME_WORDS: [&str; 4] = ["check", "ci", "format", "lint"];
+
 #[test]
 fn passthrough_gives_piped_text_back_and_starts_no_tool() {
-    for argv in [&["golangci-lint", "run"][..], &["mypy"]] {
+    let biome = BIOME_WORDS.map(|word| vec!["biome", word]);
+    let others = [vec!["golangci-lint", "run"], vec!["mypy"], vec!["biome"]];
+    for argv in others.iter().chain(&biome) {
         let tools = logged(argv[0], "*", ("", "", 1), ("", "", 1));
         let pipe = tools.0.path().join("pipe");
         std::fs::write(&pipe, "a.py:1: error: x  [misc]").unwrap();

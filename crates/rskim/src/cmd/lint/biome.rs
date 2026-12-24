@@ -29,11 +29,11 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-use super::run_linter;
-use super::{combine_stdout_stderr, group_issues, known_report};
+use super::{combine_stdout_stderr, group_issues, known_report, run_linter_on};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
-use crate::cmd::execution::knows_fields;
+use crate::cmd::execution::{ToolRoute, knows_fields};
+use crate::cmd::stdin_wait::StdinRead;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "biome",
@@ -170,29 +170,24 @@ pub(crate) fn run(
     }
 }
 
+/// The route for the typed arguments. A parsed subcommand is no path, so without another
+/// argument skim reads piped text (`cat output.txt | skim biome check`).
+fn route(args: &[String]) -> ToolRoute {
+    let has_subcommand = args.first().is_some_and(|a| is_biome_subcommand(a));
+    let rest = &args[usize::from(has_subcommand)..];
+    ToolRoute::Query(StdinRead::ToEof.for_args(rest).into())
+}
+
 fn run_check(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    // Strip the consumed "check" / "lint" subcommand so that stdin is detected
-    // when no file args remain (e.g., `cat output.txt | skim biome check`).
-    // `prepare_check_args` re-injects the subcommand when absent.
-    let has_subcommand = args.first().is_some_and(|a| is_biome_subcommand(a));
-    let remaining: Vec<String> = args
-        .iter()
-        .skip(if has_subcommand { 1 } else { 0 })
-        .cloned()
-        .collect();
-    run_linter(
+    run_linter_on(
+        route(args),
         CONFIG,
-        &remaining,
+        args,
         ctx,
-        |cmd_args| {
-            if let Some(subcommand) = args.first().filter(|a| is_biome_subcommand(a)) {
-                cmd_args.insert(0, subcommand.clone());
-            }
-            prepare_check_args(cmd_args);
-        },
+        prepare_check_args,
         parse_check_impl,
     )
 }
@@ -246,28 +241,7 @@ fn run_format(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    // Strip the consumed "format" subcommand so that stdin is detected when no
-    // file args remain (e.g., `cat output.txt | skim biome format`).
-    // `prepare_format_args` re-injects "format" for binary execution.
-    let remaining: Vec<String> = args.iter().skip(1).cloned().collect();
-    run_linter(
-        CONFIG,
-        &remaining,
-        ctx,
-        prepare_format_args,
-        parse_format_impl,
-    )
-}
-
-/// Re-inject the `format` subcommand stripped by `run_format`.
-///
-/// When `biome format` is executed as a binary, `format` must be the first
-/// argument. We strip it before `run_linter` to allow stdin detection, then
-/// restore it here.
-fn prepare_format_args(cmd_args: &mut Vec<String>) {
-    if cmd_args.first().is_none_or(|a| a != "format") {
-        cmd_args.insert(0, "format".to_string());
-    }
+    run_linter_on(route(args), CONFIG, args, ctx, |_| {}, parse_format_impl)
 }
 
 /// Three-tier parse for `biome format` output.
@@ -868,37 +842,7 @@ mod tests {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // AD-LINT-26: stdin detection — subcommand arg stripping
-    // -------------------------------------------------------------------------
-
-    /// AD-LINT-26: `prepare_format_args` re-injects "format" when absent.
-    #[test]
-    fn test_prepare_format_args_injects_format() {
-        let mut cmd_args: Vec<String> = vec![];
-        prepare_format_args(&mut cmd_args);
-        assert_eq!(cmd_args, vec!["format".to_string()]);
-    }
-
-    /// AD-LINT-26: `prepare_format_args` does not duplicate "format" when already present.
-    #[test]
-    fn test_prepare_format_args_no_duplicate_format() {
-        let mut cmd_args: Vec<String> = vec!["format".to_string(), "--write".to_string()];
-        prepare_format_args(&mut cmd_args);
-        assert_eq!(cmd_args[0], "format");
-        assert_eq!(cmd_args.iter().filter(|a| *a == "format").count(), 1);
-    }
-
-    /// AD-LINT-26: `prepare_format_args` re-injects "format" when only file args remain.
-    #[test]
-    fn test_prepare_format_args_with_file_arg() {
-        let mut cmd_args: Vec<String> = vec!["src/".to_string()];
-        prepare_format_args(&mut cmd_args);
-        assert_eq!(cmd_args[0], "format");
-        assert_eq!(cmd_args[1], "src/");
-    }
-
-    /// AD-LINT-26: `prepare_check_args` re-injects "check" when absent.
+    /// AD-LINT-26: `prepare_check_args` injects "check" when absent.
     #[test]
     fn test_prepare_check_args_injects_check() {
         let mut cmd_args: Vec<String> = vec![];

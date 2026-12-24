@@ -2268,7 +2268,8 @@ where
 pub(crate) enum ToolRoute {
     Plain,
     Rerunnable,
-    /// Resolve stdin before sink selection. A query never re-runs for raw output.
+    /// The caller resolved stdin: a query does that before sink selection, and a subcommand
+    /// is no path. The command never re-runs for raw output.
     Query(ResolvedStdin),
     /// The argument that skim adds can have a [`FlagEffect`].
     FlagMatters(EffectOf),
