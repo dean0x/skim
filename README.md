@@ -116,7 +116,14 @@ Keep the same `--agent` and `--project` options, if used. Hooks and wrappers do 
 `skim doctor` has a **Guidance** section with file states and scope-specific refresh commands.
 Its notes do not change files or the exit code. Fix broken markers by hand before a refresh.
 
-`--dry-run` previews changes. `skim init --uninstall` also removes guidance-only files after confirmation; `--yes` skips that prompt.
+`skim init` asks no questions. It reports changes on one line per agent.
+It does not add allow entries or PATH wrappers by default.
+Use `skim init --permissions` at a terminal to add allow entries.
+Use `skim init --wrappers` to install PATH wrappers.
+
+Use `--dry-run` to see the changes without a write.
+`skim init --uninstall` lists the changes and asks once for the whole run.
+Use `--yes` to skip that question.
 
 ### Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
@@ -1070,7 +1077,7 @@ cargo bench
 ✅ **Agent Integration:**
 - `skim init` — the hook and instructions for Claude Code; instructions for Cursor, Codex, Gemini, Copilot and Crush. See [Agent Guidance](#agent-guidance-skim-init) for files, scope and refresh commands
 - Guidance-only agents: Kiro, Roo Code, Cline, Augment and Windsurf
-- Optional init features: consent-gated permission setup (`--permissions`, not for Cursor, Gemini and Crush); dev-pinned installs for skim development (`--dev`)
+- Optional init features: `--permissions` at a terminal, `--wrappers` for PATH wrappers, and `--dev` for dev-pinned hooks
 - `skim doctor` checks the installation. It reports which `skim` on `$PATH` wins, the hook state for each agent, wrapper targets and staleness relative to repo HEAD. It exits 0 when healthy and 1 on drift. A winner at a different path is advisory only if skim verifies identical file bytes and exact version and commit matches. If skim cannot verify the match, it reports drift.
   - A dev-pinned hook shows `⚠ … dev-pinned (binary commit <sha>)`. The line gives the pinned commit and the build commit. Use `skim doctor | grep dev-pinned` to check for a dev pin.
   - Doctor also reports PostToolUse hooks of other tools that can select Bash, in either scope or in `settings.local.json`. These notices do not change the exit code. Claude Code gives the model one PostToolUse result per call, so another hook can replace skim's output. Doctor does not check plugin hooks.
