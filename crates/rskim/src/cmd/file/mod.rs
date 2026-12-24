@@ -131,7 +131,6 @@ pub(super) const fn passthrough_config<'a>(spec: PassthroughSpec<'a>) -> ToolRun
         // compressed view than the raw; passthrough has no compressed view at all).
         skip_net_savings_guard: false,
         synthesize_success_line: None,
-        injected_format_flag: None,
         raw_override: None,
         never_passthrough: false,
     }
@@ -260,7 +259,14 @@ pub(super) fn run_passthrough_tool(
                 StdinRead::IfReady => ToolRoute::Query(stdin),
                 _ => ToolRoute::Plain,
             };
-            run_tool_inner(passthrough_config(spec), args, ctx, |_| {}, parse_fn, route)
+            run_tool_inner(
+                passthrough_config(spec),
+                args,
+                ctx,
+                |_| {},
+                |output, _| (parse_fn(output), false),
+                route,
+            )
         }
     }
 }

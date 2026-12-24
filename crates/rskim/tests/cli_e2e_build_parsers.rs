@@ -179,78 +179,48 @@ fn test_build_make_real_execution_success() {
 /// The marker fires IF AND ONLY IF the compressed summary is what reached the
 /// reader.
 ///
-/// Deliberately written as a biconditional. Which branch the net-savings guard
-/// takes is a SIZE verdict, and a test that pinned one branch could be made to
-/// pass by resizing the payload (PF-027's fixture-resize route) rather than by
-/// the gate being correct. Here stdout says which branch ran and stderr must
-/// agree with it, so no payload size can make the assertion pass falsely.
+/// With 12 errors, the summary is shorter than the text of tsc, but the summary with
+/// its marker is not, so the text shows. With 40 errors, the summary shows. Stdout
+/// tells which of the two the reader got, and stderr must agree with it.
 ///
-/// On the `Keep` branch the reader loses a part of each diagnostic — for tsc the
-/// column — and the marker discloses it. On the `Passthrough` branch the child's
-/// own bytes reach the reader intact, so a marker there would claim a loss that
-/// did not occur.
+/// On the summary branch the reader loses a part of each diagnostic — for tsc the
+/// column — and the marker discloses it. On the raw branch the child's own bytes
+/// reach the reader intact, so a marker there would claim a loss that did not occur.
 #[cfg(unix)]
 #[test]
 fn test_diagnostics_marker_fires_exactly_when_the_summary_is_served() {
-    let dir = TempDir::new().expect("failed to create temp dir");
-    let tsc_stdout = concat!(
-        "src/index.ts(10,5): error TS2304: Cannot find name 'foo'.\n",
-        "src/api/client.ts(22,11): error TS2345: Argument of type 'string' is not \
-         assignable to parameter of type 'number'.\n",
-        "src/api/client.ts(48,3): error TS2551: Property 'requset' does not exist on \
-         type 'Client'. Did you mean 'request'?\n",
-    );
-    common::make_stub(dir.path(), "tsc", tsc_stdout, "", 2);
+    for (errors, has_summary) in [(12, false), (40, true)] {
+        let dir = TempDir::new().expect("failed to create temp dir");
+        let tsc_stdout: String = (1..=errors)
+            .map(|line| {
+                format!(
+                    "src/api/client.ts({line},11): error TS2345: Argument of type 'string' is \
+                     not assignable to parameter of type 'number'.\n"
+                )
+            })
+            .collect();
+        common::make_stub(dir.path(), "tsc", &tsc_stdout, "", 2);
 
-    let out = skim_cmd()
-        .env("PATH", common::stub_path(dir.path()))
-        .args(["tsc", "--noEmit"])
-        .output()
-        .expect("skim runs");
+        let out = skim_cmd()
+            .env("PATH", common::stub_path(dir.path()))
+            .args(["tsc", "--noEmit"])
+            .output()
+            .expect("skim runs");
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    let summary_served = stdout.contains("FAILED warnings: 0 errors: 3");
-    let marker_emitted = stderr.contains("diagnostics summarised");
-
-    assert_eq!(
-        summary_served, marker_emitted,
-        "class-1 disclosure must be emitted exactly when the summary replaces \
-         raw.\nstdout: {stdout:?}\nstderr: {stderr:?}"
-    );
-
-    if marker_emitted {
-        let marker = stderr
-            .lines()
-            .find(|line| line.contains("diagnostics summarised"))
-            .expect("marker_emitted is true, so the line exists");
-
-        assert!(
-            marker.contains("3 diagnostics"),
-            "marker must carry the exact count: {marker:?}"
-        );
-
-        // A class-1 marker must carry a remedy that is LITERALLY REACHABLE from
-        // the invocation printing it (ADR-011). For the build family that is not
-        // `SKIM_PASSTHROUGH=1`: `handler_visible_args` strips the leading
-        // subcommand token, so off a TTY `should_read_stdin` is true, the
-        // passthrough gate declines, and `cmd::build::run_parsed_command` has no
-        // passthrough branch of its own — the hatch is a measured no-op there
-        // (PF-039). `diagnostics_summary_marker` therefore passes
-        // `passthrough_reproduces_argv: false` unconditionally and
-        // `fidelity::remedy_for` returns the one remedy that is true.
-        assert!(
-            marker.contains("run 'tsc' directly for the full output"),
-            "class-1 marker must carry a REACHABLE remedy — for the build family \
-             that is running the tool itself, not the passthrough hatch: {marker:?}"
-        );
-        assert!(
-            !marker.contains("SKIM_PASSTHROUGH=1"),
-            "the passthrough hatch is a no-op for the build family off a TTY \
-             (PF-039); advertising it is the defect this remedy replaced: \
-             {marker:?}"
-        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if has_summary {
+            let summary = format!("FAILED warnings: 0 errors: {errors}\n");
+            assert!(stdout.starts_with(&summary), "{stdout:?}");
+            let marker = format!(
+                "[skim] tsc: {errors} diagnostics summarised (columns dropped) \u{2014} \
+                 SKIM_PASSTHROUGH=1 for full output\n"
+            );
+            assert_eq!(stderr, marker);
+        } else {
+            assert_eq!(stdout, tsc_stdout);
+            assert_eq!(stderr, "");
+        }
     }
 }
 

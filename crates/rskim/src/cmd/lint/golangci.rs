@@ -1,6 +1,7 @@
 //! golangci-lint parser with three-tier degradation (#104).
 //!
 //! Executes `golangci-lint run` and parses the output into a structured `LintResult`.
+//! Version 2 does not know the format argument, so the typed command gives its answer.
 //!
 //! Three tiers:
 //! - **Tier 1 (Full)**: JSON object parsing (`--out-format json`)
@@ -11,16 +12,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
+use crate::cmd::{is_passthrough_mode, user_has_flag};
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report};
+use super::run_linter_on;
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, report_with_list};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
-use crate::cmd::execution::knows_fields;
+use crate::cmd::execution::{FlagEffect, ToolRoute, knows_fields};
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "golangci-lint",
@@ -32,9 +33,8 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     expected_exit_codes: &[1],
     forward_stderr: false,
     skip_net_savings_guard: false,
-    // golangci-lint exits 0 silently on a clean codebase; passthrough preserves raw output.
+    // A clean run prints nothing, and skim too: see `SILENT_WHEN_CLEAN`.
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };
@@ -65,17 +65,35 @@ pub(crate) fn run(
     if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
         return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
     }
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
+    let mut args = args.to_vec();
+    if !is_passthrough_mode() && args.first().is_none_or(|a| a != "run") {
+        args.insert(0, "run".to_string());
+    }
+    // The user chose an output of version 2.
+    if args.iter().any(|arg| arg.starts_with("--output.")) {
+        return crate::cmd::run_raw_passthrough(CONFIG.program, &args, &[]);
+    }
+    let route = ToolRoute::FlagMatters(effect_of_format);
+    run_linter_on(route, CONFIG, &args, ctx, prepare_args, parse_impl)
 }
 
-/// Ensure "run" subcommand is present and inject `--out-format json`.
-fn prepare_args(cmd_args: &mut Vec<String>) {
-    // Ensure "run" subcommand is present if args don't start with it
-    if cmd_args.first().is_none_or(|a| a != "run") {
-        cmd_args.insert(0, "run".to_string());
-    }
+/// Version 2 refuses `--out-format` before it reads its config file or starts a check, so
+/// the refused run changes no file. The words of cobra tell it. The line that `main` adds
+/// is not the same in each release, so it does not count.
+///
+/// A run that a signal ended has no exit code, and is not a refusal.
+///
+/// Its own argument for JSON (`--output.json.path stdout`) is not a replacement: the
+/// count of the issues and the formats of a config file go to stdout too.
+fn effect_of_format(output: &CommandOutput) -> Option<FlagEffect> {
+    let refused = output.exit_code.is_some_and(|code| code != 0)
+        && output.stdout.is_empty()
+        && output.stderr.contains("unknown flag: --out-format");
+    refused.then_some(FlagEffect::Refused)
+}
 
-    // Inject --out-format json if not already present
+/// Inject `--out-format json` if not already present.
+fn prepare_args(cmd_args: &mut Vec<String>) {
     if !user_has_flag(cmd_args, &["--out-format"]) {
         crate::cmd::inject_flag_before_separator(cmd_args, "--out-format");
         crate::cmd::inject_flag_before_separator(cmd_args, "json");
@@ -104,6 +122,31 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 // Tier 1: JSON parsing
 // ============================================================================
 
+/// The fields of an issue in golangci-lint 1.55 to 2 (`Issue` in
+/// `pkg/result/issue.go`). The finding is `Text`. The other fields tell the place, its
+/// source lines, how to change them, or a setting of golangci-lint.
+const ISSUE_FIELDS: &[&str] = &[
+    "FromLinter",
+    "Text",
+    "Severity",
+    "SourceLines",
+    "Replacement",
+    "SuggestedFixes",
+    "Pos",
+    "LineRange",
+    "HunkPos",
+    "ExpectNoLint",
+    "ExpectedNoLintLinter",
+];
+
+/// Whether an issue has no other field than the ones that golangci-lint gives it.
+fn is_known_issue(issue: &serde_json::Value) -> bool {
+    knows_fields(issue, ISSUE_FIELDS)
+        && issue
+            .get("Pos")
+            .is_some_and(|pos| knows_fields(pos, &["Filename", "Offset", "Line", "Column"]))
+}
+
 /// Parse golangci-lint JSON output format.
 ///
 /// golangci-lint `--out-format json` produces:
@@ -125,6 +168,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     };
 
     let mut issues: Vec<LintIssue> = Vec::new();
+    let mut entries = Vec::new();
 
     for entry in issues_arr {
         let linter = entry
@@ -149,6 +193,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             _ => LintSeverity::Warning,
         };
 
+        entries.push(entry);
         issues.push(LintIssue {
             file: filename.to_string(),
             line: u32::try_from(line).unwrap_or(u32::MAX),
@@ -158,15 +203,18 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    // Each issue fails the run, whatever its severity. `Report` has a field
-    // `Error` when a linter did not run.
+    // Each issue fails the run, whatever its severity. `Report` has a field `Error`
+    // when a linter did not run. golangci-lint writes each entry of `Warnings` to
+    // stderr too, and the stderr of a failed run always shows.
     let report_is_known = obj
         .get("Report")
         .is_none_or(|report| report.is_null() || knows_fields(report, &["Linters", "Warnings"]));
     let reads_all = knows_fields(&value, &["Issues", "Report"])
         && report_is_known
-        && issues.len() == issues_arr.len();
-    Some(group_report("golangci-lint", issues, reads_all))
+        && issues.len() == issues_arr.len()
+        && issues_arr.iter().all(is_known_issue);
+    let report = report_with_list("golangci-lint", issues, &entries, "/Pos/Column", reads_all);
+    Some(report.whole_list_if(true))
 }
 
 // ============================================================================

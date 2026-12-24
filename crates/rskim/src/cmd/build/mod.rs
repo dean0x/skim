@@ -2,8 +2,8 @@
 //!
 //! Handles build tool output for cargo, clippy, make, and tsc using three-tier
 //! parse degradation. Called via flat dispatch (`skim tsc`) or multi-category
-//! dispatch (`skim cargo build`, `skim cargo clippy`). Supports both direct
-//! invocation and piped stdin.
+//! dispatch (`skim cargo build`, `skim cargo clippy`). Skim always starts the tool: a
+//! build tool is no filter for piped text.
 
 pub(crate) mod cargo;
 pub(crate) mod gradle;
@@ -14,8 +14,11 @@ pub(crate) mod tsc;
 use std::borrow::Cow;
 use std::process::ExitCode;
 
+use crate::cmd::OutputFormat;
 use crate::cmd::execution::{
-    ExitSource, emit_signal_notice_if_due, exit_code_from_status, raw_unless_failure_is_shown,
+    ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough_split,
+    emit_signal_notice_if_due, exit_code_from_status, hidden_warnings_notice, pipe_closed_exit,
+    raw_unless_failure_is_shown, savings_decision, write_line_to_stdout, write_to_stderr,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::BuildResult;
@@ -133,7 +136,7 @@ fn print_help() {
 // ============================================================================
 
 /// Number of diagnostics the parser summarised, for the ADR-011 class-1
-/// disclosure in [`run_parsed_command`]'s `Keep` arm.
+/// disclosure that [`run_parsed_command`] prints with the summary.
 ///
 /// Read from the parsed result rather than from the rendered text, so the count
 /// is the parser's OWN and not a re-scan of its output — a re-scan would count
@@ -143,7 +146,7 @@ fn print_help() {
 /// Both passthrough tiers report `0`, and that is a correctness requirement
 /// rather than a default: they carry no parser verdict, the child's own bytes
 /// reach the reader with every snippet, `help:` line and explain hint intact, so
-/// a disclosure there would describe a loss that did not happen. The `Keep` arm
+/// a disclosure there would describe a loss that did not happen. The caller
 /// additionally gates on `> 0` — a build with nothing to report drops no
 /// diagnostic bodies, so its summary line IS the whole truth.
 #[must_use]
@@ -187,6 +190,21 @@ fn rolled_up_warnings(result: &ParseResult<BuildResult>) -> usize {
     }
 }
 
+/// How the output of a build tool is read.
+pub(super) struct BuildParser {
+    parse: fn(&CommandOutput) -> ParseResult<BuildResult>,
+    /// The output of the command that the user typed, made from the output of the
+    /// command that skim ran. `None` if skim added no format to the command.
+    plain: Option<fn(&CommandOutput) -> CommandOutput>,
+}
+
+impl BuildParser {
+    /// A parser for a command that runs as the user typed it.
+    fn of(parse: fn(&CommandOutput) -> ParseResult<BuildResult>) -> Self {
+        Self { parse, plain: None }
+    }
+}
+
 /// Execute an external command, parse its output, and emit the result.
 ///
 /// Three-tier degradation:
@@ -216,7 +234,7 @@ fn rolled_up_warnings(result: &ParseResult<BuildResult>) -> usize {
 /// * `args` - Arguments to pass to the program
 /// * `env_vars` - Environment variable overrides for the child process
 /// * `install_hint` - Hint message shown if the program is not found
-/// * `parser` - Function to parse the `CommandOutput` into a `ParseResult<BuildResult>`
+/// * `parser` - How to parse the output, and how to get the plain text from it
 pub(super) fn run_parsed_command(
     program: &str,
     args: &[String],
@@ -224,7 +242,7 @@ pub(super) fn run_parsed_command(
     install_hint: &str,
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
-    parser: fn(&CommandOutput) -> ParseResult<BuildResult>,
+    parser: BuildParser,
 ) -> anyhow::Result<ExitCode> {
     let launch = match Launch::resolve(program, args) {
         Ok(launch) => launch,
@@ -254,16 +272,14 @@ pub(super) fn run_parsed_command(
         }
     };
 
-    // No remedy: off a terminal, a build tool does not see `SKIM_PASSTHROUGH=1`.
-    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
+    emit_signal_notice_if_due(true, program, ExitSource::Process(output.exit_code));
 
     // A failed npx start is npm's text, not the tool's: nothing for a parser to
     // summarise. Forward both streams as they came and pass the exit code on.
     if launch.npx_failed(&output) {
-        let (_, status) =
-            crate::cmd::execution::emit_raw_passthrough_split(&output.stdout, &output.stderr)?;
-        if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-            return Ok(crate::cmd::execution::pipe_closed_exit());
+        let (_, status) = emit_raw_passthrough_split(&output.stdout, &output.stderr)?;
+        if status == StdoutStatus::PipeClosed {
+            return Ok(pipe_closed_exit());
         }
         return Ok(ExitCode::from(exit_code_from_status(output.exit_code)));
     }
@@ -277,44 +293,22 @@ pub(super) fn run_parsed_command(
     };
 
     let source = ExitSource::Process(output.exit_code);
-    let result = raw_unless_failure_is_shown(parser(&output), source.child_failed(), || {
-        output.stdout.clone()
-    });
+    // What the user gets without skim, each stream on its own descriptor.
+    let plain = match parser.plain {
+        Some(plain) => Cow::Owned(plain(&output)),
+        None => Cow::Borrowed(&output),
+    };
+    let result =
+        raw_unless_failure_is_shown((parser.parse)(&output), source.child_failed(), || {
+            plain.stdout.clone()
+        });
 
     // Emit markers to stderr (warnings, notices)
     let _ = result.emit_markers(&mut std::io::stderr().lock());
 
-    // Combine stdout+stderr for stats, analytics, and the net-savings guard.
-    // "raw" for build = stdout + stderr (both carry diagnostic content).
-    // Hold as Cow to avoid an unconditional String clone: Borrowed when stderr
-    // is empty (fast path), Owned only when both streams are non-empty.
-    //
-    // MEASUREMENT ONLY. This merged view is the ADR-001 guard baseline and the
-    // analytics/`--show-stats` input, and it must stay merged: what the user
-    // would have seen with skim bypassed entirely is both streams together.
-    // It is deliberately NOT what gets emitted — writing it to stdout is what
-    // put the child's stderr on skim's fd 1, so the raw-emission arms below
-    // hand `output.stdout` and `output.stderr` to `emit_raw_passthrough_split`
-    // instead. Separating the two leaves the compress/no-compress decision and
-    // every recorded token count exactly as they were.
-    let raw_cow = super::combine_output(&output);
-
-    // Net-savings guard (Cluster C / #317):
-    // Build handlers always emit text (no --json path through this function).
-    // Skip the guard when the tier is already "passthrough" (raw IS the body).
-    //
-    // "raw" baseline = combine_output (stdout+stderr) to match what the user
-    // would see if skim were bypassed entirely.
-
-    // Diagnostics the parser summarised, for the ADR-011 class-1 disclosure in
-    // the `Keep` arm below. Extracted to [`summarised_diagnostics`], which is
-    // where the "parser's own count, not a re-scan" rule is documented and which
-    // is unit-testable without a spawn.
-    let diagnostics = summarised_diagnostics(&result);
-    // Same disclosure, second class. Read here rather than in the `Keep` arm
-    // for the same reason as the line above: `result.content()` borrows
-    // `result` for the rest of the function.
-    let rolled_up = rolled_up_warnings(&result);
+    // Both streams of the plain command: the size to beat, and the raw side of the
+    // counts. Only the raw arm below writes them, apart from each other.
+    let raw = format!("{}{}", plain.stdout, plain.stderr);
 
     let body = result.content();
     // The stderr of a failed child always shows, so both sides of the size
@@ -325,210 +319,75 @@ pub(super) fn run_parsed_command(
     } else {
         Cow::Borrowed(body)
     };
+
+    // The lines that say what the summary does not show. They are always on, and
+    // they are a part of the view, so they count in the size comparison.
+    let mut notices = String::new();
+    let diagnostics = summarised_diagnostics(&result);
+    if diagnostics > 0 {
+        let rolled_up = rolled_up_warnings(&result);
+        notices.push_str(&crate::output::diagnostics_summary_marker(
+            program,
+            diagnostics,
+            rolled_up,
+        ));
+        notices.push('\n');
+    }
+    if !stderr_follows
+        && let Some(notice) =
+            hidden_warnings_notice(program, OutputFormat::Text, &output.stderr, body)
+    {
+        notices.push_str(&notice);
+        notices.push('\n');
+    }
+
     let tier_name = result.tier_name();
-    let effective_tier = if tier_name != "passthrough" {
-        match crate::cmd::execution::savings_decision(raw_cow.as_ref(), &content) {
-            crate::cmd::execution::SavingsDecision::Keep => {
-                // ADR-011 class-1 disclosure, gated on TWO conditions.
-                //
-                // (1) `diagnostics > 0`: a build with nothing to report drops no
-                //     diagnostic bodies, so the summary line IS the whole truth
-                //     and a marker would be a false claim of loss.
-                // (2) This arm only. On the `Passthrough` arm below the child's
-                //     own bytes reach the reader with every snippet, `help:` line
-                //     and explain hint intact — disclosing a loss there would
-                //     describe something that did not happen.
-                //
-                // Unconditional by class: loss-bearing, therefore NOT gated on
-                // SKIM_DEBUG. Written BEFORE the summary: an agent harness can
-                // join both streams in write order and show only the start of a
-                // large output, so a marker written after the body can be hidden.
-                //
-                // NOT charged against the guard. `savings_decision` above prices
-                // the stdout bodies only, exactly as it did before this marker
-                // existed, so the compress/no-compress verdict and every recorded
-                // token count are untouched. It reaches
-                // `output::fidelity::decide`, which is literally
-                // `decide_with_notice(raw, compressed, None)` — so
-                // `fidelity::decide_with_notice` is the gate that would charge
-                // this marker, and `savings_decision` carries no `notice`
-                // parameter deliberately: the command path's stdout accounting
-                // still has the success-line hole the ADR-011 census recorded,
-                // and a stderr-only charge would make a partial accounting read
-                // as a complete one. Charge both together or neither.
-                if diagnostics > 0 {
-                    let _ = crate::cmd::execution::write_line_to_stderr(
-                        &crate::output::diagnostics_summary_marker(program, diagnostics, rolled_up),
-                    );
-                }
-                if !body.is_empty()
-                    && crate::cmd::execution::write_line_to_stdout(body)?
-                        == crate::cmd::execution::StdoutStatus::PipeClosed
-                {
-                    return Ok(crate::cmd::execution::pipe_closed_exit());
-                }
-                if stderr_follows
-                    && crate::cmd::execution::write_to_stderr(&output.stderr)?
-                        == crate::cmd::execution::StdoutStatus::PipeClosed
-                {
-                    return Ok(crate::cmd::execution::pipe_closed_exit());
-                }
-                tier_name
-            }
-            crate::cmd::execution::SavingsDecision::Passthrough => {
-                // Emit raw verbatim, each stream on the descriptor the child
-                // wrote it to. The guard compared against `raw_cow` (merged),
-                // but emitting `raw_cow` would relocate the child's stderr onto
-                // skim's stdout — the bytes are identical, the descriptors are
-                // not, and only the descriptors are observable to `2>`.
-                //
-                // ============================================================
-                // PF-024 IS UNREMEDIATED HERE — "RAW" MEANS THE INJECTED
-                // COMMAND'S OUTPUT, NOT THE USER'S
-                // ============================================================
-                //
-                // `raw` on this arm is `output.stdout`/`output.stderr` from the
-                // command skim SYNTHESISED, not the one the user typed.
-                // `cargo.rs::run_with_json_format` injects
-                // `--message-format=json` whenever the user supplied no
-                // `--message-format`, so a user who typed `skim cargo build`
-                // and lands here is served NDJSON — a different FORMAT from the
-                // one they asked for, and (measured elsewhere on `diff` and
-                // `git status`) typically MORE bytes than never invoking skim.
-                // The ADR-001 baseline above reads the same injected stream, so
-                // the guard's "did I help?" question is asked against a command
-                // the user never ran. That is PF-024's literal defect, and it is
-                // open for the whole build family: neither `raw_override` nor
-                // `RawFallback` appears anywhere under `cmd/build/`.
-                //
-                // WHY IT IS RECORDED RATHER THAN FIXED HERE. The two available
-                // fixes both cost more than this change is scoped for.
-                // (1) `raw_override` — the field `cmd/git/mod.rs` uses — is
-                //     EAGER: it re-runs the user's un-injected command to have
-                //     its bytes on hand, which doubles the cost of every build,
-                //     and a build is the most expensive thing skim wraps.
-                // (2) Threading a lazy `RawFallback` (re-run only when the
-                //     guard actually decides to serve raw) is the intended
-                //     eventual fix and is the right shape, but it belongs in
-                //     `cmd/execution.rs` next to `ParsedCommandConfig`, so it is
-                //     a wider change than this emission split.
-                //
-                // Do not read the `gh` half of this branch — where PF-024 WAS
-                // closed — as evidence that the pitfall is retired. It is not,
-                // and silence here is what would make it look retired.
-                let (tier, status) = crate::cmd::execution::emit_raw_passthrough_split(
-                    &output.stdout,
-                    &output.stderr,
-                )?;
-                if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-                    return Ok(crate::cmd::execution::pipe_closed_exit());
-                }
-                tier
-            }
+    let keeps_view = tier_name != "passthrough"
+        && savings_decision(&raw, &format!("{notices}{content}")) == SavingsDecision::Keep;
+    let effective_tier = if keeps_view {
+        // Before the summary: an agent harness can join both streams in write order
+        // and show only the start of a large output.
+        // A closed stderr is no reason to fail the command.
+        let _ = write_to_stderr(&notices);
+        if (!body.is_empty() && write_line_to_stdout(body)? == StdoutStatus::PipeClosed)
+            || (stderr_follows && write_to_stderr(&output.stderr)? == StdoutStatus::PipeClosed)
+        {
+            return Ok(pipe_closed_exit());
         }
+        tier_name
     } else {
-        // Already passthrough — the parser re-encoded nothing, so serve the
-        // child's own bytes split across fd 1 / fd 2 rather than `content`,
-        // which every tier-3 parser builds by merging the two streams (and
-        // which `cargo fmt` additionally trims). Emitting the streams directly
-        // also drops the unconditional trailing newline `write_line_to_stdout`
-        // appended, so the forward is byte-faithful in both directions.
-        let (tier, status) =
-            crate::cmd::execution::emit_raw_passthrough_split(&output.stdout, &output.stderr)?;
-        if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-            return Ok(crate::cmd::execution::pipe_closed_exit());
+        // The text of the tool, and not `content`: a tier-3 parser joins the two
+        // streams, and `cargo fmt` trims them.
+        let (tier, status) = emit_raw_passthrough_split(&plain.stdout, &plain.stderr)?;
+        if status == StdoutStatus::PipeClosed {
+            return Ok(pipe_closed_exit());
         }
         tier
     };
 
-    // ========================================================================
-    // TWO DELIBERATE, USER-VISIBLE DIVERGENCES FROM THE PRE-SPLIT EMISSION —
-    // DO NOT "RESTORE" EITHER OF THEM
-    // ========================================================================
-    //
-    // Both raw arms above hand `output.stdout`/`output.stderr` to
-    // `emit_raw_passthrough_split`, which is byte-faithful by construction and
-    // therefore differs from what this function used to write, in two ways a
-    // reader will notice:
-    //
-    // (1) DESCRIPTORS. Diagnostics the child wrote to fd 2 now LEAVE on fd 2,
-    //     where `combine_output` used to merge them onto fd 1. So
-    //     `skim cargo fmt --check > out.txt` captures less than it did, and
-    //     `2> err.txt` captures more. The relocation was the defect and the
-    //     split is the fix — see `emit_raw_passthrough_split`'s own doc comment
-    //     for why concatenating two streams into one descriptor is not a
-    //     faithful forward.
-    //
-    // (2) NO TRAILING NEWLINE, on either arm. `emit_raw_passthrough_split`
-    //     passes `ensure_trailing_newline: false` for both streams, so a child
-    //     whose output does not end in `\n` is forwarded without one — where the
-    //     previous path appended one unconditionally on the already-passthrough
-    //     arm and conditionally on the other, and where `combine_output`'s join
-    //     newline also no longer lands on fd 1. This is not an oversight and it
-    //     is not fixable by adding a `writeln!`: a byte skim invents is a byte
-    //     the raw tool did not emit, which is precisely what "forward raw
-    //     verbatim" forbids. A later reader who finds the missing final newline
-    //     surprising is looking at the contract, not at a bug.
-    //
-    // Both are observable to anyone piping or redirecting `skim cargo …`, so
-    // they belong in the CHANGELOG and in CLAUDE.md — not only here.
-
-    // Report token stats if requested. count_token_pair takes &str so we
-    // borrow through the Cow without forcing an allocation.
-    //
-    // PRICE WHAT WAS EMITTED, NOT WHAT WAS PARSED. On both raw arms the reader
-    // received `output.stdout` + `output.stderr` and never `content`, which
-    // every tier-3 parser builds by merging the two streams and which
-    // `cargo fmt` additionally TRIMS. Charging `content` against the raw
-    // baseline there reports a saving no reader received; on the
-    // already-passthrough arm that report is newly wrong, because pre-split
-    // `content` WAS the emitted body. `effective_tier` is the record of which
-    // arm ran, so it is also the correct selector: a raw arm served the child's
-    // own bytes, whose honest pair is raw against raw — 0% saved.
-    //
-    // KNOWN REMAINING DIVERGENCE, recorded rather than left silent: the
-    // analytics row below still passes `content` as its compressed body while
-    // labelling the row `"passthrough"`, so such a row can persist a saving that
-    // was never served. Not fixed here because it changes recorded
-    // `token_savings` semantics — a wider blast radius than one `--show-stats`
-    // stderr line, and it belongs with the analytics schema rather than with
-    // this emission change.
+    // The counts hold the text that the reader got.
+    let served = if effective_tier == "passthrough" {
+        raw.clone()
+    } else {
+        content.into_owned()
+    };
     if show_stats {
-        let served: &str = if effective_tier == "passthrough" {
-            raw_cow.as_ref()
-        } else {
-            &content
-        };
-        let (orig, comp) = crate::tokens::count_token_pair(raw_cow.as_ref(), served);
+        let (orig, comp) = crate::tokens::count_token_pair(&raw, &served);
         crate::process::report_token_stats(orig, comp, "");
     }
 
-    // The exit code of the child is the truth, whatever the parser counts.
-    //
-    // FORWARDING THE CHILD'S CODE OVERLAPS SKIM'S OWN EXIT TABLE, deliberately.
-    // `skim make` with no makefile now exits 2 — the code CLAUDE.md's exit-code
-    // table reserves for skim's own parse error — and a failed compile through
-    // `skim cargo check` exits 101. Forwarding is the point: a wrapper that
-    // renumbers its child's status is not transparent, and a caller cannot tell
-    // "make found no makefile" from "skim exits 1 for everything". So the
-    // documented table is what has to widen, not this line. CLAUDE.md and the
-    // CHANGELOG both have to say that the build family forwards the child's code
-    // and that 2 is therefore no longer skim-exclusive.
-    let code = exit_code_from_status(output.exit_code);
-
     // Record analytics (fire-and-forget, non-blocking).
-    // Use effective_tier (may be "passthrough" if the net-savings guard fired).
-    // try_record_command takes ownership, so convert to String here — the
-    // single call site where ownership is actually required.
     crate::analytics::try_record_command(
         rec.with_tier(effective_tier),
-        raw_cow.into_owned(),
-        content.into_owned(),
+        raw,
+        served,
         super::format_analytics_label("build", program, &args.join(" ")),
         output.duration,
     );
 
-    Ok(ExitCode::from(code))
+    // The exit code of the child is the truth, whatever the parser counts. It can be
+    // equal to a code of skim: `make` without a makefile exits with 2.
+    Ok(ExitCode::from(exit_code_from_status(output.exit_code)))
 }
 
 // ============================================================================
@@ -553,7 +412,7 @@ mod tests {
 
     #[test]
     fn test_summarised_diagnostics_is_zero_when_nothing_was_reported() {
-        // The `Keep` arm gates the ADR-011 marker on `> 0`: a clean build drops
+        // The caller gates the ADR-011 marker on `> 0`: a clean build drops
         // no diagnostic bodies, so a marker there would claim a loss that did
         // not happen.
         let result = ParseResult::Full(BuildResult::new(true, 0, 0, None, Vec::new()));

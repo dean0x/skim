@@ -55,23 +55,17 @@ pub(crate) enum SavingsDecision {
 /// unified gate (A2).  Keep compressed IFF strictly smaller in BOTH bytes AND
 /// tokens; tie → Passthrough.  See `output/fidelity.rs` for full semantics.
 ///
-/// # The command path charges no stderr disclosure
+/// # The notices of a view
 ///
-/// [`crate::output::fidelity::decide`] prices the stdout bodies only, so the
-/// ADR-001 amendment of 2026-09-24 — charge the class-1 disclosure the `Keep`
-/// branch would emit against the decision — is **deliberately not applied on
-/// this path**, rather than pending wiring.
+/// [`crate::output::fidelity::decide`] prices only the two texts that it gets. A
+/// line on stderr that only the view has is a part of the view, so the caller puts
+/// it into `compressed`: `cmd/build`, `cmd/test/go.rs` and
+/// [`run_parsed_command_with_mode`] do that. The line about hidden warnings of the
+/// shared runner does not count, because the raw text gets that line too.
 ///
-/// TODO(#519 follow-on): the command path's disclosure accounting is incomplete
-/// in a second, larger way that the ADR-011 egress census already records:
-/// success-line synthesis in this module writes to stdout *after* the guard has
-/// committed, so those bytes sit outside every size accounting.  Charging the
-/// stderr notice here without also closing the stdout hole would produce a
-/// partial accounting that reads as a complete one — worse than the honest gap,
-/// because it removes the reason to look again.  Fix both together or neither:
-/// [`crate::output::fidelity::decide_with_notice`] is the charging gate to reach
-/// for, and a `notice` parameter belongs on this signature only from the commit
-/// that first passes `Some` — not before it.
+/// TODO(#519 follow-on): the success line that this module writes for an empty
+/// stdout comes after the decision, so no size comparison holds it. It is only for
+/// exit code 0, and the hint is only for a failed run, so no run has both.
 pub(crate) fn savings_decision(raw: &str, compressed: &str) -> SavingsDecision {
     use crate::output::fidelity::{FidelityDecision, decide};
     match decide(raw, compressed) {
@@ -291,7 +285,7 @@ pub(crate) fn emit_raw_passthrough_exact(raw: &str) -> io::Result<(&'static str,
 /// # Measurement is not emission
 ///
 /// Splitting here is an **emission** change only. Everything that *measures*
-/// the run keeps reading the merged stream via [`combine_output`]: the ADR-001
+/// the run keeps reading both streams together: the ADR-001
 /// net-savings baseline, the `--show-stats` token pair, and the analytics row.
 /// A caller must not swap this helper in and also re-baseline the guard — the
 /// compress/no-compress decision is defined over the combined bytes and does
@@ -657,9 +651,8 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     /// When `Some(line)` AND `exit_code == 0` AND `compressed.is_empty()`, skim
     /// emits `line` followed by a newline.
     ///
-    /// `run_tool` sets this to `None` when the user supplied the format flag
-    /// themselves (so skim's format injection did not run and any empty output
-    /// is the user's own choice).
+    /// `run_tool` sets this to `None` when skim added no JSON format: then any empty
+    /// output is the user's own choice.
     ///
     /// Default: `None`.
     pub synthesize_success_line: Option<&'a str>,
@@ -675,17 +668,15 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     ///     guard decides compressed output is no shorter.
     ///
     /// (c) The `SKIM_PASSTHROUGH=1` escape hatch — emitted verbatim instead of
-    ///     streaming the (potentially injected) command when set.
+    ///     starting the command.
     ///
     /// Only set for **read-only / idempotent** handlers where re-running the
     /// user's literal command has no side effects.  Handlers that inject
     /// side-effecting flags (e.g. `black --check` suppresses file writes) MUST
-    /// NOT set this field — streaming the injected command is the correct
-    /// `SKIM_PASSTHROUGH=1` behavior for those handlers and the guard must
-    /// treat the injected output as the baseline.
+    /// NOT set this field — the guard must treat the injected output as the baseline.
     ///
-    /// Default: `None` (guard operates on `output.stdout`; passthrough streams
-    /// the injected command unchanged — pre-fix behavior).
+    /// Default: `None` (guard operates on `output.stdout`; passthrough starts the
+    /// typed command).
     pub raw_override: Option<String>,
     /// When `true`, SKIM_PASSTHROUGH=1 does NOT bypass this handler's parse_impl.
     ///
@@ -1042,11 +1033,31 @@ pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
     }
 }
 
-/// Whether skim added an argument that asks the tool for JSON.
+/// Whether skim added an argument that asks the tool for JSON. A typed path can have the
+/// same name as the format, so the numbers of these arguments decide.
 pub(crate) fn adds_json_format(typed: &[String], prepared: &[String]) -> bool {
-    prepared
-        .iter()
-        .any(|arg| arg.contains("json") && !typed.contains(arg))
+    let with_json = |args: &[String]| args.iter().filter(|arg| arg.contains("json")).count();
+    with_json(prepared) > with_json(typed)
+}
+
+/// What biome says on stderr about its JSON reporter: 2.4.4, and 2.5.14 with 2.6.9. If
+/// skim added the reporter, the typed command does not print this line, and it tells
+/// nothing about the run.
+const JSON_REPORTER_NOTES: &[&str] = &[
+    "The --json option is unstable/experimental and its output might change between patches/minor releases.",
+    "The `json` and `json-pretty` reporters are experimental and may change in patch releases.",
+];
+
+/// The output without the lines of [`JSON_REPORTER_NOTES`]. Each other byte stays.
+fn without_json_reporter_notes(output: CommandOutput) -> CommandOutput {
+    let is_note =
+        |line: &str| JSON_REPORTER_NOTES.contains(&crate::output::strip_ansi_cow(line).trim());
+    let stderr = output
+        .stderr
+        .split_inclusive('\n')
+        .filter(|line| !is_note(line))
+        .collect();
+    CommandOutput { stderr, ..output }
 }
 
 /// Whether `value` is an object with no other field than `known`.
@@ -1406,7 +1417,7 @@ pub(crate) fn stream_passthrough_raw(
 /// Fix B (fix/rewrite-hook-falseneg).
 const BENIGN_EXIT1_PROGRAMS: &[&str] = &["grep", "rg", "diff"];
 
-/// Decide whether [`emit_compressed_hint_if_due`] should emit the compressed-output hint.
+/// Decide whether [`compressed_hint_if_due`] gives the compressed-output hint.
 ///
 /// This is the single source of truth for the notice-matrix decision (#317),
 /// extracted as a pure function so it is unit-testable without spawning a
@@ -1432,7 +1443,7 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
     code != 0 && tier_name != "passthrough" && !is_benign_exit1
 }
 
-/// Write the compressed-output hint when it is due, BEFORE the body.
+/// The compressed-output hint, or `None` if it is not due.
 ///
 /// Notice matrix (#317). Unexpected failures already raw-forwarded and
 /// returned, so a non-zero `code` here is an EXPECTED failure (a code the
@@ -1447,13 +1458,23 @@ fn should_emit_compressed_hint(program: &str, code: i32, tier_name: &str) -> boo
 /// `never_passthrough` closes `SKIM_PASSTHROUGH=1` for this handler, so the
 /// hint, which names it, would be false.
 ///
-/// The caller writes the hint before the body: an agent harness can join both
-/// streams in write order and show only the start of a large output. The
-/// served tier and the exit code are both final at that point.
-fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_name: &str) {
-    if hatch_open && should_emit_compressed_hint(program, code, tier_name) {
+/// The hint is a part of the view, so it counts in the size comparison.
+fn compressed_hint_if_due(
+    hatch_open: bool,
+    program: &str,
+    code: i32,
+    tier_name: &str,
+) -> Option<String> {
+    (hatch_open && should_emit_compressed_hint(program, code, tier_name))
+        .then(|| crate::output::compressed_output_hint(code))
+}
+
+/// Write the hint of [`compressed_hint_if_due`] BEFORE the body: an agent harness can
+/// join both streams in write order and show only the start of a large output.
+fn emit_compressed_hint(hint: Option<&str>) {
+    if let Some(hint) = hint {
         // ADR-011 class 1. A closed stderr is no reason to fail the command.
-        let _ = write_line_to_stderr(&crate::output::compressed_output_hint(code));
+        let _ = write_line_to_stderr(hint);
     }
 }
 
@@ -1461,14 +1482,14 @@ fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_
 /// not show, or `None` if it shows each one.
 ///
 /// Loss-bearing, so unconditional (ADR-011 class 1). Write it before the body, as
-/// [`emit_compressed_hint_if_due`] does.
+/// [`emit_compressed_hint`] does.
 pub(crate) fn hidden_warnings_notice(
     program: &str,
     format: OutputFormat,
     stderr: &str,
     shown: &str,
 ) -> Option<String> {
-    let count = crate::output::warnings::hidden_warnings(stderr, shown);
+    let count = crate::output::warnings::hidden_warnings(program, stderr, shown);
     (count > 0).then(|| {
         let remedy = remedy_for(&RemedyCtx {
             tool: program,
@@ -1592,8 +1613,31 @@ pub(crate) fn run_parsed_command_with_exit<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_fallback(config, parse, None)
+    let typed = config.args;
+    let parse = |output: &CommandOutput, source| {
+        let (result, failed) = parse(output, source);
+        ((result, false), failed)
+    };
+    run_parsed_command_with_fallback(config, parse, None, typed, None)
 }
+
+/// What an argument that skim added did to a run, next to the change of the format.
+///
+/// The second run after a refusal is not a [`RawFallback`]: that one replaces the text of
+/// a good run, and keeps the first text if the second run fails. Here only the second run
+/// has an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlagEffect {
+    /// The tool does not know the argument, and ended before it did anything. The
+    /// typed command gives the answer.
+    Refused,
+    /// The typed command passes, and the tool fails this run only because of the
+    /// argument. The exit code of skim is 0: only here is it not the one of the tool.
+    FailsAPass,
+}
+
+/// Finds the [`FlagEffect`] of a run.
+type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
 ///
@@ -1606,10 +1650,19 @@ where
 /// not a static declaration about a handler: it is built from the runtime argv
 /// the user typed, which only the `run_tool` bridge has (`prepare_args` has
 /// already mutated the copy this function receives).
+///
+/// `typed` is the command as the user typed it, and `config.args` is the one with the
+/// arguments that skim added. With `SKIM_PASSTHROUGH=1` skim starts the typed one.
+/// `effect_of` is there if an added argument can have a [`FlagEffect`].
+///
+/// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`], and whether the run
+/// failed.
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
-    parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
+    parse: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
     raw_fallback: Option<RawFallback<'_>>,
+    typed: &[String],
+    effect_of: Option<EffectOf>,
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
@@ -1648,11 +1701,10 @@ where
     // credential redaction).  SKIM_PASSTHROUGH=1 bypasses compression, not
     // non-negotiable safety properties.
     let passthrough = is_passthrough_mode() && !never_passthrough;
+    let args = if passthrough { typed } else { args };
     if passthrough && !stdin.reads_stdin() {
         // A1: when the handler pre-captured the user's literal command output,
-        // emit those bytes instead of streaming the (potentially injected) command.
-        // raw_override = None falls through to the original streaming path so
-        // handlers that did not set it see no behavior change.
+        // emit those bytes instead of starting the command.
         if let Some(ref raw) = raw_override {
             let (_, status) = emit_raw_passthrough(raw)?;
             if status == StdoutStatus::PipeClosed {
@@ -1676,17 +1728,58 @@ where
         ControlFlow::Break(code) => return Ok(code),
     };
 
-    // Stdin-fed passthrough: `obtain_output` may have taken its bytes from stdin
-    // rather than from a child, so there is nothing to spawn and nothing to
-    // stream.  Unchanged from before.
+    // The bytes of stdin, or of the typed command if stdin held no text.
     if passthrough {
         return passthrough_raw(&output);
     }
 
+    let json_added = adds_json_format(typed, args);
+    let effect = effect_of
+        .filter(|_| typed != args)
+        .and_then(|effect_of| effect_of(&output));
+    let refused = effect == Some(FlagEffect::Refused);
+    let (args, output, source) = match effect {
+        Some(FlagEffect::Refused) => {
+            crate::debug_log!(
+                "[skim] {program} does not know an argument that skim added; \
+                 running the typed command."
+            );
+            let second_run = obtain_output(
+                program,
+                typed,
+                env_overrides,
+                install_hint,
+                ResolvedStdin::Spawn,
+                hatch_open,
+            )?;
+            match second_run {
+                ControlFlow::Continue((output, source)) => (typed, output, source),
+                ControlFlow::Break(code) => return Ok(code),
+            }
+        }
+        Some(FlagEffect::FailsAPass) => {
+            let exit_code = Some(0);
+            let output = CommandOutput {
+                exit_code,
+                ..output
+            };
+            (args, output, ExitSource::Process(exit_code))
+        }
+        None => (args, output, source),
+    };
+    // No parser reads the second run, so each of its streams shows as it is.
+    let forward_stderr = forward_stderr || refused;
+
+    let output = if json_added {
+        without_json_reporter_notes(output)
+    } else {
+        output
+    };
+
     // Unexpected failure (#317): the parser was never designed for this
     // output — compressing it would hide the very diagnostic the agent needs.
-    // Forward raw stdout+stderr byte-faithfully (checked BEFORE ANSI
-    // stripping) and record zero savings under the "raw" tier.
+    // Forward raw stdout+stderr byte-faithfully, without an empty report that only skim
+    // asked for (checked BEFORE ANSI stripping), and record zero savings under the "raw" tier.
     //
     // `never_passthrough` (PF-012) also closes this raw path.  A child with a
     // non-zero exit can still print its normal output (GNU `printenv SET
@@ -1702,6 +1795,10 @@ where
             crate::debug_log!("[skim] {program} exited {code}; raw output (not compressed).");
         }
         let label = format_analytics_label(family, program, &args.join(" "));
+        let output = CommandOutput {
+            stdout: own_failure_text(&output, json_added),
+            ..output
+        };
         // Collapse to one clone: raw tier records raw == compressed.
         // The identical-input short-circuit in analytics avoids double BPE tokenization.
         let raw_stdout = output.stdout.clone();
@@ -1727,11 +1824,10 @@ where
     } else {
         None
     };
-    // Preserve the original descriptor and bytes if no view represents the
-    // child's only output. Parsers may already put this text in the body.
-    let mut stderr_only =
-        (!forward_stderr && output.stdout.is_empty() && !output.stderr.is_empty())
-            .then(|| output.stderr.clone());
+    // Preserve the original descriptor and bytes for a run whose answer is only its
+    // stderr. Parsers may already put this text in the body.
+    let own_stderr = (!forward_stderr && !output.stderr.is_empty()).then(|| output.stderr.clone());
+    let no_stdout = output.stdout.is_empty();
 
     // ORDERING: this strip runs BEFORE parse() and SHADOWS the `output` binding.
     // RawPassthrough does NOT bypass this step — it returns a payload-less signal
@@ -1773,7 +1869,15 @@ where
         }
     };
 
-    let (result, failed) = parse(&output, source);
+    let ((result, hides_nothing), failed) = if refused {
+        let text = ParseResult::Passthrough(output.stdout.clone());
+        ((text, false), source.failed(|| false))
+    } else {
+        parse(&output, source)
+    };
+    // The run says nothing on stdout, so its stderr is the whole answer.
+    let silent = hides_nothing && result.content().is_empty();
+    let mut stderr_only = own_stderr.filter(|_| no_stdout || silent);
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -1815,6 +1919,9 @@ where
     // different commands' outputs is not a savings ratio at all (PF-024
     // amendment 2026-09-25, consequence (1)).
     let mut served_raw: Option<String> = None;
+
+    let hint = compressed_hint_if_due(!never_passthrough, program, code, tier_name)
+        .filter(|_| !hides_nothing);
 
     // Net-savings guard (Cluster C / #317):
     // Serialize first without writing, so we can apply savings_decision
@@ -1892,19 +1999,19 @@ where
         } else {
             stdout_baseline
         };
-        // ADR-001 amendment 2026-09-24: the command path deliberately charges no
-        // stderr disclosure against this decision — see `savings_decision` for
-        // why a stderr-only charge would make a partial accounting read as a
-        // complete one while the success-line stdout hole (ADR-011 census) is
-        // still open.
+        // The hint shows only next to the view, so the view pays for it.
+        let view = match &hint {
+            Some(hint) => Cow::Owned(format!("{hint}\n{compressed_str}")),
+            None => Cow::Borrowed(&compressed_str),
+        };
         let decision = if stderr_only.is_some() && compressed_str.trim().is_empty() {
             SavingsDecision::Passthrough
         } else {
-            savings_decision(guard_raw, &compressed_str)
+            savings_decision(guard_raw, &view)
         };
         match decision {
             SavingsDecision::Keep => {
-                emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+                emit_compressed_hint(hint.as_deref());
                 if !forward_stderr {
                     emit_hidden_warnings_if_due(
                         program,
@@ -1919,9 +2026,8 @@ where
                 (compressed_str, tier_name)
             }
             SavingsDecision::Passthrough => {
-                // Emit raw verbatim; record analytics under "passthrough" tier
-                // so `should_emit_compressed_hint` stays silent (passthrough tier
-                // never gets the hint — the body is already verbatim raw).
+                // Emit raw verbatim, without the hint: the body is already the text
+                // of the tool. Record analytics under the "passthrough" tier.
                 // A1: emit user's literal output when available, not the injected
                 // command's stdout — the fallback must show what the user expected
                 // to see, not skim's internal machine-readable representation.
@@ -2047,7 +2153,7 @@ where
         }
     } else {
         // JSON or Passthrough(String): write normally, no guard needed.
-        emit_compressed_hint_if_due(!never_passthrough, program, code, tier_name);
+        emit_compressed_hint(hint.as_deref());
         // An empty body lets the child's stderr through below, so nothing is hidden.
         let stderr_follows = stderr_only.is_some() && result.content().trim().is_empty();
         if !forward_stderr && !stderr_follows {
@@ -2061,7 +2167,7 @@ where
     };
 
     if compressed.trim().is_empty()
-        && effective_tier == "passthrough"
+        && (effective_tier == "passthrough" || silent)
         && stderr_to_forward.is_none()
     {
         stderr_to_forward = stderr_only;
@@ -2077,8 +2183,8 @@ where
     //   2. Nothing was written to stdout yet (compressed.trim().is_empty()).
     //   3. A synthesize_success_line is configured for this tool.
     //
-    // `run_tool` pre-suppresses synthesis when the user already had the
-    // injected format flag, so this branch is unreachable in that case.
+    // `run_tool` gives no line when skim added no JSON format, so this branch is
+    // unreachable in that case.
     if let Some(line) = should_synthesize_success(
         code,
         compressed.trim().is_empty() && stderr_to_forward.is_none(),
@@ -2093,7 +2199,8 @@ where
 
     if let Some(err_text) = stderr_to_forward {
         let mut err = io::stderr().lock();
-        match write_and_flush(&mut err, &err_text, true) {
+        // The text of a silent run gets no line end that the tool did not print.
+        match write_and_flush(&mut err, &err_text, !silent) {
             Ok(()) => {}
             Err(e) if is_broken_pipe(&e) => return Ok(pipe_closed_exit()),
             Err(e) => return Err(e.into()),
@@ -2214,28 +2321,14 @@ pub(crate) struct ToolRunConfig<'a> {
     /// Skip the net-savings guard.
     /// See [`ParsedCommandConfig::skip_net_savings_guard`]. (#317)
     pub skip_net_savings_guard: bool,
-    /// Success line to synthesize when skim injects a format flag that produces
+    /// Success line to synthesize when the JSON format that skim adds gives an
     /// empty stdout on a clean run (R3).
     ///
-    /// Set to `Some(line)` only for tools where skim injects a flag (listed in
-    /// `injected_format_flag`) that causes stdout to be empty on exit 0.
-    /// `run_tool` suppresses synthesis automatically when the user supplied the
-    /// flag themselves — set the companion `injected_format_flag` to enable that
-    /// suppression.  See [`ParsedCommandConfig::synthesize_success_line`].
+    /// `run_tool` uses it only if [`adds_json_format`] says that skim added the
+    /// format.  See [`ParsedCommandConfig::synthesize_success_line`].
     ///
     /// Default: `None` (no synthesis).
     pub synthesize_success_line: Option<&'a str>,
-    /// The format flag that `prepare_args` injects (e.g. `"--output"`, `"--json"`).
-    ///
-    /// Used in `run_tool` to detect whether the user already supplied this flag.
-    /// When the user had it, `synthesize_success_line` is suppressed — the empty
-    /// output is their own choice, not a skim-induced hole.
-    ///
-    /// `None` means this tool has no format-flag injection; synthesis (if any) is
-    /// always active.
-    ///
-    /// Default: `None`.
-    pub injected_format_flag: Option<&'a str>,
     /// Pre-captured bytes of the user's literal (uninjected) command output.
     ///
     /// See [`ParsedCommandConfig::raw_override`] for full rationale.
@@ -2300,7 +2393,14 @@ pub(crate) fn run_tool<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_tool_inner(config, args, ctx, prepare_args, parse_fn, ToolRoute::Plain)
+    run_tool_inner(
+        config,
+        args,
+        ctx,
+        prepare_args,
+        |output, _| (parse_fn(output), false),
+        ToolRoute::Plain,
+    )
 }
 
 /// Whether the ADR-001 raw fallback should be armed for this invocation.
@@ -2361,7 +2461,7 @@ where
         args,
         ctx,
         prepare_args,
-        parse_fn,
+        |output, _| (parse_fn(output), false),
         ToolRoute::Rerunnable,
     )
 }
@@ -2373,39 +2473,34 @@ pub(crate) enum ToolRoute {
     Rerunnable,
     /// Resolve stdin before sink selection. A query never re-runs for raw output.
     Query(ResolvedStdin),
+    /// The argument that skim adds can have a [`FlagEffect`].
+    FlagMatters(EffectOf),
 }
 
 /// Shared execution path for plain, rerunnable, and query routes.
+///
+/// `parse_fn` also gets where the output comes from: piped text has no exit code. Next to
+/// the result it says whether the view has each fact that the plain text gives for each
+/// finding. Then a failed run gets no hint about more output, and next to an empty view the
+/// stderr of the tool shows as it is. Without proof it is `false`.
 pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
     prepare_args: impl FnOnce(&mut Vec<String>),
-    parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
+    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
 {
     let rerunnable = matches!(route, ToolRoute::Rerunnable);
-    // Determine synthesis eligibility BEFORE prepare_args mutates the arg list.
-    // If the user already had the injected format flag, they own the output
-    // format and any empty result is their own choice — do not synthesize.
-    let effective_success_line = match (config.synthesize_success_line, config.injected_format_flag)
-    {
-        (Some(line), Some(flag)) => {
-            if crate::cmd::user_has_flag(args, &[flag]) {
-                None // user had the flag → synthesis suppressed
-            } else {
-                Some(line)
-            }
-        }
-        (Some(line), None) => Some(line), // no injection guard — always synthesize
-        (None, _) => None,
-    };
-
     let mut cmd_args = args.to_vec();
     prepare_args(&mut cmd_args);
+    // A caller who asked for the format gets the empty output of the tool.
+    let success_line = config
+        .synthesize_success_line
+        .filter(|_| adds_json_format(args, &cmd_args));
 
     // Arm the ADR-001 raw fallback only where a second invocation can change
     // what the reader gets.  `rerunnable` is the route's idempotence opt-in; the
@@ -2439,7 +2534,13 @@ where
 
     let stdin = match route {
         ToolRoute::Query(stdin) => stdin,
-        ToolRoute::Plain | ToolRoute::Rerunnable => StdinRead::ToEof.for_args(args).into(),
+        ToolRoute::Plain | ToolRoute::Rerunnable | ToolRoute::FlagMatters(_) => {
+            StdinRead::ToEof.for_args(args).into()
+        }
+    };
+    let effect_of = match route {
+        ToolRoute::FlagMatters(effect_of) => Some(effect_of),
+        _ => None,
     };
     run_parsed_command_with_fallback(
         ParsedCommandConfig {
@@ -2461,12 +2562,14 @@ where
             expected_exit_codes: config.expected_exit_codes,
             forward_stderr: config.forward_stderr,
             skip_net_savings_guard: config.skip_net_savings_guard,
-            synthesize_success_line: effective_success_line,
+            synthesize_success_line: success_line,
             raw_override: config.raw_override,
             never_passthrough: config.never_passthrough,
         },
-        |output, source| (parse_fn(output), source.failed(|| false)),
+        |output, source| (parse_fn(output, source), source.failed(|| false)),
         raw_fallback,
+        args,
+        effect_of,
     )
 }
 
@@ -3234,7 +3337,7 @@ mod tests {
     // ========================================================================
 
     // These tests drive the real `should_emit_compressed_hint` decision used by
-    // `emit_compressed_hint_if_due` (PF-007): each one would FAIL if the production guard
+    // `compressed_hint_if_due` (PF-007): each one would FAIL if the production guard
     // regressed (e.g. dropping `program` from the check, flipping `code == 1`,
     // or removing the `!is_benign_exit1` term). The Full and Degraded tier names
     // exercise the non-passthrough branch where the hint is live.
@@ -3842,7 +3945,6 @@ mod tests {
             forward_stderr: false,
             skip_net_savings_guard: false,
             synthesize_success_line: None,
-            injected_format_flag: None,
             raw_override: Some("user output\n".to_string()),
             never_passthrough: false,
         };

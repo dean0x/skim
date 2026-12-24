@@ -24,7 +24,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::run_parsed_command;
+use super::{BuildParser, run_parsed_command};
 use crate::output::ParseResult;
 use crate::output::canonical::BuildResult;
 use crate::runner::CommandOutput;
@@ -49,7 +49,7 @@ pub(crate) fn run(
         "install GNU make (apt install make / brew install make)",
         show_stats,
         rec,
-        parse_make,
+        BuildParser::of(parse_make),
     )
 }
 

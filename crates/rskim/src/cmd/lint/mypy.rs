@@ -16,10 +16,14 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-use super::run_linter;
-use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
+use super::run_linter_on;
+use super::{
+    UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error, list_issues,
+    report_with_list,
+};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::{FlagEffect, ToolRoute, knows_fields};
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "mypy",
@@ -28,14 +32,14 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     family: "lint",
     skip_ansi_strip: false,
     command_type: CommandType::Lint,
-    expected_exit_codes: &[1],
+    // 2 is an error that stops mypy, for example a syntax error.
+    expected_exit_codes: &[1, 2],
     forward_stderr: false,
     skip_net_savings_guard: false,
     // R3: skim injects `--output json` when the user did not supply `--output`.
     // With JSON output, mypy emits nothing on exit 0 (no issues).  Synthesize
     // the human-readable success line so the agent is never left with blank output.
     synthesize_success_line: Some("mypy OK 0 issues"),
-    injected_format_flag: Some("--output"),
     raw_override: None,
     never_passthrough: false,
 };
@@ -54,12 +58,26 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
+    let route = ToolRoute::FlagMatters(effect_of_json);
+    run_linter_on(route, CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
-/// Inject `--output json` if not already present.
+/// mypy passes a run with notes only, but not with `--output json`: `main` in
+/// `mypy/main.py` compares the number of messages with the number of the ones that have
+/// the text `: note:` (`count_stats` in `mypy/util.py`), and a JSON entry does not.
+fn effect_of_json(output: &CommandOutput) -> Option<FlagEffect> {
+    let is_note = |line: &str| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|entry| is_known_entry(&entry) && entry["severity"] == "note")
+    };
+    let only_notes = !output.stdout.is_empty() && output.stdout.lines().all(is_note);
+    let fails_a_pass = output.exit_code == Some(1) && output.stderr.is_empty() && only_notes;
+    fails_a_pass.then_some(FlagEffect::FailsAPass)
+}
+
+/// Inject `--output json` if the user did not choose a format (`--output`, `-O`).
 fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--output"]) {
+    if !user_has_flag(cmd_args, &["--output"]) && !cmd_args.iter().any(|a| a.starts_with("-O")) {
         cmd_args.insert(0, "json".to_string());
         cmd_args.insert(0, "--output".to_string());
     }
@@ -67,7 +85,11 @@ fn prepare_args(cmd_args: &mut Vec<String>) {
 
 /// Three-tier parse function for mypy output.
 pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
-    if let Some(result) = try_parse_json(&output.stdout) {
+    if let Some(mut result) = try_parse_json(&output.stdout) {
+        // mypy stopped at an error, and only its plain text says so.
+        if output.exit_code == Some(2) {
+            result = result.with_note("(errors prevented further checking)".to_string());
+        }
         return ParseResult::Full(result);
     }
 
@@ -87,11 +109,58 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 // Tier 1: NDJSON parsing
 // ============================================================================
 
+/// The fields of an entry in mypy 1.11 to 1.20 (`JSONFormatter` in
+/// `mypy/error_formatter.py`). The columns and `end_line` only narrow the place.
+const ENTRY_FIELDS: &[&str] = &[
+    "file",
+    "line",
+    "column",
+    "end_line",
+    "end_column",
+    "message",
+    "hint",
+    "code",
+    "severity",
+];
+
+/// Whether the summary has the place and each text of `entry`. A field, a severity or a
+/// type that mypy does not have can hold a cause that the summary does not show.
+fn is_known_entry(entry: &serde_json::Value) -> bool {
+    let text = |field| entry.get(field).and_then(|value| value.as_str());
+    let text_or_null =
+        |field| text(field).is_some() || entry.get(field).is_none_or(|value| value.is_null());
+    knows_fields(entry, ENTRY_FIELDS)
+        && text("file").is_some_and(|file| !file.is_empty())
+        && entry.get("line").is_some_and(serde_json::Value::is_i64)
+        && matches!(text("severity"), Some("error" | "note"))
+        && text("message").is_some_and(|message| !message.trim().is_empty())
+        && text_or_null("hint")
+        && text_or_null("code")
+}
+
+/// The message of an entry, with each note of mypy marked as one.
+///
+/// mypy gives the notes of an error in `hint`, one on each line. A note about another
+/// place is an entry of its own.
+fn message_with_notes(message: &str, hint: &str, severity: &LintSeverity) -> String {
+    let mark = if *severity == LintSeverity::Info {
+        "note: "
+    } else {
+        ""
+    };
+    let notes: String = hint.lines().map(|note| format!("\nnote: {note}")).collect();
+    format!("{mark}{message}{notes}")
+}
+
+/// The codes that plain mypy shows next to a note (`SHOW_NOTE_CODES` in
+/// `mypy/errors.py`).
+pub(super) const SHOWN_NOTE_CODES: &[&str] = &["annotation-unchecked", "deprecated"];
+
 /// Parse mypy NDJSON output format.
 ///
 /// mypy `--output json` produces one JSON object per line (NDJSON):
 /// ```json
-/// {"file": "...", "line": 10, "column": 5, "message": "...", "code": "...", "severity": "error"}
+/// {"file": "...", "line": 10, "column": 5, "message": "...", "hint": null, "code": "...", "severity": "error"}
 /// ```
 fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
@@ -119,6 +188,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         };
 
         any_parsed = true;
+        knows_each_line &= is_known_entry(&value);
 
         let severity_str = value
             .get("severity")
@@ -135,14 +205,14 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             .get("code")
             .and_then(|v| v.as_str())
             .unwrap_or(UNKNOWN_RULE);
-        let message = value.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        let text = |field| value.get(field).and_then(|v| v.as_str()).unwrap_or("");
 
         issues.push(LintIssue {
             file: file.to_string(),
             // An error of the whole file has the line -1.
             line: u32::try_from(line_num.max(0)).unwrap_or(u32::MAX),
             rule: code.to_string(),
-            message: message.to_string(),
+            message: message_with_notes(text("message"), text("hint"), &severity),
             severity,
         });
     }
@@ -152,7 +222,13 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     }
 
     let reads_all = knows_each_line && has_error(&issues);
-    Some(group_report("mypy", issues, reads_all))
+    if issues.iter().all(|i| i.severity == LintSeverity::Info) {
+        let unit = if issues.len() == 1 { "note" } else { "notes" };
+        let list = list_issues("mypy", &issues, &[], "");
+        let text = format!("mypy 0 errors, {} {unit}\n{list}", issues.len());
+        return Some(group_report("mypy", issues, reads_all).with_text(text));
+    }
+    Some(report_with_list("mypy", issues, &[], "", reads_all).whole_list_if(true))
 }
 
 // ============================================================================
@@ -318,6 +394,6 @@ mod tests {
         let json = r#"{"file":"a.py","line":3,"message":"Revealed type is int","code":"misc","severity":"note"}"#;
         let result = try_parse_json(json).unwrap();
         assert!(!result.as_ref().contains("OK"), "{}", result.as_ref());
-        assert!(result.as_ref().contains("a.py:3"));
+        assert!(result.as_ref().contains("\na.py\n 3 note: "));
     }
 }

@@ -474,6 +474,20 @@ mod tests {
             "biome format src/",
             "biome ci src/",
             "npx biome format src/",
+            // The caller asked for this format.
+            "biome check --reporter=json src/",
+            "eslint -f json src/",
+            "oxlint --format=json src/",
+            "oxlint -f json src/",
+            "npx oxlint -f json src/",
+            "golangci-lint run --out-format json",
+            "golangci-lint run --output.json.path=stdout --show-stats=false",
+            "golangci-lint run --output.json.path stdout ./...",
+            "golangci-lint run --output.text.print-issued-lines=false",
+            "mypy -O json src/",
+            "mypy --output json src/",
+            "python -m mypy -O json src/",
+            "python3 -m mypy -Ojson src/",
             "cargo build",
             "cargo nextest run",
             "cargo clippy",
@@ -1004,6 +1018,24 @@ mod tests {
             "the marker eats the saving"
         );
         assert!(respond(&call("cat main.d.ts", source)).is_none());
+    }
+
+    /// Without text there is nothing to replace, and JSON that the caller asked for
+    /// stays. A config file of golangci-lint can ask for JSON too: that report gets a
+    /// line, and never an empty view.
+    #[test]
+    fn a_clean_linter_gets_no_marker_for_an_empty_stdout() {
+        let linters = [r#"{"Name":"errcheck","Enabled":true}"#; 10].join(",");
+        let report = format!(r#"{{"Issues":[],"Report":{{"Linters":[{linters}]}}}}"#);
+        for (command, stdout) in [
+            ("eslint src", ""),
+            ("golangci-lint run", ""),
+            ("golangci-lint run --out-format json", report.as_str()),
+        ] {
+            assert!(respond(&call(command, stdout)).is_none(), "{command}");
+        }
+        let response = respond(&call("golangci-lint run", &report)).expect("must compress");
+        assert_eq!(updated(&response)["stdout"], "golangci-lint OK 0 issues");
     }
 
     #[test]

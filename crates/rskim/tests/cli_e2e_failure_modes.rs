@@ -340,6 +340,7 @@ fn test_psql_success_with_stderr_warning_forwarded() {
 // Expected failure with Full tier — escape-hatch notice still fires
 // ============================================================================
 
+/// The view of ESLint does not say that `--fix` can change the finding, so it has the hint.
 #[cfg(unix)]
 #[test]
 fn test_eslint_expected_failure_full_tier_keeps_notice() {
@@ -347,7 +348,7 @@ fn test_eslint_expected_failure_full_tier_keeps_notice() {
     make_stub(
         dir.path(),
         "eslint",
-        r#"[{"filePath":"/tmp/a.js","messages":[{"ruleId":"semi","severity":2,"message":"Missing semicolon.","line":1,"column":10}],"errorCount":1,"warningCount":0}]"#,
+        r#"[{"filePath":"/tmp/a.js","messages":[{"ruleId":"semi","severity":2,"message":"Missing semicolon.","line":1,"column":10}],"errorCount":1,"warningCount":0,"fixableErrorCount":1}]"#,
         "",
         1,
     );
@@ -357,8 +358,7 @@ fn test_eslint_expected_failure_full_tier_keeps_notice() {
         .args(["eslint", "a.js"])
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("semi"))
-        .stdout(predicate::str::contains("1 errors"))
+        .stdout("/tmp/a.js\n 1:10 error: Missing semicolon. [semi]\n")
         .stderr(predicate::str::contains(
             "compressed output (exit 1). SKIM_PASSTHROUGH=1",
         ));

@@ -489,7 +489,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python3", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output", "-O", "-Ojson"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -498,7 +498,7 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["python", "-m", "mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output"],
+        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--output", "-O", "-Ojson"],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -507,7 +507,13 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["mypy"],
         rewrite_to: &["skim", "mypy"],
-        skip_if_flag_prefix: &["--output", BEFORE_RUN_ONLY_FLAGS, "--install-types"],
+        skip_if_flag_prefix: &[
+            "--output",
+            "-O",
+            "-Ojson",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--install-types",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -518,7 +524,27 @@ const LINT_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["golangci-lint", "run"],
         rewrite_to: &["skim", "golangci-lint", "run"],
-        skip_if_flag_prefix: &["--out-format", BEFORE_RUN_ONLY_FLAGS, "--fix"],
+        skip_if_flag_prefix: &[
+            "--out-format",
+            // Version 2
+            "--output.checkstyle.path",
+            "--output.code-climate.path",
+            "--output.html.path",
+            "--output.json.path",
+            "--output.junit-xml.extended",
+            "--output.junit-xml.path",
+            "--output.sarif.path",
+            "--output.tab.colors",
+            "--output.tab.path",
+            "--output.tab.print-linter-name",
+            "--output.teamcity.path",
+            "--output.text.colors",
+            "--output.text.path",
+            "--output.text.print-issued-lines",
+            "--output.text.print-linter-name",
+            BEFORE_RUN_ONLY_FLAGS,
+            "--fix",
+        ],
         category: RewriteCategory::Lint,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],
@@ -741,6 +767,7 @@ const LINT_RULES: &[RewriteRule] = &[
         rewrite_to: &["skim", "oxlint"],
         skip_if_flag_prefix: &[
             "--format",
+            "-f",
             BEFORE_RUN_ONLY_FLAGS,
             "--fix",
             "--fix-suggestions",
@@ -757,6 +784,7 @@ const LINT_RULES: &[RewriteRule] = &[
         rewrite_to: &["skim", "oxlint"],
         skip_if_flag_prefix: &[
             "--format",
+            "-f",
             BEFORE_RUN_ONLY_FLAGS,
             "--fix",
             "--fix-suggestions",

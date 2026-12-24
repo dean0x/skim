@@ -5,6 +5,7 @@
 //! constructors, with `Display` implementations that are compact on success and
 //! verbose on failure.
 
+use super::escape_text;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -552,7 +553,7 @@ impl fmt::Display for BuildResult {
 // ============================================================================
 
 /// Severity level for a lint issue
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum LintSeverity {
     Error,
     Warning,
@@ -579,13 +580,17 @@ pub(crate) struct LintIssue {
     pub(crate) severity: LintSeverity,
 }
 
-/// A group of lint issues sharing the same rule
+/// A group of lint issues sharing the same rule and severity
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LintGroup {
     pub(crate) rule: String,
     pub(crate) count: usize,
     pub(crate) severity: LintSeverity,
     pub(crate) locations: Vec<String>,
+    /// The message of the issue at each place, with the same index as `locations`.
+    /// Empty for a linter whose summary has no messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) messages: Vec<String>,
 }
 
 /// Complete lint result with summary and grouped issues
@@ -616,8 +621,18 @@ pub(crate) struct LintResult {
     /// Number of files reformatted by a format-mode run. `None` for check-mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) files_formatted: Option<usize>,
+    /// Whether the tool found no file to check. That is no clean run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_files: bool,
+    /// Facts about the run that are no finding. See [`LintResult::with_note`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
     #[serde(default, skip_serializing)]
     rendered: String,
+    /// A second text form with the issues one by one, and the fact of
+    /// [`LintResult::whole_list_if`]. Not a part of `--json`.
+    #[serde(skip)]
+    pub(crate) list: Option<(String, bool)>,
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
     #[serde(skip)]
     complete: bool,
@@ -687,7 +702,10 @@ impl LintResult {
             warnings,
             groups,
             files_formatted: None,
+            no_files: false,
+            notes: Vec::new(),
             rendered,
+            list: None,
             complete: false,
         }
     }
@@ -702,14 +720,45 @@ impl LintResult {
     pub(crate) fn formatted(tool: String, files_formatted: usize) -> Self {
         let rendered = Self::render(&tool, 0, 0, Some(files_formatted), &[]);
         Self {
-            tool,
-            errors: 0,
-            warnings: 0,
-            groups: vec![],
             files_formatted: Some(files_formatted),
             rendered,
-            complete: false,
+            ..Self::new(tool, 0, 0, vec![])
         }
+    }
+
+    /// The result of a run that checked no file, with the text that says so. This text has
+    /// each fact of the run, so it needs no hint about more output.
+    pub(crate) fn without_files(tool: &str, text: &str) -> Self {
+        let mut result = Self::new(tool.to_string(), 0, 0, vec![]).with_text(text.to_string());
+        result.list = Some((text.to_string(), true));
+        result.no_files = true;
+        result.complete_if(true)
+    }
+
+    /// Whether the parser proved that the report has no finding.
+    pub(crate) fn is_proven_clean(&self) -> bool {
+        self.complete && !self.reports_failure() && self.notes.is_empty()
+    }
+
+    /// The same result with a line about the run in each form. It is no cause of a failure.
+    pub(crate) fn with_note(mut self, note: String) -> Self {
+        self.rendered = format!("{}\n{note}", self.rendered);
+        let list = self.list.filter(|(list, _)| !list.is_empty());
+        self.list = list.map(|(list, whole)| (format!("{list}\n{note}"), whole));
+        self.notes.push(note);
+        self
+    }
+
+    /// Set whether the list has each fact that the plain text of the tool gives for each
+    /// issue. Without this proof a failed run gets the hint about more output.
+    pub(crate) fn whole_list_if(mut self, proof: bool) -> Self {
+        self.list = self.list.map(|(list, _)| (list, proof));
+        self
+    }
+
+    /// The same result with another text form. `--json` keeps its data.
+    pub(crate) fn with_text(self, rendered: String) -> Self {
+        Self { rendered, ..self }
     }
 
     /// Recompute rendered field if empty (e.g., after deserialization)
@@ -746,13 +795,18 @@ impl LintResult {
         let mut output = format!("{tool} {errors} errors, {warnings} warnings");
         for group in groups {
             let suffix = if group.count == 1 { "" } else { "s" };
+            let rule = escape_text(&group.rule);
             let _ = write!(
                 output,
                 "\n {} ({} {}{suffix}):",
-                group.rule, group.count, group.severity
+                rule, group.count, group.severity
             );
-            for loc in &group.locations {
-                let _ = write!(output, "\n  {loc}");
+            for (index, location) in group.locations.iter().enumerate() {
+                let _ = write!(output, "\n  {}", escape_text(location));
+                if let Some(message) = group.messages.get(index) {
+                    let lines: Vec<_> = message.lines().map(escape_text).collect();
+                    let _ = write!(output, ": {}", lines.join("\n    "));
+                }
             }
         }
 
@@ -831,10 +885,10 @@ impl PkgResult {
 }
 
 impl ReportsFailure for LintResult {
-    /// Whether there is a finding. For most linters warnings alone do not fail a
-    /// run; their parsers say so with [`ReportsFailure::is_complete`].
+    /// Whether there is a finding, or no file to check. For most linters warnings alone do
+    /// not fail a run; their parsers say so with [`ReportsFailure::is_complete`].
     fn reports_failure(&self) -> bool {
-        self.errors > 0 || self.warnings > 0 || !self.groups.is_empty()
+        self.errors > 0 || self.warnings > 0 || !self.groups.is_empty() || self.no_files
     }
 
     fn is_complete(&self) -> bool {
@@ -1970,6 +2024,7 @@ mod tests {
                     "src/api/users.ts:34".to_string(),
                     "src/utils/format.ts:8".to_string(),
                 ],
+                messages: vec![],
             },
             LintGroup {
                 rule: "@typescript-eslint/no-explicit-any".to_string(),
@@ -1979,6 +2034,7 @@ mod tests {
                     "src/types.ts:45".to_string(),
                     "src/api/client.ts:89".to_string(),
                 ],
+                messages: vec![],
             },
         ];
         let result = LintResult::new("eslint".to_string(), 2, 3, groups);
@@ -1997,9 +2053,11 @@ mod tests {
             count: 2,
             severity: LintSeverity::Error,
             locations: vec!["src/main.py:1".to_string(), "src/main.py:2".to_string()],
+            messages: vec![],
         }];
         let original = LintResult::new("ruff".to_string(), 2, 0, groups);
         let json = serde_json::to_string(&original).unwrap();
+        assert!(!json.contains("messages"), "{json}");
         let mut deserialized: LintResult = serde_json::from_str(&json).unwrap();
         deserialized.ensure_rendered();
         assert_eq!(format!("{original}"), format!("{deserialized}"));
@@ -2142,18 +2200,20 @@ mod tests {
 
     #[test]
     fn test_lint_result_ensure_rendered_recomputes_when_empty() {
-        let mut result = LintResult {
-            tool: "mypy".to_string(),
-            errors: 0,
-            warnings: 0,
-            groups: vec![],
-            files_formatted: None,
-            rendered: String::new(),
-            complete: false,
-        };
+        let result = LintResult::new("mypy".to_string(), 0, 0, vec![]);
+        let mut result = result.with_text(String::new());
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();
         assert_eq!(result.as_ref(), "mypy OK 0 issues");
+    }
+
+    /// Most runs have no such fact, and their JSON view has no field for it.
+    #[test]
+    fn test_lint_result_json_omits_the_facts_that_a_run_does_not_have() {
+        let result = LintResult::new("biome".to_string(), 0, 0, vec![]);
+        let json = serde_json::to_string(&result).unwrap();
+        let known = r#"{"tool":"biome","errors":0,"warnings":0,"groups":[]}"#;
+        assert_eq!(json, known);
     }
 
     /// AD-LINT-22/AD-LINT-23 (2026-04-15) — LintResult::formatted() and format-mode render.

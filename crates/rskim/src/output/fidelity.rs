@@ -107,14 +107,8 @@ pub(crate) struct RemedyCtx<'a> {
     ///    and is rejected — bare `--json` for every tool but `git`.  Callers on
     ///    the JSON path derive this from `cmd::dispatch::passthrough_strips_json`.
     /// 2. **The gate never fires.**  `cmd/dispatch.rs`'s convergence gate
-    ///    declines whenever `handler_reads_stdin` is true, which off a TTY is
-    ///    every multi-level dispatcher (`cargo`, `dotnet`, `go`, `swift`), and
-    ///    `cmd/build/mod.rs::run_parsed_command` has no passthrough branch of its
-    ///    own — it always spawns and always summarises.  So
-    ///    `SKIM_PASSTHROUGH=1 skim cargo check` returns the compressed summary in
-    ///    exactly the agent harnesses and CI jobs that read the marker (PF-039,
-    ///    Active).  Text output, unreachable hatch: that combination is why this
-    ///    field, not `output_format`, is what [`remedy_for`] branches on.
+    ///    declines whenever `handler_reads_stdin` is true: without a terminal, a
+    ///    handler with a filter role reads the piped text and starts no tool.
     pub(crate) passthrough_reproduces_argv: bool,
 }
 
@@ -123,16 +117,12 @@ pub(crate) struct RemedyCtx<'a> {
 ///
 /// # The narrow arm — `(_, false)`
 ///
-/// Keyed on reachability alone, deliberately **not** on the format.  It was
-/// `(Json, false)` until consistency-01, which made `false` a no-op for every
-/// text caller: the build family's class-1 marker
-/// ([`crate::output::diagnostics_summary_marker`]) is text, cannot reach the
-/// hatch at all (PF-039), and still printed `SKIM_PASSTHROUGH=1` — an ADR-011
-/// class-1 marker advertising a remedy the invocation printing it cannot use.
-/// The JSON reason for unreachability has not gone anywhere: `strip_skim_flags`
+/// Keyed on reachability alone, deliberately **not** on the format: a text caller
+/// can be as unable to reach the hatch as a JSON caller.
+/// The JSON reason: `strip_skim_flags`
 /// only removes bare `--json` for `git`, so `SKIM_PASSTHROUGH=1 skim psql --json`
 /// still forwards `--json` to the real `psql`, which rejects it.  Both reasons
-/// now converge on the one remedy that is literally true — run the tool itself.
+/// converge on the one remedy that is literally true — run the tool itself.
 ///
 /// # The default arm
 ///
@@ -171,9 +161,9 @@ pub(crate) fn remedy_for(ctx: &RemedyCtx<'_>) -> Cow<'static, str> {
 ///
 /// # Why the narrow remedy, on every call
 ///
-/// `SKIM_PASSTHROUGH=1` is a measured no-op for the build family off a TTY
-/// (PF-039), and the buffered runner cannot tell a `cargo` from a `git`: it
-/// holds a program name and nothing else. ADR-011 forbids a class-1 marker from
+/// `SKIM_PASSTHROUGH=1` does nothing for a handler that reads piped stdin, and
+/// the buffered runner cannot tell which handler started it: it holds a program
+/// name and nothing else. ADR-011 forbids a class-1 marker from
 /// advertising a hatch the invocation printing it cannot use, so this asks
 /// [`remedy_for`] for the arm that is true for *every* program — run the tool
 /// itself. `OutputFormat::Text` is passed because the `(_, false)` arm ignores
@@ -735,11 +725,7 @@ mod tests {
         );
     }
 
-    /// consistency-01: a TEXT caller that cannot reach the hatch takes the narrow
-    /// arm.  RED before the widening — `(Text, false)` returned the legacy hint,
-    /// which is the build family's case (PF-039: `SKIM_PASSTHROUGH=1 skim cargo
-    /// check` serves the compressed summary off a TTY) and made the class-1
-    /// marker advertise a remedy the invocation printing it cannot use.
+    /// A TEXT caller that cannot reach the hatch takes the narrow arm.
     #[test]
     fn remedy_for_text_unreachable_hatch_narrows_to_direct_run() {
         let ctx = RemedyCtx {
@@ -813,8 +799,8 @@ mod tests {
         );
     }
 
-    /// The hatch is a measured no-op for the build family off a TTY (PF-039),
-    /// and the buffered runner holds a program name and nothing else — so this
+    /// The hatch does nothing for a handler that reads piped stdin, and the
+    /// buffered runner holds a program name and nothing else — so this
     /// marker must never advertise it.
     #[test]
     fn output_cap_marker_never_advertises_the_passthrough_hatch() {

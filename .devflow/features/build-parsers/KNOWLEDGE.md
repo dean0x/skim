@@ -57,10 +57,10 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-INV-9** Use `served_view` for Bash savings in `discover`. The after-run hook uses the same function. Measure stored output and charge for the notice. Do not start the command.
 - **KB-INV-10** A failed run gets a summary only if the summary shows a failure and the parser proved that it holds each cause on stdout. Every test, build, lint and package parser goes through `raw_unless_failure_is_shown` (`cmd/execution.rs`), which asks `ReportsFailure::reports_failure` and `ReportsFailure::is_complete`. A new parser starts as not complete. Call `complete_if(proof)` only with positive evidence: each line or each field of the report is in the summary or the failure context, or it is known as harmless. A line that the parser knows but does not show is not harmless. A pattern for a harmless line matches its exact form, not its first word, because a test can print the same word. A search for bad words is no proof, and `complete_if(true)` is never right. The JSON report of a tool can hold less than its default text (vitest), so a full read of the report is not always a proof. Without the proof skim prints the tool's own text, which is stdout. Only an empty `[]` or `{}` that skim asked for goes away (`own_failure_text`). A run that passed with a summary that reads as failed (`reads_as_failed_run`) gives the own text too. `tests/cli_failed_run.rs` runs each tool with a fake child that fails: add a new tool there.
 - **KB-INV-11** `exit_code_from_status` (`cmd/execution.rs`) is the only way from a child status to skim's exit byte. A signal kill and a negative Windows status give 1. Do not write `clamp(0, 255)`.
-- **KB-INV-12** The exit code of the child is the exit code of skim. `ExitSource` (`cmd/execution.rs`) is the one place for this rule. The words of the output decide only for piped text, which has no exit code: 1 if they name a failure, else 0.
+- **KB-INV-12** The exit code of the child is the exit code of skim. `ExitSource` (`cmd/execution.rs`) is the one place for this rule. One exception: `FlagEffect` (`ToolRoute::FlagMatters`). `Refused`: the tool does not know the argument that skim added (golangci-lint 2), and one run of the typed command gives the answer. Its proof is a failed exit code, an empty stdout and the words `unknown flag: --out-format` on stderr, because the rest of the text changes between releases (2.2.0). `FailsAPass`: the tool fails only because of that argument (mypy with notes only), and skim exits 0. `FailsAPass` needs an exact proof, never a search for words. The words of the output decide only for piped text, which has no exit code: 1 if they name a failure, else 0.
 - **KB-INV-13** The stderr of a failed child always shows, once, on stderr after the body. No parser and no size comparison decides about it. For a failed child, a parser reads stdout only (`parser_input`, `text_to_parse`), so the summary does not repeat that text.
-- **KB-INV-14** For a child that passed, one stderr line before the summary counts the warnings that the view does not show (`emit_hidden_warnings_if_due`, `output/warnings.rs`). A warning is hidden only if the view has neither its line, its place (`a.swift:1`) nor its text. The build family does not use this line. `go` prices it in the size comparison, and pytest forwards its stderr.
-- **KB-INV-15** `emit_signal_notice_if_due` is the only writer of the line about a signal, and the line is unconditional. `hatch_open` says if `SKIM_PASSTHROUGH=1` is a remedy: false for the build family, for a handler that refuses the hatch and for a run that is a passthrough already.
+- **KB-INV-14** For a child that passed, one stderr line before the summary counts the warnings that the view does not show (`emit_hidden_warnings_if_due`, `output/warnings.rs`). A warning is hidden only if the view has neither its line, its place (`a.swift:1`) nor its text. The build family uses it too (`hidden_warnings_notice` in `build/mod.rs`) and counts it in the size comparison. `go` prices it in the size comparison, and pytest forwards its stderr. A clean eslint or golangci-lint run (`SILENT_WHEN_CLEAN`) has no view, so its stderr shows byte for byte and there is no count.
+- **KB-INV-15** `emit_signal_notice_if_due` is the only writer of the line about a signal, and the line is unconditional. `hatch_open` says if `SKIM_PASSTHROUGH=1` is a remedy: false for a handler that refuses the hatch and for a run that is a passthrough already.
 
 ## Overview
 
@@ -107,11 +107,12 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<&'static str>
 - **Size cap (256 KiB)**: above this threshold, falls back to byte comparison for performance (~0.3 s/MB in release for tokenization).
 - **Longest-run guard (4 KiB)**: if either string has a non-whitespace run > 4 KiB, falls back to byte comparison to avoid O(n²) BPE merge cost on minified JS / base64 blobs.
 - **Already-passthrough exempt**: if the parse tier is `"passthrough"`, compressed IS raw — skip the guard.
+- **The lines of skim count**: the exit hint (`compressed_hint_if_due`) and the notices of the build family are a part of the view, so they count on its side.
 - **JSON exempt**: callers that use `OutputFormat::Json` must not call this guard (JSON must never be rewritten to non-JSON). Use the `skip_net_savings_guard` field instead.
 
 ### Where the guard is applied
 - **`run_parsed_command_with_mode`** (non-build families): applied after serialization, before writing to stdout.
-- **`build::run_parsed_command`** (build family): applied in `build/mod.rs` after `result.content()` is determined; if `SavingsDecision::Passthrough`, calls `emit_raw_passthrough(raw_cow)` and records under `"passthrough"` analytics tier.
+- **`build::run_parsed_command`** (build family): applied in `build/mod.rs` to the notices and the body against the text of the command that the user typed. If skim added `--message-format=json`, `BuildParser::plain` (`cargo.rs::plain_output`) makes that text from the JSON. On `SavingsDecision::Passthrough`, `emit_raw_passthrough_split` writes that text, and the analytics tier is `"passthrough"`.
 - **`run_test_runner`** (test/shared.rs): applied to `test_result.to_string()` vs `raw_output`; if `Passthrough`, calls `emit_raw_passthrough`.
 
 ### `skip_net_savings_guard` opt-out
@@ -250,7 +251,9 @@ The other tiers never prove that a summary is complete. So a failed `make`, `gra
 
 **The entry of a cargo error** (`label_of_a_one_line_error`, `text_of_rustc` in `cargo.rs`). An error has one line if it is a lint, or if it has one primary place with a label and no `note`. The line has the message and the label. Each other error has the `rendered` text of rustc as its entry: a linker error, a macro that panics, a trait bound. `BuildResult::errors_in_full` counts these entries, and the notice about dropped lines does not count them. If `rendered` is absent, empty or the short form, the summary is not complete. A top-level `note` or `help` goes to the error above it. The own text of cargo is NDJSON that starts with the artifact lines, so prefer `rendered`.
 
-**The rule of a linter** (`rule_tells_the_finding` in `cmd/lint/mod.rs`). The summary of a linter has the rule and the place, not the message. So `group_report` is complete only if each rule has a known form that tells the finding: a form for biome, eslint, oxlint, rubocop, ruff and swiftlint, and a closed set for golangci-lint (`GOLANGCI_FINDINGS`) and mypy (`MYPY_FINDINGS`). A new linter starts with no known rule.
+**The rule of a linter** (`rule_tells_the_finding` in `cmd/lint/mod.rs`). For most linters the summary has the rule and the place, not the message. So `group_report` is complete only if each rule has a known form that tells the finding: a form for biome, eslint, oxlint, rubocop, ruff and swiftlint. golangci-lint and mypy (`SHOWS_MESSAGES`) show the message of each issue, so there an issue needs a file and a message that is not empty. A new linter starts with no known rule.
+
+**The two text forms of a linter** (`report_with_list`, `known_report`, `list_issues` in `cmd/lint/mod.rs`). eslint, mypy, golangci-lint, biome and oxlint have the summary by rule and a list by file. `run_linter_on` prints the shorter one, and the hint line counts for the form that needs it. The list needs no hint if the parser proves with `whole_list_if` that it has each fact that the plain text gives for each issue. A parse error of eslint or biome (`is_parse_error`) has no rule that tells the finding, so the report shows only as the list. `escape_text` makes control characters visible in both forms, because the JSON decoder brings them back. A fact about the run that is no finding goes into both forms with `LintResult::with_note` (`notes` in `--json`): the changed files of biome, the early stop of mypy. `LintResult::without_files` (`no_files` in `--json`) is for an oxlint run that checked no file: it is no clean run. The size table is in `tests/cli_plain_parity.rs`.
 
 The `compilation terminated.` check in make's Tier 2 is a literal `starts_with` check, not a regex — it is hardcoded alongside the three `LazyLock<Regex>` noise patterns.
 
@@ -337,7 +340,7 @@ All five build parsers call `super::run_parsed_command(...)` in `build/mod.rs` i
 2. ANSI escape code stripping from both stdout and stderr before parsing
 3. Calling the parser function pointer, then `raw_unless_failure_is_shown`
 4. Emitting degradation markers to stderr (only when `--debug` / `SKIM_DEBUG=1` is active — silent by default)
-5. Net-savings guard via `savings_decision(raw_cow, content)`. The stderr of a failed child is in both sides. If the compressed side is not strictly smaller, `emit_raw_passthrough_split` writes each stream of the child to its own descriptor
+5. Net-savings guard via `savings_decision` on the plain text of the user's command against notices, body and stderr. The stderr of a failed child is in both sides. If the compressed side is not strictly smaller, `emit_raw_passthrough_split` writes each stream of the child to its own descriptor
 6. Printing the summary to stdout (or raw if the guard fired), then the stderr of a failed child to stderr
 7. Token stats (if `--show-stats`)
 8. Exit code: `exit_code_from_status(output.exit_code)`. `BuildResult.success` does not change it
@@ -363,7 +366,7 @@ Two details worth noting: `rec` is a `RecordingContext` threaded from `build::ru
 Spawn failures (missing executable) on a plain start use `anyhow::bail!` — a hard error with an install hint. This differs from the non-build path: `obtain_output` in `cmd/execution.rs` returns `anyhow::Result<ControlFlow<ExitCode, (CommandOutput, ExitSource)>>`. `Continue` carries the output to parse and where it comes from. `Break(code)` ends the run: the program was not found (error line, install hint, `ExitCode::FAILURE`), the project-local bin is gone (exit 127), or a failed npx start was forwarded raw. `run_parsed_command_with_mode` returns the `Break` code as it is. Build commands have no stdin-passthrough path, so `ENOENT` on a plain start is always fatal. On an npx start, build `run_parsed_command` prints `Launch::spawn_error_line` itself and returns `ExitCode::FAILURE`, with no install hint and no `bail!`.
 
 **Important**: build parsers use `run_parsed_command` (defined in `build/mod.rs`), not `run_parsed_command_with_mode` or `run_tool<T>` (both defined in `cmd/execution.rs`). The three are intentionally separate:
-- Build: no `use_stdin`, no `--json` output mode, no `SKIM_PASSTHROUGH` bypass, no compressed-output hint on failure, plain `fn()` parser pointer, bail-on-spawn, no internal timeout
+- Build: no `use_stdin`, no `--json` output mode, `SKIM_PASSTHROUGH=1` handled by the dispatch gate before the handler (`is_build_tool`), no compressed-output hint on failure, a `BuildParser` with plain `fn()` pointers, bail-on-spawn, no internal timeout
 - Other families (lint, infra, db, file): use `run_tool<T>` (the generic runner added in #214) which wraps `run_parsed_command_with_mode`. `run_tool<T>` takes `ToolRunConfig<'a>` (program, env_overrides, install_hint, family, skip_ansi_strip, command_type, expected_exit_codes, forward_stderr, skip_net_savings_guard), a `&RunContext`, a `prepare_args` closure, and a one-arg `parse_fn`
 
 `run_tool<T>` in `cmd/execution.rs` explicitly documents this boundary: "build::run_parsed_command is intentionally not replaced: it has a different call shape (no `ctx: &RunContext`, different analytics path)." Switching build parsers to use `run_tool<T>` is not just a refactor — the signatures are incompatible.
@@ -396,7 +399,7 @@ ExitDisposition::UnexpectedFailure — all other non-zero, or signal kill → fo
 - `pkg`: `&[1]`
 - `gofmt`/`db`/`file` and the other `infra` tools: `&[]` (expect only exit 0)
 
-**`forward_stderr`** — when `true`, the stderr of a child that passed is forwarded verbatim on the compressed path (captured before ANSI stripping for byte-faithfulness). Used for `file` and `db` families whose parsers consume only stdout, so warnings/diagnostics on stderr are never silently dropped. The stderr of a failed child always shows, also with `false` (KB-INV-13).
+**`forward_stderr`** — when `true`, the stderr of a child that passed is forwarded verbatim on the compressed path (captured before ANSI stripping for byte-faithfulness). Used for `file` and `db` families whose parsers consume only stdout, so warnings/diagnostics on stderr are never silently dropped. The stderr of a failed child always shows, also with `false` (KB-INV-13), and so does the stderr of a silent clean linter (KB-INV-14).
 
 **Notice matrix** — `should_emit_compressed_hint(program, code, tier_name) -> bool` (Fix B, #340):
 - Unexpected failure → silent; with `SKIM_DEBUG`, `[skim] {program} exited N; raw output (not compressed).` (stderr)
@@ -532,14 +535,14 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String
 // → "[skim] {unit} elided beyond {shown_desc} — SKIM_PASSTHROUGH=1 for full output"
 
 // Canonical compressed-output hint for stderr after a non-zero expected-failure exit (#317).
-// Written BEFORE the body (`emit_compressed_hint_if_due`, `emit_failure_hint`).
+// Written BEFORE the body (`emit_compressed_hint`, `emit_failure_hint`).
 pub(crate) fn compressed_output_hint(code: i32) -> String
 // → "[skim] compressed output (exit {code}). SKIM_PASSTHROUGH=1 for full output."
 ```
 
 Always use these functions — never construct elision notices inline. `elision_marker` returns `None` when nothing is omitted, so callers can do `if let Some(m) = elision_marker(...) { ... }` cleanly.
 
-**`compressed_output_hint`** is the single source of truth for the compressed-output hint string. It is used by both `cmd/execution.rs` (`emit_compressed_hint_if_due`, the notice matrix) and `cmd/test/shared.rs` (`emit_failure_hint`) to keep the hint byte-identical across both paths.
+**`compressed_output_hint`** is the single source of truth for the compressed-output hint string. It is used by both `cmd/execution.rs` (`emit_compressed_hint`, the notice matrix) and `cmd/test/shared.rs` (`emit_failure_hint`) to keep the hint byte-identical across both paths.
 
 **Preferred `unit` strings for `elision_marker`** — use these consistently across call sites to prevent string drift:
 
@@ -616,7 +619,7 @@ Categories recognized as indefinite:
 1. **Hook / rewrite path** — when the rewrite engine detects an indefinite command it returns no-rewrite, leaving the command unchanged.
 2. **`dispatch()` in `cmd/dispatch.rs`** — before routing to any handler, calls `is_indefinite_command` and, when true and `!is_passthrough_mode()`, delegates to `run_inherited_passthrough(subcommand, args)`. This spawns the real binary with fully inherited stdio (stdin, stdout, stderr) — no capture, no compression, no analytics. The check fires regardless of whether stdin is a TTY.
 
-**KB-INV-8 — stdin eligibility.** `should_read_stdin(args)` is true for non-terminal stdin if the arguments are empty or equal `["run"]`, except for a silent socket (see below). The `run` exception lets `cat output | skim vitest run` read the pipe. Bare `skim vitest` starts the live tool instead.
+**KB-INV-8 — stdin eligibility.** `should_read_stdin(args)` is true for non-terminal stdin if the arguments are empty or equal `["run"]`, except for a silent socket (see below). The `run` exception lets `cat output | skim vitest run` read the pipe. Bare `skim vitest` starts the live tool instead. The build tools never read stdin: `is_build_tool` in `cmd/dispatch.rs` keeps the passthrough gate open for them.
 
 **The 300 ms window (`cmd/stdin_wait.rs`).** On Unix, skim waits up to 300 ms for first data or EOF on a socket stdin. Data or EOF keeps the filter role. If the socket stays silent, `should_read_stdin` is false for all routes, skim prints one stderr notice, and each child gets a null stdin (`child_stdin()`: `run_with_env`, `stream_child`, `gh run watch`). Skim caches the verdict per process. `npm ls`/`list`/`outdated`, `yarn outdated`, `pnpm outdated`, `pip list`, `ls` and `tree` opt into `StdinRead::IfReady`, which uses the same window for a pipe too. All other routes read a pipe to EOF, so an open pipe that sends nothing blocks them. Regular files and `/dev/null` do not use the window. Windows and other non-Unix systems retain the blocking read.
 
@@ -651,7 +654,7 @@ The before-run hook also leaves all `cargo fmt` commands as typed.
 
 `grep`, `rg`, and `diff` exit 1 when they find no matches or detect a difference — a benign informational result. Previously the `[skim] compressed output (exit 1)` hint was printed, misleadingly implying an error. Exit ≥ 2 for these tools IS a real error and still shows the hint.
 
-**Implementation**: `BENIGN_EXIT1_PROGRAMS = &["grep", "rg", "diff"]` constant in `cmd/execution.rs`. `should_emit_compressed_hint(program, code, tier_name) -> bool` encapsulates the decision and is unit-tested (a hint rule that is only inline at call sites would go untested). Called by `emit_compressed_hint_if_due`, before the body. The exit code is still propagated faithfully — only the hint is suppressed.
+**Implementation**: `BENIGN_EXIT1_PROGRAMS = &["grep", "rg", "diff"]` constant in `cmd/execution.rs`. `should_emit_compressed_hint(program, code, tier_name) -> bool` encapsulates the decision and is unit-tested (a hint rule that is only inline at call sites would go untested). Called by `compressed_hint_if_due`; `emit_compressed_hint` writes the hint before the body. The exit code is still propagated faithfully — only the hint is suppressed.
 
 ### Fix C — Composed-Command Safety (interior newline detection)
 
@@ -765,7 +768,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 
 - **Omitting the empty-output success check**: gradle, maven, tsc, and make all treat empty stdout+stderr as a successful build when `exit_code == Some(0)`. Skipping this check causes `ParseResult::Passthrough("")` instead of `ParseResult::Full(success)`.
 
-- **Switching build parsers to use `run_tool<T>` or `run_parsed_command_with_mode`**: the build family intentionally diverges. See the Infrastructure section above. The signatures are incompatible: `run_parsed_command` takes `fn(&CommandOutput)` (one arg, plain fn pointer); `run_tool<T>` takes `FnOnce(&CommandOutput)` via `run_parsed_command_with_mode` which takes `FnOnce(&CommandOutput, &[String])` (two args). Mixing them will fail to compile.
+- **Switching build parsers to use `run_tool<T>` or `run_parsed_command_with_mode`**: the build family intentionally diverges. See the Infrastructure section above. The signatures are incompatible: `run_parsed_command` takes a `BuildParser` (plain `fn(&CommandOutput)` pointers); `run_tool<T>` takes `FnOnce(&CommandOutput)` via `run_parsed_command_with_mode` which takes `FnOnce(&CommandOutput, &[String])` (two args). Mixing them will fail to compile.
 
 - **Declaring a new tool in `run()` dispatch without adding it to the help text and error messages**: the unknown-tool error message and `print_help()` list supported tools by name — both must be updated when adding a new parser. Also add the tool name to `KNOWN_SUBCOMMANDS` in `cmd/registry.rs` and the `dispatch()` match arm in `cmd/dispatch.rs`.
 
@@ -890,7 +893,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 - `crates/rskim/src/cmd/stdin_wait.rs` — the 300 ms window: `StdinRead`, `is_silent_socket`, `child_stdin`
 - `crates/rskim/src/output/warnings.rs` — `hidden_warnings`, `hidden_warnings_marker`
 - `crates/rskim/src/cmd/dispatch.rs` — `dispatch()`, `run_raw_passthrough()`, `run_inherited_passthrough()`, per-tool dispatcher helpers, `strip_session_id_flag` (#350 defense-in-depth for stray `--session-id`), `run_cargo_tests` (shared tail for test/nextest arms with explicit `is_nextest` threading); `dispatch_explicit` and `take_via_npx` (the only reader of `--via-npx`); `run_inherited_passthrough` starts through `Launch`
-- `crates/rskim/src/cmd/execution.rs` — `OutputFormat`, `RunContext`, `ParsedCommandConfig<'_>` (with `expected_exit_codes`, `forward_stderr`, `skip_net_savings_guard`), `ToolRunConfig<'_>`, `run_tool<T>`, `run_parsed_command_with_mode`, `run_parsed_command_with_exit` (#317), `ExitDisposition`, `classify_exit`, `BENIGN_EXIT1_PROGRAMS`, `should_emit_compressed_hint`, `emit_compressed_hint_if_due`, `SavingsDecision` (#350), `savings_decision` (#350), `emit_raw_passthrough` (#350), `longest_nonwhitespace_run` (#350), `format_analytics_label`, `combine_output`, `obtain_output`, `render_output<T>`, `record_and_report`, `passthrough_raw`; `obtain_output` returns `ControlFlow<ExitCode, (CommandOutput, ExitSource)>`; `ExitSource`, `exit_code_from_status`, `raw_unless_failure_is_shown`, `own_failure_text`, `parser_input`, `emit_signal_notice_if_due`, `emit_hidden_warnings_if_due`; `RawFallback::resolve` (bare program, no `Launch`); `stream_passthrough_raw`
+- `crates/rskim/src/cmd/execution.rs` — `OutputFormat`, `RunContext`, `ParsedCommandConfig<'_>` (with `expected_exit_codes`, `forward_stderr`, `skip_net_savings_guard`), `ToolRunConfig<'_>`, `run_tool<T>`, `run_parsed_command_with_mode`, `run_parsed_command_with_exit` (#317), `ExitDisposition`, `classify_exit`, `BENIGN_EXIT1_PROGRAMS`, `should_emit_compressed_hint`, `emit_compressed_hint`, `SavingsDecision` (#350), `savings_decision` (#350), `emit_raw_passthrough` (#350), `longest_nonwhitespace_run` (#350), `format_analytics_label`, `combine_output`, `obtain_output`, `render_output<T>`, `record_and_report`, `passthrough_raw`; `obtain_output` returns `ControlFlow<ExitCode, (CommandOutput, ExitSource)>`; `ExitSource`, `exit_code_from_status`, `raw_unless_failure_is_shown`, `own_failure_text`, `parser_input`, `emit_signal_notice_if_due`, `emit_hidden_warnings_if_due`; `RawFallback::resolve` (bare program, no `Launch`); `stream_passthrough_raw`
 - `crates/rskim/src/cmd/security.rs` — `sanitize_for_display`, `scrub_db_args`, `scrub_infra_args`
 - `crates/rskim/src/cmd/registry.rs` — `KNOWN_SUBCOMMANDS` (sorted, binary-searchable via `binary_search`), `is_known_subcommand`, `is_meta_subcommand`, `wrapper_targets`
 - `crates/rskim/src/cmd/test_utils.rs` — standalone test helper module (compiled under `#[cfg(test)]` gate): `make_output`, `make_output_full`, `make_output_stderr`, `load_fixture` (with `Component::Normal` traversal guard); import as `crate::cmd::test_utils`; renamed from `test_support` in PR #126

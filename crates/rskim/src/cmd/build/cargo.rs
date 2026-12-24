@@ -13,13 +13,13 @@
 //! - **`cargo fmt`:** Passthrough-or-success parser. Empty combined output
 //!   signals success; any non-empty output is passed through unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::run_parsed_command;
+use super::{BuildParser, run_parsed_command};
 use crate::cmd::{combine_output, inject_flag_before_separator, user_has_flag};
 use crate::output::ParseResult;
 use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
@@ -105,7 +105,7 @@ pub(crate) fn run_fmt(
         "install Rust from https://rustup.rs",
         show_stats,
         rec,
-        parse_fmt,
+        BuildParser::of(parse_fmt),
     )
 }
 
@@ -134,9 +134,15 @@ fn run_with_json_format(
     let mut full_args = vec![subcmd.to_string()];
     full_args.extend_from_slice(args);
 
-    if !user_has_flag(&full_args, &["--message-format"]) {
+    let parser = if user_has_flag(&full_args, &["--message-format"]) {
+        BuildParser::of(parse)
+    } else {
         inject_flag_before_separator(&mut full_args, "--message-format=json");
-    }
+        BuildParser {
+            parse: parse_injected,
+            plain: Some(plain_output),
+        }
+    };
 
     run_parsed_command(
         "cargo",
@@ -145,8 +151,69 @@ fn run_with_json_format(
         "install Rust from https://rustup.rs",
         show_stats,
         rec,
-        parse,
+        parser,
     )
+}
+
+/// The text that cargo prints in place of one line of its JSON: the text of a
+/// compiler message, or nothing for a known event that tells the reader nothing.
+///
+/// `None` for each other line: it is not JSON, its kind is unknown, or it is a
+/// message without its text.
+fn text_in_place_of(line: &str) -> Option<String> {
+    let event: serde_json::Value = serde_json::from_str(line).ok()?;
+    match event.get("reason")?.as_str()? {
+        "compiler-message" => {
+            let text = event.pointer("/message/rendered")?.as_str()?;
+            (!text.trim().is_empty()).then(|| text.to_string())
+        }
+        "compiler-artifact" | "build-script-executed" | "build-finished" => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// The JSON of cargo without the messages that come again. With `--all-targets`, the
+/// library and its tests give the same message, and cargo prints its text once.
+fn without_repeats(stdout: &str) -> String {
+    let mut seen = HashSet::new();
+    stdout
+        .split_inclusive('\n')
+        .filter(|line| match text_in_place_of(line) {
+            Some(text) if !text.is_empty() => seen.insert(text),
+            _ => true,
+        })
+        .collect()
+}
+
+/// [`parse`] for the JSON that skim asked for.
+fn parse_injected(output: &CommandOutput) -> ParseResult<BuildResult> {
+    parse(&CommandOutput {
+        stdout: without_repeats(&output.stdout),
+        stderr: output.stderr.clone(),
+        ..*output
+    })
+}
+
+/// The output of cargo without the JSON that skim asked for.
+///
+/// The text of each compiler message goes to stderr, where cargo prints it, in front
+/// of the other lines of cargo. A line that [`text_in_place_of`] does not know stays
+/// on stdout. Only the count of the warnings for each crate is not there, because
+/// cargo does not give it next to JSON.
+fn plain_output(output: &CommandOutput) -> CommandOutput {
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    for line in without_repeats(&output.stdout).split_inclusive('\n') {
+        match text_in_place_of(line) {
+            Some(text) => stderr.push_str(&text),
+            None => stdout.push_str(line),
+        }
+    }
+    stderr.push_str(&output.stderr);
+    CommandOutput {
+        stdout,
+        stderr,
+        ..*output
+    }
 }
 
 // ============================================================================
@@ -421,8 +488,8 @@ struct WarningSummary {
 /// `dead_code: 51 occurrence(s)`.
 ///
 /// The class-1 marker that fires on the same path
-/// (`output::diagnostics_summary_marker`, from `cmd::build::run_parsed_command`'s
-/// `Keep` arm) is what tells the reader. Its base clause names cargo's *fixed*
+/// (`output::diagnostics_summary_marker`, which `cmd::build::run_parsed_command` prints
+/// with the summary) is what tells the reader. Its base clause names cargo's *fixed*
 /// discard set — source snippets, help/note lines, explain hints — and above
 /// this bound it appends the roll-up in as many words: `; N warnings rolled up
 /// to lint-code counts, per-warning messages and locations dropped`.
@@ -728,6 +795,45 @@ mod tests {
             assert!(!build_result.success, "expected failure");
             assert!(build_result.errors > 0, "expected errors > 0");
         }
+    }
+
+    /// The plain text drops only an event of a known kind that has no text.
+    #[test]
+    fn test_plain_output_keeps_each_line_that_it_does_not_know() {
+        let message = |rendered: &str| {
+            format!(
+                "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"error\"{rendered}}}}}\n"
+            )
+        };
+        for line in [
+            "a line of a tool\n",
+            "a last line",
+            "\n",
+            "4\n",
+            "[\"build-finished\"]\n",
+            "{\"error\":\"no reason\"}\n",
+            "{\"reason\":7}\n",
+            "{\"reason\":\"future-incompat\",\"message\":{\"rendered\":\"old\"}}\n",
+            "{\"reason\":\"build-finished\"\n",
+            &message(""),
+            &message(",\"rendered\":null"),
+            &message(",\"rendered\":\"\\n\""),
+        ] {
+            let plain = plain_output(&make_output_full(line, "cargo\n", Some(101)));
+            assert_eq!(
+                (plain.stdout.as_str(), plain.stderr.as_str()),
+                (line, "cargo\n")
+            );
+            assert_eq!(plain.exit_code, Some(101));
+        }
+
+        let known = "{\"reason\":\"compiler-artifact\"}\n{\"reason\":\"build-script-executed\"}\n\
+                     {\"reason\":\"build-finished\",\"success\":true}";
+        let text = message(",\"rendered\":\"error: x\\n\\n\"");
+        let output = make_output_full(&format!("{text}{known}"), "cargo\n", Some(0));
+        let plain = plain_output(&output);
+        assert_eq!(plain.stdout, "");
+        assert_eq!(plain.stderr, "error: x\n\ncargo\n");
     }
 
     #[test]

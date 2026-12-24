@@ -34,7 +34,6 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     // swiftlint exits 0 silently when no violations; raw output is empty and
     // passthrough is consistent with swiftlint's native no-output-on-clean behaviour.
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };

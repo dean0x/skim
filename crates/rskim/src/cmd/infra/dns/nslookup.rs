@@ -52,7 +52,6 @@ const CONFIG_DIG: ToolRunConfig<'static> = ToolRunConfig {
     forward_stderr: false,
     skip_net_savings_guard: false,
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };
@@ -70,7 +69,6 @@ const CONFIG_NSLOOKUP: ToolRunConfig<'static> = ToolRunConfig {
     forward_stderr: false,
     skip_net_savings_guard: false,
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };

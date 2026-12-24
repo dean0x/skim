@@ -64,7 +64,6 @@ const CONFIG_TREE: ToolRunConfig<'static> = ToolRunConfig {
     forward_stderr: true,
     skip_net_savings_guard: false,
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };
@@ -92,7 +91,7 @@ pub(crate) fn run(
             args,
             ctx,
             prepare_tree_args,
-            parse_tree,
+            |output, _| (parse_tree(output), false),
             ToolRoute::Query(StdinRead::IfReady.for_args(args).into()),
         ),
         _ => super::run_passthrough_tool(

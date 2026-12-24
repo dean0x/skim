@@ -23,18 +23,48 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 
 use super::execution::{
-    adds_json_format, own_failure_text, parser_input, raw_unless_failure_is_shown,
+    ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
+    raw_unless_failure_is_shown, run_tool_inner,
 };
-use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
-use crate::output::ParseResult;
+use super::{RunContext, ToolRunConfig, extract_show_stats};
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
+use crate::output::{ParseResult, compressed_output_hint, escape_text};
 use crate::runner::CommandOutput;
+
+/// The linters that print nothing when they find nothing. With JSON that skim added,
+/// their answer is a report without a finding.
+const SILENT_WHEN_CLEAN: &[&str] = &["eslint", "golangci-lint"];
+
+/// The linters that say on stderr why a run without a finding failed. Their JSON
+/// report has only zeros then.
+const REASON_ON_STDERR: &[&str] = &["biome"];
 
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
+///
+/// A linter in [`SILENT_WHEN_CLEAN`] stays silent only if its exit code is 0 and the
+/// parser proved that the report has no finding. What the tool has on stderr shows as it
+/// is then. Piped text has no exit code, and a caller who asked for JSON expects an
+/// answer, so both get the summary line.
+///
+/// Of a report with a summary and a list the shorter one shows. The line about more output
+/// counts for the one that hides something.
 fn run_linter(
+    config: ToolRunConfig<'_>,
+    args: &[String],
+    ctx: &RunContext,
+    prepare_args: impl Fn(&mut Vec<String>),
+    parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
+) -> anyhow::Result<ExitCode> {
+    run_linter_on(ToolRoute::Plain, config, args, ctx, prepare_args, parse)
+}
+
+/// [`run_linter`] on another route than the plain one.
+fn run_linter_on(
+    route: ToolRoute,
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
@@ -44,17 +74,50 @@ fn run_linter(
     let mut prepared = args.to_vec();
     prepare_args(&mut prepared);
     let json_added = adds_json_format(args, &prepared);
+    let silent_when_clean = json_added && SILENT_WHEN_CLEAN.contains(&config.program);
+    let reason_on_stderr = json_added && REASON_ON_STDERR.contains(&config.program);
     let config = ToolRunConfig {
         // The reader did not ask for this JSON, so it never replaces the summary.
         skip_net_savings_guard: config.skip_net_savings_guard || json_added,
         ..config
     };
-    run_tool(config, args, ctx, prepare_args, |output| {
+    let parse_run = |output: &CommandOutput, source| {
+        let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
         let parsed = parse(&parser_input(output));
-        raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
-            own_failure_text(output, json_added)
-        })
-    })
+        let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
+        let parsed = parsed.map(|report| {
+            if may_be_silent && clean {
+                report.with_text(String::new())
+            } else {
+                report
+            }
+        });
+        let shown = raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+            if reason_on_stderr && clean && !output.stderr.trim().is_empty() {
+                String::new()
+            } else {
+                own_failure_text(output, json_added)
+            }
+        });
+        // Each failed run with a report has an exit code of one digit.
+        let hint = usize::from(source.child_failed()) * (compressed_output_hint(1).len() + 1);
+        // With these options the plain text of mypy has columns or source lines too.
+        let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
+        // The data for `--json` has no text of the tool, and less than the list.
+        let mut hides_nothing = may_be_silent && clean && !ctx.json_output;
+        let shown = shown.map(|mut report| {
+            let (list, whole) = report.list.take().unwrap_or_default();
+            let whole = whole && !args.iter().any(shows_more);
+            let list_hint = if whole { 0 } else { hint };
+            if list.is_empty() || list.len() + list_hint > report.as_ref().len() + hint {
+                return report;
+            }
+            hides_nothing = whole && !ctx.json_output;
+            report.with_text(list)
+        });
+        (shown, hides_nothing)
+    };
+    run_tool_inner(config, args, ctx, prepare_args, parse_run, route)
 }
 
 /// Known linters that the lint handler can dispatch to.
@@ -202,54 +265,24 @@ pub(crate) use super::combine_output as combine_stdout_stderr;
 /// The rule of an issue that has no rule in the report.
 pub(crate) const UNKNOWN_RULE: &str = "(unknown)";
 
-/// The linters of golangci-lint that have one kind of finding, so the name of the
-/// linter tells it. `govet`, `staticcheck`, `revive`, `gosec` and others have many
-/// kinds, and `typecheck` is a compile error.
-const GOLANGCI_FINDINGS: &[&str] = &[
-    "bodyclose",
-    "errcheck",
-    "gci",
-    "gofmt",
-    "gofumpt",
-    "goimports",
-    "ineffassign",
-    "lll",
-    "misspell",
-    "unconvert",
-    "unused",
-];
+/// The linters whose summary has the message of each issue next to its place. Their
+/// rules do not tell the finding: `arg-type` of mypy has the types that do not fit
+/// only in the message, and `govet` of golangci-lint has many kinds of findings.
+const SHOWS_MESSAGES: &[&str] = &["golangci-lint", "mypy"];
 
-/// The codes of mypy that tell what is wrong at a place. `arg-type`, `assignment`,
-/// `attr-defined`, `union-attr` and others are not here: only the message has the
-/// types or the name that do not fit. `misc` and `syntax` tell nothing.
-const MYPY_FINDINGS: &[&str] = &[
-    "func-returns-value",
-    "ignore-without-code",
-    "import-not-found",
-    "import-untyped",
-    "name-defined",
-    "no-redef",
-    "no-untyped-call",
-    "no-untyped-def",
-    "possibly-undefined",
-    "redundant-cast",
-    "return",
-    "type-arg",
-    "unreachable",
-    "unused-coroutine",
-    "unused-ignore",
-    "used-before-def",
-    "var-annotated",
-];
-
-/// `lint/suspicious/noDoubleEquals`. The category `format` is not a finding: it also
-/// says that a file does not parse.
+/// `lint/suspicious/noDoubleEquals`, `assist/source/organizeImports`, and a
+/// suppression comment without an effect.
 static RE_BIOME_RULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:lint|assist)/[\w/]+$").unwrap());
+    LazyLock::new(|| Regex::new(r"^(?:(?:lint|assist)/[\w/]+|suppressions/unused)$").unwrap());
 
 /// `eqeqeq`, `import/no-unresolved`, `@typescript-eslint/no-explicit-any`
 static RE_ESLINT_RULE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:@?[\w.-]+/)*[\w-]+$").unwrap());
+
+/// `eslint(no-debugger)`, `eslint-plugin-react-hooks(exhaustive-deps)`. The number of a
+/// type error (`typescript(TS2322)`) does not tell the finding.
+static RE_OXLINT_CODE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^@?[\w./-]+\([a-z][a-z0-9/-]*\)$").unwrap());
 
 /// `Style/StringLiterals`, `RSpec/Rails/HttpStatus`
 static RE_RUBOCOP_COP: LazyLock<Regex> =
@@ -266,7 +299,13 @@ static RE_SWIFTLINT_RULE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0
 fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
     let rule = issue.rule.as_str();
     match tool {
-        "biome" => RE_BIOME_RULE.is_match(rule),
+        // Other diagnostics of `format` say that biome can not format the file.
+        "biome" => {
+            RE_BIOME_RULE.is_match(rule)
+                || rule == biome::FORMAT_CATEGORY
+                    && biome::NOT_FORMATTED.contains(&issue.message.as_str())
+        }
+        "oxlint" if RE_OXLINT_CODE.is_match(rule) => true,
         // An error about a rule (`Definition for rule 'x' was not found.`) has the
         // name of that rule too, and only its message holds the name in quotes.
         "eslint" | "oxlint" => {
@@ -275,8 +314,6 @@ fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
                     .iter()
                     .any(|quote| issue.message.contains(&format!("{quote}{rule}{quote}")))
         }
-        "golangci-lint" => GOLANGCI_FINDINGS.contains(&rule),
-        "mypy" => MYPY_FINDINGS.contains(&rule),
         "prettier" | "rustfmt" => rule == "formatting",
         // `Lint/Syntax` is a file that does not parse.
         "rubocop" => RE_RUBOCOP_COP.is_match(rule) && rule != "Lint/Syntax",
@@ -290,13 +327,117 @@ fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
 /// Group the issues of a report. The summary is complete if `reads_all` says that
 /// the parser knows each other part of the report and that no issue is missing.
 ///
-/// The summary names the rule and the file of an issue, but not its message. So
-/// each issue needs a file and a rule that tells the finding.
+/// The summary names the file of an issue and its rule. So each issue needs a file,
+/// and a rule that tells the finding or, for a linter in [`SHOWS_MESSAGES`], a message.
 pub(crate) fn group_report(tool: &str, issues: Vec<LintIssue>, reads_all: bool) -> LintResult {
-    let explained = issues
-        .iter()
-        .all(|issue| !issue.file.is_empty() && rule_tells_the_finding(tool, issue));
-    group_issues(tool, issues).complete_if(reads_all && explained)
+    let shows_messages = SHOWS_MESSAGES.contains(&tool);
+    let explained = issues.iter().all(|issue| {
+        let tells_the_finding = if shows_messages {
+            !issue.message.trim().is_empty()
+        } else {
+            rule_tells_the_finding(tool, issue)
+        };
+        !issue.file.is_empty() && tells_the_finding
+    });
+    group_by_rule(tool, issues, shows_messages).complete_if(reads_all && explained)
+}
+
+/// Whether an issue says that a file does not parse. Only its message tells the finding.
+fn is_parse_error(tool: &str, issue: &LintIssue) -> bool {
+    let known = match (tool, issue.rule.as_str()) {
+        // The parser of ESLint proves that no other issue is without a rule.
+        ("eslint", UNKNOWN_RULE) | ("biome", "parse") => true,
+        ("biome", biome::FORMAT_CATEGORY) => issue.message == biome::FORMAT_ABORTED,
+        _ => false,
+    };
+    known && !issue.message.trim().is_empty()
+}
+
+/// [`group_report`] with a list of the issues as a second text form. If a file does not
+/// parse, the list is the only text form.
+///
+/// `entries` has the JSON object of each issue, in the same order, and `column` is the JSON
+/// pointer to the column in it. A tool that shows no column needs no entries.
+pub(crate) fn report_with_list(
+    tool: &str,
+    issues: Vec<LintIssue>,
+    entries: &[&Value],
+    column: &str,
+    reads_all: bool,
+) -> LintResult {
+    let in_list = |issue| rule_tells_the_finding(tool, issue) || is_parse_error(tool, issue);
+    let has_file = |issue: &LintIssue| !issue.file.is_empty();
+    let list_tells = issues.iter().all(in_list) && issues.iter().all(has_file);
+    let list = list_issues(tool, &issues, entries, column);
+    let mut report = group_report(tool, issues, true);
+    let explained = report.is_complete() || list_tells;
+    if explained && !report.is_complete() {
+        report = report.with_text(list.clone());
+    }
+    report.list = explained.then_some((list, false));
+    report.complete_if(reads_all && explained)
+}
+
+/// The report of a parser that knows each part of it, or `None` if no text form tells each
+/// issue. It explains a failed run only if it has an error. See [`report_with_list`].
+pub(crate) fn known_report(
+    tool: &str,
+    issues: Vec<LintIssue>,
+    entries: &[Value],
+    column: &str,
+) -> Option<LintResult> {
+    let entries: Vec<_> = entries.iter().collect();
+    let explains_a_failure = issues.is_empty() || has_error(&issues);
+    let report = report_with_list(tool, issues, &entries, column, true);
+    let tells_each_issue = report.is_complete();
+    tells_each_issue.then(|| report.complete_if(explains_a_failure))
+}
+
+/// The issues one by one, in the order of the tool. The path shows one time for each run of
+/// issues in the same file. The other lines of a message and the source lines follow.
+///
+/// ```text
+/// app/api.py
+///  52 error: Argument 1 to "total" has incompatible type "list[int]" [arg-type]
+///   note: "list" is invariant
+/// ```
+fn list_issues(tool: &str, issues: &[LintIssue], entries: &[&Value], column: &str) -> String {
+    let mut lines = Vec::new();
+    for (index, issue) in issues.iter().enumerate() {
+        if index == 0 || issues[index - 1].file != issue.file {
+            lines.push(issue.file.clone());
+        }
+        let entry = entries.get(index).copied().unwrap_or(&Value::Null);
+        // Only golangci-lint gives and shows source lines.
+        let source = entry.get("SourceLines").and_then(Value::as_array);
+        let source = source.into_iter().flatten().filter_map(Value::as_str);
+        let column = entry.pointer(column).and_then(Value::as_u64);
+        let place = match (issue.line, column.unwrap_or(0)) {
+            // The issue is about the whole file.
+            (0, _) => String::new(),
+            (line, 0) => format!("{line} "),
+            (line, column) => format!("{line}:{column} "),
+        };
+        let mypy_note = tool == "mypy" && issue.severity == LintSeverity::Info;
+        let severity = match &issue.severity {
+            // The plain text of golangci-lint has no severity.
+            LintSeverity::Warning if tool == "golangci-lint" => String::new(),
+            // The message says what it is.
+            _ if mypy_note => String::new(),
+            severity => format!("{severity}: "),
+        };
+        let rule = match issue.rule.as_str() {
+            UNKNOWN_RULE => String::new(),
+            rule if mypy_note && !mypy::SHOWN_NOTE_CODES.contains(&rule) => String::new(),
+            rule => format!(" [{rule}]"),
+        };
+        let mut message = issue.message.trim().lines();
+        let first = message.next().unwrap_or_default();
+        lines.push(format!(" {place}{severity}{first}{rule}"));
+        lines.extend(message.chain(source).map(|line| format!("  {line}")));
+    }
+    let lines: Vec<_> = lines.iter().map(|line| escape_text(line)).collect();
+    lines.join("\n")
 }
 
 /// Whether an issue is an error. For most linters a warning is no cause of a
@@ -307,11 +448,16 @@ pub(crate) fn has_error(issues: &[LintIssue]) -> bool {
         .any(|issue| issue.severity == LintSeverity::Error)
 }
 
-/// Group individual lint issues by rule into a `LintResult`.
-///
-/// Uses `BTreeMap` for deterministic ordering of rule groups.
+/// Group individual lint issues into a `LintResult` without their messages.
 pub(crate) fn group_issues(tool: &str, issues: Vec<LintIssue>) -> LintResult {
-    let mut groups: BTreeMap<String, LintGroup> = BTreeMap::new();
+    group_by_rule(tool, issues, false)
+}
+
+/// One group for each rule and severity. The `BTreeMap` gives a fixed order. A report with
+/// a parse error has the messages in each case, because `--json` shows the groups only.
+fn group_by_rule(tool: &str, issues: Vec<LintIssue>, shows_messages: bool) -> LintResult {
+    let shows_messages = shows_messages || issues.iter().any(|issue| is_parse_error(tool, issue));
+    let mut groups: BTreeMap<(String, LintSeverity), LintGroup> = BTreeMap::new();
     let mut errors = 0usize;
     let mut warnings = 0usize;
     for issue in issues {
@@ -322,15 +468,19 @@ pub(crate) fn group_issues(tool: &str, issues: Vec<LintIssue>) -> LintResult {
         }
         let location = format!("{}:{}", issue.file, issue.line);
         let group = groups
-            .entry(issue.rule.clone())
+            .entry((issue.rule.clone(), issue.severity.clone()))
             .or_insert_with(|| LintGroup {
                 rule: issue.rule,
                 count: 0,
                 severity: issue.severity,
                 locations: Vec::new(),
+                messages: Vec::new(),
             });
         group.count += 1;
         group.locations.push(location);
+        if shows_messages {
+            group.messages.push(issue.message.trim().to_string());
+        }
     }
     LintResult::new(
         tool.to_string(),
@@ -486,8 +636,16 @@ mod tests {
                 &[
                     "lint/suspicious/noDoubleEquals",
                     "assist/source/organizeImports",
+                    "suppressions/unused",
                 ],
-                &["parse", "format", "internalError/fs", "plugin"],
+                &[
+                    "parse",
+                    "format",
+                    "internalError/fs",
+                    "plugin",
+                    "check",
+                    "suppressions/parse",
+                ],
             ),
             (
                 "eslint",
@@ -499,23 +657,14 @@ mod tests {
                 ],
                 &["Parsing error:"],
             ),
-            ("oxlint", &["eqeqeq"], &["eslint(eqeqeq)"]),
             (
-                "golangci-lint",
-                &["errcheck", "unused", "ineffassign", "gofmt", "goimports"],
+                "oxlint",
                 &[
-                    "typecheck",
-                    "govet",
-                    "staticcheck",
-                    "revive",
-                    "gosec",
-                    "new",
+                    "eqeqeq",
+                    "eslint(eqeqeq)",
+                    "eslint-plugin-react-hooks(exhaustive-deps)",
                 ],
-            ),
-            (
-                "mypy",
-                &["name-defined", "import-not-found", "return"],
-                &["misc", "syntax", "arg-type", "union-attr", "new-code"],
+                &["typescript(TS2322)", "eslint(eqeqeq): Expected ==="],
             ),
             ("prettier", &["formatting"], &["other"]),
             ("rustfmt", &["formatting"], &["other"]),
@@ -553,6 +702,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_message_tells_the_finding_of_a_linter_that_shows_messages() {
+        for tool in SHOWS_MESSAGES {
+            for (file, message, tells) in [
+                ("a", "m", true),
+                ("a", "m\n\n\tn\n", true),
+                ("a", "", false),
+                ("a", " \n", false),
+                ("", "m", false),
+            ] {
+                let issue = LintIssue {
+                    file: file.to_string(),
+                    line: 1,
+                    rule: UNKNOWN_RULE.to_string(),
+                    message: message.to_string(),
+                    severity: LintSeverity::Error,
+                };
+                let result = group_report(tool, vec![issue.clone()], true);
+                assert_eq!(result.is_complete(), tells, "{tool}: {file:?} {message:?}");
+                assert!(!group_report(tool, vec![issue], false).is_complete());
+                if tells {
+                    let shown = message.trim().replace('\n', "\n    ");
+                    let view = format!(" (unknown) (1 error):\n  a:1: {shown}");
+                    assert!(result.as_ref().ends_with(&view), "{}", result.as_ref());
+                }
+            }
+        }
+    }
+
+    /// Only such a report makes a run silent.
+    #[test]
+    fn a_report_is_proven_clean_only_if_each_part_says_so() {
+        type Parse = fn(&CommandOutput) -> ParseResult<LintResult>;
+        let cases: &[(Parse, &str, bool)] = &[
+            (eslint::parse_impl, "[]", true),
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[],"suppressedMessages":[],"errorCount":0,"fatalErrorCount":0,"warningCount":0}]"#,
+                true,
+            ),
+            (eslint::parse_impl, r#"[{"filePath":"/a.js"}]"#, false),
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[],"crash":"m"}]"#,
+                false,
+            ),
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[],"warningCount":1}]"#,
+                false,
+            ),
+            // A message that the parser drops, because it has no severity.
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[{"message":"m"}],"errorCount":0}]"#,
+                false,
+            ),
+            (golangci::parse_impl, r#"{"Issues":null}"#, true),
+            (
+                golangci::parse_impl,
+                r#"{"Issues":[],"Report":{"Warnings":[],"Linters":[]}}"#,
+                true,
+            ),
+            (
+                golangci::parse_impl,
+                r#"{"Issues":[],"Report":{"Error":"m"}}"#,
+                false,
+            ),
+            (
+                golangci::parse_impl,
+                r#"{"Issues":[{"Text":"m"}],"Report":{}}"#,
+                false,
+            ),
+        ];
+        for (parse, report, clean) in cases {
+            let ParseResult::Full(result) = parse(&make_output(report)) else {
+                panic!("no summary for {report}");
+            };
+            assert_eq!(result.is_proven_clean(), *clean, "{report}");
+        }
+    }
+
     /// Each parser with a report that it knows, and the same report with a part
     /// that it does not know.
     #[test]
@@ -569,14 +800,11 @@ mod tests {
             r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error"}]"#;
         let oxlint =
             r#"[{"filePath":"a.ts","messages":[{"ruleId":"eqeqeq","severity":2,"line":1}]}]"#;
-        let mypy = r#"{"file":"a.py","line":1,"message":"m","code":"return","severity":"error"}"#;
-        // A type that `reveal_type` prints.
-        let mypy_with_note = r#"{"file":"a.py","line":2,"message":"Revealed type is \"int\"","code":null,"severity":"note"}
-{"file""#;
+        let mypy = r#"{"file":"a.py","line":1,"message":"m","hint":null,"code":"return","severity":"error"}"#;
         let prettier = "Checking formatting...\n[warn] a.ts\n\
                         [warn] Code style issues found in the above file. Run Prettier.\n";
         let cases: &[(Parse, &str, &str, &str)] = &[
-            // A parse error has no rule.
+            // A finding without a rule that is no parse error.
             (eslint::parse_impl, eslint_json, "\"semi\"", "null"),
             (
                 eslint::parse_impl,
@@ -626,6 +854,20 @@ mod tests {
             ),
             (golangci::parse_impl, golangci, "\"Line\":1", "\"Row\":1"),
             (
+                golangci::parse_impl,
+                golangci,
+                "\"Line\":1",
+                "\"Line\":1,\"Cause\":\"m\"",
+            ),
+            (
+                golangci::parse_impl,
+                golangci,
+                "\"Text\"",
+                "\"Cause\":\"m\",\"Text\"",
+            ),
+            (golangci::parse_impl, golangci, "\"m\"", "\"\""),
+            (golangci::parse_impl, golangci, "a.go", ""),
+            (
                 rubocop::parse_impl,
                 rubocop,
                 "\"offense_count\":1",
@@ -642,7 +884,18 @@ mod tests {
             (swiftlint::parse_impl, swiftlint, "Error", "Warning"),
             (oxlint::parse_impl, oxlint, "\"eqeqeq\"", "null"),
             (mypy::parse_impl, mypy, "{\"file\"", "Traceback:\n{\"file\""),
-            (mypy::parse_impl, mypy, "{\"file\"", mypy_with_note),
+            (
+                mypy::parse_impl,
+                mypy,
+                "\"message\"",
+                "\"cause\":\"m\",\"message\"",
+            ),
+            (mypy::parse_impl, mypy, "\"m\"", "\"\""),
+            (mypy::parse_impl, mypy, "a.py", ""),
+            (mypy::parse_impl, mypy, "null", "{\"cause\":\"m\"}"),
+            (mypy::parse_impl, mypy, "\"error\"", "\"fatal\""),
+            // A note alone does not tell why the run failed.
+            (mypy::parse_impl, mypy, "\"error\"", "\"note\""),
             (
                 prettier::parse_check_impl,
                 prettier,
@@ -657,11 +910,14 @@ mod tests {
                 (known.replacen(part, unknown_part, 1), false),
             ] {
                 let output = crate::cmd::test_utils::make_output_full(&report, "", Some(1));
-                let (ParseResult::Full(result) | ParseResult::Degraded(result, _)) = parse(&output)
-                else {
-                    panic!("no summary for {report}");
+                let is_complete = match parse(&output) {
+                    ParseResult::Full(result) | ParseResult::Degraded(result, _) => {
+                        result.is_complete()
+                    }
+                    // The report of the tool shows, with each exit code.
+                    ParseResult::Passthrough(_) | ParseResult::RawPassthrough => false,
                 };
-                assert_eq!(result.is_complete(), complete, "{report}");
+                assert_eq!(is_complete, complete, "{report}");
             }
         }
     }

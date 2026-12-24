@@ -840,7 +840,7 @@ pub(crate) fn hidden_bodies_marker(bodies: usize, commits: usize) -> Option<Stri
 /// that skim has compressed (expected failure path).
 ///
 /// Used by [`crate::cmd::test::shared::emit_failure_hint`] and the notice
-/// matrix in `crate::cmd::execution::emit_compressed_hint_if_due` to keep the
+/// matrix in `crate::cmd::execution::compressed_hint_if_due` to keep the
 /// hint string byte-identical across both paths — single source of truth
 /// (#317). Both write it before the body.
 pub(crate) fn compressed_output_hint(code: i32) -> String {
@@ -884,18 +884,11 @@ pub(crate) fn compressed_output_hint(code: i32) -> String {
 /// is TOLD, and naming absent classes is the misstatement it ranks *below*
 /// omission.
 ///
-/// # Remedy (consistency-01)
+/// # Remedy
 ///
-/// `remedy_for` is called with `passthrough_reproduces_argv: false`. That is the
-/// honest value here, and the reason its narrow arm had to widen past `Json`:
-/// `SKIM_PASSTHROUGH=1` is a measured NO-OP for the build family off a TTY
-/// (PF-039, Active). The convergence gate in `cmd/dispatch.rs` declines while
-/// `handler_reads_stdin` is true — which off a TTY is every multi-level
-/// dispatcher, `cargo` included — and `cmd/build/mod.rs`'s `run_parsed_command`
-/// has no passthrough branch of its own: it always spawns and always
-/// summarises. Every agent harness and CI job reads this marker from
-/// exactly that non-TTY position, so the canonical hint would be a class-1
-/// marker advertising a hatch the invocation printing it cannot use.
+/// `SKIM_PASSTHROUGH=1 <command>` works for each build tool, also without a
+/// terminal: the gate in `cmd/dispatch.rs` knows that these handlers never read
+/// stdin, and the hook leaves a command with this variable as the user typed it.
 ///
 /// # The warning roll-up is a SECOND elided class
 ///
@@ -929,8 +922,8 @@ pub(crate) fn compressed_output_hint(code: i32) -> String {
 /// `1` when present (the bound is 50), so the plural needs no agreement arm.
 ///
 /// ```text
-/// [skim] cargo: 2 diagnostics summarised (source snippets, help/note lines, explain hints dropped) — run 'cargo' directly for the full output
-/// [skim] cargo: 53 diagnostics summarised (source snippets, help/note lines, explain hints dropped; 51 warnings rolled up to lint-code counts, per-warning messages and locations dropped) — run 'cargo' directly for the full output
+/// [skim] cargo: 2 diagnostics summarised (source snippets, help/note lines, explain hints dropped) — SKIM_PASSTHROUGH=1 for full output
+/// [skim] cargo: 53 diagnostics summarised (source snippets, help/note lines, explain hints dropped; 51 warnings rolled up to lint-code counts, per-warning messages and locations dropped) — SKIM_PASSTHROUGH=1 for full output
 /// ```
 pub(crate) fn diagnostics_summary_marker(
     program: &str,
@@ -940,7 +933,7 @@ pub(crate) fn diagnostics_summary_marker(
     let remedy = fidelity::remedy_for(&fidelity::RemedyCtx {
         tool: program,
         output_format: OutputFormat::Text,
-        passthrough_reproduces_argv: false,
+        passthrough_reproduces_argv: true,
     });
     let unit = if diagnostics == 1 {
         "diagnostic"
@@ -1019,14 +1012,13 @@ mod diagnostics_summary_marker_tests {
             m,
             "[skim] cargo: 2 diagnostics summarised \
              (source snippets, help/note lines, explain hints dropped) \
-             \u{2014} run 'cargo' directly for the full output"
+             \u{2014} SKIM_PASSTHROUGH=1 for full output"
         );
     }
 
     /// ADR-011 class 1: the marker must carry an exact count, name the elided
     /// CLASS rather than only asserting "not raw", and print a remedy that is
-    /// literally reachable — which for the build family is NOT
-    /// `SKIM_PASSTHROUGH=1` (PF-039, consistency-01).
+    /// literally reachable.
     #[test]
     fn test_marker_carries_exact_count_class_and_reachable_remedy() {
         let m = diagnostics_summary_marker("tsc", 17, 0);
@@ -1035,14 +1027,7 @@ mod diagnostics_summary_marker_tests {
             m.contains("(columns dropped)"),
             "tsc's own elided class, not cargo's: {m}"
         );
-        assert!(
-            m.ends_with("run 'tsc' directly for the full output"),
-            "the remedy must be one this invocation can actually use: {m}"
-        );
-        assert!(
-            !m.contains(ELISION_HINT),
-            "PF-039: the build family cannot reach the passthrough hatch: {m}"
-        );
+        assert!(m.ends_with(ELISION_HINT), "{m}");
     }
 
     /// consistency-06: each parser family gets its OWN class clause.
@@ -1127,7 +1112,7 @@ mod diagnostics_summary_marker_tests {
              (source snippets, help/note lines, explain hints dropped; \
              51 warnings rolled up to lint-code counts, \
              per-warning messages and locations dropped) \
-             \u{2014} run 'cargo' directly for the full output"
+             \u{2014} SKIM_PASSTHROUGH=1 for full output"
         );
     }
 
@@ -1148,7 +1133,7 @@ mod diagnostics_summary_marker_tests {
         assert!(
             plain.ends_with(
                 "(source snippets, help/note lines, explain hints dropped) \
-                 \u{2014} run 'cargo' directly for the full output"
+                 \u{2014} SKIM_PASSTHROUGH=1 for full output"
             ),
             "the absent clause must leave no separator behind: {plain}"
         );

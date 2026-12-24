@@ -219,6 +219,8 @@ Honored inside `cmd/dispatch.rs::dispatch_inner()`. The gate fires iff: `is_pass
 
 **The filter role is also assumed without a pipe of real data.** `handler_visible_args` removes the subcommand of `cargo`, `dotnet`, `go` and `swift` first. `skim cargo test` then has no arguments, and without a terminal on stdin the gate does not fire. This is the usual case in an agent or CI. Test the hatch for these tools with a stdin that is no terminal.
 
+**Two facts for a run without a pipe of real data.** The build tools (`is_build_tool` in `cmd/dispatch.rs`) never read stdin, so the gate fires for them on every stdin. For a tool of the shared runner (`run_tool_inner` in `cmd/execution.rs`) the handler reads the stdin. If it is empty, the tool starts with the typed arguments, without a flag that skim adds.
+
 **`env` and `printenv` keep the mask on every path.** The guards are separate on purpose. Do not merge them, and do not remove one because another exists:
 - `redaction_is_mandatory` (`cmd/dispatch.rs`) closes each path that serves raw bytes: the gate above, D3, D4, and the raw branch in `main.rs` for a redirect or a force-raw marker. A new raw path must ask it too.
 - `never_passthrough: true` (`cmd/file/env.rs`) closes the hatch and the raw forward of a failed run in `cmd/execution.rs`. A failed run goes through the parser and keeps the exit code of the child.

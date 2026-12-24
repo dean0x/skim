@@ -50,7 +50,6 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     // the redacted view always wins, regardless of byte arithmetic. (#317)
     skip_net_savings_guard: true,
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     // SECURITY (PF-012): `never_passthrough = true` prevents SKIM_PASSTHROUGH=1
     // from bypassing the `parse_impl` redaction pass.  Credential redaction is a
