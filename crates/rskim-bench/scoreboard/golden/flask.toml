@@ -193,21 +193,25 @@ origin = "generated"
 
 # --- concepts (relevance declared up front) -------------------------------------------
 
+# not graded: the right definition is class `AppContext` (src/flask/ctx.py, lines 260-525), but it has 266 lines, more than the limit of 200.
 [[concept]]
 id = "flask-C01"
 query = "application context"
 relevant = '(?i)app(lication)?[_\s-]*context|app_ctx'
 
+# not graded: the right definition is class `AppContext` (src/flask/ctx.py, lines 260-525), because `RequestContext` is merged into it; it has 266 lines, more than the limit of 200.
 [[concept]]
 id = "flask-C02"
 query = "request context"
 relevant = '(?i)request[_\s-]*context|req_ctx'
 
+# not graded: the decorator, the direct function and the lookup are equally right.
 [[concept]]
 id = "flask-C03"
 query = "error handler"
 relevant = '(?i)error[_\s-]*handler'
 
+# not graded: the method that makes the client and the class that is the client are equally right.
 [[concept]]
 id = "flask-C04"
 query = "test client"
@@ -217,7 +221,9 @@ relevant = '(?i)test[_\s-]*client'
 id = "flask-C05"
 query = "secret key"
 relevant = '(?i)secret[_\s-]*key'
+def = { name = "secret_key", path = "src/flask/sansio/app.py", line = 213, first_line = 213, end_line = 213 }
 
+# not graded: the words fit six methods equally: `from_envvar`, `from_prefixed_env`, `from_pyfile`, `from_object`, `from_file`, `from_mapping`.
 [[concept]]
 id = "flask-C06"
 query = "config from"
@@ -495,12 +501,61 @@ id = "flask-C07"
 query = "session cookie"
 relevant = '(?i)session[_\s-]*cookie|SecureCookie'
 first = ["src/flask/sessions.py"]
+def = { name = "SecureCookieSessionInterface", path = "src/flask/sessions.py", line = 284, first_line = 284, end_line = 385 }
 
 [[concept]]
 id = "flask-C08"
 query = "register blueprint"
 relevant = '(?i)register[_\s-]*blueprint'
 first = ["src/flask/sansio/blueprints.py", "src/flask/sansio/app.py"]
+def = { name = "register_blueprint", path = "src/flask/sansio/app.py", line = 570, first_line = 569, end_line = 595 }
+
+# Reads the env files and sets the environment variables.
+[[concept]]
+id = "flask-C21"
+query = "load env file"
+relevant = '(?i)dotenv|env[_-]file'
+first = ["src/flask/cli.py"]
+def = { name = "load_dotenv", path = "src/flask/cli.py", line = 698, first_line = 698, end_line = 763 }
+
+# not graded: Flask and Blueprint each define get_send_file_max_age for the same job, and both are equally right.
+[[concept]]
+id = "flask-C22"
+query = "static file cache age"
+relevant = '(?i)send_file_max_age|max_age|cache_timeout'
+first = ["src/flask/app.py", "src/flask/blueprints.py"]
+
+# Logs each loader that was tried for a template.
+[[concept]]
+id = "flask-C23"
+query = "template loading debug"
+relevant = '(?i)explain_template_loading'
+first = ["src/flask/debughelpers.py"]
+def = { name = "explain_template_loading_attempts", path = "src/flask/debughelpers.py", line = 124, first_line = 124, end_line = 179 }
+
+# The handler that the app logger gets when no other handler is set.
+[[concept]]
+id = "flask-C24"
+query = "default log handler"
+relevant = '(?i)default[_\s-]*(log(ging)?[_\s-]*)?handler'
+first = ["src/flask/logging.py"]
+def = { name = "default_handler", path = "src/flask/logging.py", line = 52, first_line = 52, end_line = 52 }
+
+# The view class with one method for each HTTP method.
+[[concept]]
+id = "flask-C25"
+query = "http method class view"
+relevant = '(?i)MethodView'
+first = ["src/flask/views.py"]
+def = { name = "MethodView", path = "src/flask/views.py", line = 138, first_line = 138, end_line = 191 }
+
+# Collects the current key and the older keys for the session signer.
+[[concept]]
+id = "flask-C26"
+query = "fallback signing keys"
+relevant = '(?i)secret_key_fallbacks|get_signing_serializer'
+first = ["src/flask/sessions.py"]
+def = { name = "get_signing_serializer", path = "src/flask/sessions.py", line = 303, first_line = 303, end_line = 321 }
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------
 # No answer is frozen here. Each entry names a query, its flags and what is compared with
