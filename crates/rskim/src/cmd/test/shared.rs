@@ -118,9 +118,14 @@ where
 {
     // Passthrough mode: bypass compression, run the raw command and forward output.
     if crate::cmd::is_passthrough_mode() {
-        return run_passthrough(config.program, args, arg_prep.passthrough, |arg_refs| {
-            spawn_runner_raw(config, arg_refs)
-        });
+        let piped = try_read_stdin(args)?;
+        return run_passthrough(
+            config.program,
+            args,
+            piped,
+            arg_prep.passthrough,
+            |arg_refs| spawn_runner_raw(config, arg_refs),
+        );
     }
 
     let start = Instant::now();
@@ -456,16 +461,18 @@ pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> 
 /// available on the spawn path (sub-case 2).
 ///
 /// `program` is the name for the notice about a signal.
+/// `piped` is the text of [`try_read_stdin`].
 /// `prepare_args` transforms the user args into the final argument list that
 /// `run_cmd` receives (e.g., adding `--reporter=json` or `--tb=short`).
 /// `run_cmd` receives the prepared args as `&[&str]` and returns a `CommandOutput`.
 pub(super) fn run_passthrough(
     program: &str,
     args: &[String],
+    piped: Option<String>,
     prepare_args: impl FnOnce(&[String]) -> Vec<String>,
     run_cmd: impl FnOnce(&[&str]) -> anyhow::Result<CommandOutput>,
 ) -> anyhow::Result<ExitCode> {
-    if let Some(raw) = try_read_stdin(args)? {
+    if let Some(raw) = piped {
         if crate::cmd::execution::write_to_stdout(&raw)?
             == crate::cmd::execution::StdoutStatus::PipeClosed
         {
@@ -852,9 +859,9 @@ mod tests {
     // ========================================================================
     // run_passthrough tests (spawn branch)
     //
-    // In Rust unit tests stdin is never piped (it's the test harness terminal),
-    // so `try_read_stdin` always returns Ok(None) and `run_passthrough` always
-    // takes the spawn branch. The stdin branch is covered by E2E tests in
+    // A unit test gives the piped text (here: none), because the stdin of the
+    // test program can be a socket that never ends. The stdin branch is covered
+    // by E2E tests in
     // cli_e2e_test_parsers (test_vitest_passthrough_* and
     // test_pytest_passthrough_*) which pipe stdin via `write_stdin`.
     // ========================================================================
@@ -864,6 +871,7 @@ mod tests {
         let code = run_passthrough(
             "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("ok output\n", "", Some(0))),
         )
@@ -876,6 +884,7 @@ mod tests {
         let code = run_passthrough(
             "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("fail output\n", "", Some(2))),
         )
@@ -891,6 +900,7 @@ mod tests {
         let code = run_passthrough(
             "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("", "", None)),
         )
@@ -906,6 +916,7 @@ mod tests {
         let code = run_passthrough(
             "tool",
             &["base-arg".to_string()],
+            None,
             |a| {
                 let mut v = a.to_vec();
                 v.push("--injected".to_string());
@@ -933,6 +944,7 @@ mod tests {
         let result = run_passthrough(
             "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Err(anyhow::anyhow!("spawn failed: binary not found")),
         );
@@ -1237,6 +1249,7 @@ mod tests {
         let exit_code = run_passthrough(
             "tool",
             &user_args,
+            None,
             // identity — mimics vitest's passthrough_prepare_args
             |a| a.to_vec(),
             |arg_refs| {
@@ -1276,6 +1289,7 @@ mod tests {
         let exit_code = run_passthrough(
             "tool",
             &user_args,
+            None,
             // subcommand-only — mimics playwright's passthrough_prepare_args
             |a| {
                 let mut v = vec!["test".to_string()];
@@ -1333,6 +1347,7 @@ mod tests {
         let code = run_passthrough(
             "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("partial output\n", "", None)),
         )
@@ -1353,6 +1368,7 @@ mod tests {
         let code = run_passthrough(
             "tool",
             &[],
+            None,
             |a| a.to_vec(),
             |_| Ok(make_output_full("error: could not compile\n", "", Some(2))),
         )

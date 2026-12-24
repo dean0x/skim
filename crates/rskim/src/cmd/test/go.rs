@@ -41,6 +41,7 @@ pub(crate) fn run(
         return shared::run_passthrough(
             "go",
             args,
+            try_read_stdin(args)?,
             |a| {
                 std::iter::once("test".to_string())
                     .chain(a.iter().cloned())

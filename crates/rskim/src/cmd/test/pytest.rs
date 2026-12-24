@@ -50,7 +50,13 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     // Passthrough mode: bypass compression and forward raw output unchanged.
     if crate::cmd::is_passthrough_mode() {
-        return shared::run_passthrough("pytest", args, build_args, run_pytest);
+        return shared::run_passthrough(
+            "pytest",
+            args,
+            try_read_stdin(args)?,
+            build_args,
+            run_pytest,
+        );
     }
 
     // For --help/-h before --, show skim's help, then start pytest
