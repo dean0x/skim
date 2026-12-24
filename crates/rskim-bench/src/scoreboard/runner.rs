@@ -33,7 +33,7 @@ use anyhow::Context;
 use serde_json::Value;
 
 use crate::scoreboard::MAX_PAGES;
-use crate::scoreboard::golden::{StakesEntry, StakesExpect};
+use crate::scoreboard::golden::{ConceptDef, StakesEntry, StakesExpect};
 use crate::scoreboard::graph::{GraphAnswer, GraphEntry, GraphEnvelope, GraphObservation};
 use crate::scoreboard::metrics::PlannedQuery;
 use crate::scoreboard::types::{EntryKind, ResultPage};
@@ -251,6 +251,8 @@ pub struct EntryObservation {
     pub limited: Vec<(u32, ResultPage)>,
     /// Text-mode output (`[[ident]]` / `[[concept]]` only).
     pub text: Option<TextOutput>,
+    /// The `--symbol` answer for a concept with a frozen definition.
+    pub symbol: Option<TextOutput>,
     /// The complete graph page (`[[graph]]` only).
     pub graph: Option<GraphObservation>,
 }
@@ -432,6 +434,36 @@ impl SkimRunner {
         Ok((call.output, call.timing))
     }
 
+    /// Read the frozen concept name as an agent would, with a relative path
+    /// so any path in the response does not include the clone's location.
+    fn symbol(&self, root: &Path, def: &ConceptDef) -> anyhow::Result<(TextOutput, Timing)> {
+        let path = if def.path.starts_with('-') {
+            OsString::from(format!("./{}", def.path))
+        } else {
+            OsString::from(&def.path)
+        };
+        let label = format!("skim {:?} --symbol {:?}", def.path, def.name);
+        let args = [path, OsString::from("--symbol"), OsString::from(&def.name)];
+        let (out, wall_ms) = self.exec_at(&args, &label, Some(root))?;
+        ensure_not_signalled(&out, &label)?;
+        anyhow::ensure!(
+            out.status.success(),
+            "{label}: {}; stderr: {:?}",
+            out.status,
+            excerpt(&out.stderr)
+        );
+        Ok((
+            TextOutput {
+                stdout: out.stdout,
+                stderr: out.stderr,
+            },
+            Timing {
+                wall_ms,
+                duration_ms: None,
+            },
+        ))
+    }
+
     /// Run every call entry `q` needs: the full list; for `[[pagination]]`,
     /// one sweep per limit; for `[[prefix]]`, one limited list per limit; for
     /// `[[ident]]` / `[[concept]]`, one text-mode run; for `[[stakes]]`, the
@@ -477,6 +509,14 @@ impl SkimRunner {
             None
         };
 
+        let symbol = q
+            .concept_def()
+            .map(|def| {
+                let (symbol, t) = self.symbol(root, def)?;
+                timings.push(t);
+                Ok::<_, anyhow::Error>(symbol)
+            })
+            .transpose()?;
         Ok(Observed {
             observation: EntryObservation {
                 id: q.id.clone(),
@@ -484,6 +524,7 @@ impl SkimRunner {
                 sweeps,
                 limited,
                 text,
+                symbol,
                 graph: None,
             },
             timings,
@@ -571,7 +612,19 @@ impl SkimRunner {
     /// Spawn the skim binary with `args` in the sandbox, bounded by the
     /// timeout. Returns the output and the wall-clock milliseconds.
     fn exec(&self, args: &[OsString], label: &str) -> anyhow::Result<(Output, f64)> {
+        self.exec_at(args, label, None)
+    }
+
+    fn exec_at(
+        &self,
+        args: &[OsString],
+        label: &str,
+        cwd: Option<&Path>,
+    ) -> anyhow::Result<(Output, f64)> {
         let mut cmd = Command::new(&self.bin);
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

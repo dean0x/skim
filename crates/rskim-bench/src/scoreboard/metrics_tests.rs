@@ -97,6 +97,7 @@ fn lookup_json() -> serde_json::Value {
 fn lookup_observation(page: serde_json::Value) -> EntryObservation {
     EntryObservation {
         graph: None,
+        symbol: None,
         id: "skim-U01".to_owned(),
         full: ResultPage::from_json(&page).unwrap(),
         sweeps: Vec::new(),
@@ -922,6 +923,125 @@ fn bytes_through_a_file_block_end_at_the_first_line_of_another_file() {
 }
 
 #[test]
+fn an_inline_def_pointer_does_not_end_its_file_block() {
+    let block = b"a.rs  a=2 b=1\ndef a.rs:2-4: build_lock\na.rs:7: lock\n";
+    let mut out = block.to_vec();
+    out.extend_from_slice(b"def a.rs.bak:2-4: build_lock\n");
+    assert_eq!(
+        bytes_through_file_block(&out, "a.rs"),
+        Some(block.len() as u64)
+    );
+}
+
+const RANKED_CONCEPT: &str = r#"
+[[concept]]
+id = "skim-C01"
+query = "build lock"
+relevant = 'build_lock'
+def = { name = "build_lock", path = "lib.rs", line = 3, first_line = 2, end_line = 4 }
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_graded_concept_calls_symbol_with_a_relative_path_in_the_corpus() {
+    use crate::scoreboard::test_support::script_runner;
+
+    let repo = FixtureRepo::new();
+    let body = "#[inline]\nfn build_lock() {\n}\n";
+    repo.write("lib.rs", format!("// build lock\n{body}"));
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let stub = tempfile::tempdir().unwrap();
+    let runner = script_runner(stub.path(), r#"
+if [ "${1:-}" = search ]; then
+    if [ "$4" = --json ]; then
+        printf '%s\n' '{"files":[],"searched_files":1,"left_out":{},"parse":{"unlabelled_files":0},"cost":{"files_read":1,"bytes_read":1,"files_parsed":1,"bytes_parsed":1},"definitions":{"count":0,"at_least":false,"sites":[]}}'
+    else
+        printf 'def lib.rs:2-4: build_lock\n'
+    fi
+    exit 0
+fi
+if [ "$#" = 0 ]; then exit 0; fi
+[ "$#" = 3 ] && [ "$1" = lib.rs ] && [ "$2" = --symbol ] && [ "$3" = build_lock ] && [ -f lib.rs ] || exit 9
+[ ! -f bad-symbol ] || exit 7
+printf '#[inline]\nfn build_lock() {\n}\n'
+"#).with_timeout_secs(10);
+    let plans = plan(&golden_with(RANKED_CONCEPT)).unwrap();
+    let q = &plans[0];
+    let mut observed = runner.observe(repo.root(), q).unwrap();
+    assert_eq!(observed.timings.len(), 3);
+    assert_eq!(
+        observed.observation.symbol.as_ref().unwrap().stdout,
+        body.as_bytes()
+    );
+    let report = evaluate(&text, &plans, std::slice::from_ref(&observed.observation)).unwrap();
+    let sample = &report.samples.concepts[0];
+    assert_eq!(sample.first_right_rank, None);
+    assert_eq!(sample.def_in_answer, Some(true));
+    assert!(sample.def_two_call_tokens.unwrap() > 0);
+
+    observed.observation.symbol.as_mut().unwrap().stdout = b"fn build_lock() {\n}\n".to_vec();
+    let err = evaluate(&text, &plans, &[observed.observation]).unwrap_err();
+    assert!(format!("{err:#}").contains("--symbol answer lacks the complete pinned range"));
+    repo.write("bad-symbol", "");
+    let err = runner.observe(repo.root(), q).unwrap_err();
+    assert!(format!("{err:#}").contains("exit status: 7"));
+}
+
+#[test]
+fn the_concept_name_must_be_visible_at_the_frozen_site() {
+    let def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
+    for (line, shown) in [
+        ("lib.rs:3: [build_lock] fn build_lock() {}", true),
+        ("lib.rs:3: [build_lock] fn bui…", false),
+        ("lib.rs:3: fn build_lock_other() {}", false),
+        ("lib.rs:2: fn build_lock() {}", false),
+        ("other.rs:3: fn build_lock() {}", false),
+        ("def lib.rs:2-4: build_lock", true),
+        (
+            "called: 1 definition\ndef lib.rs:2-4: build_lock, called from other.rs:5",
+            true,
+        ),
+        ("def lib.rs:1-5: build_lock", false),
+        ("def lib.rs:2-4: build_lock_other", false),
+        ("def other.rs:2-4: build_lock", false),
+    ] {
+        assert_eq!(
+            concept_def_shown(line.as_bytes(), &def).unwrap(),
+            shown,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn first_right_rank_uses_the_first_list_or_the_frozen_definition() {
+    let def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
+    let ranked = ["unrelated.rs", "alternate.rs", "lib.rs"];
+    let first = gt(&["lib.rs", "alternate.rs"]);
+    assert_eq!(first_right_rank(&ranked, Some(&first), &def), Some(2));
+    assert_eq!(first_right_rank(&ranked, None, &def), Some(3));
+    assert_eq!(first_right_rank(&ranked[..1], Some(&first), &def), None);
+}
+
+#[test]
+fn a_symbol_answer_must_include_the_complete_pinned_lines() {
+    let source = "#[inline]\r\nfn build_lock() {\r\n}";
+    for (out, complete) in [
+        (source, true),
+        (
+            "-- symbol block --\n#[inline]\r\nfn build_lock() {\r\n}\n",
+            true,
+        ),
+        ("fn build_lock() {\r\n}", false),
+        ("#[inline]\r\nfn build_lock() {\r\n}extra", false),
+        ("#[inline]\nfn build_lock() {\n}", false),
+    ] {
+        assert_eq!(symbol_contains_source(out, source), complete, "{out:?}");
+    }
+}
+
+#[test]
 fn precision_at_k_divides_by_the_rows_shown() {
     let rel = |p: &str| p.starts_with('r');
     assert_eq!(precision_at_k(&["r1", "x", "r2"], 5, rel), 2.0 / 3.0);
@@ -1118,6 +1238,7 @@ fn evaluate_scores_a_fixture_corpus_end_to_end() {
     let observations = vec![
         EntryObservation {
             graph: None,
+            symbol: None,
             id: "skim-L01".to_string(),
             full: accounted(page(ident_rows, false), 3),
             sweeps: Vec::new(),
@@ -1129,6 +1250,7 @@ fn evaluate_scores_a_fixture_corpus_end_to_end() {
         },
         EntryObservation {
             graph: None,
+            symbol: None,
             id: "skim-C01".to_string(),
             // The ground truth for "lock" is src/c.rs only; skim adds a.rs.
             full: page(rows(&["src/c.rs", "src/a.rs"]), false),
@@ -1211,6 +1333,7 @@ fn evaluate_counts_the_files_and_left_out_reasons_that_differ_from_the_oracle() 
     };
     let observations = vec![EntryObservation {
         graph: None,
+        symbol: None,
         id: "skim-X01".to_string(),
         full,
         sweeps: Vec::new(),
@@ -1244,6 +1367,7 @@ fn evaluate_needs_an_observation_that_states_the_file_accounting() {
     let plan = plan(&golden).unwrap();
     let observations = vec![EntryObservation {
         graph: None,
+        symbol: None,
         id: "skim-X01".to_string(),
         full: page(rows(&["a.rs"]), false),
         sweeps: Vec::new(),
@@ -1560,6 +1684,7 @@ fn split_evaluation(entry: ClashEntry, occurrences: Vec<Occurrence>) -> CorpusEv
     golden.clashes.push(entry.clone());
     let observation = EntryObservation {
         graph: None,
+        symbol: None,
         id: entry.id,
         full: ResultPage {
             occurrences,
@@ -2309,9 +2434,55 @@ fn concept_sample(id: &str) -> ConceptSample {
         p10_baseline_count: 0.4,
         text_bytes: 100,
         first_relevant_bytes: None,
+        first_right_rank: None,
+        def_in_answer: None,
+        def_two_call_tokens: None,
         rg_text_bytes: 300,
         rgw_text_bytes: 200,
     }
+}
+
+#[test]
+fn definition_ratchets_pool_only_graded_concepts_and_count_a_rank_miss_as_zero() {
+    let mut s = samples(vec![]);
+    s.concepts = vec![
+        ConceptSample {
+            first_right_rank: Some(2),
+            def_in_answer: Some(true),
+            def_two_call_tokens: Some(80),
+            ..concept_sample("a-C01")
+        },
+        ConceptSample {
+            def_in_answer: Some(false),
+            def_two_call_tokens: Some(120),
+            ..concept_sample("a-C02")
+        },
+        concept_sample("a-C03"),
+    ];
+    let rows = ratchet_values(&[&s]);
+    for (name, value, direction) in [
+        ("concept.first_right_mrr", 0.25, Direction::HigherBetter),
+        ("concept.def_in_answer", 0.5, Direction::HigherBetter),
+        ("concept.def_graded", 2.0, Direction::Neutral),
+        ("tokens.def_two_call_median", 80.0, Direction::LowerBetter),
+    ] {
+        assert_eq!(rows[name], value, "{name}");
+        assert_eq!(metric_def(name).unwrap().direction, direction);
+        assert!(!ratchet_values(&[&samples(vec![])]).contains_key(name));
+    }
+}
+
+#[test]
+fn the_two_call_token_count_includes_each_stderr_stream() {
+    let search = TextOutput {
+        stdout: b"hello world".to_vec(),
+        stderr: b"one two three".to_vec(),
+    };
+    let symbol = TextOutput {
+        stdout: b"four five six seven".to_vec(),
+        stderr: b"eight nine ten eleven twelve".to_vec(),
+    };
+    assert_eq!(two_call_tokens(&search, &symbol).unwrap(), 14);
 }
 
 #[test]
@@ -2471,6 +2642,7 @@ fn evaluate_judges_refs_clash_stakes_and_tracked_recall_entries_against_their_fr
         plan.iter()
             .map(|q| EntryObservation {
                 graph: None,
+                symbol: None,
                 id: q.id.clone(),
                 full: page_for(&q.id, tracked).expect("a page is frozen for every planned entry"),
                 sweeps: Vec::new(),
@@ -2646,6 +2818,7 @@ fn evaluate_judges_each_stakes_expectation_with_its_own_comparison() {
             .iter()
             .map(|q| EntryObservation {
                 graph: None,
+                symbol: None,
                 id: q.id.clone(),
                 full: accounted(page.clone(), 3),
                 sweeps: Vec::new(),

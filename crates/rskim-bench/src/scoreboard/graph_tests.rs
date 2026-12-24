@@ -332,6 +332,7 @@ fn graph_hard_checks_fail_on_bad_calls_and_counts() {
     let plan = plan(&golden).unwrap();
     let search = EntryObservation {
         graph: None,
+        symbol: None,
         id: "skim-X01".into(),
         full: super::types::ResultPage {
             searched_files: Some(1),

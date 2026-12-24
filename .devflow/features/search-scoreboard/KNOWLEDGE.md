@@ -367,6 +367,8 @@ The scan engine reads the files on every call, so a run has no build step, no st
 - `observe` makes: the full list (`FULL_LIST_LIMIT`); for `[[pagination]]` one sweep per limit (at most `MAX_PAGES` =
   64 pages); for `[[prefix]]` one limited list per limit; for `[[ident]]` and `[[concept]]` one text-mode run; for
   `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
+- A concept with `def` also runs `skim PATH --symbol NAME` from the clone. The path is relative to the clone.
+  A bad exit or incomplete pinned source gives a harness error. No symbol call runs for an ungraded concept.
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
 - `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and both impact modes use the frozen depth and a full-list limit.
@@ -376,7 +378,12 @@ The scan engine reads the files on every call, so a run has no build step, no st
   The checks compare the boolean with the frozen value. Missing graph data cannot pass on the placeholder search page.
 - Byte metrics come from the text-mode run at the default limit and count **stdout + stderr** (`text_bytes`).
   `bytes_through_def_line` runs to the `def <path>:` line (ident); `bytes_through_file_block` runs to the end of the
-  first relevant file's block (concept).
+  first relevant file's block (concept), with inline `def` pointers in the block.
+- For concepts with `def`, the full list gives first-right rank. Use `first` if present, else `def.path`.
+  Default text stdout gives definition visibility. Require the whole name in the snippet at the frozen path and line,
+  or a pointer with the exact name, path and range. Sum cl100k tokens across stdout and stderr of both calls.
+  The RATCHET rows are `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded` and
+  `tokens.def_two_call_median`. A rank miss contributes zero to MRR. Ungraded concepts contribute to none of these rows.
 
 ### Subprocess timeouts kill the whole process group (`clone.rs`)
 
