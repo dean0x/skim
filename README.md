@@ -14,10 +14,10 @@ And the answers stay right. In our agent trials, agents with Skim gave **39 of 4
 Skim reads code the way a senior engineer does: the structure first, then the one function that matters. It also gives your agent code search, call graphs, git risk analysis and command output without the noise.
 
 ```bash
-npm install -g rskim && skim init   # the package is rskim, the command is skim
+npm install -g rskim && skim init
 ```
 
-For Claude Code, Codex, Cursor, Gemini, Copilot and more. Try it on your code first, with no install: `npx rskim src --mode signatures --show-stats`
+The package is `rskim`, the command is `skim`. For Claude Code, Codex, Cursor, Gemini, Copilot and more. Try it on your code first, with no install: `npx rskim src --mode signatures --show-stats`
 
 ## Top accuracy. The fewest tokens.
 
@@ -35,10 +35,10 @@ Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs 
 
 ## Command output without the scrollback
 
-```bash
-skim cargo test      # failures and counts, not a wall of green
-skim git log -5      # 5 commits of this repo: 3,707 tokens become 130
-```
+| Your agent runs | It reads |
+|---|---|
+| `skim cargo test` | Failures and counts, not a wall of green |
+| `skim git log -5` | 5 commits of this repo: 3,707 tokens become **130** |
 
 Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
 
@@ -101,12 +101,12 @@ The definition first, then every call. **196 tokens, where `rg -n` returns 3,722
 
 ## Know what breaks before you touch it
 
-```bash
-skim graph callers decodeHeader --depth 2   # who calls it, and who calls them
-skim graph cycles                           # import cycles in TypeScript, JavaScript and Python
-skim heatmap                                # the files that change most and break most
-skim heatmap src/app.ts                     # what to check before you edit this file
-```
+| Command | What your agent learns |
+|---|---|
+| `skim graph callers decodeHeader --depth 2` | Who calls it, and who calls them |
+| `skim graph cycles` | Import cycles in TypeScript, JavaScript and Python |
+| `skim heatmap` | The files that change most and break most |
+| `skim heatmap src/app.ts` | What to check before you edit this file |
 
 In Hono, the first command goes from `decodeHeader` to `verifyWithJwks` to the JWK middleware, with the file and line of each call. Change `decodeHeader`, and you change the middleware. Your agent knows that before the first edit.
 
