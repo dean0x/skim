@@ -60,12 +60,13 @@ static RE_BIOME_TEXT_DIAG: LazyLock<Regex> =
 static RE_BIOME_FOUND: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Found (\d+) (error|warning|info)s?\.").unwrap());
 
-/// The text of a failed run: the message of an error (with colors the sign is `✖`), the
-/// number of errors, an error of `--reporter=github`, or the last line of an older `format`.
+/// The text of a failed run: the message of an error (with colors the sign is `✖`), a refused
+/// command line, the number of errors, an error of `--reporter=github`, or the last line of an
+/// older `format`.
 static RE_BIOME_FAILED: LazyLock<Regex> = LazyLock::new(|| {
     let format = r"Compared .* [1-9]\d* files? are not formatted";
     Regex::new(&format!(
-        r"(?m)^(?: +[×✖] |Found [1-9]\d* errors?\.|::error |{format})"
+        r"(?m)^(?: +[×✖] |Error: |Found [1-9]\d* errors?\.|::error |{format})"
     ))
     .unwrap()
 });
@@ -73,15 +74,25 @@ static RE_BIOME_FAILED: LazyLock<Regex> = LazyLock::new(|| {
 static RE_BIOME_FORMAT_SUMMARY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d+) files? are not formatted").unwrap());
 
-/// `Formatted 3 files in 914µs. Fixed 2 files.`, or `No fixes applied.` at the end. biome 1
-/// gives only the first sentence.
-static RE_BIOME_FORMAT_SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
+/// `Checked 3 files in 914µs. Fixed 2 files.`, or `No fixes applied.` at the end. `format`
+/// has the word `Formatted`, and biome 1 gives only its first sentence.
+static RE_BIOME_FILES: LazyLock<Regex> = LazyLock::new(|| {
     let end = r"\. (?:Fixed (?<fixed>\d+) files?|No fixes applied)\.";
     Regex::new(&format!(
-        r"^Formatted (?<read>\d+) files? in \d+\p{{L}}{{1,2}}(?<end>{end})?$"
+        r"^(?:Checked|Formatted) (?<read>\d+) files? in \d+\p{{L}}{{1,2}}(?<end>{end})?$"
     ))
     .unwrap()
 });
+
+/// The fixes that `--write` did not apply. The second line names the option for them.
+static RE_BIOME_SKIPPED: LazyLock<Regex> = LazyLock::new(|| {
+    let option = r"If you wish to apply the suggested \(unsafe\) fixes, use the command biome .*";
+    Regex::new(&format!(r"^(?:Skipped (\d+) suggested fixes\.|{option})$")).unwrap()
+});
+
+/// The notes of a run that writes.
+const CHANGED_FILES: &str = "changed files";
+const SKIPPED_FIXES: &str = "skipped suggested fixes";
 
 /// The category of each diagnostic of the formatter.
 pub(super) const FORMAT_CATEGORY: &str = "format";
@@ -307,8 +318,8 @@ fn parse_report(report: &Value) -> Option<LintResult> {
     let mut result = known_report("biome", issues, diagnostics, "/location/start/column")?;
     // Only a run that writes has these numbers.
     for (field, name) in [
-        ("changed", "changed files"),
-        ("suggestedFixesSkipped", "skipped suggested fixes"),
+        ("changed", CHANGED_FILES),
+        ("suggestedFixesSkipped", SKIPPED_FIXES),
     ] {
         let number = &report["summary"][field];
         if !number.is_null() && *number != 0 {
@@ -396,24 +407,32 @@ fn read_diagnostic(diagnostic: &Value) -> Option<LintIssue> {
 }
 
 /// Tier 2 (check/lint): the warnings and the notes in the text of biome. `None` if the text
-/// has an error, a finding that its rule does not tell, or not each finding that biome
-/// counts at the end. Piped text has no exit code, so in doubt the text shows as it is.
+/// has an error, a finding that its rule does not tell, not each finding that biome counts
+/// at the end, or a line that the summary does not tell. The text of a finding is indented
+/// by two spaces. Piped text has no exit code, so in doubt the text shows as it is.
 ///
 /// ```text
 /// src/a.ts:1:7 lint/suspicious/noExplicitAny ━━━━━━━━
 ///
 ///   ! Unexpected any. Specify a different type.
 ///
+/// Checked 1 file in 914µs. No fixes applied.
 /// Found 1 warning.
 /// ```
 fn try_parse_text_regex(text: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
     let (mut warnings, mut infos) = (0, 0);
+    // As u32, so that the sum of all lines fits.
+    let (mut changed, mut skipped) = (0_u64, 0_u64);
+    let number = |found: Option<regex::Match>| match found {
+        Some(found) => found.as_str().parse::<u32>().ok().map(u64::from),
+        None => Some(0),
+    };
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
 
     while let Some(line) = lines.next() {
         if let Some(caps) = RE_BIOME_TEXT_DIAG.captures(line) {
-            let severity = match lines.next()?.trim_start().chars().next()? {
+            let severity = match lines.next()?.strip_prefix("  ")?.chars().next()? {
                 '!' | '⚠' => LintSeverity::Warning,
                 'i' | 'ℹ' => LintSeverity::Info,
                 _ => return None,
@@ -432,6 +451,12 @@ fn try_parse_text_regex(text: &str) -> Option<LintResult> {
                 "info" => infos = number,
                 _ => return None,
             }
+        } else if let Some(caps) = RE_BIOME_FILES.captures(line) {
+            changed += number(caps.name("fixed"))?;
+        } else if let Some(caps) = RE_BIOME_SKIPPED.captures(line) {
+            skipped += number(caps.get(1))?;
+        } else if !line.starts_with("  ") {
+            return None;
         }
     }
 
@@ -440,8 +465,16 @@ fn try_parse_text_regex(text: &str) -> Option<LintResult> {
         return None;
     }
     let read = issues.len();
-    let result = group_issues("biome", issues);
-    (result.warnings == warnings && read == warnings + infos).then_some(result)
+    let mut result = group_issues("biome", issues);
+    if result.warnings != warnings || read != warnings + infos {
+        return None;
+    }
+    for (number, name) in [(changed, CHANGED_FILES), (skipped, SKIPPED_FIXES)] {
+        if number != 0 {
+            result = result.with_note(format!("{name}: {number}"));
+        }
+    }
+    Some(result)
 }
 
 /// Read the text of `biome format --write`, or give `None` if it has a line that the
@@ -450,7 +483,7 @@ fn read_write_run(text: &str) -> Option<LintResult> {
     let mut lines = text
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with("//"));
-    let caps = RE_BIOME_FORMAT_SUCCESS.captures(lines.next()?)?;
+    let caps = RE_BIOME_FILES.captures(lines.next()?)?;
     if lines.next().is_some() {
         return None;
     }
@@ -465,7 +498,7 @@ fn read_write_run(text: &str) -> Option<LintResult> {
     let fixed = caps.name("fixed").map_or("0", |number| number.as_str());
     // Both numbers are on one line. A second line makes the view longer than biome's own text.
     let view = format!("biome OK ({read} files formatted, {fixed} fixed)");
-    let note = format!("changed files: {fixed}");
+    let note = format!("{CHANGED_FILES}: {fixed}");
     Some(result.with_note(note).with_text(view))
 }
 
@@ -701,14 +734,50 @@ mod tests {
         assert!(try_parse_text_regex(&load_fixture("biome_check_text.txt")).is_none());
     }
 
+    /// Recorded from `biome check --write` of biome 2.6.9, and the same text with one part
+    /// changed. The JSON report gives the same two notes.
+    #[test]
+    fn the_summary_of_a_text_tells_what_a_run_that_writes_did() {
+        let text = load_fixture("biome_2_6_write.txt");
+        let view =
+            |text: &str| try_parse_text_regex(text).map(|result| result.as_ref().to_string());
+        let whole = view(&text).unwrap();
+        let notes = "\nchanged files: 1\nskipped suggested fixes: 1";
+        assert!(whole.ends_with(notes), "{whole}");
+        // biome 2.4.4 and 2.5.14 have the findings on stderr, and these lines on stdout.
+        let (findings, end) = text.split_at(text.find("Skipped 1").unwrap());
+        assert_eq!(view(&format!("{end}{findings}")).as_ref(), Some(&whole));
+
+        let without = text.replacen("Fixed 1 file.", "No fixes applied.", 1);
+        let without = view(&without).unwrap();
+        assert!(!without.contains("changed files"), "{without}");
+
+        // The counts of the findings agree in each of these texts.
+        for line in [
+            "Fixed one file.\n",
+            "Diagnostics not shown: 0.\n",
+            "Scanned project folder in 471µs.\n",
+            " VERBOSE  ━━━━━━━━\n\n  i Files processed:\n  \n  - src/info.ts\n",
+            "src/load.ts format ━━━━━━━━\n",
+        ] {
+            assert_eq!(view(&format!("{text}{line}")), None, "{line}");
+        }
+    }
+
     /// A source line in the text is no sign of a failed run.
     #[test]
     fn piped_text_failed_reads_the_words_of_biome_only() {
         let source = "  > 1 │ // × Found 2 errors.\n    2 │ // 3 files are not formatted\n";
         let github = "::error title=lint/suspicious/noDebugger,file=src/a.ts,line=2::Text\n";
         let format = load_fixture("biome_format_fail.txt");
+        // Recorded from biome 2.6.9: `check --foo` and `check --reporter=nope`.
+        let refused = "Error: no such flag: `--foo`, did you mean `--fix`?\n";
+        let refused_reporter = "Error: `--reporter` is not expected in this context\n";
         for (text, failed) in [
             (source, false),
+            (refused, true),
+            (refused_reporter, true),
+            ("  Error: no such flag: `--foo`\n", false),
             ("Found 2 warnings.\n", false),
             ("::warning title=lint/a/b,file=src/a.ts::Text\n", false),
             (r#"{"summary":{"errors":0},"diagnostics":[]}"#, false),

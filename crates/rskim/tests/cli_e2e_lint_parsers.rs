@@ -529,6 +529,8 @@ fn piped_biome_text_of_a_failed_run_shows_as_it_is_with_exit_code_1() {
     // `biome check | head -n 3`, and the same with `--colors=force`.
     let start: String = BIOME_PARSE.split_inclusive('\n').take(3).collect();
     let colored = start.replace('×', "✖");
+    // `biome check --foo`: biome refuses the command line.
+    let refused = "Error: no such flag: `--foo`, did you mean `--fix`?\n";
     for (mode, text) in [
         ("check", BIOME_PARSE),
         ("check", errors_and_warnings),
@@ -537,6 +539,7 @@ fn piped_biome_text_of_a_failed_run_shows_as_it_is_with_exit_code_1() {
         ("check", counts),
         ("check", &start),
         ("check", &colored),
+        ("check", refused),
         ("lint", lint),
         ("format", format),
         ("format", BIOME_PARSE),
@@ -555,6 +558,24 @@ fn piped_biome_text_with_warnings_only_gets_a_summary_and_exit_code_0() {
     for mode in ["check", "lint"] {
         piped_biome(mode, BIOME_WARNINGS).success().stdout(summary);
     }
+}
+
+/// biome changed a file, and it did not apply each fix. Both facts are in the summary.
+#[test]
+fn piped_biome_text_of_a_run_that_writes_tells_the_changed_files() {
+    let text = include_str!("fixtures/cmd/lint/biome_2_6_write.txt");
+    let summary = "biome 0 errors, 2 warnings\n \
+        lint/suspicious/noDebugger (1 info):\n  \
+         src/info.ts:2\n \
+        lint/suspicious/noExplicitAny (2 warnings):\n  \
+         src/load.ts:1\n  src/load.ts:1\n\
+        changed files: 1\n\
+        skipped suggested fixes: 1\n";
+    piped_biome("check", text).success().stdout(summary);
+
+    // The lists of `--verbose` are no part of the summary.
+    let verbose = format!("{text} VERBOSE  \u{2501}\u{2501}\n\n  i Files processed:\n  \n");
+    piped_biome("check", &verbose).success().stdout(verbose);
 }
 
 /// The summary counts what it read, so it shows only if biome says the same numbers.
