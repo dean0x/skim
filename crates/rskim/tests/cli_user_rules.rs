@@ -144,6 +144,7 @@ fn rules_of_the_project_and_the_repository_hold() {
         (".managed/managed-settings.d/team.json", "project"),
     ] {
         let rig = Rig::new();
+        rig.write("project/.git/HEAD", "ref: refs/heads/main\n");
         rig.write(file, &settings(json!({ "deny": ["Bash(git log *)"] })));
         let found = rig.hook_in("default", &rig.path(cwd), "git log -n 5");
         assert_eq!(found, None, "{file} from {cwd}");
@@ -212,16 +213,16 @@ fn a_masked_command_keeps_the_mask_and_passes_the_answer_on() {
 /// A deny rule for a path holds for the file commands that skim changes.
 #[test]
 fn a_file_command_with_a_denied_path_runs_as_typed() {
-    let rig = Rig::with_rules(json!({ "deny": ["Read(./private.*)", "Read(./secret/**)"] }));
+    let rig = Rig::with_rules(json!({ "deny": ["Read(./private.*)", "Read(./closed/**)"] }));
     for command in [
         "cat private.json",
         "head private.ts",
         "tail -n 5 private.md",
         "grep -n x private.txt",
-        "rg x secret",
+        "rg x closed",
         "wc -l private.txt",
-        "ls secret",
-        "find secret",
+        "ls closed",
+        "find closed",
         "git diff private.txt",
         "ls -la && head private.ts",
         "cd sub && head ../private.ts",

@@ -12,6 +12,7 @@ impl Tree {
             root: tempfile::tempdir().unwrap(),
         };
         std::fs::create_dir_all(tree.path("repo/sub/deep")).unwrap();
+        tree.write("repo/.git/HEAD", "ref: refs/heads/main\n");
         tree
     }
 
@@ -28,7 +29,7 @@ impl Tree {
     fn places(&self) -> RulePlaces {
         RulePlaces {
             config_dir: Some(self.path("config")),
-            folders: vec![self.path("repo/sub"), self.path("repo/sub/deep")],
+            start: vec![self.path("repo/sub")],
             cwd: Some(self.path("repo/sub/deep")),
             home: Some(self.path("home")),
             managed_dir: self.path("managed"),
@@ -49,9 +50,6 @@ fn every_documented_place_is_read() {
     for file in [
         "config/settings.json",
         "repo/sub/.claude/settings.json",
-        "repo/sub/.claude/settings.local.json",
-        "repo/sub/deep/.claude/settings.json",
-        "repo/sub/deep/.claude/settings.local.json",
         "repo/.claude/settings.local.json",
         "managed/managed-settings.json",
         "managed/managed-settings.d/10-team.json",
@@ -62,9 +60,33 @@ fn every_documented_place_is_read() {
     }
 }
 
+/// A deny rule in such a file asks, so the host decides.
+#[test]
+fn a_file_that_claude_code_possibly_reads_asks() {
+    for file in [
+        "repo/sub/.claude/settings.local.json",
+        "repo/sub/deep/.claude/settings.json",
+        "repo/sub/deep/.claude/settings.local.json",
+    ] {
+        let tree = Tree::new();
+        tree.write(file, DENY);
+        assert_eq!(tree.verdict(), Verdict::Ask, "{file}");
+    }
+}
+
+#[test]
+fn the_local_file_of_the_start_folder_is_read_outside_a_repository() {
+    let tree = Tree::new();
+    std::fs::remove_dir_all(tree.path("repo/.git")).unwrap();
+    tree.write("repo/sub/.claude/settings.local.json", DENY);
+    assert_eq!(tree.verdict(), Verdict::Deny);
+}
+
 #[test]
 fn a_file_that_claude_code_does_not_read_has_no_effect() {
     for file in [
+        ".claude/settings.local.json",
+        "home/.claude/settings.local.json",
         "repo/.claude/settings.json",
         "managed/managed-settings.d/notes.txt",
         "managed/other.json",
@@ -78,6 +100,7 @@ fn a_file_that_claude_code_does_not_read_has_no_effect() {
 #[test]
 fn the_local_file_of_the_main_checkout_is_read_from_a_worktree() {
     let tree = Tree::new();
+    std::fs::remove_dir_all(tree.path("repo/.git")).unwrap();
     tree.write("main/.git/HEAD", "ref: refs/heads/main\n");
     tree.write("main/.git/worktrees/repo/HEAD", "ref: refs/heads/x\n");
     tree.write("main/.git/worktrees/repo/commondir", "../..\n");

@@ -30,6 +30,9 @@ const MANAGED_DIR: &str = r"C:\Program Files\ClaudeCode";
 #[cfg(not(any(target_os = "macos", windows)))]
 const MANAGED_DIR: &str = "/etc/claude-code";
 
+const PROJECT_FILE: &str = ".claude/settings.json";
+const LOCAL_FILE: &str = ".claude/settings.local.json";
+
 /// The folder that holds the macOS configuration profiles.
 const PROFILE_DIR: &str = "/Library/Managed Preferences";
 const PROFILE_FILE: &str = "com.anthropic.claudecode.plist";
@@ -43,8 +46,8 @@ const TEST_MANAGED_DIR_VAR: &str = "SKIM_TEST_MANAGED_DIR";
 pub(super) struct RulePlaces {
     /// `None` when the config folder cannot be resolved.
     config_dir: Option<PathBuf>,
-    /// The project folder and the folder that the command runs in.
-    folders: Vec<PathBuf>,
+    /// The folder that the session started in, also with its links resolved.
+    start: Vec<PathBuf>,
     /// The folder that the command runs in, `None` when it is not known.
     cwd: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -66,10 +69,12 @@ impl RulePlaces {
         let resolved = project.as_ref().and_then(|dir| dir.canonicalize().ok());
         let user = env.home_dir.as_deref().and_then(Path::file_name);
         let profile_dir = test_dir.as_deref().unwrap_or(Path::new(PROFILE_DIR));
+        let is_start_known = project.is_some();
         Self {
             config_dir: env.resolve(AgentKind::ClaudeCode, false).ok(),
-            folders: [project, resolved, cwd.map(Path::to_path_buf)]
+            start: [project, resolved]
                 .into_iter()
+                .chain([cwd.map(Path::to_path_buf).filter(|_| !is_start_known)])
                 .flatten()
                 .collect(),
             cwd: cwd.map(Path::to_path_buf),
@@ -98,40 +103,42 @@ impl RulePlaces {
             cwd: self.cwd.clone(),
             home: self.home.clone(),
             sources: self
-                .folders
+                .start
                 .iter()
+                .chain(&self.cwd)
                 .chain(&self.config_dir)
                 .cloned()
                 .collect(),
         });
-        for file in self.project_files() {
-            rules.add_settings_file(&file, BASH_TOOL_NAME);
+        let (read, possible) = self.project_files();
+        for file in &read {
+            rules.add_settings_file(file, BASH_TOOL_NAME);
+        }
+        for file in possible.iter().filter(|file| !read.contains(file)) {
+            rules.add_possible_settings_file(file, BASH_TOOL_NAME);
         }
         self.add_managed(&mut rules);
         rules
     }
 
-    /// The project and local settings files, each one once.
+    /// The project and local settings files: the ones that the host reads, and
+    /// the ones that it possibly reads.
     ///
-    /// The local file is read in every parent folder. That holds the repository
-    /// root without a git lookup, and more files than the host reads are safe.
-    fn project_files(&self) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        let mut add = |file: PathBuf| {
-            if !files.contains(&file) {
-                files.push(file);
-            }
-        };
-        for folder in &self.folders {
-            add(folder.join(".claude/settings.json"));
-            for parent in folder.ancestors() {
-                add(parent.join(".claude/settings.local.json"));
-            }
-            if let Some(root) = main_checkout(folder) {
-                add(root.join(".claude/settings.local.json"));
-            }
+    /// The host takes the project file from the start folder and the local file
+    /// from the repository root. In some cases it takes the local file from the
+    /// start folder, and a session can move to the folder of the command.
+    fn project_files(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let (mut read, mut possible) = (Vec::new(), Vec::new());
+        for folder in &self.start {
+            read.push(folder.join(PROJECT_FILE));
+            read.extend(local_files(folder));
         }
-        files
+        for folder in self.start.iter().chain(&self.cwd) {
+            possible.push(folder.join(PROJECT_FILE));
+            possible.push(folder.join(LOCAL_FILE));
+            possible.extend(local_files(folder));
+        }
+        (read, possible)
     }
 
     fn add_managed(&self, rules: &mut UserRules) {
@@ -177,13 +184,21 @@ fn drop_in_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// The root of the main checkout, when `folder` is in a linked worktree.
-fn main_checkout(folder: &Path) -> Option<PathBuf> {
+/// The local settings file of the repository that holds `folder`, and the one of
+/// the main checkout for a linked worktree. Outside a repository, the file of
+/// `folder`.
+fn local_files(folder: &Path) -> Vec<PathBuf> {
     let root = folder
         .ancestors()
-        .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
-    let common = resolve_common_dir(&resolve_git_dir(root)?)?;
-    common.parent().map(Path::to_path_buf)
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok());
+    let main = root
+        .and_then(resolve_git_dir)
+        .and_then(|git_dir| resolve_common_dir(&git_dir));
+    [root.unwrap_or(folder)]
+        .into_iter()
+        .chain(main.as_deref().and_then(Path::parent))
+        .map(|dir| dir.join(LOCAL_FILE))
+        .collect()
 }
 
 #[cfg(test)]

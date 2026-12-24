@@ -85,21 +85,26 @@ impl PathRules {
         let matcher = OnceCell::new();
         segments.iter().any(|words| {
             let words = &words[assignments(words)..];
-            match words {
-                [name, folder] if name.plain == "cd" && is_literal_folder(folder) => {
-                    folders.extend(folders.last().map(|last| last.join(&folder.plain)));
+            let Some(files) = file_words(words) else {
+                match words {
+                    [name, folder] if name.plain == "cd" && self.is_literal_folder(folder) => {
+                        let next = folders
+                            .last()
+                            .map(|last| self.resolve(last, folder, &folder.plain));
+                        folders.extend(next);
+                    }
+                    // Also behind another word, as in `command cd src`.
+                    _ => {
+                        is_folder_known &= !words
+                            .iter()
+                            .any(|word| matches!(word.plain.as_str(), "cd" | "pushd" | "popd"));
+                    }
                 }
-                [name, ..] if matches!(name.plain.as_str(), "cd" | "pushd" | "popd") => {
-                    is_folder_known = false;
-                }
-                _ => {}
-            }
-            let Some(words) = file_words(words) else {
                 return false;
             };
             if !is_folder_known
-                || words.len() > MAX_FILE_WORDS
-                || words.iter().any(|word| word.needs_shell)
+                || files.len() > MAX_FILE_WORDS
+                || files.iter().any(|word| self.needs_shell(word))
             {
                 return true;
             }
@@ -107,11 +112,31 @@ impl PathRules {
                 return true;
             };
             folders.iter().any(|folder| {
-                std::iter::once("")
-                    .chain(words.iter().flat_map(|word| path_texts(word)))
-                    .any(|text| is_match(matcher, &folder.join(text)))
+                is_match(matcher, folder)
+                    || files.iter().any(|word| {
+                        path_texts(word)
+                            .any(|text| is_match(matcher, &self.resolve(folder, word, text)))
+                    })
             })
         })
+    }
+
+    /// Whether only the shell knows the path in `word`.
+    fn needs_shell(&self, word: &Word) -> bool {
+        word.needs_shell || (word.is_from_home && self.folders.home.is_none())
+    }
+
+    fn is_literal_folder(&self, word: &Word) -> bool {
+        !self.needs_shell(word) && word.glob_at.is_none() && !word.plain.starts_with('-')
+    }
+
+    /// The path that `text`, a part of `word`, names from `folder`.
+    fn resolve(&self, folder: &Path, word: &Word, text: &str) -> PathBuf {
+        let home = self.folders.home.as_ref().filter(|_| word.is_from_home);
+        match home.zip(text.strip_prefix('~')) {
+            Some((home, rest)) => home.join(rest.trim_start_matches('/')),
+            None => folder.join(text),
+        }
     }
 
     /// `None` when a rule path is not usable as a gitignore pattern.
@@ -154,10 +179,6 @@ impl PathRules {
             })
             .collect()
     }
-}
-
-fn is_literal_folder(word: &Word) -> bool {
-    !word.needs_shell && word.glob_at.is_none() && !word.plain.starts_with('-')
 }
 
 /// The words of a file command that can name a path. `None` for any other

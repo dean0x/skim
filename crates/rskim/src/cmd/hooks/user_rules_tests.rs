@@ -232,3 +232,24 @@ fn a_link_to_a_rules_file_is_followed() {
         assert_eq!(locked, (Verdict::Ask, true));
     }
 }
+
+#[test]
+fn a_rule_can_name_the_full_typed_command() {
+    for (rule, command) in [
+        ("Bash(A=1 git log *)", "A=1 git log -n 1"),
+        ("Bash(git log 2>&1)", "git log 2>&1"),
+        ("Bash(git log 2>&1)", "A=1 git log 2>&1"),
+        ("Bash(ls && git log)", "ls && git log"),
+        ("Bash(grep \\(x\\) *)", "grep \"(x)\" a.txt"),
+    ] {
+        assert_eq!(denied(rule, command), Verdict::Deny, "{rule} / {command}");
+    }
+    assert_eq!(denied("Bash(A=1 git log *)", "git log"), Verdict::Clear);
+    assert_eq!(denied("Bash(git log 2>&1)", "git log"), Verdict::Clear);
+}
+
+/// `$'…'` has its own escapes, so the end of the word is not certain.
+#[test]
+fn a_word_with_shell_escapes_asks() {
+    assert_eq!(denied("Bash(rm *)", "ls $'\\'' && git log"), Verdict::Ask);
+}

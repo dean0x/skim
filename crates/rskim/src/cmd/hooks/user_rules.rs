@@ -65,6 +65,14 @@ impl UserRules {
         }
     }
 
+    /// Add the rules of a settings file that the host possibly does not read. A
+    /// deny rule in it only asks.
+    pub(super) fn add_possible_settings_file(&mut self, path: &Path, tool: &str) {
+        let known = self.deny.len();
+        self.add_settings_file(path, tool);
+        self.ask.extend(self.deny.drain(known..));
+    }
+
     /// `None` when the settings do not have the documented shape.
     fn add_settings(&mut self, settings: &Value, tool: &str) -> Option<()> {
         let Some(permissions) = settings.as_object()?.get("permissions") else {
@@ -119,10 +127,9 @@ impl UserRules {
         };
         let texts: Vec<String> = segments
             .iter()
-            .flat_map(|words| {
-                let command = &words[assignments(words)..];
-                [join(command, |w| &w.plain), join(command, |w| &w.raw)]
-            })
+            .flat_map(|words| [words, &words[assignments(words)..]])
+            .flat_map(|words| [join(words, |w| &w.plain), join(words, |w| &w.raw)])
+            .chain(typed_texts(command, &segments))
             .collect();
         let any = |rules: &[String], matches: fn(&str, &str) -> bool| {
             rules
@@ -141,6 +148,20 @@ impl UserRules {
             Verdict::Clear
         }
     }
+}
+
+/// The full command as typed, with and without its first assignments. A rule can
+/// name a command with its redirects and operators.
+fn typed_texts(command: &str, segments: &[Vec<Word>]) -> [String; 2] {
+    let typed = collapse(command);
+    let first = segments.first().map_or(&[][..], Vec::as_slice);
+    let assigned = join(&first[..assignments(first)], |w| &w.raw);
+    let rest = typed.strip_prefix(&assigned).unwrap_or(&typed).trim_start();
+    [rest.to_string(), typed]
+}
+
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The text of a rules file, `None` when there is no file.
@@ -169,7 +190,7 @@ fn read_rules_file(path: &Path) -> Result<Option<String>, ReadFailure> {
 ///
 /// `Tool` and `Tool(*)` give `*`. A `:*` at the end is the same as ` *`; at any
 /// other place it is literal text. A glob in the tool name counts only without a
-/// specifier.
+/// specifier. `\(` and `\)` stand for the bracket.
 fn command_pattern(rule: &str, tool: &str) -> Option<Option<String>> {
     let rule = rule.trim();
     let Some((name, rest)) = rule.split_once('(') else {
@@ -179,7 +200,7 @@ fn command_pattern(rule: &str, tool: &str) -> Option<Option<String>> {
         return Some(None);
     }
     let text = rest.strip_suffix(')')?;
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = collapse(text).replace("\\(", "(").replace("\\)", ")");
     Some(Some(match text.strip_suffix(":*") {
         Some(prefix) if !prefix.is_empty() => format!("{prefix} *"),
         Some(_) => "*".to_string(),
@@ -233,7 +254,9 @@ pub(super) struct Word {
     pub(super) plain: String,
     /// Where the first glob character outside quotes is in `plain`.
     pub(super) glob_at: Option<usize>,
-    /// The shell changes the word: a variable, a brace list or `~`.
+    /// The word starts with an unquoted `~` for the home folder.
+    pub(super) is_from_home: bool,
+    /// The word has a variable or the home folder of another user.
     pub(super) needs_shell: bool,
 }
 
@@ -244,9 +267,11 @@ impl Word {
             '*' | '?' | '[' => {
                 self.glob_at.get_or_insert(self.plain.len());
             }
-            '~' if self.raw.is_empty() => self.needs_shell = true,
-            // `{}` is the file name place of `find -exec`.
-            '{' if next != Some('}') => self.needs_shell = true,
+            '~' if self.raw.is_empty() => {
+                self.is_from_home = next
+                    .is_none_or(|n| n.is_whitespace() || matches!(n, '/' | ';' | '|' | '&' | ')'));
+                self.needs_shell = !self.is_from_home;
+            }
             _ => self.note_variable(c, next),
         }
     }
@@ -281,7 +306,7 @@ pub(super) fn assignments(words: &[Word]) -> usize {
 ///
 /// The host splits at `&&`, `||`, `;`, `|`, `|&`, `&` and newlines and drops
 /// quotes, redirects and comments, so this does too. Returns `None` for a quote
-/// without an end and above the bounds.
+/// without an end, for `$'…'`, which has its own escapes, and above the bounds.
 pub(super) fn split_words(command: &str) -> Option<Vec<Vec<Word>>> {
     let mut segments = vec![Vec::new()];
     let mut word: Option<Word> = None;
@@ -294,6 +319,9 @@ pub(super) fn split_words(command: &str) -> Option<Vec<Vec<Word>>> {
             if c == '#' && word.is_none() {
                 while chars.next_if(|c| *c != '\n').is_some() {}
                 continue;
+            }
+            if c == '$' && chars.peek() == Some(&'\'') {
+                return None;
             }
             let word = word.get_or_insert_default();
             word.note_expansion(c, chars.peek().copied());

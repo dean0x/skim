@@ -16,7 +16,7 @@ impl Tree {
             "home/keys/id.txt",
             "project/private.txt",
             "project/public.txt",
-            "project/secret/key.json",
+            "project/closed/key.json",
             "project/src/a.ts",
         ] {
             let path = tree.path(file);
@@ -134,6 +134,9 @@ fn each_way_to_name_a_file_matches() {
             "find . -path ./private.txt",
             "cd src && head ../private.txt",
             "cd src; cd ..; head private.txt",
+            "command cd src && head ../private.txt",
+            "wc -l ~/../project/private.txt",
+            "cd ~/keys && head ../../project/private.txt",
         ],
     );
 }
@@ -141,19 +144,19 @@ fn each_way_to_name_a_file_matches() {
 #[test]
 fn a_folder_rule_matches_the_folder_and_its_files() {
     let tree = Tree::new();
-    for rule in ["Read(./secret/**)", "Read(secret)", "Read(secret/)"] {
+    for rule in ["Read(./closed/**)", "Read(closed)", "Read(closed/)"] {
         tree.assert_all(
             rule,
             true,
             &[
-                "ls secret",
-                "grep -rn x secret/",
-                "head secret/key.json",
-                "head secret/absent.json",
-                "head secret/*.json",
-                "find . -path \"./secret/*\"",
-                "cd secret && ls",
-                "cd secret && rg x",
+                "ls closed",
+                "grep -rn x closed/",
+                "head closed/key.json",
+                "head closed/absent.json",
+                "head closed/*.json",
+                "find . -path \"./closed/*\"",
+                "cd closed && ls",
+                "cd closed && rg x",
             ],
         );
         tree.assert_all(rule, false, &["ls", "ls src", "rg x", "grep -rn x ."]);
@@ -193,8 +196,8 @@ fn a_path_that_only_the_shell_knows_matches() {
         "head $F",
         "head \"$PWD/public.txt\"",
         "head ${F}",
-        "head ~/x",
-        "head {public,private}.txt",
+        "head ~other/x",
+        "command cd src && ls",
         "cd $D && ls",
         "cd - && ls",
         "cd && ls",
@@ -209,7 +212,11 @@ fn a_path_that_only_the_shell_knows_matches() {
             "cd $D && git status",
             "head '$F'",
             "head '~/x'",
-            "find . -exec wc {}",
+            "head ~/x",
+            "ls ~",
+            "grep -rn cd src",
+            "git diff HEAD@{1}",
+            "grep -rn x --include=*.{ts,js} src",
         ],
     );
 }
