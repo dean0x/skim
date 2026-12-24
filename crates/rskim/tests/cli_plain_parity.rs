@@ -755,7 +755,11 @@ fn a_failed_linter_without_an_issue_prints_no_json() {
         assert_eq!((&*run.stdout, &*run.stderr), ("", cause), "{code}");
 
         let asked = tools.skim(&["ruff", "check", "--output-format", "json", "."]);
-        assert_eq!((asked.stdout.trim_end(), &*asked.stderr), ("[]", cause), "{code}");
+        assert_eq!(
+            (asked.stdout.trim_end(), &*asked.stderr),
+            ("[]", cause),
+            "{code}"
+        );
     }
 }
 
