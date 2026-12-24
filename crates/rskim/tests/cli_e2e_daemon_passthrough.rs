@@ -15,7 +15,9 @@
 //! (≥2990 tests in parallel) these subprocesses are starved of CPU time and
 //! reach the timeout boundary before completing. The `#[serial]` attribute runs
 //! each test sequentially so they never compete with each other or the rest of
-//! the parallel suite for process-spawn headroom.
+//! the parallel suite for process-spawn headroom.  Under nextest each test is its
+//! own process and `#[serial]` has no effect between processes; the override in
+//! `.config/nextest.toml` runs each of these tests alone.
 
 use assert_cmd::Command;
 use predicates::prelude::*;

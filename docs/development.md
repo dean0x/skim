@@ -63,6 +63,10 @@ cargo test --all-features -- --nocapture
 cargo test test_typescript_structure
 ```
 
+CI runs `cargo nextest run --all-features` and `cargo test --doc`, because nextest runs no doc tests.
+nextest runs each test in its own process, so `#[serial]` has no effect between two tests there.
+If a test must run alone, add an override to `.config/nextest.toml`.
+
 **Test count:** 2,226 tests covering:
 - Language parsing (TypeScript, JavaScript, Python, Rust, Go, Java, C, C++, C#, Ruby, SQL, Kotlin, Swift, Markdown, JSON, YAML, TOML)
 - Transformation modes (structure, signatures, types, full)
