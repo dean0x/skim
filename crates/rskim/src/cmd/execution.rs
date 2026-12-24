@@ -1980,9 +1980,9 @@ where
                     // is the only remedy that is true here.
                     eprintln!(
                         "[skim] {program}: serving the output of the argv skim injected, \
-                         not of the `{program}` command you typed — the re-run that would \
-                         have produced your own bytes did not run (SKIM_DEBUG=1 for the \
-                         reason); run '{program}' directly for your own command's output"
+                         not of the `{program}` command you typed — the second run, of your \
+                         own command, gave no output that skim can serve (SKIM_DEBUG=1 for \
+                         the reason); run '{program}' directly for your own command's output"
                     );
                 }
 
