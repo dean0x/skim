@@ -683,11 +683,14 @@ fn resolves_in(program: &str, path_var: Option<&std::ffi::OsStr>) -> bool {
         return is_executable(std::path::Path::new(program));
     }
 
-    let Some(path_var) = path_var else {
-        return false;
-    };
+    find_in(program, path_var).is_some()
+}
 
-    std::env::split_paths(path_var).any(|dir| is_executable(&dir.join(program)))
+/// The first executable file with the name `program` in the folders of `path_var`.
+fn find_in(program: &str, path_var: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path_var?)
+        .map(|dir| dir.join(program))
+        .find(|file| is_executable(file))
 }
 
 // ============================================================================
@@ -702,7 +705,7 @@ fn resolves_in(program: &str, path_var: Option<&std::ffi::OsStr>) -> bool {
 /// `cmd::dispatch::take_via_npx`).
 pub(crate) const VIA_NPX_FLAG: &str = "--via-npx";
 
-/// Most directory levels [`local_node_bin`] looks at: the start folder and 63
+/// Most directory levels [`project_folders`] gives: the start folder and 63
 /// parents. Same bound as the other ancestor walks in this crate.
 const LOCAL_BIN_WALK_LEVELS: usize = 64;
 
@@ -772,16 +775,38 @@ pub(crate) fn local_node_bin(start: &std::path::Path, tool: NpxTool) -> bool {
     let Ok(start) = start.canonicalize() else {
         return false;
     };
-    for dir in start.ancestors().take(LOCAL_BIN_WALK_LEVELS) {
-        let bin = dir.join("node_modules").join(".bin").join(tool.bin());
-        if is_executable(&bin) {
-            return true;
-        }
-        if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
-            return false;
-        }
-    }
-    false
+    project_folders(&start)
+        .any(|dir| is_executable(&dir.join("node_modules").join(".bin").join(tool.bin())))
+}
+
+/// `start` and its parents, up to and including the repository root, at most
+/// [`LOCAL_BIN_WALK_LEVELS`] folders.
+fn project_folders(start: &std::path::Path) -> impl Iterator<Item = &std::path::Path> {
+    let mut above_root = false;
+    start
+        .ancestors()
+        .take(LOCAL_BIN_WALK_LEVELS)
+        .take_while(move |dir| {
+            let is_above = above_root;
+            above_root = std::fs::symlink_metadata(dir.join(".git")).is_ok();
+            !is_above
+        })
+}
+
+/// The `package.json` of the copy of a node tool that
+/// [`CommandRunner::run_with_node_fallback`] starts: the copy of the program on PATH, else
+/// the copy of the project.
+///
+/// The search starts at the program, not at the link to it in a `.bin` folder: npm puts a
+/// link to a global tool in a folder without `node_modules`.
+pub(crate) fn node_package_file(tool: &str) -> Option<std::path::PathBuf> {
+    let start = find_in(tool, std::env::var_os("PATH").as_deref())
+        .unwrap_or_else(|| ".".into())
+        .canonicalize()
+        .ok()?;
+    project_folders(&start)
+        .map(|dir| dir.join("node_modules").join(tool).join("package.json"))
+        .find(|file| file.is_file())
 }
 
 /// What one child start runs: the program, its arguments and why.

@@ -147,7 +147,7 @@ where
     } else {
         let mut prepared = (arg_prep.normal)(args);
         let report_file = config.report_to_file.and_then(ReportFile::create);
-        prepared.extend(report_file.iter().flat_map(ReportFile::flags));
+        prepared.extend(report_file.iter().flat_map(|file| file.flags(args)));
         json_added = adds_json_format(args, &prepared);
         let prepared: Vec<&str> = prepared.iter().map(String::as_str).collect();
         let mut output = spawn_runner(config, &prepared, config.env_overrides)?;
