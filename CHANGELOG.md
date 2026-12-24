@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If you pipe the text of `biome format --write` into skim and it has a parse error, skim prints that text. Before, it printed `biome OK`.
 - If you pipe biome text with an error into `skim biome`, skim prints that text and gives exit code 1. A piped JSON report with an error also gives 1.
   Before, skim could show `0 errors` for a syntax error, and the exit code was 0.
+  This includes the text of a command line that biome refuses.
+- If you pipe the text of `biome check --write` into skim, the summary gives the number of changed files and of skipped fixes. Before, both were missing.
+- `SKIM_PASSTHROUGH=1 skim biome check` with piped text gives that text back. Before, it started biome and dropped the text.
+  If skim gives back the piped text of a linter or of `cargo test`, the exit code is always 0, also if the text shows errors.
 - `skim go test -cover` shows the coverage of each package. Before, a run that passed showed only the counts of the tests.
 - If the short view of a `gh` view or list command is not smaller, skim runs the typed command. If that run fails, its text and its exit code show.
   Before, skim then printed the JSON of its first run and gave exit code 0.
