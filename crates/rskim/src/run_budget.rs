@@ -34,19 +34,24 @@ pub(crate) enum Body<'a> {
     Fixed(Cow<'a, str>),
 }
 
+/// The first lines of a view that a line bound cuts, and the count of all its
+/// lines.
+pub(crate) struct ViewHead {
+    pub(crate) text: String,
+    pub(crate) total: usize,
+}
+
 /// One path-ordered file. `count` covers prefix plus body. `floor` is the lesser
 /// of that count and prefix plus compact marker; fixed bodies use their full
 /// count. Workers compute these costs before the pure planner runs.
-#[derive(Debug)]
 pub(crate) struct Piece<'a> {
     pub(crate) prefix: String,
     pub(crate) body: Body<'a>,
     pub(crate) cut_language: Option<Language>,
-    /// The lines of the view without `--max-lines`. `None` counts the lines of
-    /// `body`, which is the full view if no line bound applies.
-    pub(crate) cut_total: Option<usize>,
+    /// The text to cut in place of a `--max-lines` body. `None` cuts `body`.
+    pub(crate) head: Option<ViewHead>,
     /// The marker for a `--last-lines` body that shows no line. It also counts
-    /// the lines above the bound, so `cut_total` stays `None` for this body.
+    /// the lines above the bound.
     pub(crate) tail_marker: Option<String>,
     pub(crate) count: usize,
     pub(crate) floor: usize,
@@ -67,11 +72,12 @@ pub(crate) struct CutPlan {
 }
 
 impl Piece<'_> {
-    fn count_source(&self) -> TruncationCountSource<'static> {
-        self.cut_total.map_or(
-            TruncationCountSource::ViewLines,
-            TruncationCountSource::SourceTotal,
-        )
+    /// The text that a cut of the whole body `text` starts from, and the lines
+    /// of the view that this text begins.
+    pub(crate) fn cut_base<'t>(&'t self, text: &'t str) -> (&'t str, Option<usize>) {
+        self.head
+            .as_ref()
+            .map_or((text, None), |head| (&head.text, Some(head.total)))
     }
 
     /// Put [`Piece::tail_marker`] in place of a cut that keeps no line.
@@ -320,20 +326,26 @@ fn cut_piece(
         Body::PreCut { kept, .. } if real <= share || kept.is_empty() => {
             return Some(p.body.whole());
         }
-        Body::Whole(s) => match p.cut_language {
-            Some(language) => core_cut(
-                s,
-                language,
-                core_share(s),
-                real,
-                count,
-                p.count_source(),
-                budget,
-            )?,
-            None => raw_line_cut_of(s, None, p.cut_total, 0, |candidate| {
-                count(candidate).is_some_and(|cost| cost <= share)
-            }),
-        },
+        Body::Whole(s) => {
+            let (text, total) = p.cut_base(s);
+            match p.cut_language {
+                Some(language) => core_cut(
+                    text,
+                    language,
+                    core_share(text),
+                    real,
+                    count,
+                    total.map_or(
+                        TruncationCountSource::ViewLines,
+                        TruncationCountSource::SourceTotal,
+                    ),
+                    budget,
+                )?,
+                None => raw_line_cut_of(text, None, total, 0, |candidate| {
+                    count(candidate).is_some_and(|cost| cost <= share)
+                }),
+            }
+        }
         Body::PreCut {
             kept,
             total_view_lines,
@@ -775,7 +787,7 @@ mod tests {
             prefix: prefix.to_owned(),
             body,
             cut_language: Some(Language::Rust),
-            cut_total: None,
+            head: None,
             tail_marker: None,
             count: prefix.len().saturating_add(output.len()),
             floor,

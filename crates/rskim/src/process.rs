@@ -872,8 +872,8 @@ pub(crate) fn raw_line_cut(
     raw_line_cut_of(text, language, None, min_lines, fits)
 }
 
-/// [`raw_line_cut`] for a text that a line bound already cut. The marker counts
-/// from `total`, the lines of the text before that bound.
+/// [`raw_line_cut`] for the first lines of a longer text. The marker counts from
+/// `total`, the lines of the longer text.
 pub(crate) fn raw_line_cut_of(
     text: &str,
     language: Option<Language>,

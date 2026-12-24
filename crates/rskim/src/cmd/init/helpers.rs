@@ -682,6 +682,7 @@ pub(super) fn print_help() {
     println!("  --global            Install to user-level config directory (default)");
     println!("  --project           Install to project-level config directory");
     println!("  --agent <name>      Set up one agent only (default: each agent that skim finds)");
+    println!("                      --uninstall alone uses the first agent that skim finds");
     println!("                      Supported: claude-code, cursor, gemini, copilot, codex, crush");
     println!(
         "  --yes, -y           Skip confirmation (uninstall only; install is always non-interactive)"

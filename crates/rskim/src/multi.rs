@@ -29,8 +29,8 @@ use crate::process::{
     run_budget_applies,
 };
 use crate::run_budget::{
-    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, body_boundary, core_cut_share, piece_separator,
-    plan_char_cut, plan_cut,
+    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, ViewHead, body_boundary, core_cut_share,
+    piece_separator, plan_char_cut, plan_cut,
 };
 
 /// Options for multi-file processing
@@ -401,17 +401,25 @@ fn piece_count(prefix: &str, body: &str, budget: RunBudget, count: &Counter<'_>)
 }
 
 /// How the planner can shorten a body that is over its share.
-#[derive(Clone, Copy)]
 enum CutRule {
     /// Show the body whole, or do not show the file.
     Never,
-    /// Cut whole lines. `unbounded` has the lines of the view without the
-    /// `--max-lines` or `--last-lines` bound. It is `None` if no bound applies.
+    /// Cut whole lines.
     Lines {
         language: Option<Language>,
-        unbounded: Option<usize>,
-        tail: bool,
+        bound: LineBound,
     },
+}
+
+/// What a `--max-lines` or `--last-lines` bound hides from a view.
+enum LineBound {
+    /// No bound applies, or the full view is inside the bound.
+    Nothing,
+    /// `--max-lines`. The bounded view can have gaps, so a cut of it can not
+    /// count its hidden lines. A cut starts from this text instead.
+    Head(ViewHead),
+    /// `--last-lines`, with the lines of the full view.
+    Tail(usize),
 }
 
 /// The floor includes a separator when its whole body or marker needs one.
@@ -431,17 +439,12 @@ fn make_piece<'a>(
         })
     };
     let whole_floor = cost.saturating_add(join(&output));
-    let CutRule::Lines {
-        language,
-        unbounded,
-        tail,
-    } = rule
-    else {
+    let CutRule::Lines { language, bound } = rule else {
         return Piece {
             prefix,
             body: Body::Fixed(output),
             cut_language: None,
-            cut_total: None,
+            head: None,
             tail_marker: None,
             count: cost,
             floor: whole_floor,
@@ -454,15 +457,19 @@ fn make_piece<'a>(
     } else {
         output.lines().count()
     };
-    let unbounded = unbounded.map(|total| total.max(lines));
+    let total = match &bound {
+        LineBound::Nothing => lines,
+        LineBound::Head(head) => head.total,
+        LineBound::Tail(total) => *total,
+    };
     // Raw cuts keep the hint and always end the marker with a newline.
     let mut marker = elision_marker_line(
         language,
-        unbounded.unwrap_or(lines),
+        total,
         ElidedSide::Truncated,
         raw.then_some(ELISION_HINT),
     );
-    let tail_marker = (tail && unbounded.is_some()).then(|| marker.clone());
+    let tail_marker = matches!(bound, LineBound::Tail(_)).then(|| marker.clone());
     if raw || (chars && output.ends_with('\n')) {
         marker.push('\n');
     }
@@ -471,7 +478,10 @@ fn make_piece<'a>(
         prefix,
         body: Body::Whole(output),
         cut_language: language,
-        cut_total: unbounded.filter(|_| !tail),
+        head: match bound {
+            LineBound::Head(head) => Some(head),
+            LineBound::Nothing | LineBound::Tail(_) => None,
+        },
         tail_marker,
         count: cost,
         floor: whole_floor.min(marker_floor),
@@ -488,11 +498,12 @@ fn precut_piece<'a>(
     if let (Body::Whole(text), Some(language)) = (&piece.body, piece.cut_language) {
         let body_count = count(text).unwrap_or(usize::MAX);
         if body_count > n {
-            let total_view_lines = piece.cut_total.unwrap_or_else(|| text.lines().count());
+            let (base, total) = piece.cut_base(text);
+            let total_view_lines = total.unwrap_or_else(|| base.lines().count());
             let mut kept = truncate_with_count_source(
-                text,
+                base,
                 language,
-                core_cut_share(budget, text, n),
+                core_cut_share(budget, base, n),
                 |s| count(s).unwrap_or(usize::MAX),
                 Some(body_count),
                 Some(ELISION_HINT),
@@ -560,35 +571,48 @@ fn fuller_view(
         .find_map(view)
 }
 
-/// The lines of the view of `path` without its `--max-lines` or `--last-lines`
-/// bound. `None` if the run has no line bound.
-fn unbounded_view_lines(
+/// Compare the view of `path` with the same view without its line bound.
+fn line_bound(
     path: &Path,
     mode: Mode,
     language: Option<Language>,
     opts: ProcessOptions,
     transform: &Transform<'_>,
-) -> Option<usize> {
-    opts.trunc.max_lines.or(opts.trunc.last_lines)?;
+) -> LineBound {
+    let Some(limit) = opts.trunc.max_lines.or(opts.trunc.last_lines) else {
+        return LineBound::Nothing;
+    };
     let trunc = crate::cascade::TruncationOptions {
         max_lines: None,
         last_lines: None,
         ..opts.trunc
     };
-    let full = transform(
-        path,
-        ProcessOptions {
-            mode,
-            trunc,
-            ..opts
-        },
-    )
-    .ok()?;
-    Some(if language.is_none() {
-        line_segments(&full.output).count()
+    let full_opts = ProcessOptions {
+        mode,
+        trunc,
+        ..opts
+    };
+    let Ok(full) = transform(path, full_opts) else {
+        return LineBound::Nothing;
+    };
+    let mut text = full.output;
+    let lines: Vec<usize> = if language.is_none() {
+        line_segments(&text).map(str::len).collect()
     } else {
-        full.output.lines().count()
-    })
+        text.split_inclusive('\n').map(str::len).collect()
+    };
+    let total = lines.len();
+    if total <= limit {
+        return LineBound::Nothing;
+    }
+    if opts.trunc.max_lines.is_none() {
+        return LineBound::Tail(total);
+    }
+    // The marker is one of the `limit` lines. A limit of one shows one line and
+    // the marker, as `--max-lines 1` does.
+    let end = lines.iter().take(limit.saturating_sub(1).max(1)).sum();
+    text.truncate(end);
+    LineBound::Head(ViewHead { text, total })
 }
 
 /// Keep pass 1, at most two probes (about 2N each plus one in-flight body per
@@ -654,16 +678,11 @@ fn run_rung<'a>(
             if matches!(kind, RungKind::Probe) && stop.load(Ordering::Relaxed) {
                 return (None, differs, kept_pass_1, is_empty);
             }
-            let unbounded =
-                unbounded_view_lines(file.path, view_mode, language, plain_opts, transform);
+            let bound = line_bound(file.path, view_mode, language, plain_opts, transform);
             let mut piece = make_piece(
                 file.prefix.clone(),
                 output,
-                CutRule::Lines {
-                    language,
-                    unbounded,
-                    tail: opts.trunc.last_lines.is_some(),
-                },
+                CutRule::Lines { language, bound },
                 stage.budget,
                 files.get(idx + 1).map(|next| next.prefix.as_str()),
                 count,

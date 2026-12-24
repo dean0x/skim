@@ -480,6 +480,39 @@ fn line_bound_bodies_are_cut_again_and_count_every_hidden_line() {
 }
 
 #[test]
+fn a_max_lines_view_with_gaps_is_cut_with_one_exact_count() {
+    // The functions between the types are gaps in a `--max-lines` view.
+    let source = (0..12)
+        .map(|i| {
+            format!(
+                "pub struct Data{i} {{\n    pub left: u32,\n    pub right: u32,\n}}\n\
+                 pub fn call_{i}() -> u32 {{\n    let value = {i};\n    value\n}}\n"
+            )
+        })
+        .collect::<String>();
+    let home = home(&[("a.rs", source.clone()), ("b.rs", source)]);
+    let types = |args: &[&str]| run(&home, &[&["input/*.rs", "--mode", "types"], args].concat());
+    let full = types(&[]);
+    let full = blocks(stdout(&full))[0].1;
+    let view = types(&["--max-lines", "20"]);
+    let view = blocks(stdout(&view))[0].1;
+    assert!(view.matches("lines truncated").count() > 1, "{view}");
+    let mut cut = 0;
+    for n in (80..500).step_by(20) {
+        let output = types(&["--max-lines", "20", "--tokens", &n.to_string()]);
+        bounded(&output, n);
+        for (_, body) in blocks(stdout(&output)) {
+            assert!(body.lines().count() <= 20, "{body}");
+            if body != view {
+                assert_counts_every_line(body, full);
+                cut += 1;
+            }
+        }
+    }
+    assert!(cut > 10, "only {cut} cut bodies");
+}
+
+#[test]
 fn unknown_extension_is_cut_with_an_exact_count() {
     let source = (0..100)
         .map(|i| format!("unknown value {i}\n"))

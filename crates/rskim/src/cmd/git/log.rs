@@ -79,7 +79,7 @@ pub(super) fn run_log(
     let runner = CommandRunner::new();
     let arg_refs: Vec<&str> = full_args.iter().map(String::as_str).collect();
     let (mut output, stdout_truncated) = runner.run_stdout_degrade("git", &arg_refs)?;
-    let bodies = take_body_marks(&mut output.stdout);
+    let marks = take_body_marks(&mut output.stdout);
 
     // Forward real git errors (non-zero exit when WE did not truncate stdout).
     // When stdout was truncated, the child exited via SIGPIPE (our doing) and
@@ -202,8 +202,7 @@ pub(super) fn run_log(
         OutputFormat::Text => {
             // Before stdout: a harness can hide the end of a large output.
             // A closed stderr must not stop the log, so its status is not used.
-            if let Some(marker) = crate::output::hidden_bodies_marker(bodies, result.details.len())
-            {
+            if let Some(marker) = crate::output::hidden_bodies_marker(marks.bodies, marks.commits) {
                 let _ = exec::write_line_to_stderr(&marker);
             }
             let s = result.to_string();
@@ -344,12 +343,12 @@ fn only_selects_commits(args: &[String]) -> bool {
 /// One line per commit: abbreviated hash, subject, relative date, author.
 const LOG_FORMAT_DEFAULT: &str = "--format=%h %s (%cr) <%an>";
 
-/// [`LOG_FORMAT_DEFAULT`] with a NUL and the first two columns of the body.
+/// [`LOG_FORMAT_DEFAULT`] with the first two columns of the body between NULs.
 ///
 /// [`take_body_marks`] reads and removes this mark. Two columns are the least
 /// that git can give. The full body would use up the capture limit, and the log
 /// would then show fewer commits.
-const LOG_FORMAT_BODY_MARK: &str = "--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b";
+const LOG_FORMAT_BODY_MARK: &str = "--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00";
 
 /// `--format` injected when the user asked for `--oneline`.
 ///
@@ -397,33 +396,34 @@ fn injected_log_format(args: &[String], output_format: OutputFormat) -> &'static
     }
 }
 
+/// The commits that [`take_body_marks`] found, and those with a body.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BodyMarks {
+    commits: usize,
+    bodies: usize,
+}
+
 /// Remove the marks of [`LOG_FORMAT_BODY_MARK`] and count the commits with a body.
 ///
-/// Git ends the mark with the line ends of the body, so lines after a body and
-/// before the next NUL are not commit lines. A commit message has no NUL. Text
-/// without a NUL stays as it is.
-fn take_body_marks(stdout: &mut String) -> usize {
+/// A commit message has no NUL, so each second part of the text is a mark. All
+/// other text stays as git wrote it, also a line that git adds between two
+/// commits (`log.showSignature`).
+fn take_body_marks(stdout: &mut String) -> BodyMarks {
+    let mut marks = BodyMarks::default();
     if !stdout.contains('\0') {
-        return 0;
+        return marks;
     }
-    let mut bodies = 0;
-    let mut in_body = false;
     let mut kept = String::with_capacity(stdout.len());
-    for line in stdout.lines() {
-        let commit = match line.split_once('\0') {
-            Some((commit, mark)) => {
-                in_body = !mark.trim().is_empty();
-                bodies += usize::from(in_body);
-                commit
-            }
-            None if in_body => continue,
-            None => line,
-        };
-        kept.push_str(commit);
-        kept.push('\n');
+    for (idx, part) in stdout.split('\0').enumerate() {
+        if idx % 2 == 0 {
+            kept.push_str(part);
+        } else {
+            marks.commits += 1;
+            marks.bodies += usize::from(!part.trim().is_empty());
+        }
     }
     *stdout = kept;
-    bodies
+    marks
 }
 
 /// Return `true` when `line` matches the `%h`-format commit-header shape:
@@ -597,15 +597,21 @@ mod tests {
 
     #[test]
     fn body_marks_are_counted_and_removed() {
-        let mut stdout = "a1 cut (1 day ago) <T>\0..\n\n\n\
-                          b2 short (1 day ago) <T>\0a\nb\n\n\
-                          c3 none (1 day ago) <T>\0  \n\
-                          d4 one (1 day ago) <T>\0x\n \n"
+        // The second commit has a line that git prints for `log.showSignature`.
+        let mut stdout = "a1 cut (1 day ago) <T>\0..\n\n\0\n\
+                          Good signature\r\n\
+                          b2 short (1 day ago) <T>\0a\nb\n\0\n\
+                          c3 none (1 day ago) <T>\0  \0\n\
+                          d4 one (1 day ago) <T>\0x\n \0\n"
             .to_string();
-        assert_eq!(take_body_marks(&mut stdout), 3);
+        let marks = BodyMarks {
+            commits: 4,
+            bodies: 3,
+        };
+        assert_eq!(take_body_marks(&mut stdout), marks);
         assert_eq!(
             stdout,
-            "a1 cut (1 day ago) <T>\nb2 short (1 day ago) <T>\n\
+            "a1 cut (1 day ago) <T>\nGood signature\r\nb2 short (1 day ago) <T>\n\
              c3 none (1 day ago) <T>\nd4 one (1 day ago) <T>\n"
         );
     }
@@ -614,7 +620,7 @@ mod tests {
     fn text_without_body_marks_stays_as_it_is() {
         let text = "a1 subject\r\nno newline at the end";
         let mut stdout = text.to_string();
-        assert_eq!(take_body_marks(&mut stdout), 0);
+        assert_eq!(take_body_marks(&mut stdout), BodyMarks::default());
         assert_eq!(stdout, text);
     }
 
