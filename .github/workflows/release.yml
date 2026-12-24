@@ -155,9 +155,11 @@ jobs:
             asset_name: skim-aarch64-unknown-linux-musl
             use_cross: true
           # macOS x64 (Intel). This job uses the Intel runner, so a release
-          # needs only one arm64 Mac. GitHub names no end date for this label.
-          # When GitHub retires it, use macos-latest here again: the build
-          # then cross-compiles, and the smoke test runs with Rosetta 2.
+          # needs only one arm64 Mac. GitHub plans to stop Intel Mac runners
+          # after the macOS 15 image retires (2027-11-29), and gives no
+          # separate date for this label. When it stops, use macos-latest
+          # here again: the build then cross-compiles, and the smoke test
+          # runs with Rosetta 2.
           - os: macos-26-intel
             target: x86_64-apple-darwin
             artifact_name: skim
