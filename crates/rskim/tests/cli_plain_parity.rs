@@ -1152,6 +1152,40 @@ fn a_short_failed_test_run_shows_the_text_of_the_tool_once() {
     }
 }
 
+/// Only skim asked for the JSON report. It does not show, also if it is so short that the
+/// summary with its hint is longer.
+#[test]
+fn a_short_json_report_that_only_skim_asked_for_does_not_show() {
+    let jest =
+        r#"{"numFailedTests":0,"testResults":[{"name":"t","status":"failed","message":"no"}]}"#;
+    let playwright = r#"{"stats":{"unexpected":1},"suites":[{"specs":[{"title":"t","ok":false,"tests":[{"results":[{"status":"failed","error":{"message":"no"}}]}]}]}]}"#;
+    let cypress =
+        r#"{"stats":{"failures":1},"failures":[{"fullTitle":"t","err":{"message":"no"}}]}"#;
+    for (argv, json) in [
+        (["jest", "a.test.js"], jest),
+        (["playwright", "test"], playwright),
+        (["cypress", "run"], cypress),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], "*json", (json, ""), ("", ""), 1);
+
+        let run = tools.skim(&argv);
+
+        let (code, all) = (run.code, run.all());
+        assert_eq!(code, Some(1), "{argv:?}: {all}");
+        assert!(run.stdout.starts_with("pass: 0 fail: 1"), "{argv:?}: {all}");
+        assert!(run.stdout.contains("FAIL: t\n"), "{argv:?}: {all}");
+        assert!(run.stdout.trim_end().ends_with("no"), "{argv:?}: {all}");
+        assert!(!all.contains('{'), "{argv:?}: {all}");
+    }
+
+    let tools = Tools::new();
+    let text = " FAIL  a.test.js > t\nno\n";
+    common::make_vitest_stub(tools.0.path(), text, "", jest, 1);
+    let run = tools.skim(&["vitest", "run"]);
+    assert_eq!(outcome(&run), (text, "", 1));
+}
+
 /// A test can write a warning on the stderr of vitest.
 #[test]
 fn a_vitest_run_that_passes_counts_the_warnings_that_it_hides() {
