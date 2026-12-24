@@ -1,0 +1,77 @@
+Test Suite 'All tests' started at 2026-12-24 09:02:54.628.
+Test Suite 'All tests' passed at 2026-12-24 09:02:54.631.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.003) seconds
+◇ Test run started.
+↳ Testing Library Version: 1501
+↳ Target Platform: arm64e-apple-macos14.0
+◇ Suite Later started.
+◇ Test bad() started.
+◇ Test note() started.
+✘ Test bad() recorded an issue at T.swift:2:32: Issue recorded
+↳ the server did not start: port 5432 is in use
+✘ Test bad() failed after 0.001 seconds with 1 issue.
+✘ Test note() recorded an issue at T.swift:3:21: Expectation failed: 1 == 2
+↳ the cache key has no tenant
+◇ Test t1() started.
+✘ Test note() failed after 0.001 seconds with 1 issue.
+✔ Test t1() passed after 0.023 seconds.
+◇ Test t2() started.
+✔ Test t2() passed after 0.030 seconds.
+◇ Test t3() started.
+✔ Test t3() passed after 0.029 seconds.
+◇ Test t4() started.
+✔ Test t4() passed after 0.030 seconds.
+◇ Test t5() started.
+✔ Test t5() passed after 0.025 seconds.
+◇ Test t6() started.
+✔ Test t6() passed after 0.024 seconds.
+◇ Test t7() started.
+✔ Test t7() passed after 0.022 seconds.
+◇ Test t8() started.
+✔ Test t8() passed after 0.023 seconds.
+◇ Test t9() started.
+✔ Test t9() passed after 0.027 seconds.
+◇ Test t10() started.
+✔ Test t10() passed after 0.026 seconds.
+◇ Test t11() started.
+✔ Test t11() passed after 0.027 seconds.
+◇ Test t12() started.
+✔ Test t12() passed after 0.027 seconds.
+◇ Test t13() started.
+✔ Test t13() passed after 0.029 seconds.
+◇ Test t14() started.
+✔ Test t14() passed after 0.027 seconds.
+◇ Test t15() started.
+✔ Test t15() passed after 0.025 seconds.
+◇ Test t16() started.
+✔ Test t16() passed after 0.027 seconds.
+◇ Test t17() started.
+✔ Test t17() passed after 0.029 seconds.
+◇ Test t18() started.
+✔ Test t18() passed after 0.029 seconds.
+◇ Test t19() started.
+✔ Test t19() passed after 0.026 seconds.
+◇ Test t20() started.
+✔ Test t20() passed after 0.030 seconds.
+◇ Test t21() started.
+✔ Test t21() passed after 0.030 seconds.
+◇ Test t22() started.
+✔ Test t22() passed after 0.024 seconds.
+◇ Test t23() started.
+✔ Test t23() passed after 0.027 seconds.
+◇ Test t24() started.
+✔ Test t24() passed after 0.026 seconds.
+◇ Test t25() started.
+✔ Test t25() passed after 0.034 seconds.
+◇ Test t26() started.
+✔ Test t26() passed after 0.025 seconds.
+◇ Test t27() started.
+✔ Test t27() passed after 0.030 seconds.
+◇ Test t28() started.
+✔ Test t28() passed after 0.030 seconds.
+◇ Test t29() started.
+✔ Test t29() passed after 0.026 seconds.
+◇ Test t30() started.
+✔ Test t30() passed after 0.030 seconds.
+✔ Suite Later passed after 0.838 seconds.
+✘ Test run with 32 tests in 1 suite failed after 0.839 seconds with 2 issues.

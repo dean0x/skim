@@ -77,12 +77,20 @@ static RE_REASON: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// The other lines of a run: the build steps, and the start, the end and the
-/// counts of a test, a suite and the run.
+/// The other lines of a run: the build steps, the versions, and the start, the end
+/// and the counts of a test, a suite and the run. A test can print a line with the
+/// same first character and another text.
 static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^(?:\[\d+/\d+\] |Building for |Build complete!|Test (?:Suite|Case) '.+' (?:started|passed|failed|skipped)\b|\s*Executed \d+ tests?, with |.+ : Test skipped\b|◇ |↳ |✔ |➜ |✘ (?:Test|Suite) .* failed after )",
-    )
+    Regex::new(concat!(
+        r"^(?:\[\d+/\d+\] (?:Compiling|Emitting module|Linking|Write|Copying|Applying|Planning) |",
+        r"Building for |Build complete!|",
+        r"Test (?:Suite|Case) '.+' (?:started|passed|failed|skipped)\b|",
+        r"\s*Executed \d+ tests?, with |\S.*?:\d+: .+ : Test skipped\b|",
+        r"↳ (?:Testing Library Version|Target Platform): |◇ (?:Test|Suite) .* started\.$|",
+        r"✔ (?:Test|Suite) .* passed after [\d.]+ seconds\b|",
+        r"✘ (?:Test|Suite) .* failed after [\d.]+ seconds\b|",
+        r"➜ (?:Test|Suite) .* skipped\b)",
+    ))
     .expect("valid regex")
 });
 
@@ -172,8 +180,11 @@ fn try_parse(raw: &str) -> Option<TestResult> {
     if entries.is_empty() {
         return None;
     }
+    let mut issue_of = None;
     let complete = cleaned.lines().all(|line| {
-        line.trim().is_empty() || add_reason(line, &mut entries) || RE_NO_CAUSE.is_match(line)
+        line.trim().is_empty()
+            || add_reason(line, &mut entries, &mut issue_of)
+            || RE_NO_CAUSE.is_match(line)
     });
     let summary = TestSummary {
         pass: count_in(&entries, TestOutcome::Pass),
@@ -190,15 +201,19 @@ pub(super) fn stopped_in_a_suite(text: &str) -> bool {
 }
 
 /// Add a line that tells why a test failed to the entry of that test.
-fn add_reason(line: &str, entries: &mut [TestEntry]) -> bool {
-    let Some(caps) = RE_REASON.captures(line) else {
-        return false;
-    };
-    let name = caps.name("xctest").or(caps.name("testing"));
-    let failed = entries.iter_mut().find(|entry| {
-        entry.outcome == TestOutcome::Fail && name.is_some_and(|n| n.as_str() == entry.name)
-    });
-    let Some(entry) = failed else {
+///
+/// Swift Testing prints the comments of an issue below it, each after a `↳`.
+/// `issue_of` is the entry of the issue above `line`, if there is one.
+fn add_reason(line: &str, entries: &mut [TestEntry], issue_of: &mut Option<usize>) -> bool {
+    if !line.starts_with("↳ ") {
+        *issue_of = RE_REASON.captures(line).and_then(|caps| {
+            let name = caps.name("xctest").or(caps.name("testing"))?.as_str();
+            entries
+                .iter()
+                .position(|entry| entry.outcome == TestOutcome::Fail && entry.name == name)
+        });
+    }
+    let Some(entry) = issue_of.and_then(|at| entries.get_mut(at)) else {
         return false;
     };
     match &mut entry.detail {
@@ -363,6 +378,39 @@ mod tests {
             include_str!("../../../tests/fixtures/cmd/test/swift_crash_fail.txt"),
         ] {
             assert!(parse(raw).is_passthrough(), "{raw}");
+        }
+    }
+
+    /// Recorded from swift 6.2.3.
+    #[test]
+    fn the_comments_of_an_issue_show_with_it() {
+        let end = "✘ Test bad() failed after 0.001 seconds with 1 issue.\n\
+                   ✘ Test run with 1 test failed after 0.001 seconds with 1 issue.\n";
+        let issue = "✘ Test bad() recorded an issue at T.swift:4:37: Issue recorded\n";
+        let comments = "↳ no server\n↳ ticket 12\n";
+        let result = try_parse(&format!("{issue}{comments}{end}")).unwrap();
+        assert!(result.is_complete());
+        assert_eq!(
+            result.entries[0].detail.as_deref(),
+            Some(
+                "✘ Test bad() recorded an issue at T.swift:4:37: Issue recorded\n  \
+                 ↳ no server\n  ↳ ticket 12"
+            )
+        );
+        for report in [
+            // The second line of a comment.
+            format!("{issue}↳ no server:\n  port 5432 is in use\n{end}"),
+            // A comment without its issue.
+            format!("{issue}◇ Test ok() started.\n{comments}{end}"),
+            format!("✘ Test old() recorded a known issue at T.swift:5:64: x\n{comments}{end}"),
+            // Lines that a test prints.
+            format!("{issue}➜ no server\n{end}"),
+            format!("{issue}◇ no server\n{end}"),
+            format!("{issue}✔ 1 of 2 servers\n{end}"),
+            format!("{issue}[1/3] no server\n{end}"),
+        ] {
+            let result = try_parse(&report).unwrap();
+            assert!(!result.is_complete(), "{report}");
         }
     }
 

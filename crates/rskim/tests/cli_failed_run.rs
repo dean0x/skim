@@ -704,12 +704,13 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
 /// for a harmless line. Each cause must show, in the summary or in the text of the
 /// tool.
 ///
-/// The files are recorded runs of go 1.27.4.
+/// The files are recorded runs: go 1.27.4 and swift 6.2.3.
 #[test]
 fn a_failed_run_shows_each_cause_that_its_tool_prints() {
     use Text::File;
     const GO: &[&str] = &["go", "test", "."];
     const GO_VERBOSE: &[&str] = &["go", "test", "-v", "."];
+    const SWIFT: &[&str] = &["swift", "test"];
     let cases: &[(&str, &[&str], String, &[&str])] = &[
         (
             "a go test fails first and passes later",
@@ -759,6 +760,24 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
                 "    a_test.go:10: want 200, got 500\n",
             ],
         ),
+        (
+            "swift gives the comment of an issue on the next line",
+            SWIFT,
+            File("test/failed_run/swift_issue_comment.txt").read(),
+            &[
+                "↳ the server did not start: port 5432 is in use\n",
+                "↳ the cache key has no tenant\n",
+            ],
+        ),
+        (
+            "a swift test prints lines with the start of a swift line",
+            SWIFT,
+            File("test/failed_run/swift_printed_arrows.txt").read(),
+            &[
+                "➜ db:5432 refused the connection\n",
+                "◇ the worker stopped: no database\n",
+            ],
+        ),
     ];
     let mut faults = Vec::new();
     for (case, argv, report, causes) in cases {
@@ -781,13 +800,11 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
 #[test]
 fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
     let go = Text::File("test/failed_run/go_count_pass.json").read();
-    let cases: &[(&[&str], String, &str)] = &[
-        (
-            &["go", "test", "-count=2", "."],
-            go,
-            "pass: 1 fail: 0 skip: 1 280ms\n",
-        ),
-    ];
+    let cases: &[(&[&str], String, &str)] = &[(
+        &["go", "test", "-count=2", "."],
+        go,
+        "pass: 1 fail: 0 skip: 1 280ms\n",
+    )];
     for (argv, report, summary) in cases {
         let (code, stdout, stderr) = run_fake(argv, report, "", "exit 0");
         assert_eq!(
