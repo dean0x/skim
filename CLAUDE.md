@@ -62,7 +62,7 @@ Each rule prevents an answer that looks right but is wrong.
 - **Exit codes.** Wrapped build, test and lint tools give the exit code of the child, so `2` or `101` can come from the tool. Compressed git views give `1` for each failure of git. Skim itself uses `0` success, `1` error, `2` parse error, `3` unsupported language. `skim search` and `skim graph` use `0` match, `1` no match, `2` error. A signal kill is never `0`: convert a child status only with `exit_code_from_status`.
 - **Stderr notices have two classes.** If the reader sees less than the raw output, or something different, the notice is unconditional. If nothing is lost (a fallback to raw), it shows only with `SKIM_DEBUG=1`. Do not mix the classes.
 - **Write a notice before the content that it describes.** An agent can show only the start of a long output. `tests/cli_notice_first.rs` checks the order.
-- **Machine-readable output stays byte-exact** (`git --porcelain`, `--stat`, `-z`, `git show REV:PATH`, a redirect to a file). When you are not sure, serve raw.
+- **Machine-readable output stays byte-exact** (`git --porcelain`, `--stat`, `-z`, `git show REV:PATH`, a redirect to a file). When you are not sure, serve raw. Add a new pipe consumer that needs exact bytes in `command_needs_exact_bytes` (`cmd/rewrite/compound.rs`): a missing one loses bytes with no message.
 - **`env` and `printenv` always mask credentials**, also with `SKIM_PASSTHROUGH=1`. Do not remove one of the guards because another one exists.
 - **A rewrite keeps the command exactly, or skim does not rewrite it.** It must never drop a flag, change the meaning, or avoid the user's own ask and deny rules.
 
@@ -77,7 +77,7 @@ Each rule prevents an answer that looks right but is wrong.
 
 They share the output handlers, but not the code before them. A test of one does not cover another. Name the one that your test uses, and cover each one that your change can affect.
 
-1. **Rewrite engine** (the hook before a command, and `skim rewrite`): changes the command text before it runs. It never sees the output.
+1. **Rewrite engine** (the hook before a command, and `skim rewrite`): changes the command text before it runs. It never sees the output. In hook mode, never write to stderr. Use `hook.log`.
 2. **PATH wrappers** (`skim init --wrappers`): skim runs as the tool, by `argv[0]`. No text changes. It compresses only when stdout is a terminal or a pipe.
 3. **After-run hook** (Claude Code, auto mode only): changes the captured output of a command that ran. It starts no process and opens no file.
 
