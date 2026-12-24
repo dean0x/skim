@@ -1907,6 +1907,92 @@ fn an_oxlint_run_that_passes_shows_its_warnings_and_no_json() {
     }
 }
 
+/// With `--write`, `changed` and `suggestedFixesSkipped` can be above 0. The plain text of
+/// both is the one of `crates/biome_cli/src/reporter/terminal.rs` in biome 2.6.9. The run
+/// changes files, so skim starts biome one time.
+#[test]
+fn a_biome_run_that_writes_names_the_changed_files_and_the_skipped_fixes() {
+    let biome = &LINTERS[3];
+    let argv = ["biome", "check", "--write", "src"];
+    let clean = "biome OK 0 issues\n";
+    let list = format!("{LONG_PATH}\n 3:8 error: {} [", biome.message);
+    let both = "changed files: 3\nskipped suggested fixes: 2\n";
+    for (count, changed, skipped, view, numbers) in [
+        (0, 1, 0, clean, "changed files: 1\n"),
+        (0, 0, 1, clean, "skipped suggested fixes: 1\n"),
+        (3, 3, 2, &list, both),
+        (3, 0, 0, &list, ""),
+        (30, 3, 2, "biome 30 errors, 0 warnings\n", both),
+    ] {
+        let answer = (biome.answer)(&findings(biome, count, count == 3, false, LONG_PATH));
+        let report = answer
+            .json
+            .0
+            .replace("\"changed\":0", &format!("\"changed\":{changed}"))
+            .replace("Skipped\":0", &format!("Skipped\":{skipped}"));
+        let mut plain = answer.plain.1.replace("Checked 0 files", "Checked 1 file");
+        if changed > 0 {
+            let fixed = format!("Fixed {}.", plural(changed, "file"));
+            plain = plain.replace("No fixes applied.", &fixed);
+        }
+        if skipped > 0 {
+            plain = format!(
+                "Skipped {skipped} suggested fixes.\nIf you wish to apply the suggested (unsafe) \
+                 fixes, use the command biome check --write --unsafe\n\n{plain}"
+            );
+        }
+        let (note, mut error) = answer.json.1.split_once('\n').unwrap();
+        let mut hint = format!("[skim] compressed output (exit 1). {HINT}");
+        if count == 0 {
+            // Only a failed run prints these lines.
+            plain.truncate(plain.find("\nFound 0 errors.").unwrap() + 1);
+            (error, hint) = ("", String::new());
+        }
+        let code = i32::from(count > 0);
+        let json = (&*report, &*format!("{note}\n{error}"), code);
+        let tools = logged("biome", "*json*", json, ("", &plain, code));
+
+        let run = tools.skim(&argv);
+
+        assert_eq!(starts(&tools), ["check --write src --reporter=json"]);
+        assert_eq!(
+            (run.code, &*run.stderr),
+            (Some(code), &*format!("{hint}{error}"))
+        );
+        assert!(run.stdout.starts_with(view), "{}", run.stdout);
+        assert!(run.stdout.ends_with(numbers), "{}", run.stdout);
+        let named = ["changed files", "skipped suggested"].map(|name| run.stdout.contains(name));
+        assert_eq!(named, [changed > 0, skipped > 0], "{}", run.stdout);
+        if count == 0 {
+            assert_eq!(
+                run.stdout.len(),
+                view.len() + numbers.len(),
+                "{}",
+                run.stdout
+            );
+        }
+        assert_not_longer(&run, &tools.plain(&argv));
+
+        // The view for a program has the same facts.
+        let run = tools.skim(&["biome", "check", "--write", "src", "--json"]);
+        let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        let notes = view["notes"].as_array().into_iter().flatten();
+        let notes: String = notes
+            .map(|note| format!("{}\n", note.as_str().unwrap()))
+            .collect();
+        assert_eq!(notes, numbers);
+    }
+
+    // biome fails for another reason, and only the report has the numbers.
+    let answer = (biome.answer)(&[]);
+    let report = answer.json.0.replace("\"changed\":0", "\"changed\":3");
+    let tools = logged("biome", "*json*", (&report, "a reason\n", 1), ("", "", 1));
+    assert_eq!(
+        outcome(&tools.skim(&argv)),
+        (&*format!("{report}\n"), "a reason\n", 1)
+    );
+}
+
 /// The caller asked for JSON, so the line of biome about it stays.
 #[test]
 fn the_note_about_the_json_reporter_stays_for_a_caller_who_asked_for_json() {
@@ -2585,16 +2671,20 @@ fn a_mypy_list_without_a_part_that_the_caller_asked_for_gets_the_hint() {
 
 /// A run that mypy stopped did not check the other files. Its report does not say so.
 #[test]
-fn a_mypy_run_that_stopped_early_says_so_in_both_forms() {
+fn a_mypy_run_that_stopped_early_says_so_in_each_form() {
     let mypy = &LINTERS[1];
     let stopped = "(errors prevented further checking)";
     for (count, start) in [(1, "src/a0.ts\n 3 error: "), (30, "mypy 30 errors")] {
         let findings = findings(mypy, count, false, true, SHORT_PATH);
         for (code, shown) in [(1, false), (2, true)] {
-            let run = run_answer(&mypy.argv, &mypy_answer(&findings), code);
+            let answer = mypy_answer(&findings);
+            let run = run_answer(&mypy.argv, &answer, code);
             assert!(run.stdout.starts_with(start), "{count}: {}", run.stdout);
             let last = run.stdout.lines().last().unwrap();
             assert_eq!(last == stopped, shown, "{count}: {last}");
+
+            let json = run_answer(&["mypy", "app", "--json"], &answer, code);
+            assert_eq!(json.stdout.contains(stopped), shown, "{count}: {code}");
         }
     }
 }

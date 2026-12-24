@@ -88,10 +88,7 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     if let Some(mut result) = try_parse_json(&output.stdout) {
         // mypy stopped at an error, and only its plain text says so.
         if output.exit_code == Some(2) {
-            let line = "\n(errors prevented further checking)";
-            let summary = format!("{result}{line}");
-            result.list = result.list.map(|(list, whole)| (list + line, whole));
-            result = result.with_text(summary);
+            result = result.with_note("(errors prevented further checking)".to_string());
         }
         return ParseResult::Full(result);
     }

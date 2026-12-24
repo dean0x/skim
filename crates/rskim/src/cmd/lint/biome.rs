@@ -270,7 +270,18 @@ fn parse_report(report: &Value) -> Option<LintResult> {
     if !known {
         return None;
     }
-    known_report("biome", issues, diagnostics, "/location/start/column")
+    let mut result = known_report("biome", issues, diagnostics, "/location/start/column")?;
+    // Only a run that writes has these numbers.
+    for (field, name) in [
+        ("changed", "changed files"),
+        ("suggestedFixesSkipped", "skipped suggested fixes"),
+    ] {
+        let number = &report["summary"][field];
+        if !number.is_null() && *number != 0 {
+            result = result.with_note(format!("{name}: {number}"));
+        }
+    }
+    Some(result)
 }
 
 /// Whether each count of the report is the number of issues that the parser read, and

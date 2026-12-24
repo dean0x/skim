@@ -621,6 +621,9 @@ pub(crate) struct LintResult {
     /// Number of files reformatted by a format-mode run. `None` for check-mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) files_formatted: Option<usize>,
+    /// Facts about the run that are no finding. See [`LintResult::with_note`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
     #[serde(default, skip_serializing)]
     rendered: String,
     /// A second text form with the issues one by one, and the fact of
@@ -696,6 +699,7 @@ impl LintResult {
             warnings,
             groups,
             files_formatted: None,
+            notes: Vec::new(),
             rendered,
             list: None,
             complete: false,
@@ -712,20 +716,24 @@ impl LintResult {
     pub(crate) fn formatted(tool: String, files_formatted: usize) -> Self {
         let rendered = Self::render(&tool, 0, 0, Some(files_formatted), &[]);
         Self {
-            tool,
-            errors: 0,
-            warnings: 0,
-            groups: vec![],
             files_formatted: Some(files_formatted),
             rendered,
-            list: None,
-            complete: false,
+            ..Self::new(tool, 0, 0, vec![])
         }
     }
 
     /// Whether the parser proved that the report has no finding.
     pub(crate) fn is_proven_clean(&self) -> bool {
-        self.complete && !self.reports_failure()
+        self.complete && !self.reports_failure() && self.notes.is_empty()
+    }
+
+    /// The same result with a line about the run in each form. It is no cause of a failure.
+    pub(crate) fn with_note(mut self, note: String) -> Self {
+        self.rendered = format!("{}\n{note}", self.rendered);
+        let list = self.list.filter(|(list, _)| !list.is_empty());
+        self.list = list.map(|(list, whole)| (format!("{list}\n{note}"), whole));
+        self.notes.push(note);
+        self
     }
 
     /// Set whether the list has each fact that the plain text of the tool gives for each
@@ -2179,19 +2187,20 @@ mod tests {
 
     #[test]
     fn test_lint_result_ensure_rendered_recomputes_when_empty() {
-        let mut result = LintResult {
-            tool: "mypy".to_string(),
-            errors: 0,
-            warnings: 0,
-            groups: vec![],
-            files_formatted: None,
-            rendered: String::new(),
-            list: None,
-            complete: false,
-        };
+        let result = LintResult::new("mypy".to_string(), 0, 0, vec![]);
+        let mut result = result.with_text(String::new());
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();
         assert_eq!(result.as_ref(), "mypy OK 0 issues");
+    }
+
+    /// Most runs have no such fact, and their JSON view has no field for it.
+    #[test]
+    fn test_lint_result_json_omits_the_facts_that_a_run_does_not_have() {
+        let result = LintResult::new("biome".to_string(), 0, 0, vec![]);
+        let json = serde_json::to_string(&result).unwrap();
+        let known = r#"{"tool":"biome","errors":0,"warnings":0,"groups":[]}"#;
+        assert_eq!(json, known);
     }
 
     /// AD-LINT-22/AD-LINT-23 (2026-04-15) — LintResult::formatted() and format-mode render.
