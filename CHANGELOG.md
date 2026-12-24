@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If a signal stops a tool, one stderr line now says that the output may be partial. Before, build tools and most test tools had no such line.
 - Skim now adds up all reports of `vitest`, `jest` or Playwright in one output, for example from a workspace. Before, it read only the first report.
 - `skim vitest run` with vitest 5 shows the result again, with each failed test and its error. It leaves no `.vitest/` folder in the project.
+  If the vitest config names a file for the JSON report, `skim vitest run` does not write that file. Use `SKIM_PASSTHROUGH=1` to get it.
 - `vitest`, `jest`, Playwright and Cypress: if the summary holds each failure, the JSON report that skim asked for does not follow it.
   Playwright failures show each error of a test. A `null` field in a `vitest` or `jest` report does not hide the summary.
 - `skim go test` leaves `-args` and all arguments after it to the test program.
