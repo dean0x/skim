@@ -129,14 +129,17 @@ fn resolved_path(
 /// hook.
 ///
 /// It may not when any agent that reads the file has no hook. The test is on
-/// the resolved path, so Codex (no hook) and Crush (a hook) share one
-/// `AGENTS.md` and never rewrite each other's block, and a `CLAUDE.md` that is
-/// a link to `AGENTS.md` gets the same text as `AGENTS.md`. It does not depend
+/// the resolved path, so agents that share one `AGENTS.md` never rewrite each
+/// other's block, and a `CLAUDE.md` that is a link to `AGENTS.md` gets the same
+/// text as `AGENTS.md`. It does not depend
 /// on which agents are installed.
 fn hooks_for_file(path: &Path, scope: &GuidanceScope, env: &InstructionEnv) -> GuidanceHooks {
     let hookless_reader = agents_reading_file(path, scope, env)
         .into_iter()
-        .any(|reader| protocol_for_agent(reader).hook_support() == HookSupport::AwarenessOnly);
+        .any(|reader| {
+            let hook = protocol_for_agent(reader);
+            !hook.registers_hook() || hook.hook_support() == HookSupport::AwarenessOnly
+        });
     if hookless_reader {
         GuidanceHooks::NoHook
     } else {

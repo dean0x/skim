@@ -523,12 +523,9 @@ use crate::cmd::init::targets::TARGETS;
 const RENDER_VERSION: &str = "3.0.1";
 
 /// `true` when the text for the file of `agent` in this scope may speak of a
-/// hook. Codex has no hook, and Crush shares the project `AGENTS.md` with it.
-fn expects_hook(agent: AgentKind, global: bool) -> bool {
-    !matches!(
-        (agent, global),
-        (AgentKind::CodexCli, _) | (AgentKind::Crush, false)
-    )
+/// hook. Codex and Crush have no hook.
+fn expects_hook(agent: AgentKind) -> bool {
+    !matches!(agent, AgentKind::CodexCli | AgentKind::Crush)
 }
 
 #[test]
@@ -595,7 +592,7 @@ fn every_render_the_selector_returns_holds_the_search_lines_and_fits_its_variant
             check_search_section(&label, &render);
             assert_eq!(
                 render.contains("### Command wrapping"),
-                expects_hook(agent, global),
+                expects_hook(agent),
                 "{label}: the hook claims do not match the agents that read the file"
             );
             assert_eq!(
@@ -660,19 +657,14 @@ fn a_project_claude_file_that_links_to_agents_md_gets_the_text_of_agents_md() {
 fn two_agents_whose_variables_name_one_folder_share_one_global_render() {
     let home = tempfile::TempDir::new().unwrap();
     let shared = home.path().join("shared-agent-folder");
-    let crush_alone = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| None);
     let crush_with_codex = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |name| {
         matches!(name, "CODEX_HOME" | "CRUSH_CONFIG_DIR").then(|| shared.clone().into_os_string())
     });
 
-    let alone = guidance_target(AgentKind::Crush, &GuidanceScope::Global, &crush_alone)
-        .unwrap()
-        .unwrap();
     let with_codex = guidance_target(AgentKind::Crush, &GuidanceScope::Global, &crush_with_codex)
         .unwrap()
         .unwrap();
 
-    assert_eq!(alone.format.hooks, GuidanceHooks::Hook);
     assert_eq!(with_codex.path, shared.join("AGENTS.md"));
     assert_eq!(with_codex.format.hooks, GuidanceHooks::NoHook);
 }

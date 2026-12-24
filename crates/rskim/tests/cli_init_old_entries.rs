@@ -1,0 +1,321 @@
+//! `skim init` and `skim init --uninstall` remove the entries of earlier versions
+//! that an agent cannot read: the hook entry for Crush and the policy file for
+//! Gemini CLI. All other content stays.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use predicates::prelude::*;
+use predicates::str::contains;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+/// A sandbox home with the project folder `proj`.
+struct Setup {
+    home: TempDir,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let home = TempDir::new().expect("sandbox home");
+        fs::create_dir_all(home.path().join("proj")).expect("project folder");
+        Self { home }
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.home.path().join(file)
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.path(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        fs::write(path, text).expect("file");
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).expect("file")
+    }
+
+    fn json(&self, file: &str) -> Value {
+        serde_json::from_str(&self.read(file)).expect("JSON")
+    }
+
+    /// `skim init` with `args` in the project folder.
+    fn init(&self, args: &[&str]) -> assert_cmd::assert::Assert {
+        common::skim_sandboxed(self.home.path())
+            .current_dir(self.path("proj"))
+            .arg("init")
+            .args(args)
+            .assert()
+    }
+}
+
+/// The entry that earlier versions wrote for a hook script in `folder`.
+fn old_entry(folder: &Path) -> Value {
+    let script = folder.join("hooks").join("skim-rewrite.sh");
+    json!({
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": script, "timeout": 5 }]
+    })
+}
+
+const CRUSH_FILES: [&str; 2] = ["proj/.crush/crush.json", ".crush/crush.json"];
+
+/// Put the old entry between two hooks of the user, with other content around.
+fn write_mixed_config(setup: &Setup, file: &str) -> Value {
+    let entry = old_entry(setup.path(file).parent().expect("parent"));
+    let first = json!({ "matcher": "^bash$", "command": "./check.sh" });
+    let last = json!({ "command": "./log.sh", "name": "log" });
+    let config = |hooks: Value| {
+        json!({
+            "models": { "large": { "model": "m" } },
+            "hooks": { "PreToolUse": hooks, "PostToolUse": [last] },
+            "options": { "debug": false }
+        })
+    };
+    setup.write(file, &config(json!([first, entry, last])).to_string());
+    config(json!([first, last]))
+}
+
+#[test]
+fn init_writes_no_crush_hook_and_sets_up_the_instructions() {
+    let setup = Setup::new();
+    setup
+        .init(&["--agent", "crush", "--project"])
+        .success()
+        .stdout(contains("skim does not change commands in Crush yet"));
+    assert!(!setup.path("proj/.crush").exists());
+    let guidance = setup.read("proj/AGENTS.md");
+    assert!(guidance.contains("<!-- skim-start"), "{guidance}");
+
+    setup
+        .init(&["--agent", "crush", "--project"])
+        .success()
+        .stdout(contains("Already up to date"));
+    assert_eq!(setup.read("proj/AGENTS.md"), guidance);
+
+    fs::create_dir_all(setup.path(".crush")).unwrap();
+    setup.init(&["--agent", "crush"]).success();
+    assert!(!setup.path(".crush/crush.json").exists());
+    assert!(!setup.path(".crush/hooks").exists());
+    let guidance = setup.read(".crush/AGENTS.md");
+    assert!(guidance.contains("<!-- skim-start"), "{guidance}");
+    assert!(!guidance.contains("rewrite hook"), "{guidance}");
+}
+
+#[test]
+fn init_and_uninstall_remove_the_old_crush_entry_and_keep_the_rest() {
+    for args in [
+        &["--agent", "crush"][..],
+        &["--agent", "crush", "--project"],
+        &["--yes"],
+        &["--uninstall", "--yes", "--agent", "crush"],
+        &["--uninstall", "--yes", "--agent", "crush", "--project"],
+        &["--uninstall", "--yes"],
+    ] {
+        let setup = Setup::new();
+        let expected = CRUSH_FILES.map(|file| write_mixed_config(&setup, file));
+        let result = setup.init(args).success();
+        for (file, expected) in CRUSH_FILES.iter().zip(&expected) {
+            assert_eq!(&setup.json(file), expected, "{args:?} {file}");
+            // The order of the keys also stays.
+            assert_eq!(setup.json(file).to_string(), expected.to_string());
+        }
+        result.stdout(contains("Removed the old skim hook entry").count(2));
+
+        let before = CRUSH_FILES.map(|file| setup.read(file));
+        setup
+            .init(args)
+            .success()
+            .stdout(contains("old skim hook entry").not());
+        assert_eq!(CRUSH_FILES.map(|file| setup.read(file)), before, "{args:?}");
+    }
+}
+
+/// The project file goes back to normal also when Crush is not found in the home
+/// folder, because Crush keeps its own configuration in another place.
+#[test]
+fn a_plain_init_removes_the_old_crush_entry_when_no_crush_folder_is_in_the_home() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.path(".claude")).unwrap();
+    let entry = old_entry(&setup.path("proj/.crush"));
+    let config = json!({ "hooks": { "PreToolUse": [entry] } });
+    setup.write(CRUSH_FILES[0], &config.to_string());
+    setup.init(&["--yes"]).success();
+    assert_eq!(setup.json(CRUSH_FILES[0]), json!({}));
+    assert!(!setup.path(".crush").exists());
+}
+
+#[test]
+fn an_entry_that_skim_did_not_write_stays() {
+    let script = "/home/me/.crush/hooks/skim-rewrite.sh";
+    for hooks in [
+        // Registered by hand in the form that Crush reads.
+        json!([{ "matcher": "^bash$", "command": script }]),
+        json!([{ "command": "./x.sh", "hooks": [{ "command": script }] }]),
+        json!([{ "matcher": "Bash", "hooks": [{ "command": "./my-skim-rewrite-check" }] }]),
+        json!([{ "matcher": "Bash", "hooks": [] }]),
+        json!({ "not": "a list" }),
+    ] {
+        let setup = Setup::new();
+        let config = json!({ "hooks": { "PreToolUse": hooks } }).to_string();
+        setup.write(CRUSH_FILES[0], &config);
+        setup.init(&["--agent", "crush", "--project"]).success();
+        assert_eq!(setup.read(CRUSH_FILES[0]), config);
+    }
+
+    // Another command in the same entry stays.
+    let setup = Setup::new();
+    let mut entry = old_entry(&setup.path("proj/.crush"));
+    let own = json!({ "type": "command", "command": "./own.sh" });
+    entry["hooks"].as_array_mut().unwrap().push(own.clone());
+    let config = json!({ "hooks": { "PreToolUse": [entry] } });
+    setup.write(CRUSH_FILES[0], &config.to_string());
+    setup.init(&["--agent", "crush", "--project"]).success();
+    assert_eq!(
+        setup.json(CRUSH_FILES[0]),
+        json!({ "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [own] }] } })
+    );
+}
+
+#[test]
+fn a_crush_config_that_does_not_parse_stays_and_one_line_tells_it() {
+    for args in [&["--agent", "crush"][..], &["--uninstall", "--yes"]] {
+        for text in ["{ \"hooks\": // mine\n skim-rewrite.sh", "\u{0}"] {
+            let setup = Setup::new();
+            fs::create_dir_all(setup.path(".crush")).unwrap();
+            setup.write(CRUSH_FILES[0], text);
+            let result = setup.init(args).success();
+            assert_eq!(setup.read(CRUSH_FILES[0]), text);
+            let stderr = String::from_utf8(result.get_output().stderr.clone()).unwrap();
+            let notes: Vec<_> = stderr
+                .lines()
+                .filter(|l| l.contains("crush.json"))
+                .collect();
+            assert_eq!(notes.len(), 1, "{stderr}");
+            assert!(notes[0].contains("did not change"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn a_dry_run_and_an_install_for_another_agent_leave_the_crush_config() {
+    for (args, is_named) in [
+        (&["--agent", "crush", "--dry-run"][..], true),
+        (
+            &["--uninstall", "--yes", "--agent", "crush", "--dry-run"],
+            true,
+        ),
+        (&["--agent", "claude-code"], false),
+    ] {
+        let setup = Setup::new();
+        for file in CRUSH_FILES {
+            write_mixed_config(&setup, file);
+        }
+        let before = CRUSH_FILES.map(|file| setup.read(file));
+        let result = setup.init(args).success();
+        assert_eq!(CRUSH_FILES.map(|file| setup.read(file)), before, "{args:?}");
+        let count = if is_named { 2 } else { 0 };
+        result.stdout(contains("Would remove the old skim hook entry").count(count));
+    }
+}
+
+/// An uninstall also takes the files of the old hook, the instructions and, for
+/// the home folder, the wrapper links.
+#[test]
+fn uninstall_removes_each_part_of_a_crush_setup() {
+    let setup = Setup::new();
+    let entry = old_entry(&setup.path(".crush"));
+    let config = json!({ "hooks": { "PreToolUse": [entry] } });
+    setup.write(CRUSH_FILES[1], &config.to_string());
+    setup.write(".crush/hooks/skim-rewrite.sh", "#!/usr/bin/env bash\n");
+    setup.init(&["--agent", "crush", "--wrappers"]).success();
+    let wrappers = setup.path(".skim/bin");
+    assert!(wrappers.exists());
+
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "crush"])
+        .success();
+    assert!(!setup.path(".crush/hooks/skim-rewrite.sh").exists());
+    assert!(!setup.path(".crush/AGENTS.md").exists());
+    assert!(!wrappers.exists());
+
+    // The same without a file of the old hook.
+    setup.init(&["--agent", "crush", "--wrappers"]).success();
+    assert!(wrappers.exists());
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "crush"])
+        .success();
+    assert!(!setup.path(".crush/AGENTS.md").exists());
+    assert!(!wrappers.exists());
+}
+
+const POLICY: &str = ".gemini/policies/skim.toml";
+const RECORD: &str = ".gemini/skim-permissions.json";
+
+/// The policy file of an earlier version, with the record that skim keeps of it.
+fn write_old_policy(setup: &Setup) -> String {
+    let text = "# skim-managed tool permissions\n\n[[rule]]\naction = \"allow\"\n\
+                tool = \"run_shell_command\"\npattern = \"skim df\"\n";
+    setup.write(POLICY, text);
+    let record = json!({
+        "version": 1,
+        "tier": "seed",
+        "entries": ["skim df"],
+        "source_mirrors": {},
+        "config_hash": format!("{:x}", Sha256::digest(text)),
+    });
+    setup.write(RECORD, &record.to_string());
+    text.to_string()
+}
+
+#[test]
+fn init_and_uninstall_remove_the_old_gemini_policy_file() {
+    for args in [
+        &["--agent", "gemini"][..],
+        &["--agent", "gemini", "--no-permissions"],
+        &["--uninstall", "--yes", "--agent", "gemini"],
+    ] {
+        let setup = Setup::new();
+        fs::create_dir_all(setup.path(".gemini")).unwrap();
+        setup.init(&["--agent", "gemini"]).success();
+        write_old_policy(&setup);
+        setup.write(".gemini/policies/mine.toml", "# mine\n");
+        setup
+            .init(args)
+            .success()
+            .stdout(contains("Removed the old policy file"));
+        assert!(!setup.path(POLICY).exists(), "{args:?}");
+        assert!(!setup.path(RECORD).exists(), "{args:?}");
+        assert_eq!(setup.read(".gemini/policies/mine.toml"), "# mine\n");
+    }
+}
+
+#[test]
+fn a_gemini_policy_file_that_changed_or_a_dry_run_leaves_it() {
+    let setup = Setup::new();
+    let text = write_old_policy(&setup);
+    setup
+        .init(&["--agent", "gemini", "--dry-run"])
+        .success()
+        .stdout(contains("Would remove the old policy file"));
+    assert_eq!(setup.read(POLICY), text);
+
+    let changed = text + "# my note\n";
+    setup.write(POLICY, &changed);
+    setup
+        .init(&["--agent", "gemini"])
+        .success()
+        .stderr(contains("skim.toml"));
+    assert_eq!(setup.read(POLICY), changed);
+
+    fs::remove_file(setup.path(RECORD)).unwrap();
+    setup
+        .init(&["--agent", "gemini"])
+        .success()
+        .stderr(contains("skim.toml"));
+    assert_eq!(setup.read(POLICY), changed);
+}

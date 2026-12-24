@@ -12,7 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Your own ask and deny rules now also hold for commands that skim changes (Claude Code).
   When one of your rules matches the command that you or the agent typed, skim leaves the command as typed.
   Deny rules for file paths, such as `Read(./private/**)`, also hold for `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `ls`, `find` and `git diff`.
+  The files of a `grep` or `rg` command also count when `-e` or `-f` gives the search pattern.
   Rules from command line flags or a server are not visible to skim.
+- `skim init` no longer writes a Crush entry that can stop Crush from starting.
+  `skim init` and `skim init --uninstall` remove the old entry from `.crush/crush.json` of the project and of your home folder. All other content of the file stays.
+  To correct a project, run `skim init` one time in its folder.
+- `skim init --permissions` no longer writes `policies/skim.toml` for Gemini CLI, because Gemini CLI reports an error for this file.
+  `skim init --agent gemini` and the uninstall remove the old file if it did not change.
+
+### Changed
+
+- The hook works in Claude Code. In Cursor, Copilot, Gemini and Crush, `skim init` sets up the instructions, and commands are not changed yet. The README, the usage guide and `skim init` now say this.
 
 ## [3.13.0] - 2026-12-23
 

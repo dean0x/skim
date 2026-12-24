@@ -14,6 +14,7 @@ use super::helpers::{
 use super::hook_scope::{
     CURSOR_LEGACY_SETTINGS, ProjectHookScope, SettingsFile, settings_write_path,
 };
+use super::old_entries::{remove_old_crush_hooks, remove_old_policy};
 use super::state::{
     DetectedState, ForeignPostHook, detect_state, has_skim_hook_entry, read_settings_json,
 };
@@ -192,9 +193,15 @@ fn print_install_summary(state: &DetectedState, agent: AgentKind, dev_requested:
     println!();
 }
 
-fn print_completion_message(agent_name: &str) {
+fn print_completion_message(agent: AgentKind) {
+    let name = agent.display_name();
     println!();
-    println!("  Done! skim is now active in {agent_name}.");
+    if agent == AgentKind::ClaudeCode {
+        println!("  Done! skim is now active in {name}.");
+    } else {
+        println!("  Done! The skim instructions are set up for {name}.");
+        println!("  skim does not change commands in {name} yet.");
+    }
     println!();
 }
 
@@ -254,6 +261,10 @@ fn prune_retired_permissions(
 ) -> Vec<String> {
     use crate::cmd::permissions::PruneMode;
 
+    if agent == AgentKind::GeminiCli {
+        remove_old_policy(perm_dir, dry_run);
+        return Vec::new();
+    }
     let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent) else {
         return Vec::new();
     };
@@ -324,7 +335,7 @@ fn resolve_permissions_consent(
         return Ok(false);
     }
 
-    // No writer for this agent (Cursor, Crush).
+    // No writer for this agent (Cursor, Gemini CLI, Crush).
     let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent) else {
         return Ok(false);
     };
@@ -491,6 +502,7 @@ fn write_permissions(state: &DetectedState, tier: PermissionsTier) -> anyhow::Re
 
 pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::ExitCode> {
     let det_env = DetectionEnv::from_process();
+    remove_old_crush_hooks(flags, &det_env);
     if let Some(agent) = resolve_single_agent(flags) {
         // Explicit --agent: single-agent mode
         run_install_single(flags, agent, &det_env)
@@ -602,6 +614,9 @@ fn run_install_single(
 
     verify_agent_installed(&state, agent, flags)?;
     print_install_header(agent.display_name());
+    if !protocol_for_agent(agent).registers_hook() {
+        return install_without_hook(flags, agent, &state.skim_version, &env);
+    }
     print_detected_state(&state);
 
     if !state.existing_hooks.is_empty() {
@@ -761,8 +776,37 @@ fn run_install_single(
         maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
     }
 
-    print_completion_message(agent.display_name());
+    print_completion_message(agent);
 
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Set up an agent that gets no hook: the instructions and the PATH wrappers.
+fn install_without_hook(
+    flags: &InitFlags,
+    agent: AgentKind,
+    skim_version: &str,
+    env: &InstructionEnv,
+) -> anyhow::Result<std::process::ExitCode> {
+    remove_legacy_search_hooks(flags.dry_run);
+    let global = !flags.project;
+    let is_current = is_guidance_current(agent, flags, skim_version, env);
+    let is_written = !flags.no_guidance && (flags.force || !is_current);
+    if is_written {
+        if flags.dry_run {
+            print_dry_run_guidance(agent, global, env)?;
+        } else {
+            inject_guidance(agent, global, env)?;
+        }
+    }
+    if global {
+        maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
+    }
+    if !is_written {
+        print_already_up_to_date();
+    } else if !flags.dry_run {
+        print_completion_message(agent);
+    }
     Ok(std::process::ExitCode::SUCCESS)
 }
 

@@ -57,6 +57,7 @@ That same 80-file project that wouldn't fit? Now you can ask: *"Explain the enti
 - **Parallel processing** with multi-file globs via rayon
 
 ### Command Rewriting (`skim init`)
+- The hook works in Claude Code. In Cursor, Copilot, Gemini and Crush, `skim init` sets up the [instructions](#agent-guidance-skim-init), and commands are not changed yet. Codex gets the instructions only
 - PreToolUse hook rewrites `ls`, `grep`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
 - `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](#default-single-input-limit) does not apply.
@@ -1062,9 +1063,9 @@ cargo bench
 - Three-tier degradation: Structured → Regex → Passthrough
 
 ✅ **Agent Integration:**
-- `skim init` — setup for Claude Code, Cursor, Codex, Gemini, Copilot and Crush. See [Agent Guidance](#agent-guidance-skim-init) for files, scope and refresh commands
+- `skim init` — the hook and instructions for Claude Code; instructions for Cursor, Codex, Gemini, Copilot and Crush. See [Agent Guidance](#agent-guidance-skim-init) for files, scope and refresh commands
 - Guidance-only agents: Kiro, Roo Code, Cline, Augment and Windsurf
-- Optional init features: consent-gated permission setup (`--permissions`); dev-pinned installs for skim development (`--dev`)
+- Optional init features: consent-gated permission setup (`--permissions`, not for Cursor, Gemini and Crush); dev-pinned installs for skim development (`--dev`)
 - `skim doctor` checks the installation. It reports which `skim` on `$PATH` wins, the hook state for each agent, wrapper targets and staleness relative to repo HEAD. It exits 0 when healthy and 1 on drift. A winner at a different path is advisory only if skim verifies identical file bytes and exact version and commit matches. If skim cannot verify the match, it reports drift.
   - A dev-pinned hook shows `⚠ … dev-pinned (binary commit <sha>)`. The line gives the pinned commit and the build commit. Use `skim doctor | grep dev-pinned` to check for a dev pin.
   - Doctor also reports PostToolUse hooks of other tools that can select Bash, in either scope or in `settings.local.json`. These notices do not change the exit code. Claude Code gives the model one PostToolUse result per call, so another hook can replace skim's output. Doctor does not check plugin hooks.

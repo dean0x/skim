@@ -8,6 +8,11 @@ skim [FILE|DIRECTORY] [OPTIONS]
 
 ## Command wrapping
 
+The hook works in Claude Code.
+In Cursor, Copilot, Gemini and Crush, `skim init` sets up the instructions, and commands are not changed yet.
+Codex gets the instructions only.
+In these agents, use an explicit `skim <tool>` command or the wrapper links.
+
 The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
 It can still wrap `git status`, `eslint .` or `black --check src/`.

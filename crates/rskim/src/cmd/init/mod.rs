@@ -25,6 +25,7 @@ mod guidance_report;
 mod helpers;
 mod hook_scope;
 mod install;
+mod old_entries;
 mod state;
 mod targets;
 mod uninstall;

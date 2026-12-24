@@ -13,6 +13,7 @@ use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
+use super::old_entries::{remove_old_crush_hooks, remove_old_policy};
 use super::state::{detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys};
 use super::targets::{agent_names, remove_targets};
 use crate::cmd::display_path;
@@ -63,6 +64,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     super::install::remove_legacy_search_hooks(flags.dry_run);
 
     let det_env = DetectionEnv::from_process();
+    remove_old_crush_hooks(flags, &det_env);
     if resolve_single_agent(flags).is_none() {
         return run_uninstall_auto_detect(flags, &det_env);
     }
@@ -163,8 +165,10 @@ fn agents_still_using_guidance(
     agents_sharing_file(agent, &scope, env)
         .into_iter()
         .filter(|&other| {
+            let has_hook = protocol_for_agent(other).registers_hook();
             counts_as_set_up(
-                detect_state(other, project, det_env).map(|state| state.hook_installed),
+                detect_state(other, project, det_env)
+                    .map(|state| state.hook_installed || (!has_hook && state.config_dir.is_dir())),
             )
         })
         .collect()
@@ -172,11 +176,11 @@ fn agents_still_using_guidance(
 
 /// Whether an agent is still set up, given what reading its state returned.
 ///
-/// Codex has no hook to run, but `skim init` registers one entry for it like
-/// for every agent, so the hook state is the install state of both kinds. A
-/// state that cannot be read counts as set up.
-fn counts_as_set_up(hook_installed: anyhow::Result<bool>) -> bool {
-    hook_installed.unwrap_or(true)
+/// `skim init` registers an entry for each agent, also for Codex, which has no
+/// hook to run. Crush gets no entry, so its configuration folder counts. A state
+/// that cannot be read counts as set up.
+fn counts_as_set_up(is_set_up: anyhow::Result<bool>) -> bool {
+    is_set_up.unwrap_or(true)
 }
 
 fn uninstall_agent(
@@ -332,6 +336,9 @@ fn uninstall_agent(
     } else {
         &config_dir
     };
+    if agent == AgentKind::GeminiCli {
+        remove_old_policy(perm_dir, flags.dry_run);
+    }
     if let Some(permissions_protocol) =
         crate::cmd::permissions::permissions_protocol_for_agent(agent)
     {
@@ -368,28 +375,9 @@ fn uninstall_agent(
     let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
     super::install::remove_guidance(agent, global, env, &still_using)?;
 
-    // Uninstall shell wrappers (global scope only).
-    // Non-fatal: wrapper removal failure must not abort hook uninstall.
+    // The wrappers belong to the user, not to a project.
     if !flags.project {
-        match super::wrappers::uninstall_wrappers(flags.dry_run) {
-            Ok(result) if result.removed > 0 => {
-                println!(
-                    "  {} Removed {} wrapper symlink(s) from ~/.skim/bin/",
-                    check_mark(true),
-                    result.removed
-                );
-                if result.dir_removed {
-                    println!(
-                        "  {} Removed empty ~/.skim/bin/ directory",
-                        check_mark(true)
-                    );
-                }
-            }
-            Ok(_) => {} // No wrappers to remove — silently skip
-            Err(e) => {
-                eprintln!("  Note: could not remove wrappers: {e}");
-            }
-        }
+        remove_wrappers(flags.dry_run);
     }
 
     println!();
@@ -397,6 +385,29 @@ fn uninstall_agent(
     println!();
 
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Remove the PATH wrappers. A failure is a note, so it does not stop the caller.
+fn remove_wrappers(dry_run: bool) {
+    match super::wrappers::uninstall_wrappers(dry_run) {
+        Ok(result) if result.removed > 0 => {
+            println!(
+                "  {} Removed {} wrapper symlink(s) from ~/.skim/bin/",
+                check_mark(true),
+                result.removed
+            );
+            if result.dir_removed {
+                println!(
+                    "  {} Removed empty ~/.skim/bin/ directory",
+                    check_mark(true)
+                );
+            }
+        }
+        Ok(_) => {} // No wrappers to remove — silently skip
+        Err(e) => {
+            eprintln!("  Note: could not remove wrappers: {e}");
+        }
+    }
 }
 
 /// Remove guidance left in this scope even when no hook exists there.
@@ -446,6 +457,9 @@ fn uninstall_guidance_without_hook(
         );
     } else {
         remove_from(&target, &still_using)?;
+    }
+    if !flags.project && !protocol_for_agent(agent).registers_hook() {
+        remove_wrappers(flags.dry_run);
     }
     Ok(std::process::ExitCode::SUCCESS)
 }

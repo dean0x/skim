@@ -59,7 +59,6 @@ quick-xml = { workspace = true }
 tempfile = { workspace = true }
 crossbeam-channel = { workspace = true }
 gix = { workspace = true }
-toml = { workspace = true }
 
 [features]
 # Opt-in feature for `skim proxy` (#352). It adds tokio, hyper and rustls.
@@ -70,6 +69,7 @@ proxy = ["dep:rskim-proxy", "dep:rskim-contract"]
 libc = { workspace = true }
 
 [dev-dependencies]
+toml = { workspace = true }
 assert_cmd = { workspace = true }
 predicates = { workspace = true }
 rusqlite = { workspace = true }

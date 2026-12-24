@@ -275,26 +275,20 @@ mod tests {
     #[cfg(unix)]
     fn check_private_modes() -> anyhow::Result<()> {
         use crate::cmd::permissions::{PermissionsTier, permissions_protocol_for_agent};
-        use crate::cmd::session::AgentKind::{CodexCli, GeminiCli};
+        use crate::cmd::session::AgentKind::CodexCli;
         use std::fs;
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        for folder in ["", "hooks", "rules", "policies"] {
+        for folder in ["", "hooks", "rules"] {
             fs::create_dir_all(root.join(folder))?;
             fs::set_permissions(root.join(folder), fs::Permissions::from_mode(0o700))?;
         }
         write_hash_manifest(root, "gemini", "skim-rewrite.sh", "abcd")?;
-        for agent in [CodexCli, GeminiCli] {
-            let protocol = permissions_protocol_for_agent(agent).unwrap();
-            protocol.seed(root, PermissionsTier::Seed, &[protocol.render_entry("ls")])?;
-        }
-        for path in [
-            "hooks/skim-gemini.sha256",
-            "rules/skim.rules",
-            "policies/skim.toml",
-        ] {
+        let protocol = permissions_protocol_for_agent(CodexCli).unwrap();
+        protocol.seed(root, PermissionsTier::Seed, &[protocol.render_entry("ls")])?;
+        for path in ["hooks/skim-gemini.sha256", "rules/skim.rules"] {
             assert_eq!(
                 fs::metadata(root.join(path))?.permissions().mode() & 0o777,
                 0o600,

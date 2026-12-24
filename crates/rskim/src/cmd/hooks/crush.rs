@@ -39,6 +39,10 @@ impl HookProtocol for CrushHook {
         })
     }
 
+    fn registers_hook(&self) -> bool {
+        false
+    }
+
     fn generate_script(&self, version: &str, binary_path: &str) -> String {
         super::generate_hook_script(version, "crush", binary_path, super::HookMode::Strict)
     }
