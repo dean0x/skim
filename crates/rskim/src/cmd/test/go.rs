@@ -89,10 +89,20 @@ pub(crate) fn run(
         _ => &text,
     };
 
+    // The failure context: the part that the summary of a failed run does not hold.
+    let rest = match &events {
+        Some(run) => run.unexplained.clone(),
+        None => without_passed_tests(&text),
+    };
     let parsed = match parse(&text) {
         ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
-        // The failure context below shows the part that the summary does not hold.
-        parsed => parsed.map(|summary| summary.complete_if(true)),
+        parsed => parsed.map(|report| {
+            let proof = match &events {
+                Some(run) => run.has_each_failure_in(&report.summary),
+                None => fail_lines(&rest) == report.summary.fail,
+            };
+            report.complete_if(proof)
+        }),
     };
     // Piped text that is not go output says nothing about the run, so it is no
     // success.
@@ -107,13 +117,8 @@ pub(crate) fn run(
     let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
 
     let code = exit_source.code(failed);
-    let context = match (&result, &events) {
-        (ParseResult::Passthrough(_), _) => None,
-        _ if !failed => None,
-        (_, Some(run)) => Some(run.unexplained.clone()),
-        (_, None) => Some(without_passed_tests(&text)),
-    }
-    .filter(|text| !text.trim().is_empty());
+    let context =
+        Some(rest).filter(|rest| failed && !result.is_passthrough() && !rest.trim().is_empty());
     // The text of go holds these warnings. A summary has only counts.
     let hidden_warnings = if failed || result.is_passthrough() {
         None
@@ -187,12 +192,14 @@ pub(crate) fn run(
     Ok(ExitCode::from(code))
 }
 
-/// A line of the text report that never tells a cause: the start or the stop of a
-/// test, and a test or a package that did not fail.
+/// A line that go prints and that never tells a cause: the start or the stop of a
+/// test, and a test or a package that did not fail. A test can print a line with the
+/// same first word and another text.
 static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)\b.*|--- (?:PASS|SKIP): .*|PASS|ok  \t.*|\?   \t.*)$",
-    )
+    Regex::new(concat!(
+        r"^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)(?: +\S+)?|--- (?:PASS|SKIP): \S+ \([\d.]+s\)|",
+        r"PASS|ok  \t.*|\?   \t.*)\s*$",
+    ))
     .expect("valid regex")
 });
 
@@ -205,10 +212,17 @@ fn without_passed_tests(text: &str) -> String {
     lines.join("\n")
 }
 
-/// A line that plain `go test` prints for a failed package or run.
-fn is_fail_line(line: &str) -> bool {
-    line == "FAIL" || line.starts_with("FAIL\t")
+/// The number of tests that a text report shows as failed.
+fn fail_lines(text: &str) -> usize {
+    text.lines()
+        .filter(|line| line.contains("--- FAIL: "))
+        .count()
 }
+
+/// The lines that go prints for a package because one of its tests failed.
+static RE_FAILED_PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:FAIL(?:\t\S+\t[\d.]+s)?|exit status 1)\s*$").expect("valid regex")
+});
 
 // ============================================================================
 // The events of `-json` as the text of plain `go test`
@@ -227,23 +241,46 @@ struct Event {
 }
 
 /// A `-json` run as text.
+#[derive(Default)]
 struct EventRun {
-    /// What plain `go test` prints, without its last `FAIL` line.
+    /// What plain `go test` prints, without its last `FAIL` line. A test that did not
+    /// end also has its `=== RUN` line.
     text: String,
-    /// The part of `text` that no failed test explains: compiler output, and
-    /// packages that failed without a failed test.
+    /// The part of `text` that no failed test explains: compiler output, what the
+    /// other tests printed, and packages that failed without a failed test.
     unexplained: String,
     /// Whether a build or a package failed.
     failed: bool,
+    /// The number of failed results.
+    failed_tests: usize,
+    /// Whether a test has more than one result (`-count=2`). An entry of the summary
+    /// has a place for one result.
+    reran: bool,
+}
+
+impl EventRun {
+    /// Add a text that no failed test explains.
+    fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+        self.unexplained.push_str(text);
+    }
+
+    /// Whether a summary with these counts has an entry for each failure that
+    /// `unexplained` does not show.
+    fn has_each_failure_in(&self, summary: &TestSummary) -> bool {
+        !self.reran && self.failed_tests == summary.fail
+    }
 }
 
 /// The output of one package until its last event.
 #[derive(Default)]
 struct PackageRun {
-    /// Each output with its test, if it has one.
-    output: Vec<(Option<String>, String)>,
-    /// `true` for a failed test, `false` for one that passed or was skipped.
-    tests: HashMap<String, bool>,
+    /// Each output with its test, if it has one, and the number of results that the
+    /// test had at that time.
+    output: Vec<(Option<(String, usize)>, String)>,
+    /// The results of each test, in order. `true` for a failure, `false` for a test
+    /// that passed or was skipped.
+    results: HashMap<String, Vec<bool>>,
 }
 
 /// A line of `t.Log`. Plain `go test` does not print it for a test that passed.
@@ -261,30 +298,29 @@ impl PackageRun {
     }
 
     /// Add the text of a package that failed or has no last event.
+    ///
+    /// Go gives a text to the test that printed last. So the panic of a goroutine can
+    /// be a text of a test that passed, and only a failed test explains its text.
     fn failed(&self, run: &mut EventRun) {
-        let has_failed_test = self.tests.values().any(|failed| *failed);
+        let has_failed_test = self.results.values().flatten().any(|failed| *failed);
         for (test, text) in &self.output {
-            let outcome = test.as_ref().and_then(|name| self.tests.get(name));
-            let line = text.trim_start();
-            let shown = match (test, outcome) {
-                (None, _) => text != "PASS\n",
-                (Some(_), Some(false)) => {
-                    !line.starts_with("=== ")
-                        && !line.starts_with("--- ")
-                        && !LOG_LINE_RE.is_match(text)
-                }
-                (Some(_), _) => !line.starts_with("=== "),
+            let result = test
+                .as_ref()
+                .and_then(|(name, at)| self.results.get(name)?.get(*at));
+            let did_not_end = test.is_some() && result.is_none();
+            let shown = if RE_NO_CAUSE.is_match(text) {
+                did_not_end && text.trim_start().starts_with("=== RUN ")
+            } else {
+                result != Some(&false) || !LOG_LINE_RE.is_match(text)
             };
-            if !shown {
-                continue;
-            }
-            run.text.push_str(text);
-            let explained = has_failed_test
-                && (outcome.is_some()
-                    || (test.is_none()
-                        && (is_fail_line(text.trim_end()) || text.starts_with("exit status "))));
-            if !explained {
-                run.unexplained.push_str(text);
+            let explained = match result {
+                Some(failed) => *failed,
+                None => test.is_none() && has_failed_test && RE_FAILED_PACKAGE.is_match(text),
+            };
+            match (shown, explained) {
+                (false, _) => {}
+                (true, true) => run.text.push_str(text),
+                (true, false) => run.push(text),
             }
         }
     }
@@ -296,11 +332,7 @@ impl PackageRun {
 /// prints one package at a time. So the text of a package goes out at its last
 /// event.
 fn read_events(output: &str) -> Option<EventRun> {
-    let mut run = EventRun {
-        text: String::new(),
-        unexplained: String::new(),
-        failed: false,
-    };
+    let mut run = EventRun::default();
     let mut found = false;
     let mut open: BTreeMap<String, PackageRun> = BTreeMap::new();
 
@@ -309,30 +341,28 @@ fn read_events(output: &str) -> Option<EventRun> {
             // Not an event: go printed it as text (older versions do that with
             // compiler errors).
             if !line.trim().is_empty() {
-                for text in [&mut run.text, &mut run.unexplained] {
-                    text.push_str(line);
-                    text.push('\n');
-                }
+                run.push(&format!("{line}\n"));
             }
             continue;
         };
         found = true;
         match (event.action.as_str(), event.test) {
-            ("build-output", _) => {
-                run.text.push_str(&event.output);
-                run.unexplained.push_str(&event.output);
-            }
+            ("build-output", _) => run.push(&event.output),
             ("build-fail", _) => run.failed = true,
-            ("output", test) => open
-                .entry(event.package)
-                .or_default()
-                .output
-                .push((test, event.output)),
+            ("output", test) => {
+                let package = open.entry(event.package).or_default();
+                let test = test.map(|name| {
+                    let results = package.results.get(&name).map_or(0, Vec::len);
+                    (name, results)
+                });
+                package.output.push((test, event.output));
+            }
             (action @ ("pass" | "skip" | "fail"), Some(test)) => {
-                open.entry(event.package)
-                    .or_default()
-                    .tests
-                    .insert(test, action == "fail");
+                let package = open.entry(event.package).or_default();
+                let results = package.results.entry(test).or_default();
+                results.push(action == "fail");
+                run.reran |= results.len() > 1;
+                run.failed_tests += usize::from(action == "fail");
             }
             ("pass" | "skip", None) => {
                 if let Some(package) = open.remove(&event.package) {
@@ -345,7 +375,9 @@ fn read_events(output: &str) -> Option<EventRun> {
                     package.failed(&mut run);
                 }
             }
-            _ => {}
+            ("start" | "run" | "pause" | "cont" | "bench" | "attr" | "artifacts", _) => {}
+            // An event that skim does not know.
+            _ => run.push(&format!("{line}\n")),
         }
     }
     for package in open.values() {
@@ -474,7 +506,8 @@ fn parse(output: &str) -> ParseResult<TestResult> {
 ///
 /// Each line is a JSON object with Action, Package, Test (optional),
 /// Output (optional), and Elapsed (optional) fields. We track test
-/// outcomes by (Package, Test) key and collect output for failed tests.
+/// outcomes by (Package, Test) key and collect output for failed tests. A test
+/// that failed one time counts as failed, also if it passes later.
 fn try_parse_ndjson(output: &str) -> Option<TestResult> {
     let mut test_outcomes: HashMap<String, TestOutcome> = HashMap::new();
     let mut test_outputs: HashMap<String, Vec<String>> = HashMap::new();
@@ -506,17 +539,17 @@ fn try_parse_ndjson(output: &str) -> Option<TestResult> {
             let key = format!("{package}::{name}");
 
             match action {
-                "pass" => {
+                "pass" | "fail" | "skip" => {
                     found_any_event = true;
-                    test_outcomes.insert(key, TestOutcome::Pass);
-                }
-                "fail" => {
-                    found_any_event = true;
-                    test_outcomes.insert(key, TestOutcome::Fail);
-                }
-                "skip" => {
-                    found_any_event = true;
-                    test_outcomes.insert(key, TestOutcome::Skip);
+                    let result = match action {
+                        "pass" => TestOutcome::Pass,
+                        "fail" => TestOutcome::Fail,
+                        _ => TestOutcome::Skip,
+                    };
+                    let outcome = test_outcomes.entry(key).or_insert(result);
+                    if *outcome != TestOutcome::Fail {
+                        *outcome = result;
+                    }
                 }
                 "output" => {
                     // Output is bounded by CommandRunner's 64 MiB cap on total
@@ -563,7 +596,7 @@ fn try_parse_ndjson(output: &str) -> Option<TestResult> {
                 lines
                     .iter()
                     .map(|l| l.trim_end().to_string())
-                    .filter(|l| !l.is_empty() && !l.starts_with("=== "))
+                    .filter(|l| !l.is_empty() && !RE_NO_CAUSE.is_match(l))
                     .collect::<Vec<_>>()
                     .join("\n")
             })
@@ -751,7 +784,7 @@ mod tests {
             run.text,
             "printed by the test\n    a_test.go:7: no\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\tp\t0.2s\n"
         );
-        assert_eq!(run.unexplained, "");
+        assert_eq!(run.unexplained, "printed by the test\n");
     }
 
     /// A test that never ends has no result of its own, so its text is the only
@@ -767,7 +800,59 @@ mod tests {
             ("fail", "", ""),
         ]))
         .unwrap();
-        assert_eq!(run.unexplained, "panic: test timed out after 1s\n");
+        assert_eq!(
+            run.unexplained,
+            "=== RUN   TestSlow\npanic: test timed out after 1s\n"
+        );
+    }
+
+    /// The text of each result goes with that result, and a failure stays a failure.
+    #[test]
+    fn events_of_a_test_that_ran_again_keep_the_text_of_each_failure() {
+        let result = |action: &'static str, log: &'static str, end: &'static str| {
+            [
+                ("output", "TestA", "=== RUN   TestA\n"),
+                ("output", "TestA", log),
+                ("output", "TestA", end),
+                (action, "TestA", ""),
+            ]
+        };
+        let failed = result("fail", "    a_test.go:7: no\n", "--- FAIL: TestA (0.00s)\n");
+        let passed = result("pass", "    a_test.go:9: ok\n", "--- PASS: TestA (0.00s)\n");
+        let end = [("output", "", "FAIL\tp\t0.2s\n"), ("fail", "", "")];
+        for results in [[failed, passed], [passed, failed]] {
+            let output = events(&[results.concat(), end.to_vec()].concat());
+            let run = read_events(&output).unwrap();
+            assert_eq!(
+                run.text,
+                "    a_test.go:7: no\n--- FAIL: TestA (0.00s)\nFAIL\tp\t0.2s\n"
+            );
+            let summary = try_parse_ndjson(&output).unwrap().summary;
+            assert_eq!((summary.pass, summary.fail), (0, 1));
+            assert!(!run.has_each_failure_in(&summary));
+        }
+    }
+
+    /// The exit code 1 and the `FAIL` lines come with each failed test. Other lines
+    /// of the package, and an event that skim does not know, can be a cause.
+    #[test]
+    fn events_of_a_package_are_explained_only_if_go_prints_them_for_a_failed_test() {
+        let bad = [
+            ("output", "TestBad", "--- FAIL: TestBad (0.00s)\n"),
+            ("fail", "TestBad", ""),
+        ];
+        for (text, unexplained) in [
+            ("exit status 1\n", ""),
+            ("exit status 66\n", "exit status 66\n"),
+            ("FAIL: no database\n", "FAIL: no database\n"),
+            ("FAIL\tp [build failed]\n", "FAIL\tp [build failed]\n"),
+        ] {
+            let end = [("output", "", text), ("fail", "", "")];
+            let run = read_events(&events(&[bad, end].concat())).unwrap();
+            assert_eq!(run.unexplained, unexplained);
+        }
+        let run = read_events(&events(&[("new-event", "TestBad", "no database\n")])).unwrap();
+        assert!(run.unexplained.contains("no database"));
     }
 
     /// Older versions of go print a compiler error as text between the events.
@@ -1213,5 +1298,12 @@ mod tests {
             without_passed_tests(text),
             "    b_test.go:5: expected 1\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\tex.com/b [build failed]"
         );
+    }
+
+    /// A test can print a line with the start of a go line.
+    #[test]
+    fn the_context_of_a_text_report_keeps_a_printed_line() {
+        let printed = "=== RUN the server: connection refused ===\n--- PASS: 3 of 4 workers";
+        assert_eq!(without_passed_tests(printed), printed);
     }
 }

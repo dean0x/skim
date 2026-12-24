@@ -1,0 +1,21 @@
+{"Time":"2026-12-24T09:02:34.519016Z","Action":"start","Package":"example.com/p"}
+{"Time":"2026-12-24T09:02:35.001317Z","Action":"run","Package":"example.com/p","Test":"TestFlaky"}
+{"Time":"2026-12-24T09:02:35.001503Z","Action":"output","Package":"example.com/p","Test":"TestFlaky","Output":"=== RUN   TestFlaky\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.001669Z","Action":"output","Package":"example.com/p","Test":"TestFlaky","Output":"    flaky_test.go:10: connection refused on port 5432\n","OutputType":"error"}
+{"Time":"2026-12-24T09:02:35.001702Z","Action":"output","Package":"example.com/p","Test":"TestFlaky","Output":"--- FAIL: TestFlaky (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.001739Z","Action":"fail","Package":"example.com/p","Test":"TestFlaky","Elapsed":0}
+{"Time":"2026-12-24T09:02:35.001763Z","Action":"run","Package":"example.com/p","Test":"TestOk"}
+{"Time":"2026-12-24T09:02:35.001778Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"=== RUN   TestOk\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.0018Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"--- PASS: TestOk (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.001817Z","Action":"pass","Package":"example.com/p","Test":"TestOk","Elapsed":0}
+{"Time":"2026-12-24T09:02:35.001833Z","Action":"run","Package":"example.com/p","Test":"TestFlaky"}
+{"Time":"2026-12-24T09:02:35.001846Z","Action":"output","Package":"example.com/p","Test":"TestFlaky","Output":"=== RUN   TestFlaky\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.00187Z","Action":"output","Package":"example.com/p","Test":"TestFlaky","Output":"--- PASS: TestFlaky (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.001887Z","Action":"pass","Package":"example.com/p","Test":"TestFlaky","Elapsed":0}
+{"Time":"2026-12-24T09:02:35.001902Z","Action":"run","Package":"example.com/p","Test":"TestOk"}
+{"Time":"2026-12-24T09:02:35.001928Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"=== RUN   TestOk\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.001945Z","Action":"output","Package":"example.com/p","Test":"TestOk","Output":"--- PASS: TestOk (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.001961Z","Action":"pass","Package":"example.com/p","Test":"TestOk","Elapsed":0}
+{"Time":"2026-12-24T09:02:35.001976Z","Action":"output","Package":"example.com/p","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.002806Z","Action":"output","Package":"example.com/p","Output":"FAIL\texample.com/p\t0.483s\n","OutputType":"frame"}
+{"Time":"2026-12-24T09:02:35.002865Z","Action":"fail","Package":"example.com/p","Elapsed":0.484}

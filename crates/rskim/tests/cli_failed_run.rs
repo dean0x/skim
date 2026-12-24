@@ -700,6 +700,104 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Causes that a tool prints next to a failed test, or in a form that is easy to take
+/// for a harmless line. Each cause must show, in the summary or in the text of the
+/// tool.
+///
+/// The files are recorded runs of go 1.27.4.
+#[test]
+fn a_failed_run_shows_each_cause_that_its_tool_prints() {
+    use Text::File;
+    const GO: &[&str] = &["go", "test", "."];
+    const GO_VERBOSE: &[&str] = &["go", "test", "-v", "."];
+    let cases: &[(&str, &[&str], String, &[&str])] = &[
+        (
+            "a go test fails first and passes later",
+            GO,
+            File("test/failed_run/go_count_flaky.json").read(),
+            &[
+                "--- FAIL: TestFlaky (0.00s)\n",
+                "    flaky_test.go:10: connection refused on port 5432\n",
+            ],
+        ),
+        (
+            "as before, and another go test fails each time",
+            GO,
+            File("test/failed_run/go_count_two_tests.json").read(),
+            &[
+                "    a_test.go:7: want 1, got 2\n--- FAIL: TestBad (0.00s)\n",
+                "    a_test.go:12: connection refused\n--- FAIL: TestFlaky (0.00s)\n",
+            ],
+        ),
+        (
+            "as before, with -v",
+            GO_VERBOSE,
+            File("test/failed_run/go_count_verbose.txt").read(),
+            &[
+                "    a_test.go:7: want 1, got 2\n--- FAIL: TestBad (0.00s)\n",
+                "    a_test.go:12: connection refused\n--- FAIL: TestFlaky (0.00s)\n",
+            ],
+        ),
+        (
+            "go gives a panic to a test that passed",
+            GO,
+            File("test/failed_run/go_panic_in_passed_test.json").read(),
+            &[
+                "    a_test.go:8: want 1, got 2\n",
+                "panic: worker lost its database\n\ngoroutine 21 [running]:\n",
+                "created by example.com/p.TestWorker in goroutine 19\n",
+                "=== RUN   TestWorker\n",
+            ],
+        ),
+        (
+            "go tests print lines with the start of a go line",
+            GO,
+            File("test/failed_run/go_printed_headers.json").read(),
+            &[
+                "=== server log: connection refused by db:5432 ===\n",
+                "--- worker: the queue is closed\n",
+                "    a_test.go:10: want 200, got 500\n",
+            ],
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (case, argv, report, causes) in cases {
+        let (code, stdout, stderr) = run_fake(argv, report, "", "exit 1");
+        if code != Some(1) {
+            faults.push(format!("{case}: exit code {code:?}"));
+        }
+        for cause in *causes {
+            if !format!("{stdout}{stderr}").contains(cause) {
+                faults.push(format!("{case}: no {cause:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Tests of a Playwright report. The first one fails.
+/// More than one result of a test is no reason to drop the summary of a run that
+/// passed.
+#[test]
+fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
+    let go = Text::File("test/failed_run/go_count_pass.json").read();
+    let cases: &[(&[&str], String, &str)] = &[
+        (
+            &["go", "test", "-count=2", "."],
+            go,
+            "pass: 1 fail: 0 skip: 1 280ms\n",
+        ),
+    ];
+    for (argv, report, summary) in cases {
+        let (code, stdout, stderr) = run_fake(argv, report, "", "exit 0");
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(0), *summary, ""),
+            "{argv:?}"
+        );
+    }
+}
+
 #[test]
 fn a_failed_build_never_looks_like_a_success() {
     use Text::{File, Inline};
