@@ -1674,6 +1674,18 @@ fn golangci_lint_2_gives_the_answer_of_the_typed_command() {
     skim_records_no_saving(&tools, &["golangci-lint", "run"]);
 }
 
+/// The second run of gh is the answer, so the text of its failure is what skim records.
+#[test]
+fn a_failed_second_run_of_gh_records_no_saving() {
+    let json = r#"{"number":93,"state":"OPEN","title":"Test","body":"","labels":[],"assignees":[],"comments":[]}"#;
+    let tools = logged("gh", "--json", (json, "", 0), ("a part\n", "HTTP 502\n", 1));
+
+    let run = skim_records_no_saving(&tools, &["gh", "issue", "view", "93"]);
+
+    assert_eq!(outcome(&run), ("a part\n", "HTTP 502\n", 1));
+    assert_eq!(starts(&tools).len(), 2);
+}
+
 /// The second run is the last one, whatever it prints.
 #[test]
 fn golangci_lint_starts_at_most_two_times() {

@@ -191,6 +191,74 @@ fn the_stderr_of_a_failed_second_run_shows_once_as_written() {
     assert_eq!(String::from_utf8_lossy(&run.stderr), user_err);
 }
 
+/// Run `skim gh issue view 93` over a `gh` that answers the `--json` run with
+/// [`MINIMAL_JSON`] and a note, and then does `after_json`. Without `--json` it does
+/// `typed`. Both are shell lines. Gives stdout, stderr and the exit code of skim.
+fn view_with_second_run(after_json: &str, typed: &str) -> (String, String, Option<i32>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = --json ]; then\n\
+         printf '%s' '{MINIMAL_JSON}'\nprintf 'a note of the first run\\n' >&2\n\
+         {after_json}\nexit 0\nfi; done\n{typed}\n"
+    );
+    common::write_stub_script(dir.path(), "gh", &script);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    // No other `gh` is on this PATH, so a stub that is gone cannot start.
+    cmd.args(["gh", "issue", "view", "93"])
+        .env("PATH", dir.path());
+    let run = common::run_bounded(cmd);
+    (
+        String::from_utf8(run.stdout).unwrap(),
+        String::from_utf8(run.stderr).unwrap(),
+        run.status.code(),
+    )
+}
+
+/// The second run is the command that the reader typed, so it is the whole answer: both
+/// streams and the exit code. A failure never shows the JSON of the first run with exit
+/// code 0.
+#[test]
+fn the_second_run_is_the_answer_also_when_it_fails() {
+    let killed = "[skim] gh killed by signal; output may be partial\n";
+    for (typed, stdout, stderr, code) in [
+        ("printf 'HTTP 404\\n' >&2; exit 1", "", "HTTP 404\n", 1),
+        (
+            "printf 'part\\n'; printf 'log in\\n' >&2; exit 4",
+            "part\n",
+            "log in\n",
+            4,
+        ),
+        ("exit 1", "", "", 1),
+        ("printf 'part\\n'; kill -9 $$", "part\n", killed, 1),
+        ("printf 'text\\n'; exit 8", "text\n", "", 8),
+        (
+            "printf 'text\\n'; printf 'a note\\n' >&2",
+            "text\n",
+            "a note\n",
+            0,
+        ),
+        ("exit 0", "", "", 0),
+    ] {
+        assert_eq!(
+            view_with_second_run("", typed),
+            (stdout.to_string(), stderr.to_string(), Some(code)),
+            "{typed}"
+        );
+    }
+}
+
+/// Without a second run, the output of the first one is all there is, and one line says
+/// that it is not the output of the typed command.
+#[test]
+fn a_second_run_that_cannot_start_leaves_the_first_output_and_a_line() {
+    let (stdout, stderr, code) = view_with_second_run("/bin/rm \"$0\"", "exit 9");
+
+    assert_eq!(stdout, MINIMAL_JSON);
+    assert!(stderr.starts_with("[skim] gh: the second run"), "{stderr}");
+    assert!(stderr.contains("could not start"), "{stderr}");
+    assert_eq!(code, Some(0));
+}
+
 // ============================================================================
 // Laziness
 // ============================================================================
