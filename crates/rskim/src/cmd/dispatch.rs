@@ -924,7 +924,7 @@ const MULTI_LEVEL_DISPATCHERS: &[&str] = &["cargo", "dotnet", "go", "swift"];
 /// An end-to-end test for each row pipes text with `SKIM_PASSTHROUGH=1` and gets it back
 /// (`tests/cli_e2e_new_parsers.rs`, `tests/cli_passthrough_coverage.rs`,
 /// `tests/cli_plain_parity.rs`).  No test finds a family that is missing.  The handlers of
-/// `ruff`, `dprint`, `npm`, `pnpm`, `yarn` and `pip` remove a word too and have no row: with
+/// `ruff`, `dprint`, `npm`, `pnpm`, `yarn`, `pip` and `gh` remove a word too and have no row: with
 /// that word and piped text, `SKIM_PASSTHROUGH=1` starts the tool.
 const HANDLER_CONSUMED_TOKENS: &[(&str, &[&str])] = &[
     ("biome", lint::biome::PARSED_SUBCOMMANDS),

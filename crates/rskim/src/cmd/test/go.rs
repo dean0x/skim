@@ -71,8 +71,8 @@ pub(crate) fn run(
     let spawned = matches!(exit_source, ExitSource::Process(_));
     emit_signal_notice_if_due(true, "go", exit_source);
 
-    let in_folder = !names_a_package(args);
-    let events = read_events(&text, in_folder);
+    let covered = !spawned || asks_for_coverage(args);
+    let events = read_events(&text, covered);
     // What the reader gets in place of a summary. The events are a format that
     // skim asked for, so they go out as the text of plain `go test`.
     let raw: &str = match &events {
@@ -110,7 +110,7 @@ pub(crate) fn run(
         _ if failed => String::new(),
         Some(run) => coverage_lines(&run.text, run.folder_coverage.as_deref()),
         None => {
-            let own = coverage_of_folder(text.lines()).filter(|_| in_folder);
+            let own = coverage_of_folder(text.lines()).filter(|_| covered);
             coverage_lines(&text, own)
         }
     };
@@ -202,7 +202,8 @@ static RE_COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The line with only the coverage. Without a package argument, go prints it after `PASS`,
-/// and the `ok` line has no coverage. A test can print such a line at another place.
+/// and the `ok` line has no coverage. A test can print such a line at another place, or in a
+/// run without coverage ([`asks_for_coverage`]).
 fn coverage_of_folder<'a>(lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut after_pass = false;
     lines
@@ -316,18 +317,24 @@ static LOG_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s{4,}\S+\.go:\d+: ").expect("valid regex"));
 
 impl PackageRun {
-    /// Add the text of a package that passed: its last line, and in a run without a package
-    /// argument the coverage before it.
-    fn passed(&self, run: &mut EventRun, in_folder: bool) {
-        if in_folder {
+    /// Add the text of a package that passed: its last line, and the coverage before it if
+    /// that line has none. `covered` says that the run has a coverage.
+    fn passed(&self, run: &mut EventRun, covered: bool) {
+        let own = || {
             let own = self.output.iter().filter(|(test, _)| test.is_none());
-            let coverage = coverage_of_folder(own.map(|(_, text)| text.as_str()));
+            own.map(|(_, text)| text.as_str())
+        };
+        let names_the_package = |text: &str| {
+            let found = RE_COVERAGE.captures(text);
+            found.is_some_and(|found| found.get(1).is_some())
+        };
+        if covered && !own().any(names_the_package) {
+            let coverage = coverage_of_folder(own());
             run.text.push_str(coverage.unwrap_or_default());
             run.folder_coverage = coverage.map(String::from);
         }
         for (test, text) in &self.output {
-            let found = RE_COVERAGE.captures(text).filter(|_| test.is_none());
-            if found.is_some_and(|found| found.get(1).is_some())
+            if (test.is_none() && names_the_package(text))
                 || text.starts_with("ok  \t")
                 || text.starts_with("?   \t")
             {
@@ -372,8 +379,8 @@ impl PackageRun {
 ///
 /// Events of packages that run at the same time are mixed, and plain `go test`
 /// prints one package at a time. So the text of a package goes out at its last
-/// event. `in_folder` says that the command has no package argument.
-fn read_events(output: &str, in_folder: bool) -> Option<EventRun> {
+/// event. `covered` says that the run has a coverage.
+fn read_events(output: &str, covered: bool) -> Option<EventRun> {
     let mut run = EventRun::default();
     let mut found = false;
     let mut open: BTreeMap<String, PackageRun> = BTreeMap::new();
@@ -408,7 +415,7 @@ fn read_events(output: &str, in_folder: bool) -> Option<EventRun> {
             }
             ("pass" | "skip", None) => {
                 if let Some(package) = open.remove(&event.package) {
-                    package.passed(&mut run, in_folder);
+                    package.passed(&mut run, covered);
                 }
             }
             ("fail", None) => {
@@ -439,68 +446,21 @@ fn own_args(user_args: &[String]) -> &[String] {
     parts.next().unwrap_or_default()
 }
 
-/// The flags of `go test` that take a value. [`asks_for_benchmarks_or_list`] knows the
-/// two others.
-const VALUE_FLAGS: &[&str] = &[
-    "C",
-    "asmflags",
-    "benchtime",
-    "blockprofile",
-    "blockprofilerate",
-    "buildmode",
-    "compiler",
-    "count",
-    "covermode",
-    "coverpkg",
-    "coverprofile",
-    "cpu",
-    "cpuprofile",
-    "exec",
-    "fuzz",
-    "fuzzminimizetime",
-    "fuzztime",
-    "gccgoflags",
-    "gcflags",
-    "installsuffix",
-    "ldflags",
-    "memprofile",
-    "memprofilerate",
-    "mod",
-    "modfile",
-    "mutexprofile",
-    "mutexprofilefraction",
-    "o",
-    "outputdir",
-    "overlay",
-    "p",
-    "parallel",
-    "pgo",
-    "pkgdir",
-    "run",
-    "shuffle",
-    "skip",
-    "tags",
-    "timeout",
-    "toolexec",
-    "trace",
-    "vet",
-];
-
-/// Whether the command names a package. Then the coverage is in the `ok` line of go.
+/// Whether the user asks go for the coverage, in the command or in `GOFLAGS`. Go reads its
+/// flags with one or two dashes, with or without `test.` before the name.
 ///
-/// A word after a flag that skim does not know counts as a package: in doubt, a line that
-/// a test prints does not show as the coverage of go.
-fn names_a_package(args: &[String]) -> bool {
-    let mut is_value = false;
-    own_args(args).iter().any(|arg| {
-        if std::mem::take(&mut is_value) {
-            return false;
-        }
-        let name = arg.trim_start_matches('-');
+/// Only the arguments that go reads count ([`own_args`]).
+fn asks_for_coverage(args: &[String]) -> bool {
+    let is_coverage = |arg: &str| {
+        let (name, value) = arg.split_once('=').unwrap_or((arg, ""));
+        let name = name.trim_start_matches('-');
         let name = name.strip_prefix("test.").unwrap_or(name);
-        is_value = arg.starts_with('-') && VALUE_FLAGS.contains(&name);
-        !arg.starts_with('-')
-    })
+        arg.starts_with('-')
+            && value != "false"
+            && matches!(name, "cover" | "covermode" | "coverpkg" | "coverprofile")
+    };
+    let from_user = std::env::var("GOFLAGS").unwrap_or_default();
+    own_args(args).iter().any(|arg| is_coverage(arg)) || from_user.split(' ').any(is_coverage)
 }
 
 /// Build the final argument list for `go test`, with `-json` after the arguments
@@ -853,7 +813,7 @@ mod tests {
     // Events as plain text
     // ========================================================================
 
-    /// The events of a command with a package argument.
+    /// The events of a run without coverage.
     fn read_events(output: &str) -> Option<EventRun> {
         super::read_events(output, false)
     }

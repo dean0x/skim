@@ -179,6 +179,7 @@ pub const SANDBOX_REMOVED_VARS: &[&str] = &[
     "GIT_CEILING_DIRECTORIES",  // `skim search` root walk; a host value moves the root
     "GIT_DIR",                  // heatmap card repo lookup; a host value pins the repo
     "GIT_WORK_TREE",            // heatmap card repo lookup; a host value pins the repo
+    "GOFLAGS",                  // `skim go test` reads it for `-cover`; go reads it too
 ];
 
 /// Env vars deliberately inherited from the host.

@@ -162,6 +162,19 @@ struct FakeRun {
 /// and `text` if not, then `stderr`, and exits with `code`.
 #[cfg(unix)]
 fn run_fake_go(args: &[&str], events: &str, text: &str, stderr: &str, code: i32) -> FakeRun {
+    run_fake_go_with("", args, events, text, stderr, code)
+}
+
+/// [`run_fake_go`] with a value for `GOFLAGS`.
+#[cfg(unix)]
+fn run_fake_go_with(
+    go_flags: &str,
+    args: &[&str],
+    events: &str,
+    text: &str,
+    stderr: &str,
+    code: i32,
+) -> FakeRun {
     let dir = tempfile::TempDir::new().unwrap();
     let path = |name: &str| dir.path().join(name);
     for (name, content) in [("events", events), ("text", text), ("stderr", stderr)] {
@@ -177,7 +190,8 @@ fn run_fake_go(args: &[&str], events: &str, text: &str, stderr: &str, code: i32)
     let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
     cmd.args(["go", "test"])
         .args(args)
-        .env("PATH", common::stub_path(dir.path()));
+        .env("PATH", common::stub_path(dir.path()))
+        .env("GOFLAGS", go_flags);
     let output = common::run_bounded(cmd);
     FakeRun {
         code: output.status.code(),
@@ -453,8 +467,8 @@ fn a_verbose_run_that_passes_shows_the_coverage_of_each_package() {
     }
 }
 
-/// A `TestMain` can print a line like the one of go. With a package argument, go hides what
-/// a passed package prints, and its coverage is in the `ok` line.
+/// A `TestMain` can print a line like the one of go. Without a flag for the coverage, go
+/// prints none, and with a package argument its coverage is in the `ok` line.
 #[cfg(unix)]
 #[test]
 fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
@@ -476,8 +490,6 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
         &["./a", "-run=TestAdd", "-count", "1"],
         &["-race", "./a", "-args", "x"],
         &["-v", "./..."],
-        // skim does not know if this flag takes a value.
-        &["-v", "-unknown", "./..."],
     ] {
         let text = if args[0] == "-v" { &verbose } else { &text };
         let run = run_fake_go(args, &events, text, "", 0);
@@ -493,12 +505,14 @@ fn a_coverage_line_that_a_test_prints_is_not_the_coverage_of_go() {
         &[],
         &["PASS", printed, "ok  \tex.com/a\t0.150s"],
     );
-    let run = run_fake_go(&["."], &one, "", "", 0);
-    assert_eq!(run.stdout, "ok  \tex.com/a\t0.150s\n");
+    for args in [&["."][..], &[], &["-cover=false"], &["-args", "-cover"]] {
+        let run = run_fake_go(args, &one, "", "", 0);
+        assert_eq!(run.stdout, "ok  \tex.com/a\t0.150s\n", "{args:?}");
+    }
 }
 
-/// Without a package argument, go prints the coverage after `PASS`. The value of a flag and
-/// an argument of the test binary are no packages.
+/// Without a package argument, go prints the coverage after `PASS`, also if a flag has a
+/// value or the test binary has its own arguments.
 #[cfg(unix)]
 #[test]
 fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
@@ -517,6 +531,10 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
         &["--coverprofile", "c.out", "-test.run", "TestAdd"],
         &["-cover", "-args", "./x"],
         &["-v", "-cover", "-timeout", "30s"],
+        // Go reads no package after a flag that it does not know.
+        &["-cover", "-golden", "x"],
+        &["-update", "-test.covermode=atomic", "../b"],
+        &["-v", "-cover", "-golden", "x"],
     ] {
         let run = run_fake_go(args, &events, &verbose, "", 0);
         let expected = if args[0] == "-v" {
@@ -527,6 +545,34 @@ fn a_run_of_the_folder_shows_the_coverage_that_go_prints() {
         assert_eq!(run.stdout, expected, "{args:?}");
         assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
     }
+}
+
+/// `GOFLAGS` can ask for the coverage. Piped text does not say how go started, so its line
+/// after `PASS` counts.
+#[cfg(unix)]
+#[test]
+fn the_coverage_of_a_folder_shows_for_goflags_and_for_piped_text() {
+    let coverage = "coverage: 25.0% of statements";
+    let ok = "ok  \tex.com/a\t0.150s";
+    let events = passed_package("ex.com/a", &[("TestAdd", "pass")], &["PASS", coverage, ok]);
+    let run = |go_flags| run_fake_go_with(go_flags, &[], &events, "", "", 0).stdout;
+    assert_eq!(run("-count=1 -cover"), format!("{coverage}\n{ok}\n"));
+    assert_eq!(run("-count=1"), format!("{ok}\n"));
+
+    let home = tempfile::TempDir::new().unwrap();
+    let passed: String = (0..9)
+        .map(|i| format!("=== RUN   Test{i}\n--- PASS: Test{i} (0.00s)\n"))
+        .collect();
+    let piped = common::skim_sandboxed(home.path())
+        .args(["go", "test"])
+        .write_stdin(format!("{passed}PASS\n{coverage}\n{ok}\n"))
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(piped.stdout).unwrap();
+    assert!(
+        shown.ends_with(&format!("\nex.com/a\t{coverage}\n")),
+        "{shown}"
+    );
 }
 
 /// The text of a failed run has the coverage lines of go. The view of a longer run does
