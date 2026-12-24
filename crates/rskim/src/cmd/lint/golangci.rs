@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
+use crate::cmd::{is_passthrough_mode, user_has_flag};
 use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
@@ -66,7 +66,7 @@ pub(crate) fn run(
         return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
     }
     let mut args = args.to_vec();
-    if args.first().is_none_or(|a| a != "run") {
+    if !is_passthrough_mode() && args.first().is_none_or(|a| a != "run") {
         args.insert(0, "run".to_string());
     }
     // The user chose an output of version 2.

@@ -90,6 +90,20 @@ impl Tools {
         self.skim_env(argv, &[])
     }
 
+    fn skim_with_stdin(
+        &self,
+        argv: &[&str],
+        envs: &[(&str, &str)],
+        stdin: impl Into<std::process::Stdio>,
+    ) -> Run {
+        let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
+        cmd.args(argv)
+            .env("PATH", common::stub_path(self.0.path()))
+            .envs(envs.iter().copied())
+            .stdin(stdin);
+        Run::from(common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT))
+    }
+
     /// skim as the tool itself, through a PATH wrapper.
     fn wrapper(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
         let links = TempDir::new().unwrap();
@@ -110,6 +124,8 @@ impl Tools {
         }
     }
 }
+
+const PASSTHROUGH: [(&str, &str); 1] = [("SKIM_PASSTHROUGH", "1")];
 
 fn outcome(run: &Run) -> (&str, &str, i32) {
     (&run.stdout, &run.stderr, run.code.unwrap())
@@ -1532,6 +1548,75 @@ fn a_typed_format_of_golangci_lint_starts_no_second_run() {
             assert_eq!(outcome(&run), answer, "{typed:?}");
             assert_eq!(starts(&tools), [typed.join(" ")]);
         }
+    }
+}
+
+// ============================================================================
+// SKIM_PASSTHROUGH=1 without a path: stdin can hold piped text, so skim reads it first
+// ============================================================================
+
+/// An empty stdin holds no text, so skim starts the tool.
+#[test]
+fn passthrough_without_a_path_starts_the_typed_command() {
+    let report = ("{}\n", "", 1);
+    let refusal = ("", GOLANGCI_REFUSAL, 3);
+    let without_arguments = [
+        "aws",
+        "biome",
+        "dprint",
+        "eslint",
+        "golangci-lint",
+        "mypy",
+        "oxlint",
+        "rubocop",
+        "ruff",
+        "sqlite3",
+        "swiftlint",
+    ]
+    .map(|tool| (vec![tool], "*", report));
+    let both_versions = [refusal, (GOLANGCI_REPORT, "", 1)]
+        .map(|known| (vec!["golangci-lint", "run"], "--out-format*", known));
+
+    for (argv, added, known) in without_arguments.into_iter().chain(both_versions) {
+        let answer = ("a line of the tool\n", "a warning of the tool\n", 1);
+        let tools = logged(argv[0], added, known, answer);
+        for (surface, run) in [
+            ("explicit", tools.skim_env(&argv, &PASSTHROUGH)),
+            ("wrapper", tools.wrapper(&argv, &PASSTHROUGH)),
+        ] {
+            assert_eq!(outcome(&run), answer, "{surface} {argv:?}");
+        }
+        assert_eq!(starts(&tools), [argv[1..].join(" "), argv[1..].join(" ")]);
+    }
+}
+
+/// A query does not wait for the end of a silent pipe.
+#[test]
+fn passthrough_with_a_silent_pipe_starts_the_typed_command() {
+    let tools = logged(
+        "tree",
+        "*",
+        ("|-- a\n", "", 0),
+        ("\u{251c}\u{2500} a\n", "", 0),
+    );
+    let run = tools.skim_with_stdin(&["tree"], &PASSTHROUGH, std::process::Stdio::piped());
+    assert_eq!(
+        (run.stdout.as_str(), run.code),
+        ("\u{251c}\u{2500} a\n", Some(0))
+    );
+    assert_eq!(starts(&tools), [""]);
+}
+
+#[test]
+fn passthrough_gives_piped_text_back_and_starts_no_tool() {
+    for argv in [&["golangci-lint", "run"][..], &["mypy"]] {
+        let tools = logged(argv[0], "*", ("", "", 1), ("", "", 1));
+        let pipe = tools.0.path().join("pipe");
+        std::fs::write(&pipe, "a.py:1: error: x  [misc]").unwrap();
+        let stdin = std::fs::File::open(&pipe).unwrap();
+        let run = tools.skim_with_stdin(argv, &PASSTHROUGH, stdin);
+        assert_eq!(outcome(&run), ("a.py:1: error: x  [misc]", "", 0));
+        assert!(starts(&tools).is_empty(), "{argv:?}");
     }
 }
 

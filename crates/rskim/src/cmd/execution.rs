@@ -668,17 +668,15 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     ///     guard decides compressed output is no shorter.
     ///
     /// (c) The `SKIM_PASSTHROUGH=1` escape hatch — emitted verbatim instead of
-    ///     streaming the (potentially injected) command when set.
+    ///     starting the command.
     ///
     /// Only set for **read-only / idempotent** handlers where re-running the
     /// user's literal command has no side effects.  Handlers that inject
     /// side-effecting flags (e.g. `black --check` suppresses file writes) MUST
-    /// NOT set this field — streaming the injected command is the correct
-    /// `SKIM_PASSTHROUGH=1` behavior for those handlers and the guard must
-    /// treat the injected output as the baseline.
+    /// NOT set this field — the guard must treat the injected output as the baseline.
     ///
-    /// Default: `None` (guard operates on `output.stdout`; passthrough streams
-    /// the injected command unchanged — pre-fix behavior).
+    /// Default: `None` (guard operates on `output.stdout`; passthrough starts the
+    /// typed command).
     pub raw_override: Option<String>,
     /// When `true`, SKIM_PASSTHROUGH=1 does NOT bypass this handler's parse_impl.
     ///
@@ -1615,10 +1613,15 @@ pub(crate) fn run_parsed_command_with_exit<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_fallback(config, parse, None, false, None)
+    let typed = config.args;
+    run_parsed_command_with_fallback(config, parse, None, typed, None)
 }
 
 /// What an argument that skim added did to a run, next to the change of the format.
+///
+/// The second run after a refusal is not a [`RawFallback`]: that one replaces the text of
+/// a good run, and keeps the first text if the second run fails. Here only the second run
+/// has an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FlagEffect {
     /// The tool does not know the argument, and ended before it did anything. The
@@ -1629,14 +1632,8 @@ pub(crate) enum FlagEffect {
     FailsAPass,
 }
 
-/// The typed command, for a tool with a [`FlagEffect`].
-///
-/// It is not a [`RawFallback`]: that one replaces the text of a good run, and keeps
-/// the first text if the second run fails. Here only the second run has an answer.
-struct TypedCommand<'a> {
-    args: &'a [String],
-    effect_of: fn(&CommandOutput) -> Option<FlagEffect>,
-}
+/// Finds the [`FlagEffect`] of a run.
+type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
 ///
@@ -1650,14 +1647,15 @@ struct TypedCommand<'a> {
 /// the user typed, which only the `run_tool` bridge has (`prepare_args` has
 /// already mutated the copy this function receives).
 ///
-/// `json_added` says that skim added the argument that asks for JSON. `typed` is there
-/// if that argument can have a [`FlagEffect`].
+/// `typed` is the command as the user typed it, and `config.args` is the one with the
+/// arguments that skim added. With `SKIM_PASSTHROUGH=1` skim starts the typed one.
+/// `effect_of` is there if an added argument can have a [`FlagEffect`].
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
     parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     raw_fallback: Option<RawFallback<'_>>,
-    json_added: bool,
-    typed: Option<TypedCommand<'_>>,
+    typed: &[String],
+    effect_of: Option<EffectOf>,
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
@@ -1696,11 +1694,10 @@ where
     // credential redaction).  SKIM_PASSTHROUGH=1 bypasses compression, not
     // non-negotiable safety properties.
     let passthrough = is_passthrough_mode() && !never_passthrough;
+    let args = if passthrough { typed } else { args };
     if passthrough && !stdin.reads_stdin() {
         // A1: when the handler pre-captured the user's literal command output,
-        // emit those bytes instead of streaming the (potentially injected) command.
-        // raw_override = None falls through to the original streaming path so
-        // handlers that did not set it see no behavior change.
+        // emit those bytes instead of starting the command.
         if let Some(ref raw) = raw_override {
             let (_, status) = emit_raw_passthrough(raw)?;
             if status == StdoutStatus::PipeClosed {
@@ -1724,35 +1721,36 @@ where
         ControlFlow::Break(code) => return Ok(code),
     };
 
-    // Stdin-fed passthrough: `obtain_output` may have taken its bytes from stdin
-    // rather than from a child, so there is nothing to spawn and nothing to
-    // stream.  Unchanged from before.
+    // The bytes of stdin, or of the typed command if stdin held no text.
     if passthrough {
         return passthrough_raw(&output);
     }
 
-    let effect = typed.as_ref().and_then(|t| (t.effect_of)(&output));
+    let json_added = adds_json_format(typed, args);
+    let effect = effect_of
+        .filter(|_| typed != args)
+        .and_then(|effect_of| effect_of(&output));
     let refused = effect == Some(FlagEffect::Refused);
-    let (args, output, source) = match typed {
-        Some(typed) if refused => {
+    let (args, output, source) = match effect {
+        Some(FlagEffect::Refused) => {
             crate::debug_log!(
                 "[skim] {program} does not know an argument that skim added; \
                  running the typed command."
             );
             let second_run = obtain_output(
                 program,
-                typed.args,
+                typed,
                 env_overrides,
                 install_hint,
                 ResolvedStdin::Spawn,
                 hatch_open,
             )?;
             match second_run {
-                ControlFlow::Continue((output, source)) => (typed.args, output, source),
+                ControlFlow::Continue((output, source)) => (typed, output, source),
                 ControlFlow::Break(code) => return Ok(code),
             }
         }
-        _ if effect == Some(FlagEffect::FailsAPass) => {
+        Some(FlagEffect::FailsAPass) => {
             let exit_code = Some(0);
             let output = CommandOutput {
                 exit_code,
@@ -1760,7 +1758,7 @@ where
             };
             (args, output, ExitSource::Process(exit_code))
         }
-        _ => (args, output, source),
+        None => (args, output, source),
     };
     // No parser reads the second run, so each of its streams shows as it is.
     let forward_stderr = forward_stderr || refused;
@@ -2461,7 +2459,7 @@ pub(crate) enum ToolRoute {
     /// Resolve stdin before sink selection. A query never re-runs for raw output.
     Query(ResolvedStdin),
     /// The argument that skim adds can have a [`FlagEffect`].
-    FlagMatters(fn(&CommandOutput) -> Option<FlagEffect>),
+    FlagMatters(EffectOf),
 }
 
 /// Shared execution path for plain, rerunnable, and query routes.
@@ -2522,10 +2520,8 @@ where
             StdinRead::ToEof.for_args(args).into()
         }
     };
-    let typed = match route {
-        ToolRoute::FlagMatters(effect_of) if cmd_args != args => {
-            Some(TypedCommand { args, effect_of })
-        }
+    let effect_of = match route {
+        ToolRoute::FlagMatters(effect_of) => Some(effect_of),
         _ => None,
     };
     run_parsed_command_with_fallback(
@@ -2554,8 +2550,8 @@ where
         },
         |output, source| (parse_fn(output, source), source.failed(|| false)),
         raw_fallback,
-        adds_json_format(args, &cmd_args),
-        typed,
+        args,
+        effect_of,
     )
 }
 
