@@ -143,3 +143,173 @@ fn arguments_of_the_test_binary_get_no_flag_of_skim() {
             .stdout(predicate::str::starts_with("ok  \tex.com/a\t"));
     }
 }
+
+// ============================================================================
+// Runs with a fake `go`
+// ============================================================================
+
+/// What one run of skim over a fake `go` gives.
+#[cfg(unix)]
+struct FakeRun {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    /// The arguments that the fake `go` got, one on each line.
+    arguments: String,
+}
+
+/// Run `skim go test <args>` over a `go` that prints `events` if it gets `-json`
+/// and `text` if not, then `stderr`, and exits with `code`.
+#[cfg(unix)]
+fn run_fake_go(args: &[&str], events: &str, text: &str, stderr: &str, code: i32) -> FakeRun {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    for (name, content) in [("events", events), ("text", text), ("stderr", stderr)] {
+        std::fs::write(path(name), content).unwrap();
+    }
+    let script = format!(
+        "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$@\" > arguments\nout=text\n\
+         for a in \"$@\"; do case \"$a\" in -json) out=events;; esac; done\n\
+         cat $out\ncat stderr >&2\nexit {code}\n",
+        dir.path().display(),
+    );
+    common::write_stub_script(dir.path(), "go", &script);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args(["go", "test"])
+        .args(args)
+        .env("PATH", common::stub_path(dir.path()));
+    let output = common::run_bounded(cmd);
+    FakeRun {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+        arguments: std::fs::read_to_string(path("arguments")).unwrap(),
+    }
+}
+
+/// The events of a passed package: its tests as (name, last action), then the lines
+/// that belong to no test.
+#[cfg(unix)]
+fn passed_package(package: &str, tests: &[(&str, &str)], lines: &[&str]) -> String {
+    let mut events = String::new();
+    for (test, action) in tests {
+        events.push_str(&format!(
+            "{{\"Action\":\"{action}\",\"Package\":\"{package}\",\"Test\":\"{test}\",\"Elapsed\":0}}\n"
+        ));
+    }
+    for line in lines {
+        let output = serde_json::to_string(&format!("{line}\n")).unwrap();
+        events.push_str(&format!(
+            "{{\"Action\":\"output\",\"Package\":\"{package}\",\"Output\":{output}}}\n"
+        ));
+    }
+    events.push_str(&format!(
+        "{{\"Action\":\"pass\",\"Package\":\"{package}\",\"Elapsed\":0.15}}\n"
+    ));
+    events
+}
+
+#[cfg(unix)]
+const LONG_PACKAGE: &str = "example.com/company/services/billing/internal/ledger";
+
+/// The reader asked for the benchmark lines or for the list, so go prints its own
+/// text and skim changes no byte of it.
+#[cfg(unix)]
+#[test]
+fn a_benchmark_run_and_a_list_show_the_text_of_go() {
+    let bench = format!(
+        "goos: darwin\npkg: {LONG_PACKAGE}\n\
+         BenchmarkAdd-10    \t      10\t        20.80 ns/op\nPASS\nok  \t{LONG_PACKAGE}\t0.150s"
+    );
+    let list = format!("TestAdd\nBenchmarkAdd\nok  \t{LONG_PACKAGE}\t0.150s\n");
+    let cases: &[(&[&str], &str)] = &[
+        (&["-bench", ".", "./..."], &bench),
+        (&["-bench=."], &bench),
+        (&["--bench", "."], &bench),
+        (&["-test.bench=."], &bench),
+        (&["-v", "-bench", "."], &bench),
+        (&["-list", "."], &list),
+        (&["--list=.", "./..."], &list),
+        (&["-test.list", "."], &list),
+    ];
+    for (args, text) in cases {
+        let lines: Vec<&str> = text.lines().collect();
+        let events = passed_package(LONG_PACKAGE, &[("TestAdd", "pass")], &lines);
+        let run = run_fake_go(args, &events, text, "go: a note\n", 0);
+        assert_eq!(run.stdout, *text, "{args:?}");
+        assert_eq!(run.stderr, "go: a note\n", "{args:?}");
+        assert_eq!(run.code, Some(0), "{args:?}");
+        assert_eq!(run.arguments, format!("test\n{}\n", args.join("\n")));
+    }
+}
+
+/// The JSON of a benchmark run or a list stays when the user asked for it.
+#[cfg(unix)]
+#[test]
+fn a_benchmark_run_and_a_list_keep_the_json_of_the_user() {
+    let events = passed_package(LONG_PACKAGE, &[], &["TestAdd"]);
+    for flag in ["-list=.", "-bench=."] {
+        let run = run_fake_go(&["-json", flag], &events, "", "", 0);
+        assert_eq!(run.stdout, events, "{flag}");
+        assert_eq!(run.stderr, "", "{flag}");
+        assert_eq!(run.code, Some(0), "{flag}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_benchmark_run_shows_the_text_of_go() {
+    let text = "BenchmarkAdd-10    \t      10\t        20.80 ns/op\n--- FAIL: BenchmarkBad\n\
+                \x20   a_test.go:9: no\nFAIL\nexit status 1\nFAIL\tex.com/a\t0.2s\nFAIL\n";
+    let events = passed_package("ex.com/a", &[], &[]);
+    let run = run_fake_go(&["-bench", "."], &events, text, "go: a cause\n", 2);
+    assert_eq!(run.stdout, text);
+    assert_eq!(run.stderr, "go: a cause\n");
+    assert_eq!(run.code, Some(2));
+}
+
+/// The test binary owns the arguments after `-args`, so they ask for no benchmark.
+#[cfg(unix)]
+#[test]
+fn a_benchmark_flag_of_the_test_binary_changes_nothing() {
+    let run = run_fake_go(&["-args", "-bench=."], "", "", "", 0);
+    assert_eq!(run.arguments, "test\n-json\n-args\n-bench=.\n");
+}
+
+/// Plain `go test` does not name the skipped tests of a run that passed, so skim
+/// shows their count, also when the text of go is shorter.
+#[cfg(unix)]
+#[test]
+fn a_run_that_passes_shows_the_count_of_its_skipped_tests() {
+    let ok = "ok  \tex.com/a\t0.150s";
+    let skipped = [("TestAdd", "pass"), ("TestServer", "skip")];
+    let run = run_fake_go(
+        &["./..."],
+        &passed_package("ex.com/a", &skipped, &[ok]),
+        &format!("{ok}\n"),
+        "",
+        0,
+    );
+    assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1 150ms\n");
+    assert_eq!(run.stderr, "");
+    assert_eq!(run.code, Some(0));
+}
+
+/// Without a skipped test the shorter text wins: the line of go or the summary.
+#[cfg(unix)]
+#[test]
+fn a_run_that_passes_without_skipped_tests_shows_the_shorter_text() {
+    let passed = [("TestAdd", "pass"), ("TestSub", "pass")];
+    for (package, summary) in [
+        ("ex.com/a", None),
+        (LONG_PACKAGE, Some("pass: 2 fail: 0 skip: 0 150ms\n")),
+    ] {
+        let ok = format!("ok  \t{package}\t0.150s");
+        let text = format!("{ok}\n");
+        let events = passed_package(package, &passed, &[&ok]);
+        let run = run_fake_go(&["./..."], &events, &text, "", 0);
+        assert_eq!(run.stdout, summary.unwrap_or(&text), "{package}");
+        assert_eq!(run.stderr, "", "{package}");
+        assert_eq!(run.code, Some(0), "{package}");
+    }
+}

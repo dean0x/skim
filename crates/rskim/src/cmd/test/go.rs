@@ -13,14 +13,17 @@ use regex::Regex;
 
 use crate::cmd::execution::{
     ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough, emit_signal_notice_if_due,
-    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, write_line_to_stdout,
-    write_to_stderr,
+    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw,
+    write_line_to_stdout, write_to_stderr,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
 use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
+
+/// What to do when the `go` binary is not found.
+const INSTALL_HINT: &str = "install Go from https://go.dev/dl/";
 
 // ============================================================================
 // Public entry point
@@ -30,12 +33,20 @@ use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
 ///
 /// Injects `-json` if the user hasn't already set `-json` or `-v`,
 /// then runs the command through [`CommandRunner`] and parses output
-/// via three-tier degradation.
+/// via three-tier degradation. A benchmark run or a list prints the text of go
+/// itself ([`asks_for_benchmarks_or_list`]).
 pub(crate) fn run(
     args: &[String],
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
+    if asks_for_benchmarks_or_list(args) {
+        let go_args: Vec<String> = std::iter::once("test".to_string())
+            .chain(args.iter().cloned())
+            .collect();
+        return stream_passthrough_raw("go", &go_args, &[], INSTALL_HINT);
+    }
+
     // Passthrough mode: run `go test` without flag injections and forward raw output.
     if crate::cmd::is_passthrough_mode() {
         return shared::run_passthrough(
@@ -102,7 +113,15 @@ pub(crate) fn run(
         (_, None) => Some(without_passed_tests(&text)),
     }
     .filter(|text| !text.trim().is_empty());
-    if spawned && (events.is_some() || failed) && !result.is_passthrough() {
+    // The text of plain `go test` does not name the skipped tests of a run that
+    // passed, so there the summary with their count stays, also if it is longer.
+    let only_summary_counts_skips =
+        !failed && matches!(&result, ParseResult::Full(report) if report.summary.skip > 0);
+    if spawned
+        && (events.is_some() || failed)
+        && !only_summary_counts_skips
+        && !result.is_passthrough()
+    {
         let mut shown = result.content().to_string();
         if failed {
             shown.push_str(&crate::output::compressed_output_hint(code.into()));
@@ -357,7 +376,7 @@ fn build_go_args(user_args: &[String]) -> Vec<String> {
 fn run_go(args: &[&str]) -> anyhow::Result<CommandOutput> {
     CommandRunner::new().run("go", args).map_err(|e| {
         if crate::runner::is_spawn_error(&e) {
-            anyhow::anyhow!("{}\nHint: install Go from https://go.dev/dl/", e)
+            anyhow::anyhow!("{e}\nHint: {INSTALL_HINT}")
         } else {
             e
         }
@@ -389,6 +408,22 @@ fn go_has_flag(args: &[String], flag: &str) -> bool {
         }
         false
     })
+}
+
+/// Whether the user asks for benchmarks or for the list of the tests.
+///
+/// The counts of a summary do not hold the lines of such a run. Go reads both flags
+/// with one or two dashes, with or without `test.` before the name.
+///
+/// Only the arguments that go reads count ([`own_args`]).
+fn asks_for_benchmarks_or_list(args: &[String]) -> bool {
+    own_args(args)
+        .iter()
+        .filter(|arg| arg.starts_with('-'))
+        .any(|arg| {
+            let name = arg.trim_start_matches('-').split('=').next();
+            matches!(name, Some("bench" | "test.bench" | "list" | "test.list"))
+        })
 }
 
 // ============================================================================
