@@ -1,6 +1,5 @@
-//! `skim init` and `skim init --uninstall` remove the entries of earlier versions
-//! that an agent cannot read: the hook entry for Crush and the policy file for
-//! Gemini CLI. All other content stays.
+//! `skim init` and `skim init --uninstall` remove old skim entries.
+//! User entries and files for other named agents stay.
 
 mod common;
 
@@ -126,7 +125,7 @@ fn init_and_uninstall_keep_user_entries_in_cursor_and_copilot_files() {
                 json!({"bash": "./hooks/skim-rewrite.sh.backup"}),
             )
         });
-        let mut args = vec!["--agent", "claude", "--no-wrappers", "--yes"];
+        let mut args = vec!["--no-wrappers", "--yes"];
         if uninstall {
             args.push("--uninstall");
         } else {
@@ -180,12 +179,100 @@ fn init_and_uninstall_keep_user_entries_in_cursor_and_copilot_files() {
 }
 
 #[test]
+fn a_named_agent_limits_cleanup_to_its_own_files() {
+    const CURSOR_SCRIPT: &str = ".cursor/hooks/skim-rewrite.sh";
+    const COPILOT_SCRIPT: &str = ".copilot/hooks/skim-rewrite.sh";
+    const PERMISSIONS: &str = ".copilot/permissions-config.json";
+    const RECORD: &str = ".copilot/skim-permissions.json";
+    const SCRIPT: &str = "#!/usr/bin/env bash\n# skim-hook v3.14.0\n";
+    const CURSOR: &str = r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#;
+    const COPILOT: &str = r#"{"hooks":{"preToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#;
+    const ALLOW: &str = r#"{"/project":{"allow":["Bash(skim df:*)","Bash(mine:*)"]}}"#;
+    const SEED: &str = r#"{"version":1,"tier":"seed","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#;
+
+    for uninstall in [false, true] {
+        for agent in ["claude-code", "cursor", "copilot"] {
+            let setup = Setup::new();
+            for file in CURSOR_FILES {
+                setup.write(file, CURSOR);
+            }
+            for file in &COPILOT_FILES[..2] {
+                setup.write(file, COPILOT);
+            }
+            setup.write(CURSOR_SCRIPT, SCRIPT);
+            setup.write(COPILOT_SCRIPT, SCRIPT);
+            setup.write(PERMISSIONS, ALLOW);
+            setup.write(RECORD, SEED);
+            let mut args = vec!["--agent", agent, "--yes", "--no-guidance", "--no-wrappers"];
+            args.extend(uninstall.then_some("--uninstall"));
+            setup.init(&args).success();
+
+            for file in CURSOR_FILES {
+                if agent == "cursor" {
+                    assert_eq!(setup.json(file), json!({}), "{args:?} {file}");
+                } else {
+                    assert_eq!(setup.read(file), CURSOR, "{args:?} {file}");
+                }
+            }
+            for file in &COPILOT_FILES[..2] {
+                if agent == "copilot" {
+                    assert_eq!(setup.json(file), json!({}), "{args:?} {file}");
+                } else {
+                    assert_eq!(setup.read(file), COPILOT, "{args:?} {file}");
+                }
+            }
+            for (script, owner) in [(CURSOR_SCRIPT, "cursor"), (COPILOT_SCRIPT, "copilot")] {
+                if uninstall && agent == owner {
+                    assert!(!setup.path(script).exists(), "{args:?} {script}");
+                } else {
+                    assert_eq!(setup.read(script), SCRIPT, "{args:?} {script}");
+                }
+            }
+            if agent == "copilot" {
+                assert_eq!(
+                    setup.json(PERMISSIONS),
+                    json!({"/project":{"allow":["Bash(mine:*)"]}}),
+                    "{args:?} {PERMISSIONS}"
+                );
+                assert!(!setup.path(RECORD).exists(), "{args:?} {RECORD}");
+            } else {
+                assert_eq!(setup.read(PERMISSIONS), ALLOW, "{args:?} {PERMISSIONS}");
+                assert_eq!(setup.read(RECORD), SEED, "{args:?} {RECORD}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cleanup_without_a_named_agent_does_not_require_agent_detection() {
+    for uninstall in [false, true] {
+        let setup = Setup::new();
+        fs::create_dir_all(setup.path(".claude")).unwrap();
+        let cursor = "proj/.cursor/hooks.json";
+        let copilot = "proj/.github/hooks/skim.json";
+        setup.write(
+            cursor,
+            r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#,
+        );
+        setup.write(
+            copilot,
+            r#"{"hooks":{"preToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#,
+        );
+        let mut args = vec!["--yes", "--no-guidance", "--no-wrappers"];
+        args.extend(uninstall.then_some("--uninstall"));
+        setup.init(&args).success();
+        assert_eq!(setup.json(cursor), json!({}), "{args:?}");
+        assert_eq!(setup.json(copilot), json!({}), "{args:?}");
+    }
+}
+
+#[test]
 fn malformed_copilot_hook_file_stays_with_one_note() {
     let setup = Setup::new();
     let file = "proj/.github/hooks/skim.json";
     setup.write(file, "{broken");
     setup
-        .init(&["--uninstall", "--yes", "--agent", "claude"])
+        .init(&["--uninstall", "--yes", "--agent", "copilot"])
         .success()
         .stderr(contains("Note: did not change").count(1))
         .stderr(contains("skim.json"));
@@ -207,7 +294,7 @@ fn project_cleanup_leaves_a_copilot_hook_file_outside_the_project() {
     )
     .unwrap();
     setup
-        .init(&["--uninstall", "--yes", "--agent", "claude"])
+        .init(&["--uninstall", "--yes", "--agent", "copilot"])
         .success()
         .stderr(contains("skim.json"));
     assert!(setup.read("other.json").contains("./skim-rewrite.sh"));

@@ -156,10 +156,13 @@ fn names_hook_script(hook: &Value, field: &str) -> bool {
         })
 }
 
-/// Check both scopes before agent detection. Report only files that change or
-/// files that cannot be checked.
+/// Check both scopes for the named agent, or for both agents if none is named.
+/// This check does not depend on agent detection.
 pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
     for agent in [AgentKind::Cursor, AgentKind::CopilotCli] {
+        if flags.agent.is_some_and(|named| named != agent) {
+            continue;
+        }
         let mut changed = false;
         let mut keep_scripts = false;
         for project in [true, false] {
@@ -189,11 +192,13 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
         if flags.uninstall && !keep_scripts {
             changed |= clean_retired_scripts(flags, env, agent);
         }
-        if changed && !flags.dry_run && agent == AgentKind::CopilotCli {
-            println!("  To finish, restart open Copilot sessions.");
+        if agent == AgentKind::CopilotCli {
+            if changed && !flags.dry_run {
+                println!("  To finish, restart open Copilot sessions.");
+            }
+            clean_old_copilot_permissions(flags, env);
         }
     }
-    clean_old_copilot_permissions(flags, env);
 }
 
 fn clean_old_copilot_permissions(flags: &InitFlags, env: &DetectionEnv) {

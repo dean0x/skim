@@ -162,7 +162,7 @@ fn init_and_uninstall_remove_recorded_copilot_entries_from_all_projects() {
         write_older_seed_sidecar(&cfg, &[OWNED]);
         let init = |dry_run: bool| {
             let mut cmd = common::skim_sandboxed(home.path());
-            cmd.args(["init", "--agent", "claude", "--yes", "--no-wrappers"]);
+            cmd.args(["init", "--yes", "--no-wrappers"]);
             cmd.args(uninstall.then_some("--uninstall"));
             cmd.args(dry_run.then_some("--dry-run"));
             cmd.assert().success()
