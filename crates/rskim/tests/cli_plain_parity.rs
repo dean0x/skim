@@ -311,6 +311,150 @@ fn a_good_cargo_build_counts_the_warnings_of_cargo_that_it_hides() {
     assert_eq!(run.stderr, not_shown("cargo", "1 warning"));
 }
 
+/// With `--all-targets`, cargo gives the JSON of a message for the library and for its
+/// tests, and prints its text once.
+#[test]
+fn cargo_shows_a_message_of_two_targets_once() {
+    let twice = |json: &str| {
+        let is_message = |line: &&str| line.contains("\"compiler-message\"");
+        let messages: Vec<&str> = json.lines().filter(is_message).collect();
+        format!("{}\n{json}", messages.join("\n"))
+    };
+    let argv = ["cargo", "clippy", "--all-targets"];
+
+    // The plain text is shorter than the summary.
+    let tools = Tools::new();
+    let done = "    Finished in 0.1s\n";
+    let plain = format!("warning: tiny\n\n{done}");
+    let json = twice(TINY_WARNING);
+    tools.stub("cargo", CARGO_JSON, (&json, done), ("", &plain), 0);
+    let run = tools.skim(&argv);
+    assert_eq!((run.stdout.as_str(), run.stderr), ("", plain));
+
+    // The summary is shorter.
+    let tools = Tools::new();
+    let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
+    tools.stub("cargo", CARGO_JSON, (&twice(&json), ""), ("", &plain), 0);
+    let run = tools.skim(&argv);
+    assert!(run.stdout.contains("warnings: 2 "), "{}", run.stdout);
+    assert_eq!(run.stdout.matches("left_over").count(), 1, "{}", run.stdout);
+    assert!(run.stderr.contains(" 2 diagnostics "), "{}", run.stderr);
+    assert_not_longer(&run, &tools.plain(&argv));
+}
+
+/// The reader got the text of cargo, so the recorded run saved nothing.
+#[test]
+fn a_cargo_run_that_shows_the_plain_text_records_no_saving() {
+    let tools = Tools::new();
+    let done = "    Finished in 0.1s\n";
+    let json = "{\"reason\":\"compiler-artifact\",\"fresh\":true}\n".repeat(20);
+    tools.stub("cargo", CARGO_JSON, (&json, done), ("", ""), 0);
+    let db = tools.0.path().join("analytics.db");
+    let envs = [
+        ("SKIM_DISABLE_ANALYTICS", "0"),
+        ("SKIM_ANALYTICS_DB", db.to_str().unwrap()),
+    ];
+
+    let run = tools.skim_env(&["cargo", "check"], &envs);
+
+    assert_eq!(run.stdout, "");
+    let row: (String, i64, i64) = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT parse_tier, raw_tokens, compressed_tokens FROM token_savings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row.0, "passthrough");
+    assert!(row.1 > 0);
+    assert_eq!(row.1, row.2);
+}
+
+/// Skim changes nothing in the JSON of a caller who asked for it.
+#[test]
+fn a_failed_cargo_build_keeps_the_json_that_the_caller_asked_for() {
+    let tools = Tools::new();
+    let json = format!("a line of a tool\n{TINY_WARNING}{TINY_WARNING}");
+    let error = "error: could not compile `demo` (lib)\n";
+    tools.stub("cargo", CARGO_JSON, (&json, error), ("", ""), 101);
+
+    let run = tools.skim(&["cargo", "build", CARGO_JSON]);
+
+    assert_eq!(run.code, Some(101));
+    assert_eq!(run.stdout, json);
+    assert_eq!(run.stderr, error);
+}
+
+/// No build tool is a filter: skim starts the tool, and the tool reads the pipe.
+#[test]
+fn a_build_tool_gets_the_piped_text() {
+    let tools = Tools::new();
+    let pipe = tools.0.path().join("pipe");
+    std::fs::write(&pipe, "piped text\n").unwrap();
+    for argv in [
+        &["cargo", "build"][..],
+        &["cargo", "b"],
+        &["cargo", "check"],
+        &["cargo", "c"],
+        &["cargo", "fmt"],
+        &["cargo", "clippy"],
+        &["gradle"],
+        &["gradlew"],
+        &["make"],
+        &["mvn"],
+        &["mvnw"],
+        &["tsc"],
+    ] {
+        let script = "#!/bin/sh\necho the tool runs\ncat\n";
+        common::write_stub_script(tools.0.path(), argv[0], script);
+        for passthrough in ["0", "1"] {
+            let mut cmd = common::skim_sandboxed_std(tools.0.path(), &common::skim_bin());
+            cmd.args(argv)
+                .env("PATH", common::stub_path(tools.0.path()))
+                .env("SKIM_PASSTHROUGH", passthrough)
+                .stdin(std::fs::File::open(&pipe).unwrap());
+            let run = Run::from(common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT));
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(0), "the tool runs\npiped text\n", ""),
+                "{argv:?}, SKIM_PASSTHROUGH={passthrough}"
+            );
+        }
+    }
+}
+
+/// The summary of a good make run has only the count of the warnings. The stderr of a
+/// failed run shows next to its summary or its text, so no warning is hidden there.
+#[test]
+fn a_build_tool_counts_only_the_warnings_that_it_hides() {
+    let steps = "cc -O2 -c src/a.c -o build/a.o\n".repeat(20);
+    let errors: String = (1..=40)
+        .map(|line| format!("src/a.ts({line},5): error TS2304: Cannot find name 'user'.\n"))
+        .collect();
+    let warnings = "src/a.c:3:1: warning: unused variable 'x' [-Wunused-variable]\n\
+                    Makefile:5: warning: overriding commands for target 'clean'\n";
+    for (tool, out, code, start) in [
+        ("make", &steps, 0, "OK warnings: 1 errors: 0\n"),
+        ("make", &steps, 2, "cc -O2"),
+        ("tsc", &errors, 2, "FAILED warnings: 0 errors: 40\n"),
+    ] {
+        let tools = Tools::new();
+        tools.stub(tool, "*", (out, warnings), (out, warnings), code);
+
+        let run = tools.skim(&[tool]);
+
+        assert_eq!(run.code, Some(code));
+        assert!(run.stdout.starts_with(start), "{}", run.stdout);
+        let hidden = usize::from(code == 0);
+        let line = not_shown(tool, "2 warnings");
+        assert_eq!(run.stderr.matches(&line).count(), hidden, "{}", run.stderr);
+        assert_eq!(run.stderr.matches("not shown").count(), hidden);
+        assert_eq!(run.stderr.matches(warnings).count(), 1 - hidden);
+        assert_not_longer(&run, &tools.plain(&[tool]));
+    }
+}
+
 #[test]
 fn cargo_check_keeps_the_format_that_the_caller_asked_for() {
     let tools = Tools::new();

@@ -55,12 +55,14 @@ pub(crate) enum SavingsDecision {
 /// unified gate (A2).  Keep compressed IFF strictly smaller in BOTH bytes AND
 /// tokens; tie → Passthrough.  See `output/fidelity.rs` for full semantics.
 ///
-/// # The command path charges no stderr disclosure
+/// # The shared runner charges no stderr disclosure
 ///
-/// [`crate::output::fidelity::decide`] prices the stdout bodies only, so the
-/// ADR-001 amendment of 2026-09-24 — charge the class-1 disclosure the `Keep`
-/// branch would emit against the decision — is **deliberately not applied on
-/// this path**, rather than pending wiring.
+/// [`crate::output::fidelity::decide`] prices only the two texts that it gets.
+/// `cmd/build` and `cmd/test/go.rs` put the notices of their view into
+/// `compressed`.  For [`run_parsed_command_with_mode`], the ADR-001 amendment of
+/// 2026-09-24 — charge the class-1 disclosure the `Keep` branch would emit
+/// against the decision — is **deliberately not applied**, rather than pending
+/// wiring.
 ///
 /// TODO(#519 follow-on): the command path's disclosure accounting is incomplete
 /// in a second, larger way that the ADR-011 egress census already records:
@@ -291,7 +293,7 @@ pub(crate) fn emit_raw_passthrough_exact(raw: &str) -> io::Result<(&'static str,
 /// # Measurement is not emission
 ///
 /// Splitting here is an **emission** change only. Everything that *measures*
-/// the run keeps reading the merged stream via [`combine_output`]: the ADR-001
+/// the run keeps reading both streams together: the ADR-001
 /// net-savings baseline, the `--show-stats` token pair, and the analytics row.
 /// A caller must not swap this helper in and also re-baseline the guard — the
 /// compress/no-compress decision is defined over the combined bytes and does

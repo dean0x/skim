@@ -2,8 +2,8 @@
 //!
 //! Handles build tool output for cargo, clippy, make, and tsc using three-tier
 //! parse degradation. Called via flat dispatch (`skim tsc`) or multi-category
-//! dispatch (`skim cargo build`, `skim cargo clippy`). Supports both direct
-//! invocation and piped stdin.
+//! dispatch (`skim cargo build`, `skim cargo clippy`). Skim always starts the tool: a
+//! build tool is no filter for piped text.
 
 pub(crate) mod cargo;
 pub(crate) mod gradle;
@@ -136,7 +136,7 @@ fn print_help() {
 // ============================================================================
 
 /// Number of diagnostics the parser summarised, for the ADR-011 class-1
-/// disclosure in [`run_parsed_command`]'s `Keep` arm.
+/// disclosure that [`run_parsed_command`] prints with the summary.
 ///
 /// Read from the parsed result rather than from the rendered text, so the count
 /// is the parser's OWN and not a re-scan of its output — a re-scan would count
@@ -146,7 +146,7 @@ fn print_help() {
 /// Both passthrough tiers report `0`, and that is a correctness requirement
 /// rather than a default: they carry no parser verdict, the child's own bytes
 /// reach the reader with every snippet, `help:` line and explain hint intact, so
-/// a disclosure there would describe a loss that did not happen. The `Keep` arm
+/// a disclosure there would describe a loss that did not happen. The caller
 /// additionally gates on `> 0` — a build with nothing to report drops no
 /// diagnostic bodies, so its summary line IS the whole truth.
 #[must_use]
@@ -320,8 +320,8 @@ pub(super) fn run_parsed_command(
         Cow::Borrowed(body)
     };
 
-    // The lines that say what the summary does not show (ADR-011 class 1). They are
-    // a part of the view, so they count in the size comparison.
+    // The lines that say what the summary does not show. They are always on, and
+    // they are a part of the view, so they count in the size comparison.
     let mut notices = String::new();
     let diagnostics = summarised_diagnostics(&result);
     if diagnostics > 0 {
@@ -365,94 +365,29 @@ pub(super) fn run_parsed_command(
         tier
     };
 
-    // ========================================================================
-    // TWO DELIBERATE, USER-VISIBLE DIVERGENCES FROM THE PRE-SPLIT EMISSION —
-    // DO NOT "RESTORE" EITHER OF THEM
-    // ========================================================================
-    //
-    // Both raw arms above hand `output.stdout`/`output.stderr` to
-    // `emit_raw_passthrough_split`, which is byte-faithful by construction and
-    // therefore differs from what this function used to write, in two ways a
-    // reader will notice:
-    //
-    // (1) DESCRIPTORS. Diagnostics the child wrote to fd 2 now LEAVE on fd 2,
-    //     where `combine_output` used to merge them onto fd 1. So
-    //     `skim cargo fmt --check > out.txt` captures less than it did, and
-    //     `2> err.txt` captures more. The relocation was the defect and the
-    //     split is the fix — see `emit_raw_passthrough_split`'s own doc comment
-    //     for why concatenating two streams into one descriptor is not a
-    //     faithful forward.
-    //
-    // (2) NO TRAILING NEWLINE, on either arm. `emit_raw_passthrough_split`
-    //     passes `ensure_trailing_newline: false` for both streams, so a child
-    //     whose output does not end in `\n` is forwarded without one — where the
-    //     previous path appended one unconditionally on the already-passthrough
-    //     arm and conditionally on the other, and where `combine_output`'s join
-    //     newline also no longer lands on fd 1. This is not an oversight and it
-    //     is not fixable by adding a `writeln!`: a byte skim invents is a byte
-    //     the raw tool did not emit, which is precisely what "forward raw
-    //     verbatim" forbids. A later reader who finds the missing final newline
-    //     surprising is looking at the contract, not at a bug.
-    //
-    // Both are observable to anyone piping or redirecting `skim cargo …`, so
-    // they belong in the CHANGELOG and in CLAUDE.md — not only here.
-
-    // Report token stats if requested. count_token_pair takes &str so we
-    // borrow through the Cow without forcing an allocation.
-    //
-    // PRICE WHAT WAS EMITTED, NOT WHAT WAS PARSED. On both raw arms the reader
-    // received `output.stdout` + `output.stderr` and never `content`, which
-    // every tier-3 parser builds by merging the two streams and which
-    // `cargo fmt` additionally TRIMS. Charging `content` against the raw
-    // baseline there reports a saving no reader received; on the
-    // already-passthrough arm that report is newly wrong, because pre-split
-    // `content` WAS the emitted body. `effective_tier` is the record of which
-    // arm ran, so it is also the correct selector: a raw arm served the child's
-    // own bytes, whose honest pair is raw against raw — 0% saved.
-    //
-    // KNOWN REMAINING DIVERGENCE, recorded rather than left silent: the
-    // analytics row below still passes `content` as its compressed body while
-    // labelling the row `"passthrough"`, so such a row can persist a saving that
-    // was never served. Not fixed here because it changes recorded
-    // `token_savings` semantics — a wider blast radius than one `--show-stats`
-    // stderr line, and it belongs with the analytics schema rather than with
-    // this emission change.
+    // The counts hold the text that the reader got.
+    let served = if effective_tier == "passthrough" {
+        raw.clone()
+    } else {
+        content.into_owned()
+    };
     if show_stats {
-        let served: &str = if effective_tier == "passthrough" {
-            &raw
-        } else {
-            &content
-        };
-        let (orig, comp) = crate::tokens::count_token_pair(&raw, served);
+        let (orig, comp) = crate::tokens::count_token_pair(&raw, &served);
         crate::process::report_token_stats(orig, comp, "");
     }
 
-    // The exit code of the child is the truth, whatever the parser counts.
-    //
-    // FORWARDING THE CHILD'S CODE OVERLAPS SKIM'S OWN EXIT TABLE, deliberately.
-    // `skim make` with no makefile now exits 2 — the code CLAUDE.md's exit-code
-    // table reserves for skim's own parse error — and a failed compile through
-    // `skim cargo check` exits 101. Forwarding is the point: a wrapper that
-    // renumbers its child's status is not transparent, and a caller cannot tell
-    // "make found no makefile" from "skim exits 1 for everything". So the
-    // documented table is what has to widen, not this line. CLAUDE.md and the
-    // CHANGELOG both have to say that the build family forwards the child's code
-    // and that 2 is therefore no longer skim-exclusive.
-    let code = exit_code_from_status(output.exit_code);
-
     // Record analytics (fire-and-forget, non-blocking).
-    // Use effective_tier (may be "passthrough" if the net-savings guard fired).
-    // try_record_command takes ownership, so convert to String here — the
-    // single call site where ownership is actually required.
     crate::analytics::try_record_command(
         rec.with_tier(effective_tier),
         raw,
-        content.into_owned(),
+        served,
         super::format_analytics_label("build", program, &args.join(" ")),
         output.duration,
     );
 
-    Ok(ExitCode::from(code))
+    // The exit code of the child is the truth, whatever the parser counts. It can be
+    // equal to a code of skim: `make` without a makefile exits with 2.
+    Ok(ExitCode::from(exit_code_from_status(output.exit_code)))
 }
 
 // ============================================================================
@@ -477,7 +412,7 @@ mod tests {
 
     #[test]
     fn test_summarised_diagnostics_is_zero_when_nothing_was_reported() {
-        // The `Keep` arm gates the ADR-011 marker on `> 0`: a clean build drops
+        // The caller gates the ADR-011 marker on `> 0`: a clean build drops
         // no diagnostic bodies, so a marker there would claim a loss that did
         // not happen.
         let result = ParseResult::Full(BuildResult::new(true, 0, 0, None, Vec::new()));
