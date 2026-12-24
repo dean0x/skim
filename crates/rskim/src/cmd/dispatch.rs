@@ -982,7 +982,7 @@ fn handler_visible_args<'a>(subcommand: &str, args: &'a [String]) -> &'a [String
 /// Which interception surface routed a command into the shared dispatch core.
 ///
 /// Skim intercepts sub-agent shell commands through two independent mechanisms
-/// (see CLAUDE.md §"Two interception surfaces"):
+/// (see CLAUDE.md, "Three ways that skim gets a command"):
 ///
 /// - **`Explicit`** — the user (or the rewrite hook) typed `skim <tool> …`
 ///   explicitly.  The rewrite engine's `try_rewrite()` transforms the raw

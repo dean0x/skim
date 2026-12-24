@@ -9,7 +9,7 @@
 //! Real-World Token Reduction table under Performance report the same run). The
 //! range is stated wide enough to contain it. The `70-80%` this header used to
 //! state EXCLUDES it, which made structure the one mode whose documented range
-//! did not admit its own benchmark; `CLAUDE.md` and `cmd/discover.rs` already
+//! did not admit its own benchmark; `docs/modes.md` and `cmd/discover.rs` already
 //! used the wider form.
 //!
 //! No CI gate defends the range either way: the only reduction-ratio assertions

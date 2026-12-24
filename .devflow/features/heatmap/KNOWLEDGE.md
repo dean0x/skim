@@ -121,7 +121,7 @@ Tests are in the "mixed" and "each single card error" groups of `tests/cli_heatm
 - `crates/rskim/src/cmd/heatmap/insights.rs`, `output.rs`, `types.rs`, `window.rs`, `args.rs`: insights, renderers, shared types, window rules, flags and help.
 - `crates/rskim/src/cmd/heatmap/map.rs`, `symbols.rs`: the `--map` renderer and the bounded symbol reads from HEAD.
 - `crates/rskim/tests/cli_heatmap.rs`: the end-to-end tests. Sections: noise and metrics, cards, mixed runs.
-- `docs/usage.md` (heatmap section), `README.md` (Codebase Heatmap), `CLAUDE.md` (the `heatmap` bullet): user and agent text. Keep the three in step with the code.
+- `docs/usage.md` (heatmap section), `README.md` (Codebase Heatmap): user text. Keep both in step with the code.
 
 ## Related
 

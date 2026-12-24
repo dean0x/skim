@@ -27,7 +27,7 @@ Maintainers and agents check each report with [docs/report-triage.md](docs/repor
 ### Suggesting Features
 
 Before suggesting a feature:
-1. Check if it aligns with project scope (see CLAUDE.md for design constraints)
+1. Check if it aligns with project scope (see "Scope" and "Rules for output" in CLAUDE.md)
 2. Search existing issues for similar requests
 3. Consider if it can be implemented as a separate tool
 

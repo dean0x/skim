@@ -16,7 +16,7 @@ updated: 2026-12-24
 - **KB-INV-2** `run_budget_applies` is token-only: it is true when `batch` and a token budget are set. It selects `RunBudget::Tokens` and gives the run stage the `--tokens` stderr lines. A default batch selects `RunBudget::Chars` instead. `process_files` resolves the budget once; `RunBudget` lives in `output/mod.rs`.
 - **KB-INV-3** Only the multi-file options set `batch`. Single-file and stdin reads keep the per-file cascade and its stderr lines. They never take the run stage.
 - **KB-INV-4** A fitting token run writes the same stdout as the stream writer. The goldens in `tests/fixtures/tokens_run_budget/` pin the bytes with headers. `RUN_SUM_STOP_FACTOR`, `MAX_CUT_ROUNDS` and `MAX_DROP_RETRIES` bound the extra work.
-- **KB-INV-5** Step-down follows the cascade order from the start mode, one mode for the whole run. The walk skips a rung only when that rung empties every body that pass 1 left non-empty.
+- **KB-INV-5** Step-down follows the cascade order from the start mode, one mode for the whole run. The walk skips a rung only when that rung empties every body that pass 1 left non-empty. When the walk steps down to signatures, it can serve types instead (`walk_rungs`; see `default-view-bound`). A typed `--mode=signatures` never changes to types.
 - **KB-INV-6** `write_run` writes the exact string whose joined count passed. No second assembly exists. `piece_prefix` builds the header bytes for the streaming writer and the run stage.
 - **KB-INV-7** A changed run prints exactly one run notice on stderr, and it replaces the aggregate notice. A run that fits prints the aggregate notice as before.
 - **KB-INV-8** The trailer is the last stdout line. Its numbers come from plan state, never from file text. In a multi-file run it is a `// ` comment line with the omitted count, the shown-of-total count and the `SKIM_PASSTHROUGH=1` hint. A caller of the planner supplies its own trailer form (see KB-INV-13).
@@ -113,7 +113,7 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 
 `is_glob_arg` gives an existing literal path priority, even if it contains glob characters. This rule also applies to the single-input and symbol routes. The glob path keeps its own pattern checks. A no-match glob suggests `--no-ignore` only if a second walk finds a match without ignore rules. That walk (`probe_no_ignore_hint` in `multi.rs`) stops at `MAX_PROBE_ENTRIES` (10,000). If the cap stops it before a match, the error says that the check stopped and suggests `--no-ignore`; a complete walk with no match prints no hint.
 
-`passthrough_paths` serves the resolved paths for a list, directory or glob. It reports each input error and continues. If at least one file succeeds, the exit code is 0. A non-empty set in which every file fails exits 1. An empty set exits 0; a glob with no matches still fails during path resolution. An output error stops the run. A closed stdout pipe exits 141 on Unix.
+`passthrough_paths` serves the resolved paths for a list, directory or glob. It reports each input error and continues. If at least one file succeeds, the exit code is 0. A non-empty set in which every file fails exits 1. An empty set exits 0; a glob with no matches, or a list that resolves to no file, exits 1 during path resolution. An output error stops the run. A closed stdout pipe exits 141 on Unix.
 
 ## Anti-Patterns
 
@@ -135,7 +135,7 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 
 ## Gotchas
 
-**KB-INV-1.** With `-n`, both budgets count the text after `process_file` adds numbers. A run cut counts hidden view lines, not hidden source lines. Number prefixes can prevent the cut from detecting a fence or heredoc.
+**KB-INV-1.** With `-n`, both budgets count the text after `process_file` adds numbers. A run cut counts hidden view lines, not hidden source lines. Number prefixes can prevent the cut from detecting a fence or heredoc. This rule is for multi-file runs. A single-file or stdin `--tokens` read counts its view and marker before it adds line numbers, so `-n` output can exceed N.
 
 **KB-INV-2, KB-INV-3.** `multi_options` in `main.rs` and its test twin are the only places that set `batch`. Add a new batch caller there, or the run stage will not start.
 
