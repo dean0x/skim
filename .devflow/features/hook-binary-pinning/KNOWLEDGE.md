@@ -93,7 +93,7 @@ Beside the hook, `skim init` writes a guidance block (a marked section of an ins
 
 **Standing decisions that shape this area, in words.** The hook install pins the installing binary's absolute path and build commit. The binary-path pin is advisory: doctor reports a mismatch, and it never blocks install or sets exit 1. Provenance drift is logged and diagnosed on demand, never injected into the agent's hook response. Hook responses never self-approve a rewritten call. In Claude auto permission mode the Pre hook rewrites only commands whose output skim must mask; compression for other commands happens after the run through the PostToolUse hook, never by rewriting the command. A rewrite is not the same command to a host permission matcher (it forms a parallel command namespace), so the force-raw signal uses a sidecar file and not an env-var prefix. An integrity check must not return an empty finding set when it fails to run. Guidance text never promises output correctness. It states the default single-input character bound and names `SKIM_PASSTHROUGH=1` as the raw file or stdin remedy. The `proxy` subcommand is compiled out of default builds, which never link async, TLS or HTTP code. Tests that shell out to init, uninstall, doctor or the hook must sandbox `$HOME` and every agent config-dir override.
 
-**Constraints**: Hard zero-stderr invariant in hook mode (#361 Bug 3). Hooks must never fail. Script must be shell-safe for paths with spaces and single quotes. Reinstall idempotence. Permissions seeding is TTY-gated with no bypass flag.
+**Constraints**: Hard zero-stderr invariant in hook mode (#361 Bug 3). Hooks must never fail. Script must be shell-safe for paths with spaces and single quotes. Reinstall idempotence. Install asks no questions. Only `--permissions` with a terminal on stdin can add allow entries.
 
 ## Core Business Rules
 
@@ -253,10 +253,9 @@ This caused four argv0-surface tests to fail while their hook-surface twins pass
 
 ### `resolve_skim_binary()` — Single Source of Truth for Binary Path
 
-`resolve_skim_binary()` in `init/helpers.rs` calls `current_exe()` then `canonicalize()`. Three sites that write or compare binary paths MUST all call this helper:
-1. `create_hook_script` — embeds path as `SKIM_HOOK_BINARY`
-2. `detect_state` — stores in `DetectedState.skim_binary`
-3. `maybe_install_wrappers` — passes as the wrapper symlink target
+`resolve_skim_binary()` in `init/helpers.rs` calls `current_exe()` then `canonicalize()`. Use this helper for the canonical path:
+1. `detect_state` stores the path in `DetectedState.skim_binary`. The script writer uses that path.
+2. `maybe_install_wrappers` uses the path as the wrapper link target.
 
 On macOS, `/tmp → /private/tmp`. On Homebrew installs, the binary sits behind a cellar symlink. CI always passes (no symlinks in the test binary path) — the failure is machine-dependent.
 
@@ -275,7 +274,7 @@ state.hook_installed && state.matches_request(dev_requested)   // hook_is_curren
 && guidance_current                                             // is_guidance_current: block_status, KB-INV-5
 && !permissions_blocked && !flags.force && integrity_verified
 ```
-`is_guidance_current` returns true for `--no-guidance` and for an agent with no file in the scope, and false when the path policy refuses the file (so the writer runs and prints the note). Wrappers are handled INSIDE the fast-path block (`maybe_install_wrappers` called before `print_already_up_to_date()`). A relative global guidance path is refused at the top of `run_install_single`, before `detect_state` and before any hook write.
+`is_guidance_current` returns true for `--no-guidance` and for an agent with no file in the scope, and false when the path policy refuses the file (so the writer runs and prints the note). The fast path returns the agent result. Wrapper install runs once after the agents, even when every agent is current. A relative global guidance path is refused at the top of `run_install_single`, before `detect_state` and before any hook write.
 
 ### Dev-Pinned Installs (`skim init --dev`)
 
@@ -345,7 +344,11 @@ The `proxy` subcommand is compiled out of default builds (default builds never l
 
 ### Permissions Seeding Subsystem
 
-`PermissionsProtocol` is a format-agnostic trait. Seeded list is always `READ_ONLY_SUBCOMMANDS ∩ wrapper_targets()` — exactly 8 tools. `confirm_grant()` is TTY-gated; `--yes` is uninstall-only and does NOT bypass it. Three tiers: `Seed`, `Mirror`, `Blanket`.
+`PermissionsProtocol` works with each agent's format. The seed list is `READ_ONLY_SUBCOMMANDS ∩ wrapper_targets()`.
+`resolve_permissions_consent` requires `--permissions` and a terminal on stdin. `--yes` does not bypass this check.
+Skim lists the entries before it writes them. It warns for the blanket tier and for Codex. Codex does not accept the blanket tier.
+The Claude Code record names only the entries skim adds and prior seed entries that still belong to skim.
+An uninstall also deletes a Claude Code or Codex record that matches nothing. If it stays, a later uninstall removes an entry that the user adds.
 
 ## Agent Guidance Files
 
@@ -359,7 +362,7 @@ The `proxy` subcommand is compiled out of default builds (default builds never l
 
 **Guidance-only agents (`targets.rs`).** The `TARGETS` table holds name, `root` (shows the agent is installed), rules `dir` and file `skim.md`, plus optional frontmatter (Kiro `inclusion: always`, Windsurf `trigger: always_on` under `.devin`). Paths come from the home folder only; no variable moves them. A target runs only for auto-detect `skim init` and `skim init --uninstall`: not under `--agent`, `--project` or `--no-guidance`. They run before the "no agents found" early returns, so a user with only one of them still gets the file. A failed write or removal prints a line, counts in `TargetsRun.failed`, and makes the exit code FAILURE; the next target still runs. A policy refusal is a note, not a failure.
 
-**Hookless uninstall.** When no hook registration or script exists for an agent in the scope, `uninstall_agent` goes to `uninstall_guidance_without_hook`: the same target policy and remover, and a shared file keeps its block (`KB-AP-7`). Without a block it prints "skim hook not found. Nothing to uninstall." A hook uninstall calls `remove_guidance` with the agents that still use the file; "still set up" is read from each agent's hook state, and a state that cannot be read counts as set up.
+**Hookless uninstall.** When no hook registration or script exists for an agent in the scope, `uninstall_agent` goes to `uninstall_guidance_without_hook`: the same target policy and remover, and a shared file keeps its block (`KB-AP-7`). It also checks for skim allow entries. Without a block or other work it prints "skim hook not found. Nothing to uninstall." A hook uninstall calls `remove_guidance` with the agents that still use the file; "still set up" is read from each agent's hook state, and a state that cannot be read counts as set up.
 
 **Doctor report (`KB-INV-8`).** `guidance_report` visits the global file of each agent, then each installed target, then the project file of each agent (when the current folder is readable). It keys files by the canonical path of the deepest existing ancestor, so two agents or two config folders that name one file give one fact with several readers. States: `Current`, `Stale`, `Changed`, `Broken`, `NotChecked(reason)` (leaves the project, not regular, too large, not UTF-8, unreadable, relative variable, relative home). The remedy names the scope and the first agent reader (`skim init --agent X`, or `--project --agent X` in the folder); a guidance-only reader has plain `skim init`.
 
@@ -373,15 +376,16 @@ detect_state()
   └─ DetectedState::hook_is_current() = version && pinned format && commit
   └─ DetectedState::pin_is_current() = canonical binary path matches (advisory)
         │
-        ├─ every fast-path condition true:
-        │    → maybe_install_wrappers (inside fast path, before early return)
-        │    → print "Already up to date", return
-        └─ any false → execute_install():
-                  create_hook_script()
-                  → atomic_write_executable() → write_hash_manifest (? propagated)
-                  → patch_settings() (backup_config_file, then atomic_write_settings, mode 0600)
-                  → [if --permissions] confirm_grant() → seed()
+        ├─ current: return the agent result without a hook or settings write
+        └─ execute_install():
+                  create_hook_script() → atomic_write_executable() → write_hash_manifest()
+                  → patch_settings() (copy and write only when the settings change)
+                  → [if --permissions with a terminal] list allow entries, then seed()
                   → [unless --no-guidance] inject_guidance() → inject_into()
+
+run_install(): after the agents, install wrappers only with --wrappers and print one result block
+run_uninstall(): list the work and ask once, then remove the files; --yes and --dry-run skip the question
+                 with --agent, the wrappers go only if that agent has skim parts, or if it gets no hook
 ```
 
 ## Anti-Patterns
@@ -416,7 +420,7 @@ detect_state()
 
 **Deriving doctor's verdict from the hook script text.** The hook bytes are exactly what a tamper modifies. Doctor must use `classify_script_integrity` (reads the SHA-256 manifest) and the `HookFacts.script_integrity` field.
 
-**Adding `--yes` bypass to `confirm_grant`.** The `--yes` flag is uninstall-only.
+**Letting `--yes` bypass the terminal check for allow entries.** The flag only skips the uninstall question.
 
 **Using `let _ = write_hash_manifest(...)`.** The manifest write must use `?`.
 
@@ -486,9 +490,10 @@ detect_state()
 - `crates/rskim/src/main.rs` — `wrapper_flag_zone` (empty) and `skim_flag_zone`; `plan_wrapper_path` / `demote_self_dirs` (wrapper-surface PATH order and the self-check; the scan stops at the first other executable `<tool>`), `enter_skim_level` (`SKIM_DEPTH`, `SKIM_WRAPPER_PARENT`, exit 126), `find_refusal_line` (the exact refusal line that the latch reads); `dispatch_for_wrapper` call site; `dispatch_explicit` call site; `stdout_should_serve_raw()` (`isatty(1)`, not `is_char_device()`); `force_raw_requested()`
 - `crates/rskim/src/cmd/integrity.rs` — `ScriptIntegrity`, `classify_script_integrity`, `verify_script_integrity`, `compute_file_hash`, `write_hash_manifest`, `same_file_contents`.
 - `crates/rskim/src/cmd/init/mod.rs` — `run()` init dispatch; `script_has_pinned_marker()`; `HookFacts`; `hook_facts()`
-- `crates/rskim/src/cmd/init/helpers.rs` — `resolve_skim_binary()` (single canonical path source); `confirm_grant()` (TTY-gated consent gate); `atomic_write_settings()` (via `safe_fs::write_atomic`, mode 0600); `backup_config_file()`, `config_backup_name()`; `guidance_content()`, `render_file()`
-- `crates/rskim/src/cmd/init/install.rs` — `run_install_single()` (fast path; wrappers inside fast path; relative-guidance-path check first); `run_install_auto_detect()` (guidance-only targets before the early returns); `execute_install()`; `is_guidance_current()`; `create_hook_script()`; `atomic_write_executable()` (atomic write with mode `0755`); `patch_settings()`; `maybe_install_wrappers()`
-- `crates/rskim/src/cmd/init/uninstall.rs` — `run_uninstall_auto_detect()` (targets first); `uninstall_agent()`; `uninstall_guidance_without_hook()` (hookless path); `agents_still_using_guidance()`, `counts_as_set_up()` (fail toward keeping)
+- `crates/rskim/src/cmd/init/helpers.rs` — `resolve_skim_binary()` (single canonical path source); `confirm_proceed()` (the uninstall question); `atomic_write_settings()` (via `safe_fs::write_atomic`, mode 0600); `backup_config_file()`, `config_backup_name()`; `guidance_content()`, `render_file()`
+- `crates/rskim/src/cmd/init/install.rs` — `run_install_single()` (fast path; relative guidance path check first); `run_install_auto_detect()` (guidance-only targets before the early returns); `execute_install()`; `is_guidance_current()`; `create_hook_script()`; `atomic_write_executable()` (atomic write with mode `0755`); `patch_settings()`; `maybe_install_wrappers()`
+- `crates/rskim/src/cmd/init/install_report.rs` — one result line per agent, undo command and optional flags.
+- `crates/rskim/src/cmd/init/uninstall.rs` — `run_uninstall()` (one list and one confirmation before changes); `uninstall_agent()`; `uninstall_guidance_without_hook()` (hookless path); `agents_still_using_guidance()`, `counts_as_set_up()` (fail toward keeping)
 - `crates/rskim/src/cmd/init/guidance.rs` — `GuidanceTarget`, `guidance_target()`, `TargetRefusal` (`Stop` / `Skip`); `inject_into()` (the one writer), `remove_from()` (the one remover), `read_instruction_text()`; `hooks_for_file()`, `agents_sharing_file()`, `kept_shared_note()`; `atomic_write_stripped()`; `MAX_INSTRUCTION_FILE_SIZE`
 - `crates/rskim/src/cmd/init/guidance_path.rs` — `GuidanceScope`, `resolve_guidance_path()`, `require_absolute_global()`, `check_global_target()`, `guidance_file_key()`; typed refusals `GlobalPathRefusal`, `PathRefusal`
 - `crates/rskim/src/cmd/init/guidance_block.rs` — `GuidanceFormat`, `block_status()` / `BlockStatus`, `Marker`, `find_skim_section()`, `splice()`, `strip_section()`, `skim_shaped()`; pure text

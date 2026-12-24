@@ -293,25 +293,15 @@ pub(super) enum UpdateOutcome {
     Replaced { changed: bool },
     /// The file is as it was.
     Left(LeftReason),
-    /// The file had no block, so one was appended. The caller prints the
-    /// install footer.
+    /// The file had no block, so skim added one.
     Appended,
 }
 
 impl UpdateOutcome {
-    /// The line that tells the user what happened to the file shown as
-    /// `shown`, or `None` when the caller prints the footer.
-    pub(super) fn message(&self, shown: &Path, version: &str) -> Option<String> {
+    /// A note for a file that needs the user's attention.
+    pub(super) fn message(&self, shown: &Path) -> Option<String> {
         let shown = display_path(shown);
         match self {
-            Self::AlreadyCurrent => Some(format!(
-                "  {} Guidance already current (v{version})",
-                check_mark(true)
-            )),
-            Self::Replaced { changed: false } => Some(format!(
-                "  {} Updated guidance in {shown} (-> v{version})",
-                check_mark(true)
-            )),
             Self::Replaced { changed: true } => Some(format!(
                 "  Note: Replaced changed guidance in {shown}; review the diff before a commit"
             )),
@@ -321,17 +311,17 @@ impl UpdateOutcome {
             Self::Left(LeftReason::NoMarkers) => Some(format!(
                 "  Note: {shown} holds no skim markers, so skim leaves it unchanged. Move it aside to let skim write it."
             )),
-            Self::Appended => None,
+            _ => None,
         }
     }
 
-    fn print(&self, shown: &Path, version: &str) {
-        match self.message(shown, version) {
-            Some(line) if matches!(self, Self::Left(LeftReason::BrokenMarkers)) => {
-                eprintln!("{line}");
+    fn print_note(&self, shown: &Path) {
+        if let Some(line) = self.message(shown) {
+            if matches!(self, Self::Left(LeftReason::BrokenMarkers)) {
+                let _ = crate::cmd::execution::write_line_to_stderr(&line);
+            } else {
+                println!("{line}");
             }
-            Some(line) => println!("{line}"),
-            None => {}
         }
     }
 }
@@ -375,66 +365,45 @@ pub(super) fn inject_guidance(
     agent: AgentKind,
     global: bool,
     env: &InstructionEnv,
-) -> anyhow::Result<()> {
-    let Some(target) = writable_target(agent, global, env)? else {
-        return Ok(()); // refused: the note is printed, the file is untouched
-    };
-    inject_into(&target, global)
+) -> anyhow::Result<Option<String>> {
+    let scope = GuidanceScope::for_flag(global)?;
+    match guidance_target(agent, &scope, env) {
+        Ok(Some(target)) => inject_into(&target),
+        Ok(None) if global => Ok(None),
+        Ok(None) => anyhow::bail!("No instruction file for {}", agent.display_name()),
+        Err(refusal) => refusal.report().map(|()| None),
+    }
 }
 
-/// Write the skim guidance section into the file of `target`.
-///
-/// This is the one writer of guidance files: the agents and the guidance-only
-/// targets both end here. Four modes:
-/// - **Create**: File doesn't exist → create with just the guidance section
-/// - **Append**: File exists but has no skim section → append to end
-/// - **Update**: File has a skim section that is not current → replace it
-/// - **Skip**: File has a skim section that is current → idempotent no-op
-///
-/// `global` only selects the closing hint: a project file is shared by commit.
-pub(super) fn inject_into(target: &GuidanceTarget, global: bool) -> anyhow::Result<()> {
+/// Write the skim block. Return the change for the install report.
+pub(super) fn inject_into(target: &GuidanceTarget) -> anyhow::Result<Option<String>> {
     let path = target.path.as_path();
-
     let version = env!("CARGO_PKG_VERSION");
+    let shown = display_path(&target.shown);
 
     if path.exists() {
-        let existing = match read_existing_safely(path)? {
-            Some(s) => s,
-            None => return Ok(()), // soft skip (too large or unreadable)
+        let Some(existing) = read_existing_safely(path)? else {
+            return Ok(None);
         };
-
         let outcome = update_existing_guidance(target, &existing, version)?;
-        outcome.print(&target.shown, version);
-        if outcome != UpdateOutcome::Appended {
-            return Ok(());
+        outcome.print_note(&target.shown);
+        match outcome {
+            UpdateOutcome::Replaced { .. } => {
+                return Ok(Some(format!("instructions updated in {shown}")));
+            }
+            UpdateOutcome::AlreadyCurrent | UpdateOutcome::Left(_) => return Ok(None),
+            UpdateOutcome::Appended => {}
         }
     } else {
-        // File doesn't exist — create.
         guidance_create(path, &target.render(version))?;
     }
 
-    // Legacy cleanup: remove skim markers from .cursorrules when writing skim.mdc.
-    // Use file_name() rather than contains() to avoid false positives on paths
-    // like /some/skim.mdc-backup/CLAUDE.md.
-    if path.file_name().is_some_and(|n| n == "skim.mdc") {
-        clean_legacy_cursorrules()?;
+    // Clean up skim's old Cursor block when the new rules file is added.
+    let mut change = format!("instructions added to {shown}");
+    if path.file_name().is_some_and(|n| n == "skim.mdc") && clean_legacy_cursorrules()? {
+        change.push_str("; removed legacy .cursorrules markers");
     }
-
-    println!(
-        "  {} Installed guidance in {}",
-        check_mark(true),
-        display_path(&target.shown)
-    );
-
-    // For project scope, remind user to commit
-    if !global {
-        println!(
-            "  Note: guidance added to {} — commit to share with your team.",
-            display_path(&target.shown)
-        );
-    }
-
-    Ok(())
+    Ok(Some(change))
 }
 
 /// The note for an agent that has no guidance file in the global scope (Cursor).
@@ -447,29 +416,6 @@ pub(super) fn no_global_file_note(agent: AgentKind) -> String {
         agent.display_name(),
         agent.cli_name()
     )
-}
-
-/// The target `inject_guidance` writes.
-///
-/// Returns `Ok(None)` after it printed a note when the path policy leaves the
-/// file alone, and when the agent has no global file (Cursor): the file of such
-/// an agent is a project file, and a global install never writes it. Returns an
-/// error when a global path is wrong.
-fn writable_target(
-    agent: AgentKind,
-    global: bool,
-    env: &InstructionEnv,
-) -> anyhow::Result<Option<GuidanceTarget>> {
-    let scope = GuidanceScope::for_flag(global)?;
-    match guidance_target(agent, &scope, env) {
-        Ok(Some(target)) => Ok(Some(target)),
-        Ok(None) if global => {
-            println!("{}", no_global_file_note(agent));
-            Ok(None)
-        }
-        Ok(None) => anyhow::bail!("No instruction file for {}", agent.display_name()),
-        Err(refusal) => refusal.report().map(|()| None),
-    }
 }
 
 /// Remove skim guidance section from the agent's main instruction file.
@@ -499,8 +445,8 @@ pub(super) fn remove_guidance(
 
     // The legacy `.cursorrules` file belongs to a project folder. A global
     // uninstall never reads or writes in the current folder.
-    if agent == AgentKind::Cursor && !global {
-        clean_legacy_cursorrules()?;
+    if agent == AgentKind::Cursor && !global && clean_legacy_cursorrules()? {
+        println!("  {} Cleaned legacy .cursorrules markers", check_mark(true));
     }
 
     Ok(())
@@ -594,35 +540,44 @@ pub(super) fn atomic_write_stripped(path: &Path, content: &str) -> anyhow::Resul
         .with_context(|| format!("could not write {}", display_path(path)))
 }
 
+/// Whether [`clean_legacy_cursorrules`] would change the file. Print nothing.
+pub(super) fn legacy_cursorrules_holds_block() -> bool {
+    GuidanceScope::for_flag(false).is_ok_and(|scope| {
+        resolve_guidance_path(Path::new(".cursorrules"), &scope).is_ok_and(|file| {
+            read_instruction_text(&file.path).is_ok_and(|text| strip_skim_section(&text).is_some())
+        })
+    })
+}
+
 /// Clean up skim markers from legacy `.cursorrules` during Cursor migration.
 ///
 /// Leaves the file in place (even if empty) since the user may have created it
 /// intentionally. Only removes the skim section markers.
-pub(super) fn clean_legacy_cursorrules() -> anyhow::Result<()> {
+pub(super) fn clean_legacy_cursorrules() -> anyhow::Result<bool> {
     // The file is in the project folder, so the project link rules apply.
     let scope = GuidanceScope::for_flag(false)?;
     let legacy = match resolve_guidance_path(Path::new(".cursorrules"), &scope) {
         Ok(resolved) => resolved,
         Err(refusal) => {
             println!("  Note: {refusal}");
-            return Ok(());
+            return Ok(false);
         }
     };
     if !legacy.path.exists() {
-        return Ok(());
+        return Ok(false);
     }
     // Route through read_existing_safely to apply the same bounded read
     // that protects all other instruction file reads.
     let content = match read_existing_safely(&legacy.path)? {
         Some(s) => s,
-        None => return Ok(()), // file too large or unreadable — skip silently
+        None => return Ok(false), // file too large or unreadable — skip silently
     };
     if let Some(cleaned) = strip_skim_section(&content) {
         // Leave the file in place even when cleaned is empty (user may own it).
         atomic_write_stripped(&legacy.path, &cleaned)?;
-        println!("  {} Cleaned legacy .cursorrules markers", check_mark(true));
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 // ============================================================================

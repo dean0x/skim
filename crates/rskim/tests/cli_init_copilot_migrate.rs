@@ -50,7 +50,7 @@ fn test_copilot_permissions_non_tty_writes_nothing() {
 /// After writing a corrupt sidecar, `skim init --agent copilot --uninstall --yes`
 /// must print a loud notice to stderr but still exit 0 (non-fatal).
 ///
-/// This exercises the non-fatal sidecar error path in `run_uninstall_for_agent`.
+/// This exercises the non-fatal sidecar error path in `remove_permissions`.
 ///
 /// Sandboxed: HOME is a TempDir so uninstall cannot touch real ~/.copilot,
 /// ~/.skim/bin, or any other home-directory artifact (avoids PF-009 / PF-015).

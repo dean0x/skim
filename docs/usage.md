@@ -27,6 +27,23 @@ Use an explicit `skim <tool>` command to request its output view.
 The before-run rule does not remove explicit commands or wrapper links.
 In Claude Code auto mode, a supported command can get an output view after it runs as typed.
 
+## Agent setup
+
+`skim init` sets up each agent it finds without a question.
+Use `--agent <name>` to select one agent. Use `--project` to set up the current project.
+Each agent gets one result line. It names changes, new files and copies of settings files.
+
+Install does not add allow entries or PATH wrappers by default.
+Use `--wrappers` to install wrappers. Use `--no-wrappers` to omit the hint.
+To add allow entries, type `skim init --permissions` at a terminal.
+Use `--permissions-tier` to select `seed` (default), `mirror`, or `blanket`.
+Skim lists the entries before it writes them. Codex requires `--agent codex` and does not accept `blanket`.
+Use `--no-permissions` to omit the hint. Project installs cannot add allow entries or wrappers.
+
+Use `skim init --uninstall` to remove skim from the agents and remove the user PATH wrappers.
+It lists the changes and asks once. Use `--yes` to skip that question.
+Use `--dry-run` with install or uninstall to see the changes without a write or a question.
+
 ## Arguments
 
 ### Input Types

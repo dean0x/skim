@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::flags::{DetectionEnv, InitFlags};
 use super::helpers::{
-    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
+    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, load_or_create_settings,
     resolve_real_settings_path,
 };
 use super::hook_scope::ProjectHookScope;
@@ -24,29 +24,51 @@ use crate::cmd::session::AgentKind;
 ///
 /// It runs for Crush and when no agent is named. It does not depend on a Crush
 /// folder in the home folder, because Crush can keep its configuration elsewhere.
-/// An uninstall asks first.
+/// The caller confirms the entire uninstall before it calls this function.
 pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) {
-    if flags.agent.is_some_and(|agent| agent != AgentKind::Crush) {
-        return;
-    }
-    let mut project_config = None;
-    for project in [true, false] {
-        let result = crush_config(project, env).and_then(|config| {
-            // The project folder can be the home folder.
-            if project_config.as_ref() == Some(&config) {
-                return Ok(());
-            }
-            remove_from_config(&config, flags)?;
-            project_config = Some(config);
-            Ok(())
-        });
-        if let Err(error) = result {
-            eprintln!(
+    for config in crush_configs(flags, env) {
+        if let Err(error) = config.and_then(|path| remove_from_config(&path, flags)) {
+            let _ = crate::cmd::execution::write_line_to_stderr(&format!(
                 "  Note: did not change the Crush configuration: {}",
                 first_line(&error)
-            );
+            ));
         }
     }
+}
+
+/// Use the same files in the uninstall list and the cleanup.
+fn crush_configs(flags: &InitFlags, env: &DetectionEnv) -> Vec<anyhow::Result<PathBuf>> {
+    if flags.agent.is_some_and(|agent| agent != AgentKind::Crush) {
+        return Vec::new();
+    }
+    let project = crush_config(true, env);
+    let global = crush_config(false, env);
+    if matches!((&project, &global), (Ok(a), Ok(b)) if a == b) {
+        vec![project]
+    } else {
+        vec![project, global]
+    }
+}
+
+pub(super) fn plan_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> Vec<String> {
+    crush_configs(flags, env)
+        .into_iter()
+        .filter_map(|config| match config {
+            Ok(path) => match load_or_create_settings(&path) {
+                Ok(mut settings) => remove_old_entry(&mut settings).then(|| {
+                    format!(
+                        "Crush: Remove the old skim hook entry from {}",
+                        display_path(&path)
+                    )
+                }),
+                Err(_) => Some(format!(
+                    "Crush: Check for an old skim hook entry in {}",
+                    display_path(&path)
+                )),
+            },
+            Err(_) => Some("Crush: Check for old skim hook entries".to_owned()),
+        })
+        .collect()
 }
 
 /// The configuration file of Crush that a write goes to.
@@ -73,16 +95,6 @@ fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<()> {
             display_path(config)
         );
         return Ok(());
-    }
-    if flags.uninstall && !flags.yes {
-        println!(
-            "    * Remove the old skim hook entry from {}",
-            display_path(config)
-        );
-        if !confirm_proceed()? {
-            println!("  Cancelled.");
-            return Ok(());
-        }
     }
     atomic_write_settings(&settings, config)?;
     println!(

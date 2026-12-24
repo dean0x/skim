@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `skim init` asks no questions and prints one line per agent. Use `--wrappers` to install PATH wrappers.
+  Use `--permissions` at a terminal to add allow entries. Skim leaves your existing allow entries in place.
+- `skim init --uninstall` lists the changes and asks once for the whole run. `--yes` and `--dry-run` ask nothing.
 - A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does.
   If the tool has text on stderr, that text shows as it is, also a warning. Before, skim printed one line, for example `eslint OK 0 issues`.
 - A failed run of `eslint`, `mypy`, `golangci-lint` 1, `biome` or `oxlint` has two text forms, and skim prints the shorter one.

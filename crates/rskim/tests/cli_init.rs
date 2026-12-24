@@ -163,7 +163,7 @@ fn test_init_creates_hook_script() {
         .args(["--yes"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Created").or(predicate::str::contains("Patched")));
+        .stdout(predicate::str::contains("Claude Code: hook added"));
 
     let hook_script = config.join("hooks/skim-rewrite.sh");
     assert!(hook_script.exists(), "Hook script should be created");
@@ -325,7 +325,7 @@ fn test_init_migrates_bare_command_format_to_pinned() {
         .args(["--yes"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Updated").or(predicate::str::contains("Created")));
+        .stdout(predicate::str::contains("Claude Code: hook updated"));
 
     // The script must now export SKIM_HOOK_BINARY (F6 pinned format).
     let content = fs::read_to_string(&hook_path).unwrap();
@@ -394,7 +394,10 @@ fn test_init_updates_stale_hook_version() {
         .args(["--yes"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Updated").or(predicate::str::contains("Created")));
+        .stdout(predicate::str::contains(concat!(
+            "hook updated 0.0.1 to ",
+            env!("CARGO_PKG_VERSION")
+        )));
 
     // Verify new version in script
     let content = fs::read_to_string(&hook_path).unwrap();
@@ -515,9 +518,12 @@ fn test_init_yes_flag() {
     let sandbox = Sandbox::new();
 
     // --yes should complete without stdin
-    sandbox.init().args(["--yes"]).assert().success().stdout(
-        predicate::str::contains("Done!").or(predicate::str::contains("Already up to date")),
-    );
+    sandbox
+        .init()
+        .args(["--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Claude Code: hook added"));
 }
 
 #[test]
@@ -544,9 +550,11 @@ fn test_init_non_tty_works_without_yes() {
     let sandbox = Sandbox::new();
 
     // Non-TTY install should succeed without --yes (non-interactive by default)
-    sandbox.init().assert().success().stdout(
-        predicate::str::contains("Done!").or(predicate::str::contains("Already up to date")),
-    );
+    sandbox
+        .init()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Claude Code: hook added"));
 }
 
 // ============================================================================
@@ -714,10 +722,19 @@ fn test_init_adds_the_post_tool_use_entry_to_a_pre_only_install() {
 
     let init = || sandbox.init().args(["--yes"]).assert().success();
     init()
-        .stdout(predicate::str::contains("PostToolUse"))
-        .stdout(predicate::str::contains("Already up to date").not());
+        .stdout(predicate::str::contains("Claude Code: changed"))
+        .stdout(predicate::str::contains(
+            "settings.json (copy: settings.json.bak)",
+        ));
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(
+        json["hooks"]["PostToolUse"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert!(is_skim_hook(&json["hooks"]["PostToolUse"][0]));
     init()
-        .stdout(predicate::str::contains("Already up to date"))
+        .stdout(predicate::str::contains("Claude Code: no change"))
         .stdout(predicate::str::contains("Other PostToolUse hooks").not());
 }
 
@@ -952,7 +969,7 @@ fn test_init_removes_the_old_search_block_when_the_install_is_current() {
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Already up to date"))
+        .stdout(predicate::str::contains("Claude Code: no change"))
         .stdout(predicate::str::contains("Old search git hooks removed"));
 
     assert_eq!(
@@ -1660,11 +1677,6 @@ fn test_init_warns_once_and_keeps_fifo_guidance() {
                 1,
                 "init must warn once per file per run: {stderr}"
             );
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !stdout.contains("Already up to date"),
-                "unreadable guidance must not pass the current-block gate: {stdout}"
-            );
         }
     }
 }
@@ -1803,8 +1815,8 @@ fn test_project_guidance_path_display_filters_install_messages() {
         env!("CARGO_PKG_VERSION")
     );
     for (text, dry_run, message) in [
-        ("user rules\n", false, "Installed guidance in"),
-        (STALE_GUIDANCE, false, "Updated guidance in"),
+        ("user rules\n", false, "instructions added to"),
+        (STALE_GUIDANCE, false, "instructions updated in"),
         (changed.as_str(), false, "Replaced changed guidance in"),
         ("<!-- skim-start v0.0.1 -->\n", false, "skim markers in"),
         ("user rules\n", true, "Would inject guidance into"),
@@ -1920,7 +1932,7 @@ fn test_global_guidance_path_display_filters_target_messages() {
     let file = link_guidance(&rules, "skim.md", STALE_GUIDANCE);
     for (flags, message) in [
         (vec!["--dry-run", "--yes"], "Would inject guidance into"),
-        (vec!["--yes"], "Updated guidance in"),
+        (vec!["--yes"], "instructions updated in"),
         (vec!["--dry-run", "--yes"], "is already current"),
         (
             vec!["--uninstall", "--dry-run"],
@@ -2310,8 +2322,10 @@ fn test_init_refreshes_each_stale_project_guidance_file_in_the_same_scope() {
 
         let stdout = project_init(&sandbox, &project, agent);
 
-        assert!(!stdout.contains("Already up to date"), "{agent}: {stdout}");
-        assert!(stdout.contains("Updated guidance in"), "{agent}: {stdout}");
+        assert!(
+            stdout.contains("instructions updated in"),
+            "{agent}: {stdout}"
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), current, "{agent}");
     }
 }
@@ -2338,7 +2352,7 @@ fn test_init_keeps_a_broken_block_warns_and_skips_the_fast_path() {
             .clone();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!stdout.contains("Already up to date"), "{stdout}");
+        assert!(stdout.contains("Claude Code: no change"), "{stdout}");
         assert!(
             stderr.contains("warning: skim markers in CLAUDE.md"),
             "{stderr}"
@@ -2359,7 +2373,6 @@ fn test_project_init_and_uninstall_refuse_an_outside_instruction_file_and_dry_ru
     let before = fs::read(&outside).unwrap();
 
     let stdout = project_init(&sandbox, &project, "claude-code");
-    assert!(!stdout.contains("Already up to date"), "{stdout}");
     assert!(
         stdout.contains("Note: CLAUDE.md leads outside this project folder"),
         "{stdout}"
@@ -2938,14 +2951,14 @@ fn test_project_claude_link_uses_the_shared_agents_file_and_stays_current_in_bot
 
     for agent in ["claude-code", "codex"] {
         let stdout = project_init(&sandbox, &project, agent);
-        assert!(stdout.contains("Already up to date"), "{agent}: {stdout}");
+        assert!(stdout.contains(": no change"), "{agent}: {stdout}");
         sandbox
             .init()
             .args(["--project", "--agent", agent, "--yes", "--dry-run"])
             .current_dir(&project)
             .assert()
             .success()
-            .stdout(predicate::str::contains("Already up to date"));
+            .stdout(predicate::str::contains("[dry-run] No change"));
         assert_eq!(snapshot_tree(&project), before, "{agent}");
     }
     assert_eq!(
@@ -2990,7 +3003,7 @@ fn test_project_cursor_keeps_an_outside_legacy_file_and_prints_its_refusal() {
 fn test_init_guidance_upgrade_updates_stale_version() {
     // Verifies that is_guidance_current returns false when the guidance section
     // contains a stale version marker, causing a re-run of init --yes to
-    // update guidance rather than print "Already up to date".
+    // update guidance rather than print "Claude Code: no change".
     let sandbox = Sandbox::new();
     let project_dir = sandbox.project_dir("proj");
 
@@ -3032,7 +3045,7 @@ fn test_init_guidance_upgrade_updates_stale_version() {
         "Stale marker should be present after manual overwrite"
     );
 
-    // Step 3: re-run init --yes — should NOT say "Already up to date"
+    // Step 3: re-run init --yes — should NOT say "Claude Code: no change"
     let output = sandbox
         .init()
         .args(["--project", "--yes"])
@@ -3045,8 +3058,8 @@ fn test_init_guidance_upgrade_updates_stale_version() {
     let stdout = String::from_utf8_lossy(&output);
 
     assert!(
-        !stdout.contains("Already up to date"),
-        "Should not say 'Already up to date' when guidance version is stale; got:\n{stdout}"
+        !stdout.contains("Claude Code: no change"),
+        "Should not say 'Claude Code: no change' when guidance version is stale; got:\n{stdout}"
     );
 
     // Step 4: verify the guidance was updated to the current version
@@ -3319,9 +3332,12 @@ fn test_init_rewrites_hook_on_stale_commit_same_version() {
         .args(["--yes"])
         .assert()
         .success()
-        // Must print "Updated" or "Created" — NOT "Skipped".
-        .stdout(predicate::str::contains("Updated").or(predicate::str::contains("Created")))
-        .stdout(predicate::str::contains("Skipped").not());
+        .stdout(predicate::str::contains(concat!(
+            "hook updated (new build of ",
+            env!("CARGO_PKG_VERSION"),
+            ")"
+        )))
+        .stdout(predicate::str::contains("Claude Code: no change").not());
 
     // Step 4: The rewritten script must now record the current (non-stale) commit.
     let updated_content = fs::read_to_string(&hook_path).unwrap();
@@ -3353,31 +3369,24 @@ fn test_init_skips_when_version_and_commit_are_current() {
         .assert()
         .success()
         // Must NOT rewrite the script.
-        .stdout(
-            predicate::str::contains("Already up to date").or(predicate::str::contains("Skipped")),
-        )
-        .stdout(predicate::str::contains("Updated").not());
+        .stdout(predicate::str::contains("Claude Code: no change"))
+        .stdout(predicate::str::contains("hook updated").not());
 }
 
 // ============================================================================
 // Fix 1: `init --wrappers` on a current install runs wrappers (C-3)
 // ============================================================================
 
-/// `skim init --wrappers` on a fully-current hook install must install wrappers
-/// even though the fast path fires (C-3 fix: `maybe_install_wrappers` now runs
-/// inside the fast path before `print_already_up_to_date`).
-///
-/// Previously `--wrappers` bypassed the fast path entirely; after C-3 the fast
-/// path IS hit and "Already up to date" IS printed, but wrappers ARE still
-/// installed because they run first inside the fast-path block.
+/// `skim init --wrappers` on a current hook install must install the wrappers.
+/// The agent takes the fast path, and the wrappers do not depend on it.
 #[test]
-fn test_init_wrappers_bypasses_fast_path() {
+fn test_init_wrappers_on_a_current_install() {
     let sandbox = Sandbox::new();
 
     // Step 1: Fresh install without wrappers — hook becomes current.
     sandbox.init().args(["--yes"]).assert().success();
 
-    // Step 2: Re-run with --wrappers — fast path fires AND wrappers are installed.
+    // Step 2: Run again with --wrappers. The hook stays, the wrappers are installed.
     let out = sandbox
         .init()
         .args(["--yes", "--wrappers"])
@@ -3386,11 +3395,9 @@ fn test_init_wrappers_bypasses_fast_path() {
 
     assert!(out.status.success(), "init --wrappers must succeed");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // After C-3: fast path fires (wrappers run inside it), so "Already up to date"
-    // IS printed at the end.
     assert!(
-        stdout.contains("Already up to date"),
-        "init --wrappers on a current install must print the fast-path message after installing wrappers, got:\n{stdout}"
+        stdout.contains("Claude Code: no change"),
+        "init --wrappers must leave a current hook as it is, got:\n{stdout}"
     );
     // The wrappers line must appear (created or already-correct).
     assert!(
@@ -3412,39 +3419,29 @@ fn test_init_wrappers_bypasses_fast_path() {
 fn test_init_force_bypasses_fast_path() {
     let sandbox = Sandbox::new();
 
-    // Step 1: Fresh install — hook becomes current.
-    sandbox
-        .init()
-        .args([
-            "--yes",
-            "--agent",
-            "claude-code",
-            "--no-guidance",
-            "--no-wrappers",
-        ])
+    let init = || sandbox.init();
+    init()
+        .args(["--agent", "claude-code", "--no-guidance"])
         .assert()
         .success();
+    let path = sandbox
+        .claude_config()
+        .join("hooks/skim-claude-code.sha256");
+    let original = fs::read_to_string(&path).unwrap();
+    let with_note = format!("{original}# test note\n");
+    fs::write(&path, &with_note).unwrap();
 
-    // Step 2: Re-run with --force — must NOT print "Already up to date".
-    let out = sandbox
-        .init()
-        .args([
-            "--yes",
-            "--agent",
-            "claude-code",
-            "--no-guidance",
-            "--no-wrappers",
-            "--force",
-        ])
-        .output()
-        .unwrap();
+    init()
+        .args(["--agent", "claude-code", "--no-guidance"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), with_note);
 
-    assert!(out.status.success(), "init --force must succeed");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !stdout.contains("Already up to date"),
-        "init --force must NOT hit the fast path on a current install, got:\n{stdout}"
-    );
+    init()
+        .args(["--agent", "claude-code", "--no-guidance", "--force"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
 }
 
 /// `skim init --force` on an install whose hook lacks `SKIM_HOOK_BINARY` (absent
@@ -3598,7 +3595,7 @@ fn test_init_repeat_wrappers_does_not_clobber_bak() {
 /// `Verified` for the wrong content.
 ///
 /// After this fix:
-/// - `skim init` prints "Repaired" and regenerates the script.
+/// - `skim init` prints "hook repaired" and regenerates the script.
 /// - The script content matches freshly generated content (not the tampered bytes).
 /// - `skim doctor` reports `Verified` (for the now-correct content).
 #[test]
@@ -3668,8 +3665,8 @@ fn test_init_repairs_tampered_hook_not_launders() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Repaired"),
-        "init must report 'Repaired' for a tampered script, got:\n{stdout}"
+        stdout.contains("hook repaired"),
+        "init must report 'hook repaired' for a tampered script, got:\n{stdout}"
     );
 
     // Step 4: The on-disk script must now match the known-good content —
@@ -3793,7 +3790,7 @@ fn test_init_without_dev_request_strips_a_dev_declaration() {
         "a plain `skim init` must rewrite the script back to strict, got:\n{stdout}"
     );
     assert!(
-        !stdout.contains("Skipped"),
+        stdout.contains("hook changed (dev-pinned -> pinned)"),
         "the mode mismatch must send the script down the write path, not the \
          skip-and-re-stamp path, got:\n{stdout}"
     );
@@ -3808,6 +3805,7 @@ fn test_init_without_dev_request_strips_a_dev_declaration() {
 fn test_init_without_a_declaration_still_takes_the_skip_path() {
     let sandbox = Sandbox::new();
     let script_path = install_then_declare(&sandbox, false);
+    let before = fs::read(&script_path).unwrap();
 
     let out = sandbox
         .skim()
@@ -3825,13 +3823,16 @@ fn test_init_without_a_declaration_still_takes_the_skip_path() {
 
     assert!(out.status.success(), "init must succeed, got:\n{stdout}");
     assert!(
-        stdout.contains("Skipped"),
+        stdout.contains("Claude Code: no change"),
         "a strict script with no manifest must be skipped and re-stamped, not \
          rewritten — otherwise the test above proves nothing, got:\n{stdout}"
     );
+    assert_eq!(fs::read(&script_path).unwrap(), before);
     assert!(
-        script_path.exists(),
-        "the script must survive the self-heal"
+        sandbox
+            .claude_config()
+            .join("hooks/skim-claude-code.sha256")
+            .is_file()
     );
 }
 
@@ -3867,7 +3868,7 @@ fn run_init(sandbox: &Sandbox, dev: bool) -> String {
 /// the script and would buy a self-asserted exemption (PF-016). Proven by the
 /// re-run below rather than by re-hashing here: a manifest that did not cover
 /// the marker classifies as `Tampered`, which takes the repair path and prints
-/// "Repaired" instead of skipping.
+/// "hook repaired" instead of skipping.
 #[test]
 fn test_init_dev_writes_a_manifest_covered_declaration() {
     let sandbox = Sandbox::new();
@@ -3886,13 +3887,13 @@ fn test_init_dev_writes_a_manifest_covered_declaration() {
 
     let second = run_init(&sandbox, true);
     assert!(
-        !second.contains("Repaired"),
+        !second.contains("hook repaired"),
         "the manifest must cover the declaration, or the re-run repairs a tamper:\n{second}"
     );
 }
 
 /// THE FAST-PATH MEASUREMENT. A repeat `skim init --dev` must reach
-/// "Already up to date", which requires EVERY fast-path term to hold —
+/// "Claude Code: no change", which requires EVERY fast-path term to hold —
 /// including `mode_matches` (the script declares what the command asked for) and
 /// `integrity_verified` (the manifest covers the declaration). A full reinstall
 /// here would rewrite the script, back up `settings.json`, and re-run guidance.
@@ -3903,7 +3904,7 @@ fn test_init_dev_twice_takes_the_already_up_to_date_fast_path() {
     let second = run_init(&sandbox, true);
 
     assert!(
-        second.contains("Already up to date"),
+        second.contains("Claude Code: no change"),
         "a repeat dev install must take the fast path:\n{second}"
     );
     assert!(
@@ -3937,7 +3938,7 @@ fn test_init_without_dev_reverts_and_reports_the_transition() {
     // leave something that reinstalls forever.
     let third = run_init(&sandbox, false);
     assert!(
-        third.contains("Already up to date"),
+        third.contains("Claude Code: no change"),
         "a reverted install must settle on the fast path:\n{third}"
     );
 }
@@ -4796,6 +4797,8 @@ const CURSORRULES_WITH_BLOCK: &str = "# User rules\n\n<!-- skim-start v1.0.0 -->
 /// The line that a global run with Cursor prints instead of writing a file.
 const CURSOR_GLOBAL_NOTE: &str = "Note: Cursor has no global guidance file. \
      In a repository, run `skim init --agent cursor --project` to add it.";
+const CURSOR_GLOBAL_REPORT: &str = "no global guidance file \
+     (in a repository, run `skim init --agent cursor --project`)";
 
 /// A global init with Cursor writes nothing in the current folder, leaves a
 /// `.cursorrules` file as it is, and prints the project command.
@@ -4813,10 +4816,15 @@ fn test_global_init_with_cursor_writes_nothing_in_the_cwd_and_prints_the_project
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains(CURSOR_GLOBAL_NOTE))
+        .stdout(predicate::str::contains(CURSOR_GLOBAL_REPORT))
         .stderr(predicate::str::contains("Using project scope").not());
 
     for extra in [None, Some("--dry-run")] {
+        let (no_change, note) = if extra.is_some() {
+            ("[dry-run] No change", CURSOR_GLOBAL_NOTE)
+        } else {
+            ("Cursor: no change", CURSOR_GLOBAL_REPORT)
+        };
         sandbox
             .init()
             .args(["--yes", "--agent", "cursor"])
@@ -4824,8 +4832,8 @@ fn test_global_init_with_cursor_writes_nothing_in_the_cwd_and_prints_the_project
             .current_dir(&project)
             .assert()
             .success()
-            .stdout(predicate::str::contains("Already up to date"))
-            .stdout(predicate::str::contains(CURSOR_GLOBAL_NOTE));
+            .stdout(predicate::str::contains(no_change))
+            .stdout(predicate::str::contains(note));
     }
     assert_eq!(snapshot_tree(&project), before);
 }
@@ -4876,7 +4884,7 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
         .assert()
         .success()
         .stdout(predicate::str::contains("skim hook has been uninstalled"))
-        .stdout(predicate::str::contains("Cleaned legacy").not());
+        .stdout(predicate::str::contains("Cleaned legacy .cursorrules markers").not());
 
     assert_eq!(snapshot_tree(&project), before);
 }
@@ -4899,7 +4907,9 @@ fn test_init_backs_up_cursor_hooks_json_to_hooks_json_bak() {
         .args(["--yes", "--agent", "cursor"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("hooks.json -> hooks.json.bak"));
+        .stdout(predicate::str::contains(
+            "hooks.json (copy: hooks.json.bak)",
+        ));
 
     assert_eq!(
         fs::read_to_string(cursor.join("hooks.json.bak")).unwrap(),
@@ -4925,7 +4935,7 @@ fn test_init_backs_up_gemini_settings_json_to_settings_json_bak() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "settings.json -> settings.json.bak",
+            "settings.json (copy: settings.json.bak)",
         ));
 
     assert_eq!(
@@ -5167,8 +5177,8 @@ fn test_init_writes_guidance_for_each_installed_guidance_only_agent() {
         .arg("--yes")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Kiro guidance setup"))
-        .stdout(predicate::str::contains("Windsurf guidance setup"));
+        .stdout(predicate::str::contains("Kiro: instructions added to"))
+        .stdout(predicate::str::contains("Windsurf: instructions added to"));
 
     assert_guidance_only_files_written(&sandbox);
 }
@@ -5198,7 +5208,7 @@ fn test_init_with_only_a_guidance_only_agent_writes_its_file_and_succeeds() {
         .arg("--yes")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Installed guidance in"));
+        .stdout(predicate::str::contains("instructions added to"));
 
     let text = fs::read_to_string(sandbox.home().join(".kiro/steering/skim.md")).unwrap();
     assert!(text.starts_with("---\ninclusion: always\n---\n\n<!-- skim-start v"));
@@ -5348,12 +5358,11 @@ fn test_init_twice_leaves_the_guidance_only_files_unchanged() {
     sandbox.init().arg("--yes").assert().success();
     let before = snapshot_tree(sandbox.home());
 
-    sandbox
-        .init()
-        .arg("--yes")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Guidance already current"));
+    let assert = sandbox.init().arg("--yes").assert().success();
+    let stdout = std::str::from_utf8(&assert.get_output().stdout).unwrap();
+    for (name, ..) in GUIDANCE_ONLY {
+        assert!(stdout.contains(&format!(" {name}: no change")), "{stdout}");
+    }
 
     assert_eq!(snapshot_tree(sandbox.home()), before);
 }
