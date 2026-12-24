@@ -863,7 +863,7 @@ fn check_causes(cases: &[FailedRun]) {
 /// The same for the build tools, the linters and the package tools.
 ///
 /// The files are recorded runs: tsc 6.0.3, rustc 1.96.0, ruff 0.15.6 and ESLint 10.17.0.
-/// golangci-lint, mypy and rubocop are written from the known form.
+/// golangci-lint, mypy, rubocop and the npm report are written from the known form.
 #[test]
 fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
     use Text::{File, Inline};
@@ -958,6 +958,17 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
             &[
                 "Definition for rule 'react-hooks/exhaustive-deps' was not found.",
                 "Inline configuration for rule \\\"curly\\\" is invalid",
+            ],
+        ),
+        (
+            "an npm package has two advisories",
+            &["npm", "audit"],
+            File("pkg/failed_run/npm_audit_two_advisories.json").read(),
+            &[
+                "npm audit critical: 1 high: 0 moderate: 0 low: 0 total: 1\n",
+                "GHSA-29mw-wpgm-hmr9 lodash: Regular Expression Denial of Service (ReDoS) in \
+                 lodash (moderate)\n",
+                "GHSA-jf85-cpcp-j695 lodash: Prototype Pollution in lodash (critical)\n",
             ],
         ),
     ]);
