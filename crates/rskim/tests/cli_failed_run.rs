@@ -1,51 +1,143 @@
-//! A tool that ends with a failure never looks like a success through skim.
+//! A tool that ends with a failure never looks like a success through skim, and
+//! skim shows each cause.
 //!
-//! Each parser gets a fake tool that fails (exit code 1, exit code 2, or a
-//! signal) with four kinds of output: none, a text that no parser knows, one half
-//! of a good report, and the full report of a GOOD run. The last one is the
-//! hardest: every count in it says "success", and only the exit code and one
-//! line on stderr say that the run failed.
+//! Each parser gets a fake tool that ends in many ways. Three groups:
+//!
+//! - A run that fails, and its report counts no failure: no output, a text that
+//!   no parser knows, one half of a good report, or the full report of a GOOD
+//!   run. The last one is the hardest: every count in it says "success", and only
+//!   the exit code and one line say that the run failed.
+//! - A run that fails, and its report counts a failure. A second cause stands
+//!   next to it, and both must show.
+//! - A run that ends with exit code 0. No text makes it a failure.
 #![cfg(unix)]
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use tempfile::TempDir;
 mod common;
 
-/// The line that names the cause. skim must show it.
+/// The line that names the cause. It has no word such as `error`, so a parser
+/// can not find it with a list of words.
 const CAUSE: &str = "cause-of-the-failure-4711";
 
-/// How the fake tool ends: a line of shell, and the exit code that skim must
-/// give (`None`: any code but 0).
-const ENDS: &[(&str, Option<i32>)] = &[
-    ("exit 1", Some(1)),
-    ("exit 2", Some(2)),
-    ("kill -9 $$", None),
-];
+/// A line on stderr that does not tell why the run failed.
+const WARNING: &str = "warning: old config key\n";
 
-/// A summary line of skim that reads as a success.
+/// The JSON of a tool that could not make its report.
+const ERROR_REPORT: &str =
+    "{\"error\":{\"code\":\"E1\",\"summary\":\"cause-of-the-failure-4711\",\"detail\":\"\"}}\n";
+
+/// A good report of at most this size can be shorter than its summary. Then skim
+/// shows the text of the tool.
+const SHORT_REPORT: usize = 30;
+
+/// A summary of skim that shows no failure. Each form is one full line, as skim
+/// writes it. A loose `ok` or `0 failed` does not match, because the text of a
+/// tool can hold these words.
 static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\bOK\b|0 issues|pass: \d+ fail: 0|added: \d+ removed|total: 0|outdated 0|0 flagged",
-    )
-    .unwrap()
+    one_line_of(&[
+        // Test runners: `pass: 5 fail: 0 skip: 1 1,234ms`
+        r"pass: \d+ fail: 0 skip: \d+(?: [\d,]+ms)?",
+        // Build tools: `OK warnings: 2 errors: 0 1,234ms`
+        r"OK warnings: \d+ errors: \d+(?: [\d,]+ms)?",
+        // Linters and formatters: `eslint OK 0 issues`, `ruff OK (3 files formatted)`
+        r"[\w-]+ OK (?:0 issues|\(\d+ files formatted\))",
+        // `npm install added: 1 removed: 0 changed: 0 warnings: 0`. This form has
+        // no place for a failure.
+        r"\w+ install added: \d+ removed: \d+ changed: \d+ warnings: \d+",
+        // `npm audit critical: 0 high: 0 moderate: 0 low: 0 total: 0`
+        r"\w+ audit critical: 0 high: 0 moderate: 0 low: 0 total: 0",
+        // `npm outdated 0 packages`
+        r"\w+ outdated 0 packages",
+        // `pip check 0 issues`
+        r"\w+ check 0 issues",
+        // `npm list 4 total 0 flagged`
+        r"\w+ list \d+ total 0 flagged",
+        // Infrastructure tools. These forms have no place for a failure.
+        // `docker build 6 steps (BuildKit)`, `docker ps 5 containers`
+        r"docker (?:build \d+ steps|ps \d+ containers).*",
+        // `terraform plan no changes`, `terraform apply +2 ~1 -0`
+        r"terraform (?:plan|apply) (?:no changes|\+\d+ ~\d+ -\d+)",
+        // `aws Buckets 3 items`, `gh list 3 items`, `kubectl get 5 Pods`
+        r"(?:aws|gh|kubectl) \w+ \d+ \w+",
+        // `curl response array with 3 elements`, `wget download 200 OK`
+        r"(?:curl response|wget download) .+",
+        // `skim eslint --json`: `{"tool":"eslint","errors":0,"warnings":0,"groups":[]}`,
+        // or the same object as the `result` of a view with `"tier":"degraded"`
+        r#"(?:\{"tier":"degraded",.*"result":)?\{"tool":"[\w-]+","errors":0,"warnings":0,"groups":\[\].*"#,
+        // `skim npm test --json`: `"pass: 3 fail: 0 skip: 0"`
+        r#"(?:\{"tier":"degraded",.*"result":)?"(?:pass: \d+ fail: 0 |[\w-]+ OK ).*"#,
+    ])
 });
 
-/// The words after `skim`, and the output of a good run.
-type Case = (&'static [&'static str], Good);
+/// A summary of skim that shows a failure, one full line too.
+static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    one_line_of(&[
+        // `pass: 4 fail: 1 skip: 0 1,234ms`
+        r"pass: \d+ fail: [1-9]\d* skip: \d+(?: [\d,]+ms)?",
+        // `FAILED warnings: 0 errors: 3`
+        r"FAILED warnings: \d+ errors: \d+(?: [\d,]+ms)?",
+        // `eslint 2 errors, 3 warnings`
+        r"[\w-]+ \d+ errors, \d+ warnings",
+        // `npm audit critical: 1 high: 1 moderate: 0 low: 0 total: 2`
+        r"\w+ audit critical: \d+ high: \d+ moderate: \d+ low: \d+ total: [1-9]\d*",
+        // `npm outdated 3 packages`
+        r"\w+ outdated [1-9]\d* packages",
+        // `npm list 4 total 1 flagged`
+        r"\w+ list \d+ total [1-9]\d* flagged",
+    ])
+});
 
-enum Good {
-    /// A file in `tests/fixtures/cmd`.
-    File(&'static str),
-    Text(&'static str),
+fn one_line_of(forms: &[&str]) -> Regex {
+    Regex::new(&format!("(?m)^(?:{})$", forms.join("|"))).unwrap()
 }
 
-impl Good {
-    fn text(&self) -> String {
+/// One fake tool: the words after `skim`, and what the tool prints.
+struct Row {
+    argv: &'static [&'static str],
+    /// The report of a good run.
+    good: Text,
+    /// The report of a run with failures, and a part of it that must show.
+    failing: Option<(Text, &'static str)>,
+    /// The exit code of a run with failures.
+    code: i32,
+    /// Whether skim parses a run that ends with `code`. If not, it forwards the
+    /// text of each failed run.
+    parsed: bool,
+    /// Whether the summary can show. If not, it is never shorter than the text of
+    /// the tool.
+    summary_shows: bool,
+    /// The npm script that starts the tool.
+    script: Option<&'static str>,
+    json: JsonFlag,
+}
+
+/// What `--json` after the command does.
+#[derive(Clone, Copy, PartialEq)]
+enum JsonFlag {
+    Unknown,
+    /// skim gives its own JSON view.
+    View,
+    /// The tool gives its report in JSON, and the reader asked for that report.
+    Tool,
+}
+
+/// A text that a tool prints.
+#[derive(Clone, Copy)]
+enum Text {
+    /// A file in `tests/fixtures/cmd`.
+    File(&'static str),
+    Inline(&'static str),
+}
+
+impl Text {
+    fn read(self) -> String {
         match self {
-            Self::Text(text) => (*text).to_string(),
+            Self::Inline(text) => text.to_string(),
             Self::File(name) => {
                 let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cmd");
                 std::fs::read_to_string(base.join(name)).unwrap()
@@ -54,33 +146,231 @@ impl Good {
     }
 }
 
-/// Run each case with each output and each end, and collect all faults.
-fn check(cases: &[Case]) {
-    let mut faults = Vec::new();
-    for (argv, good) in cases {
-        // One script for all runs of a tool: macOS checks each new program at
-        // its first start, and that takes longer than the run.
-        let dir = TempDir::new().unwrap();
-        let script = format!(
-            "#!/bin/sh\ncat '{dir}/fake.out'\ncat '{dir}/fake.err' >&2\n. '{dir}/fake.end'\n",
-            dir = dir.path().display(),
-        );
-        common::write_stub_script(dir.path(), argv[0], &script);
-        let good = good.text();
-        let half: String = good.chars().take(good.chars().count() / 2).collect();
-        let outputs = [
-            ("no output", "", ""),
-            ("unknown text", "some text\n", CAUSE),
-            ("half a report", half.as_str(), CAUSE),
-            ("good report", good.as_str(), CAUSE),
-        ];
-        for (kind, stdout, stderr) in outputs {
-            for (end, want) in ENDS {
-                if let Err(fault) = check_one(dir.path(), argv, [stdout, stderr, end], *want) {
-                    faults.push(format!("{} | {kind} | {end}: {fault}", argv.join(" ")));
-                }
+const fn row(argv: &'static [&'static str], good: Text) -> Row {
+    Row {
+        argv,
+        good,
+        failing: None,
+        code: 1,
+        parsed: true,
+        summary_shows: true,
+        script: None,
+        json: JsonFlag::Unknown,
+    }
+}
+
+impl Row {
+    const fn failing(mut self, report: Text, part: &'static str) -> Self {
+        self.failing = Some((report, part));
+        self
+    }
+
+    const fn code(mut self, code: i32) -> Self {
+        self.code = code;
+        self
+    }
+
+    const fn forwarded(mut self) -> Self {
+        self.parsed = false;
+        self
+    }
+
+    const fn summary_never_shows(mut self) -> Self {
+        self.summary_shows = false;
+        self
+    }
+
+    const fn script(mut self, script: &'static str) -> Self {
+        self.script = Some(script);
+        self
+    }
+
+    const fn json(mut self, json: JsonFlag) -> Self {
+        self.json = json;
+        self
+    }
+
+    fn name(&self) -> String {
+        match self.script {
+            Some(script) => format!("{} ({script})", self.argv.join(" ")),
+            None => self.argv.join(" "),
+        }
+    }
+}
+
+/// One run of a row.
+struct Cell<'a> {
+    kind: &'static str,
+    stdout: &'a str,
+    stderr: &'a str,
+    /// The exit code of the tool. `None`: a signal kills it.
+    code: Option<i32>,
+    /// A text that must show next to the cause.
+    also: Option<&'a str>,
+    /// Set `SKIM_DEBUG=1`.
+    debug: bool,
+    /// Add `--json` to the command.
+    json: bool,
+}
+
+impl<'a> Cell<'a> {
+    fn new(kind: &'static str, code: Option<i32>, stdout: &'a str, stderr: &'a str) -> Self {
+        Self {
+            kind,
+            stdout,
+            stderr,
+            code,
+            also: None,
+            debug: false,
+            json: false,
+        }
+    }
+
+    fn also(mut self, text: Option<&'a str>) -> Self {
+        self.also = text;
+        self
+    }
+
+    fn debug(mut self) -> Self {
+        self.debug = true;
+        self
+    }
+
+    fn json(mut self) -> Self {
+        self.json = true;
+        self
+    }
+
+    fn name(&self) -> String {
+        match self.code {
+            Some(code) => format!("{} | exit {code}", self.kind),
+            None => format!("{} | killed", self.kind),
+        }
+    }
+}
+
+/// What skim gave.
+struct Shown {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Shown {
+    fn matches(&self, form: &Regex) -> bool {
+        form.is_match(&self.stdout) || form.is_match(&self.stderr)
+    }
+
+    /// The start of both streams, in one line.
+    fn start(&self) -> String {
+        let text: String = format!("{}{}", self.stdout, self.stderr)
+            .chars()
+            .take(160)
+            .collect();
+        text.replace('\n', "\\n")
+    }
+
+    /// Why this is a wrong answer to `cell`, with the name of the cell.
+    fn fault(&self, cell: &Cell) -> Option<String> {
+        let why = self.wrong(cell)?;
+        Some(format!("{}: {why}", cell.name()))
+    }
+
+    fn wrong(&self, cell: &Cell) -> Option<String> {
+        let code_is_right = match cell.code {
+            Some(code) => self.code == Some(code),
+            None => self.code != Some(0),
+        };
+        if !code_is_right {
+            return Some(format!("exit code {:?}", self.code));
+        }
+        let both = format!("{}\n{}", self.stdout, self.stderr);
+        let mut wrong = Vec::new();
+        if cell.stdout.contains(CAUSE) || cell.stderr.contains(CAUSE) {
+            match both.matches(CAUSE).count() {
+                0 => wrong.push("hides the cause".to_string()),
+                1 => {}
+                count => wrong.push(format!("shows the cause {count} times")),
             }
         }
+        if let Some(part) = cell.also
+            && !both.contains(part)
+        {
+            let part: String = part.chars().take(30).collect();
+            wrong.push(format!("hides {part:?} of the report"));
+        }
+        if cell.code != Some(0) && self.matches(&SUCCESS) {
+            wrong.push("reads as a success".to_string());
+        }
+        (!wrong.is_empty()).then(|| format!("{}: {}", wrong.join(", "), self.start()))
+    }
+}
+
+/// The fake tools of one test. All runs of a tool use one script: macOS checks
+/// each new program at its first start, and that takes longer than the run.
+#[derive(Default)]
+struct Tools(BTreeMap<&'static str, TempDir>);
+
+impl Tools {
+    /// The folder with the tool of `row`, and with the npm script of the row.
+    fn folder(&mut self, row: &Row) -> PathBuf {
+        let tool = row.argv[0];
+        let dir = self.0.entry(tool).or_insert_with(|| {
+            let dir = TempDir::new().unwrap();
+            let script = format!(
+                "#!/bin/sh\ncat '{dir}/fake.out'\ncat '{dir}/fake.err' >&2\n. '{dir}/fake.end'\n",
+                dir = dir.path().display(),
+            );
+            common::write_stub_script(dir.path(), tool, &script);
+            dir
+        });
+        if let (Some(script), Some(name)) = (row.script, row.argv.last()) {
+            let package = serde_json::json!({ "scripts": { *name: script } });
+            std::fs::write(dir.path().join("package.json"), package.to_string()).unwrap();
+        }
+        dir.path().to_path_buf()
+    }
+}
+
+fn run(dir: &Path, row: &Row, cell: &Cell) -> Shown {
+    let end = match cell.code {
+        Some(code) => format!("exit {code}"),
+        None => "kill -9 $$".to_string(),
+    };
+    std::fs::write(dir.join("fake.out"), cell.stdout).unwrap();
+    std::fs::write(dir.join("fake.err"), cell.stderr).unwrap();
+    std::fs::write(dir.join("fake.end"), end).unwrap();
+
+    let mut cmd = common::skim_sandboxed_std(dir, &common::skim_bin());
+    cmd.args(row.argv)
+        .args(cell.json.then_some("--json"))
+        .envs(cell.debug.then_some(("SKIM_DEBUG", "1")))
+        .env("PATH", common::stub_path(dir))
+        // The token count of a debug build takes 20 times as long as the rest.
+        .env("SKIM_DISABLE_ANALYTICS", "1")
+        .current_dir(dir);
+    let output = common::run_bounded(cmd);
+    Shown {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// Run each row with each output, and collect all faults.
+fn check(rows: &[Row]) {
+    let mut tools = Tools::default();
+    let mut faults = Vec::new();
+    for row in rows {
+        let dir = tools.folder(row);
+        let mut found = faults_without_a_failing_report(&dir, row);
+        found.extend(faults_next_to_a_failing_report(&dir, row));
+        found.extend(faults_of_a_run_that_passes(&dir, row));
+        faults.extend(
+            found
+                .iter()
+                .map(|fault| format!("{} | {fault}", row.name())),
+        );
     }
     assert!(
         faults.is_empty(),
@@ -90,220 +380,468 @@ fn check(cases: &[Case]) {
     );
 }
 
-fn check_one(
-    dir: &Path,
-    argv: &[&str],
-    [stdout, stderr, end]: [&str; 3],
-    want: Option<i32>,
-) -> Result<(), String> {
-    std::fs::write(dir.join("fake.out"), stdout).unwrap();
-    std::fs::write(dir.join("fake.err"), stderr).unwrap();
-    std::fs::write(dir.join("fake.end"), end).unwrap();
+fn faults_of(dir: &Path, row: &Row, cells: &[Cell]) -> Vec<String> {
+    cells
+        .iter()
+        .filter_map(|cell| run(dir, row, cell).fault(cell))
+        .collect()
+}
 
-    let mut cmd = common::skim_sandboxed_std(dir, &common::skim_bin());
-    cmd.args(argv)
-        .env("PATH", common::stub_path(dir))
-        // The token count of a debug build takes 20 times as long as the rest.
-        .env("SKIM_DISABLE_ANALYTICS", "1")
-        .current_dir(dir);
-    let output = common::run_bounded(cmd);
-    let shown = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// A good JSON report with the cause in a field that no parser knows.
+fn with_cause_inside(good: &str) -> Option<String> {
+    let mut report: serde_json::Value = serde_json::from_str(good).ok()?;
+    match &mut report {
+        serde_json::Value::Object(fields) => {
+            fields.insert("error".to_string(), CAUSE.into());
+        }
+        serde_json::Value::Array(items) => items.push(serde_json::json!({ "error": CAUSE })),
+        _ => return None,
+    }
+    Some(report.to_string())
+}
 
-    let code = output.status.code();
-    let code_is_right = match want {
-        Some(want) => code == Some(want),
-        None => code != Some(0),
+/// The report counts no failure, or there is no report.
+fn faults_without_a_failing_report(dir: &Path, row: &Row) -> Vec<String> {
+    let good = row.good.read();
+    let half: String = good.chars().take(good.chars().count() / 2).collect();
+    let good_then_cause = format!("{good}\n{CAUSE}\n");
+    let code = Some(row.code);
+
+    let mut ends = vec![Some(1), Some(2), None];
+    if !ends.contains(&code) {
+        ends.push(code);
+    }
+    let mut cells = Vec::new();
+    for (kind, stdout, stderr) in [
+        ("no output", "", ""),
+        ("unknown text", "some text\n", CAUSE),
+        ("half a report", half.as_str(), CAUSE),
+        ("good report", good.as_str(), CAUSE),
+    ] {
+        cells.extend(ends.iter().map(|end| Cell::new(kind, *end, stdout, stderr)));
+    }
+    cells.extend([
+        Cell::new("cause on stdout", code, &good_then_cause, ""),
+        Cell::new("cause on stdout, warning", code, &good_then_cause, WARNING),
+        Cell::new("error report, warning", code, ERROR_REPORT, WARNING),
+    ]);
+    let cause_in_report = with_cause_inside(&good);
+    if let Some(report) = &cause_in_report {
+        cells.push(Cell::new(
+            "cause in a good report, warning",
+            code,
+            report,
+            WARNING,
+        ));
+    }
+    if row.json != JsonFlag::Unknown {
+        let report = (row.json == JsonFlag::Tool).then(|| good.trim());
+        cells.extend([
+            Cell::new("--json, good report", code, &good, CAUSE)
+                .also(report)
+                .json(),
+            Cell::new("--json, error report, warning", code, ERROR_REPORT, WARNING).json(),
+        ]);
+    }
+    let mut faults = faults_of(dir, row, &cells);
+
+    // With `SKIM_DEBUG=1`, skim names a run that it forwards without a parser.
+    let cell = Cell::new("good report, no cause", code, &good, "").debug();
+    let shown = run(dir, row, &cell);
+    faults.extend(shown.fault(&cell));
+    let forwarded = shown.stderr.contains("raw output (not compressed)");
+    if forwarded == row.parsed {
+        faults.push(format!(
+            "{}: parsed: {}, and the row says {}",
+            cell.name(),
+            !forwarded,
+            row.parsed
+        ));
+    }
+    faults
+}
+
+/// The report counts one or more failures, but not the second cause.
+fn faults_next_to_a_failing_report(dir: &Path, row: &Row) -> Vec<String> {
+    let Some((report, part)) = row.failing else {
+        return Vec::new();
     };
-    if !code_is_right {
-        return Err(format!("exit code {code:?}"));
+    let report = report.read();
+    assert!(report.contains(part), "{} has no `{part}`", row.name());
+    let report_then_cause = format!("{report}\n{CAUSE}\n");
+    let code = Some(row.code);
+    let mut cells = vec![
+        Cell::new("failing report, cause on stderr", code, &report, CAUSE).also(Some(part)),
+        Cell::new(
+            "failing report, cause on stdout",
+            code,
+            &report_then_cause,
+            "",
+        )
+        .also(Some(part)),
+    ];
+    if row.json != JsonFlag::Unknown {
+        cells.push(
+            Cell::new("--json, failing report", code, &report, CAUSE)
+                .also(Some(part))
+                .json(),
+        );
     }
-    if !shown.contains(stderr) {
-        return Err(format!("the cause is hidden: {}", short(&shown)));
-    }
-    if stderr.is_empty() && SUCCESS.is_match(&shown) {
-        return Err(format!("reads as a success: {}", short(&shown)));
-    }
-    Ok(())
+    faults_of(dir, row, &cells)
 }
 
-fn short(text: &str) -> String {
-    text.chars()
-        .take(160)
-        .collect::<String>()
-        .replace('\n', "\\n")
+/// Exit code 0 stays, whatever the text says. The same runs prove that the
+/// parser knows the reports of the row: skim gives its summary. A row without
+/// this proof can not find a fault.
+fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
+    let good = row.good.read();
+    let mut faults = Vec::new();
+    let mut pass = |kind, report: &str| {
+        let cell = Cell::new(kind, Some(0), report, "");
+        let shown = run(dir, row, &cell);
+        faults.extend(shown.fault(&cell));
+        shown
+    };
+    let passed = pass("good report", &good);
+    let counted = row
+        .failing
+        .map(|(report, _)| pass("failing report", &report.read()));
+
+    let known = if passed.code != Some(0) {
+        // This is a fault already, and it changes the text too.
+        true
+    } else if !row.summary_shows {
+        passed.stdout == good
+    } else if passed.matches(&SUCCESS) {
+        true
+    } else {
+        // The report is too short for a summary. The report with failures or the
+        // JSON view shows one.
+        let json_view = || run(dir, row, &Cell::new("", Some(0), &good, "").json());
+        good.trim().len() <= SHORT_REPORT
+            && (counted.is_some_and(|shown| shown.matches(&FAILURE))
+                || row.json == JsonFlag::View && json_view().matches(&SUCCESS))
+    };
+    if !known {
+        faults.push(format!(
+            "no summary after exit 0, so the parser does not know the report: {}",
+            passed.start()
+        ));
+    }
+    faults
 }
+
+/// The report of `go test -json` for two packages that pass.
+const GO_PASS: &str = r#"{"Action":"run","Package":"example.com/a","Test":"TestAdd"}
+{"Action":"pass","Package":"example.com/a","Test":"TestAdd","Elapsed":0.001}
+{"Action":"output","Package":"example.com/a","Output":"ok  \texample.com/a\t0.005s\n"}
+{"Action":"pass","Package":"example.com/a","Elapsed":0.005}
+{"Action":"run","Package":"example.com/b","Test":"TestSub"}
+{"Action":"pass","Package":"example.com/b","Test":"TestSub","Elapsed":0.001}
+{"Action":"output","Package":"example.com/b","Output":"ok  \texample.com/b\t0.005s\n"}
+{"Action":"pass","Package":"example.com/b","Elapsed":0.005}
+"#;
 
 #[test]
 fn a_failed_test_runner_never_looks_like_a_success() {
-    use Good::{File, Text};
+    use Text::{File, Inline};
+    let vitest_pass = File("test/vitest_pass.json");
+    let vitest_fail = File("test/vitest_fail.json");
     check(&[
-        (&["cargo", "test"], File("test/cargo_pass.json")),
-        (
+        row(&["cargo", "test"], File("test/cargo_pass.json"))
+            .failing(File("test/cargo_fail.json"), "test_b")
+            .code(101),
+        row(
             &["cargo", "nextest", "run"],
             File("test/cargo_nextest_pass.txt"),
+        )
+        .failing(File("test/cargo_nextest_fail.txt"), "test_b")
+        .code(101)
+        .forwarded(),
+        row(&["go", "test", "./..."], Inline(GO_PASS))
+            .failing(File("test/go_test_fail.json"), "expected 0, got 1"),
+        // A test that passes can print `FAIL`.
+        row(
+            &["go", "test", "-v", "./..."],
+            Inline(
+                "=== RUN   TestLog\nFAIL\n--- PASS: TestLog (0.00s)\n=== RUN   TestAdd\n\
+                 --- PASS: TestAdd (0.00s)\nPASS\nok  \texample.com/a\t0.105s\n",
+            ),
         ),
-        (&["go", "test", "./..."], File("test/go_test_pass.json")),
-        (&["pytest"], File("test/pytest_pass.txt")),
-        (&["vitest", "run"], File("test/vitest_pass.json")),
-        (&["jest"], File("test/vitest_pass.json")),
-        (&["playwright", "test"], File("test/playwright_pass.json")),
-        (&["cypress", "run"], File("test/cypress_pass.json")),
-        (&["dotnet", "test"], File("test/dotnet_pass.txt")),
-        (&["swift", "test"], File("test/swift_pass.txt")),
-        (&["npm", "test"], File("test/vitest_pass.json")),
-        (
-            &["npm", "run", "lint"],
-            Text("\n> a@1.0.0 lint\n> eslint .\n\n"),
+        row(&["pytest"], File("test/pytest_pass.txt"))
+            .failing(File("test/pytest_fail.txt"), "test_divide"),
+        row(&["vitest", "run"], vitest_pass).failing(vitest_fail, "math > divides"),
+        row(&["jest"], vitest_pass).failing(vitest_fail, "math > divides"),
+        row(&["playwright", "test"], File("test/playwright_pass.json"))
+            .failing(File("test/playwright_fail.json"), "should work"),
+        row(&["cypress", "run"], File("test/cypress_pass.json"))
+            .failing(File("test/cypress_fail.json"), "should login successfully"),
+        row(&["dotnet", "test"], File("test/dotnet_pass.txt")).failing(
+            File("test/dotnet_fail.txt"),
+            "Add_TwoPositiveNumbers_ReturnsSum",
         ),
+        row(&["swift", "test"], File("test/swift_pass.txt"))
+            .failing(File("test/swift_fail.txt"), "testFailingExample"),
+        row(&["npm", "test"], vitest_pass)
+            .failing(vitest_fail, "math > divides")
+            .script("vitest run")
+            .json(JsonFlag::View),
+        row(&["npm", "run", "unit"], vitest_pass)
+            .failing(vitest_fail, "math > divides")
+            .script("jest"),
     ]);
 }
 
 #[test]
 fn a_failed_build_never_looks_like_a_success() {
-    use Good::{File, Text};
+    use Text::{File, Inline};
+    let tsc_fail = Inline(
+        "src/index.ts(10,5): error TS2322: Type '{ name: string; age: string; }' is not \
+         assignable to type 'User'.\n  Types of property 'age' are incompatible.\n    \
+         Type 'string' is not assignable to type 'number'.\n\
+         src/utils.ts(3,1): error TS1005: ',' expected.\n",
+    );
     check(&[
-        (&["cargo", "build"], File("build/cargo_build_ok.json")),
-        (&["cargo", "check"], File("build/cargo_build_ok.json")),
-        (&["cargo", "clippy"], File("build/cargo_build_ok.json")),
-        (&["cargo", "clippy"], File("build/clippy_warnings.json")),
-        (&["cargo", "fmt", "--check"], Text("")),
-        (&["make"], File("build/make_success.txt")),
-        (&["make"], File("build/make_nothing.txt")),
-        (&["make"], File("build/make_warnings_only.txt")),
-        (&["tsc"], Text("")),
-        (
+        row(&["cargo", "build"], File("build/cargo_build_ok.json"))
+            .failing(File("build/cargo_build_fail.json"), "mismatched types")
+            .code(101),
+        row(&["cargo", "check"], File("build/cargo_build_ok.json"))
+            .failing(File("build/cargo_build_fail.json"), "mismatched types")
+            .code(101),
+        row(&["cargo", "clippy"], File("build/cargo_build_ok.json"))
+            .failing(File("build/clippy_fail.json"), "mismatched types")
+            .code(101),
+        row(&["cargo", "clippy"], File("build/clippy_warnings.json")).code(101),
+        row(&["cargo", "fmt", "--check"], Inline(""))
+            .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
+            .summary_never_shows(),
+        row(&["make"], File("build/make_success.txt"))
+            .failing(File("build/make_errors.txt"), "'foo' undeclared")
+            .code(2),
+        row(&["make"], File("build/make_nothing.txt")).code(2),
+        row(&["make"], File("build/make_warnings_only.txt")).code(2),
+        row(&["tsc"], Inline(""))
+            .failing(tsc_fail, "TS1005")
+            .code(2),
+        row(
             &["gradle", "build"],
-            Text("> Task :compileJava\n\nBUILD SUCCESSFUL in 2s\n3 actionable tasks: 3 executed\n"),
-        ),
-        (
-            &["mvn", "package"],
-            Text(
-                "[INFO] Scanning for projects...\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.2 s\n",
+            Inline("> Task :compileJava\n\nBUILD SUCCESSFUL in 2s\n3 actionable tasks: 3 executed\n"),
+        )
+        .failing(
+            Inline(
+                "> Task :compileJava FAILED\nsrc/main/java/App.java:10: error: cannot find symbol\n\
+                 1 error\n\nFAILURE: Build failed with an exception.\n\nBUILD FAILED in 2s\n",
             ),
+            "cannot find symbol",
         ),
+        row(
+            &["mvn", "package"],
+            Inline("[INFO] Scanning for projects...\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.2 s\n"),
+        )
+        .failing(
+            Inline(
+                "[INFO] Scanning for projects...\n[ERROR] COMPILATION ERROR : \n\
+                 [ERROR] /src/main/java/App.java:[10,5] cannot find symbol\n[INFO] BUILD FAILURE\n\
+                 [INFO] Total time:  1.2 s\n",
+            ),
+            "cannot find symbol",
+        ),
+        row(&["npm", "run", "build"], Inline(""))
+            .failing(tsc_fail, "TS1005")
+            .script("tsc --noEmit"),
     ]);
 }
 
 #[test]
 fn a_failed_linter_never_looks_like_a_success() {
-    use Good::{File, Text};
+    use Text::{File, Inline};
+    let biome_pass = Inline("{\"summary\":{},\"diagnostics\":[],\"command\":\"check\"}");
+    let biome_fail = File("lint/biome_check_fail.json");
+    let eslint_fail = File("lint/eslint_fail.json");
+    let oxlint_fail = File("lint/oxlint_fail.json");
+    let prettier_fail = File("lint/prettier_check_fail.txt");
     check(&[
-        (
-            &["biome", "check"],
-            Text("{\"summary\":{},\"diagnostics\":[],\"command\":\"check\"}"),
-        ),
-        (&["biome", "format"], File("lint/biome_format_pass.txt")),
-        (
+        row(&["biome", "check"], biome_pass)
+            .failing(biome_fail, "noDoubleEquals")
+            .json(JsonFlag::View),
+        row(&["biome", "format"], File("lint/biome_format_pass.txt"))
+            .failing(
+                File("lint/biome_format_fail.txt"),
+                "src/components/Header.tsx",
+            )
+            .json(JsonFlag::View),
+        row(
             &["black", "--check", "."],
             File("lint/black_check_pass.txt"),
-        ),
-        (&["dprint", "check"], Text("")),
-        (&["dprint", "fmt"], File("lint/dprint_fmt_output.txt")),
-        (&["eslint", "."], File("lint/eslint_pass.json")),
-        (&["gofmt", "-l", "."], Text("")),
-        (
+        )
+        .failing(File("lint/black_check_fail.txt"), "src/utils.py")
+        .json(JsonFlag::View),
+        row(&["dprint", "check"], Inline(""))
+            .failing(File("lint/dprint_check_fail.txt"), "src/utils.ts")
+            .json(JsonFlag::View),
+        row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt")).json(JsonFlag::View),
+        row(&["eslint", "."], File("lint/eslint_pass.json"))
+            .failing(eslint_fail, "no-explicit-any")
+            .json(JsonFlag::View),
+        row(&["gofmt", "-l", "."], Inline(""))
+            .failing(File("lint/gofmt_list_fail.txt"), "cmd/server.go")
+            .forwarded()
+            .json(JsonFlag::View),
+        row(
             &["golangci-lint", "run"],
-            Text("{\"Issues\":[],\"Report\":{}}"),
-        ),
-        (
-            &["mypy", "."],
-            Text("Success: no issues found in 1 source file\n"),
-        ),
-        (&["oxlint"], File("lint/oxlint_pass.json")),
-        (
+            Inline("{\"Issues\":[],\"Report\":{}}"),
+        )
+        .failing(File("lint/golangci_fail.json"), "errcheck")
+        .json(JsonFlag::View),
+        row(&["mypy", "."], Inline(""))
+            .failing(File("lint/mypy_fail.json"), "union-attr")
+            .json(JsonFlag::View),
+        row(&["oxlint"], File("lint/oxlint_pass.json"))
+            .failing(oxlint_fail, "eqeqeq")
+            .json(JsonFlag::View),
+        row(
             &["prettier", "--check", "."],
             File("lint/prettier_check_pass.txt"),
-        ),
-        (
+        )
+        .failing(prettier_fail, "src/utils/format.ts")
+        .json(JsonFlag::View),
+        row(
             &["prettier", "--write", "."],
             File("lint/prettier_write_output.txt"),
-        ),
-        (&["rubocop"], File("lint/rubocop_pass.json")),
-        (&["ruff", "check"], Text("[]")),
-        (&["ruff", "format"], File("lint/ruff_format_pass.txt")),
-        (&["rustfmt", "--check", "a.rs"], Text("")),
-        (&["swiftlint"], File("lint/swiftlint_pass.json")),
+        )
+        .json(JsonFlag::View),
+        row(&["rubocop"], File("lint/rubocop_pass.json"))
+            .failing(File("lint/rubocop_fail.json"), "Style/StringLiterals")
+            .json(JsonFlag::View),
+        row(&["ruff", "check"], Inline("[]"))
+            .failing(File("lint/ruff_fail.json"), "E501")
+            .json(JsonFlag::View),
+        row(&["ruff", "format"], File("lint/ruff_format_pass.txt"))
+            .failing(File("lint/ruff_format_check_fail.txt"), "src/utils.py")
+            .json(JsonFlag::View),
+        row(&["rustfmt", "--check", "a.rs"], Inline(""))
+            .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
+            .json(JsonFlag::View),
+        row(&["swiftlint"], File("lint/swiftlint_pass.json"))
+            .failing(File("lint/swiftlint_fail.json"), "force_cast")
+            .code(2)
+            .json(JsonFlag::View),
+        row(&["npm", "run", "lint"], File("lint/eslint_pass.json"))
+            .failing(eslint_fail, "no-explicit-any")
+            .script("eslint -f json ."),
+        row(&["npm", "run", "lint"], biome_pass)
+            .failing(biome_fail, "noDoubleEquals")
+            .script("biome check ."),
+        row(&["npm", "run", "lint"], File("lint/oxlint_pass.json"))
+            .failing(oxlint_fail, "eqeqeq")
+            .script("oxlint -f json"),
+        row(
+            &["npm", "run", "lint"],
+            File("lint/prettier_check_pass.txt"),
+        )
+        .failing(prettier_fail, "src/utils/format.ts")
+        .script("prettier --check ."),
     ]);
 }
 
 #[test]
 fn a_failed_package_tool_never_looks_like_a_success() {
-    use Good::{File, Text};
+    use Text::{File, Inline};
     check(&[
-        (&["cargo", "audit"], File("pkg/cargo_audit_clean.json")),
-        (&["npm", "install"], File("pkg/npm_install.json")),
-        (&["npm", "install"], File("pkg/npm_install_text.txt")),
-        (&["npm", "audit"], File("pkg/npm_audit_clean.json")),
-        (&["npm", "outdated"], Text("{}")),
-        (
+        row(&["cargo", "audit"], File("pkg/cargo_audit_clean.json"))
+            .failing(File("pkg/cargo_audit.json"), "RUSTSEC-2024-0001")
+            .json(JsonFlag::Tool),
+        row(&["npm", "install"], File("pkg/npm_install.json")).json(JsonFlag::Tool),
+        row(&["npm", "install"], File("pkg/npm_install_text.txt")),
+        row(&["npm", "audit"], File("pkg/npm_audit_clean.json"))
+            .failing(File("pkg/npm_audit.json"), "minimist")
+            .json(JsonFlag::Tool),
+        row(&["npm", "outdated"], Inline("{}"))
+            .failing(File("pkg/npm_outdated.json"), "typescript")
+            .json(JsonFlag::Tool),
+        row(
             &["npm", "ls"],
-            Text("{\"name\":\"a\",\"dependencies\":{\"b\":{\"version\":\"1.0.0\"}}}"),
-        ),
-        (&["pip", "install", "x"], File("pkg/pip_install.txt")),
-        (&["pip", "check"], File("pkg/pip_check_clean.txt")),
-        (&["pip", "list"], Text("[]")),
-        (&["pnpm", "install"], File("pkg/pnpm_install.txt")),
-        (
+            Inline("{\"name\":\"a\",\"dependencies\":{\"b\":{\"version\":\"1.0.0\"}}}"),
+        )
+        .failing(File("pkg/npm_ls.json"), "invalid: debug@4.3.4")
+        .json(JsonFlag::Tool),
+        row(&["pip", "install", "x"], File("pkg/pip_install.txt")),
+        row(&["pip", "check"], File("pkg/pip_check_clean.txt"))
+            .failing(File("pkg/pip_check_issues.txt"), "urllib3")
+            .summary_never_shows(),
+        row(&["pip", "list"], Inline("[]")).failing(File("pkg/pip_outdated.json"), "requests"),
+        row(&["pnpm", "install"], File("pkg/pnpm_install.txt")),
+        row(
             &["pnpm", "audit"],
-            Text(
+            Inline(
                 "{\"advisories\":{},\"metadata\":{\"vulnerabilities\":{\"critical\":0,\"high\":0,\"moderate\":0,\"low\":0}}}",
             ),
-        ),
-        (&["pnpm", "outdated"], Text("{}")),
-        (&["yarn", "install"], File("pkg/yarn_install.txt")),
-        (
+        )
+        .failing(File("pkg/pnpm_audit.json"), "minimist")
+        .json(JsonFlag::Tool),
+        row(&["pnpm", "outdated"], Inline("{}"))
+            .failing(File("pkg/pnpm_outdated.json"), "express")
+            .json(JsonFlag::Tool),
+        row(&["yarn", "install"], File("pkg/yarn_install.txt")),
+        row(
             &["yarn", "audit"],
-            Text("yarn audit v1.22.19\n0 vulnerabilities found - Packages audited: 10\n"),
-        ),
-        (
+            Inline("yarn audit v1.22.19\n0 vulnerabilities found - Packages audited: 10\nDone in 0.50s.\n"),
+        )
+        .failing(File("pkg/yarn_audit.ndjson"), "minimist"),
+        row(
             &["yarn", "outdated"],
-            Text("yarn outdated v1.22.19\nDone in 0.50s.\n"),
-        ),
+            Inline(
+                "{\"type\":\"table\",\"data\":{\"head\":[\"Package\",\"Current\",\"Wanted\",\"Latest\"],\"body\":[]}}\n",
+            ),
+        )
+        .failing(File("pkg/yarn_outdated.ndjson"), "typescript"),
     ]);
 }
 
 #[test]
 fn a_failed_infra_tool_never_looks_like_a_success() {
-    use Good::File;
+    use Text::File;
     check(&[
-        (
+        row(
             &["docker", "build", "."],
             File("infra/docker_build_buildkit.txt"),
-        ),
-        (&["docker", "ps"], File("infra/docker_ps.json")),
-        (
+        )
+        .forwarded(),
+        row(&["docker", "ps"], File("infra/docker_ps.json")).forwarded(),
+        row(
             &["terraform", "plan"],
             File("infra/terraform_plan_no_changes.txt"),
-        ),
-        (
+        )
+        .forwarded(),
+        row(
             &["terraform", "apply"],
             File("infra/terraform_apply_ndjson.json"),
-        ),
-        (&["aws", "s3", "ls"], File("infra/aws_s3_ls.json")),
-        (
+        )
+        .forwarded(),
+        row(&["aws", "s3", "ls"], File("infra/aws_s3_ls.json")).forwarded(),
+        row(
             &["curl", "http://127.0.0.1/"],
-            File("infra/curl_json_response.txt"),
-        ),
-        (
+            File("infra/curl_json_array.txt"),
+        )
+        .forwarded(),
+        row(
             &["wget", "http://127.0.0.1/"],
             File("infra/wget_download.txt"),
-        ),
-        (
+        )
+        .forwarded(),
+        row(
             &["kubectl", "get", "pods"],
             File("infra/kubectl_get_pods.json"),
-        ),
-        (&["gh", "pr", "list"], File("infra/gh_pr_list.json")),
+        )
+        .forwarded(),
+        row(&["gh", "pr", "list"], File("infra/gh_pr_list.json")).forwarded(),
     ]);
 }
 
 #[test]
 fn a_terraform_plan_with_changes_keeps_its_summary() {
     let dir = TempDir::new().unwrap();
-    let plan = Good::File("infra/terraform_plan_text.txt").text();
+    let plan = Text::File("infra/terraform_plan_text.txt").read();
     common::make_stub(dir.path(), "terraform", &plan, "", 2);
     let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
     cmd.args(["terraform", "plan", "-detailed-exitcode"])
@@ -340,7 +878,7 @@ fn run_fake(argv: &[&str], stdout: &str, stderr: &str, end: &str) -> (Option<i32
 /// All tests pass, but the run fails: the count of passed tests is not the answer.
 #[test]
 fn a_pytest_run_that_fails_without_a_failed_test_shows_its_own_text() {
-    let good = Good::File("test/pytest_pass.txt").text();
+    let good = Text::File("test/pytest_pass.txt").read();
     let limit = "FAIL Required test coverage of 90% not reached. Total coverage: 50.00%";
     let coverage = good.replace(
         "============================== 5 passed",
@@ -374,7 +912,7 @@ fn make_counts_the_failure_after_a_folder_that_is_up_to_date() {
     assert_eq!(code, Some(2));
     let shown = format!("{stdout}{stderr}");
     assert!(shown.contains("No rule to make target 'x.c'"), "{shown}");
-    assert!(!shown.contains("BUILD OK"), "{shown}");
+    assert!(!SUCCESS.is_match(&stdout), "{shown}");
 }
 
 #[test]
@@ -411,7 +949,7 @@ fn a_failed_cargo_build_shows_an_error_without_a_code_next_to_a_warning() {
     assert_eq!(code, Some(101));
     let shown = format!("{stdout}{stderr}");
     assert!(shown.contains(cause), "{shown}");
-    assert!(!shown.contains("BUILD OK"), "{shown}");
+    assert!(!SUCCESS.is_match(&stdout), "{shown}");
 }
 
 #[test]
@@ -423,7 +961,7 @@ fn a_failed_npm_script_shows_the_text_of_its_tool() {
         "{\"scripts\":{\"lint\":\"eslint -f json .\"}}",
     )
     .unwrap();
-    common::make_stub(dir.path(), "npm", "[]", &format!("{cause}\n"), 2);
+    common::make_stub(dir.path(), "npm", "[]", &format!("{cause}\n"), 1);
     let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
     cmd.args(["npm", "run", "lint"])
         .env("PATH", common::stub_path(dir.path()))
@@ -434,7 +972,7 @@ fn a_failed_npm_script_shows_the_text_of_its_tool() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(1));
     assert!(shown.contains(cause), "{shown}");
     assert!(!shown.contains("OK 0 issues"), "{shown}");
 }

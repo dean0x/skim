@@ -2356,6 +2356,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::canonical::BuildResult;
 
     /// Concrete fn-pointer type for [`emit_json_envelope`]; named here to keep
     /// the coercion in the signature-pin test readable and to satisfy the
@@ -2630,6 +2631,31 @@ mod tests {
         let line =
             should_synthesize_success(0, "   \n".trim().is_empty(), Some("mypy OK 0 issues"));
         assert_eq!(line, Some("mypy OK 0 issues"));
+    }
+
+    // ========================================================================
+    // raw_unless_failure_is_shown tests
+    // ========================================================================
+
+    fn build_without_errors() -> ParseResult<BuildResult> {
+        ParseResult::Full(BuildResult::new(true, 1, 0, None, vec![]))
+    }
+
+    #[test]
+    fn a_failed_child_with_a_summary_without_a_failure_gives_its_own_text() {
+        let result =
+            raw_unless_failure_is_shown(build_without_errors(), true, || "own text".to_string());
+        assert!(result.is_passthrough());
+        assert_eq!(result.content(), "own text");
+    }
+
+    #[test]
+    fn a_child_that_passed_keeps_its_summary() {
+        let result = raw_unless_failure_is_shown(build_without_errors(), false, || {
+            unreachable!("a run that passes needs no own text")
+        });
+        assert!(result.is_full());
+        assert_eq!(result.content(), "OK warnings: 1 errors: 0");
     }
 
     // ========================================================================
