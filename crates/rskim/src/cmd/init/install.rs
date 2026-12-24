@@ -343,18 +343,6 @@ fn resolve_permissions_consent(
         return Ok(false);
     }
 
-    // I-25: Copilot permissions seeding requires a git repository (the seed()
-    // implementation calls find_git_root_from_cwd() internally). Pre-check here,
-    // before any computation or prompt, so consent is never taken for an impossible
-    // seed and the install completes fully even outside a git repo.
-    if agent == AgentKind::CopilotCli && find_git_root_from_cwd().is_none() {
-        println!(
-            "  skim: Copilot permissions seeding skipped \u{2014} not inside a git repository; \
-             re-run `skim init --agent copilot --permissions` from your project root."
-        );
-        return Ok(false);
-    }
-
     // Blanket tier + Codex: hard error (Codex is unsandboxed; blanket is too broad).
     if agent == AgentKind::CodexCli && flags.permissions_tier == PermissionsTier::Blanket {
         anyhow::bail!(
@@ -443,13 +431,7 @@ fn write_permissions(state: &DetectedState, tier: PermissionsTier) -> anyhow::Re
         return Ok(());
     };
 
-    // Copilot CLI: permissions-config.json lives in hook_config_dir (~/.copilot),
-    // not in config_dir (~/.github). For all other agents, use config_dir.
-    let perm_dir: &std::path::Path = if agent == AgentKind::CopilotCli {
-        &state.hook_config_dir
-    } else {
-        &state.config_dir
-    };
+    let perm_dir = &state.config_dir;
 
     let outcome = match tier {
         PermissionsTier::Mirror if agent == AgentKind::ClaudeCode => {
@@ -585,13 +567,7 @@ fn run_install_single(
     }
     let state = detect_state(agent, flags.project, det_env)?;
 
-    // The directory where permissions sidecar and config live.
-    // Copilot CLI: hook_config_dir (~/.copilot). All others: config_dir.
-    let perm_dir: &std::path::Path = if agent == AgentKind::CopilotCli {
-        &state.hook_config_dir
-    } else {
-        &state.config_dir
-    };
+    let perm_dir = &state.config_dir;
 
     verify_agent_installed(&state, agent, flags)?;
     print_install_header(agent.display_name());
@@ -603,9 +579,6 @@ fn run_install_single(
         );
     }
     if !protocol_for_agent(agent).registers_hook() {
-        if agent == AgentKind::CopilotCli {
-            prune_retired_permissions(agent, perm_dir, flags.dry_run, state.project_scope.as_ref());
-        }
         return install_without_hook(flags, agent, &state.skim_version, &env);
     }
     print_detected_state(&state);
@@ -1646,12 +1619,6 @@ mod tests {
     #[test]
     fn claude_prunes_the_checked_permission_config() {
         check_prune_uses_checked_permission_config(AgentKind::ClaudeCode, "permissions");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn copilot_prunes_the_checked_permission_config() {
-        check_prune_uses_checked_permission_config(AgentKind::CopilotCli, "/project");
     }
 
     // ---- find_skim_section unit tests ----

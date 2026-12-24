@@ -4123,54 +4123,12 @@ fn test_every_invocation_in_this_file_is_sandboxed() {
     }
 }
 
-/// An installer test file that still contains unsandboxed invocations, with the
-/// exact number measured today.
-///
-/// An explicit, named list rather than a narrowed scan: a scan that quietly
-/// covers one file is how the escape survived in the first place. Each entry is
-/// pinned by [`test_sandbox_exclusions_still_measure_their_documented_count`],
-/// so it cannot outlive the invocations it excuses.
-struct SandboxExclusion {
-    /// File name directly under `crates/rskim/tests`.
-    file: &'static str,
-    /// The needle, spelled exactly as [`ESCAPING_NEEDLES`] assembles it.
-    needle: &'static str,
-    /// Occurrences measured today — a pin, not an upper bound.
-    count: usize,
-    /// What the invocations reach, and why they are not fixed here.
-    reason: &'static str,
-}
-
-const SANDBOX_EXCLUSIONS: &[SandboxExclusion] = &[SandboxExclusion {
-    file: "cli_init_copilot_migrate.rs",
-    needle: concat!("common::", "skim()"),
-    count: 3,
-    reason: "installs and uninstalls Copilot artifacts with only \
-             COPILOT_CONFIG_DIR redirected, so guidance files, wrapper \
-             symlinks and the cache outside that one directory are still \
-             the developer's own",
-}];
-
 /// Guard: every installer test file is sandboxed, not just this one.
 ///
 /// "Installer test file" is [`INSTALLER_TEST_PREFIXES`], which is `cli_init*`
 /// **and** `cli_integrity*` — the test keeps its historical name, but its scope
 /// is whatever that list says.
 ///
-/// The predecessor of this test scanned `include_str!("cli_init.rs")` — its own
-/// source — while its failure message universalised from it ("Build every
-/// invocation with `Sandbox::skim()`"). It was therefore structurally blind to
-/// its siblings, which is where the unsandboxed invocations actually were:
-/// eleven in `cli_init_permissions.rs` and three in
-/// `cli_init_copilot_migrate.rs`, every one an installer pointed at the
-/// developer's real `$HOME`. The eleven are closed — that file is now covered
-/// by this guard with no exclusion — and the three remain in
-/// [`SANDBOX_EXCLUSIONS`].
-///
-/// The scan that replaced it inherited a narrower blindness: it matched on the
-/// name `cli_init`, and `cli_integrity.rs` — an install/tamper/uninstall suite —
-/// is not named that. Its two unsandboxed invocations are closed and the prefix
-/// list now covers the file, again with no exclusion.
 #[test]
 fn test_every_init_test_file_is_sandboxed() {
     let tests_root = tests_root();
@@ -4199,12 +4157,6 @@ fn test_every_init_test_file_is_sandboxed() {
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 
         for (needle, why) in ESCAPING_NEEDLES.iter().copied() {
-            if SANDBOX_EXCLUSIONS
-                .iter()
-                .any(|e| e.file == name && e.needle == needle)
-            {
-                continue; // pinned by the self-retiring guard below
-            }
             let found = body.matches(needle).count();
             assert_eq!(
                 found, 0,
@@ -4217,10 +4169,8 @@ fn test_every_init_test_file_is_sandboxed() {
         }
     }
 
-    // The cwd axis is closed for all of them at once in the shared builder —
-    // including the files excluded above, which is why the exclusions are about
-    // `$HOME` and not about the repository. Assembled from fragments so this
-    // assertion cannot be satisfied by its own text.
+    // Spell the working-folder check in parts so its own text cannot satisfy it.
+
     let shared_path = tests_root.join("common/mod.rs");
     let shared = fs::read_to_string(&shared_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", shared_path.display()));
@@ -4232,39 +4182,6 @@ fn test_every_init_test_file_is_sandboxed() {
          cargo cwd and writes post-commit, post-merge and post-checkout hooks \
          into the skim clone the test binary was built from."
     );
-}
-
-/// Guard: each [`SANDBOX_EXCLUSIONS`] entry still measures exactly its count.
-///
-/// This is what makes the list self-retiring. Sandbox one more invocation and
-/// this test goes red naming the entry to update; sandbox the last one and the
-/// entry must be deleted, at which point
-/// [`test_every_init_test_file_is_sandboxed`] covers the file with no further
-/// edit. The pin also makes a typo impossible to ignore: a misspelled needle
-/// measures zero and fails here, rather than silently excluding nothing.
-#[test]
-fn test_sandbox_exclusions_still_measure_their_documented_count() {
-    let tests_root = tests_root();
-    for excl in SANDBOX_EXCLUSIONS {
-        let (file, needle, count, reason) = (excl.file, excl.needle, excl.count, excl.reason);
-        assert!(
-            ESCAPING_NEEDLES.iter().any(|(n, _)| *n == needle),
-            "the exclusion for {file} names `{needle}`, which is not one of the \
-             needles test_every_init_test_file_is_sandboxed checks — the entry \
-             excludes nothing"
-        );
-        let path = tests_root.join(file);
-        let body = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-        let found = body.matches(needle).count();
-        assert_eq!(
-            found, count,
-            "{file} now contains `{needle}` {found}×, not the {count} pinned in \
-             SANDBOX_EXCLUSIONS ({reason}). If you sandboxed some of them, \
-             update the count; if you sandboxed all of them, DELETE this entry \
-             — test_every_init_test_file_is_sandboxed then covers the file."
-        );
-    }
 }
 
 /// `crates/rskim/tests` — the directory the file-scanning guards walk.
@@ -4284,10 +4201,7 @@ fn tests_root() -> std::path::PathBuf {
 ///
 /// A prefix is still the right shape for the entries themselves: a new
 /// `cli_init_*.rs` or `cli_integrity_*.rs` file is covered the moment it is
-/// added, which is the failure mode these guards exist to prevent. Widening this
-/// list — rather than adding a [`SANDBOX_EXCLUSIONS`] entry — is also the rule
-/// for the next file found outside it: an exclusion records a hole, a prefix
-/// closes one.
+/// added.
 const INSTALLER_TEST_PREFIXES: &[&str] = &["cli_init", "cli_integrity"];
 
 /// The installer integration test files, via the bounded walk.

@@ -313,12 +313,7 @@ fn uninstall_agent(
     let _ = crate::cmd::integrity::remove_hash_manifest(&hook_config_dir, agent.cli_name());
 
     // Remove permissions sidecar and seeded entries (non-fatal).
-    // Copilot CLI permissions live in hook_config_dir; all others in config_dir.
-    let perm_dir: &std::path::Path = if agent == AgentKind::CopilotCli {
-        &hook_config_dir
-    } else {
-        &config_dir
-    };
+    let perm_dir = &config_dir;
     if agent == AgentKind::GeminiCli {
         remove_old_policy(&config_dir, flags.dry_run);
     }

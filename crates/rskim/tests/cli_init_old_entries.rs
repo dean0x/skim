@@ -254,17 +254,17 @@ fn copilot_script_stays_at_init_and_goes_at_uninstall() {
 
 #[test]
 fn uninstall_keeps_a_script_named_by_a_user_hook() {
-    let setup = Setup::new();
-    let script = "proj/.github/hooks/skim-rewrite.sh";
-    setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
-    setup.write(
-        "proj/.github/hooks/user.json",
-        r#"{"version":1,"hooks":{"postToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#,
-    );
-    setup
-        .init(&["--uninstall", "--project", "--yes", "--agent", "copilot"])
-        .success();
-    assert!(setup.path(script).exists());
+    for file in ["proj/.github/hooks/user.json", ".copilot/hooks/user.json"] {
+        let setup = Setup::new();
+        let script = "proj/.github/hooks/skim-rewrite.sh";
+        setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+        let other = json!({"version":1,"hooks":{"postToolUse":[{"bash":setup.path(script)}]}});
+        setup.write(file, &other.to_string());
+        setup
+            .init(&["--uninstall", "--project", "--yes", "--agent", "copilot"])
+            .success();
+        assert!(setup.path(script).exists(), "{file} still names the script");
+    }
 }
 
 const CRUSH_FILES: [&str; 2] = ["proj/.crush/crush.json", ".crush/crush.json"];

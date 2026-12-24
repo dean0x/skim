@@ -47,7 +47,7 @@ pub(crate) mod sidecar;
 
 pub(crate) mod claude;
 mod codex;
-mod copilot;
+pub(crate) mod copilot;
 mod gemini;
 
 pub(crate) use gemini::{GEMINI_POLICY, remove_old_gemini_policy};
@@ -240,7 +240,7 @@ pub(crate) trait PermissionsProtocol {
 /// | ClaudeCode | `Some`   | Writes to `settings.json` `permissions.allow` array.            |
 /// | GeminiCli  | `None`   | skim writes no Gemini policy (see [`gemini`]).                  |
 /// | CodexCli   | `Some`   | Owns `rules/skim.rules` (Starlark prefix-rule lines).           |
-/// | CopilotCli | `Some`   | Writes per-project permissions-config.json keyed by git root.   |
+/// | CopilotCli | `None`   | skim removes old entries and writes no new ones.                 |
 /// | Cursor     | `None`   | **Permanent**: IDE-only — its CLI has no rewrite-capable hook.  |
 /// | Crush      | `None`   | **Permanent**: no permissions surface — no config file to write.|
 pub(crate) fn permissions_protocol_for_agent(
@@ -256,9 +256,7 @@ pub(crate) fn permissions_protocol_for_agent(
         AgentKind::Cursor => None,
         // Permanent None: Crush has no permissions surface — no config file to write.
         AgentKind::Crush => None,
-        // Copilot writer: per-project permissions-config.json keyed by git root.
-        // Schema validated in principle, pending deferred Copilot CLI e2e.
-        AgentKind::CopilotCli => Some(Box::new(copilot::CopilotPermissions)),
+        AgentKind::CopilotCli => None,
     }
 }
 
@@ -430,11 +428,10 @@ mod tests {
     }
 
     #[test]
-    fn test_factory_copilot_returns_some() {
-        // Copilot CLI has a permanent permissions writer (per-project permissions-config.json).
+    fn test_factory_copilot_returns_none() {
         assert!(
-            permissions_protocol_for_agent(AgentKind::CopilotCli).is_some(),
-            "Copilot must return Some from permissions factory (per-project writer)"
+            permissions_protocol_for_agent(AgentKind::CopilotCli).is_none(),
+            "skim writes no Copilot permissions"
         );
     }
 
@@ -493,11 +490,7 @@ mod tests {
     /// bound the arguments.
     #[test]
     fn test_no_agent_seeds_rg_or_tree() {
-        for &agent in &[
-            AgentKind::ClaudeCode,
-            AgentKind::CodexCli,
-            AgentKind::CopilotCli,
-        ] {
+        for &agent in &[AgentKind::ClaudeCode, AgentKind::CodexCli] {
             let p = permissions_protocol_for_agent(agent).unwrap();
             let entries = seeded_entries(p.as_ref());
             for tool in ["rg", "tree"] {
@@ -533,11 +526,7 @@ mod tests {
 
     #[test]
     fn test_seeded_entries_are_sorted() {
-        for &agent in &[
-            AgentKind::ClaudeCode,
-            AgentKind::CodexCli,
-            AgentKind::CopilotCli,
-        ] {
+        for &agent in &[AgentKind::ClaudeCode, AgentKind::CodexCli] {
             let p = permissions_protocol_for_agent(agent).unwrap();
             let entries = seeded_entries(p.as_ref());
             let mut sorted = entries.clone();

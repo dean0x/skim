@@ -111,15 +111,10 @@ fn test_permissions_non_tty_writes_nothing_claude() {
     }
 }
 
-/// Non-TTY refusal applies for Copilot CLI too.
 #[test]
-fn test_permissions_non_tty_writes_nothing_copilot() {
+fn test_permissions_request_says_skim_writes_nothing_for_copilot() {
     let home = TempDir::new().unwrap();
     let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
-    // Run from a git project (inside the sandbox) so the I-25 git-root
-    // pre-check passes and the invocation actually reaches the consent gate
-    // this test is about. From the bare sandbox home it would return earlier,
-    // and the assertion below would hold for the wrong reason.
     let project = git_project_dir(&home);
 
     common::skim_sandboxed(home.path())
@@ -132,7 +127,10 @@ fn test_permissions_non_tty_writes_nothing_copilot() {
         ])
         .current_dir(&project)
         .assert()
-        .success();
+        .success()
+        .stdout(predicates::str::contains(
+            "skim writes no permissions for Copilot CLI",
+        ));
 
     assert!(
         !cfg.join("skim-permissions.json").exists(),
@@ -142,6 +140,51 @@ fn test_permissions_non_tty_writes_nothing_copilot() {
         !cfg.join("permissions-config.json").exists(),
         "permissions-config.json must NOT be written for Copilot on non-TTY"
     );
+}
+
+#[test]
+fn init_and_uninstall_remove_recorded_copilot_entries_from_all_projects() {
+    use serde_json::json;
+    const OWNED: &str = "Bash(skim df:*)";
+    const USER: &str = "Bash(skim wc:*)";
+    for uninstall in [false, true] {
+        let home = TempDir::new().unwrap();
+        let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+        let file = cfg.join("permissions-config.json");
+        let record = cfg.join("skim-permissions.json");
+        let original = json!({
+            "/first": {"allow": [OWNED, USER], "deny": ["Bash(other:*)"]},
+            "/second": {"allow": [OWNED]},
+            "/third": {"allow": [USER]}
+        })
+        .to_string();
+        std::fs::write(&file, &original).unwrap();
+        write_older_seed_sidecar(&cfg, &[OWNED]);
+        let init = |dry_run: bool| {
+            let mut cmd = common::skim_sandboxed(home.path());
+            cmd.args(["init", "--agent", "claude", "--yes", "--no-wrappers"]);
+            cmd.args(uninstall.then_some("--uninstall"));
+            cmd.args(dry_run.then_some("--dry-run"));
+            cmd.assert().success()
+        };
+        agent_config_dir(&home, "CLAUDE_CONFIG_DIR");
+        init(true).stdout(predicates::str::contains("Would remove entries"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        assert!(record.is_file());
+
+        init(false);
+        let remaining: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            remaining,
+            json!({
+                "/first": {"allow": [USER], "deny": ["Bash(other:*)"]},
+                "/second": {"allow": []},
+                "/third": {"allow": [USER]}
+            })
+        );
+        assert!(!record.exists());
+    }
 }
 
 // ============================================================================
@@ -453,61 +496,6 @@ fn test_permissions_mirror_empty_proposals_no_prompt_no_write() {
     assert!(
         stdout.contains("No existing allow-list entries eligible to mirror"),
         "must print 'nothing to seed' notice, got:\n{stdout}"
-    );
-}
-
-// ============================================================================
-// Copilot non-git directory: permissions skip with loud notice (I-25)
-// ============================================================================
-
-/// `skim init --agent copilot --permissions --no-guidance` from a non-git CWD:
-/// must exit 0 (install completes fully), print a skip notice, and write no sidecar.
-///
-/// Pins I-25: the git-root pre-check fires before `confirm_grant` so consent
-/// is never taken for an impossible seed and no partial install state is left
-/// (the hook + settings registration still complete).
-#[test]
-fn test_permissions_copilot_non_git_skip() {
-    let home = TempDir::new().unwrap();
-    let copilot_cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
-    let non_git_dir = TempDir::new().unwrap(); // not inside any git repository
-
-    let out = common::skim_sandboxed(home.path())
-        .args([
-            "init",
-            "--agent",
-            "copilot",
-            "--permissions",
-            "--no-guidance",
-        ])
-        // Chained AFTER the sandbox, so it wins.  Kept explicit because the
-        // non-git cwd is this test's subject, not merely its isolation — the
-        // sandbox home would satisfy the precondition silently.
-        .current_dir(non_git_dir.path())
-        .output()
-        .expect("skim must run");
-
-    assert!(
-        out.status.success(),
-        "install must complete successfully outside a git repo"
-    );
-
-    // No sidecar written.
-    assert!(
-        !copilot_cfg.join("skim-permissions.json").exists(),
-        "skim-permissions.json must NOT be written outside a git repo"
-    );
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    // The skip notice must appear.
-    assert!(
-        stdout.contains("Copilot permissions seeding skipped"),
-        "skip notice must appear when not in a git repo, got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("git repository"),
-        "skip notice must mention git repository, got:\n{stdout}"
     );
 }
 
@@ -848,7 +836,8 @@ fn test_rerun_on_current_install_removes_entries_and_is_up_to_date() {
 
 /// When the removal of the entries that skim no longer seeds cannot read the
 /// config file, the install still completes. One stderr line names the agent
-/// and the file and says that nothing was removed; the file does not change.
+/// and the file. Skim keeps the file and its record.
+
 #[test]
 fn test_install_completes_when_removal_cannot_read_the_config() {
     let home = TempDir::new().unwrap();
@@ -871,7 +860,7 @@ fn test_install_completes_when_removal_cannot_read_the_config() {
     );
     let notices: Vec<&str> = stderr
         .lines()
-        .filter(|l| l.contains("nothing was removed"))
+        .filter(|l| l.contains("could not complete the cleanup"))
         .collect();
     assert_eq!(notices.len(), 1, "one stderr line, got:\n{stderr}");
     assert!(
@@ -884,6 +873,7 @@ fn test_install_completes_when_removal_cannot_read_the_config() {
         b"{ not json",
         "the file must not change"
     );
+    assert!(cfg.join("skim-permissions.json").is_file());
 }
 
 /// An entry with a control character is shown with that character escaped,

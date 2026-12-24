@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use super::flags::{DetectionEnv, InitFlags};
 use super::helpers::{
-    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
-    resolve_real_settings_path,
+    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, display_entries,
+    load_or_create_settings, resolve_real_settings_path,
 };
 use super::hook_scope::{
     CURSOR_LEGACY_SETTINGS, ProjectHookScope, SettingsFile, settings_write_path,
@@ -20,7 +20,11 @@ use super::state::MAX_SETTINGS_SIZE;
 use crate::cmd::display_path;
 use crate::cmd::execution::write_line_to_stderr;
 use crate::cmd::hooks::{copilot::SKIM_JSON_NAME, protocol_for_agent};
-use crate::cmd::permissions::{PruneMode, remove_old_gemini_policy};
+use crate::cmd::permissions::{
+    PruneMode,
+    copilot::{CONFIG_FILENAME as COPILOT_PERMISSIONS, remove_old_copilot_permissions},
+    remove_old_gemini_policy,
+};
 use crate::cmd::safe_fs::{ReadFailure, read_regular_bounded};
 use crate::cmd::session::AgentKind;
 
@@ -189,6 +193,53 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
             println!("  To finish, restart open Copilot sessions.");
         }
     }
+    clean_old_copilot_permissions(flags, env);
+}
+
+fn clean_old_copilot_permissions(flags: &InitFlags, env: &DetectionEnv) {
+    let agent = AgentKind::CopilotCli;
+    let protocol = protocol_for_agent(agent);
+    let mode = if flags.dry_run {
+        PruneMode::Plan
+    } else {
+        PruneMode::Apply
+    };
+    for project in [true, false] {
+        let result = env.resolve(agent, project).and_then(|dir| {
+            let config = protocol.hook_config_dir(&dir, project, env.override_for(agent).is_some());
+            let scope = project
+                .then(|| ProjectHookScope::for_current_folder(agent))
+                .transpose()?;
+            remove_old_copilot_permissions(&config, mode, || {
+                if let Some(scope) = &scope {
+                    let scope = scope.recheck(agent)?;
+                    return scope
+                        .permission_config_path(agent)?
+                        .map(Path::to_path_buf)
+                        .ok_or_else(|| anyhow::anyhow!("no checked path for Copilot permissions"));
+                }
+                resolve_real_settings_path(&config.join(COPILOT_PERMISSIONS))
+            })
+        });
+        match result {
+            Ok(entries) if entries.is_empty() => {}
+            Ok(entries) if flags.dry_run => println!(
+                "  [dry-run] Would remove entries that skim no longer seeds: {}",
+                display_entries(&entries)
+            ),
+            Ok(entries) => println!(
+                "  {} Removed old Copilot allow entries: {}",
+                check_mark(true),
+                display_entries(&entries)
+            ),
+            Err(error) => {
+                let _ = write_line_to_stderr(&format!(
+                    "  Note: GitHub Copilot CLI: could not complete the cleanup of {COPILOT_PERMISSIONS}: {}",
+                    first_line(&error)
+                ));
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -310,6 +361,7 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
     let Some(root) = settings.as_object_mut() else {
         return false;
     };
+    let versioned = root.contains_key("version");
     let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
         return false;
     };
@@ -333,7 +385,11 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
             commands.retain(|command| !starts_hook_script(command));
             let removed = commands.len() < before;
             changed |= removed;
-            !removed || !commands.is_empty()
+            !removed
+                || !commands.is_empty()
+                || entry.as_object().is_some_and(|object| {
+                    object.keys().any(|key| key != "hooks" && key != "matcher")
+                })
         });
         if entries.len() < before {
             changed = true;
@@ -342,34 +398,53 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
             }
         }
     }
-    if changed && hooks.is_empty() {
+    if changed && hooks.is_empty() && !versioned {
         root.shift_remove("hooks");
     }
     changed
 }
 
 fn clean_retired_scripts(flags: &InitFlags, env: &DetectionEnv, agent: AgentKind) -> bool {
-    let mut changed = false;
     let protocol = protocol_for_agent(agent);
+    let mut locations = Vec::new();
     for project in [true, false] {
         let Ok(dir) = env.resolve(agent, project) else {
-            continue;
+            return false;
+        };
+        let Ok(scope) = project
+            .then(|| ProjectHookScope::for_current_folder(agent))
+            .transpose()
+        else {
+            return false;
         };
         let hook_dir = protocol.hook_config_dir(&dir, project, env.override_for(agent).is_some());
-        let scope = project
-            .then(|| ProjectHookScope::for_current_folder(agent))
-            .transpose();
-        for config in
-            std::iter::once(hook_dir.as_path()).chain((dir != hook_dir).then_some(dir.as_path()))
-        {
-            let script = config.join("hooks").join(HOOK_SCRIPT_NAME);
-            let result = match &scope {
-                Ok(scope) => remove_retired_script(flags, agent, config, &script, scope.as_ref()),
-                Err(_) => continue,
-            };
-            changed |= result.as_ref().is_ok_and(|value| *value);
-            report_hook_change(flags, &script, result, "hook script");
+        if hook_dir != dir {
+            locations.push((dir, None, true));
         }
+        locations.push((hook_dir, scope, false));
+    }
+    if agent == AgentKind::CopilotCli {
+        for (config, _, legacy) in &locations {
+            match other_copilot_hooks_name_script(config, *legacy) {
+                Ok(false) => {}
+                Ok(true) => return false,
+                Err(error) => {
+                    let _ = write_line_to_stderr(&format!(
+                        "  Note: kept the Copilot script: {}: {}",
+                        display_path(config),
+                        first_line(&error)
+                    ));
+                    return false;
+                }
+            }
+        }
+    }
+    let mut changed = false;
+    for (config, scope, _) in locations {
+        let script = config.join("hooks").join(HOOK_SCRIPT_NAME);
+        let result = remove_retired_script(flags, agent, &config, &script, scope.as_ref());
+        changed |= result.as_ref().is_ok_and(|value| *value);
+        report_hook_change(flags, &script, result, "hook script");
     }
     changed
 }
@@ -387,9 +462,6 @@ fn remove_retired_script(
         Err(ReadFailure::Missing) => return Ok(false),
         Err(_) => anyhow::bail!("could not read a regular hook script"),
     };
-    if agent == AgentKind::CopilotCli && other_copilot_hooks_name_script(config)? {
-        return Ok(false);
-    }
     match classify_script_integrity(config, agent.cli_name(), script) {
         ScriptIntegrity::Verified => {}
         ScriptIntegrity::NoManifest => {
@@ -421,9 +493,13 @@ fn remove_retired_script(
 }
 
 /// Keep the script if a different file in the hooks folder can still call it.
-fn other_copilot_hooks_name_script(config: &Path) -> anyhow::Result<bool> {
+fn other_copilot_hooks_name_script(config: &Path, legacy_folder: bool) -> anyhow::Result<bool> {
     const MAX_HOOK_FILES: usize = 50;
-    let entries = std::fs::read_dir(config.join("hooks"))?;
+    let entries = match std::fs::read_dir(config.join("hooks")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
     for (index, entry) in entries.take(MAX_HOOK_FILES + 1).enumerate() {
         anyhow::ensure!(
             index < MAX_HOOK_FILES,
@@ -431,7 +507,7 @@ fn other_copilot_hooks_name_script(config: &Path) -> anyhow::Result<bool> {
         );
         let path = entry?.path();
         if path.extension() == Some("json".as_ref())
-            && path.file_name() != Some(SKIM_JSON_NAME.as_ref())
+            && (legacy_folder || path.file_name() != Some(SKIM_JSON_NAME.as_ref()))
             && read_hook_file(&path)?.as_ref().is_some_and(names_script)
         {
             return Ok(true);
