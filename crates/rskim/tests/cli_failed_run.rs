@@ -1982,9 +1982,9 @@ fn the_notice_about_a_signal_comes_once_and_before_the_output() {
         assert_eq!(output.status.code(), Some(1), "{argv:?}: {shown}");
         assert_eq!(shown.matches(notice).count(), 1, "{argv:?}: {shown}");
         assert_eq!(shown.contains(remedy), *has_remedy, "{argv:?}: {shown}");
-        // `SKIM_PASSTHROUGH=1` streams the text of these tools, so skim knows
-        // the end of the tool only after the text.
-        let streamed = ["eslint", "make"].contains(&argv[0]) && !passthrough.is_empty();
+        // `SKIM_PASSTHROUGH=1` streams the text of the tool, so skim knows the end
+        // of the tool only after the text.
+        let streamed = !passthrough.is_empty();
         let first = shown.find(notice) < shown.find("some text");
         assert_eq!(first, !streamed, "{argv:?}: {shown}");
     }

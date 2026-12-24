@@ -533,7 +533,7 @@ pub(crate) fn emit_json_envelope(
     }
 }
 
-use super::{is_passthrough_mode, read_stdin_bounded};
+use super::{is_passthrough_mode, read_stdin_text};
 use super::{redact_mandatory_assignments, scrub_db_args, scrub_infra_args};
 
 /// Controls the output format of parsed command results.
@@ -1015,17 +1015,16 @@ fn obtain_output(
     stdin: ResolvedStdin,
     hatch_open: bool,
 ) -> anyhow::Result<ControlFlow<ExitCode, (CommandOutput, ExitSource)>> {
-    if stdin.reads_stdin() {
-        let stdin_buf = read_stdin_bounded()?;
-        if stdin_buf.bytes().any(|b| !b.is_ascii_whitespace()) {
-            let output = CommandOutput {
-                stdout: stdin_buf,
-                stderr: String::new(),
-                exit_code: Some(0),
-                duration: std::time::Duration::ZERO,
-            };
-            return Ok(ControlFlow::Continue((output, ExitSource::Stdin)));
-        }
+    if stdin.reads_stdin()
+        && let Some(text) = read_stdin_text()?
+    {
+        let output = CommandOutput {
+            stdout: text,
+            stderr: String::new(),
+            exit_code: Some(0),
+            duration: std::time::Duration::ZERO,
+        };
+        return Ok(ControlFlow::Continue((output, ExitSource::Stdin)));
     }
 
     let launch = match Launch::resolve(program, args) {
@@ -1129,28 +1128,23 @@ where
 /// # Call sites — and why only one of them streams
 ///
 /// This is the **buffered** form: it renders a [`CommandOutput`] the caller
-/// already holds.  Two paths reach it, and they are structurally different:
+/// already holds.  It is for **unexpected-exit-code raw forwarding**
+/// ([`ExitDisposition::UnexpectedFailure`]), which cannot stream, by
+/// construction.  The disposition is a *function of the exit code*, which is
+/// only knowable once the child has exited, and it selects between two different
+/// byte streams (raw vs compressed).  Streaming would mean committing raw bytes
+/// to stdout before the branch that decides whether raw is even the right
+/// answer, and those bytes cannot be un-written.  By the time this branch runs
+/// the child has also already been reaped, so there is no live producer left to
+/// stream from and no latency to recover.
 ///
-/// - **Unexpected-exit-code raw forwarding** ([`ExitDisposition::UnexpectedFailure`])
-///   — cannot stream, by construction.  The disposition is a *function of the
-///   exit code*, which is only knowable once the child has exited, and it
-///   selects between two different byte streams (raw vs compressed).  Streaming
-///   would mean committing raw bytes to stdout before the branch that decides
-///   whether raw is even the right answer, and those bytes cannot be un-written.
-///   By the time this branch runs the child has also already been reaped, so
-///   there is no live producer left to stream from and no latency to recover.
-/// - **Stdin-fed passthrough** — `obtain_output` may have taken its bytes from
-///   stdin rather than a child, so there is nothing to spawn or stream. The test
-///   runners do the same (`cmd/test/shared.rs::run_passthrough`).
-///
-/// The `SKIM_PASSTHROUGH=1` escape hatch over a *spawned* child uses
-/// [`stream_passthrough_raw`] instead, which reproduces this byte contract
-/// exactly while streaming.
+/// The `SKIM_PASSTHROUGH=1` escape hatch uses [`stream_passthrough_raw`]
+/// instead, which reproduces this byte contract exactly while streaming.
 ///
 /// The two-descriptor write itself lives in [`emit_raw_passthrough_split`], so
 /// the build family's passthrough arms share this exact spelling rather than
 /// carrying a second copy of it.
-pub(crate) fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
+fn passthrough_raw(output: &CommandOutput) -> anyhow::Result<ExitCode> {
     let code = output.exit_code.unwrap_or(1);
     let (_, status) = emit_raw_passthrough_split(&output.stdout, &output.stderr)?;
     if status == StdoutStatus::PipeClosed {
@@ -1565,13 +1559,16 @@ where
     // handlers where parse_impl is a security control (e.g. `env` / `printenv`
     // credential redaction).  SKIM_PASSTHROUGH=1 bypasses compression, not
     // non-negotiable safety properties.
-    let passthrough = is_passthrough_mode() && !never_passthrough;
-    let (args, env_overrides) = if passthrough {
-        (typed, &[][..])
-    } else {
-        (args, env_overrides)
-    };
-    if passthrough && !stdin.reads_stdin() {
+    if is_passthrough_mode() && !never_passthrough {
+        if stdin.reads_stdin()
+            && let Some(text) = read_stdin_text()?
+        {
+            let (_, status) = emit_raw_passthrough_exact(&text)?;
+            if status == StdoutStatus::PipeClosed {
+                return Ok(pipe_closed_exit());
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         // A1: when the handler pre-captured the user's literal command output,
         // emit those bytes instead of starting the command.
         if let Some(ref raw) = raw_override {
@@ -1581,10 +1578,10 @@ where
             }
             return Ok(ExitCode::SUCCESS);
         }
-        return stream_passthrough_raw(program, args, env_overrides, install_hint);
+        return stream_passthrough_raw(program, typed, &[], install_hint);
     }
 
-    let hatch_open = !never_passthrough && !passthrough;
+    let hatch_open = !never_passthrough;
     let (output, source) = match obtain_output(
         program,
         args,
@@ -1596,11 +1593,6 @@ where
         ControlFlow::Continue(obtained) => obtained,
         ControlFlow::Break(code) => return Ok(code),
     };
-
-    // The bytes of stdin, or of the typed command if stdin held no text.
-    if passthrough {
-        return passthrough_raw(&output);
-    }
 
     let json_added = adds_json_format(typed, args);
     let effect = effect_of

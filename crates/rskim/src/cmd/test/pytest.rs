@@ -26,7 +26,7 @@ use regex::Regex;
 
 use crate::cmd::execution::{
     ExitSource, StdoutStatus, emit_signal_notice_if_due, pipe_closed_exit,
-    raw_unless_failure_is_shown, write_to_stderr, write_to_stdout,
+    raw_unless_failure_is_shown, stream_passthrough_raw, write_to_stderr, write_to_stdout,
 };
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
@@ -36,6 +36,9 @@ use crate::runner::{CommandOutput, CommandRunner};
 use super::shared::{
     self, TestKind, View, failure_context_body, has_each_failure, piped_text_failed, try_read_stdin,
 };
+
+/// What to do when the `pytest` binary is not found.
+const INSTALL_HINT: &str = "Is pytest installed? Try: pip install pytest";
 
 // ============================================================================
 // Public entry point
@@ -55,13 +58,9 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     // Passthrough mode: bypass compression and forward raw output unchanged.
     if crate::cmd::is_passthrough_mode() {
-        return shared::run_passthrough(
-            "pytest",
-            args,
-            try_read_stdin(args)?,
-            <[String]>::to_vec,
-            run_pytest,
-        );
+        return shared::run_passthrough(args, || {
+            stream_passthrough_raw("pytest", args, &[], INSTALL_HINT)
+        });
     }
 
     // For --help/-h before --, show skim's help, then start pytest
@@ -194,7 +193,7 @@ fn run_pytest(args: &[&str]) -> anyhow::Result<CommandOutput> {
     let runner = CommandRunner::new();
     runner
         .run("pytest", args)
-        .map_err(|e| anyhow::anyhow!("{e}\n\nHint: Is pytest installed? Try: pip install pytest"))
+        .map_err(|e| anyhow::anyhow!("{e}\n\nHint: {INSTALL_HINT}"))
 }
 
 // ============================================================================

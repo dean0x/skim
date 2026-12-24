@@ -78,12 +78,16 @@ impl Tools {
         Run::from(common::run_bounded(cmd))
     }
 
-    fn skim_env(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+    fn skim_command(&self, argv: &[&str], envs: &[(&str, &str)]) -> std::process::Command {
         let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
         cmd.args(argv)
             .env("PATH", common::stub_path(self.0.path()))
             .envs(envs.iter().copied());
-        Run::from(common::run_bounded(cmd))
+        cmd
+    }
+
+    fn skim_env(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+        Run::from(common::run_bounded(self.skim_command(argv, envs)))
     }
 
     fn skim(&self, argv: &[&str]) -> Run {
@@ -96,16 +100,17 @@ impl Tools {
         envs: &[(&str, &str)],
         stdin: impl Into<std::process::Stdio>,
     ) -> Run {
-        let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
-        cmd.args(argv)
-            .env("PATH", common::stub_path(self.0.path()))
-            .envs(envs.iter().copied())
-            .stdin(stdin);
+        let mut cmd = self.skim_command(argv, envs);
+        cmd.stdin(stdin);
         Run::from(common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT))
     }
 
     /// skim as the tool itself, through a PATH wrapper.
     fn wrapper(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+        Run::from(self.wrapper_output(argv, envs))
+    }
+
+    fn wrapper_output(&self, argv: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
         let links = TempDir::new().unwrap();
         let link = links.path().join(argv[0]);
         std::os::unix::fs::symlink(common::skim_bin(), &link).unwrap();
@@ -113,7 +118,7 @@ impl Tools {
         cmd.args(&argv[1..])
             .env("PATH", common::stub_path(self.0.path()))
             .envs(envs.iter().copied());
-        Run::from(common::run_bounded(cmd))
+        common::run_bounded(cmd)
     }
 
     fn on_surface(&self, wrapper: bool, argv: &[&str]) -> Run {
@@ -1853,13 +1858,14 @@ fn passthrough_without_a_path_starts_the_typed_command() {
     }
 }
 
-/// The test runners. `skim playwright` and `skim cypress` are the forms that the hook
-/// writes for `playwright test` and `cypress run`.
+/// The test runners, and one linter. Each byte stays, also one that is not UTF-8.
+/// `skim playwright` and `skim cypress` are the forms that the hook writes for
+/// `playwright test` and `cypress run`.
 #[test]
-fn passthrough_without_a_path_starts_the_typed_test_command() {
-    let script = "#!/bin/sh\nprintf 'args: %s\\n%s %s\\nno line end' \
+fn passthrough_without_a_path_gives_each_byte_of_the_typed_command() {
+    let script = "#!/bin/sh\nprintf 'args: %s\\n%s %s\\n\\377no line end' \
                   \"$*\" \"$CARGO_TERM_COLOR\" \"$DOTNET_CLI_UI_LANGUAGE\"\n\
-                  printf 'a warning' >&2\nexit 3\n";
+                  printf 'a warning \\377' >&2\nexit 3\n";
     // The settings of the user stay too.
     let envs = [
         PASSTHROUGH[0],
@@ -1877,20 +1883,71 @@ fn passthrough_without_a_path_starts_the_typed_test_command() {
         (&["cypress", "run"], "run"),
         (&["dotnet", "test"], "test"),
         (&["swift", "test"], "test"),
+        (&["mypy"], ""),
     ] {
         let tools = Tools::new();
         common::write_stub_script(tools.0.path(), argv[0], script);
-        let stdout = format!("args: {typed}\nalways de\nno line end");
-        let expected = (stdout.as_str(), "a warning", 3);
+        let check = |form: &str, run: std::process::Output| {
+            let start = format!("args: {typed}\nalways de\n");
+            let shown = (&*run.stdout, &*run.stderr, run.status.code());
+            let stdout = [start.as_bytes(), b"\xffno line end"].concat();
+            assert_eq!(
+                shown,
+                (&*stdout, &b"a warning \xff"[..], Some(3)),
+                "{form}: {argv:?}"
+            );
+        };
+        let explicit = |argv: &[&str]| common::run_bounded(tools.skim_command(argv, &envs));
 
-        let explicit = tools.skim_env(argv, &envs);
-        assert_eq!(outcome(&explicit), expected, "explicit: {argv:?}");
-        let wrapper = tools.wrapper(argv, &envs);
-        assert_eq!(outcome(&wrapper), expected, "wrapper: {argv:?}");
+        check("explicit", explicit(argv));
+        check("wrapper", tools.wrapper_output(argv, &envs));
         if matches!(argv[0], "playwright" | "cypress") {
-            let hook = tools.skim_env(&argv[..1], &envs);
-            assert_eq!(outcome(&hook), expected, "hook: {argv:?}");
+            check("hook", explicit(&argv[..1]));
         }
+    }
+}
+
+/// A node tool that is not on PATH starts from the project, or through npx.
+#[test]
+fn passthrough_without_a_path_finds_a_node_tool_of_the_project() {
+    let script = "#!/bin/sh\nprintf '%s\\377' \"$*\"\nexit 3\n";
+    let tools = Tools::new();
+    let path = format!("{}:/usr/bin:/bin", tools.0.path().display());
+    let envs = [PASSTHROUGH[0], ("PATH", &path)];
+    let local = tools.0.path().join("node_modules/.bin");
+    std::fs::create_dir_all(&local).unwrap();
+    let run = || {
+        let run = common::run_bounded(tools.skim_command(&["vitest", "run"], &envs));
+        (run.stdout, run.status.code())
+    };
+
+    let missing = common::run_bounded(tools.skim_command(&["vitest", "run"], &envs));
+    assert_eq!(missing.status.code(), Some(1));
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert!(error.contains("vitest") && error.contains("npm install -D vitest"));
+
+    common::write_stub_script(tools.0.path(), "npx", script);
+    assert_eq!(run(), (b"--no-install vitest run\xff".to_vec(), Some(3)));
+
+    common::write_stub_script(&local, "vitest", script);
+    assert_eq!(run(), (b"run\xff".to_vec(), Some(3)));
+}
+
+/// skim keeps at most 64 MiB of a run that it compresses. This run is not one.
+#[test]
+fn passthrough_without_a_path_has_no_size_limit() {
+    const SIZE: usize = 64 * 1024 * 1024 + 1;
+    for argv in [["cargo", "test"], ["vitest", "run"]] {
+        let tools = Tools::new();
+        let script = format!("#!/bin/sh\nhead -c {SIZE} /dev/zero\nexit 3\n");
+        common::write_stub_script(tools.0.path(), argv[0], &script);
+
+        let mut cmd = tools.skim_command(&argv, &PASSTHROUGH);
+        let run = cmd.stdin(std::process::Stdio::null()).output().unwrap();
+
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!((run.stdout.len(), &*stderr), (SIZE, ""), "{argv:?}");
+        assert_eq!(run.status.code(), Some(3), "{argv:?}");
     }
 }
 

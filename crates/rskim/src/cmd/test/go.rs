@@ -40,26 +40,17 @@ pub(crate) fn run(
     show_stats: bool,
     rec: crate::analytics::RecordingContext<'_>,
 ) -> anyhow::Result<ExitCode> {
-    if asks_for_benchmarks_or_list(args) {
+    let stream_typed = || {
         let go_args: Vec<String> = std::iter::once("test".to_string())
             .chain(args.iter().cloned())
             .collect();
-        return stream_passthrough_raw("go", &go_args, &[], INSTALL_HINT);
+        stream_passthrough_raw("go", &go_args, &[], INSTALL_HINT)
+    };
+    if asks_for_benchmarks_or_list(args) {
+        return stream_typed();
     }
-
-    // Passthrough mode: run `go test` without flag injections and forward raw output.
     if crate::cmd::is_passthrough_mode() {
-        return shared::run_passthrough(
-            "go",
-            args,
-            try_read_stdin(args)?,
-            |a| {
-                std::iter::once("test".to_string())
-                    .chain(a.iter().cloned())
-                    .collect()
-            },
-            run_go,
-        );
+        return shared::run_passthrough(args, stream_typed);
     }
 
     let (text, stderr, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {

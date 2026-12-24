@@ -20,12 +20,12 @@ use regex::Regex;
 use crate::cmd::execution::{
     ExitSource, OutputFormat, SavingsDecision, StdoutStatus, adds_json_format,
     emit_raw_passthrough_exact, emit_signal_notice_if_due, hidden_warnings_notice, is_npm_header,
-    passthrough_raw, pipe_closed_exit, raw_unless_failure_is_shown, savings_decision,
+    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw,
     write_line_to_stderr, write_line_to_stdout, write_to_stderr, write_to_stdout,
 };
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::output::{ParseResult, compressed_output_hint};
-use crate::runner::{CommandOutput, CommandRunner};
+use crate::runner::{CommandOutput, CommandRunner, node_command};
 
 use super::report_file::{ReportFile, ReportToFile};
 
@@ -131,9 +131,14 @@ where
 {
     // Passthrough mode: bypass compression, run the raw command and forward output.
     if crate::cmd::is_passthrough_mode() {
-        let piped = try_read_stdin(args)?;
-        return run_passthrough(config.program, args, piped, arg_prep.passthrough, |args| {
-            spawn_runner(config, args, &[])
+        return run_passthrough(args, || {
+            let typed = (arg_prep.passthrough)(args);
+            let (program, typed) = if config.node_fallback {
+                node_command(config.program, typed)
+            } else {
+                (config.program.to_string(), typed)
+            };
+            stream_passthrough_raw(&program, &typed, &[], config.install_hint)
         });
     }
 
@@ -150,7 +155,7 @@ where
         prepared.extend(report_file.iter().flat_map(|file| file.flags(args)));
         json_added = adds_json_format(args, &prepared);
         let prepared: Vec<&str> = prepared.iter().map(String::as_str).collect();
-        let mut output = spawn_runner(config, &prepared, config.env_overrides)?;
+        let mut output = spawn_runner(config, &prepared)?;
         if let Some(file) = report_file {
             let read = file.take(&output.stdout);
             output.stdout = read.stdout;
@@ -304,13 +309,10 @@ pub(super) fn text_to_parse(output: &CommandOutput) -> String {
     }
 }
 
-/// Start the test runner of `config` with `args` and `env`.
-fn spawn_runner(
-    config: &TestRunnerConfig<'_>,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> anyhow::Result<CommandOutput> {
+/// Start the test runner of `config` with `args` and its extra environment.
+fn spawn_runner(config: &TestRunnerConfig<'_>, args: &[&str]) -> anyhow::Result<CommandOutput> {
     let runner = CommandRunner::new();
+    let env = config.env_overrides;
     if config.node_fallback {
         runner.run_with_node_fallback(config.program, args, env)
     } else {
@@ -387,68 +389,33 @@ static RE_VITEST_FAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*[✕✗×]\s+(.+?)$").expect("valid vitest fail regex")
 });
 
-/// Try to read piped stdin, returning `Some(content)` only when there is
-/// non-whitespace data to process.
-///
-/// Combines three steps that all test parsers previously duplicated:
-/// 1. [`should_read_stdin`] guard — if false, return `Ok(None)` immediately.
-/// 2. [`crate::cmd::read_stdin_bounded`] — propagate I/O errors via `?`.
-/// 3. Whitespace check — `bytes().any(|b| !b.is_ascii_whitespace())` for
-///    short-circuit on the first non-whitespace byte; returns `Ok(None)` when
-///    the pipe is empty so callers fall through to the spawn path.
-///
-/// Returns `Ok(Some(content))` when there is content to parse, `Ok(None)` when
-/// the guard is false or the pipe is empty/whitespace-only.
+/// The text of piped stdin. `None` if skim does not read stdin for `args`
+/// ([`crate::cmd::should_read_stdin`]), or if stdin holds only white space: then the
+/// caller starts the tool.
 pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> {
     if !crate::cmd::should_read_stdin(args) {
         return Ok(None);
     }
-    let content = crate::cmd::read_stdin_bounded()?;
-    if content.bytes().any(|b| !b.is_ascii_whitespace()) {
-        Ok(Some(content))
-    } else {
-        Ok(None)
-    }
+    crate::cmd::read_stdin_text()
 }
 
-/// Run the passthrough path for a test runner.
+/// Answer for a test runner with `SKIM_PASSTHROUGH=1`.
 ///
-/// Handles the two sub-cases of SKIM_PASSTHROUGH mode for test runners:
-/// 1. Piped stdin — print the raw content and return FAILURE (no exit code available).
-/// 2. Spawn mode — run the typed command via `run_cmd` and forward each stream as it
-///    is, on its own descriptor.
-///
-/// # Stdin path always returns FAILURE
-///
-/// When input arrives from stdin, no process exit code is available — skim does not
-/// know whether the upstream command succeeded or failed. `FAILURE` is returned as a
-/// conservative default so that callers in a pipeline treat ambiguous output as an
-/// error rather than silently swallowing it. Full exit-code semantics are only
-/// available on the spawn path (sub-case 2).
-///
-/// `program` is the name for the notice about a signal.
-/// `piped` is the text of [`try_read_stdin`].
-/// `prepare_args` gives the arguments of the typed command: it can put back the
-/// subcommand that the dispatcher took, and adds no flag.
-/// `run_cmd` receives the prepared args as `&[&str]` and returns a `CommandOutput`.
+/// Piped text goes back as it is. It has no exit code of a process, so skim does not
+/// know whether the run passed: the answer is FAILURE, and a caller in a pipeline sees
+/// an error. Without piped text, `stream_typed` streams the typed command: it can put
+/// back the subcommand that the dispatcher took, and adds no flag.
 pub(super) fn run_passthrough(
-    program: &str,
     args: &[String],
-    piped: Option<String>,
-    prepare_args: impl FnOnce(&[String]) -> Vec<String>,
-    run_cmd: impl FnOnce(&[&str]) -> anyhow::Result<CommandOutput>,
+    stream_typed: impl FnOnce() -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    if let Some(raw) = piped {
-        if write_to_stdout(&raw)? == StdoutStatus::PipeClosed {
-            return Ok(pipe_closed_exit());
-        }
-        return Ok(ExitCode::FAILURE);
+    let Some(raw) = try_read_stdin(args)? else {
+        return stream_typed();
+    };
+    match write_to_stdout(&raw)? {
+        StdoutStatus::PipeClosed => Ok(pipe_closed_exit()),
+        StdoutStatus::Written => Ok(ExitCode::FAILURE),
     }
-    let final_args = prepare_args(args);
-    let arg_refs: Vec<&str> = final_args.iter().map(String::as_str).collect();
-    let output = run_cmd(&arg_refs)?;
-    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
-    passthrough_raw(&output)
 }
 
 /// Extract failing test entries from plain-text runner output when JSON parsing
@@ -833,106 +800,6 @@ mod tests {
         }
     }
 
-    // ========================================================================
-    // run_passthrough tests (spawn branch)
-    //
-    // A unit test gives the piped text (here: none), because the stdin of the
-    // test program can be a socket that never ends. The stdin branch is covered
-    // by E2E tests in
-    // cli_e2e_test_parsers (test_vitest_passthrough_* and
-    // test_pytest_passthrough_*) which pipe stdin via `write_stdin`.
-    // ========================================================================
-
-    #[test]
-    fn test_run_passthrough_spawn_exit_zero_returns_success() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("ok output\n", "", Some(0))),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(code, ExitCode::SUCCESS);
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_exit_nonzero_preserves_code() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("fail output\n", "", Some(2))),
-        )
-        .expect("run_passthrough should not error");
-        // exit code 2 → ExitCode::from(2)
-        assert_eq!(code, ExitCode::from(2u8));
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_exit_none_returns_failure() {
-        // When the command is killed by a signal, exit_code is None.
-        // run_passthrough falls back to exit code 1 (FAILURE).
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("", "", None)),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_prepare_args_is_called() {
-        // Verify that prepare_args is invoked: inject a sentinel arg and assert
-        // run_cmd receives it.
-        let mut received_args: Vec<String> = Vec::new();
-        let code = run_passthrough(
-            "tool",
-            &["base-arg".to_string()],
-            None,
-            |a| {
-                let mut v = a.to_vec();
-                v.push("--injected".to_string());
-                v
-            },
-            |arg_refs| {
-                received_args = arg_refs.iter().map(|s| s.to_string()).collect();
-                Ok(make_output_full("", "", Some(0)))
-            },
-        )
-        .expect("run_passthrough should not error");
-        assert!(
-            received_args.contains(&"--injected".to_string()),
-            "prepare_args sentinel must reach run_cmd: {received_args:?}"
-        );
-        assert!(
-            received_args.contains(&"base-arg".to_string()),
-            "original args must be forwarded: {received_args:?}"
-        );
-        assert_eq!(code, ExitCode::SUCCESS);
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_run_cmd_error_propagates() {
-        let result = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Err(anyhow::anyhow!("spawn failed: binary not found")),
-        );
-        assert!(result.is_err(), "error from run_cmd must propagate");
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("spawn failed"),
-            "error message should contain spawn context: {msg}"
-        );
-    }
-
     #[test]
     fn test_scrape_failures_cargo_basic() {
         let text = "test my_module::test_foo ... FAILED\n\
@@ -1203,158 +1070,6 @@ mod tests {
         // n=2 → find 2nd \n from end, which is after "line1\r", return "line2\r\nline3"
         let result = last_n_lines(text, 2);
         assert_eq!(result, "line2\r\nline3");
-    }
-
-    // ========================================================================
-    // Issue regression: passthrough must NOT inject reporter flags
-    //
-    // Before the fix, run_test_runner passed `prepare_args` (which injects
-    // --reporter=json) to run_passthrough. The passthrough path must call
-    // `passthrough_prepare_args` instead, which is flag-free.
-    // ========================================================================
-
-    /// Regression: vitest passthrough must NOT inject `--reporter=json`.
-    ///
-    /// The passthrough closure for vitest is `|a| a.to_vec()` (identity).
-    /// run_passthrough must receive exactly the user-supplied args, with no
-    /// reporter flag appended.
-    #[test]
-    fn test_passthrough_prepare_args_does_not_inject_reporter_vitest() {
-        let user_args = vec!["--run".to_string(), "math".to_string()];
-        let mut received_args: Vec<String> = Vec::new();
-
-        let exit_code = run_passthrough(
-            "tool",
-            &user_args,
-            None,
-            // identity — mimics vitest's passthrough_prepare_args
-            |a| a.to_vec(),
-            |arg_refs| {
-                received_args = arg_refs.iter().map(|s| s.to_string()).collect();
-                Ok(make_output_full("", "", Some(0)))
-            },
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(exit_code, std::process::ExitCode::SUCCESS);
-
-        assert!(
-            !received_args.iter().any(|a| a.contains("--reporter")),
-            "passthrough must not inject --reporter flag: {received_args:?}"
-        );
-        assert!(
-            !received_args.iter().any(|a| a.contains("--json")),
-            "passthrough must not inject --json flag: {received_args:?}"
-        );
-        assert_eq!(
-            received_args,
-            vec!["--run", "math"],
-            "passthrough must forward user args unchanged: {received_args:?}"
-        );
-    }
-
-    /// Regression: playwright/cypress passthrough must prepend the subcommand
-    /// token ("test" or "run") but must NOT inject `--reporter=json`.
-    ///
-    /// The passthrough closure for playwright is:
-    ///   `|a| { let mut v = vec!["test".to_string()]; v.extend_from_slice(a); v }`
-    /// run_passthrough must receive ["test", ...user_args] with no reporter flag.
-    #[test]
-    fn test_passthrough_prepare_args_prepends_subcommand_without_reporter() {
-        let user_args = vec!["--project=chromium".to_string()];
-        let mut received_args: Vec<String> = Vec::new();
-
-        let exit_code = run_passthrough(
-            "tool",
-            &user_args,
-            None,
-            // subcommand-only — mimics playwright's passthrough_prepare_args
-            |a| {
-                let mut v = vec!["test".to_string()];
-                v.extend_from_slice(a);
-                v
-            },
-            |arg_refs| {
-                received_args = arg_refs.iter().map(|s| s.to_string()).collect();
-                Ok(make_output_full("", "", Some(0)))
-            },
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(exit_code, std::process::ExitCode::SUCCESS);
-
-        assert_eq!(
-            received_args.first().map(String::as_str),
-            Some("test"),
-            "first arg must be the subcommand token: {received_args:?}"
-        );
-        assert!(
-            !received_args.iter().any(|a| a.contains("--reporter")),
-            "passthrough must not inject --reporter flag: {received_args:?}"
-        );
-        assert_eq!(
-            received_args,
-            vec!["test", "--project=chromium"],
-            "passthrough must be [subcommand, ...user_args]: {received_args:?}"
-        );
-    }
-
-    // ========================================================================
-    // Issue regression: spawn_runner exit code surfacing
-    //
-    // Before the fix, spawn_runner returned only String and the exit code was
-    // discarded. The run_test_runner function now receives (String, Option<i32>)
-    // and treats non-zero / missing exit codes as failures even when the parser
-    // reports zero failing tests.
-    //
-    // We test the run_passthrough exit-code forwarding as a proxy for the
-    // spawn_exit_code semantics (the passthrough path already surfaces the exit
-    // code correctly and those tests cover exit code 0, non-zero, and None).
-    //
-    // The spawn_runner itself cannot be called from unit tests (it requires a
-    // live binary), so we instead test the outcome logic via make_output helpers
-    // that exercise the same Option<Option<i32>> handling indirectly through the
-    // run_passthrough path (which already has full exit-code tests above).
-    // ========================================================================
-
-    /// Regression: signal-killed process (exit_code=None) must return FAILURE.
-    ///
-    /// Previously run_passthrough (and by extension run_test_runner) would use
-    /// .unwrap_or(1) — this test verifies that path is still correct.
-    #[test]
-    fn test_passthrough_signal_kill_returns_failure() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("partial output\n", "", None)),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "signal-killed process must map to FAILURE"
-        );
-    }
-
-    /// Regression: non-zero exit code must be preserved even when stdout is empty.
-    ///
-    /// Exercises the path where the process exited with code 2 (e.g. compilation
-    /// error) and produced no parseable test output.
-    #[test]
-    fn test_passthrough_compilation_error_exit_code_preserved() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("error: could not compile\n", "", Some(2))),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(
-            code,
-            ExitCode::from(2u8),
-            "compilation error exit code 2 must be forwarded"
-        );
     }
 
     // ========================================================================

@@ -418,9 +418,8 @@ fn test_go_passthrough_exec_path_surfaces_install_hint() {
         return;
     }
 
-    // With SKIM_PASSTHROUGH=1 and no `go` binary, the passthrough branch
-    // tries runner.run("go", &["test"]) which fails with "failed to execute".
-    // The go::run() function maps that error to include the install hint.
+    // With SKIM_PASSTHROUGH=1 and no `go` binary, the passthrough branch can not
+    // start `go test`, so it prints the install hint.
     let output = skim_cmd()
         .args(["go", "test"])
         .env("SKIM_PASSTHROUGH", "1")

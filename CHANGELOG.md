@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `SKIM_PASSTHROUGH=1` and an empty stdin, skim starts a linter without the format that skim adds.
   Before, `SKIM_PASSTHROUGH=1 skim golangci-lint run` gave the JSON report, or an error with version 2.
 - With `SKIM_PASSTHROUGH=1` and an empty stdin, a test tool runs as you typed it, and its stdout and stderr stay apart.
+  Each byte stays, also one that is not UTF-8, and stdout has no size limit. This applies to a linter too.
   Before, skim put the stderr text on stdout, with an extra empty line, and it started `pytest` with `--tb=short -q`.
 - The line about hidden warnings on stderr now also shows for build tools that pass.
 - Control characters in a message or a file name of a linter report show as text, for example `\x1B`.

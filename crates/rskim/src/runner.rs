@@ -793,6 +793,24 @@ fn project_folders(start: &std::path::Path) -> impl Iterator<Item = &std::path::
         })
 }
 
+/// The program and the arguments that start a node tool, by the rule of
+/// [`CommandRunner::run_with_node_fallback`]. The tool itself if npx is missing too, so
+/// the error names the tool.
+pub(crate) fn node_command(tool: &str, args: Vec<String>) -> (String, Vec<String>) {
+    let local_bin = format!("./node_modules/.bin/{tool}");
+    if program_resolves(tool) {
+        (tool.to_string(), args)
+    } else if is_executable(std::path::Path::new(&local_bin)) {
+        (local_bin, args)
+    } else if program_resolves("npx") {
+        let mut npx_args = vec!["--no-install".to_string(), tool.to_string()];
+        npx_args.extend(args);
+        ("npx".to_string(), npx_args)
+    } else {
+        (tool.to_string(), args)
+    }
+}
+
 /// The `package.json` of the copy of a node tool that
 /// [`CommandRunner::run_with_node_fallback`] starts: the copy of the program on PATH, else
 /// the copy of the project.
