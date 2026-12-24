@@ -1155,7 +1155,7 @@ fn dispatch_inner(
 
         // D3: universal help/version passthrough for non-meta tool wrappers.
         // Equivalent to skip_if_flag_prefix on the rewrite surface: when
-        // `grep --help` is not rewritten (rewrite surface), it must not be
+        // `wc --help` is not rewritten (rewrite surface), it must not be
         // compressed on the wrapper surface either. The reader sees the real
         // tool's output in both cases.
         //
@@ -1173,7 +1173,7 @@ fn dispatch_inner(
             return run_raw_passthrough(subcommand, args, &[]);
         }
 
-        // D4: tool-owned skip flags from rewrite rules.
+        // D4: tool-owned skip flags (`skip_flags_for_tool`).
         // Some tools have flags that skim must never intercept — e.g.,
         // `rg --json` and `tree --json` enable the tool's own JSON output.
         // The rewrite surface handles this via `skip_if_flag_prefix`; the

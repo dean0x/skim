@@ -218,17 +218,7 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
         "cat private.json",
         "head private.ts",
         "tail -n 5 private.md",
-        "grep -n x private.txt",
-        "grep private.txt -e x",
-        "grep -n private.txt sub -ie x",
-        "grep private.txt --regexp=x",
-        "grep private.txt --rege x",
-        "grep private.txt -f words",
-        "rg private.txt --file words",
-        "grep private.txt {-e,x}",
-        "rg private.txt {-,}e x",
         "head {private,public}.ts",
-        "rg x closed",
         "wc -l private.txt",
         "ls closed",
         "find closed",
@@ -242,16 +232,47 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
     for command in [
         "cat public.json",
         "head public.ts",
-        "grep -rn \"private.*x\" sub",
-        "rg private.txt sub",
         "ls",
         "cd sub && ls",
         "git diff",
-        "grep -rn 'a{1,2}' sub",
         "git status private.txt",
     ] {
         rig.assert_changed(command);
     }
     let asks = Rig::with_rules(json!({ "ask": ["Read(./private.ts)"] }));
     asks.assert_changed("head private.ts");
+}
+
+/// Claude Code reads exit code 1 of a typed `grep` or `rg` as "no match", not as an error.
+#[test]
+fn a_search_runs_as_typed() {
+    let searches = [
+        "grep -rn x src",
+        "grep -r x src",
+        "grep x file",
+        "rg x",
+        "grep x file | cat",
+        "A=1 rg x 2>&1",
+    ];
+    let mut rigs = vec![Rig::new()];
+    for kind in ["deny", "ask"] {
+        rigs.push(Rig::with_rules(
+            json!({ kind: ["Bash(grep *)", "Bash(rg *)", "Read(./file)"] }),
+        ));
+    }
+    for command in searches {
+        for rig in &rigs {
+            rig.assert_as_typed(command);
+        }
+    }
+
+    let command = "cargo test && grep x file; ls -la";
+    let output = rigs[0].hook(command).expect("a response");
+    assert_eq!(
+        output["updatedInput"]["command"],
+        "skim cargo test && grep x file ; skim ls -la"
+    );
+    for rig in &rigs[1..] {
+        rig.assert_as_typed(command);
+    }
 }

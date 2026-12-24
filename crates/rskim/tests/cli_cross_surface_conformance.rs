@@ -16,7 +16,7 @@
 //! - 9 Class-A families (used to `bail!`, now D2 passthrough): git rev-parse,
 //!   git branch, cargo run, cargo --version, go build, go install, npm publish,
 //!   pip freeze, pnpm add.
-//! - Flag-swallowing cases (skip-flag parity): grep --help, rg --json, tree --json.
+//! - Flag-swallowing cases (skip-flag parity): wc --help, rg --json, tree --json.
 //! - env prefix exclusion (skip_if_middle_contains_eq): `env FOO=1 printenv FOO`.
 //! - diff across flag forms: no rewrite rule (PF-011), pure passthrough on wrapper.
 //! - SKIM_PASSTHROUGH=1 on both surfaces: env-prefix suppression and convergence gate.
@@ -375,34 +375,33 @@ mod cross_surface {
     }
 
     #[test]
-    fn skip_flag_grep_help() {
-        // grep --help: grep catch-all rule has skip_if_flag_prefix=[--help,--version,-V].
+    fn skip_flag_wc_help() {
+        // wc --help: the wc rule has skip_if_flag_prefix=[--help,--version].
         // Wrapper: D3 fires (--help in args) → run_raw_passthrough.
         //
         // PINNED DIVERGENCE (mechanism): rewrite exits 1 because the skip suppresses
         // the rule; wrapper fires D3 because dispatch_for_wrapper detects --help.
         // Both reach the native tool via different paths.
         assert_skip_flag(
-            "grep",
+            "wc",
             &["--help"],
-            "Usage: grep [OPTION]... PATTERN [FILE]...\nSearch for PATTERN in each FILE.\n",
+            "Usage: wc [OPTION]... [FILE]...\nPrint line, word, and byte counts for each FILE.\n",
             "D3 on wrapper (--help), skip_if_flag_prefix on rewrite",
         );
     }
 
     #[test]
     fn skip_flag_rg_json() {
-        // rg --json: rg rule has skip_if_flag_prefix=[--json,...].
+        // rg --json: rg has no rewrite rule.
         // Wrapper: D4 fires — skip_flags_for_tool("rg") includes "--json" →
         //   run_raw_passthrough.
         //
-        // PINNED DIVERGENCE (mechanism): same effect, different gate.
         // Both surfaces decline to intercept, reaching the native tool.
         assert_skip_flag(
             "rg",
             &["--json", "pattern", "."],
             "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"file.rs\"}}}\n",
-            "D4 on wrapper (--json in skip_flags_for_tool), skip_if_flag_prefix on rewrite",
+            "D4 on wrapper (--json in skip_flags_for_tool), no rule on rewrite",
         );
     }
 
@@ -714,14 +713,14 @@ mod cross_surface {
     }
 
     #[test]
-    fn both_surfaces_grep_recursive() {
-        // grep -rn pattern .: rewrites to `skim grep -rn pattern .`.
-        // Both surfaces route through the grep handler.
+    fn both_surfaces_ls_recursive() {
+        // ls -R src: rewrites to `skim ls -R src`.
+        // Both surfaces route through the ls handler.
         assert_both_surfaces_agree(
-            "grep",
-            &["-rn", "TODO", "."],
-            "src/lib.rs:42:// TODO: fix this\nsrc/main.rs:7:// TODO: remove\n",
-            "skim grep -rn",
+            "ls",
+            &["-R", "src"],
+            "src:\nlib.rs\nmain.rs\n",
+            "skim ls -R",
         );
     }
 
@@ -822,12 +821,6 @@ mod cross_surface {
         add_stub(stub_dir.path(), "grep", "file.txt:42:--version\n", 0);
         let path = stub_path(stub_dir.path());
 
-        // Rewrite surface: `grep -- --version file` should still produce a rewrite
-        // (the `--` does not block the rewrite rule match).
-        let rw = run_rewrite("grep -- --version file", &path, cache_dir.path());
-        // grep has a rewrite rule, so this should exit 0 or 1 depending on engine
-        // handling of `--`. The key assertion is that wrapper dispatch doesn't bail.
-
         // Wrapper surface: D3 must not fire. The stub should be called through the
         // grep handler (not through raw passthrough with the real grep binary).
         // We verify by checking exit code and that the stub output appears.
@@ -841,9 +834,8 @@ mod cross_surface {
             wrapper_out.status.code(),
             Some(0),
             "grep -- --version file: D3 must not fire; wrapper must call grep stub; \
-             stderr={:?}, rewrite_exit={:?}",
+             stderr={:?}",
             String::from_utf8_lossy(&wrapper_out.stderr),
-            rw.status.code(),
         );
         assert_eq!(
             wrapper_out.stdout, b"file.txt:42:--version\n",
@@ -855,7 +847,7 @@ mod cross_surface {
     /// so D4 (tool-owned skip flag detection) must NOT fire.
     ///
     /// Pins consistency-8: `args_before_separator` must stop the D4 scan at `--`.
-    /// rg's skip_if_flag_prefix includes `--json`, so without the separator fix
+    /// `skip_flags_for_tool("rg")` includes `--json`, so without the separator fix
     /// D4 would have triggered raw passthrough even for `rg -- --json pattern`.
     #[test]
     fn d4_posix_separator_prevents_json_skip_flag_trigger() {
@@ -882,18 +874,6 @@ mod cross_surface {
             !wrapper_out.stdout.is_empty(),
             "rg -- --json: stub must produce output"
         );
-
-        // Rewrite surface: `rg -- --json pattern` has a rewrite rule for rg;
-        // the rewrite engine does not fire D4 (it uses skip_if_flag_prefix in
-        // the rule table, not args_before_separator).
-        let rw = run_rewrite("rg -- --json pattern", &path, cache_dir.path());
-        // rg has a rule; exit 0 means a rewrite was produced; exit 1 means skipped.
-        // The rule engine sees `--json` in skip_if_flag_prefix but AFTER `--`:
-        // for the rewrite engine, all_tokens_after_cmd includes post-`--` tokens
-        // when determining require_flag, but skip_if_flag_prefix is checked on
-        // the full args (before the engine's rule is applied). Document the current
-        // behavior rather than asserting a specific exit code.
-        let _ = rw; // Behavior documented in CLAUDE.md surface-table notes.
     }
 
     /// `skim log --json` remedy must name `SKIM_PASSTHROUGH=1`, not `'log'`.

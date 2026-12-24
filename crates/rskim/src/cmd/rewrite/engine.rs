@@ -518,16 +518,11 @@ pub(super) fn strip_env_vars(tokens: &[&str]) -> usize {
 /// `skim <program> …`, and skim then spawns `<program>` itself through
 /// `std::process::Command`.  When nothing on PATH answers to that name the
 /// rewritten command cannot run at all, so the rewrite does not degrade the
-/// reader's view — it destroys the answer.  Measured on the host that motivated
-/// this bail, where Claude Code supplies `rg` as a shell FUNCTION with no `rg`
-/// binary anywhere: `rg -n 'fn main' crates/` returns 20711 bytes and exit 0,
-/// while the rewrite `skim rg -n 'fn main' crates/` returns 0 bytes and exit 1 —
-/// and exit 1 is also ripgrep's own no-matches code, so "your search tool is
-/// missing" is indistinguishable from "your pattern matched nothing".  #317
-/// requires byte-faithful reconstruction or a bail, so bail: the real command
-/// runs untouched, at the cost of compression for this shape — which for a
-/// byte-faithful RawPassthrough tool like `rg` is measured at exactly zero
-/// (458 B in, 458 B out, identical sha256; ADR-009).  SEE: PF-038.
+/// reader's view — it destroys the answer.  A shell can still run the typed
+/// command, because a host can supply the tool as a shell FUNCTION with no
+/// binary anywhere.  #317 requires byte-faithful reconstruction or a bail, so
+/// bail: the real command runs untouched, at the cost of compression for this
+/// shape.  SEE: PF-038.
 ///
 /// # Where it runs
 ///
@@ -595,8 +590,8 @@ thread_local! {
     /// part of [`try_rewrite`] that is a function of the HOST rather than of the
     /// token stream; every other test of this engine — here, and in `rules.rs`,
     /// `tests.rs` and `compound.rs` — asserts a property of the rule table.
-    /// Measured on the development host: 30 of the 64 distinct programs the rule
-    /// table names (`aws`, `gradle`, `jest`, `mysql`, `psql`, `rg`, `tsc`, …) do
+    /// Measured on the development host: about half of the distinct programs the rule
+    /// table names (`aws`, `gradle`, `jest`, `mysql`, `psql`, `tsc`, …) do
     /// not resolve as binaries.  Wiring the real probe straight into the test
     /// build would therefore make those table assertions pass or fail according
     /// to what happens to be installed — a test that stops testing without ever
@@ -1179,35 +1174,35 @@ mod tests {
     // of try_table_match_full into try_rewrite)
     // ========================================================================
 
-    /// `grep -rn --count` matches the specific `grep -rn` rule, whose skip
-    /// flag (`--count`) fires → skipped=true. When the catch-all `grep` rule
-    /// is then reached, the skipped more-specific rule SUPPRESSES the rewrite:
-    /// "specific rule said no" stays authoritative over broader catch-alls.
+    /// A flag that a specific rule skips stays authoritative over each later rule with a
+    /// shorter prefix. The row without the flag is the control.
     #[test]
     fn test_skipped_specific_rule_suppresses_catch_all() {
+        let mut pairs = 0;
+        let rules: Vec<_> = rules::all_rules().collect();
+        for (i, specific) in rules.iter().enumerate() {
+            let has_catch_all = rules[i + 1..]
+                .iter()
+                .any(|later| specific.prefix.starts_with(later.prefix));
+            let flags = specific.skip_if_flag_prefix.iter().copied();
+            let flags: Vec<_> = flags.filter(|flag| flag.starts_with('-')).collect();
+            if !has_catch_all || flags.is_empty() {
+                continue;
+            }
+            pairs += 1;
+            assert!(
+                try_rewrite(specific.prefix).is_some(),
+                "{:?}",
+                specific.prefix
+            );
+            for flag in flags {
+                let tokens = [specific.prefix, &[flag]].concat();
+                assert!(try_rewrite(&tokens).is_none(), "{tokens:?}");
+            }
+        }
         assert!(
-            try_rewrite(&["grep", "-rn", "--count"]).is_none(),
-            "grep -rn --count must not rewrite (skip flag on specific rule \
-             suppresses the later catch-all)"
-        );
-    }
-
-    /// `grep -rn pattern` has no skip flag → specific rule fires normally.
-    #[test]
-    fn test_grep_rn_no_skip_flag_rewrites() {
-        assert!(
-            try_rewrite(&["grep", "-rn", "pattern"]).is_some(),
-            "grep -rn pattern must produce a rewrite"
-        );
-    }
-
-    /// `grep --count` matches only the catch-all `grep` rule (no skip flag on
-    /// the catch-all) → a rewrite IS produced.
-    #[test]
-    fn test_catch_all_grep_count_rewrites() {
-        assert!(
-            try_rewrite(&["grep", "--count"]).is_some(),
-            "catch-all grep --count should produce a rewrite (no skip flag on catch-all)"
+            pairs > 0,
+            "no specific rule with a skip flag has a catch-all"
         );
     }
 
@@ -1275,26 +1270,26 @@ mod tests {
     /// rewrite — and the SAME tokens must rewrite when it can.
     ///
     /// The pair is the point.  A bare `is_none()` assertion would pass just as
-    /// green if the `rg` rule were deleted, if a skip flag fired, or if the
+    /// green if the `wc` rule were deleted, if a skip flag fired, or if the
     /// tokens simply matched nothing — the vacuity class PF-025 exists to catch.
     /// Holding the tokens fixed and moving only the resolvability verdict
     /// isolates Step 2b as the cause of the decline.
     #[test]
     fn test_unresolvable_program_declines_rewrite() {
-        let tokens = ["rg", "-n", "pattern", "crates/"];
+        let tokens = ["wc", "-l", "Cargo.toml"];
 
         // Positive control: with the target resolvable, these tokens DO rewrite.
         let control = with_resolver(|_| true, || try_rewrite(&tokens))
-            .expect("control: rg must rewrite while its binary resolves");
+            .expect("control: wc must rewrite while its binary resolves");
         assert_eq!(
             control.tokens,
-            vec!["skim", "rg", "-n", "pattern", "crates/"],
+            vec!["skim", "wc", "-l", "Cargo.toml"],
             "the control must exercise a real rewrite, or the negative below \
              asserts nothing"
         );
 
         // Step 2b: same tokens, unresolvable target → no rewrite at all, so the
-        // caller emits the command unchanged and the real `rg` runs.
+        // caller emits the command unchanged and the real `wc` runs.
         assert!(
             with_resolver(|_| false, || try_rewrite(&tokens)).is_none(),
             "an unresolvable target must produce no rewrite (#317 bail, PF-038)"
@@ -1309,7 +1304,7 @@ mod tests {
         for tokens in [
             vec!["git", "status"],
             vec!["cargo", "test"],
-            vec!["grep", "-rn", "pattern"],
+            vec!["ls", "-la", "src"],
             vec!["cat", "file.d.ts"],
             vec!["head", "-n", "20", "file.py"],
             vec!["RUST_LOG=debug", "cargo", "test"],
@@ -1395,8 +1390,8 @@ mod tests {
             vec!["/net/host/x", "-n", "pattern"],
             vec!["//host/share/x"],
             vec!["\\\\host\\share\\x"],
-            vec!["../escape/rg", "pattern"],
-            vec!["/usr/bin/rg", "pattern"],
+            vec!["../escape/wc", "file"],
+            vec!["/usr/bin/wc", "file"],
             vec!["echo", "hello"],
             vec!["SOME_VAR=1", "/net/host/x"],
         ] {
@@ -1414,8 +1409,8 @@ mod tests {
     #[test]
     fn test_declined_rewrite_never_probes_its_program() {
         for tokens in [
-            // Skip flag fires on the `rg` rule.
-            vec!["rg", "-h"],
+            // Skip flag fires on the `wc` rule.
+            vec!["wc", "--help"],
             // `cat` handler rejects a non-code file.
             vec!["cat", "notes.txt"],
             // `head` handler rejects a byte count.
@@ -1438,7 +1433,7 @@ mod tests {
     #[test]
     fn test_rewritable_unresolvable_program_declines_and_is_probed_once() {
         for (tokens, program) in [
-            (vec!["rg", "-n", "x", "src/"], "rg"),
+            (vec!["wc", "-l", "file"], "wc"),
             (vec!["git", "status"], "git"),
             (vec!["RUST_LOG=debug", "cargo", "test"], "cargo"),
             (vec!["cat", "file.d.ts"], "cat"),

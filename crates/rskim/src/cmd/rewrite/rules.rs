@@ -1,6 +1,6 @@
 //! Declarative rewrite rule table.
 //!
-//! 123 rules grouped into 8 category arrays.
+//! 119 rules grouped into 8 category arrays.
 //! Only `engine.rs` consumes `all_rules()`.
 //!
 //! v2.8.0: Flat dispatch — `rewrite_to` uses tool names directly
@@ -9,7 +9,7 @@
 //! # Pipe-source passthrough (AD-RW-2)
 //!
 //! Commands that appear as the *source* side of a pipe (e.g. `ls | head`,
-//! `git diff | head`, `rg pat | head`) are NEVER rewritten.  This is enforced
+//! `git diff | head`, `ps | head`) are NEVER rewritten.  This is enforced
 //! GLOBALLY in `compound.rs`: `try_rewrite_compound` checks each pipeline
 //! segment via `has_pipe_operator`; most shapes (including all examples above)
 //! pass through untouched.  Exception: a two-stage `<cmd> | cat` where bare
@@ -1491,7 +1491,7 @@ const DB_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// FILE_OPS rules (15)
+// FILE_OPS rules (11)
 // ============================================================================
 
 const FILE_OPS_RULES: &[RewriteRule] = &[
@@ -1553,43 +1553,9 @@ const FILE_OPS_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // grep (recursive only)
-    //
-    // Fix A (fix/rewrite-hook-falseneg): `-rn` and `-r` are included in
-    // `rewrite_to` so that the skim handler receives them.  Without them grep
-    // invokes in non-recursive mode, hitting "Is a directory" on the first
-    // directory argument and producing zero matches (silent false-negative).
-    RewriteRule {
-        prefix: &["grep", "-rn"],
-        rewrite_to: &["skim", "grep", "-rn"],
-        skip_if_flag_prefix: &["-c", "--count", "-l"],
-        category: RewriteCategory::FileOps,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["grep", "-r"],
-        rewrite_to: &["skim", "grep", "-r"],
-        skip_if_flag_prefix: &["-c", "--count", "-l"],
-        category: RewriteCategory::FileOps,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // rg — pipe-source excluded so `rg pat | head` is not rewritten (AD-RW-2).
-    // `-h`/`--help` skipped: for rg (unlike grep) these are help flags, not
-    // tool-level flags; without the skip, `rg --help` / `rg -h` would be
-    // rewritten to `skim rg …` and show skim's fileops help instead of rg's.
-    RewriteRule {
-        prefix: &["rg"],
-        rewrite_to: &["skim", "rg"],
-        skip_if_flag_prefix: &["-h", "--help", "--json", "-c", "--count", "-l", "--files"],
-        category: RewriteCategory::FileOps,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
+    // grep, rg — no rewrite rule. Claude Code reads exit code 1 of a typed `grep` or
+    // `rg` as "no match", and exit code 1 of `skim grep` as an error. `skim grep` also
+    // saves nothing, because it forwards the bytes unchanged.
     // wc
     RewriteRule {
         prefix: &["wc"],
@@ -1674,24 +1640,6 @@ const FILE_OPS_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["ls"],
         rewrite_to: &["skim", "ls"],
-        skip_if_flag_prefix: &["--help", "--version", "-V"],
-        category: RewriteCategory::FileOps,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: &[],
-        require_flag: &[],
-    },
-    // grep catch-all (B.2) — DESIGN NOTE (AD-RW-2)
-    //
-    // Fires for any `grep` invocation not matched by a more-specific earlier
-    // rule (e.g., `grep -rn`, `grep -r`).  Guards on --help/--version/-V.
-    //
-    // Pipe-source passthrough (`grep pat | head`) is handled GLOBALLY by
-    // `has_pipe_operator` short-circuit in `try_rewrite_compound` (compound.rs)
-    // — not by any per-rule field.  Exception: `grep pat | cat` (bare cat sole
-    // consumer) is rewritten.  SEE: AD-RW-2.
-    RewriteRule {
-        prefix: &["grep"],
-        rewrite_to: &["skim", "grep"],
         skip_if_flag_prefix: &["--help", "--version", "-V"],
         category: RewriteCategory::FileOps,
         skip_if_middle_contains_eq: false,
@@ -1889,7 +1837,7 @@ mod tests {
     }
 
     /// Expected number of rows across all category arrays.
-    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 28 + 3 + 15;
+    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 28 + 3 + 11;
 
     #[test]
     fn test_rule_count_matches_expected() {
@@ -2027,14 +1975,14 @@ mod tests {
     /// (which would shadow the later rule for all its inputs), EXCEPT for the
     /// intentional catch-all-after-specific pattern.
     ///
-    /// Catch-alls (`ls` and `grep`) are placed AFTER their specific counterparts
-    /// (`ls -la`, `grep -rn`, etc.), so specific rules still win via first-match.
+    /// The catch-all `ls` is placed AFTER its specific counterparts (`ls -la`,
+    /// `ls -R`), so specific rules still win via first-match.
     #[test]
     fn test_no_rule_shadowing() {
         let rules: Vec<_> = all_rules().collect();
         // Catch-all prefixes are single-token; they intentionally appear after
         // specific prefixes for the same leading token.
-        let allowed_catch_alls: &[&[&str]] = &[&["ls"], &["grep"]];
+        let allowed_catch_alls: &[&[&str]] = &[&["ls"]];
 
         for i in 0..rules.len() {
             for j in (i + 1)..rules.len() {
@@ -2096,55 +2044,20 @@ mod tests {
         );
     }
 
-    /// Catch-all grep rule fires for arbitrary grep invocations.
+    /// `grep` and `rg` have no rule, whatever the arguments are.
     #[test]
-    fn test_catch_all_grep_matches_all_flags() {
+    fn grep_and_rg_have_no_rule() {
         use crate::cmd::rewrite::engine::try_rewrite;
-        let cases: &[&[&str]] = &[
-            &["grep", "pattern", "file.txt"],
-            &["grep", "-i", "foo", "bar.rs"],
-            &["grep", "pattern", "file1", "file2", "file3"],
-        ];
-        for tokens in cases {
-            let result = try_rewrite(tokens);
+        for program in ["grep", "rg"] {
             assert!(
-                result.is_some(),
-                "Expected grep catch-all to fire for: {tokens:?}"
+                !all_rules().any(|rule| rule.prefix.first() == Some(&program)),
+                "{program}"
             );
+            for args in [&[][..], &["-rn", "x", "src"], &["-r", "x"], &["x", "file"]] {
+                let tokens = [&[program][..], args].concat();
+                assert!(try_rewrite(&tokens).is_none(), "{tokens:?}");
+            }
         }
-    }
-
-    /// Specific grep rules win over catch-all, and the flag survives the rewrite.
-    ///
-    /// Regression guard for Fix A (fix/rewrite-hook-falseneg): previously the
-    /// rule consumed `-rn` as part of its prefix and `rewrite_to` omitted it,
-    /// so the handler received no recursion flag and silently failed with "Is a
-    /// directory" on directory arguments.
-    #[test]
-    fn test_specific_grep_still_wins() {
-        use crate::cmd::rewrite::engine::try_rewrite;
-        // `grep -rn` matches the specific rule, not the catch-all.
-        let tokens: &[&str] = &["grep", "-rn", "pattern", "src/"];
-        let result = try_rewrite(tokens).expect("should rewrite grep -rn");
-        assert!(result.tokens.contains(&"skim".to_string()));
-        // Fix A: the `-rn` flag must survive into the rewritten command.
-        assert!(
-            result.tokens.contains(&"-rn".to_string()),
-            "-rn must be preserved in rewrite output; got: {:?}",
-            result.tokens
-        );
-    }
-
-    /// Fix A (fix/rewrite-hook-falseneg): `-r` must survive the grep -r rewrite.
-    #[test]
-    fn test_grep_r_preserves_flag() {
-        use crate::cmd::rewrite::engine::try_rewrite;
-        let result = try_rewrite(&["grep", "-r", "pattern", "src/"]).expect("grep -r must rewrite");
-        assert!(
-            result.tokens.contains(&"-r".to_string()),
-            "-r must be preserved in rewrite output; got: {:?}",
-            result.tokens
-        );
     }
 
     /// Fix A (fix/rewrite-hook-falseneg): `-la` must survive the ls -la rewrite.
@@ -2342,53 +2255,21 @@ mod tests {
         );
     }
 
-    /// grep -h must rewrite and `-h` must survive in tokens (PF-007).
-    ///
-    /// Guards the grep-vs-rg asymmetry: rg's rewrite rule skips `-h`/`--help`
-    /// because for rg both are help flags; grep's catch-all must NOT skip `-h`
-    /// because `grep -h` means "suppress filename prefix", not "show help".
+    /// `-h` is no help flag for `du`: the command changes and the flag stays (PF-007).
     #[test]
-    fn test_grep_h_still_rewrites_and_preserves_flag() {
+    fn test_du_h_still_rewrites_and_preserves_flag() {
         use crate::cmd::rewrite::engine::try_rewrite;
-        let result = try_rewrite(&["grep", "-h", "pattern", "f1", "f2"])
-            .expect("grep -h must rewrite (not skipped by catch-all)");
-        assert!(
-            result.tokens.contains(&"-h".to_string()),
-            "grep -h must survive in the rewrite tokens; got: {:?}",
-            result.tokens
-        );
-        // Confirm rg -h is still skipped (guards the asymmetry)
-        assert!(
-            try_rewrite(&["rg", "-h"]).is_none(),
-            "rg -h must pass through (rg -h is a help flag, not filename-suppress)"
-        );
+        let result = try_rewrite(&["du", "-h", "src"]).expect("du -h must rewrite");
+        assert_eq!(result.tokens, ["skim", "du", "-h", "src"]);
     }
 
-    /// grep --help skips the catch-all rule.
+    /// `wc --help` and `wc --version` skip the rule.
     #[test]
-    fn test_grep_help_skip() {
+    fn test_wc_help_and_version_skip() {
         use crate::cmd::rewrite::engine::try_rewrite;
-        assert!(
-            try_rewrite(&["grep", "--help"]).is_none(),
-            "grep --help should pass through"
-        );
-    }
-
-    /// rg --help and rg -h must both skip the rg rewrite rule.
-    /// For rg, unlike grep, -h and --help are both help flags and must never
-    /// be rewritten to `skim rg` (which would swallow them and show skim's
-    /// fileops help instead of rg's own help output).
-    #[test]
-    fn test_rg_help_skip() {
-        use crate::cmd::rewrite::engine::try_rewrite;
-        assert!(
-            try_rewrite(&["rg", "--help"]).is_none(),
-            "rg --help should pass through (not rewritten to skim rg)"
-        );
-        assert!(
-            try_rewrite(&["rg", "-h"]).is_none(),
-            "rg -h should pass through (not rewritten to skim rg)"
-        );
+        for flag in ["--help", "--version"] {
+            assert!(try_rewrite(&["wc", flag]).is_none(), "wc {flag}");
+        }
     }
 
     // ========================================================================
