@@ -203,11 +203,13 @@ pub(crate) fn parse(output: &str, source: ExitSource) -> ParseResult<TestResult>
 /// The pattern matches `in <duration>s` at the end, with optional `=` padding.
 /// Individual counts (passed/failed/skipped/error) are extracted by a separate
 /// per-pair regex so that "passed" is not required. The line must have only
-/// known counts, because the summary has no place for the others.
+/// known counts, because the summary has no place for the others. After 60 seconds
+/// the duration has a second form: `in 65.32s (0:01:05)`.
 static SUMMARY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^=*\s*(?:\d+\s+(?:passed|failed|skipped|errors?|warnings?)(?:,\s+)?)+\s+in\s+([\d.]+)s\b",
-    )
+    Regex::new(concat!(
+        r"^=*\s*(?:\d+\s+(?:passed|failed|skipped|errors?|warnings?)(?:,\s+)?)+\s+",
+        r"in\s+([\d.]+)s(?: \([^()]*\d:\d\d:\d\d\))?\s*=*$",
+    ))
     .expect("summary line regex is valid")
 });
 
@@ -216,17 +218,47 @@ static SUMMARY_PAIR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(\d+)\s+(passed|failed|skipped|error)").expect("summary pair regex is valid")
 });
 
-/// The lines outside the failed tests that never tell a cause: the header of the
-/// session, the progress, the result of a test, and the stop after a failure.
+/// The lines between the header `test session starts` and the first test. A test can
+/// print such a line too (`pytest -s`), so they count only there.
+static SESSION_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:platform \S+ -- Python |",
+        r"(?:asyncio|cachedir|configfile|plugins|rootdir|testpaths): |collecting \.\.\.)",
+    ))
+    .expect("valid regex")
+});
+
+/// The last line before the first test.
+static COLLECTED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:collecting \.\.\. *)?collected \d+ items?(?: / .*)?$").expect("valid regex")
+});
+
+/// The lines outside the failed tests that never tell a cause: the progress, the
+/// result of a test, and the stop after a failure. A test can print a line with the
+/// same first word and another text.
 static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^(?:=+ (?:test session starts|FAILURES|ERRORS|warnings summary|",
-        r"short test summary info)\b.*=|platform .*|",
-        r"(?:asyncio|cachedir|configfile|plugins|rootdir|testpaths): .*|",
-        r"collecting .*|collected \d+ items?.*|(?:\S+ )?[.FEsxX]+\s*(?:\[ *\d+%\])?|",
-        r"\S+::.* (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b.*|",
-        r"(?:FAILED|ERROR|SKIPPED|XFAIL|XPASS) \S.*|",
+        r"^(?:(?:\S+\.\w+ )?[.FEsxX]+\s*(?:\[ *\d+%\])?|",
+        r"\S+::[^\s\[]+(?:\[.*\])? (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)",
+        r"(?: \(.*\))?\s*(?:\[ *\d+%\])?|",
         r"!+ (?:stopping after \d+ failures|Interrupted: \d+ errors? during collection) !+)$",
+    ))
+    .expect("valid regex")
+});
+
+/// A line of the short test summary. The result has an entry for each `FAILED` and
+/// `ERROR` line, and the other tests did not fail.
+static LISTED_TEST_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:FAILED|ERROR|SKIPPED|XFAIL|XPASS) \S").expect("valid regex"));
+
+/// The section headers of pytest and pytest-cov. The text of a header is a closed
+/// set, because a test can print a line of the same form.
+static SECTION_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^=+ (test session starts|FAILURES|ERRORS|PASSES|XFAILURES|XPASSES|",
+        r"warnings summary(?: \(final\))?|short test summary info|",
+        r"slowest (?:\d+ )?durations|Sending information to Paste Service|",
+        r"tests coverage) =+$",
     ))
     .expect("valid regex")
 });
@@ -328,26 +360,15 @@ enum PytestSection {
 
 /// Classify a `=== ... ===` section-header line.
 ///
-/// Returns `Some(PytestSection)` when `trimmed` is a pytest section header,
-/// or `None` when it is not (allowing the caller to fall through to other
-/// processing).
-///
-/// The three patterns, in priority order:
-/// 1. Contains `"FAILURES"` or `"ERRORS"` → `Failures` section begins.
-/// 2. Contains `"short test summary info"` → `SummaryInfo` section begins.
-/// 3. Starts **and** ends with `"==="` (catch-all) → `Normal` (section ends).
+/// Returns `Some(PytestSection)` when `trimmed` is a pytest section header
+/// ([`SECTION_HEADER_RE`]), or `None` when it is not (allowing the caller to fall
+/// through to other processing). So another `=== text ===` line stays in the detail
+/// of an open failure.
 fn detect_section_header(trimmed: &str) -> Option<PytestSection> {
-    if !trimmed.starts_with("===") {
-        return None;
-    }
-    if trimmed.contains("FAILURES") || trimmed.contains(" ERRORS ") {
-        Some(PytestSection::Failures)
-    } else if trimmed.contains("short test summary info") {
-        Some(PytestSection::SummaryInfo)
-    } else if trimmed.ends_with("===") {
-        Some(PytestSection::Normal)
-    } else {
-        None
+    match &SECTION_HEADER_RE.captures(trimmed)?[1] {
+        "FAILURES" | "ERRORS" => Some(PytestSection::Failures),
+        "short test summary info" => Some(PytestSection::SummaryInfo),
+        _ => Some(PytestSection::Normal),
     }
 }
 
@@ -374,13 +395,17 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
 
     // For each line, whether the summary holds it or it never tells a cause.
     let mut known_lines: Vec<bool> = Vec::new();
+    let mut summary_at: Option<usize> = None;
     let mut in_warnings = false;
+    let mut before_tests = false;
 
     for line in output.lines() {
         let trimmed = line.trim();
+        let header = detect_section_header(trimmed);
         if trimmed.starts_with("===") {
-            in_warnings = trimmed.contains(" warnings summary ");
-        } else if trimmed.starts_with("-- Docs: ") {
+            in_warnings = header.is_some() && trimmed.contains(" warnings summary ");
+            before_tests = header.is_some() && trimmed.contains(" test session starts ");
+        } else if in_warnings && trimmed.starts_with("-- Docs: ") {
             in_warnings = false;
             known_lines.push(true);
             continue;
@@ -394,12 +419,19 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
             );
             section = PytestSection::Normal;
         }
+        let in_failure = section == PytestSection::Failures && current_failure_name.is_some();
+        let collected = before_tests && COLLECTED_RE.is_match(trimmed);
         known_lines.push(
             in_warnings
-                || (section == PytestSection::Failures && current_failure_name.is_some())
+                || in_failure
+                || header.is_some()
+                || collected
+                || (before_tests && SESSION_LINE_RE.is_match(trimmed))
                 || RE_NO_CAUSE.is_match(trimmed)
+                || (section == PytestSection::SummaryInfo && LISTED_TEST_RE.is_match(trimmed))
                 || SUMMARY_LINE_RE.is_match(trimmed),
         );
+        before_tests &= !collected;
 
         // Detect summary line
         if let Some(counts) = parse_summary_line(trimmed) {
@@ -407,11 +439,20 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
                 (ExitSource::Stdin, Some(before)) => before.add(counts),
                 _ => counts,
             });
+            // The summary holds only the last of these lines of a child.
+            if let (ExitSource::Process(_), Some(at)) = (source, summary_at) {
+                known_lines[at] = false;
+            }
+            summary_at = (!in_failure).then_some(known_lines.len() - 1);
+            // The failed test can have printed the line.
+            if in_failure {
+                current_failure_detail.push(line.to_string());
+            }
             continue;
         }
 
         // Detect section headers (=== ... ===)
-        if let Some(new_section) = detect_section_header(trimmed) {
+        if let Some(new_section) = header {
             // Flush any pending failure when leaving Failures or entering SummaryInfo.
             if section == PytestSection::Failures || new_section == PytestSection::SummaryInfo {
                 flush_failure(
@@ -963,6 +1004,63 @@ mod tests {
         assert_eq!(counts.duration_ms, Some(200));
     }
 
+    #[test]
+    fn test_summary_line_with_another_text_is_no_summary() {
+        let long = "=== 1 failed, 2 passed in 90061.40s (1 day, 1:01:01) ===";
+        let counts = parse_summary_line(long).expect("should match");
+        assert_eq!((counts.pass, counts.fail), (2, 1));
+        assert!(parse_summary_line("1 error in 0.30s: no answer from db").is_none());
+    }
+
+    // ========================================================================
+    // The proof that the summary holds each cause
+    // ========================================================================
+
+    /// The parser knows each line of the first report. The others have one more line,
+    /// that a test printed (`pytest -s`).
+    #[test]
+    fn test_a_printed_line_is_not_known() {
+        // The failure context starts at the `FAILED` line.
+        let report = |printed: &str| {
+            format!(
+                "============================= test session starts ==============================\n\
+                 platform darwin -- Python 3.12.1, pytest-8.0.0, pluggy-1.4.0\n\
+                 cachedir: .pytest_cache\nrootdir: /w\nconfigfile: pyproject.toml\n\
+                 plugins: cov-6.0.0, asyncio-0.25.0\n\
+                 asyncio: mode=strict, asyncio_default_fixture_loop_scope=None\n\
+                 collecting ... collected 9 items / 1 deselected / 8 selected\n\n\
+                 tests/test_b.py::TestB::test_c[a b] PASSED                    [ 10%]\n\
+                 tests/test_b.py::test_d SKIPPED (no db)                       [ 20%]\n\
+                 {printed}\
+                 =================================== FAILURES ===================================\n\
+                 ____________________________________ test_x ____________________________________\n\
+                 E   KeyError: 'user'\n\
+                 =========================== short test summary info ============================\n\
+                 SKIPPED [1] tests/test_b.py:3: no db\n\
+                 FAILED tests/test_a.py::test_x - KeyError: 'user'\n\
+                 =============== 1 failed, 1 passed, 1 skipped in 0.10s ================\n"
+            )
+        };
+        let is_complete = |printed: &str| match parse(&report(printed)) {
+            ParseResult::Full(result) => result.is_complete(),
+            other => panic!("expected Full, got {}", other.tier_name()),
+        };
+        assert!(is_complete(""));
+        for printed in [
+            "platform service is down",
+            "configfile: no database",
+            "collected 3 items",
+            "timeout ...",
+            "ERROR db:5432 refused the connection",
+            "a::b the server is in state ERROR",
+            "-- Docs: see the server log",
+            "=== ERRORS of db:5432 ===",
+            "1 error in 0.30s",
+        ] {
+            assert!(!is_complete(&format!("{printed}\n")), "{printed}");
+        }
+    }
+
     // ========================================================================
     // Deduplication tests
     // ========================================================================
@@ -1079,6 +1177,18 @@ FAILED tests/test_b.py::test_two - assert 1 == 2
             detect_section_header("some regular output line").is_none(),
             "non-header line should return None"
         );
+    }
+
+    /// A test can print a line in the form of a section header.
+    #[test]
+    fn test_detect_section_header_with_another_text_returns_none() {
+        for line in [
+            "===== server log: connection refused =====",
+            "=== FAILURES of the last run ===",
+            "=== ERRORS of db:5432 ===",
+        ] {
+            assert_eq!(detect_section_header(line), None, "{line}");
+        }
     }
 
     #[test]

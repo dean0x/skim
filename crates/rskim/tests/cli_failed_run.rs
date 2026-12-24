@@ -704,12 +704,13 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
 /// for a harmless line. Each cause must show, in the summary or in the text of the
 /// tool.
 ///
-/// The files are recorded runs: go 1.27.4 and swift 6.2.3.
+/// The files are recorded runs: go 1.27.4, swift 6.2.3 and pytest 8.4.2.
 #[test]
 fn a_failed_run_shows_each_cause_that_its_tool_prints() {
     use Text::File;
     const GO: &[&str] = &["go", "test", "."];
     const GO_VERBOSE: &[&str] = &["go", "test", "-v", "."];
+    const PYTEST: &[&str] = &["pytest"];
     const SWIFT: &[&str] = &["swift", "test"];
     let cases: &[(&str, &[&str], String, &[&str])] = &[
         (
@@ -776,6 +777,34 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
             &[
                 "➜ db:5432 refused the connection\n",
                 "◇ the worker stopped: no database\n",
+            ],
+        ),
+        (
+            "a pytest failure holds a line in the form of a section header",
+            PYTEST,
+            File("test/failed_run/pytest_banner.txt").read(),
+            &["===== server log: connection refused by db:5432 =====\n"],
+        ),
+        (
+            "a pytest failure holds lines in the form of the last lines",
+            PYTEST,
+            File("test/failed_run/pytest_printed_lines.txt").read(),
+            &[
+                "1 error in 0.30s: no answer from db:5432\n",
+                "-- Docs: see the server log\n",
+                "E   KeyError: 'user'\n",
+            ],
+        ),
+        (
+            "as before, with -s",
+            PYTEST,
+            File("test/failed_run/pytest_printed_lines_no_capture.txt").read(),
+            &[
+                "ERROR db:5432 refused the connection\n",
+                "platform service is down\n",
+                "retry ...\n",
+                "1 error in 0.30s: no answer from db:5432\n",
+                "-- Docs: see the server log\n",
             ],
         ),
     ];
