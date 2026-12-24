@@ -108,9 +108,9 @@ The saving depends on the code. FastAPI keeps long documentation inside its func
 
 ## Agent trial
 
-Each run gave one question to a Claude Sonnet agent with one search tool and a file read tool. There were 14 tasks on one Rust and two TypeScript repositories: 4 lookup, 8 multi-site and 2 same-name tasks. Each task ran 3 times for each tool. A scorer compared each answer with an answer key that was checked by hand.
+Each run gave one question to a Claude Sonnet agent with one search tool and a file read tool. There were 14 tasks on one Rust and two TypeScript repositories: 4 lookup, 8 multi-site and 2 same-name tasks. Each task ran 3 times for each tool. A scorer compared each answer with a fixed answer key.
 
-| Tool | Version | Days (2026) | Right answers | Mean tokens for each task |
+| Tool | Version | Days (2026) | Right answers | Mean tokens per run |
 |---|---|---|---:|---:|
 | skim | pre-release of 3.0.0 | 14 to 17 November | 39 of 42 | 3,030 |
 | ripgrep | | 13 November | 39 of 42 | 5,420 |

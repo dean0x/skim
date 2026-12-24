@@ -7,9 +7,9 @@
 
 **Cut the tokens. Keep the answer.**
 
-The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent every function signature in **24,280 tokens**. That is **29 times smaller**, in 0.17 seconds.
+The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent the function signatures in **24,280 tokens**. That is **29 times smaller**, in 0.17 seconds.
 
-And the answers stay right. In our agent trial, agents with Skim got **39 of 42 tasks right**. No tool scored higher, and Skim used **44% fewer tokens than ripgrep**.
+And the answers stay right. In our agent trials, agents with Skim gave **39 of 42 right answers**. No tool scored higher, and Skim used **44% fewer tokens than ripgrep**.
 
 Skim reads code the way a senior engineer does: the structure first, then the one function that matters. It also gives your agent code search, call graphs, git risk analysis and command output without the noise.
 
@@ -21,7 +21,7 @@ For Claude Code, Codex, Cursor, Gemini, Copilot and more. Try it on your code fi
 
 ## Top accuracy. The fewest tokens.
 
-| Your agent searches with | Right answers | Tokens for each task |
+| Your agent searches with | Right answers | Tokens per run |
 |---|---|---|
 | **Skim** | **39 of 42** | **3,030** |
 | ripgrep | 39 of 42 | 5,420 |
@@ -31,7 +31,7 @@ For Claude Code, Codex, Cursor, Gemini, Copilot and more. Try it on your code fi
 
 Other tools cost you twice: more tokens, and fewer right answers. ast-grep took 2 times the tokens of plain ripgrep. Semble took 3.7 times.
 
-Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs each, answers checked by hand. [Method and versions](https://github.com/dean0x/skim/blob/main/docs/performance.md)
+Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs each, every answer scored against a fixed answer key. [Method and versions](https://github.com/dean0x/skim/blob/main/docs/performance.md)
 
 ## Command output without the scrollback
 
@@ -40,15 +40,15 @@ skim cargo test      # failures and counts, not a wall of green
 skim git log -5      # 5 commits of this repo: 3,707 tokens become 130
 ```
 
-Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same exit code, only the lines that count.
+Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
 
-In Claude Code it happens by itself. Your agent types `cargo test`, and Skim does the rest. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
+In Claude Code, your agent types `cargo test`, and Skim does the rest. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
 
 ## See a whole codebase at once
 
 Your agent sees the whole architecture before it opens a single file:
 
-| Codebase | Everything | Outline (default) | Signatures | Time |
+| Codebase | Everything | Outline (`--mode structure`) | Signatures (`--mode signatures`) | Time |
 |---|---|---|---|---|
 | Hono 5.0.5, 269 files | 707,623 | 137,713 (**5x smaller**) | 24,280 (**29x smaller**) | 0.17 s |
 | Zod 4.6.7, 332 files | 866,181 | 219,603 (**4x smaller**) | 36,900 (**23x smaller**) | 0.18 s |
@@ -58,6 +58,7 @@ Here is one file of Hono, 310 lines long:
 ```console
 $ skim src/utils/jwt/jwt.ts --mode signatures --show-stats
 
+...
 export const sign = async (
   payload: JWTPayload,
   privateKey: SignatureKey,
@@ -76,13 +77,13 @@ Every function, every parameter, every return type. Then your agent opens the on
 skim src/utils/jwt/jwt.ts --symbol decodeHeader
 ```
 
-Or set a budget. Give Skim 2,000 tokens, and it fits the richest view of the whole folder into them:
+Or set a budget. Give Skim 2,000 tokens, and it picks the richest view that fits:
 
 ```bash
-skim src/ --tokens 2000
+skim src/utils/jwt/ --tokens 2000
 ```
 
-Skim gets this right because it parses your code into a real syntax tree, in **18 languages**: TypeScript, JavaScript, Python, Rust, Go, Java, C, C++, C#, Ruby, SQL, Kotlin, Swift, Bash, Markdown, JSON, YAML and TOML.
+Skim gets this right because it has a real parser for each of **18 languages**: TypeScript, JavaScript, Python, Rust, Go, Java, C, C++, C#, Ruby, SQL, Kotlin, Swift, Bash, Markdown, JSON, YAML and TOML.
 
 ## State-of-the-art code search
 
@@ -102,7 +103,7 @@ The definition first, then every call. **196 tokens, where `rg -n` returns 3,722
 
 ```bash
 skim graph callers decodeHeader --depth 2   # who calls it, and who calls them
-skim graph cycles                           # the import cycles in your project
+skim graph cycles                           # import cycles in TypeScript, JavaScript and Python
 skim heatmap                                # the files that change most and break most
 skim heatmap src/app.ts                     # what to check before you edit this file
 ```
@@ -113,7 +114,7 @@ In Hono, the first command goes from `decodeHeader` to `verifyWithJwks` to the J
 
 ## Set up your agents
 
-One command, no questions. `skim init` teaches Claude Code, Codex, Gemini, Copilot and Crush to read the outline first and to search by definition. It adds Kiro, Roo Code, Cline, Augment and Windsurf when it finds them. In a Cursor project, run `skim init --agent cursor --project`.
+One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`.
 
 **Private by design.** One Rust binary. No account, no telemetry. Run `skim stats` to see how many tokens you have saved.
 

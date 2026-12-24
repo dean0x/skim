@@ -1,6 +1,6 @@
 # Commands
 
-Put `skim` in front of a command to get a shorter view of its output. The command runs with the same arguments and gives the same exit code.
+Put `skim` in front of a command to get a shorter view of its output. The command runs with the same arguments. A command that fails also fails with `skim`.
 
 ```bash
 skim cargo test
