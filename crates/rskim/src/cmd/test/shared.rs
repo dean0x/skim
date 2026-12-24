@@ -19,7 +19,7 @@ use regex::Regex;
 
 use crate::cmd::execution::{
     ExitSource, OutputFormat, emit_hidden_warnings_if_due, emit_signal_notice_if_due,
-    exit_code_from_status, raw_unless_failure_is_shown,
+    exit_code_from_status, is_npm_header, raw_unless_failure_is_shown,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
@@ -775,8 +775,8 @@ pub(super) fn result_of_reports(
 /// The JSON reports in a text.
 pub(super) struct JsonReports<T> {
     pub reports: Vec<T>,
-    /// Whether the text holds nothing else: only blank lines, and the lines that
-    /// a package manager prints before a script (`> vitest run`).
+    /// Whether the text holds nothing else: only blank lines, and the two lines that
+    /// npm prints before a script.
     pub nothing_else: bool,
 }
 
@@ -810,9 +810,14 @@ pub(super) fn json_reports<T: serde::de::DeserializeOwned>(
         from = end;
     }
     other_text.push_str(&text[from..]);
-    let nothing_else = other_text
-        .lines()
-        .all(|line| line.trim().is_empty() || line.starts_with("> "));
+    let mut lines = other_text.lines();
+    let mut nothing_else = true;
+    while let Some(line) = lines.next() {
+        nothing_else &= line.trim().is_empty()
+            || lines
+                .next()
+                .is_some_and(|command| is_npm_header(line, command));
+    }
     JsonReports {
         reports,
         nothing_else,
@@ -1502,6 +1507,8 @@ mod tests {
         for text in [
             "{\"count\":1}",
             "\n> pkg@1.0.0 test\n> vitest run\n\n{\"count\":1}\n{\"count\":2}\n",
+            "\n> @a/b@0.1.0-rc.1 test:unit\n> jest --json\n\n{\"count\":1}\n\
+             \n> @a/c@2.0.0 test\n> jest\n\n{\"count\":1}\n",
         ] {
             assert!(nothing_else(text), "{text}");
         }
@@ -1510,6 +1517,14 @@ mod tests {
             "first words {\"count\":1}",
             "{\"count\":1}{\"cause\":\"disk\"}",
             "{\"count\":1} {",
+            // A test prints these lines.
+            "> Error: the queue is closed\n{\"count\":1}",
+            "> Error: the queue is closed\n> retry\n{\"count\":1}",
+            "> pkg@1.0.0 test\n> jest\n> Error: the queue is closed\n{\"count\":1}",
+            "> pkg@1.0.0 test\nError: the queue is closed\n{\"count\":1}",
+            "> pkg@1.0.0 test\n{\"count\":1}",
+            "> root@db:5432 refused\n> retry\n{\"count\":1}",
+            "> the pkg@1.0.0 test\n> retry\n{\"count\":1}",
         ] {
             assert!(!nothing_else(text), "{text}");
         }

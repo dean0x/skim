@@ -1058,6 +1058,24 @@ pub(crate) fn knows_fields(value: &serde_json::Value, known: &[&str]) -> bool {
         .is_some_and(|fields| fields.keys().all(|key| known.contains(&key.as_str())))
 }
 
+/// Whether two lines are the header that npm prints before a script starts:
+/// `> app@1.0.0 test` and `> vitest run`.
+///
+/// A test can print a line that starts with `> ` too, so the first line must hold
+/// the name, the version and the script.
+pub(crate) fn is_npm_header(script: &str, command: &str) -> bool {
+    let mut words = script.split(' ');
+    let names_a_script = match (words.next(), words.next(), words.next(), words.next()) {
+        (Some(">"), Some(package), Some(script), None) => {
+            let version = package.rsplit_once('@').map(|(_, version)| version);
+            version.is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+                && !script.is_empty()
+        }
+        _ => false,
+    };
+    names_a_script && command.starts_with("> ")
+}
+
 /// The output that a parser reads. For a failed child that is only stdout: its
 /// stderr always shows next to the summary, so the summary does not hold it.
 pub(crate) fn parser_input(output: &CommandOutput) -> Cow<'_, CommandOutput> {

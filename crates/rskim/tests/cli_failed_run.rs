@@ -714,6 +714,8 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
     const PYTEST: &[&str] = &["pytest"];
     const SWIFT: &[&str] = &["swift", "test"];
     const PLAYWRIGHT: &[&str] = &["playwright", "test"];
+    const PRINTED: &str = "> Error: the queue is closed\n";
+    let printed = |report: Text| format!("{PRINTED}{}", report.read());
     let cases: &[FailedRun] = &[
         (
             "a go test fails first and passes later",
@@ -830,6 +832,24 @@ fn a_failed_run_shows_each_cause_that_its_tool_prints() {
             PLAYWRIGHT,
             playwright_report(&[BROKEN, PRINTS]),
             &["Error: no title", "server log: connection refused"],
+        ),
+        (
+            "a jest test prints a line in the form of an npm line",
+            &["jest"],
+            printed(File("test/vitest_fail.json")),
+            &[PRINTED],
+        ),
+        (
+            "as before, with cypress",
+            &["cypress", "run"],
+            printed(File("test/cypress_fail.json")),
+            &[PRINTED],
+        ),
+        (
+            "as before, with playwright",
+            PLAYWRIGHT,
+            printed(File("test/playwright_fail.json")),
+            &[PRINTED],
         ),
     ];
     check_causes(cases);

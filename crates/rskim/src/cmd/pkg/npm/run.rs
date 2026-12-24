@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::cmd::execution::{ExitSource, parser_input, raw_unless_failure_is_shown};
+use crate::cmd::execution::{ExitSource, is_npm_header, parser_input, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
 use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
@@ -122,11 +122,7 @@ fn parse_script_output(
 fn without_npm_header(text: &str) -> &str {
     let mut lines = text.trim_start().splitn(3, '\n');
     match (lines.next(), lines.next(), lines.next()) {
-        (Some(name), Some(command), Some(rest))
-            if name.starts_with("> ") && command.starts_with("> ") =>
-        {
-            rest
-        }
+        (Some(script), Some(command), Some(rest)) if is_npm_header(script, command) => rest,
         _ => text,
     }
 }
@@ -375,10 +371,15 @@ mod tests {
         assert!(parse_run(&output, ScriptTool::Eslint).is_full());
 
         // Only the two lines of the header go away, and the own text keeps them.
-        let text = format!("{header}> cause\n{report}");
-        let output = make_output_full(&text, "", Some(1));
-        let result = parse_run(&output, ScriptTool::Eslint);
-        assert!(result.is_passthrough());
-        assert_eq!(result.content(), text);
+        // With `--silent` npm prints no header, so the first lines are of the tool.
+        for text in [
+            format!("{header}> cause\n{report}"),
+            format!("> Error: no answer\n> cause\n{report}"),
+        ] {
+            let output = make_output_full(&text, "", Some(1));
+            let result = parse_run(&output, ScriptTool::Eslint);
+            assert!(result.is_passthrough());
+            assert_eq!(result.content(), text);
+        }
     }
 }
