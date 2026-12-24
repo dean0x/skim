@@ -738,8 +738,9 @@ pub(crate) fn honour_dev_declaration(mode: HookMode, integrity: &ScriptIntegrity
 /// Generate a standard hook script for an agent.
 ///
 /// Shared by all RealHook agents. The script pins the absolute, canonicalized
-/// path of the generating binary as the exec target, with a PATH fallback if
-/// the pinned file is later removed.
+/// path of the generating binary as the exec target. If that binary cannot
+/// start, try `skim` on PATH. If neither starts, exit 0 with no answer.
+/// Use `exec` so the hook sees the agent as its parent.
 ///
 /// The script exports:
 /// - `SKIM_HOOK_VERSION` — semver of the generating binary (for version-skew checks)
@@ -824,10 +825,13 @@ pub(crate) fn generate_hook_script(
          export SKIM_HOOK_BINARY={quoted}\n\
          export SKIM_HOOK_COMMIT={git_commit}\n\
          {dev_declaration}\
+         shopt -s execfail\n\
          if [ -x \"$SKIM_HOOK_BINARY\" ]; then\n\
-           exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent {agent_cli_name}\n\
+           exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent {agent_cli_name} 2>/dev/null\n\
          fi\n\
-         exec skim rewrite --hook --agent {agent_cli_name}\n"
+         command -v skim >/dev/null 2>&1 || exit 0\n\
+         exec skim rewrite --hook --agent {agent_cli_name} 2>/dev/null\n\
+         exit 0\n"
     )
 }
 

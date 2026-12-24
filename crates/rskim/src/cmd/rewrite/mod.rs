@@ -524,7 +524,7 @@ pub(crate) fn run(
         let Some(agent) = parse_agent_flag(args) else {
             return Ok(ExitCode::SUCCESS);
         };
-        return run_hook_mode(agent);
+        return Ok(run_hook_mode(agent));
     }
 
     let suggest_mode = args.first().is_some_and(|a| a == "--suggest");

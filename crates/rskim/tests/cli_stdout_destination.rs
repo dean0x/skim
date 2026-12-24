@@ -936,6 +936,12 @@ mod destination {
             ("claude-code", "PreToolUse", "Read"),
         ] {
             let sb = Sandbox::new();
+            let wrapper_path = format!("{}:/usr/bin:/bin", sb.wrappers().display());
+            let wrapped = |command| {
+                let mut cmd = sb.wrapped_sh(command);
+                cmd.env("PATH", &wrapper_path);
+                cmd
+            };
             let tee_file = sb.out("exact.txt");
             let input = |command| {
                 serde_json::json!({
@@ -957,15 +963,17 @@ mod destination {
                 .trim(),
                 "sample-session"
             );
-            let out = crate::common::run_bounded(sb.wrapped_sh(&exact));
+            let out = crate::common::run_bounded(wrapped(&exact));
             assert!(out.status.success());
-            let raw = sb.raw_baseline();
-            assert!(!raw.is_empty());
-            assert_eq!(std::fs::read(&tee_file).unwrap(), raw);
+            let mut baseline = sb.bare_sh(CMD);
+            baseline.env("PATH", "/usr/bin:/bin");
+            let raw = crate::common::run_bounded(baseline);
+            assert!(raw.status.success() && !raw.stdout.is_empty());
+            assert_eq!(std::fs::read(&tee_file).unwrap(), raw.stdout);
 
             let piped = format!("{CMD} | cat");
             assert!(sb.fire_hook_input(agent, &input(&piped), &[]).is_empty());
-            let out = crate::common::run_bounded(sb.wrapped_sh(&piped));
+            let out = crate::common::run_bounded(wrapped(&piped));
             assert!(out.status.success());
             assert_eq!(classify(&out.stdout), Served::Compressed, "{agent}");
         }

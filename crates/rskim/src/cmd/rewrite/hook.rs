@@ -6,6 +6,7 @@
 //! A `PostToolUse` event goes to `post_hook::run_post_hook` instead.
 
 use std::io::Read;
+use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 
 use crate::cmd::session::AgentKind;
@@ -319,6 +320,30 @@ fn log_declined_multiline(agent_name: &str) {
 // Response writing helper
 // ============================================================================
 
+/// Log the location, not the panic message. The message can contain input text.
+/// This process only runs one hook call, so no other caller needs the default hook.
+pub(super) fn install_hook_panic_logger(phase: &'static str) {
+    panic::set_hook(Box::new(move |info| {
+        let place = info
+            .location()
+            .map(|at| format!(" at {}:{}", at.file(), at.line()))
+            .unwrap_or_default();
+        crate::cmd::hook_log::log_hook_warning(&format!("{phase} hook panicked{place}"));
+    }));
+}
+
+/// Turn a hook panic into no result.
+pub(super) fn guarded<T>(compute: impl FnOnce() -> T) -> Option<T> {
+    panic::catch_unwind(AssertUnwindSafe(compute)).ok()
+}
+
+fn run_before_hook(run: impl FnOnce() -> anyhow::Result<ExitCode>) -> ExitCode {
+    install_hook_panic_logger("pre");
+    guarded(run)
+        .and_then(Result::ok)
+        .unwrap_or(ExitCode::SUCCESS)
+}
+
 /// Write a JSON hook response to stdout (locked, with explicit flush).
 ///
 /// The watchdog thread may call `process::exit(0)` after the flush completes;
@@ -590,7 +615,11 @@ fn log_provenance_findings(agent_kind: AgentKind) {
 ///
 /// Only a Claude Code Bash call gets a before-run answer. Other calls can
 /// still update the session and wrapper information.
-pub(super) fn run_hook_mode(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
+pub(super) fn run_hook_mode(agent_kind: AgentKind) -> ExitCode {
+    run_before_hook(|| run_hook_mode_inner(agent_kind))
+}
+
+fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
     use crate::cmd::hooks::{HookSupport, protocol_for_agent};
 
     // SKIM_PASSTHROUGH=1 disables all hook rewriting — the agent sees no hook response,
@@ -994,6 +1023,41 @@ fn today_date_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn before_run_guard_keeps_panics_and_errors_silent() {
+        const CHILD_MODE: &str = "SKIM_TEST_BEFORE_GUARD_CHILD";
+        if let Ok(mode) = std::env::var(CHILD_MODE) {
+            let status = run_before_hook(|| match mode.as_str() {
+                "panic" => panic!("sample panic message"),
+                _ => anyhow::bail!("sample hook error"),
+            });
+            std::process::exit(if status == ExitCode::SUCCESS { 0 } else { 1 });
+        }
+        let sandbox = tempfile::tempdir().unwrap();
+        for mode in ["panic", "error"] {
+            let output = assert_cmd::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cmd::rewrite::hook::tests::before_run_guard_keeps_panics_and_errors_silent",
+                ])
+                .env(CHILD_MODE, mode)
+                .env("HOME", sandbox.path())
+                .env("SKIM_CACHE_DIR", sandbox.path())
+                .timeout(std::time::Duration::from_secs(10))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{mode}: {output:?}");
+            assert!(output.stderr.is_empty(), "{mode}: {output:?}");
+            assert!(
+                !output.stdout.contains(&b'{'),
+                "{mode}: unexpected hook reply"
+            );
+        }
+        let log = std::fs::read_to_string(sandbox.path().join("hook.log")).unwrap();
+        assert!(log.contains("pre hook panicked at "));
+        assert!(!log.contains("sample panic message"));
+    }
 
     // ========================================================================
     // parse_agent_flag

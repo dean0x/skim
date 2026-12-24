@@ -20,7 +20,6 @@
 //! (`RewriteResult::masks_output`), and [`post_tool_for`] re-checks that at
 //! lookup time so a future rule cannot add one by accident.
 
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -29,7 +28,9 @@ use serde_json::{Map, Value};
 
 use super::engine::{Purpose, strip_env_vars, try_rewrite_for};
 use super::handlers::CAT_HANDLER_PREFIX;
-use super::hook::{AUTO_PERMISSION_MODE, command_gates, write_hook_response};
+use super::hook::{
+    AUTO_PERMISSION_MODE, command_gates, guarded, install_hook_panic_logger, write_hook_response,
+};
 use super::types::RewriteResult;
 use crate::cmd::execution::ExitSource;
 use crate::cmd::hooks::claude::{PostToolUseInput, format_post_response};
@@ -145,26 +146,11 @@ fn cat_post_tool(tokens: &[String]) -> Option<PostTool> {
 /// A decline, a bad input, a closed stdout and a panic all end the same way:
 /// nothing on stdout, nothing on stderr, exit 0.
 pub(super) fn run_post_hook(input: &Value, agent: AgentKind) -> ExitCode {
-    // The default panic hook prints to stderr, which the hook protocol treats as
-    // an error. Log the location only: the message can hold input text.
-    panic::set_hook(Box::new(|info| {
-        let place = info
-            .location()
-            .map(|at| format!(" at {}:{}", at.file(), at.line()))
-            .unwrap_or_default();
-        crate::cmd::hook_log::log_hook_warning(&format!("post hook panicked{place}"));
-    }));
-    if let Some(response) = guarded(|| post_response(input, agent)) {
+    install_hook_panic_logger("post");
+    if let Some(response) = guarded(|| post_response(input, agent)).flatten() {
         let _ = write_hook_response(&response);
     }
     ExitCode::SUCCESS
-}
-
-/// Run `compute`, turning a panic into "no response".
-fn guarded(compute: impl FnOnce() -> Option<Value>) -> Option<Value> {
-    panic::catch_unwind(AssertUnwindSafe(compute))
-        .ok()
-        .flatten()
 }
 
 /// The response for a `PostToolUse` input, or `None` for no output.
@@ -1042,7 +1028,7 @@ mod tests {
     fn an_output_no_parser_understands_gives_no_view_and_a_panic_gives_no_response() {
         assert!(parsed_view(PostTool::CargoTest, "cargo test", "no tests here\n").is_none());
         assert!(parsed_view(PostTool::Pytest, "pytest", "hello\n").is_none());
-        assert!(guarded(|| panic!("boom")).is_none());
-        assert!(guarded(|| Some(serde_json::json!(1))).is_some());
+        assert!(guarded(|| -> Value { panic!("boom") }).is_none());
+        assert!(guarded(|| serde_json::json!(1)).is_some());
     }
 }
