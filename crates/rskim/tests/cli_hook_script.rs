@@ -115,3 +115,69 @@ fn the_script_uses_a_good_path_binary_when_the_pin_cannot_start() {
         );
     }
 }
+
+/// An old `skim` gives a usage error for the hook call. Claude Code reads exit
+/// code 2 as "block the command", so the script must not pass it on.
+#[test]
+fn the_script_does_not_use_a_path_binary_without_hook_support() {
+    let hook = HookScript::install();
+    let missing = hook.home.path().join("missing");
+    for old in [
+        "#!/bin/bash\necho 'usage: skim FILE'\necho 'bad flag' >&2\nexit 2\n",
+        "#!/bin/bash\necho 'usage: skim FILE'\n[ \"$2\" = --help ] || exit 2\n",
+    ] {
+        make_executable(&hook.path.join("skim"), old.as_bytes());
+        let output = hook.run(Some(&missing));
+        assert_eq!(output.status.code(), Some(0), "{old}: {output:?}");
+        assert!(output.stdout.is_empty(), "{old}");
+        assert!(output.stderr.is_empty(), "{old}");
+    }
+}
+
+/// The check of the PATH binary must leave the call as it is: the input stays
+/// unread, and the hook still has the agent as its parent.
+#[test]
+fn the_check_of_the_path_binary_does_not_change_the_call() {
+    let hook = HookScript::install();
+    make_executable(
+        &hook.path.join("skim"),
+        b"#!/bin/bash\nif [ \"$2\" = --help ]; then\n\
+          while read -r _; do :; done\necho ' --hook'\nexit\nfi\n\
+          read -r line\necho \"$PPID $line\"\n",
+    );
+    let output = hook.run(Some(&hook.home.path().join("missing")));
+    let input = common::claude_hook_input("cargo test");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{} {input}\n", std::process::id())
+    );
+}
+
+#[test]
+fn the_check_of_the_path_binary_writes_no_log_line() {
+    let hook = HookScript::install();
+    let stub = format!(
+        "#!/bin/bash\n[ \"$2\" = --help ] || exit 0\n: >'{}'\nexec '{}' \"$@\"\n",
+        hook.home.path().join("checked").display(),
+        common::skim_bin().display()
+    );
+    make_executable(&hook.path.join("skim"), stub.as_bytes());
+    let output = hook.run(Some(&hook.home.path().join("missing")));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(hook.home.path().join("checked").exists());
+    assert!(!hook.home.path().join(".cache/skim/hook.log").exists());
+}
+
+#[test]
+fn a_pinned_binary_that_starts_needs_no_check_of_the_path_binary() {
+    let hook = HookScript::install();
+    let called = hook.home.path().join("called");
+    let stub = format!("#!/bin/bash\n: >'{}'\n", called.display());
+    make_executable(&hook.path.join("skim"), stub.as_bytes());
+    let pin = hook.home.path().join("pin");
+    make_executable(&pin, b"#!/bin/bash\necho pinned\n");
+    let output = hook.run(Some(&pin));
+    assert_eq!(output.stdout, b"pinned\n");
+    assert!(!called.exists());
+}

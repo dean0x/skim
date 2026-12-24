@@ -452,6 +452,12 @@ pub(crate) fn honour_dev_declaration(mode: HookMode, integrity: &ScriptIntegrity
 /// start, try `skim` on PATH. If neither starts, exit 0 with no answer.
 /// Use `exec` so the hook sees the agent as its parent.
 ///
+/// A `skim` on PATH that does not know `--hook` ends with a usage error, and the
+/// agent can read that exit code as "block the command". So the script first
+/// looks for `--hook` in the output of `skim rewrite --help`. The help writes no
+/// log line, and it gets an empty stdin, so the input of the call stays unread.
+/// A pinned binary that starts gets no such check.
+///
 /// The script exports:
 /// - `SKIM_HOOK_VERSION` — semver of the generating binary (for version-skew checks)
 /// - `SKIM_HOOK_BINARY` — absolute path of the generating binary (for path-mismatch checks)
@@ -539,8 +545,9 @@ pub(crate) fn generate_hook_script(
          if [ -x \"$SKIM_HOOK_BINARY\" ]; then\n\
            exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent {agent_cli_name} 2>/dev/null\n\
          fi\n\
-         command -v skim >/dev/null 2>&1 || exit 0\n\
-         exec skim rewrite --hook --agent {agent_cli_name} 2>/dev/null\n\
+         case \"$(skim rewrite --help </dev/null 2>/dev/null)\" in\n\
+         *--hook*) exec skim rewrite --hook --agent {agent_cli_name} 2>/dev/null ;;\n\
+         esac\n\
          exit 0\n"
     )
 }

@@ -258,6 +258,16 @@ This caused four argv0-surface tests to fail while their hook-surface twins pass
 
 On macOS, `/tmp → /private/tmp`. On Homebrew installs, the binary sits behind a cellar symlink. CI always passes (no symlinks in the test binary path) — the failure is machine-dependent.
 
+### The Hook Script and Its PATH Fallback
+
+`generate_hook_script()` starts the pinned binary with `exec`. If that binary cannot start, the script looks for `--hook` in the output of `skim rewrite --help`, and only then starts the `skim` on `PATH`. In all other cases it exits 0 with no output.
+
+- A `skim` without `rewrite --hook` (1.0.0 and older) ends with a usage error. Claude Code reads exit code 2 as "block the command", so the script must never pass it on.
+- Use the help for this check, not a hook call with an empty input: a hook call can write to `hook.log`. Each release with the hook (2.0.0 and later) names `--hook` in that help. Keep the text there.
+- The check gets `/dev/null` as its input, so the input of the real call stays unread. It runs only on the fallback path.
+- Keep `exec` for the real call: the exact-byte marker reads the parent process.
+- A change of the script text needs no new field. Init compares the version and the commit, not the text, so each release writes the script and its record again. A build of the same version and commit, or a dev-pinned hook of the same version, needs `skim init --force`.
+
 ### Currency Predicates and Fast Path
 
 **`hook_is_current()`**: version matches && pinned format && commit matches. Does NOT check path — that is `pin_is_current()`'s job.
