@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The hook does not block a command if skim is missing or cannot start. The hook answers only calls from its own agent.
   `skim init` removes old Cursor and Copilot hook entries that have no effect. Uninstall lists the old files with its other changes. It removes them only after confirmation. User entries stay.
+  If uninstall cannot remove one of these files, it names the file, does the other steps and ends with exit code 1.
   Skim removes the Copilot allow entries it added. `skim init --permissions` adds no entries for Copilot.
   Run `skim init` again to apply these changes. After init or uninstall removes a Copilot hook, restart open Copilot sessions.
   Claude Code shows no hook error when skim is missing. `skim doctor` reports old Cursor or Copilot hook entries and exits with code 1.

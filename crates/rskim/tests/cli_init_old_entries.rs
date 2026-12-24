@@ -80,6 +80,8 @@ fn old_entry(folder: &Path) -> Value {
     })
 }
 
+const OLD_SCRIPT: &str = "#!/usr/bin/env bash\n# skim-hook v3.14.0\n";
+
 const CURSOR_FILES: [&str; 4] = [
     ".cursor/hooks.json",
     ".cursor/settings.json",
@@ -363,7 +365,8 @@ fn project_cleanup_leaves_a_copilot_hook_file_outside_the_project() {
     .unwrap();
     setup
         .init(&["--uninstall", "--yes", "--agent", "copilot"])
-        .success()
+        .code(1)
+        .stdout(contains("Nothing to uninstall").not())
         .stderr(contains("skim.json"));
     assert!(setup.read("other.json").contains("./skim-rewrite.sh"));
     assert!(setup.path("proj/.github/hooks/skim.json").is_symlink());
@@ -591,14 +594,142 @@ fn uninstall_keeps_the_script_if_its_record_is_not_valid() {
     let setup = Setup::new();
     let script = "proj/.github/hooks/skim-rewrite.sh";
     let record = "proj/.github/hooks/skim-copilot.sha256";
-    setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
-    setup.write(record, "incomplete");
+    let agent = ["--agent", "copilot"];
+    fs::create_dir_all(setup.path(".copilot")).unwrap();
     setup
-        .init(&["--uninstall", "--yes", "--agent", "copilot"])
-        .success()
+        .init(&[&agent[..], &["--wrappers"]].concat())
+        .success();
+    setup.write(script, OLD_SCRIPT);
+    setup.write(record, "incomplete");
+    let uninstall = [&agent[..], &["--uninstall", "--yes"]].concat();
+    setup
+        .init(&uninstall)
+        .code(1)
+        .stdout(contains("Nothing to uninstall").not())
         .stderr(contains("does not match its record; use --force"));
-    assert!(setup.path(script).is_file());
+    assert!(!setup.path(".skim/bin").exists(), "the wrappers must go");
+    // Nothing else is left, so this run has no question to ask.
+    setup
+        .init(&[&agent[..], &["--uninstall"]].concat())
+        .code(1)
+        .stdout(
+            contains("Nothing to uninstall")
+                .or(contains("Proceed?"))
+                .not(),
+        );
+    setup
+        .init(&agent)
+        .success()
+        .stderr(contains("use --force").not());
+    assert_eq!(setup.read(script), OLD_SCRIPT);
     assert_eq!(setup.read(record), "incomplete");
+
+    setup
+        .init(&[&uninstall[..], &["--force"]].concat())
+        .success();
+    assert!(!setup.path(script).exists());
+    assert!(!setup.path(record).exists());
+}
+
+/// The script goes, the record does not. The output must say exactly that, and
+/// the next run must finish the work.
+#[test]
+fn uninstall_fails_if_only_the_script_record_stays() {
+    let setup = Setup::new();
+    let script = ".cursor/hooks/skim-rewrite.sh";
+    let record = ".cursor/hooks/skim-cursor.sha256";
+    setup.write(script, OLD_SCRIPT);
+    // A folder at the name of the record: the delete of a file fails.
+    fs::create_dir_all(setup.path(record)).unwrap();
+    let uninstall = ["--uninstall", "--yes", "--force", "--agent", "cursor"];
+    setup
+        .init(&uninstall)
+        .code(1)
+        .stdout(contains("Removed the old skim hook script"))
+        .stdout(contains("hook record").not())
+        .stderr(contains("did not change").count(1))
+        .stderr(contains("skim-cursor.sha256"))
+        .stderr(contains("skim-rewrite.sh").not());
+    assert!(!setup.path(script).exists());
+    assert!(setup.path(record).exists());
+
+    fs::remove_dir(setup.path(record)).unwrap();
+    setup.write(record, "left\n");
+    setup
+        .init(&uninstall)
+        .success()
+        .stdout(contains("Removed the old skim hook record"));
+    assert!(!setup.path(record).exists());
+}
+
+/// The script of an agent with a hook also goes when its record stays.
+#[test]
+fn uninstall_of_claude_code_fails_if_the_script_record_stays() {
+    let setup = Setup::new();
+    let hooks = setup.path(".claude/hooks");
+    fs::create_dir_all(setup.path(".claude")).unwrap();
+    setup.init(&["--agent", "claude-code"]).success();
+    let record = hooks.join("skim-claude-code.sha256");
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    setup
+        .init(&["--uninstall", "--yes", "--force", "--agent", "claude-code"])
+        .code(1)
+        .stderr(contains("did not remove").and(contains("skim-claude-code.sha256")));
+    assert!(!hooks.join("skim-rewrite.sh").exists());
+    assert!(!setup.read(".claude/settings.json").contains("skim-rewrite"));
+}
+
+/// `skim init` gives a note for a failed write. An uninstall also fails.
+#[cfg(unix)]
+#[test]
+fn a_failed_config_write_fails_the_uninstall_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    for (agent, file, text) in [
+        (
+            "cursor",
+            "proj/.cursor/hooks.json",
+            r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#,
+        ),
+        (
+            "crush",
+            CRUSH_FILES[0],
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/x/skim-rewrite.sh"}]}]}}"#,
+        ),
+    ] {
+        let setup = Setup::new();
+        fs::create_dir_all(setup.path(&format!(".{agent}"))).unwrap();
+        setup.write(file, text);
+        let folder = setup.path(file).parent().unwrap().to_path_buf();
+        let set_mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+        set_mode(0o500).unwrap();
+        let args = ["--no-guidance", "--no-wrappers", "--agent", agent];
+        let init = setup.init(&args);
+        let uninstall = setup.init(&[&args[..], &["--uninstall", "--yes"]].concat());
+        set_mode(0o700).unwrap();
+        init.success().stderr(contains("did not change"));
+        uninstall
+            .code(1)
+            .stdout(contains("Nothing to uninstall").not())
+            .stderr(contains("did not change"));
+        assert_eq!(setup.read(file), text, "{agent}");
+    }
+}
+
+/// A hook file that skim cannot read can start the script, so the script stays.
+#[test]
+fn uninstall_fails_if_an_unread_hook_file_keeps_the_script() {
+    let setup = Setup::new();
+    let script = ".cursor/hooks/skim-rewrite.sh";
+    setup.write(script, OLD_SCRIPT);
+    setup.write("proj/.cursor/hooks.json", "{broken");
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "cursor"])
+        .code(1)
+        .stdout(contains("Nothing to uninstall").not())
+        .stderr(contains("could not check each hook file"));
+    assert_eq!(setup.read(script), OLD_SCRIPT);
 }
 
 #[test]
@@ -742,7 +873,8 @@ fn a_crush_config_that_does_not_parse_stays_and_one_line_tells_it() {
             let setup = Setup::new();
             fs::create_dir_all(setup.path(".crush")).unwrap();
             setup.write(CRUSH_FILES[0], text);
-            let result = setup.init(args).success();
+            let is_incomplete = args.contains(&"--uninstall") && text.contains("skim-rewrite.sh");
+            let result = setup.init(args).code(i32::from(is_incomplete));
             assert_eq!(setup.read(CRUSH_FILES[0]), text);
             let stderr = String::from_utf8(result.get_output().stderr.clone()).unwrap();
             let notes: Vec<_> = stderr

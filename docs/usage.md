@@ -49,6 +49,8 @@ Use `--no-permissions` to omit the hint. Project installs cannot add allow entri
 Use `skim init --uninstall` to remove skim from the agents and remove the user PATH wrappers.
 It lists the changes, including old Cursor and Copilot files, and asks once before it changes files.
 Use `--yes` to skip the question. An empty answer cancels the uninstall.
+If skim cannot remove an old Cursor, Copilot or Crush part, it does the other steps and ends with exit code 1.
+A note names the file. If a hook script does not match its record, use `--force` to remove it.
 Use `--dry-run` with install or uninstall to see the changes without a write or a question.
 
 ## Arguments

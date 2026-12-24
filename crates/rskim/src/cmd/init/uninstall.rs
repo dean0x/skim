@@ -93,7 +93,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     if !flags.yes && !flags.dry_run {
         plan.extend(plan_remove_targets(flags, &env, &mut notes));
         plan.extend(plan_old_crush_hooks(flags, &det_env));
-        plan_retired_hooks(flags, &det_env, &mut plan, &mut notes);
+        let retired = plan_retired_hooks(flags, &det_env, &mut plan, &mut notes);
         if let Some(finding) = super::install::old_search_hooks_finding() {
             plan.push(format!(
                 "Remove old skim search hooks from {}",
@@ -106,6 +106,9 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         if plan.is_empty() {
             for note in notes {
                 println!("{note}");
+            }
+            if retired.incomplete {
+                return Ok(ExitCode::FAILURE);
             }
             println!("  Nothing to uninstall.");
             return Ok(ExitCode::SUCCESS);
@@ -120,12 +123,12 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         }
     }
 
-    let retired_work = clean_retired_hooks(flags, &det_env);
-    let other_work = wrapper_work || retired_work;
+    let mut cleanup = clean_retired_hooks(flags, &det_env);
 
     // The old search git hooks belong to the repository, not to an agent.
     super::install::remove_legacy_search_hooks(flags.dry_run);
-    remove_old_crush_hooks(flags, &det_env);
+    cleanup.add(remove_old_crush_hooks(flags, &det_env));
+    let other_work = wrapper_work || cleanup.changed || cleanup.incomplete;
     let targets = remove_targets(flags, &env);
     let outcome = match agents.as_slice() {
         [] => {
@@ -183,6 +186,9 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         } else {
             remove_wrappers();
         }
+    }
+    if cleanup.incomplete {
+        return outcome.map(|_| ExitCode::FAILURE);
     }
     outcome
 }
@@ -432,7 +438,14 @@ fn uninstall_agent(
     // Clean up hash manifest (#57) — always attempt, even if the script was
     // already absent.  This prevents an orphaned manifest from a previous failed
     // uninstall from persisting and causing false tamper reports on re-install.
-    let _ = crate::cmd::integrity::remove_hash_manifest(&hook_config_dir, agent.cli_name());
+    let record = crate::cmd::integrity::remove_hash_manifest(&hook_config_dir, agent.cli_name());
+    if let Err(error) = &record {
+        let path = crate::cmd::integrity::manifest_path(&hook_config_dir, agent.cli_name());
+        let _ = write_line_to_stderr(&format!(
+            "  Note: did not remove {}: {error}",
+            display_path(&path)
+        ));
+    }
 
     remove_permissions(agent, &config_dir, false);
 
@@ -446,7 +459,11 @@ fn uninstall_agent(
     println!("  skim hook has been uninstalled.");
     println!();
 
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(if record.is_ok() {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    })
 }
 
 /// Remove or name the permission files of one agent. A failure does not stop
