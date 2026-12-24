@@ -232,7 +232,7 @@ drwxr-xr-x  3 user group  96 Jan 01 ..\n\
 src/app.py:10:    def process(self):\n\
 src/app.py:12:        return self.value\n";
 
-    /// Hook surface: `skim grep` with indented output via stub.
+    /// Typed `skim grep` with indented output via stub. The hook leaves `grep` as typed.
     #[test]
     fn f5_grep_leading_indent_hook_surface() {
         let stub_dir = make_stub("grep", GREP_INDENTED_OUTPUT, 0);

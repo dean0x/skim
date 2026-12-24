@@ -6,7 +6,7 @@
 //!
 //! 1. **Rewrite engine** (`PreToolUse` hook / `skim rewrite` CLI): operates on the
 //!    command *as text, before it runs*.  `try_rewrite()` transforms the string
-//!    `grep -rn x` → `skim grep -rn x`.  Flag preservation, corruption-bail, and
+//!    `ls -la x` → `skim ls -la x`.  Flag preservation, corruption-bail, and
 //!    pipe-source passthrough are properties of THIS surface.
 //!
 //! 2. **PATH wrappers** (`skim init --wrappers`): symlinks `~/.skim/bin/<tool>` →

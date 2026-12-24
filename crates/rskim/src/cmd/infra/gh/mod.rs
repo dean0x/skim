@@ -111,7 +111,7 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    // Transparency gate: user steered output → pass gh through (UTF-8, capped —
+    // Transparency gate: user steered output or exit code → pass gh through (UTF-8, capped —
     // see #317 for the streaming/non-UTF-8 follow-up).  Reuses
     // run_raw_passthrough (separate stdout/stderr, inherited stdin, exit code
     // preserved). Covers wrapper/argv0 + direct `skim gh`; the hook path is

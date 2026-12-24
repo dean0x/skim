@@ -1,0 +1,5 @@
+ok  	example.com/shop/ledger	(cached)	coverage: 25.0% of statements
+ok  	example.com/shop/invoice	(cached)	coverage: 100.0% of statements
+	example.com/shop/notest		coverage: 0.0% of statements
+?   	example.com/shop/empty	[no test files]
+ok  	example.com/shop/onlytest	(cached)	coverage: [no statements]

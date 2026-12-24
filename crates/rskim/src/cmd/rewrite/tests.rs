@@ -958,6 +958,19 @@ fn test_gh_api_steering_after_separator_still_rewrites() {
     );
 }
 
+/// A wrapper still gives the own output formats of `grep` and `rg` to the tool.
+#[test]
+fn test_skip_flags_of_a_wrapped_tool_without_a_rule() {
+    assert_eq!(skip_flags_for_tool("grep"), ["-c", "--count", "-l"]);
+    assert_eq!(
+        skip_flags_for_tool("rg"),
+        ["--json", "-c", "--count", "-l", "--files"]
+    );
+    for (tool, _) in SKIP_FLAGS_WITHOUT_RULE {
+        assert!(!is_rule_program(tool), "{tool} has a rule for its flags");
+    }
+}
+
 // ============================================================================
 // require_flags_for_tool — D5 wrapper-surface gate (dispatch_for_wrapper)
 // ============================================================================
@@ -1283,29 +1296,20 @@ fn test_classify_pipe_bare_cat_file_read_rewritten() {
     );
 }
 
-/// `grep -rn foo src | cat` must classify as `Rewritten` after AD-RW-2 reversal.
-///
-/// Current (before fix): `classify_command` returns `Unhandled`.
-/// Engine side (`skim rewrite "grep -rn foo src | cat"`): exit 0, stdout =
-/// `skim grep -rn foo src | cat`.
-/// Classify side (reasoned from code): `classify_segment_fine("grep -rn foo src")` →
-/// `Rewritten(["skim", "grep", "-rn", "foo", "src"])` →
-/// `Rewritten("skim grep -rn foo src | cat")`.
-///
-/// RED before fix; GREEN after.
+/// `ls -la src | cat` classifies as `Rewritten`, with the source as its standalone form.
 #[test]
-fn test_classify_pipe_bare_cat_grep_rewritten() {
+fn test_classify_pipe_bare_cat_ls_rewritten() {
     assert!(
         matches!(
-            classify_command("grep -rn foo src"),
+            classify_command("ls -la src"),
             CommandClassification::Rewritten(_)
         ),
-        "sanity: plain `grep -rn foo src` must be Rewritten"
+        "sanity: plain `ls -la src` must be Rewritten"
     );
     assert_eq!(
-        classify_command("grep -rn foo src | cat"),
-        CommandClassification::Rewritten("skim grep -rn foo src | cat".to_string()),
-        "`grep -rn foo src | cat` must be Rewritten with source rewritten as standalone form"
+        classify_command("ls -la src | cat"),
+        CommandClassification::Rewritten("skim ls -la src | cat".to_string()),
+        "`ls -la src | cat` must be Rewritten with source rewritten as standalone form"
     );
 }
 
@@ -1394,7 +1398,7 @@ fn test_classify_pipe_head_stays_unhandled() {
 /// Current engine verdicts (observed via `skim rewrite "<shape>"`):
 /// - `git log -n 3 | cat` → exit 0 (rewrites)          classify: currently Unhandled (bug)
 /// - `cat README.md | cat` → exit 0 (rewrites)          classify: currently Unhandled (bug)
-/// - `grep -rn foo src | cat` → exit 0 (rewrites)       classify: currently Unhandled (bug)
+/// - `ls -la src | cat` → exit 0 (rewrites)            classify: currently Unhandled (bug)
 /// - `git log | cat > out.txt` → exit 1 (no rewrite)    classify: Unhandled ✓
 /// - `git log | cat | tee f` → exit 1 (no rewrite)      classify: Unhandled ✓
 /// - `git log | cat -n` → exit 1 (no rewrite)           classify: Unhandled ✓
@@ -1411,7 +1415,11 @@ fn test_classify_vs_engine_drift_guard() {
     let shapes = [
         "git log -n 3 | cat",
         "cat README.md | cat",
+        "ls -la src | cat",
+        "grep -rn foo src",
         "grep -rn foo src | cat",
+        "cargo test && grep foo file",
+        "rg foo; rg bar",
         "git log | cat > out.txt",
         "git log | cat | tee f",
         "git log | cat -n",

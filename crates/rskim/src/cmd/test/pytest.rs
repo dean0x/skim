@@ -24,13 +24,21 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::cmd::execution::{ExitSource, emit_signal_notice_if_due, raw_unless_failure_is_shown};
+use crate::cmd::execution::{
+    ExitSource, StdoutStatus, emit_signal_notice_if_due, pipe_closed_exit,
+    raw_unless_failure_is_shown, stream_passthrough_raw, write_to_stderr, write_to_stdout,
+};
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, TestKind, has_each_failure, piped_text_failed, try_read_stdin};
+use super::shared::{
+    self, TestKind, View, failure_context_body, has_each_failure, piped_text_failed, try_read_stdin,
+};
+
+/// What to do when the `pytest` binary is not found.
+const INSTALL_HINT: &str = "Is pytest installed? Try: pip install pytest";
 
 // ============================================================================
 // Public entry point
@@ -50,13 +58,9 @@ pub(crate) fn run(
 ) -> anyhow::Result<ExitCode> {
     // Passthrough mode: bypass compression and forward raw output unchanged.
     if crate::cmd::is_passthrough_mode() {
-        return shared::run_passthrough(
-            "pytest",
-            args,
-            try_read_stdin(args)?,
-            build_args,
-            run_pytest,
-        );
+        return shared::run_passthrough(args, || {
+            stream_passthrough_raw("pytest", args, &[], INSTALL_HINT)
+        });
     }
 
     // For --help/-h before --, show skim's help, then start pytest
@@ -95,10 +99,28 @@ pub(crate) fn run(
     let failed = exit_source.failed(|| {
         parsed.is_passthrough() || piped_text_failed(&parsed, TestKind::Pytest, &cleaned)
     });
-    let result = raw_unless_failure_is_shown(parsed, failed, || cleaned.clone());
+    let mut result = raw_unless_failure_is_shown(parsed, failed, || cleaned.clone());
 
-    if emit_result(&result, &output, &cleaned)? == crate::cmd::execution::StdoutStatus::PipeClosed {
-        return Ok(crate::cmd::execution::pipe_closed_exit());
+    let code = exit_source.code(failed);
+    let hint = failed.then(|| crate::output::compressed_output_hint(code.into()));
+    let context = failed.then(|| failure_context_body(&cleaned)).flatten();
+    let view = View::new(result.content(), hint, context.as_deref());
+    if exit_source.child_failed() && !view.is_smaller_than(&cleaned) {
+        result = ParseResult::Passthrough(cleaned.clone());
+    }
+
+    let _ = result.emit_markers(&mut io::stderr().lock());
+    let status = if result.is_passthrough() {
+        write_to_stdout(&cleaned)?
+    } else {
+        view.write()?
+    };
+    // The text of a run that passed holds its stderr.
+    let stderr_follows = failed || !result.is_passthrough();
+    if status == StdoutStatus::PipeClosed
+        || (stderr_follows && write_to_stderr(&output.stderr)? == StdoutStatus::PipeClosed)
+    {
+        return Ok(pipe_closed_exit());
     }
 
     if show_stats {
@@ -115,7 +137,7 @@ pub(crate) fn run(
         output.duration,
     );
 
-    Ok(ExitCode::from(exit_source.code(failed)))
+    Ok(ExitCode::from(code))
 }
 
 /// Print skim's pytest-specific help to stdout.
@@ -171,7 +193,7 @@ fn run_pytest(args: &[&str]) -> anyhow::Result<CommandOutput> {
     let runner = CommandRunner::new();
     runner
         .run("pytest", args)
-        .map_err(|e| anyhow::anyhow!("{e}\n\nHint: Is pytest installed? Try: pip install pytest"))
+        .map_err(|e| anyhow::anyhow!("{e}\n\nHint: {INSTALL_HINT}"))
 }
 
 // ============================================================================
@@ -617,80 +639,6 @@ fn flush_failure(
         });
         detail_lines.clear();
     }
-}
-
-// ============================================================================
-// Output emission
-// ============================================================================
-
-/// Emit the parsed result to stdout/stderr.
-///
-/// When failures are present, delegates to [`shared::emit_failure_context`]
-/// to append the last [`shared::MAX_FAILURE_CONTEXT_LINES`] lines of
-/// `cleaned_output` so the agent can read error details without re-running
-/// with `SKIM_PASSTHROUGH=1`.
-///
-/// Returns [`StdoutStatus::PipeClosed`] when the downstream reader went away, so
-/// the caller can stop and return `pipe_closed_exit()` instead of continuing to
-/// produce output.
-// No #[allow(clippy::disallowed_methods)] here: stdout writes go through
-// `write_line_to_stdout` / `write_to_stdout` (the classifying sinks), so
-// `io::stdout()` is never called directly (architecture-17).  The `io::stderr()`
-// call below is not a disallowed method.
-fn emit_result(
-    result: &ParseResult<TestResult>,
-    output: &CommandOutput,
-    cleaned_output: &str,
-) -> anyhow::Result<crate::cmd::execution::StdoutStatus> {
-    use crate::cmd::execution::{StdoutStatus, write_line_to_stdout, write_to_stdout};
-    use std::io::Write;
-
-    // Stdout writes go through the classifying sinks so that `EPIPE` (downstream
-    // reader gone) is returned as `StdoutStatus::PipeClosed` and the caller can
-    // stop gracefully (architecture-17).  A raw `writeln!(io::stdout().lock(), …)?`
-    // would propagate `BrokenPipe` as an `anyhow::Error`, bypassing the
-    // `PipeClosed` path entirely and leaving the analytics derivation unreached.
-    //
-    // Stderr is acquired directly: `std::io::stderr` is not a disallowed method,
-    // and `emit_markers` requires a concrete `Write` handle.
-    let stderr = io::stderr();
-    let mut err = stderr.lock();
-
-    match result {
-        ParseResult::Full(tr) | ParseResult::Degraded(tr, _) => {
-            // The hint goes before the summary and the failure context, so a
-            // harness that shows only the start of a large output still shows it.
-            if tr.summary.fail > 0 {
-                shared::emit_failure_hint(output.exit_code.unwrap_or(1));
-            }
-            if write_line_to_stdout(tr.as_ref())? == StdoutStatus::PipeClosed {
-                return Ok(StdoutStatus::PipeClosed);
-            }
-            result.emit_markers(&mut err)?;
-
-            if tr.summary.fail > 0
-                && shared::emit_failure_context(cleaned_output)? == StdoutStatus::PipeClosed
-            {
-                return Ok(StdoutStatus::PipeClosed);
-            }
-        }
-        ParseResult::Passthrough(raw) => {
-            if write_to_stdout(raw)? == StdoutStatus::PipeClosed {
-                return Ok(StdoutStatus::PipeClosed);
-            }
-            result.emit_markers(&mut err)?;
-        }
-        ParseResult::RawPassthrough => {
-            unreachable!("pytest local parser never returns RawPassthrough")
-        }
-    }
-
-    // Stderr is a part of the raw text only if pytest passed.
-    if output.exit_code != Some(0) || !result.is_passthrough() {
-        write!(err, "{}", output.stderr)?;
-    }
-
-    Ok(StdoutStatus::Written)
 }
 
 // ============================================================================
@@ -1198,61 +1146,6 @@ FAILED tests/test_b.py::test_two - assert 1 == 2
         assert!(
             detect_section_header("=== warnings summary").is_none(),
             "=== prefix without === suffix should return None"
-        );
-    }
-
-    // ========================================================================
-    // architecture-17: emit_result uses the classifying sink (write_line_to_stdout)
-    // ========================================================================
-
-    /// Verify that emit_result returns StdoutStatus::Written for a Passthrough
-    /// result (empty raw content), proving that the function correctly uses
-    /// the classifying sink and returns the right status when the pipe is open.
-    ///
-    /// The PipeClosed path (exit 141) is exercised by the E2E test in
-    /// `tests/cli_stdout_destination.rs` which drives the subprocess against
-    /// `| head -0` to force EPIPE.
-    #[test]
-    fn test_emit_result_passthrough_returns_written() {
-        use crate::cmd::execution::StdoutStatus;
-
-        let result = ParseResult::Passthrough("".to_string());
-        let output = CommandOutput {
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: Some(0),
-            duration: Duration::ZERO,
-        };
-        let status = emit_result(&result, &output, "")
-            .expect("emit_result must not error when pipe is open");
-        assert_eq!(
-            status,
-            StdoutStatus::Written,
-            "emit_result must return Written when stdout is open (architecture-17)"
-        );
-    }
-
-    /// Verify that emit_result returns StdoutStatus::Written for a Full result,
-    /// proving the write_line_to_stdout path is reached and returns correctly.
-    #[test]
-    fn test_emit_result_full_returns_written() {
-        use crate::cmd::execution::StdoutStatus;
-        use std::time::Duration;
-
-        let input = load_fixture("test", "pytest_pass.txt");
-        let parsed = parse(&input);
-        let output = CommandOutput {
-            stdout: input.clone(),
-            stderr: String::new(),
-            exit_code: Some(0),
-            duration: Duration::ZERO,
-        };
-        let status = emit_result(&parsed, &output, &input)
-            .expect("emit_result must not error when pipe is open");
-        assert_eq!(
-            status,
-            StdoutStatus::Written,
-            "emit_result must return Written for Full result when stdout is open (architecture-17)"
         );
     }
 }

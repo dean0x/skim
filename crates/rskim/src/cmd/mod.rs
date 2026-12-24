@@ -261,6 +261,13 @@ pub(crate) fn read_stdin_bounded() -> anyhow::Result<String> {
     read_bounded(io::stdin().lock(), MAX_STDIN_BYTES)
 }
 
+/// The text of stdin up to its end, or `None` if it holds only white space.
+pub(crate) fn read_stdin_text() -> anyhow::Result<Option<String>> {
+    let text = read_stdin_bounded()?;
+    let has_text = text.bytes().any(|b| !b.is_ascii_whitespace());
+    Ok(has_text.then_some(text))
+}
+
 // ============================================================================
 // SKIM_PASSTHROUGH helpers
 // ============================================================================

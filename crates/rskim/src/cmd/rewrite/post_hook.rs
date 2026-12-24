@@ -847,7 +847,7 @@ mod tests {
 
         let old = RESOLVER_OVERRIDE.replace(Some(record));
         let stdout = cargo_stdout();
-        let cases = ["zzmarker --x", "./run-zzmarker.sh", "rg x", "cargo test"];
+        let cases = ["zzmarker --x", "./run-zzmarker.sh", "wc x", "cargo test"];
         for command in cases {
             let _ = classify_command(command);
         }

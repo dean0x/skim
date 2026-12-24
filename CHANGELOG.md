@@ -23,9 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim cargo build`, `cargo check` and `cargo clippy` never print more than plain cargo, and never the JSON that skim asked for.
   If the summary is not shorter, skim prints the text of cargo. With `--all-targets`, a message that cargo gives twice shows and counts once.
 - Skim now counts its own hint line when it compares a short failure report with the text of the tool.
-  So the report is not longer than that text. This does not apply to test tools.
+  So the report is not longer than that text. For a test tool, the failure context below the summary counts too.
+  If the text of the test tool is not longer, skim prints only that text, one time and without a hint.
+  This does not apply to `jest`, `playwright` and `cypress`, because skim asks them for JSON.
   For a linter that skim asks for JSON, the line counts in the choice between the two forms.
+- In an AI agent, a failed `skim vitest run` prints the short text that vitest 4.1 and 5 choose there.
+  Before, skim always asked for the long text, so its output was longer than the output of plain vitest.
+  If the vitest config can choose the reporters, skim still asks for the long text.
+- The hook and `skim rewrite` leave `grep` and `rg` as typed, also in a compound command.
+  Skim saves nothing on these commands, and Claude Code showed a `skim grep` without a match as an error.
+  `skim grep`, `skim rg` and the PATH wrappers work as before.
 - `skim biome check --write` gives the number of changed files and of suggested fixes that biome skipped.
+  `skim biome format --write` gives the number of fixed files, for example `biome OK (2 files formatted, 1 fixed)`.
 - `skim mypy` says when an error stopped the check of the other files.
 
 ### Fixed
@@ -38,12 +47,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A syntax error of `eslint` or `biome` shows in the list by file, with its message. Before, a failed run gave the JSON report.
 - If a linter fails and the JSON report that skim asked for is empty, skim prints no `[]`, whatever the exit code is.
   Before, `[]` could show next to the error text, for example for a bad config file.
-- `skim oxlint` says when no file was checked. Before, it could print `oxlint OK 0 issues`.
+- `skim oxlint` and `skim biome` say when no file was checked. Before, they could print `oxlint OK 0 issues` or `biome OK 0 issues`.
+- If you pipe the text of `biome format --write` into skim and it has a parse error, skim prints that text. Before, it printed `biome OK`.
+- If you pipe biome text with an error into `skim biome`, skim prints that text and gives exit code 1. A piped JSON report with an error also gives 1.
+  Before, skim could show `0 errors` for a syntax error, and the exit code was 0.
+  This includes the text of a command line that biome refuses.
+- If you pipe the text of `biome check --write` into skim, the summary gives the number of changed files and of skipped fixes. Before, both were missing.
+- `SKIM_PASSTHROUGH=1 skim biome check` with piped text gives that text back. Before, it started biome and dropped the text.
+  If skim gives back the piped text of a linter or of `cargo test`, the exit code is always 0, also if the text shows errors.
+- `skim go test -cover` shows the coverage of each package. Before, a run that passed showed only the counts of the tests.
+- If the short view of a `gh` view or list command is not smaller, skim runs the typed command. If that run fails, its text and its exit code show.
+  Before, skim then printed the JSON of its first run and gave exit code 0.
+- `gh run view --exit-status` and `gh run watch --exit-status` run as typed: the hook, `skim rewrite`, `skim gh` and the PATH wrapper change nothing.
+  Before, `gh run view --exit-status` of a failed workflow could show a summary and give exit code 0.
 - `skim mypy -O json` adds no text to the output of a clean run.
 - `SKIM_PASSTHROUGH=1` now also works for the build tools without a terminal, for example in an agent or in CI.
   This applies to `cargo build`, `check`, `clippy` and `fmt`, and to `make`, `gradle`, `mvn` and `tsc`.
 - With `SKIM_PASSTHROUGH=1` and an empty stdin, skim starts a linter without the format that skim adds.
   Before, `SKIM_PASSTHROUGH=1 skim golangci-lint run` gave the JSON report, or an error with version 2.
+- With `SKIM_PASSTHROUGH=1` and an empty stdin, a test tool runs as you typed it, and its stdout and stderr stay apart.
+  Each byte stays, also one that is not UTF-8, and stdout has no size limit. This applies to a linter too.
+  Before, skim put the stderr text on stdout, with an extra empty line, and it started `pytest` with `--tb=short -q`.
 - The line about hidden warnings on stderr now also shows for build tools that pass.
 - Control characters in a message or a file name of a linter report show as text, for example `\x1B`.
 - The hook leaves `oxlint -f <format>`, `mypy -O <format>` and the `--output.*` flags of golangci-lint 2 as typed.

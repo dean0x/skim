@@ -899,7 +899,7 @@ fn dispatch_dotnet(
 /// The gate is family-agnostic by construction, so the per-handler
 /// `install_hint` (e.g. go's `https://go.dev/dl/`) is not reachable here.  The
 /// richer hints are still served on the paths the gate declines — notably the
-/// FILTER role, which is where `test_go_passthrough_exec_path_surfaces_install_hint`
+/// FILTER role, which is where `test_passthrough_exec_path_surfaces_install_hint`
 /// exercises them.
 const PASSTHROUGH_INSTALL_HINT: &str =
     "SKIM_PASSTHROUGH=1 runs the tool directly — install it or put it on PATH";
@@ -914,20 +914,23 @@ const PASSTHROUGH_INSTALL_HINT: &str =
 /// [`dispatch`].  `test_multi_level_dispatchers_match_dispatch_arms` pins it.
 const MULTI_LEVEL_DISPATCHERS: &[&str] = &["cargo", "dotnet", "go", "swift"];
 
-/// `(tool, token)` pairs where the HANDLER — not the dispatcher — strips a
-/// leading literal before deciding whether to read stdin.
+/// `(tool, tokens)` pairs where the HANDLER — not the dispatcher — ignores one of these
+/// leading literals when it decides whether to read stdin.
 ///
 /// Which layer eats the token is an implementation detail of each family, so the
 /// gate has to account for both.  `cypress` is listed even though
-/// [`super::should_read_stdin`]'s own `"run"` exception already covers it, so
-/// this table reads as the complete picture rather than as a residue of whatever
-/// happened to break.
+/// [`super::should_read_stdin`]'s own `"run"` exception already covers it.
 ///
-/// Drift guard: the per-family stdin-passthrough E2E tests
-/// (`tests/cli_e2e_new_parsers.rs`, `tests/cli_passthrough_coverage.rs`) fail
-/// loudly if a family is missing here — that is exactly how `playwright` was
-/// caught.
-const HANDLER_CONSUMED_TOKENS: &[(&str, &str)] = &[("cypress", "run"), ("playwright", "test")];
+/// An end-to-end test for each row pipes text with `SKIM_PASSTHROUGH=1` and gets it back
+/// (`tests/cli_e2e_new_parsers.rs`, `tests/cli_passthrough_coverage.rs`,
+/// `tests/cli_plain_parity.rs`).  No test finds a family that is missing.  The handlers of
+/// `ruff`, `dprint`, `npm`, `pnpm`, `yarn`, `pip` and `gh` remove a word too and have no row: with
+/// that word and piped text, `SKIM_PASSTHROUGH=1` starts the tool.
+const HANDLER_CONSUMED_TOKENS: &[(&str, &[&str])] = &[
+    ("biome", lint::biome::PARSED_SUBCOMMANDS),
+    ("cypress", &["run"]),
+    ("playwright", &["test"]),
+];
 
 /// Would the handler for `subcommand` read PIPED STDIN rather than spawn the tool?
 ///
@@ -985,11 +988,11 @@ fn handler_visible_args<'a>(subcommand: &str, args: &'a [String]) -> &'a [String
     {
         return &args[1..];
     }
-    // Handler-level: only the one literal that family strips.
-    if let Some((_, token)) = HANDLER_CONSUMED_TOKENS
+    // Handler-level: only the literals of that family.
+    if let Some((_, tokens)) = HANDLER_CONSUMED_TOKENS
         .iter()
         .find(|(tool, _)| *tool == subcommand)
-        && args.first().is_some_and(|a| a == token)
+        && args.first().is_some_and(|a| tokens.contains(&a.as_str()))
     {
         return &args[1..];
     }
@@ -1155,7 +1158,7 @@ fn dispatch_inner(
 
         // D3: universal help/version passthrough for non-meta tool wrappers.
         // Equivalent to skip_if_flag_prefix on the rewrite surface: when
-        // `grep --help` is not rewritten (rewrite surface), it must not be
+        // `wc --help` is not rewritten (rewrite surface), it must not be
         // compressed on the wrapper surface either. The reader sees the real
         // tool's output in both cases.
         //
@@ -1173,7 +1176,7 @@ fn dispatch_inner(
             return run_raw_passthrough(subcommand, args, &[]);
         }
 
-        // D4: tool-owned skip flags from rewrite rules.
+        // D4: tool-owned skip flags (`skip_flags_for_tool`).
         // Some tools have flags that skim must never intercept — e.g.,
         // `rg --json` and `tree --json` enable the tool's own JSON output.
         // The rewrite surface handles this via `skip_if_flag_prefix`; the
@@ -2496,28 +2499,33 @@ mod tests {
         }
     }
 
-    /// `playwright` and `cypress` strip their token inside the HANDLER, not the
+    /// `playwright`, `cypress` and `biome` ignore their token inside the HANDLER, not the
     /// dispatcher — `playwright::run` drops a leading `test`, `cypress::run`
     /// drops a leading `run`.  Missing `playwright` here is what left
     /// `SKIM_PASSTHROUGH=1 … | skim playwright test` exec-ing an uninstalled
     /// playwright instead of forwarding the caller's bytes.
     #[test]
     fn test_handler_visible_args_strips_handler_consumed_token() {
-        for (tool, token) in HANDLER_CONSUMED_TOKENS {
-            let args = sv(&[token]);
-            assert!(
-                handler_visible_args(tool, &args).is_empty(),
-                "`skim {tool} {token}` must present [] to the handler"
-            );
+        for (tool, tokens) in HANDLER_CONSUMED_TOKENS {
+            for token in *tokens {
+                let args = sv(&[token]);
+                assert!(
+                    handler_visible_args(tool, &args).is_empty(),
+                    "`skim {tool} {token}` must present [] to the handler"
+                );
+            }
         }
     }
 
     /// The handler-level strip is literal-scoped: `skim playwright show-report`
-    /// keeps its token, because `playwright::run` only strips `test`.
+    /// keeps its token, because `playwright::run` only strips `test`. `biome migrate --write`
+    /// changes files, and it never has piped text.
     #[test]
     fn test_handler_visible_args_strips_only_the_declared_literal() {
-        let args = sv(&["show-report"]);
-        assert_eq!(handler_visible_args("playwright", &args), args.as_slice());
+        for (tool, word) in [("playwright", "show-report"), ("biome", "migrate")] {
+            let args = sv(&[word]);
+            assert_eq!(handler_visible_args(tool, &args), args.as_slice());
+        }
     }
 
     /// Families with no consumed token forward argv unchanged.  `git status`
