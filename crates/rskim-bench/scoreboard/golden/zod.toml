@@ -514,7 +514,7 @@ id = "zod-C08"
 query = "flatten error"
 relevant = '(?i)flatten[_\s-]*error'
 first = ["packages/zod/src/v4/core/errors.ts"]
-def = { name = "flattenError", path = "packages/zod/src/v4/core/errors.ts", line = 265, first_line = 263, end_line = 277 }
+def = { name = "flattenError", path = "packages/zod/src/v4/core/errors.ts", line = 265, first_line = 265, end_line = 277 }
 
 # The minimum and maximum of each number format.
 [[concept]]
