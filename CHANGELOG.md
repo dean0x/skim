@@ -7,11 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-24
+
+Skim now ends with the exit code of the tool that it runs. If `go test`, `pytest` or `make` fails, skim fails with the same code. If the tool passes, skim passes. A failed run also shows its cause, and it no longer looks like a success.
+
+**Read this before you upgrade:**
+
+- **A script or a CI job that reads the exit code of skim can need a change.**
+  This applies to `skim go test`, `skim make` and other tools, and to commands that the hook or a PATH wrapper sends to skim.
+  - **Test for "not 0", not for "equal to 1".** `skim go test` and `skim pytest` changed some codes to 1. Now the code of the tool stays, for example 2 from `go test`.
+  - **Do not use skim to find a failure that the tool does not report.** Before, skim gave exit code 1 if the output had text such as `BUILD FAILED`, also when the tool gave 0.
+    Now skim gives 0, so the next step after `&&` runs. If you need that check, search the output in your script.
+  - **A step that passed before can fail now.** Before, `skim go test` gave 0 for test code that does not compile. `skim go test` and `skim pytest` could also give 0 when a signal stopped the tool.
+    Now these runs fail. You can remove a workaround that searches the output for `FAIL`.
+  - **In a pipe, keep the exit code of the tool yourself,** for example with `set -o pipefail` in bash. Piped text has no exit code.
+    For the text of a test tool, a word or a count that names a failure gives exit code 1.
+- **A script that reads the error text of a failed tool from stdout must also read stderr.**
+  Before, skim moved the stderr text of some failed tools to stdout, for example of `pytest`, `go test`, `vitest`, `jest`, `eslint` and `npm install`.
+  Now this text stays on stderr. To get both, use `2>&1`.
+- **`skim vitest run` does not write the JSON report file** that `outputFile` in the vitest config names.
+  If a later step reads that file, use `SKIM_PASSTHROUGH=1`.
+- **If you use Crush, run `skim init` one time in each project.** This removes an old entry that can stop Crush from starting.
+
 ### Changed
 
-- The exit code of a tool is now the exit code of skim.
-  Text such as `FAIL` or `BUILD FAILED` in the output of a run that passes does not change it.
-  Piped text has no exit code. For the text of a test tool, a word or a count that names a failure gives exit code 1.
 - A clean run of `eslint`, `ruff check`, `oxlint`, `swiftlint` and `golangci-lint` prints one line, for example `eslint OK 0 issues`.
   Before, skim could print an empty JSON report.
 - `skim rubocop` now counts convention and refactor issues as warnings.
@@ -29,10 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   We then checked each test, build, lint, package and infrastructure tool that skim reads.
   Now a tool that fails always gives an exit code that is not 0.
   Skim prints a short summary of a failed run only if the summary holds each cause. If not, skim prints the text of the tool.
-  The stderr of a failed tool always shows, once.
+  The stderr of a failed tool always shows, once. If a failed tool prints only on stderr, skim no longer puts an empty line in front of the text.
   This also corrects other tools:
   - `cargo test`, `pytest`, `vitest`, `jest`, `playwright` and `cypress`: a crash, a coverage limit, a file that does not load or an error outside a test now shows.
     Cypress runs with more than one spec file show the failures of all files.
+  - `pytest`: the summary lists each failed test one time, with its file, for example `a_test.py::test_a`. Before, a failed test could show two times.
   - `go test`: a test that fails one time and passes later (`-count=2`) stays a failure, with its log. A panic outside a failed test shows.
   - `dotnet test` and `swift test`: skim now counts all projects and all test classes, and Swift Testing. Before, it counted only the first one.
     The comments of a Swift Testing issue show below it.
@@ -45,13 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `terraform`: exit code 2 means "changes found" only for `plan -detailed-exitcode`.
   - `eslint`, `ruff`, `rustfmt`, `mypy`, `rubocop`, `swiftlint`, `oxlint` and `biome`: a file that does not parse, and an error with no rule or line, now show.
     If a rule name does not tell the finding, for example `misc` of mypy or `govet` of golangci-lint, a failed run gives the report of the tool with each message.
+    If the JSON report that skim asked for is empty, skim no longer prints `[]`. This applies to the exit code that the linter uses for findings: 2 for `swiftlint`, 1 for the others.
+    For other exit codes, for example 2 for a bad config file, `[]` can still show next to the error text.
   - `npm audit`: each advisory of a package has its own line and its own severity. Before, skim showed one advisory for each package.
 - If a signal stops a tool, one stderr line now says that the output may be partial. Before, build tools and most test tools had no such line.
 - Skim now adds up all reports of `vitest`, `jest` or Playwright in one output, for example from a workspace. Before, it read only the first report.
 - `skim vitest run` prints the counts for a run that passes, and the text of vitest for a run that fails.
   So a failed run shows the difference of a `toEqual`, the error of a hook and an error outside a test.
   With vitest 5, this also brings the result back, and no `.vitest/` folder stays in the project.
-  If `outputFile` in the vitest config names a file for the JSON report, `skim vitest run` does not write that file. Use `SKIM_PASSTHROUGH=1` to get it.
 - `jest`, Playwright and Cypress: if the summary holds each failure, the JSON report that skim asked for does not follow it.
   Playwright failures show each error of a test. A failed Playwright run with a flaky test or with printed text gives the JSON report. A `null` field in a `vitest` or `jest` report does not hide the summary.
 - `skim go test` leaves `-args` and all arguments after it to the test program.
