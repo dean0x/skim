@@ -899,7 +899,7 @@ fn dispatch_dotnet(
 /// The gate is family-agnostic by construction, so the per-handler
 /// `install_hint` (e.g. go's `https://go.dev/dl/`) is not reachable here.  The
 /// richer hints are still served on the paths the gate declines — notably the
-/// FILTER role, which is where `test_go_passthrough_exec_path_surfaces_install_hint`
+/// FILTER role, which is where `test_passthrough_exec_path_surfaces_install_hint`
 /// exercises them.
 const PASSTHROUGH_INSTALL_HINT: &str =
     "SKIM_PASSTHROUGH=1 runs the tool directly — install it or put it on PATH";

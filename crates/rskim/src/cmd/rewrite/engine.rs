@@ -2,7 +2,7 @@
 
 use super::handlers::{try_rewrite_cat, try_rewrite_head, try_rewrite_tail};
 use super::rules;
-use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteResult};
+use super::types::{AFTER_RUN_ONLY, BEFORE_RUN_ONLY_FLAGS, RewriteResult, RewriteRule};
 use crate::output::REWRITE_ORIGIN_ENV;
 use crate::runner::VIA_NPX_FLAG;
 
@@ -63,6 +63,15 @@ pub(super) enum Purpose {
 }
 
 pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<RewriteResult> {
+    try_rewrite_by(rules::all_rules(), tokens, purpose)
+}
+
+/// [`try_rewrite_for`] with the rules as an argument, so that a test can give its own.
+fn try_rewrite_by(
+    rules: impl Iterator<Item = &'static RewriteRule>,
+    tokens: &[&str],
+    purpose: Purpose,
+) -> Option<RewriteResult> {
     if tokens.is_empty() {
         return None;
     }
@@ -103,7 +112,7 @@ pub(super) fn try_rewrite_for(tokens: &[&str], purpose: Purpose) -> Option<Rewri
 
     let mut skipped = false;
 
-    for rule in rules::all_rules() {
+    for rule in rules {
         // --- Primary match path: strict prefix match (fast path) ---
         let strict_match = before_sep.len() >= rule.prefix.len()
             && before_sep[..rule.prefix.len()] == *rule.prefix;
@@ -1175,35 +1184,37 @@ mod tests {
     // ========================================================================
 
     /// A flag that a specific rule skips stays authoritative over each later rule with a
-    /// shorter prefix. The row without the flag is the control.
+    /// shorter prefix. The later rule does not know the flag: alone, it rewrites.
     #[test]
     fn test_skipped_specific_rule_suppresses_catch_all() {
-        let mut pairs = 0;
-        let rules: Vec<_> = rules::all_rules().collect();
-        for (i, specific) in rules.iter().enumerate() {
-            let has_catch_all = rules[i + 1..]
-                .iter()
-                .any(|later| specific.prefix.starts_with(later.prefix));
-            let flags = specific.skip_if_flag_prefix.iter().copied();
-            let flags: Vec<_> = flags.filter(|flag| flag.starts_with('-')).collect();
-            if !has_catch_all || flags.is_empty() {
-                continue;
-            }
-            pairs += 1;
-            assert!(
-                try_rewrite(specific.prefix).is_some(),
-                "{:?}",
-                specific.prefix
-            );
-            for flag in flags {
-                let tokens = [specific.prefix, &[flag]].concat();
-                assert!(try_rewrite(&tokens).is_none(), "{tokens:?}");
+        const fn rule(
+            prefix: &'static [&'static str],
+            skip_if_flag_prefix: &'static [&'static str],
+        ) -> RewriteRule {
+            RewriteRule {
+                prefix,
+                rewrite_to: &["skim", "tool"],
+                skip_if_flag_prefix,
+                category: RewriteCategory::Infra,
+                skip_if_middle_contains_eq: false,
+                global_value_flags: &[],
+                require_flag: &[],
             }
         }
-        assert!(
-            pairs > 0,
-            "no specific rule with a skip flag has a catch-all"
-        );
+        static RULES: [RewriteRule; 2] =
+            [rule(&["tool", "list"], &["--raw"]), rule(&["tool"], &[])];
+
+        for (command, prefix) in [
+            (&["tool", "list"][..], Some(&["tool", "list"][..])),
+            (&["tool", "list", "--raw"], None),
+            (&["tool", "--raw"], Some(&["tool"])),
+        ] {
+            for purpose in [Purpose::BeforeRun, Purpose::AfterRun] {
+                let result = try_rewrite_by(RULES.iter(), command, purpose);
+                let matched = result.and_then(|result| result.matched_prefix);
+                assert_eq!(matched, prefix, "{command:?}");
+            }
+        }
     }
 
     // ========================================================================

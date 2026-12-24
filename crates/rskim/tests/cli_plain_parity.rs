@@ -1134,6 +1134,9 @@ const FAILED_RUNS: [FailedRun; 3] = [
 
 /// Each line that skim prints counts: the hint, the summary and the failure context. If
 /// they are longer than the text of the tool, only that text shows.
+///
+/// jest, playwright and cypress are the exception. skim asks them for JSON, so it does not
+/// have the text of the plain command, and it can print more than that command.
 #[test]
 fn a_failed_test_run_is_not_longer_than_the_plain_command() {
     const NOTE: &str = "a line of the tool\n";
@@ -1912,13 +1915,13 @@ fn passthrough_without_a_path_gives_each_byte_of_the_typed_command() {
     }
 }
 
-/// A node tool that is not on PATH starts from the project, or through npx.
+/// A node tool that is not on PATH starts from the project, or through npx. No other tool
+/// is on this PATH, so an `npx` of the host can not start.
 #[test]
 fn passthrough_without_a_path_finds_a_node_tool_of_the_project() {
     let script = "#!/bin/sh\nprintf '%s\\377' \"$*\"\nexit 3\n";
     let tools = Tools::new();
-    let path = format!("{}:/usr/bin:/bin", tools.0.path().display());
-    let envs = [PASSTHROUGH[0], ("PATH", &path)];
+    let envs = [PASSTHROUGH[0], ("PATH", tools.0.path().to_str().unwrap())];
     let local = tools.0.path().join("node_modules/.bin");
     std::fs::create_dir_all(&local).unwrap();
     let run = || {
@@ -2215,6 +2218,7 @@ fn piped_text_of_a_failed_biome_format_is_no_success() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8(run.stdout).unwrap(), text);
+    assert_eq!(run.status.code(), Some(1));
 }
 
 /// Recorded runs with exit code 0. A warning or a note is not a failure.

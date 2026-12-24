@@ -564,6 +564,7 @@ fn a_project_that_can_choose_its_reporters_does_not_get_the_short_text() {
     let config = "export default { test: { globals: true } }";
     let chooses = "export default { test: { reporters: ['default'] } }";
     let merges = "export default mergeConfig(base, {})";
+    let too_large = config.to_string() + &" ".repeat(1024 * 1024);
     for (file, content, args, text) in [
         ("vitest.config.ts", config, &[][..], "short\n"),
         ("src/vite.config.mjs", config, &[], "short\n"),
@@ -574,6 +575,11 @@ fn a_project_that_can_choose_its_reporters_does_not_get_the_short_text() {
         ("other.ts", chooses, &["--config=../other.ts"], "long\n"),
         ("b/vitest.config.ts", chooses, &["--root", "../b"], "long\n"),
         ("b/vitest.config.ts", chooses, &["-r", "../b"], "long\n"),
+        ("other.ts", chooses, &["-c", "../other.ts"], "long\n"),
+        // skim can not know what this config chooses: it is above the limit of 1 MiB, or
+        // it is a folder, which no user can read as a file.
+        ("vitest.config.ts", &too_large, &[], "long\n"),
+        ("vitest.config.ts/", "", &[], "long\n"),
     ] {
         let project = tempfile::TempDir::new().unwrap();
         install_vitest(project.path(), r#"{"version":"4.1.12"}"#, true);
@@ -581,12 +587,17 @@ fn a_project_that_can_choose_its_reporters_does_not_get_the_short_text() {
         for folder in [&folder, &project.path().join("b")] {
             std::fs::create_dir(folder).unwrap();
         }
-        std::fs::write(project.path().join(file), content).unwrap();
+        let config = project.path().join(file);
+        if file.ends_with('/') {
+            std::fs::create_dir(config).unwrap();
+        } else {
+            std::fs::write(config, content).unwrap();
+        }
         let bin = project.path().join("node_modules/.bin");
 
         let shown = failed_vitest_text(&folder, Some(&bin), Some(("CLAUDECODE", "1")), args);
 
-        assert_eq!(shown, text, "{file}: {content}, {args:?}");
+        assert_eq!(shown, text, "{file}: {content:.60}, {args:?}");
     }
 }
 
