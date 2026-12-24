@@ -1,0 +1,70 @@
+# Commands
+
+Put `skim` in front of a command to get a shorter view of its output. The command runs with the same arguments and gives the same exit code.
+
+```bash
+skim cargo test
+skim git log -5
+skim gh pr list
+```
+
+In Claude Code, the hook adds `skim` for you. See [Hooks and agent setup](hooks.md).
+
+| Family | Commands |
+|---|---|
+| Test runners | `cargo test`, `cargo nextest`, `pytest`, `vitest`, `jest`, `go test`, `playwright`, `cypress`, `dotnet test`, `swift test` |
+| Build tools | `cargo build`, `cargo check`, `cargo clippy`, `make`, `tsc`, `gradle`, `mvn` |
+| Linters | `eslint`, `ruff`, `mypy`, `golangci-lint`, `biome`, `oxlint`, `prettier`, `rustfmt`, `black`, `gofmt`, `dprint`, `rubocop`, `swiftlint` |
+| Package managers | `npm`, `pnpm`, `yarn`, `pip`, `cargo audit` |
+| Git | `git status`, `git log`, `git diff`, `git show` |
+| Files | `ls`, `tree`, `find`, `grep`, `rg` |
+| Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig`, `nslookup` |
+| Databases | `psql`, `mysql`, `sqlite3` |
+| Logs | `skim log` reads JSON or plain text from stdin and joins repeated lines |
+
+If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
+
+```bash
+SKIM_PASSTHROUGH=1 skim cargo test
+```
+
+`env` and `printenv` keep their credential redaction with this setting.
+
+## Test Output Compression
+- `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
+- Extracts failures, assertions, pass/fail counts while stripping noise
+- Three-tier degradation from structured parse to regex fallback to passthrough
+
+## Build Output Compression
+- `skim cargo build`, `skim cargo clippy`, `skim make`, `skim tsc`
+- Extracts errors, warnings, and summaries
+
+## Lint Output Compression
+- `skim eslint`, `skim ruff`, `skim mypy`, `skim golangci-lint`, `skim prettier`, `skim rustfmt`, `skim biome`, `skim dprint`, `skim oxlint`, `skim black`, `skim gofmt`
+- Extracts errors and warnings with severity grouping
+- Three-tier degradation from structured parse to regex fallback to passthrough
+
+## Package Manager Compression
+- `skim npm`, `skim pnpm`, `skim pip`, `skim cargo audit`
+- Extracts vulnerabilities, version conflicts, and dependency issues
+
+## Git Output Compression (`skim git`)
+- **`skim git diff`** -- makes a view of the changed lines and prints it only if it is smaller than git's own diff. Otherwise skim prints git's diff unchanged. This occurs often: for 14 commits of this repository, the view was smaller 6 times and saved 4% to 9% of the bytes
+  - The view shows the changed lines of each hunk. A line with the prefix `~` is a declaration header from outside the hunk, which git did not print
+  - `--mode structure` adds unchanged functions as signatures, and `--mode full` adds the rest of each file. The same size rule applies, and these views are larger. For the same 14 commits, skim printed git's diff each time
+  - Supports `--staged`, commit ranges (`HEAD~3`, `main..feature`)
+  - **Line numbers in the view: one column, two coordinate spaces — the prefix says which.** `-` numbers index the old file; `+` and space numbers index the new one (`~` breadcrumb lines carry no number). So the column repeats, and runs backward across a `-`/`+` boundary: that is the two axes interleaving, not a misnumbering. A second column is not emitted — it needs 76 B against a measured raw-diff margin of 68 B or less — and the `@@` header is withheld on single-hunk files, so there the prefix is the only cue. The raw-hunk view keeps the function or type that git names after `@@`, also on a single-hunk file. That view serves a file with no parser, a file over 100 KB, a file after the first 200, and a file where the AST view falls back (the source does not match the diff, no node changed, or the render check fails)
+- **`skim git show`** -- two modes, only one of which compresses by default:
+  - Commit mode (default, e.g. `skim git show HEAD`): strips commit header noise and renders the diff with the AST-aware pipeline
+  - File-content mode (e.g. `skim git show HEAD:src/main.rs`): Skim returns the blob's **exact bytes**, even for binary data or a blob without a final newline. Above 64 MiB, skim returns a raw byte prefix and prints one notice on stderr. Use `--mode=<m>` to request a view. If the blob is not valid UTF-8, skim returns raw bytes and prints a notice. If skim serves a view that changes the blob, it prints a notice.
+  - Three-tier degradation (commit mode only): AST-aware render → raw hunk render → guardrail passthrough
+- **Machine-contract flags serve git's own bytes verbatim**, on every git subcommand skim compresses, ahead of and independent of the net-savings guard (ADR-022): `--porcelain`, `--null`/`-z`, `--stat`, `--shortstat`, `--numstat`, `--name-only`, `--name-status`, `--patch-with-stat`, `--patch-with-raw`, `--raw`, `--check`, `--quiet`/`-q`, `--exit-code`, `--graph`, `--format`, `--pretty`, `--word-diff`, `--word-diff-regex`, `--output-indicator-new`, `--output-indicator-old`, `--output-indicator-context`. So `git log --stat` reaches the reader, `--porcelain` output is byte-exact, and `git push -q` / `git commit --quiet` stay silent
+- Otherwise compresses `git status` and `git log`. `git log` keeps its short view only when each option selects, orders or shortens commits (`-5`, `--since`, `--author`, `-S`, `--oneline`). Any other option, such as `-p`, `-L` or `--date`, and any option that skim does not know gives git's own output
+- The short view of `git log` has no commit bodies. If a listed commit has a body, one stderr line says so. To see the bodies, use `SKIM_PASSTHROUGH=1 git log`. With `--oneline` there is no such line
+- All subcommands support `--json` for machine-readable output
+
+## Find more savings
+
+- `skim discover` measures possible token savings from stored Read and Bash results. The default report shows command labels, not command text or file paths.
+- `skim learn` detects CLI error-retry patterns and generates correction rules
+

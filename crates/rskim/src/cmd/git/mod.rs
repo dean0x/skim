@@ -309,7 +309,7 @@ fn args_match_flag_set(args: &[String], longs: &[&str], shorts: &[char]) -> bool
 ///
 /// against `c2b4378`, which served a 2 500 B envelope at exit 0.  Every
 /// (contract flag × compressed subcommand) pair was affected, which is what
-/// made `README.md`'s "All subcommands support `--json`" false.
+/// made the documented "All subcommands support `--json`" false.
 ///
 /// # Acceptance rule
 ///

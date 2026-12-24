@@ -63,6 +63,27 @@ Use `--dry-run` with install or uninstall to see the changes without a write or 
 - **Several arguments**: `skim b.ts 'src/*.ts' a.ts` prints the files in command-line order, each after a `// path` header. A glob or a directory is sorted by path inside its own argument. A direct `skim` list compares resolved path text and keeps the first match. `z.ts` and `./z.ts` count as two paths. A glob such as `'*.ts'` adds `./`, so `skim z.ts '*.ts'` can print the same file twice. Rewritten `cat`, `head`, and `tail` commands keep repeated operands, as the original commands do. `SKIM_PASSTHROUGH=1` uses the same order.
 - **Stdin**: `skim -` (`--language` recommended; else skim tries a shebang, then raw text within the default bound)
 
+### Paths and stdin
+
+Skim reads an existing path literally, even if its name contains glob characters such as `[` or `*`.
+If no literal path exists, skim can expand the pattern.
+This rule also applies to file lists, `--symbol` and passthrough reads.
+If a glob has no matches with ignore rules on, skim checks again with the rules off.
+Skim suggests `--no-ignore` if this check finds a match.
+If the check reaches its 10,000-entry limit before it checks all entries, skim reports the limit and suggests `--no-ignore`.
+
+For wrapped tools, `--help` and `-h` after `--` belong to the tool.
+A help flag that skim supports can show skim help before `--`.
+
+On Unix, skim can wait up to 300 ms for data on stdin:
+
+- An open socket: each command that can read stdin.
+- An open pipe: only `npm ls`/`list`/`outdated`, `yarn outdated`, `pnpm outdated`, `pip list`, `ls` and `tree`. For other commands that can read stdin, skim waits until the pipe closes.
+
+If no data or EOF arrives in time, skim runs the tool once with stdin set to null and prints one notice on stderr.
+If data or EOF arrives in time, skim reads stdin as usual.
+On Windows and other non-Unix systems, the read can still block.
+
 ## Options
 
 ### Transformation Mode
@@ -129,7 +150,7 @@ SKIM_PASSTHROUGH=1 skim file.ts      # Raw file bytes
 - `pseudo` - Strip syntactic noise, keep logic flow (2.0% reduction)
 
 Structure mode's only measured figure is 60.3%, on the production TypeScript
-codebase in the repository README's reduction tables; the range is stated wide
+codebase in [Performance](performance.md#production-typescript-codebase); the range is stated wide
 enough to contain it. The `minimal` and `pseudo`
 figures are the saving over all tokens of 2,468 code files; the median file
 saves 0% ([details](modes.md#mode-comparison)).
@@ -196,6 +217,64 @@ Don't print file path headers for multi-file output
 ```bash
 skim src/ --no-header
 ```
+
+### Line numbers and line limits
+
+```
+-n, --line-numbers
+--max-lines <N>
+--last-lines <N>
+```
+
+- `-n` puts the source line number in front of each line, with a tab after it.
+- `--max-lines N` prints at most N lines from the start, and `--last-lines N` prints at most N lines from the end. If skim leaves lines out, one of the N lines is the marker.
+- With `N=1`, skim prints one content line and the marker.
+
+### Whole-run token budget
+
+With `--tokens N`, one budget covers the whole output of a run, not each file.
+This applies to an explicit list of files, a glob and a directory.
+The budget counts stdout, including headers, source line numbers and markers, but not stderr.
+
+```bash
+skim src/ --tokens 1000
+skim 'src/**/*.ts' --tokens 1000
+skim first.ts second.ts --tokens 1000
+```
+
+The mode order is **full → minimal → pseudo → structure → signatures → types**.
+Skim starts at `--mode` if set, else structure.
+When skim steps down to signatures and types also fits, it serves the view that keeps more declarations. A typed `--mode=signatures` is not changed.
+If the run is too large, skim tries smaller views, then cuts whole lines with exact counts.
+It can omit trailing files and count them on the last stdout line.
+With `--last-lines`, a cut keeps the end of each file, and skim omits trailing files first.
+A changed run gets one stderr notice.
+
+For a tiny multi-file budget, only the omitted-files line prints.
+That line can exceed N; this is the minimum output floor.
+Use a larger `--tokens` value or fewer files for more content.
+`SKIM_PASSTHROUGH=1` gives the full output for an explicit list of files, a glob or a directory.
+
+### Raw output
+
+```
+--passthrough
+```
+
+Run the real tool with the arguments as typed, or print the raw file. `SKIM_PASSTHROUGH=1` does the same.
+
+- `env` and `printenv` keep their credential redaction.
+- `cargo test`, `cargo nextest`, `cargo audit`, `dotnet`, `go` and `swift` without more arguments first read stdin when it is a pipe, a file or `/dev/null`. If stdin has text, skim prints that text and does not start the tool. If stdin is empty, skim starts the command that you typed and prints its raw output.
+- The build tools (`cargo build`, `check`, `clippy` and `fmt`, `make`, `gradle`, `mvn`, `tsc`) always start the tool.
+- `skim -` and `skim log` copy the stdin bytes unchanged, also if the input is not valid UTF-8.
+
+### Debug notices
+
+```
+--debug
+```
+
+Print a notice on stderr when skim falls back to raw output. Markers for left-out content always print.
 
 ### Symbol Read
 

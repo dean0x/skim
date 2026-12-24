@@ -56,12 +56,11 @@ Release section: `## [{version}] - {YYYY-MM-DD}`
 ## Version Bump
 
 Automated by `release-prep.sh`:
-- Checks first (before pre-flight, before any edit) that each published crate and each versioned `rskim-*` dependency is at the current version, and that README.md has one status line
+- Checks first (before pre-flight, before any edit) that each published crate and each versioned `rskim-*` dependency is at the current version
 - The 7 published `Cargo.toml` files — package version
 - Every tracked `Cargo.toml` — versioned `rskim-*` dependency lines
 - Checks after the bump that no old version string is left
 - `cargo check` to update `Cargo.lock`
-- Sets the README.md `**Current**: vX.Y.Z — Stable` line, from any old version
 
 ## Release Branch Workflow
 

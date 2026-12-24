@@ -762,7 +762,7 @@ pub enum Mode {
     /// Keep structure only - strip all implementation bodies
     ///
     /// Token reduction: ~60-80% — the only measured figure is 60.3%, on the
-    /// production TypeScript codebase in README's reduction tables. The range is
+    /// production TypeScript codebase in `docs/performance.md`. The range is
     /// stated wide enough to contain it. No CI gate defends the range either way:
     /// the only reduction ratio any test asserts is `> 0.30`, on the JSON and
     /// YAML structure-mode fixtures.

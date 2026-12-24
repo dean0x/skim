@@ -5,8 +5,7 @@
 //! # Token reduction
 //!
 //! ~60-80% — the only measured figure is 60.3%, on the production TypeScript
-//! codebase in README's reduction tables (the table at the top and the
-//! Real-World Token Reduction table under Performance report the same run). The
+//! codebase in `docs/performance.md`. The
 //! range is stated wide enough to contain it. The `70-80%` this header used to
 //! state EXCLUDES it, which made structure the one mode whose documented range
 //! did not admit its own benchmark; `docs/modes.md` and `cmd/discover.rs` already
