@@ -132,7 +132,7 @@ struct VitestJson {
     num_failed_tests: Option<usize>,
     #[serde(default)]
     num_pending_tests: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     test_results: Vec<VitestTestSuite>,
 }
 
@@ -140,25 +140,37 @@ struct VitestJson {
 #[serde(rename_all = "camelCase")]
 struct VitestTestSuite {
     /// Path of the test file.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     status: String,
     /// Why the file failed.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     message: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     assertion_results: Vec<VitestAssertion>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VitestAssertion {
+    #[serde(deserialize_with = "null_as_empty")]
     status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     full_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     failure_messages: Vec<String>,
+}
+
+/// Read `null` as an empty list or an empty text, so that one such field does not
+/// make the whole report unreadable.
+fn null_as_empty<'de, D, T>(field: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de> + Default,
+{
+    let value: Option<T> = serde::Deserialize::deserialize(field)?;
+    Ok(value.unwrap_or_default())
 }
 
 /// Add up the JSON reports of the run: a workspace prints one for each package.
@@ -428,6 +440,23 @@ mod tests {
             failed.detail.as_deref(),
             Some("Failed to load url ./nope.js")
         );
+    }
+
+    #[test]
+    fn test_tier1_null_field_reads_as_empty() {
+        let input = r#"{"numPassedTests":2,"numFailedTests":0,"testResults":[
+            {"name":"/w/a.test.js","status":"failed","message":null,"assertionResults":null,"testResults":null},
+            {"name":null,"status":null,"message":null,"assertionResults":[
+                {"status":"passed","fullName":null,"failureMessages":null},
+                {"status":"passed","fullName":"b","failureMessages":[]}]}]}"#;
+        let result = try_parse_json(input).expect("a report");
+        assert_eq!((result.summary.pass, result.summary.fail), (2, 1));
+        let failed = &result.entries[0];
+        assert_eq!(failed.name, "/w/a.test.js");
+        assert_eq!((failed.outcome, &failed.detail), (TestOutcome::Fail, &None));
+
+        let no_suites = r#"{"numPassedTests":0,"numFailedTests":0,"testResults":null}"#;
+        assert!(parse(no_suites).is_full());
     }
 
     /// The text summary counts tests only, so a failed file next to tests that
