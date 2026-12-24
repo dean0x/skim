@@ -77,3 +77,63 @@ fn read_text(path: &Path) -> anyhow::Result<Option<String>> {
         Err(_) => anyhow::bail!("could not read a regular file"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::Cell;
+    use std::fs;
+
+    use super::*;
+
+    /// The path can change before each of the three writes. Then that write and
+    /// the later ones do not happen, and the record stays for the next run.
+    #[test]
+    fn a_config_path_that_changes_before_a_write_stops_the_cleanup() {
+        const CONFIG: &str = r#"{"/p":{"allow":["Bash(skim df:*)"]}}"#;
+        const RECORD: &str = r#"{"version":1,"tier":"seed","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#;
+        // The check that gives the other path, and the writes that come before it.
+        for (changed_check, has_backup, is_edited) in
+            [(2, false, false), (3, true, false), (4, true, true)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let path = |name: &str| dir.path().join(name);
+            let (first, second) = (path(CONFIG_FILENAME), path("second.json"));
+            fs::write(&first, CONFIG).unwrap();
+            fs::write(&second, CONFIG).unwrap();
+            fs::write(path(SIDECAR_FILENAME), RECORD).unwrap();
+
+            let checks = Cell::new(0);
+            let error = remove_old_copilot_permissions(dir.path(), PruneMode::Apply, || {
+                checks.set(checks.get() + 1);
+                Ok(if checks.get() < changed_check {
+                    first.clone()
+                } else {
+                    second.clone()
+                })
+            })
+            .unwrap_err();
+
+            assert_eq!(error.to_string(), "permission file path changed");
+            assert_eq!(
+                checks.get(),
+                changed_check,
+                "no step after the failed check"
+            );
+            let read = |file: &Path| fs::read_to_string(file).unwrap();
+            assert_eq!(read(&second), CONFIG, "check {changed_check}");
+            assert_eq!(read(&first) != CONFIG, is_edited, "check {changed_check}");
+            assert_eq!(
+                path(BACKUP_FILENAME).exists(),
+                has_backup,
+                "check {changed_check}"
+            );
+            assert_eq!(
+                read(&path(SIDECAR_FILENAME)),
+                RECORD,
+                "check {changed_check}"
+            );
+        }
+    }
+}

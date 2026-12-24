@@ -747,6 +747,90 @@ fn uninstall_keeps_a_script_named_by_a_user_hook() {
     }
 }
 
+const SCRIPT_AND_RECORD: [(&str, &str, &str); 2] = [
+    (
+        "cursor",
+        ".cursor/hooks/skim-rewrite.sh",
+        ".cursor/hooks/skim-cursor.sha256",
+    ),
+    (
+        "copilot",
+        ".copilot/hooks/skim-rewrite.sh",
+        ".copilot/hooks/skim-copilot.sha256",
+    ),
+];
+
+fn record_of(script: &str) -> String {
+    format!("sha256:{:x}  skim-rewrite.sh\n", Sha256::digest(script))
+}
+
+#[test]
+fn uninstall_removes_only_a_script_that_skim_wrote() {
+    const USER: &str = "#!/bin/sh\necho mine\n";
+    // The script, the text that the record is for, `--force`, "the script goes",
+    // and the exit code.
+    for (text, recorded, force, goes, code) in [
+        (OLD_SCRIPT, Some(OLD_SCRIPT), false, true, 0),
+        (OLD_SCRIPT, None, false, true, 0),
+        (USER, Some(OLD_SCRIPT), false, false, 1),
+        (USER, Some(OLD_SCRIPT), true, true, 0),
+        (USER, None, false, false, 0),
+        (USER, None, true, false, 0),
+    ] {
+        for (agent, script, record) in SCRIPT_AND_RECORD {
+            let case = format!("{agent} {text:?} {recorded:?} force={force}");
+            let setup = Setup::new();
+            setup.write(script, text);
+            if let Some(recorded) = recorded {
+                setup.write(record, &record_of(recorded));
+            }
+            let mut args = vec!["--uninstall", "--yes", "--agent", agent];
+            args.extend(force.then_some("--force"));
+            let result = setup.init(&args);
+            assert_eq!(result.get_output().status.code(), Some(code), "{case}");
+            assert_eq!(setup.path(script).exists(), !goes, "{case}");
+            assert_eq!(
+                setup.path(record).exists(),
+                recorded.is_some() && !goes,
+                "{case}"
+            );
+            if !goes {
+                assert_eq!(setup.read(script), text, "{case}");
+            }
+        }
+    }
+}
+
+/// Another hook file can start the Copilot script. Keep the script if skim
+/// cannot read each of them.
+#[test]
+fn uninstall_keeps_the_copilot_script_if_it_cannot_check_each_hook_file() {
+    let (agent, script, record) = SCRIPT_AND_RECORD[1];
+    let uninstall = ["--uninstall", "--yes", "--agent", agent];
+    // The script and its record are two of the 50 files that skim checks.
+    for (files, text, goes) in [(48, "{}", true), (49, "{}", false), (1, "{broken", false)] {
+        let setup = Setup::new();
+        for index in 0..files {
+            setup.write(&format!(".copilot/hooks/user-{index}.json"), text);
+        }
+        // Without a script there is nothing to keep.
+        setup
+            .init(&uninstall)
+            .success()
+            .stderr(contains("kept the Copilot script").not());
+
+        setup.write(script, OLD_SCRIPT);
+        setup.write(record, &record_of(OLD_SCRIPT));
+        setup
+            .init(&uninstall)
+            .code(i32::from(!goes))
+            .stderr(contains("kept the Copilot script").count(usize::from(!goes)));
+        for file in [script, record] {
+            assert_eq!(setup.path(file).exists(), !goes, "{files} {text} {file}");
+        }
+    }
+}
+
 const CRUSH_FILES: [&str; 2] = ["proj/.crush/crush.json", ".crush/crush.json"];
 
 /// Put the old entry between two hooks of the user, with other content around.

@@ -919,3 +919,45 @@ pub(super) fn remove_old_policy(config_dir: &Path, dry_run: bool) {
 fn first_line(error: &anyhow::Error) -> String {
     error.to_string().lines().next().unwrap_or_default().into()
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::cell::Cell;
+    use std::fs;
+
+    use super::*;
+
+    /// The path can change between the check and the write. Then nothing changes.
+    #[test]
+    fn a_hook_file_path_that_changes_before_the_write_stops_it() {
+        const TEXT: &str = r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first.json", "second.json"].map(|name| dir.path().join(name));
+        for file in [&first, &second] {
+            fs::write(file, TEXT).unwrap();
+        }
+        let script = dir.path().join("hooks").join(HOOK_SCRIPT_NAME);
+        let prune = |second: &Path| {
+            let calls = Cell::new(0);
+            prune_hook_file(false, AgentKind::Cursor, &script, || {
+                calls.set(calls.get() + 1);
+                let path = if calls.get() == 1 { &first } else { second };
+                Ok(path.to_path_buf())
+            })
+        };
+
+        let error = prune(&second).err().unwrap();
+        assert_eq!(error.to_string(), "settings path changed");
+        for file in [&first, &second] {
+            assert_eq!(fs::read_to_string(file).unwrap(), TEXT);
+        }
+
+        assert!(
+            prune(&first).unwrap().changed,
+            "a path that stays is edited"
+        );
+        assert_eq!(fs::read_to_string(&second).unwrap(), TEXT);
+    }
+}

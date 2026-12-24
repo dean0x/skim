@@ -166,7 +166,69 @@ fn init_and_uninstall_remove_recorded_copilot_entries_from_all_projects() {
             })
         );
         assert!(!record.exists());
+        let backup = cfg.join("permissions-config.json.bak");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
     }
+}
+
+/// A record that skim cannot use gives a note. `skim init` succeeds, but an
+/// uninstall fails, because the entries can still be there.
+#[test]
+fn a_copilot_record_that_skim_cannot_use_changes_nothing() {
+    const CONFIG: &str = r#"{"/first":{"allow":["Bash(skim df:*)"]}}"#;
+    for record in [
+        "{broken",
+        r#"{"version":2,"tier":"seed","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#,
+        r#"{"version":1,"tier":"mirror","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#,
+    ] {
+        for uninstall in [false, true] {
+            let home = TempDir::new().unwrap();
+            let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+            std::fs::write(cfg.join("permissions-config.json"), CONFIG).unwrap();
+            std::fs::write(cfg.join("skim-permissions.json"), record).unwrap();
+
+            common::skim_sandboxed(home.path())
+                .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+                .args(uninstall.then_some("--uninstall"))
+                .assert()
+                .code(i32::from(uninstall))
+                .stdout(predicates::str::contains("Nothing to uninstall").not())
+                .stderr(predicates::str::contains("could not complete the cleanup"));
+
+            let read = |name: &str| std::fs::read_to_string(cfg.join(name)).unwrap();
+            assert_eq!(read("permissions-config.json"), CONFIG, "{record}");
+            assert_eq!(read("skim-permissions.json"), record);
+            assert!(!cfg.join("permissions-config.json.bak").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copilot_cleanup_keeps_a_valid_link_and_edits_its_target() {
+    const CONFIG: &str = r#"{"/first":{"allow":["Bash(skim df:*)","Bash(mine:*)"]}}"#;
+    let home = TempDir::new().unwrap();
+    let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let target = home.path().join("my-permissions.json");
+    let link = cfg.join("permissions-config.json");
+    std::fs::write(&target, CONFIG).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    write_older_seed_sidecar(&cfg, &["Bash(skim df:*)"]);
+
+    common::skim_sandboxed(home.path())
+        .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+        .assert()
+        .success();
+
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    let text = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({"/first": {"allow": ["Bash(mine:*)"]}})
+    );
+    assert!(!cfg.join("skim-permissions.json").exists());
+    let backup = std::fs::read_to_string(cfg.join("permissions-config.json.bak")).unwrap();
+    assert_eq!(backup, CONFIG);
 }
 
 // ============================================================================

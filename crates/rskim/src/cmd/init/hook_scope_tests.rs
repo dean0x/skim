@@ -404,6 +404,72 @@ fn assert_listed_paths(agent: AgentKind, root: &Path, targets: &[HookTarget]) {
     }
 }
 
+/// Run the uninstall cleanup over the files of an earlier version in `dir`.
+fn exercise_old_entry_cleanup(agent: AgentKind, dir: &Path) {
+    use super::{
+        COPILOT_BACKUP, COPILOT_PERMISSIONS, CURSOR_LEGACY_SETTINGS, HOOK_SCRIPT_NAME,
+        SIDECAR_FILENAME, SKIM_JSON_NAME, manifest_path,
+    };
+    use crate::cmd::init::flags::{InitFlags, PermissionsTier};
+    use crate::cmd::init::old_entries::{Cleanup, clean_retired_hooks};
+
+    let hooks = dir.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let script = hooks.join(HOOK_SCRIPT_NAME);
+    fs::write(&script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n").unwrap();
+    let record = manifest_path(dir, agent.cli_name());
+    let hash = crate::cmd::integrity::compute_file_hash(&script).unwrap();
+    fs::write(&record, format!("sha256:{hash}  {HOOK_SCRIPT_NAME}\n")).unwrap();
+    let (files, field) = if agent == Cursor {
+        let files = [CURSOR_LEGACY_SETTINGS, "hooks.json"].map(|name| dir.join(name));
+        (files.to_vec(), "command")
+    } else {
+        (vec![hooks.join(SKIM_JSON_NAME)], "bash")
+    };
+    for file in &files {
+        let old = serde_json::json!({"hooks": {"preToolUse": [{(field): script}]}});
+        fs::write(file, old.to_string()).unwrap();
+    }
+    let permissions = dir.join(COPILOT_PERMISSIONS);
+    if agent == CopilotCli {
+        fs::write(&permissions, r#"{"/p":{"allow":["Bash(skim df:*)"]}}"#).unwrap();
+        let seed = r#"{"version":1,"tier":"seed","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#;
+        fs::write(dir.join(SIDECAR_FILENAME), seed).unwrap();
+    }
+
+    let flags = InitFlags {
+        project: true,
+        yes: true,
+        dry_run: false,
+        uninstall: true,
+        force: false,
+        no_guidance: true,
+        dev: false,
+        agent: Some(agent),
+        wrappers: Some(false),
+        permissions: None,
+        permissions_tier: PermissionsTier::Seed,
+    };
+    let done = clean_retired_hooks(&flags, &DetectionEnv::from_process());
+
+    let expected = Cleanup {
+        changed: true,
+        incomplete: false,
+    };
+    assert_eq!(done, expected);
+    assert!(!script.exists());
+    assert!(!record.exists());
+    for file in &files {
+        assert_eq!(fs::read_to_string(file).unwrap().trim(), "{}");
+    }
+    if agent == CopilotCli {
+        let text = fs::read_to_string(&permissions).unwrap();
+        assert!(!text.contains("skim df"), "{text}");
+        assert!(!dir.join(SIDECAR_FILENAME).exists());
+        assert!(dir.join(COPILOT_BACKUP).is_file());
+    }
+}
+
 fn exercise_writers(agent: AgentKind, root: &Path) {
     use crate::cmd::hooks::protocol_for_agent;
     use crate::cmd::init::helpers::{HOOK_SCRIPT_NAME, config_backup_name};
@@ -439,6 +505,9 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
         assert!(dir.join("hooks").join(HOOK_SCRIPT_NAME).is_file());
         assert!(detect_state(agent, true, &env).unwrap().hook_installed);
         assert!(dir.join(config_backup_name(agent)).is_file());
+    }
+    if matches!(agent, Cursor | CopilotCli) {
+        exercise_old_entry_cleanup(agent, &dir);
     }
     let targets = project_hook_targets(agent);
     if let Some(protocol) = permissions_protocol_for_agent(agent) {
