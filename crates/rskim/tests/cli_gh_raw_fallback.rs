@@ -324,3 +324,76 @@ fn mutating_catch_all_routes_are_never_re_run() {
          improvement, it is a second pull request"
     );
 }
+
+// ============================================================================
+// --exit-status
+// ============================================================================
+
+/// Run skim over a workflow run that failed, as `skim gh <args>` or as the PATH wrapper
+/// `gh <args>`. The `gh` stub answers `--json` with the data of the run and exit code 0.
+/// The typed command prints [`FAILED_RUN`] and [`FAILED_RUN_NOTE`] and fails.
+///
+/// Gives the run of skim, and the arguments of each start of `gh`.
+fn run_of_a_failed_workflow(wrapper: bool, args: &[&str]) -> (std::process::Output, String) {
+    use std::os::unix::process::CommandExt as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let json = include_str!("fixtures/cmd/infra/gh_run_view.json");
+    std::fs::write(dir.path().join("run.json"), json).unwrap();
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{dir}/calls.log'\n\
+         for a in \"$@\"; do if [ \"$a\" = --json ]; then cat '{dir}/run.json'; exit 0; fi; done\n\
+         printf '%s' '{FAILED_RUN}'\nprintf '%s' '{FAILED_RUN_NOTE}' >&2\nexit 1\n",
+        dir = dir.path().display(),
+    );
+    common::write_stub_script(dir.path(), "gh", &script);
+
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    if wrapper {
+        cmd.arg0("gh");
+    } else {
+        cmd.arg("gh");
+    }
+    cmd.args(args).env("PATH", common::stub_path(dir.path()));
+    let run = common::run_bounded(cmd);
+    let calls = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+    (run, calls)
+}
+
+const FAILED_RUN: &str = "X main CI 451\n\nJOBS\nX test in 7s (ID 9)\n";
+const FAILED_RUN_NOTE: &str = "a note of gh\n";
+
+/// The exit code is the answer of this flag, so skim starts only the typed command.
+#[test]
+fn a_command_with_exit_status_runs_as_typed_and_keeps_its_exit_code() {
+    for args in [
+        &["run", "view", "451", "--exit-status"][..],
+        &["run", "view", "--exit-status", "451"],
+        &["run", "view", "451", "--exit-status=true"],
+        &["run", "view", "--job", "9", "--exit-status"],
+        &["run", "watch", "451", "--exit-status"],
+        &["run", "watch", "--exit-status=true", "451"],
+    ] {
+        for wrapper in [false, true] {
+            let (run, calls) = run_of_a_failed_workflow(wrapper, args);
+            let name = format!("wrapper: {wrapper}, {args:?}");
+            assert_eq!(run.status.code(), Some(1), "{name}");
+            assert_eq!(String::from_utf8_lossy(&run.stdout), FAILED_RUN, "{name}");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(stderr, FAILED_RUN_NOTE, "{name}");
+            assert_eq!(calls, format!("{}\n", args.join(" ")), "{name}");
+        }
+    }
+}
+
+/// After `--` it is an argument, so the summary shows as without it.
+#[test]
+fn exit_status_after_the_separator_is_no_flag() {
+    for wrapper in [false, true] {
+        let args = ["run", "view", "451", "--", "--exit-status"];
+        let (run, calls) = run_of_a_failed_workflow(wrapper, &args);
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("gh run view"), "{wrapper}: {stdout}");
+        assert!(calls.contains("--json"), "{wrapper}: {calls}");
+    }
+}

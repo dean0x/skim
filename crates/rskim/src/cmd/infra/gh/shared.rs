@@ -36,15 +36,19 @@ use super::combine_stdout_stderr;
 // Transparency gate helpers
 // ============================================================================
 
-/// gh flags by which the user controls output format. When any of these are
-/// present, skim passes gh's output through (see [`user_steers_output`]).
+/// gh flags by which the user controls the output format or the exit code. When any of
+/// these are present, skim passes gh's output through (see [`user_steers_output`]).
+///
+/// `--exit-status` (`gh run view`, `gh run watch`) is here because the exit code of gh is
+/// its answer: the run with an added `--json` can end with 0 for a failed workflow.
 ///
 /// `--web`/`-w` are intentionally EXCLUDED: `--web` emits no stdout to
 /// corrupt, and `-w` is ambiguous (`--workflow` on `gh run list`).
 ///
 /// Note: `gh api` and `gh run watch` are exempt from the `--json` entry in
 /// this set (see [`user_steers_output`] for the per-subcommand carve-out).
-pub(crate) const GH_OUTPUT_STEERING_FLAGS: &[&str] = &["--json", "--jq", "-q", "--template", "-t"];
+pub(crate) const GH_OUTPUT_STEERING_FLAGS: &[&str] =
+    &["--json", "--jq", "-q", "--template", "-t", "--exit-status"];
 
 /// Return true if `args` contains any output-steering flag before a `--`
 /// separator.
@@ -59,8 +63,8 @@ pub(crate) const GH_OUTPUT_STEERING_FLAGS: &[&str] = &["--json", "--jq", "-q", "
 /// - `gh api` responses are always JSON natively (no `--json` flag in the CLI).
 /// - `gh run watch` is a streaming TUI (no `--json` flag).
 ///
-/// For those two subcommands only `--jq`/`-q`/`--template`/`-t` trigger
-/// passthrough.  This matches the rewrite layer's per-command skip-list in
+/// For those two subcommands only `--jq`/`-q`/`--template`/`-t`/`--exit-status`
+/// trigger passthrough.  This matches the rewrite layer's per-command skip-list in
 /// `rules.rs` (e.g. the `gh api` rule omits `--json` from
 /// `skip_if_flag_prefix`), so both layers agree on when to pass through.
 /// The `--json` flag on all other `gh` subcommands (issue, pr, run, release,
@@ -72,7 +76,7 @@ pub(crate) fn user_steers_output(args: &[String]) -> bool {
     // gh api and gh run watch do not support --json as a steering flag;
     // use the narrower set so the gate agrees with rules.rs for those two.
     let flags: &[&str] = if subcmd == "api" || (subcmd == "run" && subcmd2 == "watch") {
-        &["--jq", "-q", "--template", "-t"]
+        &["--jq", "-q", "--template", "-t", "--exit-status"]
     } else {
         GH_OUTPUT_STEERING_FLAGS
     };
@@ -516,7 +520,8 @@ mod tests {
     ///
     /// The gate uses `GH_OUTPUT_STEERING_FLAGS` for all non-exempt subcommands.
     /// The rewrite rules for gh issue/pr/run/release view and list all skip on
-    /// the same five flags. This test asserts that every flag in
+    /// the first five flags, and the two `gh run` rules that know `--exit-status`
+    /// skip on it. This test asserts that every flag in
     /// `GH_OUTPUT_STEERING_FLAGS` also appears in a representative view rule's
     /// skip-list, and that the api rule omits `--json` (the documented
     /// asymmetry).
@@ -525,13 +530,15 @@ mod tests {
     /// not import from that file — it validates the invariant structurally.
     #[test]
     fn test_steering_flags_cover_standard_subcommands_and_carve_out_api() {
-        // Standard subcommand: all five flags must trigger the gate.
+        // Standard subcommand: all flags must trigger the gate.
         let standard_cases: &[&[&str]] = &[
             &["issue", "view", "93", "--json", "body"],
             &["issue", "view", "93", "--jq", ".body"],
             &["issue", "view", "93", "-q", ".body"],
             &["issue", "view", "93", "--template", "{{.body}}"],
             &["issue", "view", "93", "-t", "{{.body}}"],
+            &["run", "view", "93", "--exit-status"],
+            &["run", "watch", "93", "--exit-status=true"],
         ];
         for case in standard_cases {
             assert!(

@@ -415,8 +415,7 @@ pub(super) fn run_streamed_stdin(
 /// # Exit code semantics
 ///
 /// Returns the child process exit code on success, or `ExitCode::FAILURE` if
-/// the child could not be spawned.  `gh run watch --exit-status` failure
-/// propagates as a non-zero exit code.
+/// the child could not be spawned.
 ///
 /// # Signal handling
 ///

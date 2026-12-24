@@ -1039,7 +1039,7 @@ const KUBECTL_GLOBAL_FLAGS: &[&str] = &[
 ///
 /// Used by the four view/list rules (pr view, pr list, issue view, issue list)
 /// whose skip-lists are byte-identical.  Rules with additional per-rule flags
-/// (`--watch`, `--log`, `--help`) keep their own inline arrays.
+/// (`--watch`, `--log`, `--exit-status`, `--help`) keep their own inline arrays.
 ///
 /// Parity invariant: wherever `--jq` skips, `-q` also skips; wherever
 /// `--template` skips, `-t` also skips; wherever `--web` skips, `-w` also
@@ -1075,6 +1075,8 @@ const INFRA_RULES: &[RewriteRule] = &[
     //
     // --log/--log-failed skip for gh run view: they output raw CI step logs.
     // --watch skips because it produces a streaming TUI.
+    // --exit-status skips for gh run view and gh run watch: the exit code of gh is the
+    //   answer, and a run with an added --json can end with another one.
     //
     // gh api has no --json flag (responses are always JSON natively) and no
     //   --web, so those are absent from its skip-list.
@@ -1084,7 +1086,7 @@ const INFRA_RULES: &[RewriteRule] = &[
     //   Enforced by test_gh_rules_output_flag_parity.
     // GH_OUTPUT_SKIP_FLAGS and GH_OUTPUT_SKIP_FLAGS_NO_WEB named consts reduce the hand-typed
     //   inline flag clusters to single-reference sites; rules with extra flags
-    //   (--watch, --log, --help) keep their own inline arrays.
+    //   (--watch, --log, --exit-status, --help) keep their own inline arrays.
     RewriteRule {
         prefix: &["gh", "pr", "checks"],
         rewrite_to: &["skim", "gh", "pr", "checks"],
@@ -1147,6 +1149,7 @@ const INFRA_RULES: &[RewriteRule] = &[
             "-w",
             "--log",
             "--log-failed",
+            "--exit-status",
             "--jq",
             "-q",
             "--template",
@@ -1161,12 +1164,12 @@ const INFRA_RULES: &[RewriteRule] = &[
     // gh run watch (B.5) — streaming output compression
     //
     // Routes to the streaming parser (cmd/infra/gh/run_watch.rs).
-    // --help skips; --exit-status and --interval pass through to parser.
+    // --help and --exit-status skip; --interval passes through to parser.
     // No --json (streaming TUI), no output-steering aliases.
     RewriteRule {
         prefix: &["gh", "run", "watch"],
         rewrite_to: &["skim", "gh", "run", "watch"],
-        skip_if_flag_prefix: &["--help"],
+        skip_if_flag_prefix: &["--help", "--exit-status"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: &[],

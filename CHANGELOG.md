@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim go test -cover` shows the coverage of each package. Before, a run that passed showed only the counts of the tests.
 - If the short view of a `gh` view or list command is not smaller, skim runs the typed command. If that run fails, its text and its exit code show.
   Before, skim then printed the JSON of its first run and gave exit code 0.
+- `gh run view --exit-status` and `gh run watch --exit-status` run as typed: the hook, `skim rewrite`, `skim gh` and the PATH wrapper change nothing.
+  Before, `gh run view --exit-status` of a failed workflow could show a summary and give exit code 0.
 - `skim mypy -O json` adds no text to the output of a clean run.
 - `SKIM_PASSTHROUGH=1` now also works for the build tools without a terminal, for example in an agent or in CI.
   This applies to `cargo build`, `check`, `clippy` and `fmt`, and to `make`, `gradle`, `mvn` and `tsc`.

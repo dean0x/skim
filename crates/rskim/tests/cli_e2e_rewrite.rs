@@ -1923,6 +1923,44 @@ fn test_rewrite_gh_run_view_log_failed_skipped() {
         .stdout(predicate::str::contains("\"match\":false"));
 }
 
+/// The exit code is the answer of `--exit-status`, so these commands run as typed, also in
+/// a compound command.
+#[test]
+fn test_gh_with_exit_status_stays_as_typed() {
+    let hook = |command: &str| {
+        let output = run_hook_with_input(&hook_input_with_mode(command, None));
+        assert!(output.status.success(), "{command}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let changed = |command: &str| {
+        let answer: serde_json::Value = serde_json::from_str(&hook(command)).unwrap();
+        answer["hookSpecificOutput"]["updatedInput"]["command"].clone()
+    };
+    for command in [
+        "gh run view 451 --exit-status",
+        "gh run view --exit-status 451",
+        "gh run view 451 --exit-status=true",
+        "gh run watch 451 --exit-status",
+        "gh run watch --exit-status=true 451",
+    ] {
+        skim_cmd()
+            .arg("rewrite")
+            .args(command.split(' '))
+            .assert()
+            .code(1)
+            .stdout("");
+        assert_eq!(hook(command), "", "{command}");
+        let last = format!("cd app && {command} && echo passed");
+        assert_eq!(hook(&last), "", "{last}");
+        assert_eq!(
+            changed(&format!("cargo test && {command}")),
+            format!("skim cargo test && {command}")
+        );
+    }
+    let argument = "gh run view 451 -- --exit-status";
+    assert_eq!(changed(argument), format!("skim {argument}"));
+}
+
 // ============================================================================
 // gh output-steering skip tests — Part 1A (hook path)
 // ============================================================================
