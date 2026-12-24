@@ -730,8 +730,8 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
 }
 
 /// Causes that a tool prints next to a failed test, or in a form that is easy to take
-/// for a harmless line. Each cause must show, in the summary or in the text of the
-/// tool.
+/// for a harmless line. Each cause must show, in the summary, in the list or in the
+/// output of the tool.
 ///
 /// The files are recorded runs: go 1.27.4, swift 6.2.3 and pytest 8.4.2. Playwright
 /// was not installed, so its reports are written from the known form.
@@ -1792,8 +1792,8 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
     );
 }
 
-/// The stderr of a failed tool shows one time, on stderr, also if the answer is
-/// the text of the tool.
+/// The stderr of a failed tool shows one time, on stderr, also if the answer is the
+/// stdout of the tool: its text, or its JSON report.
 #[test]
 fn the_stderr_of_a_failed_run_shows_once_next_to_each_form_of_answer() {
     use Text::{File, Inline};
@@ -1830,8 +1830,8 @@ fn the_stderr_of_a_failed_run_shows_once_next_to_each_form_of_answer() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// The report and the exit code do not agree, so the reader gets the text of the
-/// tool, with no hint and no failure context.
+/// The report and the exit code do not agree, so the reader gets the output of the tool,
+/// its text or its JSON report, with no hint and no failure context.
 #[test]
 fn a_run_that_passes_never_gets_a_summary_of_a_failure() {
     use Text::{File, Inline};

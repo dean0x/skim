@@ -457,7 +457,7 @@ mod tests {
 
     /// Each finding of the recorded report, and the same report with one part changed.
     #[test]
-    fn a_report_with_a_part_that_no_text_form_tells_gives_the_text_of_biome() {
+    fn a_report_with_a_part_that_no_text_form_tells_gives_the_json_report() {
         assert!(read_report(REPORT).unwrap().is_complete());
         let equals = "\"category\":\"lint/suspicious/noDoubleEquals\"";
         let place = "\"path\":\"src/app.ts\",\"start\":{\"line\":5,\"column\":8}";
@@ -478,7 +478,7 @@ mod tests {
             (equals, "\"category\":null"),
             (
                 "Formatter would have printed the following content:",
-                "Code formatting aborted due to parsing errors.",
+                "The formatter stopped.",
             ),
             (
                 place,

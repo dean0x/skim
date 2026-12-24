@@ -803,7 +803,7 @@ mod tests {
         let prettier = "Checking formatting...\n[warn] a.ts\n\
                         [warn] Code style issues found in the above file. Run Prettier.\n";
         let cases: &[(Parse, &str, &str, &str)] = &[
-            // A parse error has no rule.
+            // A finding without a rule that is no parse error.
             (eslint::parse_impl, eslint_json, "\"semi\"", "null"),
             (
                 eslint::parse_impl,
@@ -913,7 +913,7 @@ mod tests {
                     ParseResult::Full(result) | ParseResult::Degraded(result, _) => {
                         result.is_complete()
                     }
-                    // The text of the tool shows, with each exit code.
+                    // The report of the tool shows, with each exit code.
                     ParseResult::Passthrough(_) | ParseResult::RawPassthrough => false,
                 };
                 assert_eq!(is_complete, complete, "{report}");

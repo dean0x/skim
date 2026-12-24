@@ -396,7 +396,7 @@ mod tests {
     const REPORT: &str = include_str!("../../../tests/fixtures/plain_parity/oxlint_1_94_fail.json");
 
     #[test]
-    fn a_report_with_a_part_that_no_text_form_tells_gives_the_text_of_oxlint() {
+    fn a_report_with_a_part_that_no_text_form_tells_gives_the_json_report() {
         assert!(try_parse_report(REPORT).unwrap().is_complete());
         let code = "\"code\": \"eslint(no-debugger)\"";
         let severity = "\"severity\": \"error\"";
@@ -440,7 +440,7 @@ mod tests {
 
     /// The snapshot of a file that does not parse, from the same tag.
     #[test]
-    fn a_file_that_does_not_parse_gives_the_text_of_oxlint() {
+    fn a_file_that_does_not_parse_gives_the_json_report() {
         let report = r#"{ "diagnostics": [{"message": "Expected `;` but found `:`","severity": "error","filename": "parser-error.js","labels": [{"label": "`;` expected","span": {"offset": 53,"length": 1,"line": 3,"column": 9}}]}],
               "number_of_files": 1,
               "number_of_rules": 2,

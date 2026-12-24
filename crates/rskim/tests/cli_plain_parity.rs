@@ -1144,26 +1144,15 @@ fn a_failed_run_of_mypy_or_golangci_lint_shows_each_message_with_its_place() {
     }
 }
 
-/// A part of the report that skim does not know can hold the cause.
+/// A part of the report that skim does not know can hold the cause. The unit tests in
+/// `cmd/lint/mod.rs` have the other kinds of such a part.
 #[test]
-fn a_failed_run_of_mypy_or_golangci_lint_with_an_unknown_part_shows_the_whole_report() {
+fn a_failed_run_of_mypy_or_golangci_lint_with_an_unknown_part_shows_the_json_report() {
     let field = MYPY_REPORT.replacen("\"hint\": null", "\"hint\": null, \"related\": \"x\"", 1);
-    let line = format!("{MYPY_REPORT}app/models.py: a plugin did not load\n");
-    let no_message = MYPY_REPORT.replacen(
-        r#""Unexpected keyword argument \"limit\" for \"rows\"""#,
-        r#""""#,
-        1,
-    );
     let linter_error = GOLANGCI_REPORT.replacen("\"Report\":{", "\"Report\":{\"Error\":\"x\",", 1);
-    let issue_field = GOLANGCI_REPORT.replacen("\"Severity\"", "\"Reason\":\"x\",\"Severity\"", 1);
-    let no_file = GOLANGCI_REPORT.replacen("cmd/main.go", "", 1);
     for (argv, report) in [
         (["mypy", "app"], field),
-        (["mypy", "app"], line),
-        (["mypy", "app"], no_message),
         (["golangci-lint", "run"], linter_error),
-        (["golangci-lint", "run"], issue_field),
-        (["golangci-lint", "run"], no_file),
     ] {
         assert!(![MYPY_REPORT, GOLANGCI_REPORT].contains(&report.as_str()));
         let tools = Tools::new();
@@ -1696,7 +1685,7 @@ fn a_failed_run_of_biome_or_oxlint_gets_a_summary_with_file_line_and_rule() {
 
 /// A part of the report that skim does not know can hold the cause.
 #[test]
-fn a_failed_run_of_biome_or_oxlint_with_an_unknown_part_shows_the_whole_report() {
+fn a_failed_run_of_biome_or_oxlint_with_an_unknown_part_shows_the_json_report() {
     let biome = read("biome_2_6_fail.json");
     let oxlint = read("oxlint_1_94_fail.json");
     let mut cases = Vec::new();
@@ -1757,7 +1746,7 @@ fn a_biome_run_without_files_shows_the_reason_and_no_report() {
     );
     assert_not_longer(&run, &tools.plain(&["biome", "check", "src"]));
 
-    // Without a reason on stderr the report shows.
+    // Without a reason on stderr the JSON report shows.
     let tools = Tools::new();
     let note = error.lines().next().unwrap();
     tools.stub("biome", "*json*", (&json, note), ("", ""), 1);
@@ -1805,7 +1794,7 @@ fn a_biome_run_that_passes_shows_its_warnings_and_no_json() {
         assert_shows(argv, (&report, note), (view, ""));
     }
 
-    // biome skipped this file, and only the message tells why.
+    // biome skipped this file, and only the message tells why. So the JSON report shows.
     let too_large = report(
         r#""errors":0,"warnings":1,"infos":0"#,
         r#"{"severity":"warning","message":"The size of the file is 1.6 MiB, which exceeds the configured maximum of 1.0 MiB for this project.","category":"check","location":{"path":"src/a.ts","start":{"line":0,"column":0},"end":{"line":0,"column":0}},"advices":[]}"#,
@@ -1864,7 +1853,7 @@ fn an_oxlint_run_that_passes_shows_its_warnings_and_no_json() {
     };
     // oxlint 1.0 also has the empty lists `causes` and `related`.
     let warning = r#"{"message": "Function 'foo' is declared but never used.","code": "eslint(no-unused-vars)","severity": "warning","causes": [],"url": "https://oxc.rs/docs/guide/usage/linter/rules/eslint/no-unused-vars.html","help": "Consider removing this declaration.","filename": "test.js","labels": [{"label": "'foo' is declared here","span": {"offset": 9,"length": 3,"line": 1,"column": 10}}],"related": []}"#;
-    // This finding has no rule.
+    // This finding has no rule, so the JSON report shows.
     let unused = r#"{"message": "Unused eslint-disable directive (no problems were reported).","severity": "warning","filename": "disable-directive.js","labels": [{"span": {"offset": 231,"length": 39,"line": 9,"column": 1}}]}"#;
     let no_rule = report(unused);
     for (report, view) in [
