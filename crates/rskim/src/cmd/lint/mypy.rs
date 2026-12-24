@@ -107,7 +107,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let Some(file) = value.get("file").and_then(|v| v.as_str()) else {
             continue;
         };
-        let Some(line_num) = value.get("line").and_then(|v| v.as_u64()) else {
+        let Some(line_num) = value.get("line").and_then(|v| v.as_i64()) else {
             continue;
         };
 
@@ -132,7 +132,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
 
         issues.push(LintIssue {
             file: file.to_string(),
-            line: u32::try_from(line_num).unwrap_or(u32::MAX),
+            // An error of the whole file has the line -1.
+            line: u32::try_from(line_num.max(0)).unwrap_or(u32::MAX),
             rule: code.to_string(),
             message: message.to_string(),
             severity,
@@ -294,5 +295,21 @@ mod tests {
         let output = make_output_full("random garbage", "", Some(1));
         let result = parse_impl(&output);
         assert!(result.is_passthrough());
+    }
+
+    #[test]
+    fn an_error_of_the_whole_file_counts() {
+        let json = r#"{"file":"a.py","line":-1,"message":"m","code":"misc","severity":"error"}"#;
+        let result = try_parse_json(json).unwrap();
+        assert_eq!(result.errors, 1);
+        assert!(result.as_ref().contains("a.py:0"));
+    }
+
+    #[test]
+    fn notes_alone_are_not_a_clean_result() {
+        let json = r#"{"file":"a.py","line":3,"message":"Revealed type is int","code":"misc","severity":"note"}"#;
+        let result = try_parse_json(json).unwrap();
+        assert!(!result.as_ref().contains("OK"), "{}", result.as_ref());
+        assert!(result.as_ref().contains("a.py:3"));
     }
 }

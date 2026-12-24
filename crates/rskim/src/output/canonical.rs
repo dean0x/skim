@@ -462,8 +462,9 @@ impl BuildResult {
 }
 
 impl ReportsFailure for BuildResult {
+    /// `FAILED errors: 0` does not say why the build failed.
     fn reports_failure(&self) -> bool {
-        !self.success
+        !self.success && self.errors > 0
     }
 }
 
@@ -658,8 +659,8 @@ impl LintResult {
     ) -> String {
         use std::fmt::Write;
 
-        let total = errors + warnings;
-        if total == 0 {
+        // A group of notes is a finding too, so it is never `OK 0 issues`.
+        if errors + warnings == 0 && groups.is_empty() {
             // AD-LINT-23: format-mode success includes file count
             if let Some(n) = files_formatted {
                 return format!("{tool} OK ({n} files formatted)");
@@ -755,7 +756,20 @@ impl PkgResult {
 
 impl ReportsFailure for LintResult {
     fn reports_failure(&self) -> bool {
-        self.errors > 0 || self.warnings > 0
+        self.errors > 0 || self.warnings > 0 || !self.groups.is_empty()
+    }
+}
+
+impl ReportsFailure for PkgResult {
+    /// An install summary has no field for a failure, so it never shows one.
+    fn reports_failure(&self) -> bool {
+        match self.operation {
+            PkgOperation::Install { .. } => false,
+            PkgOperation::Audit { total, .. } => total > 0,
+            PkgOperation::Outdated { count } => count > 0,
+            PkgOperation::Check { issues } => issues > 0,
+            PkgOperation::List { flagged, .. } => flagged > 0,
+        }
     }
 }
 

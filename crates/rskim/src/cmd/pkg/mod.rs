@@ -11,7 +11,9 @@ mod yarn;
 
 use std::process::ExitCode;
 
+use crate::cmd::execution::{adds_json_format, own_failure_text, raw_unless_failure_is_shown};
 use crate::output::ParseResult;
+use crate::output::canonical::ReportsFailure;
 use crate::runner::CommandOutput;
 
 /// Known package manager tools that the pkg handler can dispatch to.
@@ -97,6 +99,9 @@ pub(super) struct PkgSubcommandConfig<'a> {
 ///
 /// Builds the argument list, applies flag injection, detects stdin,
 /// and delegates to `run_parsed_command_with_mode`.
+///
+/// A failed run whose summary shows no failure gives the tool's own text, and so
+/// does an error report: `{"error": {"summary": ...}}` is not a package list.
 pub(super) fn run_pkg_subcommand<T>(
     config: PkgSubcommandConfig<'_>,
     user_args: &[String],
@@ -106,11 +111,12 @@ pub(super) fn run_pkg_subcommand<T>(
     parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
 ) -> anyhow::Result<ExitCode>
 where
-    T: AsRef<str> + serde::Serialize,
+    T: AsRef<str> + serde::Serialize + ReportsFailure,
 {
     let mut cmd_args: Vec<String> = vec![config.subcommand.to_string()];
     cmd_args.extend(user_args.iter().cloned());
     inject_flags(&mut cmd_args);
+    let json_added = adds_json_format(user_args, &cmd_args);
 
     let stdin = config.stdin.for_args(user_args);
 
@@ -140,8 +146,27 @@ where
             raw_override: None,
             never_passthrough: false,
         },
-        |output| parse_fn(output),
+        |output| {
+            if is_error_report(&output.stdout) {
+                return ParseResult::Passthrough(own_failure_text(output, json_added));
+            }
+            raw_unless_failure_is_shown(parse_fn(output), output.exit_code != Some(0), || {
+                own_failure_text(output, json_added)
+            })
+        },
     )
+}
+
+/// Whether `stdout` is the JSON that npm prints when the command itself failed:
+/// `{"error": {"code": "E404", "summary": "...", "detail": "..."}}`.
+///
+/// A package with the name `error` has no `summary`. `npm ls` adds the same key
+/// to its package list, and its parser reads that list.
+fn is_error_report(stdout: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) else {
+        return false;
+    };
+    value.pointer("/error/summary").is_some() && value.get("dependencies").is_none()
 }
 
 fn print_help() {
@@ -238,5 +263,20 @@ mod tests {
         let combined = combine_output(&output);
         assert!(matches!(combined, Cow::Owned(_)));
         assert_eq!(combined.as_ref(), "hello\nwarning");
+    }
+
+    #[test]
+    fn an_error_report_is_not_a_package_list() {
+        assert!(is_error_report(
+            r#"{"error":{"code":"E404","summary":"Not Found","detail":""}}"#
+        ));
+        for list in [
+            r#"{"error":{"current":"1.0.0","latest":"2.0.0"}}"#,
+            r#"{"dependencies":{},"error":{"code":"ELSPROBLEMS","summary":"missing: x"}}"#,
+            "{}",
+            "npm error code E404",
+        ] {
+            assert!(!is_error_report(list), "{list}");
+        }
     }
 }

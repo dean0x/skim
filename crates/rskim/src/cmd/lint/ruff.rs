@@ -311,9 +311,11 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
 
     for entry in &arr {
-        let Some(code) = entry.get("code").and_then(|v| v.as_str()) else {
-            continue;
-        };
+        // Older versions give a syntax error the code `null`.
+        let code = entry
+            .get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("invalid-syntax");
         let Some(message) = entry.get("message").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -596,5 +598,11 @@ mod tests {
         let mut cmd_args: Vec<String> = vec!["check".to_string()];
         prepare_check_args(&mut cmd_args);
         assert_eq!(cmd_args.iter().filter(|a| *a == "check").count(), 1);
+    }
+
+    #[test]
+    fn a_syntax_error_with_a_null_code_counts() {
+        let json = r#"[{"code":null,"message":"SyntaxError: x","filename":"b.py","location":{"row":1}},{"code":"F401","message":"m","filename":"a.py","location":{"row":1}}]"#;
+        assert_eq!(try_parse_json(json).unwrap().errors, 2);
     }
 }

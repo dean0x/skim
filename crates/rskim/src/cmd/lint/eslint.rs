@@ -41,7 +41,8 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 // Static regex patterns compiled once via LazyLock.
 static RE_ESLINT_LINE: LazyLock<Regex> = LazyLock::new(|| {
     // Matches: "  12:7  warning  'x' is defined but never used  no-unused-vars"
-    Regex::new(r"^\s+(\d+):\d+\s+(error|warning)\s+(.+?)\s{2,}(\S+)\s*$").unwrap()
+    // A parse error has no rule: "  1:9  error  Parsing error: Unexpected token ;"
+    Regex::new(r"^\s+(\d+):\d+\s+(error|warning)\s+(.+?)(?:\s{2,}(\S+))?\s*$").unwrap()
 });
 
 /// AD-LINT-21 (2026-04-15) — Path-aware regex patterns: `.+` replaces `[^\s]+` so that
@@ -124,9 +125,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             let Some(message) = msg.get("message").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let Some(line) = msg.get("line").and_then(|v| v.as_u64()) else {
-                continue;
-            };
+            // A message about the whole file (an ignored file) has no line.
+            let line = msg.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
 
             issues.push(LintIssue {
                 file: file_path.to_string(),
@@ -172,7 +172,7 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
                 _ => LintSeverity::Info,
             };
             let message = caps[3].to_string();
-            let rule = caps[4].to_string();
+            let rule = caps.get(4).map_or("(unknown)", |m| m.as_str()).to_string();
 
             issues.push(LintIssue {
                 file: current_file.clone(),
@@ -295,5 +295,22 @@ mod tests {
             all_locs.iter().any(|l| l.contains("auth handler.ts")),
             "Expected location to contain 'auth handler.ts', got: {all_locs:?}"
         );
+    }
+
+    #[test]
+    fn a_parse_error_without_a_rule_counts() {
+        // Recorded from eslint 8.57.1.
+        let text = "\n/a/c.js\n  1:9  error  Parsing error: Unexpected token ;\n\n/a/d.js\n  1:1  error  Unexpected var, use let or const instead  no-var\n";
+        let result = try_parse_regex(text).unwrap();
+        assert_eq!(result.errors, 2);
+        assert!(result.as_ref().contains("/a/c.js:1"));
+        assert!(result.as_ref().contains("no-var"));
+    }
+
+    #[test]
+    fn a_message_without_a_line_counts() {
+        let json =
+            r#"[{"filePath":"/a/x.js","messages":[{"severity":1,"message":"File ignored"}]}]"#;
+        assert_eq!(try_parse_json(json).unwrap().warnings, 1);
     }
 }

@@ -962,7 +962,7 @@ pub(crate) fn exit_code_from_status(status: Option<i32>) -> u8 {
 ///
 /// Such a summary (`pass: 5 fail: 0`, `BUILD OK`, `OK 0 issues`) reads as a
 /// success and hides the cause: a compile error, a crash, a coverage limit.
-/// Every test, build and lint parser goes through this check.
+/// Every test, build, lint and package parser goes through this check.
 pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
     result: ParseResult<T>,
     child_failed: bool,
@@ -975,6 +975,27 @@ pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
             ParseResult::Passthrough(raw())
         }
         _ => result,
+    }
+}
+
+/// Whether skim added an argument that asks the tool for JSON.
+pub(crate) fn adds_json_format(typed: &[String], prepared: &[String]) -> bool {
+    prepared
+        .iter()
+        .any(|arg| arg.contains("json") && !typed.contains(arg))
+}
+
+/// The tool's own text about a failed run.
+///
+/// When skim asked for JSON (`json_added`), the JSON on stdout is a format that
+/// the reader did not ask for, and the tool says the cause on stderr too. So
+/// only stderr is given, if it has text.
+pub(crate) fn own_failure_text(output: &CommandOutput, json_added: bool) -> String {
+    let stdout_is_json = || serde_json::from_str::<serde::de::IgnoredAny>(&output.stdout).is_ok();
+    if json_added && !output.stderr.trim().is_empty() && stdout_is_json() {
+        output.stderr.clone()
+    } else {
+        combine_output(output).into_owned()
     }
 }
 
@@ -1886,7 +1907,8 @@ where
                 // passthrough file family, whose streamed sink appends a newline
                 // by design and whose streamed/buffered parity for one command
                 // is pinned by `t7b_missing_trailing_newline_is_added_exactly_once`.
-                if served.is_empty() && !forward_stderr {
+                // A failed run says its cause on stderr, so that text follows too.
+                if (served.is_empty() || code != 0) && !forward_stderr {
                     stderr_to_forward = match &rerun {
                         Some(raw) => (!raw.stderr.is_empty()).then(|| raw.stderr.clone()),
                         None => stderr_only.take(),

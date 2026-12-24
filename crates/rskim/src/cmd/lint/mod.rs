@@ -21,7 +21,7 @@ pub(crate) mod swiftlint;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use super::execution::raw_unless_failure_is_shown;
+use super::execution::{adds_json_format, own_failure_text, raw_unless_failure_is_shown};
 use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
 use crate::output::ParseResult;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity};
@@ -33,12 +33,20 @@ fn run_linter(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
-    prepare_args: impl FnOnce(&mut Vec<String>),
+    prepare_args: impl Fn(&mut Vec<String>),
     parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
 ) -> anyhow::Result<ExitCode> {
+    let mut prepared = args.to_vec();
+    prepare_args(&mut prepared);
+    let json_added = adds_json_format(args, &prepared);
+    let config = ToolRunConfig {
+        // The reader did not ask for this JSON, so it never replaces the summary.
+        skip_net_savings_guard: config.skip_net_savings_guard || json_added,
+        ..config
+    };
     run_tool(config, args, ctx, prepare_args, |output| {
         raw_unless_failure_is_shown(parse(output), output.exit_code != Some(0), || {
-            combine_stdout_stderr(output).into_owned()
+            own_failure_text(output, json_added)
         })
     })
 }

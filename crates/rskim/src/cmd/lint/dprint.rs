@@ -126,6 +126,14 @@ fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
         return ParseResult::Full(group_issues("dprint", vec![]));
     }
 
+    // A file that does not parse is not in the list of unformatted files.
+    if combined
+        .lines()
+        .any(|line| line.starts_with("Error") || line.starts_with("Had "))
+    {
+        return ParseResult::Passthrough(combined.into_owned());
+    }
+
     if let Some(result) = try_parse_list(&combined) {
         return ParseResult::Full(result);
     }
@@ -201,10 +209,7 @@ fn try_parse_list(text: &str) -> Option<LintResult> {
             return None;
         }
         // Skip summary/diagnostic lines
-        if trimmed.starts_with("Found ")
-            || trimmed.starts_with("Error")
-            || trimmed.starts_with("Formatted")
-        {
+        if trimmed.starts_with("Found ") || trimmed.starts_with("Formatted") {
             continue;
         }
         // Must look like a file path (contains `.` for extension or `/` for directory)
@@ -439,5 +444,21 @@ mod tests {
         let mut cmd_args: Vec<String> = vec!["check".to_string()];
         prepare_check_args(&mut cmd_args);
         assert_eq!(cmd_args.iter().filter(|a| *a == "check").count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_gives_the_own_text() {
+        for error in [
+            "Error formatting /a/b.ts. Message: x",
+            "Had 1 error formatting.",
+        ] {
+            let output = CommandOutput {
+                stdout: "/a/a.ts\n".to_string(),
+                stderr: format!("{error}\n"),
+                exit_code: Some(1),
+                duration: std::time::Duration::ZERO,
+            };
+            assert!(parse_check_impl(&output).is_passthrough(), "{error}");
+        }
     }
 }

@@ -60,6 +60,11 @@ pub(crate) fn run(
 fn parse_check_impl(output: &CommandOutput) -> ParseResult<LintResult> {
     let combined = combine_stdout_stderr(output);
 
+    // A file that does not parse has no diff, so the count of diffs hides it.
+    if combined.lines().any(|line| line.starts_with("error")) {
+        return ParseResult::Passthrough(combined.into_owned());
+    }
+
     if let Some(result) = try_parse_structured(&combined) {
         return ParseResult::Full(result);
     }
@@ -290,5 +295,18 @@ mod tests {
             "Expected Degraded parse result, got {}",
             result.tier_name()
         );
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_gives_the_own_text() {
+        // Recorded from rustfmt: a diff for one file, a parse error for the next.
+        let output = CommandOutput {
+            stdout: "Diff in /a/a.rs:1:\n-fn  main(){}\n+fn main() {}\n".to_string(),
+            stderr: "error: this file contains an unclosed delimiter\n --> /a/b.rs:1:9\n"
+                .to_string(),
+            exit_code: Some(1),
+            duration: std::time::Duration::ZERO,
+        };
+        assert!(parse_check_impl(&output).is_passthrough());
     }
 }

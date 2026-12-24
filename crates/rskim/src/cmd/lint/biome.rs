@@ -287,7 +287,12 @@ fn try_parse_text_regex(text: &str) -> Option<LintResult> {
 
             // Skip lines that look like context (indented with spaces, start with numbers)
             // The rule field starts with "lint/" or similar category prefix
-            if !rule.contains('/') && !rule.starts_with("lint") && !rule.starts_with("format") {
+            // or is "parse", for a file that does not parse
+            if !rule.contains('/')
+                && !rule.starts_with("lint")
+                && !rule.starts_with("format")
+                && rule != "parse"
+            {
                 continue;
             }
 

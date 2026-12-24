@@ -1,0 +1,41 @@
+  Determining projects to restore...
+  P1 -> /path/to/All/P1/bin/Debug/net7.0/P1.dll
+  P2 -> /path/to/All/P2/bin/Debug/net7.0/P2.dll
+Test run for /path/to/All/P1/bin/Debug/net7.0/P1.dll (.NETCoreApp,Version=v7.0)
+Test run for /path/to/All/P2/bin/Debug/net7.0/P2.dll (.NETCoreApp,Version=v7.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.A total of 1 test files matched the specified pattern.
+
+[xUnit.net 00:00:00.27]     P1.T.Off [SKIP]
+  Skipped P1.T.Off [1 ms]
+Results File: /path/to/All/P1/TestResults/_host_2026-12-24_03_44_56.trx
+
+  Failed P2.T.Bad [2 ms]
+  Error Message:
+   Assert.Equal() Failure
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at P2.T.Bad() in /path/to/All/P2/UnitTest1.cs:line 2
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodInvoker.InvPassed!  - Failed:     0, Passed:     2, Skipped:     1, Total:     3, Duration: 2 ms - P1.dll (net7.0)
+oke(Object obj, IntPtr* args, BindingFlags invokeAttr)
+  Failed P2.T.Th(x: 2) [< 1 ms]
+  Error Message:
+   Assert.Equal() Failure
+Expected: 1
+Actual:   2
+  Stack Trace:
+     at P2.T.Th(Int32 x) in /path/to/All/P2/UnitTest1.cs:line 2
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodInvoker.Invoke(Object obj, IntPtr* args, BindingFlags invokeAttr)
+Results File: /path/to/All/P2/TestResults/_host_2026-12-24_03_44_56.trx
+
+Failed!  - Failed:     2, Passed:     2, Skipped:     0, Total:     4, Duration: 2 ms - P2.dll (net7.0)

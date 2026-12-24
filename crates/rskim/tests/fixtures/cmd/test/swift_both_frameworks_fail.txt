@@ -1,0 +1,40 @@
+Test Suite 'All tests' started at 2026-12-24 03:43:57.332.
+Test Suite 'LibPackageTests.xctest' started at 2026-12-24 03:43:57.334.
+Test Suite 'ATests' started at 2026-12-24 03:43:57.334.
+Test Case '-[LibTests.ATests testA1]' started.
+Test Case '-[LibTests.ATests testA1]' passed (0.001 seconds).
+Test Case '-[LibTests.ATests testA2]' started.
+/path/to/Lib/Tests/LibTests/A.swift:3: -[LibTests.ATests testA2] : Test skipped - no
+Test Case '-[LibTests.ATests testA2]' skipped (0.002 seconds).
+Test Suite 'ATests' passed at 2026-12-24 03:43:57.337.
+	 Executed 2 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.003 (0.003) seconds
+Test Suite 'BTests' started at 2026-12-24 03:43:57.337.
+Test Case '-[LibTests.BTests testB1]' started.
+/path/to/Lib/Tests/LibTests/A.swift:4: error: -[LibTests.BTests testB1] : XCTAssertEqual failed: ("1") is not equal to ("2")
+Test Case '-[LibTests.BTests testB1]' failed (0.048 seconds).
+Test Case '-[LibTests.BTests testB2]' started.
+/path/to/Lib/Tests/LibTests/A.swift:5: error: -[LibTests.BTests testB2] : XCTAssertEqual failed: ("1") is not equal to ("2")
+/path/to/Lib/Tests/LibTests/A.swift:5: error: -[LibTests.BTests testB2] : XCTAssertEqual failed: ("3") is not equal to ("4")
+Test Case '-[LibTests.BTests testB2]' failed (0.001 seconds).
+Test Suite 'BTests' failed at 2026-12-24 03:43:57.386.
+	 Executed 2 tests, with 3 failures (0 unexpected) in 0.048 (0.049) seconds
+Test Suite 'LibPackageTests.xctest' failed at 2026-12-24 03:43:57.386.
+	 Executed 4 tests, with 1 test skipped and 3 failures (0 unexpected) in 0.051 (0.052) seconds
+Test Suite 'All tests' failed at 2026-12-24 03:43:57.386.
+	 Executed 4 tests, with 1 test skipped and 3 failures (0 unexpected) in 0.051 (0.054) seconds
+◇ Test run started.
+↳ Testing Library Version: 1501
+↳ Target Platform: arm64e-apple-macos14.0
+➜ Test off() skipped: "later"
+◇ Suite S started.
+◇ Test good() started.
+◇ Test bad() started.
+◇ Test "Named one" started.
+✔ Test good() passed after 0.001 seconds.
+✘ Test bad() recorded an issue at C.swift:3:20: Expectation failed: 1 == 2
+✘ Test "Named one" recorded an issue at C.swift:5:49: Expectation failed: 2 == 3
+✘ Test bad() failed after 0.001 seconds with 1 issue.
+✘ Test "Named one" recorded an issue at C.swift:5:66: Expectation failed: 4 == 5
+✘ Test "Named one" failed after 0.001 seconds with 2 issues.
+✘ Suite S failed after 0.001 seconds with 2 issues.
+✘ Test run with 4 tests in 1 suite failed after 0.001 seconds with 3 issues.
