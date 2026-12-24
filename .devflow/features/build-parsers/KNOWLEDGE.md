@@ -100,7 +100,7 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<&'static str>
 ```
 
 ### Decision rules
-- **Conservative**: keep compressed ONLY IF `compressed_tokens < raw_tokens` (strictly less). Tie or expansion → `Passthrough`.
+- **Conservative**: keep compressed ONLY IF it is strictly smaller than raw in bytes and in tokens. Tie or expansion → `Passthrough`.
 - **Tokenizer-unavailable fallback**: byte comparison (`compressed.len() < raw.len()`).
 - **Trailing-whitespace normalization**: both sides are trimmed before comparison so a single `\n` from `println!` does not flip the decision.
 - **Empty-raw behaviour**: if raw is empty/whitespace-only, compressed can never be strictly smaller → `Passthrough` (silent command stays silent).
@@ -118,7 +118,7 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<&'static str>
 Both `ParsedCommandConfig` and `ToolRunConfig` have a `skip_net_savings_guard: bool` field. Set it to `true` for commands whose compressed output is always an improvement and skipping the guard is justified (e.g. structured JSON output paths). It defaults to `false` — the guard is always active by default.
 
 ### Reconciliation with `output/guardrail.rs`
-`guardrail.rs` applies a ≥256-byte floor on the file-transform path (`process.rs`) and `git/show.rs`. The `savings_decision` guard covers command-handler sinks that `guardrail.rs` does not. There is no conflict: if `guardrail.rs` already emitted raw, `savings_decision` sees `raw == compressed` and the tie rule returns `Passthrough`, which emits raw again — a safe no-op.
+`guardrail.rs` applies the same rule (`output/fidelity.rs`, no size floor) on the file-transform path (`process.rs`), `git/show.rs` and `git/diff/mod.rs`. The `savings_decision` guard covers command-handler sinks that `guardrail.rs` does not. There is no conflict: if `guardrail.rs` already emitted raw, `savings_decision` sees `raw == compressed` and the tie rule returns `Passthrough`, which emits raw again — a safe no-op.
 
 ## `cargo nextest` Overhaul (#367)
 

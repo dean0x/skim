@@ -57,14 +57,21 @@ cargo run -p rskim-bench --bin scoreboard -- check --skim-bin target/release/ski
 Each rule prevents an answer that looks right but is wrong.
 
 - **Compress, never truncate.** A wrapper can write the output in a different form, but it never shows less than the raw tool without a marker. A necessary limit uses `output::elision_marker`, with exact counts and the `SKIM_PASSTHROUGH=1` hint.
-- **No growth.** If the compressed view is not smaller than the raw output, serve the raw output.
+- **No growth.** If the compressed view is not smaller than the raw output, serve the raw output. "Raw" is the output of the command that the user typed, not of a command with flags that skim added. Exception: `env` and `printenv` always give the masked view.
 - **A failed run must show its cause.** Show a summary only if the parser proves that it holds each cause. In all other cases, print the text of the tool. Never report a failed check as OK.
-- **Exit codes.** Wrapped build, test and lint tools give the exit code of the child, so `2` or `101` can come from the tool. Compressed git views give `1` for each failure of git. Skim itself uses `0` success, `1` error, `2` parse error, `3` unsupported language. `skim search` and `skim graph` use `0` match, `1` no match, `2` error. A signal kill is never `0`.
+- **Exit codes.** Wrapped build, test and lint tools give the exit code of the child, so `2` or `101` can come from the tool. Compressed git views give `1` for each failure of git. Skim itself uses `0` success, `1` error, `2` parse error, `3` unsupported language. `skim search` and `skim graph` use `0` match, `1` no match, `2` error. A signal kill is never `0`: convert a child status only with `exit_code_from_status`.
 - **Stderr notices have two classes.** If the reader sees less than the raw output, or something different, the notice is unconditional. If nothing is lost (a fallback to raw), it shows only with `SKIM_DEBUG=1`. Do not mix the classes.
 - **Write a notice before the content that it describes.** An agent can show only the start of a long output. `tests/cli_notice_first.rs` checks the order.
 - **Machine-readable output stays byte-exact** (`git --porcelain`, `--stat`, `-z`, `git show REV:PATH`, a redirect to a file). When you are not sure, serve raw.
 - **`env` and `printenv` always mask credentials**, also with `SKIM_PASSTHROUGH=1`. Do not remove one of the guards because another one exists.
 - **A rewrite keeps the command exactly, or skim does not rewrite it.** It must never drop a flag, change the meaning, or avoid the user's own ask and deny rules.
+
+## Limits and stored data
+
+- A default read stays below 29,000 characters: stdout plus its notice, for each destination. `within_output_limit` in `output/mod.rs` is the only check.
+- `--max-lines N` and `--last-lines N` print at most N lines, marker included. Only `N=1` prints two.
+- Add a new nullable analytics column in `reconcile_additive_columns` (`analytics/schema.rs`). Never set a higher `user_version` for it: other branches use the next numbers on the same database. Their migration then does not run, and skim saves no data and prints no error.
+- Resolve each cache path with `cache::cache_root`. Do not read `SKIM_CACHE_DIR` in a second place.
 
 ## Three ways that skim gets a command
 
@@ -84,7 +91,7 @@ They share the output handlers, but not the code before them. A test of one does
 
 ## Search quality gate
 
-The CI job `Search Scoreboard` must be green for a PR that touches `cmd/search/`, `cmd/graph/`, `rskim-core` or a file in the `SEARCH_PATHS` filter of `ci.yml`. The scoreboard README has a copy of the filter. Keep the two identical.
+The CI job `Search Scoreboard` must be green for a PR that touches `cmd/search/`, `cmd/graph/`, `rskim-core` or a file in the `SEARCH_PATHS` filter of `ci.yml`. The scoreboard README has a copy of the filter. Keep the two identical. If `cmd/search/` or `cmd/graph/` gets a `crate::` import from another `rskim` file, add that path to both.
 
 - Fix an unexpected HARD failure, or file a ticket and add an `[[xfail]]` entry with its number. Never use a placeholder.
 - Each ratchet move, in either direction, needs a new bless. A regression also needs `--accept-regression "<reason>"`.
@@ -94,7 +101,7 @@ The CI job `Search Scoreboard` must be green for a PR that touches `cmd/search/`
 
 - `SKIM_PASSTHROUGH=1`: gives raw output. Exceptions are in `file-wrapper-fidelity`.
 - `SKIM_DEBUG=1`: shows the notices about a fallback without loss.
-- `SKIM_CACHE_DIR`: moves the cache and the default `analytics.db`. Set it to isolate a manual run. The default is `~/Library/Caches/skim` on macOS and `~/.cache/skim` on Linux. `skim doctor` shows the paths in use.
+- `SKIM_CACHE_DIR`: moves the cache and the default `analytics.db`. To isolate a manual run, set it and unset `SKIM_ANALYTICS_DB`. The default is `~/Library/Caches/skim` on macOS and `~/.cache/skim` on Linux. `skim doctor` shows the paths in use.
 
 ## Scope
 

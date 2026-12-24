@@ -8,7 +8,7 @@
 //!
 //! ## The two surfaces are NOT interchangeable
 //!
-//! Per CLAUDE.md ("Two interception surfaces"), a test that drives one surface
+//! Per CLAUDE.md ("Three ways that skim gets a command"), a test that drives one surface
 //! does not exercise the other. Every destination below is therefore measured
 //! twice:
 //!
@@ -1272,7 +1272,7 @@ mod destination {
         std::os::unix::fs::symlink(skim_bin(), sb.wrappers().join("grep"))
             .expect("grep wrapper symlink");
 
-        let script = "grep -rn 'compress, never truncate' CLAUDE.md";
+        let script = "grep -rn '^members' Cargo.toml";
         let wrapped = sb.wrapped_sh(script).output().expect("wrapped grep");
         let bare = sb.bare_sh(script).output().expect("bare grep");
 

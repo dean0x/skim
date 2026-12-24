@@ -1,7 +1,7 @@
 ---
 feature: analytics
 name: File-Op Analytics Recording & Cache-Dir Resolution
-description: "Use when adding new recording paths, changing cache-directory resolution, debugging silent analytics drops, writing tests that invoke skim, or tracing where session_id flows. Keywords: analytics, token savings, record_file_ops, flush_pending, register_thread, cache_root, SKIM_CACHE_DIR, SKIM_ANALYTICS_DB, SKIM_DISABLE_ANALYTICS, session_id, fire-and-forget."
+description: "Use when adding new recording paths, changing cache-directory resolution, debugging silent analytics drops, writing tests that invoke skim, tracing where session_id flows, or changing stats, discover or learn. Keywords: analytics, discover, learn, token savings, record_file_ops, flush_pending, register_thread, cache_root, SKIM_CACHE_DIR, SKIM_ANALYTICS_DB, SKIM_DISABLE_ANALYTICS, session_id, fire-and-forget."
 category: domain-knowledge
 directories: ["crates/rskim/src/analytics", "crates/rskim/src"]
 referencedFiles:
@@ -18,7 +18,7 @@ referencedFiles:
   - crates/rskim/src/multi.rs
   - crates/rskim/tests/common/mod.rs
 created: 2026-06-25
-updated: 2026-11-30
+updated: 2026-12-24
 ---
 
 # File-Op Analytics Recording & Cache-Dir Resolution
@@ -78,19 +78,24 @@ Inside `record_file_ops`'s background thread: `rows.into_par_iter().filter_map(.
 
 ### Rule 6: Cache-dir single source of truth
 
-All cache subsystems (parser cache, tee output, hook.log, default analytics.db path) resolve their root through `cache::cache_root` / `cache_root_from`:
+All cache subsystems (parser cache, hook.log, session sidecars, default analytics.db path) resolve their root through `cache::cache_root` / `cache_root_from`:
 
-- `SKIM_CACHE_DIR` set and non-empty → used as-is (no "skim" suffix appended)
-- `SKIM_CACHE_DIR=""` → treated as unset (hardened against empty string)
-- Not set → `dirs::cache_dir().join("skim")` (e.g. `~/.cache/skim` on Linux)
+- `SKIM_CACHE_DIR` set and not blank → used as-is (no "skim" suffix appended)
+- An empty or whitespace-only `SKIM_CACHE_DIR` counts as unset. A non-UTF-8 value is a valid path: do not trim or refuse it.
+- Not set → `dirs::cache_dir().join("skim")`: `~/Library/Caches/skim` on macOS, `~/.cache/skim` on Linux. `skim doctor` prints the real paths.
+
+`output/tee.rs` also uses this root (`tee/`), but no production code calls it.
 
 `cache::get_cache_dir` and `hook_log::CacheEnv::resolve_cache_dir` both delegate to `cache_root_from`. The regression test in `cache.rs` (C2, serial-gated) asserts `cache_root() == cmd::resolve_cache_dir()` for both the set and unset cases.
 
-`--clear-cache` clears parser-cache JSON files only. It does NOT touch `analytics.db`. Use `skim stats --clear` to wipe analytics data.
+`--clear-cache` clears the parser-cache entries and the old search index data of skim 2.x. It does NOT touch `analytics.db`. Use `skim stats --clear` to wipe analytics data.
 
 ### Rule 7: SKIM_ANALYTICS_DB wins over SKIM_CACHE_DIR for the DB
 
 `analytics_db_path()` uses a nonblank `SKIM_ANALYTICS_DB` in place of `cache::cache_root().join("analytics.db")`. This resolver does not create a folder. `AnalyticsDb::open_default()` creates the parent folder for a write open.
+
+- To isolate all cache state in a sandbox, set `SKIM_CACHE_DIR` and make sure that `SKIM_ANALYTICS_DB` is not set.
+- A new `SKIM_CACHE_DIR` starts an empty `analytics.db`. Skim does not move the old file.
 
 ## Technical Implementation Patterns
 
@@ -105,6 +110,8 @@ All cache subsystems (parser cache, tee output, hook.log, default analytics.db p
 1. Sidecar file (out-of-band, written by the hook rewrite pipeline, found via `session_sidecar::read_session_id`)
 2. `SKIM_SESSION_ID` env var
 3. `--session-id=VALUE` flag (forward-compat fallback only; OLD hook → NEW binary skew scenario)
+
+The sidecar exists only when the hook runs. For PATH wrappers without the hook, export `SKIM_SESSION_ID` next to the PATH export, so that sub-agents inherit both.
 
 `is_safe_session_id` validates the value: `[a-zA-Z0-9_\-.]`, max 128 chars. Anything else is rejected to prevent command injection.
 
@@ -121,7 +128,16 @@ Versioned migrations run in ascending `PRAGMA user_version` order: v1 `token_sav
 
 The first reconcile records the open mark. If a rebuild drops a full set, a later reconcile adds its columns and records its reset mark. It cannot restore their values.
 
+- Put a new nullable column in the reconcile, never on the version ladder. The ladder stops at 3.
+- Do not stamp a higher `user_version`. Other unmerged branches use the next numbers on the same database file. A stamp makes their migration skip itself, and `persist_record` hides each failed INSERT.
+- A table rebuild must carry both column lists in its CREATE and in both halves of its INSERT … SELECT. A rebuild that omits a list deletes its values with no error.
+- A column that a rebuild adds must be nullable or have a DEFAULT. If not, each INSERT of this build fails with no message.
+- Do not refuse a database only because its `user_version` is above 3. Such databases exist and work.
+- Before you merge a branch that changes this schema, read the `HAZARD FOR WHOEVER RECONCILES THESE LINEAGES` comment in `analytics/schema.rs`. It also gives the repair for a database at version 4.
+
 ### Read-only stats and ledger queries
+
+The dashboard reads through the `AnalyticsStore` trait. Its unit tests use `MockStore` in `cmd/stats.rs`, with no database.
 
 `skim stats` uses `AnalyticsDb::open_read_only()`. It creates no file or folder and sets no database pragma. It runs no migration, prune or cleanup. Only `stats --clear` uses the write open.
 
@@ -168,6 +184,15 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 
 `discover` uses the analytics database for the current run. It queries only valid session IDs from units it read. It queries each ID once, but coverage counts units: `rows in X of Y sessions`. `Y` counts units with a valid ID. `X` counts those units whose ID has rows. Rows can include subagent activity under a parent ID. If the join has no rows or fails, `discover` reports `no skim data`. The error behavior of `stats` does not change.
 
+### `discover` and `learn`: session sources and private output
+
+- `discover` and `learn` read agent sessions through `SessionProvider` (`cmd/session/`). `discover` measures possible savings; `learn` finds error-retry corrections.
+- These variables replace the session source of one agent: `SKIM_PROJECTS_DIR` (Claude Code), `SKIM_CODEX_SESSIONS_DIR`, `SKIM_COPILOT_DIR`, `SKIM_CURSOR_DB_PATH`, `SKIM_GEMINI_DIR`, `SKIM_CRUSH_DIR`. They do not select the analytics database.
+- `skim agents` reads only `SKIM_PROJECTS_DIR` and `SKIM_CRUSH_DIR` (`cmd/agents/detection.rs`).
+- These variables have no effect on `skim init`. The config folder of an agent has its own variable, for example `CLAUDE_CONFIG_DIR`.
+- The `discover` report never prints command text, only command labels. Only `--detail files` prints Read paths. Only `--debug` prints session paths, on stderr. `tests/cli_discover_privacy.rs` pins this for each provider.
+- `discover --json` prints one line with `version: 2`.
+
 ## Error Handling and Recovery
 
 - `persist_record` opens a fresh `AnalyticsDb` connection each time; failure is silently discarded. This is intentional — analytics must never crash the main path.
@@ -178,17 +203,17 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 ## Anti-Patterns
 
 - **Spawning an analytics thread without calling `register_thread`** — the thread handle is dropped immediately, `flush_pending()` never joins it, and short-lived processes exit before the write completes. This was PF-001.
-- **Calling `AnalyticsDb::open_default()` directly from integration tests** — it writes to the real developer `~/.cache/skim/analytics.db`. Always use the test harness helpers.
+- **Calling `AnalyticsDb::open_default()` directly from integration tests** — it writes to the real developer `analytics.db`. Always use the test harness helpers.
 - **Adding a second `cache_root` resolver** — any new subsystem needing the cache dir must call `cache::cache_root` / `get_cache_dir`, not re-read `SKIM_CACHE_DIR` directly. Divergence breaks the cache-dir single-source-of-truth contract: `SKIM_CACHE_DIR` overrides affect some subsystems but not others, silently splitting state across directories.
 - **Mixing the two recording paths** — do not call `try_record_command` for file operations or `record_file_ops` for subcommand output. They set different `command_type` values and have different tokenization semantics.
 - **Running token counting on the main thread before stdout flush** — any BPE tokenization must happen in the background thread, after output is written.
-- **Adding a new wrapper that passes unscrubbed credentials via `original_cmd`** — any wrapper handling git URLs, database connection strings, or API tokens must scrub those values before passing the label to the analytics layer. Use `shared::scrub_credential_url` for URL-form credentials or route the family through `format_analytics_label` with a handler-specific scrub function (see `scrub_db_args`, `scrub_infra_args`). An unredacted credential is written verbatim to `~/.cache/skim/analytics.db` and retained for 90 days.
+- **Adding a new wrapper that passes unscrubbed credentials via `original_cmd`** — any wrapper handling git URLs, database connection strings, or API tokens must scrub those values before passing the label to the analytics layer. Use `shared::scrub_credential_url` for URL-form credentials or route the family through `format_analytics_label` with a handler-specific scrub function (see `scrub_db_args`, `scrub_infra_args`). An unredacted credential is written verbatim to `analytics.db` and retained for 90 days.
 - **Routing a new `build`/`test`/`pkg` handler's family string to `scrub_db_args` instead of `scrub_infra_args`** — `scrub_db_args`'s `-p`/`-u`/`-U`/`-h` rules are DB-family semantics; on a build/test tool they mangle `cargo test -p <crate>`, `pytest -p <plugin>`, and `make -p`. `format_analytics_label`'s gate is `"db" => scrub_db_args`, `"infra" | "build" | "test" | "pkg" => scrub_infra_args` — a new family belongs on the right side of that match, never the left.
 - **Folding a `SENSITIVE_PROPERTY_NAME_SUFFIXES` entry (`.key`, `.login`) into `SENSITIVE_PROPERTY_FRAGMENTS`** — the fragment list matches anywhere in the name; a bare `key` or `login` fragment would swallow `-Dsonar.projectKey=my-project` and `-Dlogin.url=…`, which are not credentials. The two lists are separate on purpose.
 
 ## Gotchas
 
-- **`--clear-cache` does NOT clear analytics.db** — it only removes `.json` parser-cache files. `skim stats --clear` is the analytics wipe command. A future agent adding analytics-adjacent code should not assume `--clear-cache` resets analytics state.
+- **`--clear-cache` does NOT clear analytics.db** — it removes only parser-cache entries (`<sha256>.json`) and old search index data. `skim stats --clear` is the analytics wipe command. A future agent adding analytics-adjacent code should not assume `--clear-cache` resets analytics state.
 - **`rskim` is bin-only** — scope cargo commands with `--bins` or `--all-targets`. `cargo test -p rskim --lib` fails with "no library targets found". `cargo clippy -p rskim` without `--all-targets` does NOT lint `tests/*.rs` integration tests, silently missing unused-import warnings there.
 - **Each `tests/*.rs` file is its own crate** — it needs its own top-level `mod common;` declaration. A `mod common;` placed inside a `#[cfg(test)]` block in one integration test file does NOT make it available to sibling `tests/*.rs` files. This was a real defect encountered during this work.
 - **`flush_pending()` is synchronous** — it joins all background threads before returning. On a slow network filesystem this could add 200 ms to exit latency. There is no timeout mechanism in stable Rust for JoinHandle; this is accepted as the lesser trade-off.
@@ -200,6 +225,7 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 - `crates/rskim/src/analytics/mod.rs` — all recording logic: `record_file_ops`, `record_fire_and_forget`, `register_thread`, `flush_pending`, `AnalyticsDb`, `AnalyticsConfig`, `FileCounts`, `FileOpRow`, `FileOpCommon`, `RawSource`
 - `crates/rskim/src/analytics/schema.rs` — SQLite migrations (v1–v3), column checks and marks
 - `crates/rskim/src/cmd/stats.rs` — stats flags, default dashboard, `--ledger` view and JSON v1
+- `crates/rskim/src/cmd/discover/`, `crates/rskim/src/cmd/learn.rs`, `crates/rskim/src/cmd/session/` — session reports and the session sources of each agent
 - `crates/rskim/src/cmd/execution.rs` — `format_analytics_label()` (the family-keyed scrub gate: `db` / `infra`+`build`+`test`+`pkg` / unscrubbed `lint`)
 - `crates/rskim/src/cmd/security.rs` — `scrub_db_args`, `scrub_infra_args`, `classify_infra_token`, `INFRA_SENSITIVE_FLAGS`, `SENSITIVE_PROPERTY_FRAGMENTS`, `SENSITIVE_PROPERTY_NAME_SUFFIXES`, `NPM_CONFIG_SECRET_SUFFIXES`, `is_sensitive_bare_assignment`
 - `crates/rskim/src/cmd/file/env.rs` — `is_sensitive_key()` (`pub(crate)`; canonical secret-name list shared with `cmd::security` and cross-checked against `rskim_contract::log` by `tests/contract_secret_list_sync.rs`)

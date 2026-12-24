@@ -23,6 +23,8 @@ updated: 2026-12-24
 - **KB-INV-2** `run_passthrough` returns git's own exit code through `crate::cmd::execution::exit_code_from_status`, so `--quiet`/`--exit-code` callers can tell "differences found" (1) from an error (128); pinned by `gated_runs_forward_gits_error_status_and_not_a_one` in `cli_git_contract_flags.rs`.
 - **KB-INV-3** Blob extraction and stdin passthrough for `skim -` and `skim log` write bytes without text decoding. Do not send them through the text capture layer.
 - **KB-INV-4** The explicit wrapper help checks match supported flags only before `--`. `wants_skim_help` matches `--help` and `-h`; file, infra and database dispatchers intercept only `--help`.
+- **KB-INV-5** Give each new stderr notice a class before you add it. If the reader can see less than the raw output, or something different, the notice is a marker and always prints. If it prints only when skim serves raw without a loss, use `crate::debug_log!`.
+- **KB-INV-6** Write a marker before the stdout content that it describes. An agent can show only the start of a long output, so a marker at the end is not seen. See "Stderr Notices: Order and Cost".
 - **KB-AP-1** Do not collapse the git passthrough exit code to 0/1 (the old `map_exit_code` shape): a caller loses the code that carries the answer.
 - **KB-AP-2** Do not use `shared::scrub_lines` for the passthrough scrub: it rewrites `\r\n` and drops the trailing newline, which a byte-faithful serve must not do.
 - **KB-AP-3** `strip_git_view_flags` drops the token after a bare `--mode` only when `rskim_core::Mode::parse` accepts it; any other token is the caller's revision or pathspec and is forwarded. Dropping it makes git answer a different question at exit 0.
@@ -52,7 +54,7 @@ ADR-022 (2026-09-28) also extended the same "byte-count guards can't see intent"
 - Clone `CommandOutput::stdout` into a parse-result payload when `RawPassthrough` is the right signal
 - Silently render an ambiguous state as "in sync" (PF-008 fail-loud rule)
 - Impose a commit cap on git log output (ADR-010: removed entirely)
-- Allow the `SKIM_PASSTHROUGH=1` hatch to reach `env` (PF-012 security control; `never_passthrough: true`)
+- Allow the `SKIM_PASSTHROUGH=1` hatch to reach `env` or `printenv` (security control; the layers are under "`SKIM_PASSTHROUGH=1` Convergence Gate")
 - Construct a `--json` response without an explicit `Completeness` value — the type has no `Default`
 - Attempt any transform on `git show <rev>:<path>`'s default path — blob extraction is verbatim-by-default (ADR-022); a transform is only reachable via an explicit `--mode`
 
@@ -60,7 +62,7 @@ ADR-022 (2026-09-28) also extended the same "byte-count guards can't see intent"
 
 ### JSON Disclosure Sink: `emit_json_envelope` and `Completeness`
 
-`cmd/execution.rs::emit_json_envelope(json, completeness, tool, elided, terminate)` is the **single exit** for every `--json` response. It writes the envelope to stdout, then — only when `completeness == Completeness::Lossy` — emits an ADR-011 class-1 disclosure marker on stderr via `output::lossy_json_view_marker`.
+`cmd/execution.rs::emit_json_envelope(json, completeness, tool, elided, terminate)` is the **single exit** for every `--json` response. Only when `completeness == Completeness::Lossy`, it first writes a class-1 disclosure marker to stderr via `output::lossy_json_view_marker`. Then it writes the envelope to stdout.
 
 `Completeness` has **no `Default` impl** by design. A handler that attempts to build a JSON response without choosing `Complete`, `Reencoded`, or `Lossy` gets a compile error — the type-level enforcement that prevents silent `Complete` mislabelling (ADR-015 / D1). `ViewClass` was deleted when `Completeness` replaced it.
 
@@ -93,7 +95,7 @@ ADR-022 (2026-09-28) also extended the same "byte-count guards can't see intent"
 
 `dispatch::passthrough_strips_json(subcommand)` returns `true` only for `"git"` — the only tool where `--json` is skim-owned and stripped before the passthrough exec. Callers on the JSON path derive `passthrough_reproduces_argv` from this function. The two functions are colocated in `dispatch.rs` and pinned by a sync-guard test to prevent drift.
 
-### `strip_skim_flags` — 8 Flag Types
+### `strip_skim_flags` — Flags That the Real Tool Never Sees
 
 `dispatch::strip_skim_flags(subcommand, args)` strips skim-owned flags before the `SKIM_PASSTHROUGH=1` exec, so the real tool never sees flags it does not understand. Returns `None` (allocation-free) when nothing was stripped; `Some(Vec<String>)` otherwise. Verified byte-identical across 24 test cells.
 
@@ -101,9 +103,10 @@ ADR-022 (2026-09-28) also extended the same "byte-count guards can't see intent"
 - `--show-stats` (bare boolean)
 - `--passthrough` (bare boolean)
 - `--line-numbers` (bare boolean; `-n` is NOT stripped — `git log -n N` is a tool flag)
-- `--debug` (bare boolean)
+- `--debug` (bare boolean), only if the tool does not own it. `skip_flags_for_tool` decides: `gradle`, `jest`, `docker` and others keep their own `--debug`.
 - `--max-lines[=N]` and `--max-lines N` (equals + space form)
 - `--tokens[=N]` and `--tokens N` (equals + space form)
+- `--last-lines[=N]` and `--last-lines N` (equals + space form)
 
 **Git-only flags (stripped only when `subcommand == "git"`):**
 - `--json` (bare token only; `--json=value` and `gh pr list --json title` survive)
@@ -124,6 +127,19 @@ POSIX `--` end-of-options: nothing is stripped after a bare `--`.
 - **No size floor**: the net-savings guard measures all inputs; small inputs are not exempt.
 - **Tie semantics unified**: both sites use the same `>=` early-exit.
 - **L3 (`rskim-contract`)** is deliberately unchanged.
+
+### Stderr Notices: Order and Cost
+
+**Order (KB-INV-6).** `tests/cli_notice_first.rs` runs skim with stdout and stderr on one file and checks that the notice comes first. Add a case there for a new marker. Two exceptions stay last on purpose:
+- `skim graph` writes its notices after the result. With `--json`, the result also has them in `notices`.
+- A streamed passthrough knows about a signal, or about the 64 MiB stderr limit, only when the stream ends.
+
+The `git log` marker for the 64 MiB limit is not a stderr notice. It is on stdout, after the last commit.
+
+**Cost on the file-read path.** The marker is a part of what the reader pays, so it can turn the decision to raw. Then the marker does not print. `process.rs` and the after-run hook (`rewrite/post_hook.rs`) give the marker to `decide_with_notice`.
+- Charge the difference: the cost of the notice with the view, minus its cost with raw. If the raw branch prints the same notice, pass `None`. The full cost there counts it two times and selects raw too often.
+- `decide`, `guardrail::apply` and `apply_to_stderr` charge nothing on purpose. A call site without a checked notice can then not charge the wrong cost.
+- `git show` and `git diff` use the form without a charge. That is a decision about the budget, not an error. A `git show --mode` view that saves less than its marker costs is still served.
 
 ### Elision Marker: `elision_marker_line` (single-sourced in rskim-core)
 
@@ -197,9 +213,16 @@ Two call sites, one of them measured dead: the generic tool arm in `cmd/executio
 
 ### `SKIM_PASSTHROUGH=1` Convergence Gate
 
-Honored inside `cmd/dispatch.rs::dispatch_inner()`. The gate fires iff: `is_passthrough_mode() && !is_meta_subcommand && subcommand != "env" && !handler_reads_stdin(...)`.
+Honored inside `cmd/dispatch.rs::dispatch_inner()`. The gate fires iff: `is_passthrough_mode() && !is_meta_subcommand(..) && !redaction_is_mandatory(..) && !handler_reads_stdin(..)`. So the hatch is not universal.
 
 **Filter role must not fire**: `cat out.log | skim cypress run` pipes into skim for compression. The gate skips exec when `handler_reads_stdin` is true, preventing the piped payload from being discarded.
+
+**The filter role is also assumed without a pipe of real data.** `handler_visible_args` removes the subcommand of `cargo`, `dotnet`, `go` and `swift` first. `skim cargo test` then has no arguments, and without a terminal on stdin the gate does not fire. This is the usual case in an agent or CI. Test the hatch for these tools with a stdin that is no terminal.
+
+**`env` and `printenv` keep the mask on every path.** The guards are separate on purpose. Do not merge them, and do not remove one because another exists:
+- `redaction_is_mandatory` (`cmd/dispatch.rs`) closes each path that serves raw bytes: the gate above, D3, D4, and the raw branch in `main.rs` for a redirect or a force-raw marker. A new raw path must ask it too.
+- `never_passthrough: true` (`cmd/file/env.rs`) closes the hatch and the raw forward of a failed run in `cmd/execution.rs`. A failed run goes through the parser and keeps the exit code of the child.
+- `skip_net_savings_guard: true` (same `CONFIG`) keeps the masked view when it is not smaller than raw.
 
 ### Lossy-View Marker (Text Mode): `lossy_view_marker`
 
@@ -211,7 +234,7 @@ Fires when the served view differs from raw bytes (byte-comparison, not hook-rew
 
 **Why a flag list, not a measurement.** "This output format is a machine contract" is a question about the caller's *intent*; the ADR-001 byte comparison structurally cannot answer it. Before this gate, a contract format survived only by coincidence of two blunt mechanisms — the net-savings guard (protects a format only while compression happens to lose, and reverses when repo state changes) and "non-zero exit ⇒ forward raw" (protects only failing invocations). Measured at `c2b4378`: `git log --stat -n 3` served 374 B against 32 733 B raw with **zero bytes on stderr** — the flag was swallowed without a trace, and all five of `--stat`/`--shortstat`/`--numstat`/`--name-only`/`--name-status` produced the identical 374 B.
 
-**`MACHINE_CONTRACT_FLAGS`**: `--porcelain`, `--null`, `--stat`, `--shortstat`, `--numstat`, `--name-only`, `--name-status`, `--raw`, `--check`, `--quiet`, `-q`, `--exit-code`, `--graph`, `--format`, `--pretty` (matched via `user_has_flag`'s `=`-aware rule). **`CONTRACT_SHORT_OPTS = &['z']`** matches anywhere inside a single-dash cluster (`git status -sz`) — deliberately cluster-aware, because `status.rs`'s own `CONFLICTING_SHORT_OPTS` scan already was, so an exact-token gate here would have been *weaker* than what already shipped. `-s`/`--short` is deliberately absent — that is a human-facing rendering `status.rs` translates faithfully, not a contract.
+**`MACHINE_CONTRACT_FLAGS`** is a closed set: record formats, stat blocks, exit-code and silence flags, `--graph`, caller formats, and diff markup that the renderer cannot read (`--word-diff`, `--output-indicator-*`). Read the const, not a copy of the list. A new contract flag is one entry there, not a check in a handler. `user_has_flag` matches it, also with `=value`. **`CONTRACT_SHORT_OPTS = &['z']`** matches anywhere inside a single-dash cluster (`git status -sz`) — deliberately cluster-aware, because `status.rs`'s own `CONFLICTING_SHORT_OPTS` scan already was, so an exact-token gate here would have been *weaker* than what already shipped. `-s`/`--short` is deliberately absent — that is a human-facing rendering `status.rs` translates faithfully, not a contract.
 
 **The error modes are asymmetric, and that asymmetry is why the gate over-includes.** A false positive costs nothing that matters: the reader gets byte-faithful raw git, and `run_passthrough` records `parse_tier == "passthrough"` — **guard-neutral**, not graded by ADR-001 at all. A false negative is the whole defect class: a NUL-delimited / tab-framed / exit-code-bearing stream gets reshaped into prose, silently, at exit 0, with no ADR-011 class-1 marker. Two deliberate consequences follow: the gate is **not** separator-aware (a pathspec literally named `--stat` after a bare `--` also serves raw — over-inclusion can only turn a match into a bigger match, never manufacture a false negative), and short-cluster matching scans every character of a single-dash token (`git log -Szebra` — the pickaxe value merely containing a `z` — also serves raw).
 
@@ -235,6 +258,17 @@ Uses `runner.run_stdout_degrade()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ceiling. W
 
 **Hidden commit bodies (#761).** The text view has no commit bodies. `LOG_FORMAT_BODY_MARK` adds the first two columns of the body, between two NULs, to the injected format. `take_body_marks` counts the commits with a body and removes only the marks, before the parser and the guard see the text. A line that git adds between two commits (`log.showSignature`) stays. If the count is not zero, `hidden_bodies_marker` gives one unconditional stderr line (ADR-011 class 1) before stdout. `--oneline` and `--json` use a format without the mark. Do not inject the full `%b`: it uses up the 64 MiB capture, and the log then shows fewer commits.
 
+**Closed list of options for the short view.** Without `--json`, `run_log` makes the short view only if each option before `--` is in `COMMIT_SELECTION_FLAGS`, or is `-5`, `-n`, `-S` or `-G`. Any other option streams git's own output, so an unknown option never drops content. Add an option only if it selects, orders or shortens commits. Keep out an option that asks for more, such as `-p`, `-L` or `--date`.
+
+### git diff: Raw Budget, Line Numbers and `~` Lines
+
+- **Raw budget.** The text view is served only if it is smaller than the raw diff in bytes and tokens. Each added byte in the view uses this budget. If the view is too large, the reader gets raw and loses the context lines.
+- **One number column, two files.** A `-` number is a line of the old file. A `+` or space number is a line of the new file. The column can repeat or go backward at a `-`/`+` boundary. This is correct.
+- **Do not add a second number column.** It does not fit the raw budget. `tests/cli_git_diff_budget.rs` checks this with `TWO_COLUMN_BYTES`. Do not change that constant to make the test pass.
+- **`~` marks a declaration line that skim adds from outside the hunk.** It has a prefix of its own because a space would look like a context line from git.
+- **No legend in the output.** `print_diff_help` and the README explain the prefixes. Change both when a prefix changes.
+- **`write_hunk_boundary` prints no `@@` line for a file with one hunk.** The raw-hunk view keeps it if git names a function or type after `@@`. The patch in `--json` always has `@@`, because a patch without it is not valid.
+
 ### git show `<rev>:<path>` — ADR-022 Verbatim Default (supersedes `AD-GIT-SHOW-PSEUDO`)
 
 `run_show_file_content` uses `run_stdout_bytes_degrade` to capture the blob. `select_file_content_view` maps no `--mode` or `--mode=full` to `Verbatim`. For a complete blob, that branch skips language detection and the guardrail. Other modes use `rskim_core::transform_auto` only on valid UTF-8. The blob path selects the grammar, so `.tsx` uses TSX. If the guardrail serves a changed view, skim prints an unconditional notice.
@@ -250,6 +284,8 @@ Uses `runner.run_stdout_degrade()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ceiling. W
 ## Error Handling
 
 Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code: None`) is always `UnexpectedFailure` with an unconditional stderr notice (loss-bearing; class-1). No-loss fallback banners are debug-gated (ADR-011 class-2).
+
+**Exit codes of skim itself** (`main.rs`): `0` success, `1` general error, `2` parse error, `3` unsupported language. A wrapped tool gives the code of its child, so the same number can have two meanings: `skim make` without a makefile gives `2` from make. `build-parsers` has the rules for child codes (KB-INV-11, KB-INV-12).
 
 ## Anti-Patterns
 
@@ -269,7 +305,7 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 
 **Adding a commit cap to git log.** ADR-010 forbids this.
 
-**Placing a security control (redaction, sanitization) inside only one branch of the fidelity guard.** `env`'s `never_passthrough: true` and its exclusion from the convergence gate are two independent layers.
+**Placing a security control (redaction, sanitization) inside only one branch of the fidelity guard.** The `env` and `printenv` mask has separate guards for this reason; see the convergence gate section.
 
 **Sizing a test fixture until the guard agrees instead of fixing the behavior.** `decide()` grades on output SIZE — fixture size is a free parameter that flips the guard verdict without touching behavior (PF-027).
 
@@ -313,7 +349,7 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 
 - `crates/rskim/src/output/fidelity.rs` — `decide()` (unified L2 gate); `Completeness` (replaces deleted `ViewClass`); `FidelityDecision`; `remedy_for`; `RemedyCtx`; `passthrough_strips_json` (colocated in dispatch.rs); `view_differs`
 - `crates/rskim/src/output/mod.rs` — `ParseResult` enum; `strip_escape_sequences` (ESC-scoped, preserves TABs, `MAX_SEQ_SCAN=2048`); `lossy_view_marker` (text mode; handles single and multi-file); `lossy_json_view_marker` (JSON mode); `mode_class_label`; `elision_marker`
-- `crates/rskim/src/cmd/dispatch.rs` — `dispatch_for_wrapper()` (thin tag → `Surface::Wrapper`); `dispatch_explicit()` (→ `Surface::Explicit`); private `dispatch_inner(surface, …)` (shared core; D3/D4/D5 wrapper gates live here behind `if surface == Surface::Wrapper`); `redaction_is_mandatory()`; `Surface` enum; `strip_skim_flags` (8 flag types); `passthrough_strips_json`; `MULTI_LEVEL_DISPATCHERS`; `HANDLER_CONSUMED_TOKENS`
+- `crates/rskim/src/cmd/dispatch.rs` — `dispatch_for_wrapper()` (thin tag → `Surface::Wrapper`); `dispatch_explicit()` (→ `Surface::Explicit`); private `dispatch_inner(surface, …)` (shared core; D3/D4/D5 wrapper gates live here behind `if surface == Surface::Wrapper`); `redaction_is_mandatory()`; `Surface` enum; `strip_skim_flags`; `passthrough_strips_json`; `MULTI_LEVEL_DISPATCHERS`; `HANDLER_CONSUMED_TOKENS`
 - `crates/rskim/src/cmd/execution.rs` — `emit_json_envelope(json, completeness, tool, elided, terminate)` (single JSON sink); `LineTermination`; `stream_passthrough_raw`; `emit_raw_passthrough`; `emit_raw_passthrough_exact` (byte-exact sink for the ADR-001 `Passthrough` verdict); `emit_raw_passthrough_split` (stdout/stderr on separate descriptors); `emit_signal_notice_if_due` (the one writer of the signal line); `savings_decision`; `RawPassthrough` fast-path; ANSI strip step; `raw_override` consumers; `never_passthrough` gate
 - `crates/rskim/src/process.rs` — `passthrough_with_truncation(text, language, max_lines, last_lines)` (uses `elision_marker_line`; CRLF-safe via `split_inclusive`); `write_result_and_stats`; guardrail integration; `view_differs` computation
 - `crates/rskim/src/cascade.rs` — `cascade_for_token_budget`; empty-output guard (`saw_empty_output`); `compact_marker_without_hint`; `fallback_line_truncate`; ADR-016 stderr channel split
@@ -321,7 +357,7 @@ Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code
 - `crates/rskim-core/src/transform/pseudo.rs` — `PseudoRules` per language; Rust's is empty `strip_kinds`/`strip_keywords` (comment on the file header, and inline at the `;`-guard site) — the basis for "pseudo mode on Rust is guardrail-unreachable" above
 - `crates/rskim/src/cmd/file/mod.rs` — `passthrough_parse` shared implementation; `passthrough_config()` factory
 - `crates/rskim/src/cmd/file/diff.rs` — pure passthrough (no parser); `CONFIG` with `skip_ansi_strip: true` and `expected_exit_codes: &[1]`
-- `crates/rskim/src/cmd/git/mod.rs` — `run()` dispatch; ADR-022 machine-contract gate: `MACHINE_CONTRACT_FLAGS`, `CONTRACT_SHORT_OPTS`, `has_machine_contract_flag`, `args_match_flag_set`, `caller_requested_json`, `json_disarms_the_gate`, `json_envelope_would_misreport`, `strip_git_view_flags`; `run_passthrough` (shared raw sink for the gate plus 5 per-command gates; failure-only URL user-info scrub via `scrubbed_if_changed`; exit code through `build::exit_code_from_status`)
+- `crates/rskim/src/cmd/git/mod.rs` — `run()` dispatch; ADR-022 machine-contract gate: `MACHINE_CONTRACT_FLAGS`, `CONTRACT_SHORT_OPTS`, `has_machine_contract_flag`, `args_match_flag_set`, `caller_requested_json`, `json_disarms_the_gate`, `json_envelope_would_misreport`, `strip_git_view_flags`; `run_passthrough` (shared raw sink for the gate plus 5 per-command gates; failure-only URL user-info scrub via `scrubbed_if_changed`; exit code through `execution::exit_code_from_status`)
 - `crates/rskim/src/cmd/git/diff/render.rs` — `emit_source_line`; `EmittedCursor`; `verify_ast_render` (4 checks, all modes); `render_raw_hunks`
 - `crates/rskim/src/cmd/git/status.rs` — `CONFLICTING_SHORT_OPTS`; `AheadBehind` enum; `Completeness::Lossy`; `is_conflicting_status_flag`'s arms are defense-in-depth behind the ADR-022 gate
 - `crates/rskim/src/cmd/git/log.rs` — `run_stdout_degrade`; unconditional elision on truncation; `Completeness::Lossy`; `commit_shape_is_broken_by` (consumed by `json_envelope_would_misreport` in `mod.rs`)

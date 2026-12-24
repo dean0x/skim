@@ -398,8 +398,8 @@ Two jobs in `.github/workflows/ci.yml` run the gate: `changes` (**Detect Search 
   - the root `Cargo.toml` / `Cargo.lock`;
   - `.github/workflows/ci.yml` and `.github/actions/setup-rust/` (the pinned Rust version of every Rust job).
 
-  If search or graph adds a `crate::` import from another `rskim` file, add that path to all three copies of `SEARCH_PATHS`.
-  The copies are here, in the CI `changes` job and in the `CLAUDE.md` quality gate bullet.
+  If search or graph adds a `crate::` import from another `rskim` file, add that path to both copies of `SEARCH_PATHS`.
+  The copies are here and in the CI `changes` job. Keep them identical.
   To find imports, use the command below and read each `use crate::{…}` group.
 
   ```sh
