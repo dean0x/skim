@@ -21,7 +21,7 @@ For Claude Code, Codex, Cursor, Gemini, Copilot and more. Try it on your code fi
 
 ## Top accuracy. The fewest tokens.
 
-| Your agent searches with | Right answers | Tokens per run |
+| Your agent searches with | Right answers | Tokens per run (average) |
 |---|---|---|
 | **Skim** | **39 of 42** | **3,030** |
 | ripgrep | 39 of 42 | 5,420 |
