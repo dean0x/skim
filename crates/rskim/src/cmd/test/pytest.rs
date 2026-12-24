@@ -88,7 +88,7 @@ pub(crate) fn run(
 
     // The text has no ANSI escape codes, so color sequences (e.g.,
     // `pytest --color=yes`) do not interfere with string matching.
-    let (cleaned, _) = shared::text_and_failed_stderr(&output);
+    let cleaned = shared::text_to_parse(&output);
     let parsed = parse(&cleaned, exit_source);
     // Piped text that is not pytest output says nothing about the run, so it is
     // no success.

@@ -2,48 +2,83 @@
 //!
 //! Many tools write their warnings to stderr, and most parsers read stdout
 //! only. This module counts such warnings, so that no view hides one silently.
+//!
+//! A parser can also read stderr and show a warning in another form
+//! (`rule: path:1`, `warning: text`). Each such view keeps the place or the text
+//! of the warning. So a warning counts as hidden only if the view has neither.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
-use regex::Regex;
+use regex::{Captures, Regex};
 
-/// The first line of one warning: `warning: …`, `warning[E0133]: …`,
-/// `WARN …`, `[warn] …`, `npm warn …`, or a compiler location followed by
-/// `: warning: …`.
+/// The first line of one warning, with its text and, if it has one, its place
+/// (`a.c:1`): `warning: …`, `warning[E0133]: …`, `WARN …`, `[warn] …`,
+/// `npm warn …`, a name or a compiler location followed by `: warning: …`, or a
+/// log line of `key=value` fields with `level=warning`.
 static RE_WARNING_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:npm )?\[?warn(?:ing)?\b[\]:\[ ]|^\S+: warning\b").expect("valid regex")
+    Regex::new(concat!(
+        r"(?i)^(?:\s*(?:npm )?\[?warn(?:ing)?\b[\]:\[ ](?:\S*\]:)?",
+        r"|(?:(?P<place>\S+?:\d+)(?::\d+)?|\S+): warning\b:?",
+        r#"|\s*(?:\w+=(?:"(?:\\.|[^"\\])*"|[^\s"]*) )*level=warn(?:ing)?(?: msg="?| |$))"#,
+        r#"\s*(?P<text>.*?)"?\s*$"#,
+    ))
+    .expect("valid regex")
 });
 
 /// Cargo's own count of the warnings above it. It is not one more warning.
 static RE_CARGO_WARNING_COUNT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^warning: .* generated \d+ warnings?\b").expect("valid regex"));
 
-/// Count the warnings in `raw` whose first line is not in `shown`.
+/// What a view in another form keeps of the warning in `line`: its place and its
+/// text. A warning that has neither has only its line.
+fn traces<'a>(line: &'a str, warning: &Captures<'a>) -> Vec<&'a str> {
+    let traces: Vec<&str> = ["place", "text"]
+        .into_iter()
+        .filter_map(|name| warning.name(name))
+        .map(|trace| trace.as_str())
+        .filter(|trace| !trace.is_empty())
+        .collect();
+    if traces.is_empty() {
+        vec![line.trim()]
+    } else {
+        traces
+    }
+}
+
+/// Count the warnings in `raw` that `shown` does not have, not as a line and not in
+/// another form.
 ///
-/// One pass over `shown` finds all the lines, so the time does not grow with the
+/// One pass over `shown` finds all the warnings, so the time does not grow with the
 /// product of the two sizes.
 pub(crate) fn hidden_warnings(raw: &str, shown: &str) -> usize {
-    let mut hidden: HashMap<&str, usize> = HashMap::new();
+    let mut hidden: HashMap<&str, (usize, Vec<&str>)> = HashMap::new();
     for line in raw.lines() {
-        if RE_WARNING_LINE.is_match(line) && !RE_CARGO_WARNING_COUNT.is_match(line) {
-            *hidden.entry(line.trim()).or_default() += 1;
+        if let Some(warning) = RE_WARNING_LINE.captures(line)
+            && !RE_CARGO_WARNING_COUNT.is_match(line)
+        {
+            let new = || (0, traces(line, &warning));
+            hidden.entry(line.trim()).or_insert_with(new).0 += 1;
         }
     }
     for line in shown.lines() {
         hidden.remove(line.trim());
     }
     if !hidden.is_empty() && !shown.is_empty() {
-        // The view can show a warning inside a longer line.
-        let lines: Vec<&str> = hidden.keys().copied().collect();
-        if let Ok(matcher) = AhoCorasick::new(&lines) {
-            for found in matcher.find_overlapping_iter(shown) {
-                hidden.remove(lines[found.pattern().as_usize()]);
-            }
+        let (lines, traces): (Vec<&str>, Vec<&str>) = hidden
+            .iter()
+            .flat_map(|(line, (_, traces))| traces.iter().map(|trace| (*line, *trace)))
+            .unzip();
+        // Without the search nothing is certain, so no warning counts as hidden.
+        let Ok(matcher) = AhoCorasick::new(&traces) else {
+            return 0;
+        };
+        for found in matcher.find_overlapping_iter(shown) {
+            hidden.remove(lines[found.pattern().as_usize()]);
         }
     }
-    hidden.values().sum()
+    hidden.values().map(|(count, _)| count).sum()
 }
 
 /// The ADR-011 class-1 line for `count` hidden warnings of `program`.
@@ -73,16 +108,55 @@ mod tests {
             "[warn] a.js",
             "a.c:1:2: warning: unused",
             "ld: warning: old",
+            "go: warning: \"./x\" matched no packages",
             "warning[E0133]: unsafe",
+            "level=warning msg=\"[runner] level=warning is old\"",
+            "time=\"2026-01-02T03:04:05Z\" level=warning msg=\"a \\\"b\\\"\"",
+            "time=2026-01-02T03:04:05Z level=WARN msg=old",
+            "WARNING:",
         ] {
-            assert_eq!(hidden_warnings(line, ""), 1, "{line}");
+            assert_eq!(hidden_warnings(line, "pass: 1"), 1, "{line}");
         }
     }
 
     #[test]
     fn ignores_other_lines_and_warnings_that_the_view_shows() {
-        assert_eq!(hidden_warnings("0 warnings\nwarnings: 3\nwarned\n", ""), 0);
+        for line in [
+            "0 warnings",
+            "warnings: 3",
+            "warned",
+            "set level=warning for more",
+            "level=info msg=\"use level=warning for more\"",
+            "level=warnings msg=old",
+        ] {
+            assert_eq!(hidden_warnings(line, ""), 0, "{line}");
+        }
         assert_eq!(hidden_warnings("  warning: x\n", "body\nwarning: x\n"), 0);
+    }
+
+    #[test]
+    fn a_warning_in_another_form_is_not_hidden() {
+        for (raw, shown) in [
+            // By its place: the view names the rule and not the text.
+            (
+                "a.swift:1:2: warning: Long line (line_length)",
+                " line_length (1 warning):\n  a.swift:1\n",
+            ),
+            ("a.py:7: warning: old", " (unknown) (1 warning):\n  a.py:7"),
+            (
+                "a.c:1:2: warning: first\na.c:1:9: warning: second",
+                "  a.c:1",
+            ),
+            // By its text.
+            ("[warn] src/a.js", " formatting (1 warning):\n  src/a.js:0"),
+            ("WARNING: pip runs as root", " warning: pip runs as root"),
+            ("warning[E0133]: unsafe call", " E0133: unsafe call"),
+            ("level=warning msg=\"x is old\"", "x is old"),
+        ] {
+            assert_eq!(hidden_warnings(raw, shown), 0, "{raw}");
+            let other = format!("warning: no config\n{raw}\nwarning: no config\n");
+            assert_eq!(hidden_warnings(&other, shown), 2, "{raw}");
+        }
     }
 
     #[test]
@@ -97,7 +171,7 @@ mod tests {
         let raw: String = (0..40_000)
             .map(|i| format!("warning: unused variable `value_{i:05}` in a long line\n"))
             .collect();
-        let shown = raw.replace("warning: unused", "note: unused");
+        let shown = raw.replace("`value_", "`name_");
         let start = std::time::Instant::now();
         assert_eq!(hidden_warnings(&raw, &shown), 40_000);
         assert_eq!(hidden_warnings(&raw, &raw), 0);

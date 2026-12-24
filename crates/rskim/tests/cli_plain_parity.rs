@@ -178,11 +178,8 @@ fn cargo_test_names_the_hidden_compiler_warnings() {
 
         assert_eq!(run.code, Some(code));
         assert!(run.stdout.starts_with("pass: 20"), "{}", run.stdout);
-        let shown = (
-            run.stderr.contains(notice),
-            run.stderr.matches(warnings.trim()).count(),
-        );
-        let expected = if code == 0 { (true, 0) } else { (false, 1) };
+        let shown = [notice, warnings.trim()].map(|text| run.stderr.matches(text).count());
+        let expected = if code == 0 { [1, 0] } else { [0, 1] };
         assert_eq!(shown, expected, "exit {code}: {}", run.stderr);
         assert_not_longer(&run, &tools.plain(&["cargo", "test"]));
     }
@@ -411,4 +408,135 @@ fn a_linter_names_the_hidden_warnings_of_its_stderr() {
         "[skim] ruff: 1 warning not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n"
     );
     assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
+}
+
+// ============================================================================
+// Runs that pass: exact stdout, stderr and exit code
+// ============================================================================
+
+/// The one line about warnings that the view does not show.
+fn not_shown(tool: &str, warnings: &str) -> String {
+    format!("[skim] {tool}: {warnings} not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n")
+}
+
+/// Run `argv` over a stub that prints `tool` as (stdout, stderr) and exits with 0,
+/// and compare what skim shows with `expected`, also as (stdout, stderr).
+fn assert_shows(argv: &[&str], tool: (&str, &str), expected: (&str, &str)) {
+    let tools = Tools::new();
+    tools.stub(argv[0], "*", tool, tool, 0);
+    let run = tools.skim(argv);
+    assert_eq!(
+        (run.stdout.as_str(), run.stderr.as_str()),
+        expected,
+        "{argv:?}"
+    );
+    assert_eq!(run.code, Some(0), "{argv:?}");
+}
+
+const GOLANGCI_CLEAN: &str = r#"{"Issues":[],"Report":{"Linters":[]}}"#;
+
+#[test]
+fn a_linter_run_that_passes_shows_its_count_and_no_json() {
+    let convention = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/StringLiterals","severity":"convention","message":"Prefer single quotes.","location":{"start_line":3}}]}],"summary":{"offense_count":1}}"#;
+    let cases: &[(&[&str], &str, &str)] = &[
+        (&["eslint", "."], "[]", "eslint OK 0 issues\n"),
+        (&["oxlint", "."], "[]", "oxlint OK 0 issues\n"),
+        (&["swiftlint"], "[\n\n]", "swiftlint OK 0 issues\n"),
+        (
+            &["golangci-lint", "run"],
+            GOLANGCI_CLEAN,
+            "golangci-lint OK 0 issues\n",
+        ),
+        (
+            &["rubocop"],
+            r#"{"files":[{"path":"a.rb","offenses":[]}],"summary":{"offense_count":0}}"#,
+            "rubocop OK 0 issues\n",
+        ),
+        (
+            &["rubocop", "--fail-level", "error"],
+            convention,
+            "rubocop 0 errors, 1 warnings\n Style/StringLiterals (1 warning):\n  a.rb:3\n",
+        ),
+    ];
+    for (argv, stdout, view) in cases {
+        assert_shows(argv, (stdout, ""), (view, ""));
+    }
+}
+
+#[test]
+fn a_run_that_passes_counts_the_warnings_that_it_hides() {
+    let vitest = r#"{"numPassedTests":2,"numFailedTests":0,"numPendingTests":0,"testResults":[{"name":"/w/a.test.js","status":"passed","message":"","assertionResults":[]}]}"#;
+    let npm = "\nadded 5 packages, removed 1 package, and audited 60 packages in 1s\n\n\
+               12 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
+    for (argv, tool, view, notice) in [
+        (
+            &["golangci-lint", "run"][..],
+            (
+                GOLANGCI_CLEAN,
+                "level=warning msg=\"[runner] The linter 'scopelint' is deprecated\"\n\
+                 level=info msg=\"[runner] level=warning hides nothing here\"\n",
+            ),
+            "golangci-lint OK 0 issues\n",
+            not_shown("golangci-lint", "1 warning"),
+        ),
+        (
+            &["npm", "install"],
+            (
+                npm,
+                "npm warn deprecated glob@7.2.3: old\nnpm warn deprecated rimraf@3.0.2: old\n",
+            ),
+            "npm install added: 5 removed: 1 changed: 0 warnings: 0\n",
+            not_shown("npm", "2 warnings"),
+        ),
+        (
+            &["vitest", "run"],
+            (vitest, "\u{1b}[33mwarning\u{1b}[39m: a timer is open\n"),
+            "pass: 2 fail: 0 skip: 0\n",
+            not_shown("vitest", "1 warning"),
+        ),
+        // The stderr of pytest shows as it is.
+        (
+            &["pytest"],
+            ("5 passed in 0.10s\n", "warning: a plugin is old\n"),
+            "pass: 5 fail: 0 skip: 0 100ms\n",
+            "warning: a plugin is old\n".to_string(),
+        ),
+    ] {
+        assert_shows(argv, tool, (view, &notice));
+    }
+}
+
+/// The parser reads these warnings from stderr, and the view shows each one by its
+/// place or by its text. Only a warning that has neither in the view is hidden.
+#[test]
+fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
+    let swiftlint = "swiftlint 0 errors, 1 warnings\n line_length (1 warning):\n  a.swift:1\n";
+    let issue = "a.swift:1:2: warning: Line is too long (line_length)\n";
+    let docker = "Sending build context to Docker daemon  2.048kB\n\
+                  Step 1/2 : FROM python:3.12\n ---> 5c6d7e8f9a0b\n\
+                  Step 2/2 : RUN pip install a\n ---> Running in 1a2b3c4d5e6f\n\
+                  Collecting a\nInstalling collected packages: a\nSuccessfully installed a-1.0\n\
+                  WARNING: Running pip as the 'root' user can break permissions\n\
+                  Successfully built 0123456789ab\nSuccessfully tagged demo:latest\n";
+    let docker_view = "docker build 2 steps (legacy)\n step 1: Step 1/2: FROM python:3.12\n \
+                       step 2: Step 2/2: RUN pip install a\n image: 0123456789ab\n \
+                       warning: Running pip as the 'root' user can break permissions\n";
+    let mixed = format!("warning: rule 'x' is not known\n{issue}");
+    for (argv, stderr, view, notice) in [
+        (&["swiftlint"][..], issue, swiftlint, String::new()),
+        (
+            &["swiftlint"],
+            &mixed,
+            swiftlint,
+            not_shown("swiftlint", "1 warning"),
+        ),
+        (
+            &["docker", "build", "."],
+            docker,
+            docker_view,
+            String::new(),
+        ),
+    ] {
+        assert_shows(argv, ("", stderr), (view, &notice));
+    }
 }

@@ -313,3 +313,38 @@ fn a_run_that_passes_without_skipped_tests_shows_the_shorter_text() {
         assert_eq!(run.code, Some(0), "{package}");
     }
 }
+
+/// A warning of go on stderr is in the text of go. A summary hides it, so one line
+/// names it, and that line counts for the length of the summary.
+#[cfg(unix)]
+#[test]
+fn a_run_that_passes_shows_or_names_the_warnings_of_go() {
+    let warning = "go: warning: \"./x/...\" matched no packages\n";
+    let notice = "[skim] go: 1 warning not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n";
+    let ok = |package: &str| format!("ok  \t{package}\t0.150s");
+    let long = [ok(LONG_PACKAGE), ok(LONG_PACKAGE), ok(LONG_PACKAGE)];
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    let (short, passed) = (ok("ex.com/a"), [("TestAdd", "pass")]);
+    let skipped = [("TestAdd", "pass"), ("TestServer", "skip")];
+    for (events, stdout, stderr) in [
+        (
+            passed_package(LONG_PACKAGE, &passed, &long),
+            "pass: 1 fail: 0 skip: 0 150ms\n".to_string(),
+            notice,
+        ),
+        (
+            passed_package("ex.com/a", &skipped, &[&short]),
+            "pass: 1 fail: 0 skip: 1 150ms\n".to_string(),
+            notice,
+        ),
+        (
+            passed_package("ex.com/a", &passed, &[&short]),
+            format!("{short}\n{warning}"),
+            "",
+        ),
+    ] {
+        let run = run_fake_go(&["./..."], &events, "", warning, 0);
+        assert_eq!((run.stdout, run.stderr.as_str()), (stdout, stderr));
+        assert_eq!(run.code, Some(0));
+    }
+}

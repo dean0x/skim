@@ -12,8 +12,9 @@ use std::time::Duration;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough, emit_signal_notice_if_due,
-    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw,
+    ExitSource, OutputFormat, SavingsDecision, StdoutStatus, emit_raw_passthrough,
+    emit_signal_notice_if_due, hidden_warnings_notice, pipe_closed_exit,
+    raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw, write_line_to_stderr,
     write_line_to_stdout, write_to_stderr,
 };
 use crate::output::ParseResult;
@@ -62,7 +63,7 @@ pub(crate) fn run(
         );
     }
 
-    let (text, failed_stderr, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {
+    let (text, stderr, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {
         (raw, String::new(), ExitSource::Stdin, Duration::ZERO)
     } else {
         // Build `go test [args...]`, with `-json` unless the user already set
@@ -74,8 +75,8 @@ pub(crate) fn run(
         let go_args_ref: Vec<&str> = go_args.iter().map(String::as_str).collect();
         let output = run_go(&go_args_ref)?;
         let exit_source = ExitSource::Process(output.exit_code);
-        let (text, failed_stderr) = shared::text_and_failed_stderr(&output);
-        (text, failed_stderr, exit_source, output.duration)
+        let text = shared::text_to_parse(&output);
+        (text, output.stderr, exit_source, output.duration)
     };
     let spawned = matches!(exit_source, ExitSource::Process(_));
     emit_signal_notice_if_due(true, "go", exit_source);
@@ -113,6 +114,13 @@ pub(crate) fn run(
         (_, None) => Some(without_passed_tests(&text)),
     }
     .filter(|text| !text.trim().is_empty());
+    // The text of go holds these warnings. A summary has only counts.
+    let hidden_warnings = if failed || result.is_passthrough() {
+        None
+    } else {
+        let stderr = crate::output::strip_ansi_cow(&stderr);
+        hidden_warnings_notice("go", OutputFormat::Text, &stderr, result.content())
+    };
     // The text of plain `go test` does not name the skipped tests of a run that
     // passed, so there the summary with their count stays, also if it is longer.
     let only_summary_counts_skips =
@@ -126,6 +134,7 @@ pub(crate) fn run(
         if failed {
             shown.push_str(&crate::output::compressed_output_hint(code.into()));
         }
+        shown.push_str(hidden_warnings.as_deref().unwrap_or_default());
         shown.push_str(context.as_deref().unwrap_or_default());
         if savings_decision(raw, &shown) == SavingsDecision::Passthrough {
             result = ParseResult::Passthrough(raw.to_string());
@@ -136,10 +145,14 @@ pub(crate) fn run(
     let status = if result.is_passthrough() {
         emit_raw_passthrough(raw)?.1
     } else {
-        // The hint goes before the summary and the failure context, so a
-        // harness that shows only the start of a large output still shows it.
+        // The notices go before the summary and the failure context, so a
+        // harness that shows only the start of a large output still shows them.
         if failed {
             shared::emit_failure_hint(code.into());
+        }
+        if let Some(notice) = &hidden_warnings {
+            // A closed stderr is no reason to fail the command.
+            let _ = write_line_to_stderr(notice);
         }
         let shown = match &context {
             Some(text) => format!(
@@ -152,7 +165,7 @@ pub(crate) fn run(
         write_line_to_stdout(&shown)?
     };
     if status == StdoutStatus::PipeClosed
-        || write_to_stderr(&failed_stderr)? == StdoutStatus::PipeClosed
+        || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
     {
         return Ok(pipe_closed_exit());
     }

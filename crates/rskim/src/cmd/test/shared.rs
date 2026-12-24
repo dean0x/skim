@@ -18,7 +18,8 @@ use std::time::Instant;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, emit_signal_notice_if_due, exit_code_from_status, raw_unless_failure_is_shown,
+    ExitSource, OutputFormat, emit_hidden_warnings_if_due, emit_signal_notice_if_due,
+    exit_code_from_status, raw_unless_failure_is_shown,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
@@ -84,7 +85,8 @@ pub(super) struct TestRunnerConfig<'a> {
 /// 4. Parse — call `parse_fn` on the raw output string.
 /// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
 ///    call [`emit_failure_context`] when failures are present. The stderr of a
-///    failed process goes to stderr, after the body.
+///    failed process goes to stderr, after the body. For a process that passed,
+///    one line before the summary counts the warnings of its stderr.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -131,14 +133,13 @@ where
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
-    let (raw_output, failed_stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
+    let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
         (text, String::new(), ExitSource::Stdin)
     } else {
         let prepared = (arg_prep.normal)(args);
         let output = spawn_runner(config, &prepared)?;
         let source = ExitSource::Process(output.exit_code);
-        let (text, stderr) = text_and_failed_stderr(&output);
-        (text, stderr, source)
+        (text_to_parse(&output), output.stderr, source)
     };
     emit_signal_notice_if_due(true, config.program, exit_source);
 
@@ -157,9 +158,7 @@ where
 
     match &result {
         ParseResult::Full(test_result) | ParseResult::Degraded(test_result, _) => {
-            let stderr = io::stderr();
-            let mut handle = stderr.lock();
-            let _ = result.emit_markers(&mut handle);
+            let _ = result.emit_markers(&mut io::stderr().lock());
 
             // The hint goes before the summary and the failure context, so a
             // harness that shows only the start of a large output still shows it.
@@ -178,6 +177,14 @@ where
             let decision = crate::cmd::execution::savings_decision(&raw_output, &compressed_str);
             match decision {
                 crate::cmd::execution::SavingsDecision::Keep => {
+                    if !failed {
+                        emit_hidden_warnings_if_due(
+                            config.program,
+                            OutputFormat::Text,
+                            &crate::output::strip_ansi_cow(&stderr),
+                            &compressed_str,
+                        );
+                    }
                     if crate::cmd::execution::write_line_to_stdout(&compressed_str)?
                         == crate::cmd::execution::StdoutStatus::PipeClosed
                     {
@@ -223,8 +230,9 @@ where
         }
     }
 
-    if crate::cmd::execution::write_to_stderr(&failed_stderr)?
-        == crate::cmd::execution::StdoutStatus::PipeClosed
+    if failed
+        && crate::cmd::execution::write_to_stderr(&stderr)?
+            == crate::cmd::execution::StdoutStatus::PipeClosed
     {
         return Ok(crate::cmd::execution::pipe_closed_exit());
     }
@@ -298,20 +306,15 @@ fn text_shows_failure(text: &str, kind: TestKind) -> bool {
     shows_failure || (matches!(kind, TestKind::Swift) && super::swift::stopped_in_a_suite(&text))
 }
 
-/// The text to parse, without ANSI escape codes, and the stderr that shows apart
-/// from it.
+/// The text to parse, without ANSI escape codes.
 ///
 /// The stderr of a failed child always shows as the child wrote it, so it is not
 /// a part of the text. A run that passed gives both streams as one text.
-pub(super) fn text_and_failed_stderr(output: &CommandOutput) -> (String, String) {
+pub(super) fn text_to_parse(output: &CommandOutput) -> String {
     if ExitSource::Process(output.exit_code).child_failed() {
-        (
-            crate::output::strip_ansi(&output.stdout),
-            output.stderr.clone(),
-        )
+        crate::output::strip_ansi(&output.stdout)
     } else {
-        let combined = crate::cmd::combine_output(output);
-        (crate::output::strip_ansi(&combined), String::new())
+        crate::output::strip_ansi(&crate::cmd::combine_output(output))
     }
 }
 
@@ -1411,17 +1414,17 @@ mod tests {
 
     #[test]
     fn only_the_stderr_of_a_failed_child_stays_apart() {
-        let split = |exit_code| {
-            text_and_failed_stderr(&make_output_full(
+        let text = |exit_code| {
+            text_to_parse(&make_output_full(
                 "\u{1b}[31mout\u{1b}[0m",
                 "err",
                 exit_code,
             ))
         };
         for failed in [Some(1), None] {
-            assert_eq!(split(failed), ("out".to_string(), "err".to_string()));
+            assert_eq!(text(failed), "out");
         }
-        assert_eq!(split(Some(0)), ("out\nerr".to_string(), String::new()));
+        assert_eq!(text(Some(0)), "out\nerr");
     }
 
     // ========================================================================

@@ -1437,22 +1437,38 @@ fn emit_compressed_hint_if_due(hatch_open: bool, program: &str, code: i32, tier_
     }
 }
 
-/// Name the warnings of the child's stderr that the served view does not show.
+/// The line that names the warnings of the child's stderr that the served view does
+/// not show, or `None` if it shows each one.
 ///
-/// Loss-bearing, so unconditional (ADR-011 class 1), and written before the
-/// body, as [`emit_compressed_hint_if_due`] is.
-fn emit_hidden_warnings_if_due(program: &str, format: OutputFormat, stderr: &str, shown: &str) {
+/// Loss-bearing, so unconditional (ADR-011 class 1). Write it before the body, as
+/// [`emit_compressed_hint_if_due`] does.
+pub(crate) fn hidden_warnings_notice(
+    program: &str,
+    format: OutputFormat,
+    stderr: &str,
+    shown: &str,
+) -> Option<String> {
     let count = crate::output::warnings::hidden_warnings(stderr, shown);
-    if count > 0 {
+    (count > 0).then(|| {
         let remedy = remedy_for(&RemedyCtx {
             tool: program,
             output_format: format,
             passthrough_reproduces_argv: format == OutputFormat::Text
                 || super::dispatch::passthrough_strips_json(program),
         });
-        let _ = write_line_to_stderr(&crate::output::warnings::hidden_warnings_marker(
-            program, count, &remedy,
-        ));
+        crate::output::warnings::hidden_warnings_marker(program, count, &remedy)
+    })
+}
+
+/// Write [`hidden_warnings_notice`] when it is due.
+pub(crate) fn emit_hidden_warnings_if_due(
+    program: &str,
+    format: OutputFormat,
+    stderr: &str,
+    shown: &str,
+) {
+    if let Some(notice) = hidden_warnings_notice(program, format, stderr, shown) {
+        let _ = write_line_to_stderr(&notice);
     }
 }
 
