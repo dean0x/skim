@@ -3,6 +3,7 @@
 use super::flags::InitFlags;
 use super::helpers::{check_mark, display_entries};
 use super::wrappers::InstallResult;
+use crate::cmd::session::AgentKind;
 
 pub(super) struct AgentInstall {
     name: &'static str,
@@ -35,6 +36,15 @@ impl AgentInstall {
                 display_entries(removed)
             ));
         }
+    }
+}
+
+/// The command that adds allow entries. Without `--agent`, skim leaves out Codex.
+pub(super) fn permissions_command(agent: Option<AgentKind>) -> &'static str {
+    if agent == Some(AgentKind::CodexCli) {
+        "skim init --agent codex --permissions"
+    } else {
+        "skim init --permissions"
     }
 }
 
@@ -103,7 +113,7 @@ pub(super) fn print(flags: &InitFlags, agents: &[AgentInstall], wrappers: Option
     if !flags.project {
         let mut hints = Vec::new();
         if flags.permissions.is_none() && agents.iter().any(|agent| agent.offer_permissions) {
-            hints.push("skim init --permissions");
+            hints.push(permissions_command(flags.agent));
         }
         if flags.wrappers.is_none()
             && super::wrappers::count_wrappers().is_ok_and(|count| count == 0)

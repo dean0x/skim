@@ -137,9 +137,15 @@ impl PermissionsProtocol for ClaudePermissions {
             )
         })?;
 
+        // A record that matches nothing goes too. If it stays, a later uninstall
+        // removes an entry that the user adds after this one.
+        let nothing_to_remove = || {
+            let _ = std::fs::remove_file(&sidecar_path);
+            Ok(RemoveOutcome::NothingToRemove)
+        };
         let config_path = config_dir.join(CONFIG_FILENAME);
         if !config_path.exists() {
-            return Ok(RemoveOutcome::NothingToRemove);
+            return nothing_to_remove();
         }
 
         let mut settings = load_or_create_settings(&config_path)?;
@@ -147,7 +153,7 @@ impl PermissionsProtocol for ClaudePermissions {
         // Navigate to permissions.allow. If absent, nothing to remove.
         let allow_array = match get_allow_array_mut(&mut settings) {
             Some(arr) => arr,
-            None => return Ok(RemoveOutcome::NothingToRemove),
+            None => return nothing_to_remove(),
         };
 
         // Remove only entries that are BOTH in the sidecar AND byte-equal present.
@@ -165,7 +171,7 @@ impl PermissionsProtocol for ClaudePermissions {
         });
 
         if entries_removed.is_empty() {
-            return Ok(RemoveOutcome::NothingToRemove);
+            return nothing_to_remove();
         }
 
         // Write the modified settings.

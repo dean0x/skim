@@ -570,3 +570,162 @@ fn an_uninstall_with_no_work_names_the_file_that_it_leaves() {
     );
     assert!(stdout.contains("Nothing to uninstall"), "{stdout}");
 }
+
+/// The user took the entries out by hand. The uninstall must drop its record,
+/// or a later one asks again and removes an entry that the user adds then.
+#[test]
+fn an_uninstall_drops_a_record_that_matches_nothing() {
+    let setup = Setup::with(&AGENTS[..1]);
+    setup.on_terminal(&["--permissions"]);
+    let own = json!({ "permissions": { "allow": [] } });
+    setup.write_json(".claude/settings.json", &own);
+    setup.answer(&["--uninstall"], "y\n");
+
+    let stdout = setup.answer(&["--uninstall"], "");
+    assert!(stdout.contains("Nothing to uninstall"), "{stdout}");
+
+    let own = json!({ "permissions": { "allow": ["Bash(skim ls:*)"] } });
+    setup.write_json(".claude/settings.json", &own);
+    setup.without_terminal(&["--uninstall", "--yes"]);
+    assert_eq!(setup.allow(), ["Bash(skim ls:*)"]);
+}
+
+#[test]
+fn a_mirror_run_with_nothing_to_mirror_says_so() {
+    let setup = Setup::with(&AGENTS[..1]);
+    let ran = setup.on_terminal(&["--permissions", "--permissions-tier", "mirror"]);
+    assert!(
+        ran.stdout.contains("no new allow entries to mirror"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!setup.path(".claude/skim-permissions.json").exists());
+}
+
+/// Run a command in the project folder of `setup` and give its output.
+fn in_project(setup: &Setup, args: &[&str], answer: &str) -> String {
+    let mut child = setup
+        .command(args)
+        .current_dir(setup.path("project"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("skim must start");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(answer.as_bytes()).expect("answer");
+    drop(stdin);
+    let output = child.wait_with_output().expect("output");
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn the_uninstall_list_names_the_old_cursor_rules_file() {
+    let setup = Setup::with(AGENTS);
+    fs::create_dir_all(setup.path("project/.cursor")).expect("project");
+    in_project(&setup, &["--project", "--agent", "cursor"], "");
+    let block = "mine\n\n<!-- skim-start v1.0.0 -->\nold\n<!-- skim-end -->\n";
+    fs::write(setup.path("project/.cursorrules"), block).expect("file");
+
+    let uninstall = ["--uninstall", "--project", "--agent", "cursor"];
+    for (extra, answer) in [(None, "n\n"), (Some("--dry-run"), "")] {
+        let args: Vec<&str> = uninstall.into_iter().chain(extra).collect();
+        let stdout = in_project(&setup, &args, answer);
+        assert!(stdout.contains(".cursorrules"), "{args:?}: {stdout}");
+        assert_eq!(
+            fs::read_to_string(setup.path("project/.cursorrules")).expect("file"),
+            block
+        );
+    }
+}
+
+/// Codex still reads the shared file, so nothing goes and nothing is asked.
+#[test]
+fn the_uninstall_list_leaves_out_a_file_that_another_agent_uses() {
+    let setup = Setup::with(AGENTS);
+    fs::create_dir_all(setup.path("project/.codex")).expect("project");
+    fs::create_dir_all(setup.path("project/.crush")).expect("project");
+    in_project(&setup, &["--project", "--agent", "codex"], "");
+    let before = fs::read(setup.path("project/AGENTS.md")).expect("file");
+
+    let stdout = in_project(
+        &setup,
+        &["--uninstall", "--project", "--agent", "crush"],
+        "",
+    );
+
+    assert!(!stdout.contains("Proceed?"), "{stdout}");
+    assert!(stdout.contains("Codex CLI still uses it"), "{stdout}");
+    let after = fs::read(setup.path("project/AGENTS.md")).expect("file");
+    assert_eq!(after, before);
+}
+
+/// The wrappers serve the agents that are still set up.
+#[test]
+fn an_uninstall_of_an_agent_without_skim_keeps_the_wrappers() {
+    let setup = Setup::with(&[(".claude", "Claude Code"), (".gemini", "Gemini CLI")]);
+    setup.on_terminal(&["--agent", "claude-code", "--wrappers"]);
+    let links = link_count(&setup.path(".skim/bin"));
+
+    for extra in ["--yes", "--dry-run"] {
+        let ran = setup.without_terminal(&["--uninstall", "--agent", "gemini", extra]);
+        assert!(
+            ran.stdout.contains("Nothing to uninstall"),
+            "{}",
+            ran.stdout
+        );
+        assert!(!ran.stdout.contains("rappers"), "{}", ran.stdout);
+    }
+    assert_eq!(link_count(&setup.path(".skim/bin")), links);
+}
+
+#[test]
+fn wrappers_that_stay_after_a_failed_uninstall_are_named() {
+    let setup = Setup::with(&[(".claude", "Claude Code"), (".codex", "Codex CLI")]);
+    setup.on_terminal(&["--wrappers"]);
+    let script = setup.path(".claude/hooks/skim-rewrite.sh");
+    let changed = fs::read_to_string(&script).expect("script") + "# mine\n";
+    fs::write(&script, changed).expect("script");
+
+    for agent in [None, Some(["--agent", "claude-code"])] {
+        let args = ["--uninstall", "--yes"].into_iter();
+        let args: Vec<&str> = args.chain(agent.into_iter().flatten()).collect();
+        let output = setup.command(&args).output().expect("skim must run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("did not remove the PATH wrappers"),
+            "{stderr}"
+        );
+        assert!(link_count(&setup.path(".skim/bin")) > 0);
+    }
+}
+
+#[test]
+fn a_run_with_two_errors_shows_both() {
+    let setup = Setup::with(&[(".claude", "Claude Code"), (".kiro", "Kiro")]);
+    fs::write(setup.path(".claude/settings.json"), "not JSON").expect("file");
+    fs::write(setup.path(".skim"), "not a folder").expect("file");
+
+    let output = setup.command(&["--wrappers"]).output().expect("skim");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("settings.json"), "{stderr}");
+    assert!(stderr.contains("wrappers"), "{stderr}");
+}
+
+/// A plain `skim init --permissions` leaves Codex out, so the text names the
+/// command that does not.
+#[test]
+fn the_hint_for_codex_names_the_agent() {
+    let setup = Setup::with(&[(".codex", "Codex CLI")]);
+    let ran = setup.on_terminal(&["--agent", "codex"]);
+    assert!(
+        ran.stdout
+            .contains("Optional: skim init --agent codex --permissions"),
+        "{}",
+        ran.stdout
+    );
+}

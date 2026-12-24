@@ -4,7 +4,8 @@ use std::path::Path;
 
 use super::flags::{DetectionEnv, InitFlags, detect_installed_agents};
 use super::guidance::{
-    TargetRefusal, agents_sharing_file, guidance_target, holds_block, kept_shared_note, remove_from,
+    TargetRefusal, agents_sharing_file, guidance_target, holds_block, kept_shared_note,
+    legacy_cursorrules_holds_block, remove_from,
 };
 use super::guidance_path::GuidanceScope;
 use super::helpers::{
@@ -68,14 +69,20 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     let agents = flags
         .agent
         .map_or_else(|| detect_installed_agents(&det_env), |agent| vec![agent]);
-    let wrapper_work = !flags.project && !matches!(super::wrappers::count_wrappers(), Ok(0));
+    // The later steps print these notes too, but an empty plan ends here.
+    let mut notes = Vec::new();
+    let mut plan: Vec<_> = agents
+        .iter()
+        .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, &env, &mut notes))
+        .collect();
+    // The wrappers serve each agent. A named agent without skim takes none away.
+    // An agent that gets no hook can have only the wrappers.
+    let takes_wrappers = flags
+        .agent
+        .is_none_or(|agent| !plan.is_empty() || !protocol_for_agent(agent).registers_hook());
+    let wrapper_work =
+        !flags.project && takes_wrappers && !matches!(super::wrappers::count_wrappers(), Ok(0));
     if !flags.yes && !flags.dry_run {
-        // The later steps print these notes too, but an empty plan ends here.
-        let mut notes = Vec::new();
-        let mut plan: Vec<_> = agents
-            .iter()
-            .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, &env, &mut notes))
-            .collect();
         plan.extend(plan_remove_targets(flags, &env, &mut notes));
         plan.extend(plan_old_crush_hooks(flags, &det_env));
         if let Some(finding) = super::install::old_search_hooks_finding() {
@@ -89,7 +96,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         }
         if plan.is_empty() {
             for note in notes {
-                println!("  Note: {note}");
+                println!("{note}");
             }
             println!("  Nothing to uninstall.");
             return Ok(ExitCode::SUCCESS);
@@ -108,7 +115,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     super::install::remove_legacy_search_hooks(flags.dry_run);
     remove_old_crush_hooks(flags, &det_env);
     let targets = remove_targets(flags, &env);
-    let code = match agents.as_slice() {
+    let outcome = match agents.as_slice() {
         [] => {
             if targets.handled == 0 && !wrapper_work {
                 println!(
@@ -116,9 +123,9 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
                     agent_names(flags)
                 );
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
-        &[agent] => uninstall_agent(flags, agent, &det_env, &env, wrapper_work)?,
+        &[agent] => uninstall_agent(flags, agent, &det_env, &env, wrapper_work),
         _ => {
             let mut code = ExitCode::SUCCESS;
             for agent in agents {
@@ -140,12 +147,16 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
                     }
                 }
             }
-            code
+            Ok(code)
         }
     };
-    let code = targets.exit_code_with(code);
-    if !flags.project && code == ExitCode::SUCCESS {
-        if flags.dry_run {
+    let outcome = outcome.map(|code| targets.exit_code_with(code));
+    if wrapper_work {
+        if !matches!(outcome, Ok(code) if code == ExitCode::SUCCESS) {
+            let _ = write_line_to_stderr(
+                "  Note: skim did not remove the PATH wrappers, because a step before it failed.",
+            );
+        } else if flags.dry_run {
             match super::wrappers::uninstall_wrappers(true) {
                 Ok(result) if result.removed > 0 => {
                     println!("  [dry-run] Would remove the PATH wrappers")
@@ -161,7 +172,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
             remove_wrappers();
         }
     }
-    Ok(code)
+    outcome
 }
 
 /// List the parts of this agent that the uninstall can remove. When a read
@@ -218,6 +229,14 @@ fn plan_agent_removal(
     if script.exists() {
         parts.push(format!("Remove hook script {}", display_path(&script)));
     }
+    // An uninstall cleans the old rules file only together with the hook.
+    if agent == AgentKind::Cursor
+        && flags.project
+        && !parts.is_empty()
+        && legacy_cursorrules_holds_block()
+    {
+        parts.push("Remove guidance from .cursorrules".to_owned());
+    }
     let perm_dir = permission_dir(agent, &state.config_dir, &state.hook_config_dir);
     if perm_dir
         .join(crate::cmd::permissions::sidecar::SIDECAR_FILENAME)
@@ -241,12 +260,25 @@ fn plan_agent_removal(
     }
     if let Ok(scope) = GuidanceScope::for_flag(!flags.project) {
         match guidance_target(agent, &scope, env) {
-            Ok(Some(target)) if holds_block(&target) => parts.push(format!(
-                "Remove guidance from {}",
-                display_path(&target.shown)
-            )),
+            Ok(Some(target)) if holds_block(&target) => {
+                // Without `--agent`, the other agents go too, and the last one
+                // removes the block of a shared file.
+                let still_using = if flags.agent.is_some() {
+                    agents_still_using_guidance(agent, flags.project, env, det_env)
+                } else {
+                    Vec::new()
+                };
+                if still_using.is_empty() {
+                    parts.push(format!(
+                        "Remove guidance from {}",
+                        display_path(&target.shown)
+                    ));
+                } else {
+                    notes.push(kept_shared_note(&target.shown, &still_using));
+                }
+            }
             Ok(_) => {}
-            Err(TargetRefusal::Skip(refusal)) => notes.push(format!("{name}: {refusal}")),
+            Err(TargetRefusal::Skip(refusal)) => notes.push(format!("  Note: {name}: {refusal}")),
             // The command stops on this path before it writes anything.
             Err(TargetRefusal::Stop(_)) => parts.push("Check the guidance path".to_owned()),
         }
@@ -399,6 +431,9 @@ fn uninstall_agent(
         }
         if script_exists {
             println!("  [dry-run] Would delete {}", hook_script_path.display());
+        }
+        if agent == AgentKind::Cursor && flags.project && legacy_cursorrules_holds_block() {
+            println!("  [dry-run] Would remove guidance from .cursorrules");
         }
         remove_permissions(agent, &config_dir, &hook_config_dir, true);
         return uninstall_guidance_without_hook(flags, agent, det_env, env, true);
@@ -753,13 +788,13 @@ mod tests {
 
     // ---- Non-fatal wrapper uninstall invariant ----
 
-    /// Behavioral invariant (uninstall:205): wrapper removal failure must NOT
-    /// abort hook uninstall.  `run_uninstall_for_agent` matches `Err(e)` on
+    /// Behavioral invariant: wrapper removal failure must NOT
+    /// abort hook uninstall.  `remove_wrappers` matches `Err(e)` on
     /// `uninstall_wrappers` and emits to stderr — it does not propagate the error.
     ///
     /// This test validates the `uninstall_wrappers_in` error path directly:
     /// passing a directory with >256 entries triggers the circuit-breaker `Err`,
-    /// which is the same error class that `run_uninstall_for_agent` suppresses.
+    /// which is the same error class that `remove_wrappers` suppresses.
     #[cfg(unix)]
     #[test]
     fn test_wrapper_uninstall_error_is_non_fatal_in_handler() {
@@ -775,19 +810,19 @@ mod tests {
             std::fs::write(bin_dir.join(format!("file_{i}")), "").unwrap();
         }
 
-        // The error that run_uninstall_for_agent suppresses is of this same kind.
+        // The error that remove_wrappers suppresses is of this same kind.
         let err = uninstall_wrappers_in(&bin_dir, false);
         assert!(
             err.is_err(),
             "circuit-breaker must fire — this is the error class the handler suppresses"
         );
 
-        // Simulate what run_uninstall_for_agent does: match Err => eprintln, not propagate.
+        // Simulate what remove_wrappers does: match Err => eprintln, not propagate.
         // The pattern must compile and the function must not return Err.
         let non_fatal_result: anyhow::Result<()> = match uninstall_wrappers_in(&bin_dir, false) {
             Ok(_) => Ok(()),
             Err(e) => {
-                // Non-fatal: mirror the exact match arm from run_uninstall_for_agent.
+                // Non-fatal: mirror the exact match arm from remove_wrappers.
                 let _ = format!("Note: could not remove wrappers: {e}");
                 Ok(()) // swallowed — hook uninstall continues
             }

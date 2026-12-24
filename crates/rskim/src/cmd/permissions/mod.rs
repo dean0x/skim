@@ -161,16 +161,11 @@ pub(crate) trait PermissionsProtocol {
     /// For skim-owned files (Codex `rules/skim.rules`):
     /// deletes the file only after hash-verifying against the sidecar.
     ///
-    /// ## Sidecar behavior when the config file is absent
+    /// ## Sidecar behavior when nothing is left to remove
     ///
-    /// This diverges by config ownership:
-    /// - **Skim-owned writers** (Codex): both the config file and the sidecar are
-    ///   skim artifacts. If the config file is already gone, the sidecar is also deleted
-    ///   and `NothingToRemove` is returned — there is nothing left to clean up.
-    /// - **User-owned writers** (Claude, Copilot): skim does not own the config file's
-    ///   lifecycle. If the config file is absent the sidecar is left in place and
-    ///   `NothingToRemove` is returned — the sidecar still correctly records what was
-    ///   seeded and may inform future operations.
+    /// Claude and Codex delete the sidecar and return `NothingToRemove`. A record
+    /// that stays would remove an entry that the user adds later.
+    /// Copilot leaves the sidecar in place.
     fn remove_seeded(&self, config_dir: &Path) -> anyhow::Result<RemoveOutcome>;
 
     /// Remove the entries that a seed-tier sidecar records but that `current`

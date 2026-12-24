@@ -297,7 +297,7 @@ pub(super) fn plan_remove_targets(
                 agent.name,
                 display_path(&target.shown)
             )),
-            Err(refusal) => notes.push(format!("{}: {refusal}", agent.name)),
+            Err(refusal) => notes.push(format!("  Note: {}: {refusal}", agent.name)),
         }
     }
     plan

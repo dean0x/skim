@@ -242,8 +242,9 @@ fn resolve_permissions_consent(flags: &InitFlags, agent: AgentKind) -> anyhow::R
     if !std::io::stdin().is_terminal() {
         println!(
             "  Note: {}: --permissions was requested but not granted: non-interactive \
-             session. Run skim init --permissions at a terminal. --yes cannot grant permissions.",
-            agent.display_name()
+             session. Run {} at a terminal. --yes cannot grant permissions.",
+            agent.display_name(),
+            install_report::permissions_command(Some(agent))
         );
         return Ok(false);
     }
@@ -362,9 +363,14 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
         let installed = wrappers.as_ref().ok().and_then(Option::as_ref);
         install_report::print(flags, &reports, installed);
     }
-    let code = outcome?;
-    wrappers?;
-    Ok(code)
+    match (outcome, wrappers) {
+        (Err(error), Err(wrapper_error)) => {
+            // The caller prints only one error.
+            let _ = write_line_to_stderr(&format!("  ✗ PATH wrappers: failed — {wrapper_error}"));
+            Err(error)
+        }
+        (outcome, wrappers) => wrappers.and(outcome),
+    }
 }
 
 /// Install skim for one agent and add its result to `reports`. A failure adds a

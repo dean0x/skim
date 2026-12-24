@@ -348,6 +348,7 @@ The `proxy` subcommand is compiled out of default builds (default builds never l
 `resolve_permissions_consent` requires `--permissions` and a terminal on stdin. `--yes` does not bypass this check.
 Skim lists the entries before it writes them. It warns for the blanket tier and for Codex. Codex does not accept the blanket tier.
 The Claude Code record names only the entries skim adds and prior seed entries that still belong to skim.
+An uninstall also deletes a Claude Code or Codex record that matches nothing. If it stays, a later uninstall removes an entry that the user adds.
 
 ## Agent Guidance Files
 
@@ -384,6 +385,7 @@ detect_state()
 
 run_install(): after the agents, install wrappers only with --wrappers and print one result block
 run_uninstall(): list the work and ask once, then remove the files; --yes and --dry-run skip the question
+                 with --agent, the wrappers go only if that agent has skim parts, or if it gets no hook
 ```
 
 ## Anti-Patterns

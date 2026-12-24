@@ -656,8 +656,6 @@ mod tests {
         );
     }
 
-    // ---- resolve_agent (compat shim) ----
-
     // ---- --wrappers / --no-wrappers ----
 
     #[test]

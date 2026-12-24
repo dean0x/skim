@@ -540,6 +540,15 @@ pub(super) fn atomic_write_stripped(path: &Path, content: &str) -> anyhow::Resul
         .with_context(|| format!("could not write {}", display_path(path)))
 }
 
+/// Whether [`clean_legacy_cursorrules`] would change the file. Print nothing.
+pub(super) fn legacy_cursorrules_holds_block() -> bool {
+    GuidanceScope::for_flag(false).is_ok_and(|scope| {
+        resolve_guidance_path(Path::new(".cursorrules"), &scope).is_ok_and(|file| {
+            read_instruction_text(&file.path).is_ok_and(|text| strip_skim_section(&text).is_some())
+        })
+    })
+}
+
 /// Clean up skim markers from legacy `.cursorrules` during Cursor migration.
 ///
 /// Leaves the file in place (even if empty) since the user may have created it
