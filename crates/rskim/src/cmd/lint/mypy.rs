@@ -38,7 +38,6 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     // With JSON output, mypy emits nothing on exit 0 (no issues).  Synthesize
     // the human-readable success line so the agent is never left with blank output.
     synthesize_success_line: Some("mypy OK 0 issues"),
-    injected_format_flag: Some("--output"),
     raw_override: None,
     never_passthrough: false,
 };

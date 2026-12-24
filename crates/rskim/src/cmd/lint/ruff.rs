@@ -41,7 +41,6 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     // ruff check exits 0 silently on a clean run; raw output is empty and
     // passthrough preserves it — consistent with ruff's native behaviour.
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };

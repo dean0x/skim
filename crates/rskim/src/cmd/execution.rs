@@ -651,9 +651,8 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     /// When `Some(line)` AND `exit_code == 0` AND `compressed.is_empty()`, skim
     /// emits `line` followed by a newline.
     ///
-    /// `run_tool` sets this to `None` when the user supplied the format flag
-    /// themselves (so skim's format injection did not run and any empty output
-    /// is the user's own choice).
+    /// `run_tool` sets this to `None` when skim added no JSON format: then any empty
+    /// output is the user's own choice.
     ///
     /// Default: `None`.
     pub synthesize_success_line: Option<&'a str>,
@@ -1036,11 +1035,11 @@ pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
     }
 }
 
-/// Whether skim added an argument that asks the tool for JSON.
+/// Whether skim added an argument that asks the tool for JSON. A typed path can have the
+/// same name as the format, so the numbers of these arguments decide.
 pub(crate) fn adds_json_format(typed: &[String], prepared: &[String]) -> bool {
-    prepared
-        .iter()
-        .any(|arg| arg.contains("json") && !typed.contains(arg))
+    let with_json = |args: &[String]| args.iter().filter(|arg| arg.contains("json")).count();
+    with_json(prepared) > with_json(typed)
 }
 
 /// What biome says on stderr about its JSON reporter: 2.4.4, and 2.5.14 with 2.6.9. If
@@ -2172,8 +2171,8 @@ where
     //   2. Nothing was written to stdout yet (compressed.trim().is_empty()).
     //   3. A synthesize_success_line is configured for this tool.
     //
-    // `run_tool` pre-suppresses synthesis when the user already had the
-    // injected format flag, so this branch is unreachable in that case.
+    // `run_tool` gives no line when skim added no JSON format, so this branch is
+    // unreachable in that case.
     if let Some(line) = should_synthesize_success(
         code,
         compressed.trim().is_empty() && stderr_to_forward.is_none(),
@@ -2309,28 +2308,14 @@ pub(crate) struct ToolRunConfig<'a> {
     /// Skip the net-savings guard.
     /// See [`ParsedCommandConfig::skip_net_savings_guard`]. (#317)
     pub skip_net_savings_guard: bool,
-    /// Success line to synthesize when skim injects a format flag that produces
+    /// Success line to synthesize when the JSON format that skim adds gives an
     /// empty stdout on a clean run (R3).
     ///
-    /// Set to `Some(line)` only for tools where skim injects a flag (listed in
-    /// `injected_format_flag`) that causes stdout to be empty on exit 0.
-    /// `run_tool` suppresses synthesis automatically when the user supplied the
-    /// flag themselves — set the companion `injected_format_flag` to enable that
-    /// suppression.  See [`ParsedCommandConfig::synthesize_success_line`].
+    /// `run_tool` uses it only if [`adds_json_format`] says that skim added the
+    /// format.  See [`ParsedCommandConfig::synthesize_success_line`].
     ///
     /// Default: `None` (no synthesis).
     pub synthesize_success_line: Option<&'a str>,
-    /// The format flag that `prepare_args` injects (e.g. `"--output"`, `"--json"`).
-    ///
-    /// Used in `run_tool` to detect whether the user already supplied this flag.
-    /// When the user had it, `synthesize_success_line` is suppressed — the empty
-    /// output is their own choice, not a skim-induced hole.
-    ///
-    /// `None` means this tool has no format-flag injection; synthesis (if any) is
-    /// always active.
-    ///
-    /// Default: `None`.
-    pub injected_format_flag: Option<&'a str>,
     /// Pre-captured bytes of the user's literal (uninjected) command output.
     ///
     /// See [`ParsedCommandConfig::raw_override`] for full rationale.
@@ -2494,24 +2479,12 @@ where
     T: AsRef<str> + serde::Serialize,
 {
     let rerunnable = matches!(route, ToolRoute::Rerunnable);
-    // Determine synthesis eligibility BEFORE prepare_args mutates the arg list.
-    // If the user already had the injected format flag, they own the output
-    // format and any empty result is their own choice — do not synthesize.
-    let effective_success_line = match (config.synthesize_success_line, config.injected_format_flag)
-    {
-        (Some(line), Some(flag)) => {
-            if crate::cmd::user_has_flag(args, &[flag]) {
-                None // user had the flag → synthesis suppressed
-            } else {
-                Some(line)
-            }
-        }
-        (Some(line), None) => Some(line), // no injection guard — always synthesize
-        (None, _) => None,
-    };
-
     let mut cmd_args = args.to_vec();
     prepare_args(&mut cmd_args);
+    // A caller who asked for the format gets the empty output of the tool.
+    let success_line = config
+        .synthesize_success_line
+        .filter(|_| adds_json_format(args, &cmd_args));
 
     // Arm the ADR-001 raw fallback only where a second invocation can change
     // what the reader gets.  `rerunnable` is the route's idempotence opt-in; the
@@ -2575,7 +2548,7 @@ where
             expected_exit_codes: config.expected_exit_codes,
             forward_stderr: config.forward_stderr,
             skip_net_savings_guard: config.skip_net_savings_guard,
-            synthesize_success_line: effective_success_line,
+            synthesize_success_line: success_line,
             raw_override: config.raw_override,
             never_passthrough: config.never_passthrough,
         },
@@ -3958,7 +3931,6 @@ mod tests {
             forward_stderr: false,
             skip_net_savings_guard: false,
             synthesize_success_line: None,
-            injected_format_flag: None,
             raw_override: Some("user output\n".to_string()),
             never_passthrough: false,
         };

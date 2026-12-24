@@ -1283,6 +1283,29 @@ fn a_typed_format_of_mypy_keeps_the_exit_code() {
     }
 }
 
+/// The JSON of a clean mypy run is empty. A program that asked for it gets no other text.
+#[test]
+fn a_clean_mypy_run_gets_a_line_only_if_skim_added_the_format() {
+    let tools = Tools::new();
+    let success = "Success: no issues found in 1 source file\n";
+    tools.stub("mypy", "*json", ("", ""), (success, ""), 0);
+    for typed in [
+        &["--output", "json"][..],
+        &["--output=json"],
+        &["-O", "json"],
+        &["-Ojson"],
+    ] {
+        let argv = [&["mypy"], typed, &["src"]].concat();
+        let (run, plain) = (tools.skim(&argv), tools.plain(&argv));
+        assert_eq!(outcome(&run), outcome(&plain), "{typed:?}");
+    }
+    // The name of a folder is not a format.
+    for path in ["src", "json"] {
+        let run = tools.skim(&["mypy", path]);
+        assert_eq!(outcome(&run), ("mypy OK 0 issues\n", "", 0), "{path}");
+    }
+}
+
 // ============================================================================
 // golangci-lint 2: it does not know the format argument that skim adds
 // ============================================================================

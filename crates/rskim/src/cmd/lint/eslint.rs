@@ -34,7 +34,6 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     skip_net_savings_guard: false,
     // A clean run prints nothing, and skim too: see `SILENT_WHEN_CLEAN`.
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };

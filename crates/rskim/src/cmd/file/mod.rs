@@ -131,7 +131,6 @@ pub(super) const fn passthrough_config<'a>(spec: PassthroughSpec<'a>) -> ToolRun
         // compressed view than the raw; passthrough has no compressed view at all).
         skip_net_savings_guard: false,
         synthesize_success_line: None,
-        injected_format_flag: None,
         raw_override: None,
         never_passthrough: false,
     }

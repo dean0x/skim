@@ -47,7 +47,6 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     skip_net_savings_guard: false,
     // biome always prints a status summary (e.g. "Checked N file(s)") — not silent on success.
     synthesize_success_line: None,
-    injected_format_flag: None,
     raw_override: None,
     never_passthrough: false,
 };
