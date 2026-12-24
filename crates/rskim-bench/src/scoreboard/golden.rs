@@ -80,8 +80,8 @@ pub struct LookupEntry {
 /// All line numbers are 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LookupDef {
-    pub path: String,
+pub struct LookupDef<P = String> {
+    pub path: P,
     pub line: u32,
     pub first_line: u32,
     pub end_line: u32,
@@ -93,7 +93,7 @@ pub struct LookupDef {
 const LOOKUP_MAX_LINES: u32 = 200;
 const LOOKUP_MAX_BYTES: usize = 24_000;
 
-impl LookupDef {
+impl<P: AsRef<str>> LookupDef<P> {
     fn line_count(&self) -> anyhow::Result<u32> {
         anyhow::ensure!(
             self.first_line >= 1 && self.first_line <= self.line && self.line <= self.end_line,
@@ -113,11 +113,9 @@ impl LookupDef {
     /// The range is invalid, the path is absent, or the range exceeds EOF.
     pub(crate) fn source<'a>(&self, universe: &'a TextUniverse) -> anyhow::Result<&'a str> {
         let count = usize::try_from(self.line_count()?)?;
-        let text = universe.text(&self.path).with_context(|| {
-            format!(
-                "{} is not in the oracle's text universe at the pinned commit",
-                self.path
-            )
+        let path = self.path.as_ref();
+        let text = universe.text(path).with_context(|| {
+            format!("{path} is not in the oracle's text universe at the pinned commit")
         })?;
         let mut lines = text.split_inclusive('\n');
         let start: usize = lines
@@ -128,13 +126,30 @@ impl LookupDef {
         let (found, bytes) = lines.take(count).fold((0, 0), |(found, bytes), line| {
             (found + 1, bytes + line.len())
         });
-        anyhow::ensure!(
-            found == count,
-            "{} has no line {}",
-            self.path,
-            self.end_line
-        );
+        anyhow::ensure!(found == count, "{path} has no line {}", self.end_line);
         Ok(&text[start..start + bytes])
+    }
+}
+
+/// The single right definition of a concept query, frozen at the corpus pin.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConceptDef {
+    pub name: String,
+    pub path: String,
+    pub line: u32,
+    pub first_line: u32,
+    pub end_line: u32,
+}
+
+impl ConceptDef {
+    pub(super) fn site(&self) -> LookupDef<&str> {
+        LookupDef {
+            path: self.path.as_str(),
+            line: self.line,
+            first_line: self.first_line,
+            end_line: self.end_line,
+        }
     }
 }
 
@@ -153,6 +168,10 @@ pub struct ConceptEntry {
     /// ever satisfy it.
     #[serde(default)]
     pub first: Option<Vec<String>>,
+    /// If no single definition is right, omit `def` and give the reason in
+    /// a TOML comment. Such a concept keeps its relevance checks.
+    #[serde(default)]
+    pub def: Option<ConceptDef>,
 }
 
 impl ConceptEntry {
@@ -1011,9 +1030,25 @@ fn check_ident(e: &IdentEntry, universe: Option<&TextUniverse>) -> anyhow::Resul
 fn check_concept(e: &ConceptEntry, universe: Option<&TextUniverse>) -> anyhow::Result<()> {
     non_blank(&e.query)?;
     e.relevance()?;
-    let Some(first) = &e.first else {
-        return Ok(());
-    };
+    if let Some(first) = &e.first {
+        check_concept_first(first, universe)?;
+    }
+    if let Some(def) = &e.def {
+        anyhow::ensure!(!def.name.trim().is_empty(), "def.name is blank");
+        anyhow::ensure!(!def.path.trim().is_empty(), "def.path is blank");
+        check_frozen_definition(&def.site(), &def.name, universe)?;
+        anyhow::ensure!(
+            e.first
+                .as_ref()
+                .is_none_or(|first| first.contains(&def.path)),
+            "`first` must include def.path {:?}",
+            def.path
+        );
+    }
+    Ok(())
+}
+
+fn check_concept_first(first: &[String], universe: Option<&TextUniverse>) -> anyhow::Result<()> {
     anyhow::ensure!(
         !first.is_empty(),
         "`first` is empty; omit it or list the acceptable first files"
@@ -1160,7 +1195,16 @@ fn check_lookup(e: &LookupEntry, universe: Option<&TextUniverse>) -> anyhow::Res
         "query {:?} is not a bare identifier",
         e.query
     );
-    let count = e.def.line_count()?;
+    check_frozen_definition(&e.def, &e.query, universe)
+}
+
+/// Lookup and concept definitions use the same limits and pinned-source checks.
+fn check_frozen_definition<P: AsRef<str>>(
+    def: &LookupDef<P>,
+    name: &str,
+    universe: Option<&TextUniverse>,
+) -> anyhow::Result<()> {
+    let count = def.line_count()?;
     anyhow::ensure!(
         count <= LOOKUP_MAX_LINES,
         "definition slice has {count} lines (limit {LOOKUP_MAX_LINES})"
@@ -1168,16 +1212,16 @@ fn check_lookup(e: &LookupEntry, universe: Option<&TextUniverse>) -> anyhow::Res
     let Some(universe) = universe else {
         return Ok(());
     };
-    let bytes = e.def.source(universe)?.len();
+    let bytes = def.source(universe)?.len();
     anyhow::ensure!(
         bytes <= LOOKUP_MAX_BYTES,
         "definition slice has {bytes} bytes (limit {LOOKUP_MAX_BYTES})"
     );
     check_word_line(
         universe,
-        &LineQuery::whole_word(&e.query)?,
-        &e.def.path,
-        e.def.line,
+        &LineQuery::whole_word(name)?,
+        def.path.as_ref(),
+        def.line,
     )
 }
 

@@ -474,6 +474,74 @@ fn an_empty_or_blank_concept_first_is_a_violation() {
     }
 }
 
+fn concept_with_def(def: &str, first: &str) -> anyhow::Result<GoldenFile> {
+    parse_golden(&format!(
+        "{}[[concept]]\nid = \"skim-C1\"\nquery = \"build lock\"\nrelevant = \"lock\"\n{def}\n{first}\n",
+        header()
+    ))
+}
+
+#[test]
+fn a_concept_loads_a_frozen_definition_and_refuses_unknown_fields() {
+    let def =
+        r#"def = { name = "build_lock", path = "lib.rs", line = 2, first_line = 1, end_line = 3 }"#;
+    assert!(concept_with_def(def, "").is_ok());
+    assert!(concept_with_def("# No single right definition.", "").is_ok());
+    let typo = def.replace("end_line = 3", "end_line = 3, extra = 3");
+    assert!(concept_with_def(&typo, "").is_err());
+}
+
+#[test]
+fn concept_integrity_checks_the_frozen_definition_against_the_pin() {
+    let repo = FixtureRepo::new();
+    repo.write(
+        "lib.rs",
+        "#[inline]\nfn build_lock() {}\nfn build_lock_extra() {}\n",
+    );
+    repo.write("other.rs", "fn other() {}\n");
+    repo.commit_all("init");
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let ctx = IntegrityContext {
+        universe: Some(&text),
+        ..ctx(&[])
+    };
+    let def = |path, line, first, end| {
+        format!(
+            "def = {{ name = \"build_lock\", path = {path:?}, line = {line}, first_line = {first}, end_line = {end} }}"
+        )
+    };
+    let valid = def("lib.rs", 2, 1, 3);
+    assert!(check_integrity(&concept_with_def(&valid, "").unwrap(), &ctx).is_empty());
+    let first = r#"first = ["other.rs", "lib.rs"]"#;
+    assert!(check_integrity(&concept_with_def(&valid, first).unwrap(), &ctx).is_empty());
+    for (frozen, first, expected) in [
+        (
+            def("../lib.rs", 2, 1, 3),
+            "",
+            "not in the oracle's text universe",
+        ),
+        (def("lib.rs", 2, 0, 3), "", "need 1 <= first_line"),
+        (def("lib.rs", 2, 1, 4), "", "lib.rs has no line 4"),
+        (
+            def("lib.rs", 3, 1, 3),
+            "",
+            "does not contain \"build_lock\" as a whole word",
+        ),
+        (
+            def("lib.rs", 2, 1, 201),
+            "",
+            "definition slice has 201 lines",
+        ),
+        (valid, r#"first = ["other.rs"]"#, "must include def.path"),
+    ] {
+        let errors = check_integrity(&concept_with_def(&frozen, first).unwrap(), &ctx);
+        assert!(
+            message_of(&errors, "skim-C1").contains(expected),
+            "{errors:?}"
+        );
+    }
+}
+
 // --- [[clash]] schema rules --------------------------------------------------
 
 fn clash_violations(body: &str) -> Vec<IntegrityViolation> {

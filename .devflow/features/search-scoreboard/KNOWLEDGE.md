@@ -154,6 +154,9 @@ Zod's `zod-D02` freezes three definitions for a block-local name and grades the 
 | role oracle, cost counters | `roles.precision.<lang>`, `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET (no value until the output states the data; an absent row fails nothing and is not blessed) |
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
+- **Concept definition** (`golden.rs`): An optional `def` holds `name`, `path`, `line`, `first_line` and `end_line`.
+  Freeze it from the pinned source. The lookup rules for the text universe, range, caps and whole name also apply.
+  If `first` exists, it must include `def.path`. If no single definition is right, omit `def` and add a TOML comment.
 - **Lookup data** (`golden.rs`): each `[[lookup]]` has `id`, `query`, `def {path, line, first_line, end_line}` and
   `origin` (`seed`, `curated` or `generated`). The curated entries use names with one definition.
   Freeze the definition range by hand at the pin. The path is relative to the repository. Line numbers start at 1;
