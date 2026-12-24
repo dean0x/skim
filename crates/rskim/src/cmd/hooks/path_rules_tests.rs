@@ -127,10 +127,9 @@ fn each_way_to_name_a_file_matches() {
             "ls && head private.txt",
             "head private.txt | cat",
             "git diff HEAD -- private.txt",
-            "grep x --file=private.txt public.txt",
-            "grep -fprivate.txt public.txt",
-            "grep -f private.txt public.txt",
-            "rg x -g private.txt",
+            "wc -l --files0-from=private.txt",
+            "head -fprivate.txt public.txt",
+            "find . -newer private.txt",
             "find . -path ./private.txt",
             "cd src && head ../private.txt",
             "cd src; cd ..; head private.txt",
@@ -150,16 +149,16 @@ fn a_folder_rule_matches_the_folder_and_its_files() {
             true,
             &[
                 "ls closed",
-                "grep -rn x closed/",
+                "wc -l closed/",
                 "head closed/key.json",
                 "head closed/absent.json",
                 "head closed/*.json",
                 "find . -path \"./closed/*\"",
                 "cd closed && ls",
-                "cd closed && rg x",
+                "cd closed && find",
             ],
         );
-        tree.assert_all(rule, false, &["ls", "ls src", "rg x", "grep -rn x ."]);
+        tree.assert_all(rule, false, &["ls", "ls src", "find", "ls -la ."]);
     }
 }
 
@@ -168,21 +167,19 @@ fn a_folder_rule_matches_the_folder_and_its_files() {
 fn a_rule_for_the_current_folder_matches_a_command_without_a_path() {
     let tree = Tree::new();
     let rule = format!("Read(/{}/**)", tree.path("project").display());
-    tree.assert_all(&rule, true, &["ls", "ls -la", "rg x", "find", "grep -r x"]);
+    tree.assert_all(&rule, true, &["ls", "ls -la", "find"]);
 }
 
-/// A search pattern or a glob without a folder names no denied path.
+/// A glob without a folder and a search that stays as typed name no denied path.
 #[test]
-fn a_search_pattern_and_a_glob_are_not_paths() {
+fn a_glob_and_a_typed_search_are_not_paths() {
     let tree = Tree::new();
     tree.assert_all(
         "Read(private.*)",
         false,
         &[
-            "grep private.txt public.txt",
-            "grep -rn \"private.*x\" src",
-            "grep -n \"end$\" public.txt",
-            "rg -n private.txt src",
+            "grep x private.txt",
+            "rg x private.txt",
             "wc -l pub*.txt",
             "find . -name \"*.txt\"",
         ],
@@ -216,7 +213,6 @@ fn a_path_that_only_the_shell_knows_matches() {
             "ls ~",
             "grep -rn cd src",
             "git diff HEAD@{1}",
-            "grep -rn x --include=*.{ts,js} src",
         ],
     );
 }

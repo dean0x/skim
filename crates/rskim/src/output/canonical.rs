@@ -133,6 +133,14 @@ impl TestResult {
         }
     }
 
+    /// Show `lines` below the summary.
+    pub(crate) fn with_lines(mut self, lines: &str) -> Self {
+        if !lines.is_empty() {
+            self.rendered = format!("{}\n{lines}", self.rendered);
+        }
+        self
+    }
+
     /// Recompute rendered field if empty (e.g., after deserialization)
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {
@@ -733,6 +741,11 @@ impl LintResult {
         result.list = Some((text.to_string(), true));
         result.no_files = true;
         result.complete_if(true)
+    }
+
+    /// Whether the run checked no file.
+    pub(crate) fn checked_no_files(&self) -> bool {
+        self.no_files
     }
 
     /// Whether the parser proved that the report has no finding.

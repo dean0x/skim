@@ -1,0 +1,9 @@
+{"Time":"2026-12-24T17:27:49.808076+02:00","Action":"start","Package":"example.com/shop/ledger"}
+{"Time":"2026-12-24T17:27:49.935333+02:00","Action":"run","Package":"example.com/shop/ledger","Test":"TestAdd"}
+{"Time":"2026-12-24T17:27:49.935411+02:00","Action":"output","Package":"example.com/shop/ledger","Test":"TestAdd","Output":"=== RUN   TestAdd\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.935458+02:00","Action":"output","Package":"example.com/shop/ledger","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.935471+02:00","Action":"pass","Package":"example.com/shop/ledger","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.935485+02:00","Action":"output","Package":"example.com/shop/ledger","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.936521+02:00","Action":"output","Package":"example.com/shop/ledger","Output":"coverage: 25.0% of statements\n"}
+{"Time":"2026-12-24T17:27:49.937027+02:00","Action":"output","Package":"example.com/shop/ledger","Output":"ok  \texample.com/shop/ledger\t0.129s\n"}
+{"Time":"2026-12-24T17:27:49.937064+02:00","Action":"pass","Package":"example.com/shop/ledger","Elapsed":0.129}

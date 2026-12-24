@@ -717,8 +717,7 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
                 faults.push(format!("{case}: shows {cause:?} {count} times"));
             }
         }
-        // Skim adds a line end to the text of a tool.
-        if stdout != format!("{out}\n") || stderr != err {
+        if stdout != out || stderr != err {
             let start: String = shown.chars().take(120).collect();
             faults.push(format!("{case}: not the text of vitest: {start:?}"));
         }
@@ -1711,18 +1710,37 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         "{passed}=== RUN   TestDiv\n    div_test.go:10: expected 0, got 1\n\
          --- FAIL: TestDiv (0.00s)\nFAIL\nFAIL\texample.com/a\t0.105s\nFAIL\n"
     );
-    let vitest_fail = File("test/vitest_fail.json").read();
+    // The text of a short run of pytest or swift is smaller than its summary.
+    let passed: String = (0..60)
+        .map(|i| format!("tests/test_{i}.py ..  [ 90%]\n"))
+        .collect();
+    let pytest = File("test/pytest_fail.txt").read().replace(
+        "collected 3 items\n\n",
+        &format!("collected 3 items\n\n{passed}"),
+    );
+    let passed: String = (0..60)
+        .map(|i| format!("Test Case '-[MyTests.MyTests test{i}]' passed (0.001 seconds).\n"))
+        .collect();
+    let started = "Test Case '-[MyTests.MyTests testExample]' started.\n";
+    let swift = File("test/swift_fail.txt")
+        .read()
+        .replace(started, &format!("{passed}{started}"))
+        .replace("Executed 2 tests", "Executed 62 tests");
+    let restored = "  Restored /path/to/MyProject.Tests.csproj (in 90 ms).\n".repeat(60);
+    let dotnet = File("test/dotnet_fail.txt").read();
+    let dotnet = format!("{restored}Results File: result.trx\n{dotnet}");
+    // The result file that only the text of dotnet names.
+    let result_file = "cat >result.trx <<'END'\n<TestRun><Results><UnitTestResult \
+         testName=\"MyProject.Tests.CalculatorTests.Add_TwoPositiveNumbers_ReturnsSum\" \
+         outcome=\"Failed\"><Output><ErrorInfo><Message>Assert.AreEqual failed.</Message>\
+         </ErrorInfo></Output></UnitTestResult></Results><ResultSummary>\
+         <Counters total=\"5\" passed=\"4\" failed=\"1\" /></ResultSummary></TestRun>\nEND";
     let cases: &[(&[&str], String, i32)] = &[
         (&["cargo", "test"], File("test/cargo_fail.json").read(), 101),
+        (&["dotnet", "test"], dotnet, 1),
         (&["go", "test", "-v", "./..."], go, 1),
-        (&["pytest"], File("test/pytest_fail.txt").read(), 1),
-        // The user asks for the JSON, and vitest 4 prints it.
-        (
-            &["vitest", "run", "--reporter=json"],
-            vitest_fail.clone(),
-            1,
-        ),
-        (&["jest"], vitest_fail, 1),
+        (&["pytest"], pytest, 1),
+        (&["jest"], File("test/vitest_fail.json").read(), 1),
         (
             &["playwright", "test"],
             File("test/playwright_fail.json").read(),
@@ -1733,8 +1751,7 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
             File("test/cypress_fail.json").read(),
             1,
         ),
-        (&["dotnet", "test"], File("test/dotnet_fail.txt").read(), 1),
-        (&["swift", "test"], File("test/swift_fail.txt").read(), 1),
+        (&["swift", "test"], swift, 1),
         (&["cargo", "build"], File(CARGO_MIXED).read(), 101),
         (&["cargo", "check"], File(CARGO_MIXED).read(), 101),
         (&["cargo", "clippy"], File(CLIPPY_DENY).read(), 101),
@@ -1773,7 +1790,8 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
     ];
     let mut faults = Vec::new();
     for (argv, report, exit) in cases {
-        let (code, stdout, stderr) = run_fake(argv, report, WARNING, &format!("exit {exit}"));
+        let end = format!("{result_file}\nexit {exit}");
+        let (code, stdout, stderr) = run_fake(argv, report, WARNING, &end);
         assert_eq!(code, Some(*exit), "{argv:?}");
         let warnings = stderr.matches(WARNING).count();
         if !FAILURE.is_match(&stdout) || stdout.contains(WARNING) || warnings != 1 {
@@ -1975,9 +1993,10 @@ fn the_notice_about_a_signal_comes_once_and_before_the_output() {
         assert_eq!(output.status.code(), Some(1), "{argv:?}: {shown}");
         assert_eq!(shown.matches(notice).count(), 1, "{argv:?}: {shown}");
         assert_eq!(shown.contains(remedy), *has_remedy, "{argv:?}: {shown}");
-        // `SKIM_PASSTHROUGH=1` streams the text of these tools, so skim knows
-        // the end of the tool only after the text.
-        let streamed = ["eslint", "make"].contains(&argv[0]) && !passthrough.is_empty();
+        assert!(shown.contains("some text"), "{argv:?}: {shown}");
+        // `SKIM_PASSTHROUGH=1` streams the text of the tool, so skim knows the end
+        // of the tool only after the text.
+        let streamed = !passthrough.is_empty();
         let first = shown.find(notice) < shown.find("some text");
         assert_eq!(first, !streamed, "{argv:?}: {shown}");
     }

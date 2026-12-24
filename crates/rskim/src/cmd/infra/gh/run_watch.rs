@@ -111,8 +111,7 @@ const MAX_DURATION_TOKEN_LEN: usize = 16;
 /// - **Spawn mode** (`skim gh run watch <id>`): spawns `gh run watch
 ///   [args]` as a child process via [`run_streamed_spawned`].
 ///
-/// `--exit-status` flag is propagated to `gh` in spawn mode; non-zero
-/// workflow exit is forwarded as the process exit code.
+/// A command with `--exit-status` does not come here: `gh::run` starts it as typed.
 pub(super) fn run_watch(args: &[String], ctx: &crate::cmd::RunContext) -> anyhow::Result<ExitCode> {
     // architecture-14: `gh run watch` streams real-time status updates over an
     // extended period.  There is no well-defined JSON envelope for a streaming

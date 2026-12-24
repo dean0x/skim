@@ -551,6 +551,20 @@ mod tests {
     }
 
     #[test]
+    fn a_search_is_never_a_saving_and_does_not_hide_the_other_segments() {
+        for (command, status) in [
+            ("grep -rn x src", CommandStatus::RawByDesign),
+            ("rg x", CommandStatus::RawByDesign),
+            ("grep x a && rg y", CommandStatus::RawByDesign),
+            ("rg x | cat", CommandStatus::RawByDesign),
+            ("cargo test && grep x a", CommandStatus::Rewritable),
+            ("rg x | head", CommandStatus::Unhandled),
+        ] {
+            assert_eq!(label_command(command).status, status, "{command}");
+        }
+    }
+
+    #[test]
     fn served_by_skim_label_uses_only_known_names() {
         for (command, label) in [
             (

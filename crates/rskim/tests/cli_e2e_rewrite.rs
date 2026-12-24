@@ -70,7 +70,7 @@ fn cache_dir_for_current_test() -> std::path::PathBuf {
 /// rewrite `<tool> …` when nothing named `<tool>` can be spawned (#317,
 /// PF-038), so an assertion about a tool the host does not have becomes a
 /// function of what happens to be installed.  Measured in this file against a
-/// host missing 30 of the rule table's 64 programs: without
+/// host missing about half of the rule table's programs: without
 /// [`common::rewrite_stub_path`], 30 rewrite assertions here change verdict,
 /// and 13 more that assert a rewrite is DECLINED stop discriminating — they go
 /// on passing while the skip-flag or `require_flag` gate each was written to
@@ -1637,21 +1637,24 @@ fn test_rewrite_tree_bare() {
 }
 
 #[test]
-fn test_rewrite_grep_r() {
+fn test_rewrite_ls_recursive() {
     skim_cmd()
-        .args(["rewrite", "grep", "-r", "TODO", "src/"])
+        .args(["rewrite", "ls", "-R", "src/"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim grep -r TODO src/"));
+        .stdout(predicate::str::contains("skim ls -R src/"));
 }
 
 #[test]
-fn test_rewrite_rg_pattern() {
-    skim_cmd()
-        .args(["rewrite", "rg", "pattern"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim rg"));
+fn test_rewrite_grep_and_rg_stay_as_typed() {
+    for command in [&["grep", "-r", "TODO", "src/"][..], &["rg", "pattern"]] {
+        skim_cmd()
+            .arg("rewrite")
+            .args(command)
+            .assert()
+            .code(1)
+            .stdout("");
+    }
 }
 
 #[test]
@@ -1664,10 +1667,10 @@ fn test_rewrite_find_exec_skipped() {
 }
 
 #[test]
-fn test_rewrite_rg_json_skipped() {
-    // --json is in skip_if_flag_prefix for rg: no match = exit 1
+fn test_rewrite_tree_json_skipped() {
+    // --json is in skip_if_flag_prefix for tree: no match = exit 1
     skim_cmd()
-        .args(["rewrite", "rg", "--json", "pattern"])
+        .args(["rewrite", "tree", "--json"])
         .assert()
         .failure();
 }
@@ -1918,6 +1921,44 @@ fn test_rewrite_gh_run_view_log_failed_skipped() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"match\":false"));
+}
+
+/// The exit code is the answer of `--exit-status`, so these commands run as typed, also in
+/// a compound command.
+#[test]
+fn test_gh_with_exit_status_stays_as_typed() {
+    let hook = |command: &str| {
+        let output = run_hook_with_input(&hook_input_with_mode(command, None));
+        assert!(output.status.success(), "{command}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let changed = |command: &str| {
+        let answer: serde_json::Value = serde_json::from_str(&hook(command)).unwrap();
+        answer["hookSpecificOutput"]["updatedInput"]["command"].clone()
+    };
+    for command in [
+        "gh run view 451 --exit-status",
+        "gh run view --exit-status 451",
+        "gh run view 451 --exit-status=true",
+        "gh run watch 451 --exit-status",
+        "gh run watch --exit-status=true 451",
+    ] {
+        skim_cmd()
+            .arg("rewrite")
+            .args(command.split(' '))
+            .assert()
+            .code(1)
+            .stdout("");
+        assert_eq!(hook(command), "", "{command}");
+        let last = format!("cd app && {command} && echo passed");
+        assert_eq!(hook(&last), "", "{last}");
+        assert_eq!(
+            changed(&format!("cargo test && {command}")),
+            format!("skim cargo test && {command}")
+        );
+    }
+    let argument = "gh run view 451 -- --exit-status";
+    assert_eq!(changed(argument), format!("skim {argument}"));
 }
 
 // ============================================================================
@@ -3709,15 +3750,15 @@ fn cli_rewrite_interior_newline_passes_through() {
 fn cli_rewrite_trailing_newline_still_rewrites() {
     // Trailing newline only — command_needs_passthrough trims it, so no bail.
     // collect_input_tokens then splits on whitespace (stripping the \n), and
-    // the rule prefix=["grep","-rn"] with rewrite_to=["skim","grep","-rn"]
-    // yields the full `skim grep -rn x dir` form.
-    let cmd_with_trailing_newline = "grep -rn x dir\n";
+    // the rule prefix=["ls","-la"] with rewrite_to=["skim","ls","-la"]
+    // yields the full `skim ls -la dir` form.
+    let cmd_with_trailing_newline = "ls -la dir\n";
 
     skim_cmd()
         .args(["rewrite", cmd_with_trailing_newline])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim grep -rn x dir"));
+        .stdout(predicate::str::contains("skim ls -la dir"));
 }
 
 /// AC-C3 regression: normal multi-word positional args (no newline) still rewrite.
@@ -3727,10 +3768,10 @@ fn cli_rewrite_trailing_newline_still_rewrites() {
 #[test]
 fn cli_rewrite_no_newline_still_rewrites() {
     skim_cmd()
-        .args(["rewrite", "grep", "-rn", "x", "dir"])
+        .args(["rewrite", "ls", "-la", "dir"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim grep -rn x dir"));
+        .stdout(predicate::str::contains("skim ls -la dir"));
 }
 
 // ============================================================================
