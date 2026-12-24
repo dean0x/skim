@@ -18,11 +18,13 @@ use std::time::Instant;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, OutputFormat, emit_hidden_warnings_if_due, emit_signal_notice_if_due,
-    is_npm_header, passthrough_raw, raw_unless_failure_is_shown,
+    ExitSource, OutputFormat, SavingsDecision, StdoutStatus, adds_json_format,
+    emit_raw_passthrough_exact, emit_signal_notice_if_due, hidden_warnings_notice, is_npm_header,
+    passthrough_raw, pipe_closed_exit, raw_unless_failure_is_shown, savings_decision,
+    write_line_to_stderr, write_line_to_stdout, write_to_stderr, write_to_stdout,
 };
-use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::{ParseResult, compressed_output_hint};
 use crate::runner::{CommandOutput, CommandRunner};
 
 use super::report_file::{ReportFile, ReportToFile};
@@ -90,12 +92,12 @@ pub(super) struct TestRunnerConfig<'a> {
 ///    `report_to_file`, read the report from its file.
 /// 4. Parse — use the result of the report file, else call `parse_fn` on the raw
 ///    output string.
-/// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
-///    call [`emit_failure_context`] when failures are present, except for JSON
-///    that only skim asked for and that the summary replaces. A report in a file
-///    never shows, and no line about that file. The stderr of a failed process
-///    goes to stderr, after the body. For a process that passed, one line before
-///    the summary counts the warnings of its stderr.
+/// 5. Emit — print the [`View`] if it is smaller than the text of the tool, else that
+///    text. The view of a failed run has the hint, the summary and the failure
+///    context, but no JSON that only skim asked for and that the summary replaces. The
+///    view of a run that passed counts the warnings of its stderr in one line. A
+///    report in a file never shows, and no line about that file. The stderr of a
+///    failed process goes to stderr, after the body.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -138,7 +140,7 @@ where
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
-    let mut skim_added_a_flag = false;
+    let mut json_added = false;
     let mut report = None;
     let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
         (text, String::new(), ExitSource::Stdin)
@@ -146,7 +148,7 @@ where
         let mut prepared = (arg_prep.normal)(args);
         let report_file = config.report_to_file.and_then(ReportFile::create);
         prepared.extend(report_file.iter().flat_map(ReportFile::flags));
-        skim_added_a_flag = prepared.len() > (arg_prep.passthrough)(args).len();
+        json_added = adds_json_format(args, &prepared);
         let prepared: Vec<&str> = prepared.iter().map(String::as_str).collect();
         let mut output = spawn_runner(config, &prepared, config.env_overrides)?;
         if let Some(file) = report_file {
@@ -154,6 +156,8 @@ where
             output.stdout = read.stdout;
             report = read.report;
         }
+        // A report in a file is not a part of the text.
+        json_added &= report.is_none();
         let source = ExitSource::Process(output.exit_code);
         (text_to_parse(&output), output.stderr, source)
     };
@@ -169,94 +173,54 @@ where
     };
     let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
     let code = exit_source.code(failed);
-    let result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
+    let mut result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
 
-    // Track the effective analytics tier; may be overridden to "passthrough"
-    // if the net-savings guard fires on the Full/Degraded arm.
-    let mut effective_tier = result.tier_name();
-
-    match &result {
-        ParseResult::Full(test_result) | ParseResult::Degraded(test_result, _) => {
-            let _ = result.emit_markers(&mut io::stderr().lock());
-
-            // The hint goes before the summary and the failure context, so a
-            // harness that shows only the start of a large output still shows it.
-            if failed {
-                emit_failure_hint(code.into());
-            }
-
-            // Net-savings guard (Cluster C / #317):
-            // "raw" baseline = raw_output (stdout+stderr, ANSI-stripped). The stderr
-            // of a failed run follows both views, so it is in neither side.
-            // Exempt: already-passthrough tier (handled in the arm below).
-            // Preserve emit_failure_context — it writes to stdout AFTER the
-            // main result, and reads from raw_output (not the compressed string),
-            // so it is unaffected by whether we emit compressed or raw here.
-            let compressed_str = test_result.to_string();
-            let decision = crate::cmd::execution::savings_decision(&raw_output, &compressed_str);
-            match decision {
-                crate::cmd::execution::SavingsDecision::Keep => {
-                    if !failed {
-                        emit_hidden_warnings_if_due(
-                            config.program,
-                            OutputFormat::Text,
-                            &crate::output::strip_ansi_cow(&stderr),
-                            &compressed_str,
-                        );
-                    }
-                    if crate::cmd::execution::write_line_to_stdout(&compressed_str)?
-                        == crate::cmd::execution::StdoutStatus::PipeClosed
-                    {
-                        return Ok(crate::cmd::execution::pipe_closed_exit());
-                    }
+    let view = match &result {
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
+            // Only skim asked for this JSON, so its size does not count, and it shows only
+            // if the summary does not have all of it.
+            let json_of_skim = json_added && result.is_full();
+            let notice = if failed {
+                Some(compressed_output_hint(code.into()))
+            } else {
+                let stderr = crate::output::strip_ansi_cow(&stderr);
+                hidden_warnings_notice(
+                    config.program,
+                    OutputFormat::Text,
+                    &stderr,
+                    result.content(),
+                )
+            };
+            let context = if failed && !(json_of_skim && summary.replaces_reports) {
+                failure_context_body(&raw_output)
+            } else {
+                None
+            };
+            let view = View::new(result.content(), notice, context.as_deref());
+            let shows = match exit_source {
+                // Piped text has no plain command, so only the summary counts.
+                ExitSource::Stdin => {
+                    savings_decision(&raw_output, result.content()) == SavingsDecision::Keep
                 }
-                crate::cmd::execution::SavingsDecision::Passthrough => {
-                    // Emit raw verbatim; drop the compressed summary.
-                    // Record analytics under "passthrough" so the hint stays silent.
-                    let (tier, status) = crate::cmd::execution::emit_raw_passthrough(&raw_output)?;
-                    if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-                        return Ok(crate::cmd::execution::pipe_closed_exit());
-                    }
-                    effective_tier = tier;
-                }
-            }
-
-            // The user did not ask for the JSON, and the summary has its failures.
-            let only_json = skim_added_a_flag && test_result.replaces_reports;
-            if failed
-                && !only_json
-                && emit_failure_context(&raw_output)?
-                    == crate::cmd::execution::StdoutStatus::PipeClosed
-            {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
+                ExitSource::Process(_) => json_of_skim || view.is_smaller_than(&raw_output),
+            };
+            shows.then_some(view)
         }
-        ParseResult::Passthrough(raw) => {
-            if !raw.is_empty()
-                && crate::cmd::execution::write_line_to_stdout(raw)?
-                    == crate::cmd::execution::StdoutStatus::PipeClosed
-            {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
-            let _ = result.emit_markers(&mut io::stderr().lock());
-        }
-        ParseResult::RawPassthrough => {
-            // RawPassthrough: payload-less passthrough — serve raw_output byte-faithfully.
-            // Shared plumbing, behavior-preserving: mirrors execution.rs text-mode arm.
-            // effective_tier is already "passthrough" from result.tier_name() above.
-            let _ = result.emit_markers(&mut io::stderr().lock());
-            let (_, status) = crate::cmd::execution::emit_raw_passthrough(&raw_output)?;
-            if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
-        }
+        ParseResult::Passthrough(_) | ParseResult::RawPassthrough => None,
+    };
+    if view.is_none() {
+        result = ParseResult::Passthrough(raw_output.clone());
     }
 
-    if failed
-        && crate::cmd::execution::write_to_stderr(&stderr)?
-            == crate::cmd::execution::StdoutStatus::PipeClosed
+    let _ = result.emit_markers(&mut io::stderr().lock());
+    let status = match &view {
+        Some(view) => view.write()?,
+        None => emit_raw_passthrough_exact(&raw_output)?.1,
+    };
+    if status == StdoutStatus::PipeClosed
+        || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
     {
-        return Ok(crate::cmd::execution::pipe_closed_exit());
+        return Ok(pipe_closed_exit());
     }
 
     if show_stats {
@@ -265,7 +229,7 @@ where
     }
 
     crate::analytics::try_record_command(
-        rec.with_tier(effective_tier),
+        rec.with_tier(result.tier_name()),
         raw_output,
         result.content().to_string(),
         crate::cmd::format_analytics_label("test", config.program, &args.join(" ")),
@@ -475,10 +439,8 @@ pub(super) fn run_passthrough(
     run_cmd: impl FnOnce(&[&str]) -> anyhow::Result<CommandOutput>,
 ) -> anyhow::Result<ExitCode> {
     if let Some(raw) = piped {
-        if crate::cmd::execution::write_to_stdout(&raw)?
-            == crate::cmd::execution::StdoutStatus::PipeClosed
-        {
-            return Ok(crate::cmd::execution::pipe_closed_exit());
+        if write_to_stdout(&raw)? == StdoutStatus::PipeClosed {
+            return Ok(pipe_closed_exit());
         }
         return Ok(ExitCode::FAILURE);
     }
@@ -649,47 +611,41 @@ pub(super) fn context_shows_the_rest(
     })
 }
 
-/// Write the compressed-output hint of a failed test run to stderr.
-///
-/// Call it BEFORE the summary and the failure context: an agent harness can
-/// join stdout and stderr in write order and show only the start of a large
-/// output, so a hint written after them can be hidden. The caller pairs it
-/// with [`emit_failure_context`] under the same failure condition.
-///
-/// `exit_code` is the actual process exit code (e.g. `1` for test failures,
-/// `2` for compilation errors in `go test`), so the caller knows the precise
-/// exit status to reproduce.
-pub(super) fn emit_failure_hint(exit_code: i32) {
-    // ADR-011 class 1. A closed stderr is no reason to fail the command.
-    let _ = crate::cmd::execution::write_line_to_stderr(&crate::output::compressed_output_hint(
-        exit_code,
-    ));
+/// What the reader gets of a run with a summary.
+pub(super) struct View {
+    /// The line about what the view hides. For a failed run that is the hint.
+    notice: Option<String>,
+    /// The summary, and the failure context below it.
+    body: String,
 }
 
-/// Append raw failure context to stdout.
-///
-/// Called by test-runner handlers (vitest, go, …) when `summary.fail > 0` so
-/// the agent can read the actual error messages without re-running with
-/// `SKIM_PASSTHROUGH=1`. The caller wrote the hint first
-/// ([`emit_failure_hint`]).
-///
-/// # Parameters
-/// - `raw_output`: the full raw output string from the test runner.
-pub(super) fn emit_failure_context(
-    raw_output: &str,
-) -> anyhow::Result<crate::cmd::execution::StdoutStatus> {
-    if let Some(body) = failure_context_body(raw_output) {
-        // Tool output (a slice of the runner's own bytes), so it takes the
-        // panic-free sink: `println!` here exits 101 when the reader is gone.
-        if crate::cmd::execution::write_line_to_stdout("\n--- failure context ---")?
-            == crate::cmd::execution::StdoutStatus::PipeClosed
-            || crate::cmd::execution::write_line_to_stdout(&body)?
-                == crate::cmd::execution::StdoutStatus::PipeClosed
-        {
-            return Ok(crate::cmd::execution::StdoutStatus::PipeClosed);
-        }
+impl View {
+    pub(super) fn new(summary: &str, notice: Option<String>, context: Option<&str>) -> Self {
+        let body = match context {
+            Some(context) => format!("{summary}\n\n--- failure context ---\n{context}"),
+            None => summary.to_string(),
+        };
+        Self { notice, body }
     }
-    Ok(crate::cmd::execution::StdoutStatus::Written)
+
+    /// Whether the view is smaller than the text of the tool. Each line of the view
+    /// counts. The stderr of a failed run follows both, so it is in neither side.
+    pub(super) fn is_smaller_than(&self, raw: &str) -> bool {
+        let notice = self.notice.as_deref().unwrap_or_default();
+        let view = format!("{notice}\n{}", self.body);
+        savings_decision(raw, &view) == SavingsDecision::Keep
+    }
+
+    /// Write the notice to stderr BEFORE the body: an agent harness can join both
+    /// streams in write order and show only the start of a large output. The notice
+    /// tells about a loss, so it does not depend on the debug mode.
+    pub(super) fn write(&self) -> anyhow::Result<StdoutStatus> {
+        if let Some(notice) = &self.notice {
+            // A closed stderr is no reason to fail the command.
+            let _ = write_line_to_stderr(notice);
+        }
+        write_line_to_stdout(&self.body)
+    }
 }
 
 /// Return the last `n` lines of `text` as a `&str` slice.

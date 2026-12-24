@@ -608,7 +608,7 @@ fn a_failed_vitest_run_shows_the_plain_text() {
 
     let plain = tools.plain(&["vitest", "run"]);
     assert_eq!((run.code, plain.code), (Some(1), Some(1)));
-    assert_eq!(run.stdout, format!("{}\n", plain.stdout));
+    assert_eq!(run.stdout, plain.stdout);
     assert_eq!(run.stderr, plain.stderr);
 }
 
@@ -638,8 +638,10 @@ fn a_json_report_that_the_caller_asked_for_stays() {
     let run = tools.skim(&["vitest", "run", "--reporter=json"]);
 
     assert_eq!(run.code, Some(1));
-    assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
-    assert!(run.stdout.contains(VITEST_FAIL.trim()), "{}", run.stdout);
+    assert_eq!(
+        (run.stdout.as_str(), run.stderr.as_str()),
+        (VITEST_FAIL, "")
+    );
 }
 
 #[test]
@@ -997,6 +999,157 @@ fn a_long_failure_report_gets_a_summary_and_one_hint() {
         format!("[skim] compressed output (exit 1). SKIM_PASSTHROUGH=1 for full output.\n{error}")
     );
     assert_not_longer(&run, &tools.plain(&["rustfmt", "--check", "a.rs"]));
+}
+
+// ============================================================================
+// Failed test runs: the size of the whole view
+// ============================================================================
+
+/// A failed run that prints `extra` more lines about tests that passed.
+struct FailedRun {
+    argv: &'static [&'static str],
+    /// The machine format that skim asks for, if any.
+    machine: fn(usize) -> Option<String>,
+    plain: fn(usize) -> String,
+    /// The first numbers of extra lines that give the text of the tool and the summary.
+    extra: std::ops::Range<usize>,
+}
+
+fn swift_text(extra: usize) -> String {
+    let passed: String = (0..extra)
+        .map(|i| format!("Test Case '-[L.T t{i}]' passed (0.001 seconds).\n"))
+        .collect();
+    format!(
+        "Test Suite 'All tests' started at 2026-01-01 00:00:00.000\n{passed}\
+         Test Case '-[L.T bad]' started.\n\
+         /w/T.swift:15: error: -[L.T bad] : XCTAssertEqual failed: (\"1\") is not equal to (\"2\")\n\
+         Test Case '-[L.T bad]' failed (0.003 seconds).\n\
+         Test Suite 'All tests' failed at 2026-01-01 00:00:00.008.\n\
+         \t Executed {} tests, with 1 failure (1 unexpected) in 0.004 (0.008) seconds\n",
+        extra + 1
+    )
+}
+
+fn pytest_text(extra: usize) -> String {
+    let passed: String = (0..extra)
+        .map(|i| format!("t.py::test_good_{i} PASSED [ 50%]\n"))
+        .collect();
+    format!(
+        "{passed}t.py::test_bad FAILED [100%]\n\
+         === FAILURES ===\n___ test_bad ___\nt.py:5: in test_bad\n    assert 1 == 2\n\
+         E   assert 1 == 2\n=== short test summary info ===\n\
+         FAILED t.py::test_bad - assert 1 == 2\n1 failed, {extra} passed in 0.01s\n"
+    )
+}
+
+/// The packages that passed, and a package with a failed test and a line that no test
+/// explains.
+fn go_run(extra: usize) -> (String, String) {
+    let (mut events, mut text) = (String::new(), String::new());
+    for i in 0..extra {
+        let ok = format!("ok  \tex.com/a{i}\t0.1s\n");
+        events += &format!(
+            "{{\"Action\":\"output\",\"Package\":\"ex.com/a{i}\",\"Output\":{ok:?}}}\n\
+             {{\"Action\":\"pass\",\"Package\":\"ex.com/a{i}\"}}\n"
+        );
+        text += &ok;
+    }
+    let lines = [
+        (true, "--- FAIL: TestBad (0.00s)\n"),
+        (true, "    b_test.go:7: no\n"),
+        (false, "a line of the test program\n"),
+        (false, "FAIL\n"),
+        (false, "FAIL\tex.com/b\t0.2s\n"),
+    ];
+    for (of_test, line) in lines {
+        let test = if of_test { "\"Test\":\"TestBad\"," } else { "" };
+        events += &format!(
+            "{{\"Action\":\"output\",\"Package\":\"ex.com/b\",{test}\"Output\":{line:?}}}\n"
+        );
+        text += line;
+    }
+    events += "{\"Action\":\"fail\",\"Package\":\"ex.com/b\",\"Test\":\"TestBad\"}\n\
+               {\"Action\":\"fail\",\"Package\":\"ex.com/b\"}\n";
+    (events, text + "FAIL\n")
+}
+
+const FAILED_RUNS: [FailedRun; 3] = [
+    FailedRun {
+        argv: &["swift", "test"],
+        machine: |_| None,
+        plain: swift_text,
+        extra: 40..60,
+    },
+    FailedRun {
+        argv: &["pytest", "t.py"],
+        machine: |_| None,
+        plain: pytest_text,
+        extra: 0..12,
+    },
+    FailedRun {
+        argv: &["go", "test", "./..."],
+        machine: |extra| Some(go_run(extra).0),
+        plain: |extra| go_run(extra).1,
+        extra: 0..20,
+    },
+];
+
+/// Each line that skim prints counts: the hint, the summary and the failure context. If
+/// they are longer than the text of the tool, only that text shows.
+#[test]
+fn a_failed_test_run_is_not_longer_than_the_plain_command() {
+    const NOTE: &str = "a line of the tool\n";
+    let hint = format!("[skim] compressed output (exit 1). {HINT}{NOTE}");
+    for run in FAILED_RUNS {
+        let mut views = (0, 0);
+        for extra in run.extra {
+            let plain = (run.plain)(extra);
+            let machine = (run.machine)(extra).unwrap_or_else(|| plain.clone());
+            let tools = Tools::new();
+            tools.stub(run.argv[0], "-json", (&machine, NOTE), (&plain, NOTE), 1);
+
+            let skim = tools.skim(run.argv);
+
+            let at = format!("{:?} with {extra} lines", run.argv);
+            assert_eq!(skim.code, Some(1), "{at}");
+            assert!(
+                skim.bytes() <= plain.len() + NOTE.len(),
+                "{at}: skim printed {} bytes, the plain command {}",
+                skim.bytes(),
+                plain.len() + NOTE.len()
+            );
+            if skim.stdout.starts_with("pass: ") {
+                views.0 += 1;
+                assert_eq!(skim.stderr, hint, "{at}");
+            } else {
+                views.1 += 1;
+                assert_eq!(skim.stderr, NOTE, "{at}");
+                // The events of go do not have its last line.
+                let without_last_line = plain.strip_suffix("FAIL\n");
+                let is_own_text =
+                    [Some(plain.as_str()), without_last_line].contains(&Some(skim.stdout.as_str()));
+                assert!(is_own_text, "{at}: {}", skim.stdout);
+            }
+        }
+        assert!(views.0 > 0 && views.1 > 0, "{:?}: {views:?}", run.argv);
+    }
+}
+
+/// The reader gets the text of the tool one time, and skim records no saving.
+#[test]
+fn a_short_failed_test_run_shows_the_text_of_the_tool_once() {
+    for (argv, text) in [
+        (["swift", "test"], swift_text(1)),
+        (["dotnet", "test"], read("../cmd/test/dotnet_fail.txt")),
+    ] {
+        let tools = Tools::new();
+        let error = "a line of the tool\n";
+        tools.stub(argv[0], "*", (&text, error), (&text, error), 1);
+
+        let run = skim_records_no_saving(&tools, &argv);
+
+        assert_eq!(outcome(&run), (text.as_str(), error, 1), "{argv:?}");
+    }
 }
 
 /// A test can write a warning on the stderr of vitest.

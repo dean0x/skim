@@ -59,9 +59,10 @@ pub(crate) enum SavingsDecision {
 ///
 /// [`crate::output::fidelity::decide`] prices only the two texts that it gets. A
 /// line on stderr that only the view has is a part of the view, so the caller puts
-/// it into `compressed`: `cmd/build`, `cmd/test/go.rs` and
-/// [`run_parsed_command_with_mode`] do that. The line about hidden warnings of the
-/// shared runner does not count, because the raw text gets that line too.
+/// it into `compressed`: `cmd/build`, the test runners (`View` in
+/// `cmd/test/shared.rs`) and [`run_parsed_command_with_mode`] do that. The line about
+/// hidden warnings of [`run_parsed_command_with_mode`] does not count, because the raw
+/// text gets that line too.
 ///
 /// TODO(#519 follow-on): the success line that this module writes for an empty
 /// stdout comes after the decision, so no size comparison holds it. It is only for
@@ -220,16 +221,16 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<(&'static str, Stdou
 ///
 /// # Why a second sink rather than flipping the shared guard
 ///
-/// [`emit_raw_passthrough`]'s `true` is load-bearing at four sites and must
-/// stay: `cmd/log.rs`, both `cmd/test/shared.rs` sinks, and
-/// `cmd/file/passthrough_stream.rs`, whose own `ensure_newline` mirrors the
+/// [`emit_raw_passthrough`]'s `true` is load-bearing and must stay:
+/// `cmd/file/passthrough_stream.rs` has an `ensure_newline` that mirrors the
 /// guard so the streamed and buffered paths agree for one command — parity that
 /// `t7b_missing_trailing_newline_is_added_exactly_once` pins. Flipping the
-/// shared helper would silently change all four.
+/// shared helper would silently change that, and `cmd/log.rs`.
 ///
 /// # What this sink is for
 ///
-/// The ADR-001 **`Passthrough`-verdict** arms, and only those. On that verdict
+/// The text of a test runner that gets no summary (`cmd/test`), and the ADR-001
+/// **`Passthrough`-verdict** arms. On that verdict
 /// the net-savings guard has already decided compression does not pay, so the
 /// bytes served are the wrapped tool's *own* stdout — and a newline the tool
 /// never emitted is a divergence from raw that no ADR-011 marker discloses.

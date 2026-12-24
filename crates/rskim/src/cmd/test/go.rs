@@ -12,16 +12,15 @@ use std::time::Duration;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, OutputFormat, SavingsDecision, StdoutStatus, emit_raw_passthrough,
-    emit_signal_notice_if_due, hidden_warnings_notice, pipe_closed_exit,
-    raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw, write_line_to_stderr,
-    write_line_to_stdout, write_to_stderr,
+    ExitSource, OutputFormat, StdoutStatus, emit_raw_passthrough_exact, emit_signal_notice_if_due,
+    hidden_warnings_notice, pipe_closed_exit, raw_unless_failure_is_shown, stream_passthrough_raw,
+    write_to_stderr,
 };
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
+use super::shared::{self, TestKind, View, piped_text_failed, try_read_stdin};
 
 /// What to do when the `go` binary is not found.
 const INSTALL_HINT: &str = "install Go from https://go.dev/dl/";
@@ -117,15 +116,15 @@ pub(crate) fn run(
     let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
 
     let code = exit_source.code(failed);
-    let context =
-        Some(rest).filter(|rest| failed && !result.is_passthrough() && !rest.trim().is_empty());
-    // The text of go holds these warnings. A summary has only counts.
-    let hidden_warnings = if failed || result.is_passthrough() {
-        None
+    let notice = if failed {
+        Some(crate::output::compressed_output_hint(code.into()))
     } else {
+        // The text of go holds these warnings. A summary has only counts.
         let stderr = crate::output::strip_ansi_cow(&stderr);
         hidden_warnings_notice("go", OutputFormat::Text, &stderr, result.content())
     };
+    let context = Some(rest.trim_end()).filter(|rest| failed && !rest.is_empty());
+    let view = View::new(result.content(), notice, context);
     // The text of plain `go test` does not name the skipped tests of a run that
     // passed, so there the summary with their count stays, also if it is longer.
     let only_summary_counts_skips =
@@ -133,41 +132,16 @@ pub(crate) fn run(
     if spawned
         && (events.is_some() || failed)
         && !only_summary_counts_skips
-        && !result.is_passthrough()
+        && !view.is_smaller_than(raw)
     {
-        let mut shown = result.content().to_string();
-        if failed {
-            shown.push_str(&crate::output::compressed_output_hint(code.into()));
-        }
-        shown.push_str(hidden_warnings.as_deref().unwrap_or_default());
-        shown.push_str(context.as_deref().unwrap_or_default());
-        if savings_decision(raw, &shown) == SavingsDecision::Passthrough {
-            result = ParseResult::Passthrough(raw.to_string());
-        }
+        result = ParseResult::Passthrough(raw.to_string());
     }
 
     let _ = result.emit_markers(&mut std::io::stderr().lock());
     let status = if result.is_passthrough() {
-        emit_raw_passthrough(raw)?.1
+        emit_raw_passthrough_exact(raw)?.1
     } else {
-        // The notices go before the summary and the failure context, so a
-        // harness that shows only the start of a large output still shows them.
-        if failed {
-            shared::emit_failure_hint(code.into());
-        }
-        if let Some(notice) = &hidden_warnings {
-            // A closed stderr is no reason to fail the command.
-            let _ = write_line_to_stderr(notice);
-        }
-        let shown = match &context {
-            Some(text) => format!(
-                "{}\n\n--- failure context ---\n{}",
-                result.content(),
-                text.trim_end()
-            ),
-            None => result.content().to_string(),
-        };
-        write_line_to_stdout(&shown)?
+        view.write()?
     };
     if status == StdoutStatus::PipeClosed
         || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)

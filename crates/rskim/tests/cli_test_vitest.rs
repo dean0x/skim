@@ -247,7 +247,6 @@ impl FakeVitest {
     /// The exit code, the stdout and the stderr of `skim <args>`.
     ///
     /// No run leaves a file in the project or in the folder for temporary files.
-    /// Skim adds a line end to the text of a tool.
     fn skim(&self, args: &[&str]) -> (Option<i32>, String, String) {
         let home = self.home.path();
         let mut cmd = common::skim_sandboxed_std(home, &common::skim_bin());
@@ -296,7 +295,7 @@ fn a_failed_run_shows_the_text_of_vitest_and_not_its_report() {
 
     let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!(run, (Some(1), format!("{text}\n"), "a note\n".to_string()));
+    assert_eq!(run, (Some(1), text, "a note\n".to_string()));
 }
 
 /// The text can be longer than a failure context, and a step after the report can
@@ -310,7 +309,7 @@ fn the_text_of_a_failed_run_shows_as_a_whole() {
 
     let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
 
-    let expected = format!("{lines}the teardown broke\n\n");
+    let expected = format!("{lines}the teardown broke\n");
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
     assert!(stdout == expected, "{} bytes", stdout.len());
 }
@@ -328,7 +327,7 @@ fn a_report_on_stdout_gives_the_summary_of_a_run_that_passes_only() {
 
         let stdout = match code {
             0 => PASS_SUMMARY.to_string(),
-            _ => format!("{text}{report}\n"),
+            _ => format!("{text}{report}"),
         };
         assert_eq!(run, (Some(code), stdout, String::new()));
     }
@@ -361,11 +360,7 @@ fn a_failed_run_without_a_readable_report_shows_its_own_text() {
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        let expected = (
-            Some(3),
-            format!("{text}\n"),
-            "a broken config\n".to_string(),
-        );
+        let expected = (Some(3), text.clone(), "a broken config\n".to_string());
         assert_eq!(run, expected, "{case}");
     }
 }
@@ -378,7 +373,7 @@ fn a_run_that_passes_without_a_readable_report_shows_its_own_text() {
 
     let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!(run, (Some(0), format!("{text}\n"), String::new()));
+    assert_eq!(run, (Some(0), text, String::new()));
 }
 
 /// vitest does not put an error outside the tests in the report.
@@ -392,7 +387,7 @@ fn a_failed_run_with_no_failure_in_the_report_is_not_a_pass() {
     let run = vitest.skim(&["vitest", "run"]);
 
     let stderr = "the coverage is too low\n".to_string();
-    assert_eq!(run, (Some(1), format!("{text}\n"), stderr));
+    assert_eq!(run, (Some(1), text, stderr));
 }
 
 /// The config of a project can send the report to another file (vitest 4 and 5).
@@ -407,7 +402,7 @@ fn the_line_about_another_report_file_stays() {
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        let expected = format!("{text}{line}\n\n");
+        let expected = format!("{text}{line}\n");
         assert_eq!(run, (Some(code), expected, String::new()));
     }
 }
@@ -420,7 +415,7 @@ fn a_vitest_that_a_signal_stops_leaves_no_folder() {
 
     let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!((code, stdout.as_str()), (Some(1), "RUN v5\n\n"));
+    assert_eq!((code, stdout.as_str()), (Some(1), "RUN v5\n"));
     let notice = "[skim] vitest killed by signal; output may be partial — \
                   SKIM_PASSTHROUGH=1 for full output\n";
     assert_eq!(stderr, notice);
@@ -442,7 +437,7 @@ fn a_reporter_or_an_output_file_of_the_user_runs_as_typed() {
 
         let (code, stdout, stderr) = vitest.skim(&[&["vitest", "run"], flags].concat());
 
-        let typed = format!("args: run {}\n\n", flags.join(" "));
+        let typed = format!("args: run {}\n", flags.join(" "));
         assert_eq!((code, stdout, stderr), (Some(1), typed, String::new()));
     }
 }

@@ -717,8 +717,7 @@ fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
                 faults.push(format!("{case}: shows {cause:?} {count} times"));
             }
         }
-        // Skim adds a line end to the text of a tool.
-        if stdout != format!("{out}\n") || stderr != err {
+        if stdout != out || stderr != err {
             let start: String = shown.chars().take(120).collect();
             faults.push(format!("{case}: not the text of vitest: {start:?}"));
         }
@@ -1711,18 +1710,27 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         "{passed}=== RUN   TestDiv\n    div_test.go:10: expected 0, got 1\n\
          --- FAIL: TestDiv (0.00s)\nFAIL\nFAIL\texample.com/a\t0.105s\nFAIL\n"
     );
-    let vitest_fail = File("test/vitest_fail.json").read();
+    // The text of a short run of pytest or swift is smaller than its summary.
+    let passed: String = (0..60)
+        .map(|i| format!("tests/test_{i}.py ..  [ 90%]\n"))
+        .collect();
+    let pytest = File("test/pytest_fail.txt").read().replace(
+        "collected 3 items\n\n",
+        &format!("collected 3 items\n\n{passed}"),
+    );
+    let passed: String = (0..60)
+        .map(|i| format!("Test Case '-[MyTests.MyTests test{i}]' passed (0.001 seconds).\n"))
+        .collect();
+    let started = "Test Case '-[MyTests.MyTests testExample]' started.\n";
+    let swift = File("test/swift_fail.txt")
+        .read()
+        .replace(started, &format!("{passed}{started}"))
+        .replace("Executed 2 tests", "Executed 62 tests");
     let cases: &[(&[&str], String, i32)] = &[
         (&["cargo", "test"], File("test/cargo_fail.json").read(), 101),
         (&["go", "test", "-v", "./..."], go, 1),
-        (&["pytest"], File("test/pytest_fail.txt").read(), 1),
-        // The user asks for the JSON, and vitest 4 prints it.
-        (
-            &["vitest", "run", "--reporter=json"],
-            vitest_fail.clone(),
-            1,
-        ),
-        (&["jest"], vitest_fail, 1),
+        (&["pytest"], pytest, 1),
+        (&["jest"], File("test/vitest_fail.json").read(), 1),
         (
             &["playwright", "test"],
             File("test/playwright_fail.json").read(),
@@ -1733,8 +1741,7 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
             File("test/cypress_fail.json").read(),
             1,
         ),
-        (&["dotnet", "test"], File("test/dotnet_fail.txt").read(), 1),
-        (&["swift", "test"], File("test/swift_fail.txt").read(), 1),
+        (&["swift", "test"], swift, 1),
         (&["cargo", "build"], File(CARGO_MIXED).read(), 101),
         (&["cargo", "check"], File(CARGO_MIXED).read(), 101),
         (&["cargo", "clippy"], File(CLIPPY_DENY).read(), 101),
