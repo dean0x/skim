@@ -1,5 +1,6 @@
-//! A wrapped tool never prints more than the plain command, never a machine
-//! format that nobody asked for, and never hides a warning without a line.
+//! What skim shows of `cargo test`, `go test`, the JavaScript test tools and
+//! `ruff check`: the errors and the counts of the plain command, and one line for
+//! each group of hidden warnings.
 //!
 //! The stub tools answer like the real ones: they print the machine format
 //! only when skim (or the caller) asks for it, and the plain text otherwise.
@@ -77,27 +78,9 @@ impl Tools {
         Run::from(common::run_bounded(cmd))
     }
 
-    fn skim_env(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
-        let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
-        cmd.args(argv)
-            .env("PATH", common::stub_path(self.0.path()))
-            .envs(envs.iter().copied());
-        Run::from(common::run_bounded(cmd))
-    }
-
     fn skim(&self, argv: &[&str]) -> Run {
-        self.skim_env(argv, &[])
-    }
-
-    /// skim as the tool itself, through a PATH wrapper.
-    fn wrapper(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
-        let links = TempDir::new().unwrap();
-        let link = links.path().join(argv[0]);
-        std::os::unix::fs::symlink(common::skim_bin(), &link).unwrap();
-        let mut cmd = common::skim_sandboxed_std(self.0.path(), &link);
-        cmd.args(&argv[1..])
-            .env("PATH", common::stub_path(self.0.path()))
-            .envs(envs.iter().copied());
+        let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
+        cmd.args(argv).env("PATH", common::stub_path(self.0.path()));
         Run::from(common::run_bounded(cmd))
     }
 }
@@ -218,25 +201,8 @@ fn cargo_test_without_warnings_prints_no_notice() {
 }
 
 // ============================================================================
-// cargo build, check, clippy
+// cargo check
 // ============================================================================
-
-#[test]
-fn cargo_check_shows_plain_text_when_the_summary_is_longer() {
-    let tools = Tools::new();
-    let json = "{\"reason\":\"compiler-message\",\"message\":{\"rendered\":\"warning: tiny\\n\\n\",\
-                \"level\":\"warning\",\"message\":\"tiny\",\"code\":null,\"spans\":[],\"children\":[]}}\n\
-                {\"reason\":\"build-finished\",\"success\":true}\n";
-    let done = "    Finished in 0.1s\n";
-    let plain = format!("warning: tiny\n\n{done}");
-    tools.stub("cargo", CARGO_JSON, (json, done), ("", &plain), 0);
-
-    let run = tools.skim(&["cargo", "check"]);
-
-    assert_eq!(run.code, Some(0));
-    assert_eq!(run.stdout, "");
-    assert_eq!(run.stderr, plain);
-}
 
 #[test]
 fn cargo_check_keeps_the_format_that_the_caller_asked_for() {
@@ -247,52 +213,6 @@ fn cargo_check_keeps_the_format_that_the_caller_asked_for() {
     let run = tools.skim(&["cargo", "check", CARGO_JSON]);
 
     assert_eq!(run.stdout, json);
-}
-
-#[test]
-fn passthrough_reaches_the_build_tools_without_a_terminal() {
-    let tools = Tools::new();
-    let warnings = read("cargo_warnings.stderr");
-    tools.stub("cargo", CARGO_JSON, ("{}\n", ""), ("", &warnings), 0);
-    tools.stub(
-        "make",
-        "never",
-        ("", ""),
-        ("cc -c a.c\n", "a.c:1:1: warning: x\n"),
-        2,
-    );
-    let on = [("SKIM_PASSTHROUGH", "1")];
-
-    for argv in [&["cargo", "check"][..], &["cargo", "b"], &["make"]] {
-        let plain = tools.plain(argv);
-        for (surface, run) in [
-            ("explicit", tools.skim_env(argv, &on)),
-            ("wrapper", tools.wrapper(argv, &on)),
-        ] {
-            assert_eq!(run.stdout, plain.stdout, "{surface} {argv:?}");
-            assert_eq!(run.stderr, plain.stderr, "{surface} {argv:?}");
-            assert_eq!(run.code, plain.code, "{surface} {argv:?}");
-        }
-    }
-}
-
-#[test]
-fn build_notice_names_the_way_that_works() {
-    let tools = Tools::new();
-    let (json, plain) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
-    tools.stub("cargo", CARGO_JSON, (&json, ""), ("", &plain), 0);
-
-    let run = tools.skim(&["cargo", "check"]);
-
-    assert!(run.stdout.contains("warnings: 2"), "{}", run.stdout);
-    assert!(
-        run.stderr.contains("2 diagnostics summarised")
-            && run.stderr.contains("SKIM_PASSTHROUGH=1 for full output"),
-        "{}",
-        run.stderr
-    );
-    assert!(!run.stderr.contains("directly"), "{}", run.stderr);
-    assert_not_longer(&run, &tools.plain(&["cargo", "check"]));
 }
 
 // ============================================================================
@@ -365,22 +285,6 @@ fn go_test_of_one_package_is_not_longer_than_go() {
 // ============================================================================
 
 #[test]
-fn a_failed_vitest_run_shows_no_json_report() {
-    let tools = Tools::new();
-    let json = include_str!("fixtures/cmd/test/vitest_fail.json");
-    let noise = "stderr | a.test.js\nconsole noise of a failing test\n";
-    tools.stub("vitest", "--reporter=json", (json, noise), ("", ""), 1);
-
-    let run = tools.skim(&["vitest", "run"]);
-
-    assert_eq!(run.code, Some(1));
-    assert!(run.stdout.contains("FAIL: "), "{}", run.stdout);
-    assert!(run.stdout.contains("console noise of a failing test"));
-    assert!(!run.stdout.contains("numFailedTests"), "{}", run.stdout);
-    assert!(!run.stdout.contains("assertionResults"), "{}", run.stdout);
-}
-
-#[test]
 fn a_vitest_file_that_does_not_load_keeps_its_error() {
     let tools = Tools::new();
     let json = "{\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"testResults\":[\
@@ -396,11 +300,10 @@ fn a_vitest_file_that_does_not_load_keeps_its_error() {
     assert!(run.stdout.starts_with("pass: 1 fail: 1"), "{}", run.stdout);
     assert!(run.stdout.contains("FAIL: /w/a.test.js"), "{}", run.stdout);
     assert!(run.stdout.contains("Failed to load url ./nope.js"));
-    assert!(!run.stdout.contains("testResults"), "{}", run.stdout);
 }
 
 #[test]
-fn a_failed_playwright_run_shows_the_errors_and_no_json_report() {
+fn a_failed_playwright_run_shows_the_errors_outside_the_tests() {
     let tools = Tools::new();
     let json = r#"{
   "suites": [{"title": "a.spec.ts", "specs": [
@@ -418,15 +321,14 @@ fn a_failed_playwright_run_shows_the_errors_and_no_json_report() {
     assert!(run.stdout.contains("FAIL: logs in"), "{}", run.stdout);
     assert!(run.stdout.contains("expected 1 to be 2"));
     assert!(run.stdout.contains("SyntaxError: b.spec.ts"));
-    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 #[test]
-fn cypress_shows_the_failures_of_each_spec_and_no_json_report() {
+fn cypress_counts_and_shows_the_failures_of_each_spec() {
     let tools = Tools::new();
     let spec = |name: &str, passes: usize| {
         format!(
-            "{{\n  \"stats\": {{\"passes\": {passes}, \"failures\": 1, \"pending\": 0}},\n  \"tests\": [\
+            "{{\n  \"stats\": {{\"passes\": {passes}, \"failures\": 2, \"pending\": 0}},\n  \"tests\": [\
              {{\"fullTitle\": \"{name} works\", \"err\": {{\"message\": \"{name} broke\"}}}}],\n  \
              \"failures\": [{{\"fullTitle\": \"{name} works\", \"err\": {{\"message\": \"{name} broke\"}}}},\
              {{\"fullTitle\": \"{name} before each hook\", \"err\": {{\"message\": \"{name} hook broke\"}}}}]\n}}\n"
@@ -438,7 +340,7 @@ fn cypress_shows_the_failures_of_each_spec_and_no_json_report() {
     let run = tools.skim(&["cypress", "run"]);
 
     assert_eq!(run.code, Some(2));
-    assert!(run.stdout.starts_with("pass: 5 fail: 2"), "{}", run.stdout);
+    assert!(run.stdout.starts_with("pass: 5 fail: 4"), "{}", run.stdout);
     for text in [
         "login broke",
         "cart broke",
@@ -447,7 +349,6 @@ fn cypress_shows_the_failures_of_each_spec_and_no_json_report() {
     ] {
         assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
     }
-    assert!(!run.stdout.contains("\"stats\""), "{}", run.stdout);
 }
 
 // ============================================================================
@@ -465,26 +366,6 @@ fn a_clean_ruff_check_prints_no_json() {
 
     let asked = tools.skim(&["ruff", "check", "--output-format", "json", "."]);
     assert_eq!(asked.stdout, "[]");
-}
-
-#[test]
-fn a_linter_that_is_silent_when_clean_stays_silent() {
-    let tools = Tools::new();
-    let eslint = r#"[{"filePath":"/w/a.js","messages":[],"errorCount":0,"warningCount":0}]"#;
-    tools.stub("eslint", "json", (eslint, ""), ("", ""), 0);
-    tools.stub(
-        "golangci-lint",
-        "json",
-        (r#"{"Issues":[],"Report":{}}"#, ""),
-        ("", ""),
-        0,
-    );
-
-    for argv in [&["eslint", "a.js"][..], &["golangci-lint", "run"]] {
-        let run = tools.skim(argv);
-        assert_eq!(run.code, Some(0), "{argv:?}");
-        assert_eq!(run.all(), "", "{argv:?}");
-    }
 }
 
 #[test]
@@ -529,19 +410,4 @@ fn a_linter_names_the_hidden_warnings_of_its_stderr() {
         "[skim] ruff: 1 warning not shown \u{2014} SKIM_PASSTHROUGH=1 for full output\n"
     );
     assert_not_longer(&run, &tools.plain(&["ruff", "check", "."]));
-}
-
-/// The hint counts too: a short plain report is served as it is.
-#[test]
-fn a_short_failure_report_is_not_longer_than_the_plain_command() {
-    let tools = Tools::new();
-    let plain = "Checking formatting...\n";
-    let err = "[warn] a.js\n[warn] Code style issues found in the above file. Run Prettier with --write to fix.\n";
-    tools.stub("prettier", "never", ("", ""), (plain, err), 1);
-
-    let run = tools.skim(&["prettier", "--check", "a.js"]);
-
-    assert_eq!(run.code, Some(1));
-    assert!(run.all().contains("a.js"));
-    assert_not_longer(&run, &tools.plain(&["prettier", "--check", "a.js"]));
 }

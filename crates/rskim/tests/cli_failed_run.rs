@@ -313,3 +313,128 @@ fn a_terraform_plan_with_changes_keeps_its_summary() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.starts_with("terraform plan +"), "{stdout}");
 }
+
+/// One run of skim over a fake tool: (exit code, stdout, stderr).
+fn run_fake(argv: &[&str], stdout: &str, stderr: &str, end: &str) -> (Option<i32>, String, String) {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("fake.out"), stdout).unwrap();
+    std::fs::write(dir.path().join("fake.err"), stderr).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncat '{dir}/fake.out'\ncat '{dir}/fake.err' >&2\n{end}\n",
+        dir = dir.path().display(),
+    );
+    common::write_stub_script(dir.path(), argv[0], &script);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args(argv)
+        .env("PATH", common::stub_path(dir.path()))
+        .env("SKIM_DISABLE_ANALYTICS", "1")
+        .current_dir(dir.path());
+    let output = common::run_bounded(cmd);
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// All tests pass, but the run fails: the count of passed tests is not the answer.
+#[test]
+fn a_pytest_run_that_fails_without_a_failed_test_shows_its_own_text() {
+    let good = Good::File("test/pytest_pass.txt").text();
+    let limit = "FAIL Required test coverage of 90% not reached. Total coverage: 50.00%";
+    let coverage = good.replace(
+        "============================== 5 passed",
+        &format!("{limit}\n============================== 5 passed"),
+    );
+    assert!(coverage.contains(limit));
+
+    let (code, stdout, _) = run_fake(&["pytest"], &coverage, "", "exit 1");
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains(limit), "{stdout}");
+    assert!(!stdout.contains("pass: 5"), "{stdout}");
+
+    let (code, stdout, _) = run_fake(&["pytest"], &good, "", "kill -9 $$");
+    assert_eq!(code, Some(1));
+    assert!(!stdout.contains("pass: 5"), "{stdout}");
+
+    let (code, stdout, _) = run_fake(&["pytest"], &good, "", "exit 0");
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("pass: 5 fail: 0"), "{stdout}");
+}
+
+/// The first folder is up to date, the next one fails.
+#[test]
+fn make_counts_the_failure_after_a_folder_that_is_up_to_date() {
+    let (code, stdout, stderr) = run_fake(
+        &["make"],
+        "make[1]: Nothing to be done for 'all'.\n",
+        "make[1]: *** No rule to make target 'x.c', needed by 'x.o'.  Stop.\nmake: *** [b] Error 2\n",
+        "exit 2",
+    );
+    assert_eq!(code, Some(2));
+    let shown = format!("{stdout}{stderr}");
+    assert!(shown.contains("No rule to make target 'x.c'"), "{shown}");
+    assert!(!shown.contains("BUILD OK"), "{shown}");
+}
+
+#[test]
+fn a_failed_cargo_build_shows_an_error_without_a_code_next_to_a_warning() {
+    let message = |level: &str, text: &str| {
+        format!(
+            "{{\"reason\":\"compiler-message\",\"message\":{{\"rendered\":\"{level}: {text}\\n\",\
+             \"level\":\"{level}\",\"message\":\"{text}\",\"code\":null,\"spans\":[],\"children\":[]}}}}\n"
+        )
+    };
+    let warning = message("warning", "unused variable");
+    let finished = "{\"reason\":\"build-finished\",\"success\":false}\n";
+
+    // The compiler reports the error.
+    let error = message("error", "linking with cc failed");
+    let (code, stdout, _) = run_fake(
+        &["cargo", "build"],
+        &format!("{warning}{error}{finished}"),
+        "error: could not compile `a` (bin \"a\") due to 1 previous error\n",
+        "exit 101",
+    );
+    assert_eq!(code, Some(101));
+    assert!(stdout.contains("errors: 1"), "{stdout}");
+    assert!(stdout.contains("linking with cc failed"), "{stdout}");
+
+    // Only cargo reports the error, on stderr.
+    let cause = "error: failed to run custom build command for `b v0.1.0`";
+    let (code, stdout, stderr) = run_fake(
+        &["cargo", "build"],
+        &format!("{warning}{finished}"),
+        &format!("{cause}\n"),
+        "exit 101",
+    );
+    assert_eq!(code, Some(101));
+    let shown = format!("{stdout}{stderr}");
+    assert!(shown.contains(cause), "{shown}");
+    assert!(!shown.contains("BUILD OK"), "{shown}");
+}
+
+#[test]
+fn a_failed_npm_script_shows_the_text_of_its_tool() {
+    let cause = "Oops! Something went wrong! ESLint: 9.0.0";
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("package.json"),
+        "{\"scripts\":{\"lint\":\"eslint -f json .\"}}",
+    )
+    .unwrap();
+    common::make_stub(dir.path(), "npm", "[]", &format!("{cause}\n"), 2);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args(["npm", "run", "lint"])
+        .env("PATH", common::stub_path(dir.path()))
+        .current_dir(dir.path());
+    let output = common::run_bounded(cmd);
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(shown.contains(cause), "{shown}");
+    assert!(!shown.contains("OK 0 issues"), "{shown}");
+}

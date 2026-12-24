@@ -414,6 +414,15 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_does_not_parse_counts_next_to_a_rule() {
+        let text = "a.js:1:9 parse ━━━━\n\n  x expected a name\n\n\
+                    b.js:2:1 lint/style/useConst ━━━━\n";
+        let result = try_parse_text_regex(text).unwrap();
+        assert_eq!(result.errors + result.warnings, 2);
+        assert!(result.to_string().contains("parse"), "{result}");
+    }
+
+    #[test]
     fn test_tier2_text_regex() {
         let input = load_fixture("biome_check_text.txt");
         let result = try_parse_text_regex(&input);

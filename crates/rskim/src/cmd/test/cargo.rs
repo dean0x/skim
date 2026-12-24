@@ -667,6 +667,18 @@ mod tests {
     }
 
     #[test]
+    fn a_later_suite_that_passes_does_not_hide_a_failed_one() {
+        let suites = r#"{"type":"test","event":"failed","name":"a::x","stdout":"boom"}
+{"type":"suite","event":"failed","passed":2,"failed":1,"ignored":1,"exec_time":0.25}
+{"type":"test","event":"ok","name":"b::y"}
+{"type":"suite","event":"ok","passed":3,"failed":0,"ignored":0,"exec_time":0.5}
+"#;
+        let summary = try_parse_json(suites).unwrap().summary;
+        assert_eq!((summary.pass, summary.fail, summary.skip), (5, 1, 1));
+        assert_eq!(summary.duration_ms, Some(750));
+    }
+
+    #[test]
     fn test_tier1_with_failures() {
         let input = load_fixture("test", "cargo_fail.json");
         let result = try_parse_json(&input);
