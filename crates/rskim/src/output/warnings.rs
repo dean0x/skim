@@ -162,7 +162,10 @@ mod tests {
             ("WARNING: pip runs as root", " warning: pip runs as root"),
             ("warning[E0133]: unsafe call", " E0133: unsafe call"),
             ("level=warning msg=\"x is old\"", "x is old"),
-            ("(node:4711) [DEP0040] DeprecationWarning: x is old", "x is old"),
+            (
+                "(node:4711) [DEP0040] DeprecationWarning: x is old",
+                "x is old",
+            ),
         ] {
             assert_eq!(hidden_warnings(raw, shown), 0, "{raw}");
             let other = format!("warning: no config\n{raw}\nwarning: no config\n");
