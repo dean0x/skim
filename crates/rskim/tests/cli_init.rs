@@ -4891,7 +4891,7 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
         .assert()
         .success()
         .stdout(predicate::str::contains("skim hook has been uninstalled"))
-        .stdout(predicate::str::contains("removed legacy .cursorrules markers").not());
+        .stdout(predicate::str::contains("Cleaned legacy .cursorrules markers").not());
 
     assert_eq!(snapshot_tree(&project), before);
 }
