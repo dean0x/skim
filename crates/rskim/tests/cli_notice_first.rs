@@ -301,6 +301,10 @@ fn git_repo(dir: &Path, files: &[(&str, String)]) {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
+            // `git log` shows the age of a commit. The age of an old commit is the same
+            // in both runs of a test.
+            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
             .env_remove("SKIM_PASSTHROUGH")
             .output()
             .expect("/usr/bin/git must be available")
