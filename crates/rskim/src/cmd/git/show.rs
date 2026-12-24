@@ -86,7 +86,7 @@ use rayon::prelude::*;
 use super::diff::{
     DiffMode, MAX_AST_FILE_COUNT, PARALLEL_THRESHOLD, parse_unified_diff, render_diff_file,
 };
-use super::{build_analytics_label, finalize_git_output_owned, map_exit_code, run_passthrough};
+use super::{build_analytics_label, finalize_git_output_owned, run_passthrough};
 
 // ============================================================================
 // Utilities
@@ -595,7 +595,7 @@ fn run_git_show_raw(
         }
         return Ok(ShowRawOutcome::Failure {
             stdout: output.stdout,
-            exit_code: map_exit_code(output.exit_code),
+            exit_code: ExitCode::from(exec::exit_code_from_status(output.exit_code)),
             duration: output.duration,
         });
     }
@@ -1060,7 +1060,11 @@ fn run_show_file_content(
         if !stderr.is_empty() && exec::write_to_stderr(&stderr)? == exec::StdoutStatus::PipeClosed {
             return Ok(exec::pipe_closed_exit());
         }
-        return serve_raw(raw, None, map_exit_code(exit_code));
+        return serve_raw(
+            raw,
+            None,
+            ExitCode::from(exec::exit_code_from_status(exit_code)),
+        );
     }
     if cut {
         return serve_raw(raw, None, ExitCode::SUCCESS);
