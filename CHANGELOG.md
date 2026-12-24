@@ -31,18 +31,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This also corrects other tools:
   - `cargo test`, `pytest`, `vitest`, `jest`, `playwright` and `cypress`: a crash, a coverage limit, a file that does not load or an error outside a test now shows.
     Cypress runs with more than one spec file show the failures of all files.
+  - `go test`: a test that fails one time and passes later (`-count=2`) stays a failure, with its log. A panic outside a failed test shows.
   - `dotnet test` and `swift test`: skim now counts all projects and all test classes, and Swift Testing. Before, it counted only the first one.
+    The comments of a Swift Testing issue show below it.
   - `cargo build`, `cargo check`, `cargo clippy`, `cargo fmt` and `tsc`: no `OK` or `errors: 0` for a failed build.
+    A cargo error shows the label of its place, for example ``expected `i32`, found `&str` ``.
+    An error that one line can not explain, for example a linker error, shows the full text of the compiler.
+    If tsc prints detail lines below an error, skim prints the text of tsc.
   - `make`, `gradle`, `mvn`, `black`, `dprint`, `gofmt` and package installs: a failed run now gives the text of the tool.
   - `npm`, `pnpm`, `yarn`, `pip` and `cargo audit`: no zero counts for a failed command.
   - `terraform`: exit code 2 means "changes found" only for `plan -detailed-exitcode`.
   - `eslint`, `ruff`, `rustfmt`, `mypy`, `rubocop`, `swiftlint`, `oxlint` and `biome`: a file that does not parse, and an error with no rule or line, now show.
+    If a rule name does not tell the finding, for example `misc` of mypy or `govet` of golangci-lint, a failed run gives the report of the tool with each message.
+  - `npm audit`: each advisory of a package has its own line and its own severity. Before, skim showed one advisory for each package.
 - If a signal stops a tool, one stderr line now says that the output may be partial. Before, build tools and most test tools had no such line.
 - Skim now adds up all reports of `vitest`, `jest` or Playwright in one output, for example from a workspace. Before, it read only the first report.
-- `skim vitest run` with vitest 5 shows the result again, with each failed test and its error. It leaves no `.vitest/` folder in the project.
-  If the vitest config names a file for the JSON report, `skim vitest run` does not write that file. Use `SKIM_PASSTHROUGH=1` to get it.
-- `vitest`, `jest`, Playwright and Cypress: if the summary holds each failure, the JSON report that skim asked for does not follow it.
-  Playwright failures show each error of a test. A `null` field in a `vitest` or `jest` report does not hide the summary.
+- `skim vitest run` prints the counts for a run that passes, and the text of vitest for a run that fails.
+  So a failed run shows the difference of a `toEqual`, the error of a hook and an error outside a test.
+  With vitest 5, this also brings the result back, and no `.vitest/` folder stays in the project.
+  If `outputFile` in the vitest config names a file for the JSON report, `skim vitest run` does not write that file. Use `SKIM_PASSTHROUGH=1` to get it.
+- `jest`, Playwright and Cypress: if the summary holds each failure, the JSON report that skim asked for does not follow it.
+  Playwright failures show each error of a test. A failed Playwright run with a flaky test or with printed text gives the JSON report. A `null` field in a `vitest` or `jest` report does not hide the summary.
 - `skim go test` leaves `-args` and all arguments after it to the test program.
   With `-bench` or `-list`, it prints the text of Go. Before, the benchmark results and the list were missing.
 - `skim dotnet test` keeps the summary if one project has no matching test. If no project runs a test, skim prints the text of dotnet.

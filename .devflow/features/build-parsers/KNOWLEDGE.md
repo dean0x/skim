@@ -31,7 +31,7 @@ referencedFiles:
   - crates/rskim/src/cmd/rewrite/types.rs
 created: 2026-05-14
 updated: 2026-12-24
-version: 23
+version: 24
 ---
 
 # Build Tool Output Parsers
@@ -55,7 +55,7 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-AP-5** Do not expect `skim rewrite` or `discover` to probe `node_modules/.bin`. Only the PreToolUse hook does (`hook_cwd`, `local_bin_probe`, `hook_rewrite`). A failed probe, or an unknown folder, leaves only the first `npx` segment as typed. The other segments of a compound still rewrite, so a segment that masks output (`env`, `printenv`, `curl`) keeps its rewrite, also in auto mode. A command with nothing else to rewrite gets no response, and nothing goes to stderr. Do not add a match arm that drops a whole compound for a failed probe.
 - **KB-AP-6** Do not print the tool's install hint for an npx start. `Launch::install_hint` gives `None` there, and `Launch::spawn_error_line` names `npx`. A global install does not help `npx --no-install`.
 - **KB-INV-9** Use `served_view` for Bash savings in `discover`. The after-run hook uses the same function. Measure stored output and charge for the notice. Do not start the command.
-- **KB-INV-10** A failed run gets a summary only if the summary shows a failure and the parser proved that it holds each cause on stdout. Every test, build, lint and package parser goes through `raw_unless_failure_is_shown` (`cmd/execution.rs`), which asks `ReportsFailure::reports_failure` and `ReportsFailure::is_complete`. A new parser starts as not complete. Call `complete_if(proof)` only with positive evidence: each line or each field of the report is known. A search for bad words is no proof. Without the proof skim prints the tool's own text, which is stdout. Only an empty `[]` or `{}` that skim asked for goes away (`own_failure_text`). A run that passed with a summary that reads as failed (`reads_as_failed_run`) gives the own text too. `tests/cli_failed_run.rs` runs each tool with a fake child that fails: add a new tool there.
+- **KB-INV-10** A failed run gets a summary only if the summary shows a failure and the parser proved that it holds each cause on stdout. Every test, build, lint and package parser goes through `raw_unless_failure_is_shown` (`cmd/execution.rs`), which asks `ReportsFailure::reports_failure` and `ReportsFailure::is_complete`. A new parser starts as not complete. Call `complete_if(proof)` only with positive evidence: each line or each field of the report is in the summary or the failure context, or it is known as harmless. A line that the parser knows but does not show is not harmless. A pattern for a harmless line matches its exact form, not its first word, because a test can print the same word. A search for bad words is no proof, and `complete_if(true)` is never right. The JSON report of a tool can hold less than its default text (vitest), so a full read of the report is not always a proof. Without the proof skim prints the tool's own text, which is stdout. Only an empty `[]` or `{}` that skim asked for goes away (`own_failure_text`). A run that passed with a summary that reads as failed (`reads_as_failed_run`) gives the own text too. `tests/cli_failed_run.rs` runs each tool with a fake child that fails: add a new tool there.
 - **KB-INV-11** `exit_code_from_status` (`cmd/execution.rs`) is the only way from a child status to skim's exit byte. A signal kill and a negative Windows status give 1. Do not write `clamp(0, 255)`.
 - **KB-INV-12** The exit code of the child is the exit code of skim. `ExitSource` (`cmd/execution.rs`) is the one place for this rule. The words of the output decide only for piped text, which has no exit code: 1 if they name a failure, else 0.
 - **KB-INV-13** The stderr of a failed child always shows, once, on stderr after the body. No parser and no size comparison decides about it. For a failed child, a parser reads stdout only (`parser_input`, `text_to_parse`), so the summary does not repeat that text.
@@ -237,9 +237,9 @@ Each tool assigns tiers differently based on what structured output the tool pro
 
 | Tool | Tier 1 | Tier 2 | Tier 3 |
 |------|--------|--------|--------|
-| cargo build / check / clippy | NDJSON from `--message-format=json` (stdout). Complete if each line is a known event: `compiler-message`, `compiler-artifact`, `build-script-executed`, `build-finished` | Regex `error[E\d+]` on stderr | Passthrough combined |
+| cargo build / check / clippy | NDJSON from `--message-format=json` (stdout). Complete if each line is a known event (`compiler-message`, `compiler-artifact`, `build-script-executed`, `build-finished`) and each error shows its cause (see below) | Regex `error[E\d+]` on stderr | Passthrough combined |
 | cargo fmt | `parse_fmt`: empty combined → `Full(success/failure by exit code)` | (n/a — two-tier only) | Non-empty combined → `Passthrough` |
-| tsc | Regex `file(line,col): error TSxxxx: msg` on stdout; the position is optional. Complete if each other line is blank or an indented detail below an error | (n/a — two-tier only) | Passthrough combined |
+| tsc | Regex `file(line,col): error TSxxxx: msg` on stdout; the position is optional. Complete if each other line is blank. An indented detail line below an error tells the cause, so the text of tsc shows | (n/a — two-tier only) | Passthrough combined |
 | make | GCC/Clang diagnostics + Makefile syntax errors + make failure + linker errors + noop detection on combined | Noise stripping (compiler invocations, directory changes, CMake progress, archiver lines, `compilation terminated.` literal) | Passthrough combined |
 | gradle / gradlew | Regex on task outcomes (`> Task :name OUTCOME`), Java/Kotlin diagnostics, `BUILD SUCCESSFUL/FAILED` summary | Noise strip (daemon startup, download progress, configure project, UP-TO-DATE/FROM-CACHE task lines) | Passthrough combined |
 | mvn / mvnw | Regex on `[ERROR]`/`[WARNING]` lines and `[INFO] BUILD SUCCESS/FAILURE` + total time | Noise strip (`Downloading from`, `Downloaded from`, `[INFO] ---` separator lines, scanning/building markers) | Passthrough combined |
@@ -247,6 +247,10 @@ Each tool assigns tiers differently based on what structured output the tool pro
 Note that tsc uses regex for its Tier 1 (not JSON) because tsc has no native structured output mode. tsc writes its errors to stdout.
 
 The other tiers never prove that a summary is complete. So a failed `make`, `gradle` or `mvn` run, and a failed cargo run that needs Tier 2, always gives the tool's own text (KB-INV-10).
+
+**The entry of a cargo error** (`label_of_a_one_line_error`, `text_of_rustc` in `cargo.rs`). An error has one line if it is a lint, or if it has one primary place with a label and no `note`. The line has the message and the label. Each other error has the `rendered` text of rustc as its entry: a linker error, a macro that panics, a trait bound. `BuildResult::errors_in_full` counts these entries, and the notice about dropped lines does not count them. If `rendered` is absent, empty or the short form, the summary is not complete. A top-level `note` or `help` goes to the error above it. The own text of cargo is NDJSON that starts with the artifact lines, so prefer `rendered`.
+
+**The rule of a linter** (`rule_tells_the_finding` in `cmd/lint/mod.rs`). The summary of a linter has the rule and the place, not the message. So `group_report` is complete only if each rule has a known form that tells the finding: a form for biome, eslint, oxlint, rubocop, ruff and swiftlint, and a closed set for golangci-lint (`GOLANGCI_FINDINGS`) and mypy (`MYPY_FINDINGS`). A new linter starts with no known rule.
 
 The `compilation terminated.` check in make's Tier 2 is a literal `starts_with` check, not a regex — it is hardcoded alongside the three `LazyLock<Regex>` noise patterns.
 
@@ -494,7 +498,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 - Skim serves the own text of the tool.
 - Skim added the JSON flag and `TestResult::replaces_reports` is true: the summary holds each text of the reports.
 
-go builds its context from the output that belongs to no failed test (`unexplained`).
+go builds its context from the output that belongs to no failed test (`unexplained`). Go gives a text to the test that printed last, so a panic can be a text of a passed test, and only a failed test explains its text. If a test has more than one result (`-count=2`), the event summary is not complete and the text of go shows.
 
 `context_shows_the_rest` is a proof for `complete_if`: the failure context shows each line that the parser does not know.
 
@@ -502,13 +506,13 @@ The cargo `run_parsed_command_with_exit` path does NOT call `emit_failure_contex
 
 ## JSON Reports of the Test Runners (`json_reports`, `result_of_reports`)
 
-vitest, jest, playwright and cypress can print more than one JSON report, for example one for each workspace project or spec file. `json_reports` reads each report in the text and says if there is other text (`nothing_else`). The parser adds the counts and the failures.
+vitest, jest, playwright and cypress can print more than one JSON report, for example one for each workspace project or spec file. `json_reports` reads each report in the text and says if there is other text (`nothing_else`). Only blank lines and the two header lines of npm (`is_npm_header`) are no other text. The parser adds the counts and the failures.
 
 `result_of_reports(summary, entries, reads_all)` sets two flags:
 - `complete`: the parser read all, and each counted failure has an entry (`has_each_failure`).
-- `replaces_reports`: `complete`, and each failure has a text. Playwright and Cypress clear it if a report holds a text that the summary does not show.
+- `replaces_reports`: `complete`, and each failure has a text. Playwright and Cypress clear it if a report holds a text that the summary does not show. For Playwright, a flaky test, a failed test without an error and printed text also make the summary not complete.
 
-**The report file of vitest (`cmd/test/report_file.rs`).** vitest 5 writes its JSON report to a file and prints only the path. So skim adds `--reporter=json --outputFile=<file>` in a private temporary folder (mode 0700), reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds neither flag if the user gives a reporter or an output file (`chooses_a_report`). The report never shows: for a failed run, the whole stdout of vitest follows the summary, and the net-savings guard does not apply. If the file is not readable, or a failed run has no failure in it, the text of vitest shows. The hint on stderr then says that this is not the full output, because vitest puts an error outside the tests in no report. A config with `reporters: [['json', { outputFile }]]` wins over the flag in vitest 4 and 5: the report goes to that file.
+**The report file of vitest (`cmd/test/report_file.rs`).** The JSON report of vitest has no difference of a `toEqual`, no error of a `beforeAll` in a `describe` and no error outside a test. vitest 5 also writes it to a file and prints only the path. So skim adds `--reporter=default --reporter=json --outputFile=<file>`, with the file in a private temporary folder (mode 0700). It reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds no flag if the user gives a reporter or an output file (`chooses_a_report`). The report gives the counts of a run that passed, and the net-savings guard compares them with the text of vitest. Its result is never complete, so a failed run shows the text of vitest, with no hint and no failure context. The line about the file of skim never shows. Do not use `--outputFile.json=<file>`: one path in `outputFile` of the config wins over it, and vitest 4 and 5 then write the JSON to that path, for example `junit.xml`. A config with `reporters: [['json', { outputFile }]]` wins over the plain flag too: skim gets no report, and the text of vitest shows.
 
 The exit code comes from `ExitSource::code` (KB-INV-12). If a runner passes and skim cannot read its report, skim prints the text and exits 0. For a failed child, `raw_output` is stdout only (`text_to_parse`), and its stderr follows on stderr.
 
