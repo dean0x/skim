@@ -1,0 +1,144 @@
+src/info.ts:2:2 lint/suspicious/noDebugger  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  i This is an unexpected use of the debugger statement.
+  
+    1 │ export function stop() {
+  > 2 │ 	debugger;
+      │ 	^^^^^^^^^
+    3 │ }
+    4 │ 
+  
+  i A debugger statement pauses the program when a debugger is open. It is meant for debugging only, and it should not be left in code that is shipped.
+  
+  i Unsafe fix: Remove debugger statement
+  
+    1 1 │   export function stop() {
+    2   │ - → debugger;
+    3 2 │   }
+    4 3 │   
+  
+
+src/load.ts:1:29 lint/suspicious/noExplicitAny ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Unexpected any. Specify a different type.
+  
+  > 1 │ export function load(input: any): any {
+      │                             ^^^
+    2 │ 	return input;
+    3 │ }
+  
+  i any disables many type checking rules. Its use should be avoided.
+  
+  i Replace any with a specific type. If the type is not known, use unknown and narrow it before using the value.
+  
+
+src/load.ts:1:35 lint/suspicious/noExplicitAny ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Unexpected any. Specify a different type.
+  
+  > 1 │ export function load(input: any): any {
+      │                                   ^^^
+    2 │ 	return input;
+    3 │ }
+  
+  i any disables many type checking rules. Its use should be avoided.
+  
+  i Replace any with a specific type. If the type is not known, use unknown and narrow it before using the value.
+  
+
+src/warn.ts:1:19 lint/suspicious/noExplicitAny ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Unexpected any. Specify a different type.
+  
+  > 1 │ export const box: any = 1;
+      │                   ^^^
+    2 │ export const list: any = [];
+    3 │ 
+  
+  i any disables many type checking rules. Its use should be avoided.
+  
+  i Replace any with a specific type. If the type is not known, use unknown and narrow it before using the value.
+  
+
+src/warn.ts:2:20 lint/suspicious/noExplicitAny ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! Unexpected any. Specify a different type.
+  
+    1 │ export const box: any = 1;
+  > 2 │ export const list: any = [];
+      │                    ^^^
+    3 │ 
+  
+  i any disables many type checking rules. Its use should be avoided.
+  
+  i Replace any with a specific type. If the type is not known, use unknown and narrow it before using the value.
+  
+
+src/broken.ts:2:8 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × expected `:` but instead found `x`
+  
+    1 │ export function broken( {
+  > 2 │ 	const x = ;
+      │ 	      ^
+    3 │ }
+    4 │ 
+  
+  i Remove x
+  
+
+src/broken.ts:2:12 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Expected an expression, or an assignment but instead found ';'.
+  
+    1 │ export function broken( {
+  > 2 │ 	const x = ;
+      │ 	          ^
+    3 │ }
+    4 │ 
+  
+  i Expected an expression, or an assignment here.
+  
+    1 │ export function broken( {
+  > 2 │ 	const x = ;
+      │ 	          ^
+    3 │ }
+    4 │ 
+  
+
+src/broken.ts:3:1 parse ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Expected a statement but instead found '}'.
+  
+    1 │ export function broken( {
+    2 │ 	const x = ;
+  > 3 │ }
+      │ ^
+    4 │ 
+  
+  i Expected a statement here.
+  
+    1 │ export function broken( {
+    2 │ 	const x = ;
+  > 3 │ }
+      │ ^
+    4 │ 
+  
+
+src/broken.ts format ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Code formatting aborted due to parsing errors. To format code with errors, enable the 'formatter.formatWithErrors' option.
+  
+
+Skipped 1 suggested fixes.
+If you wish to apply the suggested (unsafe) fixes, use the command biome check --write --unsafe
+
+Checked 5 files in 3ms. Fixed 1 file.
+Found 4 errors.
+Found 4 warnings.
+Found 1 info.
+check ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Some errors were emitted while applying fixes.
+  
+

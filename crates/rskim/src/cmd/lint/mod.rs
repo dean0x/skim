@@ -52,6 +52,8 @@ const REASON_ON_STDERR: &[&str] = &["biome"];
 ///
 /// Of a report with a summary and a list the shorter one shows. The line about more output
 /// counts for the one that hides something.
+///
+/// Piped text gives exit code 1 if it shows a failed run. Only for biome does skim read that.
 fn run_linter(
     config: ToolRunConfig<'_>,
     args: &[String],
@@ -74,14 +76,17 @@ fn run_linter_on(
     let mut prepared = args.to_vec();
     prepare_args(&mut prepared);
     let json_added = adds_json_format(args, &prepared);
-    let silent_when_clean = json_added && SILENT_WHEN_CLEAN.contains(&config.program);
-    let may_give_reason = json_added && REASON_ON_STDERR.contains(&config.program);
+    let program = config.program;
+    let silent_when_clean = json_added && SILENT_WHEN_CLEAN.contains(&program);
+    let may_give_reason = json_added && REASON_ON_STDERR.contains(&program);
     let config = ToolRunConfig {
         // The reader did not ask for this JSON, so it never replaces the summary.
         skip_net_savings_guard: config.skip_net_savings_guard || json_added,
         ..config
     };
-    let parse_run = |output: &CommandOutput, source| {
+    let parse_run = |output: &CommandOutput, source: ExitSource| {
+        let failed =
+            source.failed(|| program == "biome" && biome::piped_text_failed(&output.stdout));
         let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
         let parsed = parse(&parser_input(output));
         let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
@@ -100,7 +105,7 @@ fn run_linter_on(
         } else {
             parsed
         };
-        let shown = raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
+        let shown = raw_unless_failure_is_shown(parsed, failed, || {
             if gives_reason && (clean || no_files) {
                 String::new()
             } else {
@@ -108,7 +113,7 @@ fn run_linter_on(
             }
         });
         // Each failed run with a report has an exit code of one digit.
-        let hint = usize::from(source.child_failed()) * (compressed_output_hint(1).len() + 1);
+        let hint = usize::from(failed) * (compressed_output_hint(1).len() + 1);
         // With these options the plain text of mypy has columns or source lines too.
         let shows_more = |arg: &String| arg == "--pretty" || arg.starts_with("--show-");
         // The data for `--json` has no text of the tool, and less than the list.
@@ -123,7 +128,7 @@ fn run_linter_on(
             hides_nothing = whole && !ctx.json_output;
             report.with_text(list)
         });
-        (shown, hides_nothing)
+        ((shown, hides_nothing), failed)
     };
     run_tool_inner(config, args, ctx, prepare_args, parse_run, route)
 }

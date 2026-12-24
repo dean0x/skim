@@ -1514,8 +1514,7 @@ type EffectOf = fn(&CommandOutput) -> Option<FlagEffect>;
 /// environment of the user.
 /// `effect_of` is there if an added argument can have a [`FlagEffect`].
 ///
-/// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`], and whether the run
-/// failed.
+/// `parse` gives the answer of the `parse_fn` of [`run_tool_inner`].
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
     parse: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
@@ -2196,7 +2195,7 @@ where
         args,
         ctx,
         prepare_args,
-        |output, _| (parse_fn(output), false),
+        |output, source| ((parse_fn(output), false), source.failed(|| false)),
         ToolRoute::Plain,
     )
 }
@@ -2259,7 +2258,7 @@ where
         args,
         ctx,
         prepare_args,
-        |output, _| (parse_fn(output), false),
+        |output, source| ((parse_fn(output), false), source.failed(|| false)),
         ToolRoute::Rerunnable,
     )
 }
@@ -2280,13 +2279,14 @@ pub(crate) enum ToolRoute {
 /// `parse_fn` also gets where the output comes from: piped text has no exit code. Next to
 /// the result it says whether the view has each fact that the plain text gives for each
 /// finding. Then a failed run gets no hint about more output, and next to an empty view the
-/// stderr of the tool shows as it is. Without proof it is `false`.
+/// stderr of the tool shows as it is. Without proof it is `false`. The last value says if
+/// the run failed, see [`run_parsed_command_with_exit`].
 pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
     prepare_args: impl FnOnce(&mut Vec<String>),
-    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
+    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> ((ParseResult<T>, bool), bool),
     route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where
@@ -2360,7 +2360,7 @@ where
             raw_override: config.raw_override,
             never_passthrough: config.never_passthrough,
         },
-        |output, source| (parse_fn(output, source), source.failed(|| false)),
+        parse_fn,
         raw_fallback,
         args,
         effect_of,

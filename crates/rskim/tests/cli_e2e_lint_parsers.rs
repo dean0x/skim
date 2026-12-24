@@ -460,17 +460,16 @@ fn test_biome_tier1_json_fail() {
         .args(["biome"])
         .write_stdin(fixture)
         .assert()
-        .success()
+        .code(1)
         .stdout(predicate::str::contains("biome "))
         .stdout(predicate::str::contains("1 error"));
 }
 
 #[test]
 fn test_biome_tier2_regex_degraded() {
-    let fixture = include_str!("fixtures/cmd/lint/biome_check_text.txt");
     skim_cmd()
         .args(["--debug", "biome"])
-        .write_stdin(fixture)
+        .write_stdin(BIOME_WARNINGS)
         .assert()
         .success()
         .stdout(predicate::str::contains("biome "))
@@ -495,9 +494,103 @@ fn test_biome_json_flag_full() {
         .args(["biome", "--json"])
         .write_stdin(fixture)
         .assert()
-        .success()
+        .code(1)
         .stdout(predicate::str::contains("\"tool\":\"biome\""))
         .stdout(predicate::str::contains("\"errors\":1"));
+}
+
+// ============================================================================
+// biome: piped text has no exit code. All text is recorded from biome 2.6.9.
+// ============================================================================
+
+/// Four warnings and a note.
+const BIOME_WARNINGS: &str = include_str!("fixtures/cmd/lint/biome_2_6_warnings.txt");
+
+/// `check` of a file that does not parse.
+const BIOME_PARSE: &str = include_str!("fixtures/plain_parity/biome_2_6_parse.stderr");
+
+fn piped_biome(mode: &str, text: &str) -> assert_cmd::assert::Assert {
+    let mut cmd = skim_cmd();
+    cmd.args(["biome", mode]).write_stdin(text).assert()
+}
+
+#[test]
+fn piped_biome_text_of_a_failed_run_shows_as_it_is_with_exit_code_1() {
+    let errors_and_warnings = include_str!("fixtures/plain_parity/biome_2_6_fail.stderr");
+    let lint = include_str!("fixtures/cmd/lint/biome_2_6_lint_parse.txt");
+    let write = include_str!("fixtures/cmd/lint/biome_2_6_write_parse.txt");
+    let format = include_str!("fixtures/cmd/lint/biome_2_6_format_fail.txt");
+    // The end of `biome check --error-on-warnings`.
+    let strict = format!(
+        "{BIOME_WARNINGS}check \u{2501}\u{2501}\n\n  × Some warnings were emitted while running checks.\n  \n\n"
+    );
+    // The stdout of biome 2.4.4 without its stderr.
+    let counts = "Checked 1 file in 2ms. No fixes applied.\nFound 2 errors.\nFound 1 warning.\n";
+    // `biome check | head -n 3`, and the same with `--colors=force`.
+    let start: String = BIOME_PARSE.split_inclusive('\n').take(3).collect();
+    let colored = start.replace('×', "✖");
+    for (mode, text) in [
+        ("check", BIOME_PARSE),
+        ("check", errors_and_warnings),
+        ("check", write),
+        ("check", &strict),
+        ("check", counts),
+        ("check", &start),
+        ("check", &colored),
+        ("lint", lint),
+        ("format", format),
+        ("format", BIOME_PARSE),
+    ] {
+        piped_biome(mode, text).code(1).stdout(text.to_string());
+    }
+}
+
+#[test]
+fn piped_biome_text_with_warnings_only_gets_a_summary_and_exit_code_0() {
+    let summary = "biome 0 errors, 4 warnings\n \
+        lint/suspicious/noDebugger (1 info):\n  \
+         src/info.ts:2\n \
+        lint/suspicious/noExplicitAny (4 warnings):\n  \
+         src/load.ts:1\n  src/load.ts:1\n  src/warn.ts:1\n  src/warn.ts:2\n";
+    for mode in ["check", "lint"] {
+        piped_biome(mode, BIOME_WARNINGS).success().stdout(summary);
+    }
+}
+
+/// The summary counts what it read, so it shows only if biome says the same numbers.
+#[test]
+fn piped_biome_text_that_is_not_whole_shows_as_it_is() {
+    let not_shown = BIOME_WARNINGS.replace(
+        "Checked 3 files",
+        "The number of diagnostics exceeds the limit allowed. Use --max-diagnostics to increase it.\n\
+         Diagnostics not shown: 5.\nChecked 3 files",
+    );
+    let not_shown = not_shown.replace("Found 4 warnings.", "Found 9 warnings.");
+    let first_line: String = BIOME_WARNINGS.split_inclusive('\n').take(1).collect();
+    let clean = "Checked 1 file in 1931µs. No fixes applied.\n";
+    for text in [&not_shown, &first_line, clean] {
+        piped_biome("check", text)
+            .success()
+            .stdout(text.to_string());
+    }
+}
+
+/// The JSON report has the same facts: an error is a failed run.
+#[test]
+fn a_piped_biome_report_gives_1_only_if_it_has_an_error() {
+    let report = include_str!("fixtures/plain_parity/biome_2_6_fail.json");
+    piped_biome("check", report)
+        .code(1)
+        .stdout(predicate::str::contains("4 errors, 1 warnings"));
+
+    // A field that skim does not know: no summary, and the same exit code.
+    let unknown = report.replacen("\"matches\"", "\"crashes\":1,\"matches\"", 1);
+    piped_biome("check", &unknown).code(1).stdout(unknown);
+
+    let warning = r#"{"summary":{"errors":0,"warnings":1},"diagnostics":[{"severity":"warning","message":"Unexpected any.","category":"lint/suspicious/noExplicitAny","location":{"path":"src/a.ts","start":{"line":1,"column":7},"end":{"line":1,"column":9}},"advices":[]}],"command":"check"}"#;
+    piped_biome("check", warning)
+        .success()
+        .stdout("src/a.ts\n 1:7 warning: Unexpected any. [lint/suspicious/noExplicitAny]\n");
 }
 
 // ============================================================================
@@ -729,8 +822,8 @@ fn test_biome_format_subcommand_with_piped_stdin() {
         .args(["biome", "format"])
         .write_stdin(fixture)
         .assert()
-        .success()
-        .stdout(predicate::str::contains("biome "));
+        .code(1)
+        .stdout(fixture);
 }
 
 /// AD-LINT-26: `biome check` subcommand does not block stdin detection.
@@ -741,7 +834,7 @@ fn test_biome_check_subcommand_with_piped_stdin() {
         .args(["biome", "check"])
         .write_stdin(fixture)
         .assert()
-        .success()
+        .code(1)
         .stdout(predicate::str::contains("biome "));
 }
 

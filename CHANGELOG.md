@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, `[]` could show next to the error text, for example for a bad config file.
 - `skim oxlint` and `skim biome` say when no file was checked. Before, they could print `oxlint OK 0 issues` or `biome OK 0 issues`.
 - If you pipe the text of `biome format --write` into skim and it has a parse error, skim prints that text. Before, it printed `biome OK`.
+- If you pipe biome text with an error into `skim biome`, skim prints that text and gives exit code 1. A piped JSON report with an error also gives 1.
+  Before, skim could show `0 errors` for a syntax error, and the exit code was 0.
 - `skim go test -cover` shows the coverage of each package. Before, a run that passed showed only the counts of the tests.
 - If the short view of a `gh` view or list command is not smaller, skim runs the typed command. If that run fails, its text and its exit code show.
   Before, skim then printed the JSON of its first run and gave exit code 0.

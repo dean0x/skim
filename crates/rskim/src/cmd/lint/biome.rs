@@ -5,7 +5,7 @@
 //!
 //! Three tiers:
 //! - **Tier 1 (Full)**: JSON diagnostics (`--reporter=json`) or format file list
-//! - **Tier 2 (Degraded)**: Regex on text output (`file:line:col rule`)
+//! - **Tier 2 (Degraded)**: Regex on text output (`file:line:col rule`) without an error
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 //!
 //! # AD-LINT-24 (2026-04-15) — Biome dual-mode routing
@@ -51,9 +51,24 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     never_passthrough: false,
 };
 
-/// AD-LINT-21 (2026-04-15) — `.+` captures paths with spaces.
+/// The title of a finding. A source line in the text is indented.
+/// AD-LINT-21 (2026-04-15) — `.*` captures paths with spaces.
 static RE_BIOME_TEXT_DIAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(.+):(\d+):\d+\s+(\S+)").unwrap());
+    LazyLock::new(|| Regex::new(r"^(\S.*):(\d+):\d+\s+(\S+)").unwrap());
+
+/// The last lines of a text: `Found 2 errors.`, `Found 1 warning.`, `Found 1 info.`
+static RE_BIOME_FOUND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Found (\d+) (error|warning|info)s?\.").unwrap());
+
+/// The text of a failed run: the message of an error (with colors the sign is `✖`), the
+/// number of errors, an error of `--reporter=github`, or the last line of an older `format`.
+static RE_BIOME_FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    let format = r"Compared .* [1-9]\d* files? are not formatted";
+    Regex::new(&format!(
+        r"(?m)^(?: +[×✖] |Found [1-9]\d* errors?\.|::error |{format})"
+    ))
+    .unwrap()
+});
 
 static RE_BIOME_FORMAT_SUMMARY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d+) files? are not formatted").unwrap());
@@ -182,6 +197,17 @@ fn prepare_check_args(cmd_args: &mut Vec<String>) {
     if !user_has_flag(cmd_args, &["--reporter"]) {
         crate::cmd::inject_flag_before_separator(cmd_args, "--reporter=json");
     }
+}
+
+/// Whether piped text of biome shows a failed run. It has no exit code.
+pub(super) fn piped_text_failed(text: &str) -> bool {
+    let Ok(report) = serde_json::from_str::<Value>(text.trim()) else {
+        return RE_BIOME_FAILED.is_match(text);
+    };
+    let errors = &report["summary"]["errors"];
+    let mut diagnostics = report["diagnostics"].as_array().into_iter().flatten();
+    !errors.is_null() && *errors != 0
+        || diagnostics.any(|one| one["severity"] == "error" || one["severity"] == "fatal")
 }
 
 /// Three-tier parse for `biome check` / `biome lint` output.
@@ -369,44 +395,53 @@ fn read_diagnostic(diagnostic: &Value) -> Option<LintIssue> {
     })
 }
 
-/// Tier 2 (check/lint): regex on biome text output.
+/// Tier 2 (check/lint): the warnings and the notes in the text of biome. `None` if the text
+/// has an error, a finding that its rule does not tell, or not each finding that biome
+/// counts at the end. Piped text has no exit code, so in doubt the text shows as it is.
 ///
-/// Biome text format: `file:line:col rule ━━━...`
+/// ```text
+/// src/a.ts:1:7 lint/suspicious/noExplicitAny ━━━━━━━━
+///
+///   ! Unexpected any. Specify a different type.
+///
+/// Found 1 warning.
+/// ```
 fn try_parse_text_regex(text: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
+    let (mut warnings, mut infos) = (0, 0);
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
 
-    for line in text.lines() {
+    while let Some(line) = lines.next() {
         if let Some(caps) = RE_BIOME_TEXT_DIAG.captures(line) {
-            let file = caps[1].to_string();
-            let line_num: u32 = caps[2].parse().unwrap_or(0);
-            let rule = caps[3].to_string();
-
-            // Skip lines that look like context (indented with spaces, start with numbers)
-            // The rule field starts with "lint/" or similar category prefix
-            // or is "parse", for a file that does not parse
-            if !rule.contains('/')
-                && !rule.starts_with("lint")
-                && !rule.starts_with("format")
-                && rule != "parse"
-            {
-                continue;
-            }
-
+            let severity = match lines.next()?.trim_start().chars().next()? {
+                '!' | '⚠' => LintSeverity::Warning,
+                'i' | 'ℹ' => LintSeverity::Info,
+                _ => return None,
+            };
             issues.push(LintIssue {
-                file,
-                line: line_num,
-                rule,
+                file: caps[1].to_string(),
+                line: caps[2].parse().ok()?,
+                rule: caps[3].to_string(),
                 message: String::new(),
-                severity: LintSeverity::Warning,
+                severity,
             });
+        } else if let Some(caps) = RE_BIOME_FOUND.captures(line) {
+            let number: usize = caps[1].parse().ok()?;
+            match &caps[2] {
+                "warning" => warnings = number,
+                "info" => infos = number,
+                _ => return None,
+            }
         }
     }
 
-    if issues.is_empty() {
+    let explained = |issue| super::rule_tells_the_finding("biome", issue);
+    if issues.is_empty() || !issues.iter().all(explained) {
         return None;
     }
-
-    Some(group_issues("biome", issues))
+    let read = issues.len();
+    let result = group_issues("biome", issues);
+    (result.warnings == warnings && read == warnings + infos).then_some(result)
 }
 
 /// Read the text of `biome format --write`, or give `None` if it has a line that the
@@ -639,25 +674,55 @@ mod tests {
         assert_eq!(result.warnings, 0);
     }
 
+    /// Recorded from biome 2.6.9, and the same text with one part changed.
     #[test]
-    fn a_file_that_does_not_parse_counts_next_to_a_rule() {
-        let text = "a.js:1:9 parse ━━━━\n\n  x expected a name\n\n\
-                    b.js:2:1 lint/style/useConst ━━━━\n";
-        let result = try_parse_text_regex(text).unwrap();
-        assert_eq!(result.errors + result.warnings, 2);
-        assert!(result.to_string().contains("parse"), "{result}");
+    fn a_text_gets_a_summary_only_if_each_finding_is_a_known_warning_or_note() {
+        let text = load_fixture("biome_2_6_warnings.txt");
+        let result = try_parse_text_regex(&text).unwrap();
+        assert_eq!((result.errors, result.warnings), (0, 4));
+        assert_eq!(result.groups.len(), 2);
+        let colored = text.replace("  ! ", "  ⚠ ").replace("  i ", "  ℹ ");
+        assert!(try_parse_text_regex(&colored).is_some());
+
+        for (part, changed) in [
+            ("  ! Unexpected", "  × Unexpected"),
+            ("  ! Unexpected", "  Unexpected"),
+            ("Found 4 warnings.", "Found 1 error.\nFound 4 warnings."),
+            ("Found 4 warnings.", "Found 5 warnings."),
+            ("Found 4 warnings.\n", ""),
+            ("Found 1 info.", "Found 2 infos."),
+            ("lint/suspicious/noDebugger", "deserialize"),
+            ("src/warn.ts:2:20", "src/warn.ts"),
+        ] {
+            assert!(text.contains(part), "{part}");
+            let text = text.replacen(part, changed, 1);
+            assert!(try_parse_text_regex(&text).is_none(), "{changed}");
+        }
+        assert!(try_parse_text_regex(&load_fixture("biome_check_text.txt")).is_none());
     }
 
+    /// A source line in the text is no sign of a failed run.
     #[test]
-    fn test_tier2_text_regex() {
-        let input = load_fixture("biome_check_text.txt");
-        let result = try_parse_text_regex(&input);
-        assert!(result.is_some(), "Expected Tier 2 text regex to succeed");
-        let result = result.unwrap();
-        assert!(
-            result.errors + result.warnings >= 2,
-            "Expected at least 2 issues"
-        );
+    fn piped_text_failed_reads_the_words_of_biome_only() {
+        let source = "  > 1 │ // × Found 2 errors.\n    2 │ // 3 files are not formatted\n";
+        let github = "::error title=lint/suspicious/noDebugger,file=src/a.ts,line=2::Text\n";
+        let format = load_fixture("biome_format_fail.txt");
+        for (text, failed) in [
+            (source, false),
+            ("Found 2 warnings.\n", false),
+            ("::warning title=lint/a/b,file=src/a.ts::Text\n", false),
+            (r#"{"summary":{"errors":0},"diagnostics":[]}"#, false),
+            (r#"{"diagnostics":[{"severity":"warning"}]}"#, false),
+            (github, true),
+            (format.as_str(), true),
+            ("Found 12 errors.\n", true),
+            (r#"{"summary":{"errors":2},"diagnostics":[]}"#, true),
+            (r#"{"summary":{"errors":"2"}}"#, true),
+            (r#"{"diagnostics":[{"severity":"error"}]}"#, true),
+            (r#"{"diagnostics":[{"severity":"fatal"}]}"#, true),
+        ] {
+            assert_eq!(piped_text_failed(text), failed, "{text}");
+        }
     }
 
     #[test]
@@ -692,8 +757,8 @@ mod tests {
 
     #[test]
     fn test_parse_check_impl_text_produces_degraded() {
-        let input = load_fixture("biome_check_text.txt");
-        let output = make_output_full(&input, "", Some(1));
+        let input = load_fixture("biome_2_6_warnings.txt");
+        let output = make_output_full(&input, "", Some(0));
         let result = parse_check_impl(&output);
         assert!(
             result.is_degraded(),
