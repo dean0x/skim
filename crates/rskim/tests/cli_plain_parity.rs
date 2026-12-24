@@ -101,6 +101,14 @@ impl Tools {
             .envs(envs.iter().copied());
         Run::from(common::run_bounded(cmd))
     }
+
+    fn on_surface(&self, wrapper: bool, argv: &[&str]) -> Run {
+        if wrapper {
+            self.wrapper(argv, &[])
+        } else {
+            self.skim(argv)
+        }
+    }
 }
 
 fn assert_not_longer(skim: &Run, plain: &Run) {
@@ -1173,6 +1181,159 @@ fn the_json_view_has_the_messages_next_to_the_places() {
         let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
         let groups = view["groups"].as_array().unwrap();
         assert!(groups.contains(&group), "{}", run.stdout);
+    }
+}
+
+// ============================================================================
+// golangci-lint 2: it does not know the format argument that skim adds
+// ============================================================================
+
+/// The stderr of golangci-lint 2.0.0 to 2.16.0 for `--out-format`, with exit code 3:
+/// one line from cobra and one from `main`. No check starts.
+const GOLANGCI_REFUSAL: &str = "Error: unknown flag: --out-format\n\
+                                Failed executing command with error: unknown flag: --out-format\n";
+
+/// A golangci-lint that writes the arguments of each start to a log. It gives `known`
+/// as (stdout, stderr, exit code) for `--out-format` and `answer` without it.
+fn golangci(known: (&str, &str, i32), answer: (&str, &str, i32)) -> Tools {
+    let tools = Tools::new();
+    let dir = tools.0.path().to_path_buf();
+    for (kind, (out, err, _)) in [("known", known), ("answer", answer)] {
+        std::fs::write(dir.join(format!("{kind}.out")), out).unwrap();
+        std::fs::write(dir.join(format!("{kind}.err")), err).unwrap();
+    }
+    let script = format!(
+        "#!/bin/sh\ncd '{}' || exit 9\necho \"$*\" >> starts.log\nkind=answer code={}\n\
+         for a in \"$@\"; do case \"$a\" in --out-format*) kind=known code={};; esac; done\n\
+         cat $kind.out\ncat $kind.err >&2\nexit $code\n",
+        dir.display(),
+        answer.2,
+        known.2,
+    );
+    common::write_stub_script(&dir, "golangci-lint", &script);
+    tools
+}
+
+/// The arguments of each start since the last call.
+fn starts(tools: &Tools) -> Vec<String> {
+    let log = tools.0.path().join("starts.log");
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(log).unwrap();
+    text.lines().map(String::from).collect()
+}
+
+fn outcome(run: &Run) -> (&str, &str, i32) {
+    (&run.stdout, &run.stderr, run.code.unwrap())
+}
+
+#[test]
+fn golangci_lint_2_gives_the_answer_of_the_typed_command() {
+    let issue = "main.go:5:2: ineffectual assignment to x (ineffassign)\n\tx := 1\n\t^\n\
+                 1 issues:\n* ineffassign: 1\n";
+    let warning = "level=warning msg=\"[runner] The linter 'x' is deprecated\"\n";
+    let config = "Error: can't load config: unsupported version of the configuration: \"\"\n\
+                  Failed executing command with error: can't load config: unsupported version of the configuration: \"\"\n";
+    for answer in [
+        ("0 issues.\n", "", 0),
+        ("0 issues.\n", warning, 0),
+        // `--issues-exit-code=0`
+        (issue, "", 0),
+        (issue, "", 1),
+        (issue, warning, 1),
+        ("", config, 3),
+    ] {
+        let tools = golangci(("", GOLANGCI_REFUSAL, 3), answer);
+        for on_wrapper in [false, true] {
+            let run = tools.on_surface(on_wrapper, &["golangci-lint", "run", "./..."]);
+            assert_eq!(outcome(&run), answer);
+            assert_eq!(starts(&tools), ["run ./... --out-format json", "run ./..."]);
+        }
+    }
+
+    // skim adds `run`, and that word stays.
+    let tools = golangci(("", GOLANGCI_REFUSAL, 3), (issue, "", 1));
+    assert_eq!(
+        outcome(&tools.skim(&["golangci-lint", "./..."])),
+        (issue, "", 1)
+    );
+    assert_eq!(starts(&tools), ["run ./... --out-format json", "run ./..."]);
+
+    let json = tools.skim(&["golangci-lint", "run", "--json"]);
+    let view: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!((&view["raw"], json.code), (&issue.into(), Some(1)));
+
+    skim_records_no_saving(&tools, &["golangci-lint", "run"]);
+}
+
+/// The second run is the last one, whatever it prints.
+#[test]
+fn golangci_lint_starts_at_most_two_times() {
+    let refusal = ("", GOLANGCI_REFUSAL, 3);
+    let tools = golangci(refusal, refusal);
+    assert_eq!(outcome(&tools.skim(&["golangci-lint", "run"])), refusal);
+    assert_eq!(starts(&tools), ["run --out-format json", "run"]);
+}
+
+/// Only the exact refusal of the argument that skim added starts a second run.
+#[test]
+fn another_failure_of_golangci_lint_starts_no_second_run() {
+    let other = GOLANGCI_REFUSAL.replace("--out-format", "--print-issued-lines");
+    let logged = "level=error msg=\"Running error: unknown flag: --out-format\"\n";
+    let longer = GOLANGCI_REFUSAL.replace("--out-format", "--out-format-x");
+    let more = format!("{GOLANGCI_REFUSAL}level=error msg=\"x\"\n");
+    for failure in [
+        ("", other.as_str(), 3),
+        ("", logged, 3),
+        ("", &longer, 3),
+        ("", &more, 3),
+        ("", GOLANGCI_REFUSAL, 1),
+        ("", GOLANGCI_REFUSAL, 0),
+        ("cmd/main.go:1:1: x (govet)\n", GOLANGCI_REFUSAL, 3),
+    ] {
+        let tools = golangci(failure, ("the second run\n", "", 0));
+        let run = tools.skim(&["golangci-lint", "run"]);
+        assert_eq!(starts(&tools), ["run --out-format json"], "{failure:?}");
+        assert_eq!(run.code, Some(failure.2), "{failure:?}");
+        assert!(!run.all().contains("the second run"), "{}", run.all());
+        if failure.2 != 0 {
+            assert_eq!(outcome(&run), failure);
+        }
+    }
+
+    // Version 1 knows the argument.
+    let tools = golangci((GOLANGCI_REPORT, "", 1), ("the second run\n", "", 0));
+    assert_eq!(tools.skim(&["golangci-lint", "run"]).stdout, GOLANGCI_VIEW);
+    assert_eq!(starts(&tools), ["run --out-format json"]);
+}
+
+/// The caller chose the output, so the command runs once and its answer stays.
+#[test]
+fn a_typed_format_of_golangci_lint_starts_no_second_run() {
+    let refusal = ("", GOLANGCI_REFUSAL, 3);
+    let tools = golangci(refusal, ("the second run\n", "", 0));
+    for typed in [
+        &["run", "--out-format", "json"][..],
+        &["run", "--out-format=tab", "./..."],
+    ] {
+        let run = tools.skim(&[&["golangci-lint"], typed].concat());
+        assert_eq!(outcome(&run), refusal, "{typed:?}");
+        assert_eq!(starts(&tools), [typed.join(" ")]);
+    }
+
+    // The report of version 2, without its count.
+    let answer = (GOLANGCI_REPORT, "", 1);
+    let tools = golangci(refusal, answer);
+    for typed in [
+        &["run", "--output.json.path", "stdout", "--show-stats=false"][..],
+        &["run", "--output.json.path=stdout", "./..."],
+        &["run", "--output.text.print-issued-lines=false"],
+    ] {
+        let argv = [&["golangci-lint"], typed].concat();
+        for on_wrapper in [false, true] {
+            let run = tools.on_surface(on_wrapper, &argv);
+            assert_eq!(outcome(&run), answer, "{typed:?}");
+            assert_eq!(starts(&tools), [typed.join(" ")]);
+        }
     }
 }
 

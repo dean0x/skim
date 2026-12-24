@@ -1,6 +1,7 @@
 //! golangci-lint parser with three-tier degradation (#104).
 //!
 //! Executes `golangci-lint run` and parses the output into a structured `LintResult`.
+//! Version 2 does not know the format argument, so the typed command gives its answer.
 //!
 //! Three tiers:
 //! - **Tier 1 (Full)**: JSON object parsing (`--out-format json`)
@@ -16,11 +17,11 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-use super::run_linter;
+use super::run_linter_on;
 use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
-use crate::cmd::execution::knows_fields;
+use crate::cmd::execution::{FlagEffect, ToolRoute, knows_fields};
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "golangci-lint",
@@ -65,17 +66,35 @@ pub(crate) fn run(
     if super::needs_raw_subcommand(args, PARSED_SUBCOMMANDS, UNPARSED_SUBCOMMANDS) {
         return crate::cmd::run_raw_passthrough(CONFIG.program, args, &[]);
     }
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
+    let mut args = args.to_vec();
+    if args.first().is_none_or(|a| a != "run") {
+        args.insert(0, "run".to_string());
+    }
+    // The user chose an output of version 2.
+    if args.iter().any(|arg| arg.starts_with("--output.")) {
+        return crate::cmd::run_raw_passthrough(CONFIG.program, &args, &[]);
+    }
+    let route = ToolRoute::FlagMatters(effect_of_format);
+    run_linter_on(route, CONFIG, &args, ctx, prepare_args, parse_impl)
 }
 
-/// Ensure "run" subcommand is present and inject `--out-format json`.
-fn prepare_args(cmd_args: &mut Vec<String>) {
-    // Ensure "run" subcommand is present if args don't start with it
-    if cmd_args.first().is_none_or(|a| a != "run") {
-        cmd_args.insert(0, "run".to_string());
-    }
+/// What golangci-lint 2 prints for `--out-format`: a line of cobra, and one of `main`.
+const REFUSAL: &str = "Error: unknown flag: --out-format\n\
+                       Failed executing command with error: unknown flag: --out-format\n";
 
-    // Inject --out-format json if not already present
+/// Version 2 refuses `--out-format` with exit code 3 (`Failure` in
+/// `pkg/exitcodes/exitcodes.go`), before it reads its config file.
+///
+/// Its own argument for JSON (`--output.json.path stdout`) is not a replacement: the
+/// count of the issues and the formats of a config file go to stdout too.
+fn effect_of_format(output: &CommandOutput) -> Option<FlagEffect> {
+    let refused =
+        output.exit_code == Some(3) && output.stdout.is_empty() && output.stderr == REFUSAL;
+    refused.then_some(FlagEffect::Refused)
+}
+
+/// Inject `--out-format json` if not already present.
+fn prepare_args(cmd_args: &mut Vec<String>) {
     if !user_has_flag(cmd_args, &["--out-format"]) {
         crate::cmd::inject_flag_before_separator(cmd_args, "--out-format");
         crate::cmd::inject_flag_before_separator(cmd_args, "json");

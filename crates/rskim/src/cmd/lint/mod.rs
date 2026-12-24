@@ -54,6 +54,18 @@ fn run_linter(
     prepare_args: impl Fn(&mut Vec<String>),
     parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
 ) -> anyhow::Result<ExitCode> {
+    run_linter_on(ToolRoute::Plain, config, args, ctx, prepare_args, parse)
+}
+
+/// [`run_linter`] on another route than the plain one.
+fn run_linter_on(
+    route: ToolRoute,
+    config: ToolRunConfig<'_>,
+    args: &[String],
+    ctx: &RunContext,
+    prepare_args: impl Fn(&mut Vec<String>),
+    parse: impl FnOnce(&CommandOutput) -> ParseResult<LintResult>,
+) -> anyhow::Result<ExitCode> {
     let mut prepared = args.to_vec();
     prepare_args(&mut prepared);
     let json_added = adds_json_format(args, &prepared);
@@ -83,7 +95,7 @@ fn run_linter(
             }
         })
     };
-    run_tool_inner(config, args, ctx, prepare_args, parse_run, ToolRoute::Plain)
+    run_tool_inner(config, args, ctx, prepare_args, parse_run, route)
 }
 
 /// Known linters that the lint handler can dispatch to.

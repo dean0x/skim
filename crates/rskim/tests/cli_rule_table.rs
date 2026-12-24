@@ -408,6 +408,8 @@ fn hook_requires_an_explicit_parsed_lint_subcommand() {
         (false, "ruff --verbose ."),
         (false, "ruff format ."),
         (false, "golangci-lint ./..."),
+        (false, "golangci-lint run --output.json.path=stdout"),
+        (false, "golangci-lint run --output.tab.path stdout ./..."),
         (false, "biome src"),
         (false, "npx biome src"),
         (false, "dprint"),

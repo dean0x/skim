@@ -1616,7 +1616,24 @@ pub(crate) fn run_parsed_command_with_exit<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_parsed_command_with_fallback(config, parse, None, false)
+    run_parsed_command_with_fallback(config, parse, None, false, None)
+}
+
+/// What an argument that skim added did to a run, next to the change of the format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlagEffect {
+    /// The tool does not know the argument, and ended before it did anything. The
+    /// typed command gives the answer.
+    Refused,
+}
+
+/// The typed command, for a tool with a [`FlagEffect`].
+///
+/// It is not a [`RawFallback`]: that one replaces the text of a good run, and keeps
+/// the first text if the second run fails. Here only the second run has an answer.
+struct TypedCommand<'a> {
+    args: &'a [String],
+    effect_of: fn(&CommandOutput) -> Option<FlagEffect>,
 }
 
 /// [`run_parsed_command_with_exit`] with a lazy raw fallback (PF-024).
@@ -1631,12 +1648,14 @@ where
 /// the user typed, which only the `run_tool` bridge has (`prepare_args` has
 /// already mutated the copy this function receives).
 ///
-/// `json_added` says that skim added the argument that asks for JSON.
+/// `json_added` says that skim added the argument that asks for JSON. `typed` is there
+/// if that argument can have a [`FlagEffect`].
 fn run_parsed_command_with_fallback<T>(
     config: ParsedCommandConfig<'_, impl Into<ResolvedStdin>>,
     parse: impl FnOnce(&CommandOutput, ExitSource) -> (ParseResult<T>, bool),
     raw_fallback: Option<RawFallback<'_>>,
     json_added: bool,
+    typed: Option<TypedCommand<'_>>,
 ) -> anyhow::Result<ExitCode>
 where
     T: AsRef<str> + serde::Serialize,
@@ -1709,6 +1728,32 @@ where
     if passthrough {
         return passthrough_raw(&output);
     }
+
+    let effect = typed.as_ref().and_then(|t| (t.effect_of)(&output));
+    let refused = effect == Some(FlagEffect::Refused);
+    let (args, output, source) = match typed {
+        Some(typed) if refused => {
+            crate::debug_log!(
+                "[skim] {program} does not know an argument that skim added; \
+                 running the typed command."
+            );
+            let second_run = obtain_output(
+                program,
+                typed.args,
+                env_overrides,
+                install_hint,
+                ResolvedStdin::Spawn,
+                hatch_open,
+            )?;
+            match second_run {
+                ControlFlow::Continue((output, source)) => (typed.args, output, source),
+                ControlFlow::Break(code) => return Ok(code),
+            }
+        }
+        _ => (args, output, source),
+    };
+    // No parser reads the second run, so each of its streams shows as it is.
+    let forward_stderr = forward_stderr || refused;
 
     let output = if json_added {
         without_json_reporter_notes(output)
@@ -1806,7 +1851,12 @@ where
         }
     };
 
-    let (result, failed) = parse(&output, source);
+    let (result, failed) = if refused {
+        let text = ParseResult::Passthrough(output.stdout.clone());
+        (text, source.failed(|| false))
+    } else {
+        parse(&output, source)
+    };
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -2414,6 +2464,8 @@ pub(crate) enum ToolRoute {
     Rerunnable,
     /// Resolve stdin before sink selection. A query never re-runs for raw output.
     Query(ResolvedStdin),
+    /// The argument that skim adds can have a [`FlagEffect`].
+    FlagMatters(fn(&CommandOutput) -> Option<FlagEffect>),
 }
 
 /// Shared execution path for plain, rerunnable, and query routes.
@@ -2482,7 +2534,15 @@ where
 
     let stdin = match route {
         ToolRoute::Query(stdin) => stdin,
-        ToolRoute::Plain | ToolRoute::Rerunnable => StdinRead::ToEof.for_args(args).into(),
+        ToolRoute::Plain | ToolRoute::Rerunnable | ToolRoute::FlagMatters(_) => {
+            StdinRead::ToEof.for_args(args).into()
+        }
+    };
+    let typed = match route {
+        ToolRoute::FlagMatters(effect_of) if cmd_args != args => {
+            Some(TypedCommand { args, effect_of })
+        }
+        _ => None,
     };
     run_parsed_command_with_fallback(
         ParsedCommandConfig {
@@ -2511,6 +2571,7 @@ where
         |output, source| (parse_fn(output, source), source.failed(|| false)),
         raw_fallback,
         adds_json_format(args, &cmd_args),
+        typed,
     )
 }
 
