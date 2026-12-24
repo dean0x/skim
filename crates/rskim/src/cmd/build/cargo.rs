@@ -22,7 +22,7 @@ use regex::Regex;
 use super::run_parsed_command;
 use crate::cmd::{combine_output, inject_flag_before_separator, user_has_flag};
 use crate::output::ParseResult;
-use crate::output::canonical::{BuildResult, WarningChannel};
+use crate::output::canonical::{BuildResult, ReportsFailure, WarningChannel};
 use crate::runner::CommandOutput;
 
 // ============================================================================
@@ -416,8 +416,8 @@ fn roll_up_warning_codes(warning_codes: &BTreeMap<String, usize>, total: usize) 
 /// `{"reason":"compiler-message",...}` JSON object, accumulating results into
 /// the caller's mutable accumulators.
 ///
-/// Returns `false` when the `message` key is absent (malformed event), so the
-/// caller can skip the line without allocating any per-message heap objects.
+/// Returns `false` when the summary does not show the event: the `message` key
+/// is absent (malformed event) or the level is unknown.
 ///
 /// Accepts `&mut` references to the caller's pre-allocated accumulators instead
 /// of returning a freshly heap-allocated struct per message. For large builds
@@ -475,7 +475,8 @@ fn process_compiler_message(
                 *warning_codes.entry(code.to_string()).or_insert(0) += 1;
             }
         }
-        _ => {}
+        "note" | "help" | "failure-note" => {}
+        _ => return false,
     }
 
     true
@@ -492,6 +493,8 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
     let mut warning_codes: BTreeMap<String, usize> = BTreeMap::new();
     let mut found_build_finished = false;
     let mut success = false;
+    // Whether each line is an event that the summary shows, or that tells no cause.
+    let mut complete = true;
 
     for line in stdout.lines() {
         let line = line.trim();
@@ -501,18 +504,22 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
 
         let json: serde_json::Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
         };
 
         match json.get("reason").and_then(|v| v.as_str()) {
             Some("compiler-message") => {
-                process_compiler_message(
+                complete &= process_compiler_message(
                     &json,
                     &mut error_messages,
                     &mut warning_messages,
                     &mut warning_codes,
                 );
             }
+            Some("compiler-artifact" | "build-script-executed") => {}
             Some("build-finished") => {
                 found_build_finished = true;
                 success = json
@@ -520,7 +527,7 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
             }
-            _ => {}
+            _ => complete = false,
         }
     }
 
@@ -548,7 +555,8 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
     let duration_ms = None; // Cargo doesn't report build duration in JSON
     Some(ParseResult::Full(
         BuildResult::new(success, warnings.total, errors, duration_ms, error_messages)
-            .with_warnings(warnings.channel),
+            .with_warnings(warnings.channel)
+            .complete_if(complete),
     ))
 }
 
@@ -627,6 +635,35 @@ mod tests {
             assert!(!build_result.success, "expected failure");
             assert!(build_result.errors > 0, "expected errors > 0");
         }
+    }
+
+    #[test]
+    fn test_summary_is_complete_only_if_each_line_is_a_known_event() {
+        let finished = "{\"reason\":\"build-finished\",\"success\":false}\n";
+        let message = |level: &str| {
+            format!(
+                "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"{level}\",\
+                 \"message\":\"m\",\"code\":null,\"spans\":[]}}}}\n"
+            )
+        };
+        let complete = |stdout: String| {
+            let output = make_output_full(&stdout, "", Some(101));
+            match parse(&output) {
+                ParseResult::Full(result) => result.is_complete(),
+                other => panic!("expected Full, got {}", other.tier_name()),
+            }
+        };
+
+        assert!(complete(format!("{}{finished}", message("error"))));
+        assert!(complete(format!("{}{finished}", message("failure-note"))));
+        assert!(!complete(format!(
+            "{}{finished}",
+            message("error: internal compiler error")
+        )));
+        assert!(!complete(format!("no JSON\n{finished}")));
+        assert!(!complete(format!(
+            "{{\"reason\":\"future-incompat\"}}\n{finished}"
+        )));
     }
 
     #[test]

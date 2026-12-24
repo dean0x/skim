@@ -193,14 +193,14 @@ fn test_build_make_real_execution_success() {
 #[test]
 fn test_diagnostics_marker_fires_exactly_when_the_summary_is_served() {
     let dir = TempDir::new().expect("failed to create temp dir");
-    let tsc_stderr = concat!(
+    let tsc_stdout = concat!(
         "src/index.ts(10,5): error TS2304: Cannot find name 'foo'.\n",
         "src/api/client.ts(22,11): error TS2345: Argument of type 'string' is not \
          assignable to parameter of type 'number'.\n",
         "src/api/client.ts(48,3): error TS2551: Property 'requset' does not exist on \
          type 'Client'. Did you mean 'request'?\n",
     );
-    common::make_stub(dir.path(), "tsc", "", tsc_stderr, 2);
+    common::make_stub(dir.path(), "tsc", tsc_stdout, "", 2);
 
     let out = skim_cmd()
         .env("PATH", common::stub_path(dir.path()))

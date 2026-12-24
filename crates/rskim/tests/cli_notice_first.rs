@@ -349,7 +349,7 @@ fn expected_failure_puts_the_compressed_output_hint_first() {
 #[test]
 fn build_diagnostics_marker_comes_first() {
     let dir = TempDir::new().unwrap();
-    let tsc_stderr: String = (0..60)
+    let tsc_stdout: String = (0..60)
         .map(|i| {
             format!(
                 "src/api/client_{i}.ts({i},11): error TS2345: Argument of type 'string' is not \
@@ -357,7 +357,7 @@ fn build_diagnostics_marker_comes_first() {
             )
         })
         .collect();
-    common::make_stub(dir.path(), "tsc", "", &tsc_stderr, 2);
+    common::make_stub(dir.path(), "tsc", &tsc_stdout, "", 2);
     let path = common::stub_path(dir.path());
     let runs = run_both_ways(
         dir.path(),
