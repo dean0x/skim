@@ -1907,6 +1907,39 @@ fn an_oxlint_run_that_passes_shows_its_warnings_and_no_json() {
     }
 }
 
+/// What `handle_no_files_found` in `apps/oxlint/src/lint.rs` prints at the tag
+/// `oxlint_v1.94.0`: a line and the report with exit code 1, and only the report with exit
+/// code 0 for `--no-error-on-unmatched-pattern`. oxlint 1.0 and 1.30 always give only the
+/// report, with exit code 0.
+#[test]
+fn an_oxlint_run_that_checked_no_file_says_so_and_keeps_its_exit_code() {
+    let report = "{ \"diagnostics\": [],\n              \"number_of_files\": 0,\n              \
+                  \"number_of_rules\": 107,\n              \"threads_count\": 8,\n              \
+                  \"start_time\": 0.003\n            }\n            ";
+    let end = "Finished in 3ms on 0 files with 107 rules using 8 threads.\n";
+    let line = "No files found to lint. Please check your paths and ignore patterns.\n";
+    let own_line = "oxlint: no files checked\n";
+    for (option, line, code, view) in [
+        ("--threads=8", line, 1, line),
+        ("--no-error-on-unmatched-pattern", "", 0, own_line),
+        // A failed run without the line of oxlint.
+        ("--threads=8", "", 1, own_line),
+    ] {
+        let tools = Tools::new();
+        let [json, plain] = [report, end].map(|text| format!("{line}{text}"));
+        tools.stub("oxlint", "*json*", (&json, ""), (&plain, ""), code);
+        let argv = ["oxlint", option, "src"];
+
+        let run = tools.skim(&argv);
+        assert_eq!(outcome(&run), (view, "", code));
+        assert_not_longer(&run, &tools.plain(&argv));
+
+        let run = tools.skim(&["oxlint", option, "src", "--json"]);
+        let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!((&view["no_files"], run.code), (&true.into(), Some(code)));
+    }
+}
+
 /// With `--write`, `changed` and `suggestedFixesSkipped` can be above 0. The plain text of
 /// both is the one of `crates/biome_cli/src/reporter/terminal.rs` in biome 2.6.9. The run
 /// changes files, so skim starts biome one time.

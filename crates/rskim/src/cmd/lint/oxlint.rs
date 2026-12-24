@@ -90,6 +90,11 @@ const DIAGNOSTIC_FIELDS: &[&str] = &[
     "message", "code", "severity", "causes", "url", "help", "note", "filename", "labels", "related",
 ];
 
+/// The line of oxlint 1.60 and 1.94 before the report of a run that checked no file. The
+/// exit code is 1. With `--no-error-on-unmatched-pattern`, and in oxlint 1.0 and 1.30, only
+/// the report says it, and the exit code is 0.
+const NO_FILES_FOUND: &str = "No files found to lint. Please check your paths and ignore patterns.";
+
 /// Tier 1: read the JSON report of oxlint 1, or `None` if a part of it is not known.
 ///
 /// ```json
@@ -99,7 +104,8 @@ const DIAGNOSTIC_FIELDS: &[&str] = &[
 ///   "number_of_files": 1, "number_of_rules": 2, "threads_count": 1, "start_time": 0.01 }
 /// ```
 fn try_parse_report(stdout: &str) -> Option<LintResult> {
-    let report: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let after_line = stdout.trim().strip_prefix(NO_FILES_FOUND);
+    let report: Value = serde_json::from_str(after_line.unwrap_or(stdout).trim()).ok()?;
     let fields = [
         "diagnostics",
         "number_of_files",
@@ -111,11 +117,17 @@ fn try_parse_report(stdout: &str) -> Option<LintResult> {
         return None;
     }
     let diagnostics = report.get("diagnostics")?.as_array()?;
+    if diagnostics.is_empty() && report["number_of_files"] == 0 {
+        let text = after_line.map_or("oxlint: no files checked", |_| NO_FILES_FOUND);
+        return Some(LintResult::without_files("oxlint", text));
+    }
     let issues = diagnostics
         .iter()
         .map(read_diagnostic)
         .collect::<Option<Vec<_>>>()?;
+    // The line does not agree with any other report.
     known_report("oxlint", issues, diagnostics, "/labels/0/span/column")
+        .filter(|_| after_line.is_none())
 }
 
 /// Read one diagnostic of a JSON report, or `None` if a part of it is not known.
@@ -448,6 +460,27 @@ mod tests {
               "start_time": 0.019
             }"#;
         assert!(parse_impl(&make_output_full(report, "", Some(1))).is_passthrough());
+    }
+
+    /// A finding shows also if the report counts no file, and a report that does not agree
+    /// with the line of oxlint stays next to it.
+    #[test]
+    fn only_a_report_without_a_file_and_a_finding_says_that_no_file_was_checked() {
+        let one = "\"number_of_files\": 1";
+        assert!(REPORT.contains(one));
+        let none = REPORT.replacen(one, "\"number_of_files\": 0", 1);
+        assert_eq!(
+            try_parse_report(&none).unwrap().as_ref(),
+            try_parse_report(REPORT).unwrap().as_ref()
+        );
+        let empty = r#"{"diagnostics":[],"number_of_files":1}"#;
+        assert!(try_parse_report(empty).unwrap().is_proven_clean());
+        for report in [REPORT, &none, empty] {
+            let text = format!("{NO_FILES_FOUND}\n{report}");
+            let result = parse_impl(&make_output_full(&text, "", Some(1)));
+            assert!(result.is_passthrough(), "{report}");
+            assert_eq!(result.content(), text);
+        }
     }
 
     #[test]

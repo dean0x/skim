@@ -621,6 +621,9 @@ pub(crate) struct LintResult {
     /// Number of files reformatted by a format-mode run. `None` for check-mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) files_formatted: Option<usize>,
+    /// Whether the tool found no file to check. That is no clean run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_files: bool,
     /// Facts about the run that are no finding. See [`LintResult::with_note`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
@@ -699,6 +702,7 @@ impl LintResult {
             warnings,
             groups,
             files_formatted: None,
+            no_files: false,
             notes: Vec::new(),
             rendered,
             list: None,
@@ -720,6 +724,15 @@ impl LintResult {
             rendered,
             ..Self::new(tool, 0, 0, vec![])
         }
+    }
+
+    /// The result of a run that checked no file, with the text that says so. This text has
+    /// each fact of the run, so it needs no hint about more output.
+    pub(crate) fn without_files(tool: &str, text: &str) -> Self {
+        let mut result = Self::new(tool.to_string(), 0, 0, vec![]).with_text(text.to_string());
+        result.list = Some((text.to_string(), true));
+        result.no_files = true;
+        result.complete_if(true)
     }
 
     /// Whether the parser proved that the report has no finding.
@@ -872,10 +885,10 @@ impl PkgResult {
 }
 
 impl ReportsFailure for LintResult {
-    /// Whether there is a finding. For most linters warnings alone do not fail a
-    /// run; their parsers say so with [`ReportsFailure::is_complete`].
+    /// Whether there is a finding, or no file to check. For most linters warnings alone do
+    /// not fail a run; their parsers say so with [`ReportsFailure::is_complete`].
     fn reports_failure(&self) -> bool {
-        self.errors > 0 || self.warnings > 0 || !self.groups.is_empty()
+        self.errors > 0 || self.warnings > 0 || !self.groups.is_empty() || self.no_files
     }
 
     fn is_complete(&self) -> bool {
