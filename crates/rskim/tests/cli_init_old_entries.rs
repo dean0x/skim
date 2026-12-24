@@ -117,7 +117,7 @@ fn init_and_uninstall_keep_user_entries_in_cursor_and_copilot_files() {
                 file,
                 [
                     json!({"command": "./hooks/skim-rewrite.sh"}),
-                    old_entry(&setup.path(".cursor")),
+                    old_entry(setup.path(file).parent().expect("parent")),
                 ],
                 json!({"command": "./hooks/my-skim-rewrite.sh"}),
             )
@@ -405,6 +405,44 @@ fn copilot_script_stays_at_init_and_goes_at_uninstall() {
         setup.json(".copilot/hooks/skim.json")["hooks"]["preToolUse"],
         json!([{"bash":"./user.sh"}])
     );
+}
+
+#[test]
+fn cursor_entry_goes_if_the_project_path_has_a_space() {
+    for init_first in [true, false] {
+        let setup = Setup::new();
+        // Skim writes the resolved path of the project.
+        let folder = setup
+            .home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("my proj/.cursor");
+        let file = "my proj/.cursor/hooks.json";
+        let script = folder.join("hooks/skim-rewrite.sh");
+        let user = json!({"command": "./user.sh"});
+        setup.write(
+            file,
+            &json!({"hooks":{"preToolUse":[{"command": script}, user]}}).to_string(),
+        );
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n").unwrap();
+        let init = |args: &[&str]| {
+            common::skim_sandboxed(setup.home.path())
+                .current_dir(setup.path("my proj"))
+                .args(["init", "--project", "--agent", "cursor", "--yes"])
+                .args(args)
+                .assert()
+                .success()
+        };
+        if init_first {
+            init(&[]);
+            assert_eq!(setup.json(file)["hooks"]["preToolUse"], json!([user]));
+        }
+        init(&["--uninstall"]);
+        assert_eq!(setup.json(file)["hooks"]["preToolUse"], json!([user]));
+        assert!(!script.exists());
+    }
 }
 
 #[test]
