@@ -3350,7 +3350,7 @@ mod tests {
     // ========================================================================
 
     // These tests drive the real `should_emit_compressed_hint` decision used by
-    // `emit_compressed_hint_if_due` (PF-007): each one would FAIL if the production guard
+    // `compressed_hint_if_due` (PF-007): each one would FAIL if the production guard
     // regressed (e.g. dropping `program` from the check, flipping `code == 1`,
     // or removing the `!is_benign_exit1` term). The Full and Degraded tier names
     // exercise the non-passthrough branch where the hint is live.
