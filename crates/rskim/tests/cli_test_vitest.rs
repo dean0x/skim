@@ -159,6 +159,18 @@ fn test_skim_test_jest_alias_works() {
 // Args prevent stdin mode (regression: subprocess stdin detection bug)
 // ============================================================================
 
+/// The child writes its error to stdout or to stderr.
+fn assert_child_text_shows(tool: &str) {
+    let run = common::skim()
+        .env_remove("SKIM_PASSTHROUGH")
+        .env_remove("SKIM_DEBUG")
+        .args([tool, "run"])
+        .assert()
+        .failure();
+    let output = run.get_output();
+    assert!(!(output.stdout.is_empty() && output.stderr.is_empty()));
+}
+
 #[test]
 fn test_vitest_with_args_does_not_read_stdin() {
     // assert_cmd provides non-terminal stdin by default. Without write_stdin,
@@ -166,26 +178,12 @@ fn test_vitest_with_args_does_not_read_stdin() {
     // (run is treated as a routing hint, not a real arg), but `try_read_stdin`
     // finds empty stdin → returns Ok(None) → falls through to the spawn path.
     //
-    // The key assertion: stdout must NOT be empty. Skim spawns vitest run (which
-    // is not installed), producing an error message on stdout.
-    common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .arg("vitest")
-        .arg("run")
-        .assert()
-        .failure()
-        .stdout(predicate::str::is_empty().not());
+    // The key assertion: the text of the child shows. Skim spawns vitest run (which
+    // is not installed), and npx or vitest gives an error message.
+    assert_child_text_shows("vitest");
 }
 
 #[test]
 fn test_jest_with_args_does_not_read_stdin() {
-    common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .arg("jest")
-        .arg("run")
-        .assert()
-        .failure()
-        .stdout(predicate::str::is_empty().not());
+    assert_child_text_shows("jest");
 }

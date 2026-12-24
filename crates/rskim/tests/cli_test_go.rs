@@ -76,17 +76,24 @@ func TestAdd(t *testing.T) {
     )
     .unwrap();
     for args in [&["go", "test", "./..."][..], &["go", "test", "-v", "./..."]] {
-        common::skim()
+        let run = common::skim()
             .current_dir(dir.path())
             .args(args)
             .assert()
             .code(1)
             .stdout(
-                predicate::str::contains("undefined: undefined_x")
-                    .and(predicate::str::contains("[build failed]"))
+                predicate::str::contains("[build failed]")
                     .and(predicate::str::contains("pass:").not())
                     .and(predicate::str::contains("\"Action\"").not()),
             );
+        // go writes the compiler error to stdout as an event, or to stderr as text.
+        let output = run.get_output();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let count = format!("{stdout}{stderr}")
+            .matches("undefined: undefined_x")
+            .count();
+        assert_eq!(count, 1, "stdout: {stdout}\nstderr: {stderr}");
     }
 }
 

@@ -28,12 +28,17 @@ struct Shown {
 }
 
 fn pipe(argv: &[&str], text: &str) -> Shown {
-    let dir = TempDir::new().unwrap();
+    pipe_in(&TempDir::new().unwrap(), argv, text)
+}
+
+/// [`pipe`] in the folder `dir`.
+fn pipe_in(dir: &TempDir, argv: &[&str], text: &str) -> Shown {
     let input = dir.path().join("input");
     std::fs::write(&input, text).unwrap();
     let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
     cmd.args(argv)
         .env("SKIM_DISABLE_ANALYTICS", "1")
+        .current_dir(dir.path())
         .stdin(Stdio::from(std::fs::File::open(&input).unwrap()));
     let output = common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT);
     Shown {
@@ -117,6 +122,12 @@ fn text_with_a_failure_gives_exit_code_1() {
         ),
         (SWIFT, &swift_parallel),
         (SWIFT, &swift_crash),
+        // The suite did not end, so the process stopped in it.
+        (
+            SWIFT,
+            "Test Suite 'MathTests' started at 2026-01-15 10:00:00.000.\n\
+             Test Case '-[L.MathTests testA]' started.\n",
+        ),
         // One project has no counts, does not build or stops.
         (
             DOTNET,
@@ -204,6 +215,65 @@ fn text_of_a_good_run_gives_exit_code_0() {
     ]);
     let faults = faults(0, &cases);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The runner of an npm script says in its report that it failed. The text of a
+/// linter has no such rule.
+#[test]
+fn a_piped_npm_script_that_runs_tests_fails_with_its_report() {
+    let json = fixture("vitest_fail.json");
+    let text = fixture("vitest_regex_fail.txt");
+    let good = fixture("vitest_pass.json");
+    let eslint = r#"[{"filePath":"/a.js","messages":[{"ruleId":"semi","severity":2,"message":"m","line":1}],"errorCount":1,"warningCount":0}]"#;
+    let jest = "  ✕ divides (2 ms)\nTests:       1 failed, 1 total\n";
+    let both = format!("/a.js\n  1:7  warning  Missing semicolon  semi\n\n{jest}");
+    let cases = [
+        ("vitest run", json.as_str(), 1, "divides"),
+        ("vitest run", text.as_str(), 1, "divides by zero"),
+        ("jest", jest, 1, "divides"),
+        ("eslint . && jest", both.as_str(), 1, "divides"),
+        ("vitest run", good.as_str(), 0, "pass: 3"),
+        ("eslint .", eslint, 0, "semi"),
+        ("node test.js", text.as_str(), 0, "divides by zero"),
+    ];
+    let dir = TempDir::new().unwrap();
+    for (script, text, code, part) in cases {
+        let package = serde_json::json!({ "scripts": { "test": script } });
+        std::fs::write(dir.path().join("package.json"), package.to_string()).unwrap();
+        let shown = pipe_in(&dir, &["npm", "test"], text);
+        let start: String = shown.stdout.chars().take(300).collect();
+        assert_eq!(shown.code, Some(code), "{script}: {start}");
+        assert!(shown.stdout.contains(part), "{script}: {start}");
+    }
+}
+
+/// A count of warnings does not hide the counts of the tests.
+#[test]
+fn piped_pytest_text_with_warnings_has_a_summary() {
+    let good = "tests/test_a.py .....                                [100%]\n\
+                ======================== 5 passed, 2 warnings in 0.10s ========================\n";
+    let shown = pipe(PYTEST, good);
+    assert_eq!(shown.code, Some(0));
+    assert!(
+        shown.stdout.starts_with("pass: 5 fail: 0"),
+        "{}",
+        shown.stdout
+    );
+
+    let failing = fixture("pytest_fail.txt").replace("1 failed in", "1 failed, 2 warnings in");
+    let shown = pipe(PYTEST, &failing);
+    assert_eq!(shown.code, Some(1));
+    assert!(
+        shown.stdout.starts_with("pass: 2 fail: 1"),
+        "{}",
+        shown.stdout
+    );
+    assert_eq!(
+        shown.stdout.matches("FAIL: ").count(),
+        1,
+        "{}",
+        shown.stdout
+    );
 }
 
 /// A run that passes does not hide a run that fails, in both orders.

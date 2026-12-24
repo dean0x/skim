@@ -19,8 +19,8 @@ use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
-    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, has_each_failure, json_reports,
-    run_test_runner, scrape_failures,
+    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
+    has_each_failure, json_reports, run_test_runner, scrape_failures,
 };
 
 // ============================================================================
@@ -66,13 +66,33 @@ pub(crate) fn run(
                 final_args
             },
         },
-        parse,
+        parse_with_context,
     )
 }
 
 // ============================================================================
 // Three-tier parser
 // ============================================================================
+
+/// The lines of a text report that never tell a cause: tests that pass or do not
+/// run, and totals.
+static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:[✓√○↓]\s.*|(?:PASS|RUN)\s.*|❯\s.*\(\d+ tests?\b.*|Ran all test suites.*|",
+        r"(?:Tests|Test Files|Test Suites|Time|Start at|Duration):?\s.*)$",
+    ))
+    .expect("valid regex")
+});
+
+/// [`parse`] for a run that shows the failure context below the summary.
+fn parse_with_context(raw: &str) -> ParseResult<TestResult> {
+    parse(raw).map(|result| {
+        let proof = result.is_complete()
+            || has_each_failure(&result.summary, &result.entries)
+                && context_shows_the_rest(raw, |line| RE_NO_CAUSE.is_match(line));
+        result.complete_if(proof)
+    })
+}
 
 /// Whether the piped text of a vitest or jest run shows a failure.
 pub(crate) fn piped_text_failed(text: &str) -> bool {

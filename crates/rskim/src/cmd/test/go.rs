@@ -77,12 +77,10 @@ pub(crate) fn run(
         _ => &text,
     };
 
-    // The failure context below shows the part of the events that no failed test
-    // explains. Text without events has no such part.
-    let complete = events.is_some() || shared::context_shows_the_rest(&text, |_| false);
     let parsed = match parse(&text) {
         ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
-        parsed => parsed.map(|summary| summary.complete_if(complete)),
+        // The failure context below shows the part that the summary does not hold.
+        parsed => parsed.map(|summary| summary.complete_if(true)),
     };
     // Piped text that is not go output says nothing about the run, so it is no
     // success.
@@ -100,10 +98,11 @@ pub(crate) fn run(
     let context = match (&result, &events) {
         (ParseResult::Passthrough(_), _) => None,
         _ if !failed => None,
-        (_, Some(run)) => Some(run.unexplained.clone()).filter(|text| !text.trim().is_empty()),
-        (_, None) => shared::failure_context_body(&text),
-    };
-    if spawned && events.is_some() && !result.is_passthrough() {
+        (_, Some(run)) => Some(run.unexplained.clone()),
+        (_, None) => Some(without_passed_tests(&text)),
+    }
+    .filter(|text| !text.trim().is_empty());
+    if spawned && (events.is_some() || failed) && !result.is_passthrough() {
         let mut shown = result.content().to_string();
         if failed {
             shown.push_str(&crate::output::compressed_output_hint(code.into()));
@@ -154,6 +153,24 @@ pub(crate) fn run(
     );
 
     Ok(ExitCode::from(code))
+}
+
+/// A line of the text report that never tells a cause: the start or the stop of a
+/// test, and a test or a package that did not fail.
+static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)\b.*|--- (?:PASS|SKIP): .*|PASS|ok  \t.*|\?   \t.*)$",
+    )
+    .expect("valid regex")
+});
+
+/// A text report without the lines that never tell a cause.
+fn without_passed_tests(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !RE_NO_CAUSE.is_match(line))
+        .collect();
+    lines.join("\n")
 }
 
 /// A line that plain `go test` prints for a failed package or run.
@@ -1136,5 +1153,17 @@ mod tests {
             let args = ["-v", separator, "-n=1"].map(String::from);
             assert_eq!(build_go_args(&args), ["test", "-v", separator, "-n=1"]);
         }
+    }
+
+    /// Go prints the output of a test before its `--- FAIL` line.
+    #[test]
+    fn the_context_of_a_text_report_keeps_all_but_the_passed_tests() {
+        let text = "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n    \
+                    b_test.go:5: expected 1\n--- FAIL: TestB (0.00s)\nFAIL\n\
+                    ok  \tex.com/a\t0.1s\nFAIL\tex.com/b [build failed]\n";
+        assert_eq!(
+            without_passed_tests(text),
+            "    b_test.go:5: expected 1\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\tex.com/b [build failed]"
+        );
     }
 }

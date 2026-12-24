@@ -904,6 +904,66 @@ fn a_pytest_run_that_fails_without_a_failed_test_shows_its_own_text() {
     assert!(stdout.starts_with("pass: 5 fail: 0"), "{stdout}");
 }
 
+/// The limit of the coverage is a second cause next to a failed test. Newer
+/// versions of pytest-cov print it in another form.
+#[test]
+fn a_pytest_coverage_limit_next_to_a_failed_test_shows_once() {
+    let failing = Text::File("test/pytest_fail.txt").read();
+    let summary = "=========================== short test summary info";
+    for limit in [
+        "FAIL Required test coverage of 90% not reached. Total coverage: 50.00%",
+        "ERROR: Coverage failure: total of 50 is less than fail-under=90",
+    ] {
+        let coverage = failing.replace(
+            summary,
+            &format!(
+                "_______________ coverage: platform darwin, python 3.12.1 _______________\n\n\
+                 Name    Stmts   Miss  Cover\nsrc/a.py   10      5    50%\n{limit}\n{summary}"
+            ),
+        );
+        for (stdout, stderr) in [(coverage, ""), (failing.clone(), limit)] {
+            let (code, stdout, stderr) = run_fake(&["pytest"], &stdout, stderr, "exit 1");
+            let shown = format!("{stdout}{stderr}");
+            assert_eq!(code, Some(1));
+            assert_eq!(shown.matches(limit).count(), 1, "{shown}");
+            assert!(shown.contains("ZeroDivisionError"), "{shown}");
+        }
+    }
+}
+
+/// A run with warnings has its normal summary, and a failed test has one entry.
+#[test]
+fn a_pytest_run_with_warnings_has_a_summary() {
+    let warnings = "=============================== warnings summary ===============================\n\
+                    tests/test_math.py::test_add\n  \
+                    /w/tests/test_math.py:3: DeprecationWarning: old call\n    old()\n\n\
+                    -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n";
+    let good = format!(
+        "============================= test session starts ==============================\n\
+         platform darwin -- Python 3.12.1, pytest-8.0.0, pluggy-1.4.0\nrootdir: /w\n\
+         collected 5 items\n\ntests/test_math.py .....                          [100%]\n\n\
+         {warnings}======================== 5 passed, 2 warnings in 0.10s =========================\n"
+    );
+    let (code, stdout, _) = run_fake(&["pytest"], &good, "", "exit 0");
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("pass: 5 fail: 0"), "{stdout}");
+
+    let list = "=========================== short test summary info";
+    let failing = Text::File("test/pytest_fail.txt")
+        .read()
+        .replace(list, &format!("{warnings}{list}"))
+        .replace("1 failed in", "1 failed, 1 warning in");
+    let (code, stdout, _) = run_fake(&["pytest"], &failing, "", "exit 1");
+    assert_eq!(code, Some(1));
+    assert!(stdout.starts_with("pass: 2 fail: 1"), "{stdout}");
+    let entries = stdout.matches("FAIL: ").count();
+    assert_eq!(entries, 1, "{stdout}");
+    assert!(
+        stdout.contains("tests/test_math.py::test_divide"),
+        "{stdout}"
+    );
+}
+
 /// The first folder is up to date, the next one fails.
 #[test]
 fn make_counts_the_failure_after_a_folder_that_is_up_to_date() {
@@ -979,6 +1039,206 @@ fn a_failed_npm_script_shows_the_text_of_its_tool() {
     assert_eq!(output.status.code(), Some(1));
     assert!(shown.contains(cause), "{shown}");
     assert!(!shown.contains("OK 0 issues"), "{shown}");
+}
+
+/// One run of an npm script: (exit code, stdout, stderr). npm prints its header,
+/// then `stdout`.
+fn run_script(
+    scripts: &serde_json::Value,
+    stdout: &str,
+    stderr: &str,
+    code: i32,
+) -> (Option<i32>, String, String) {
+    let dir = TempDir::new().unwrap();
+    let package = serde_json::json!({ "scripts": scripts });
+    std::fs::write(dir.path().join("package.json"), package.to_string()).unwrap();
+    let stdout = format!("\n> app@1.0.0 check\n> the command\n\n{stdout}");
+    common::make_stub(dir.path(), "npm", &stdout, stderr, code);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args(["npm", "run", "check"])
+        .env("PATH", common::stub_path(dir.path()))
+        .env("SKIM_DISABLE_ANALYTICS", "1")
+        .current_dir(dir.path());
+    let output = common::run_bounded(cmd);
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// The findings of ESLint, in its default format.
+fn eslint_text(errors: usize, warnings: usize) -> String {
+    let mut text = String::from("/w/src/a_file_with_a_long_name.ts\n");
+    for (count, kind) in [(errors, "error"), (warnings, "warning")] {
+        for line in 1..=count {
+            text.push_str(&format!(
+                "  {line}:7  {kind}  'value' is assigned a value but never used  no-unused-vars\n"
+            ));
+        }
+    }
+    let total = errors + warnings;
+    text.push_str(&format!(
+        "\n✖ {total} problems ({errors} errors, {warnings} warnings)\n\n"
+    ));
+    text
+}
+
+/// The parser of the first command does not know why the next one failed.
+#[test]
+fn a_failed_npm_script_with_more_than_one_command_shows_its_own_text() {
+    let eslint = eslint_text(0, 3);
+    let jest = "FAIL src/a.test.ts\n  ✕ divides (2 ms)\n\n  ● divides\n\n    \
+                Expected: 0\n    Received: Infinity\n\nTests:       1 failed, 1 total\n";
+    for scripts in [
+        serde_json::json!({ "check": "eslint . && jest" }),
+        serde_json::json!({ "check": "eslint .; jest" }),
+        serde_json::json!({ "check": "eslint .", "postcheck": "jest" }),
+    ] {
+        let (code, stdout, stderr) = run_script(&scripts, &eslint, jest, 1);
+        assert_eq!(code, Some(1), "{scripts}");
+        assert!(stdout.contains(eslint.trim()), "{scripts}: {stdout}");
+        assert!(stderr.contains(jest.trim()), "{scripts}: {stderr}");
+
+        let (code, stdout, _) = run_script(&scripts, &format!("{eslint}{jest}"), "", 1);
+        assert_eq!(code, Some(1), "{scripts}");
+        assert!(stdout.contains(jest.trim()), "{scripts}: {stdout}");
+        assert!(!FAILURE.is_match(&stdout), "{scripts}: {stdout}");
+    }
+}
+
+/// Warnings alone do not fail ESLint. Its limit for warnings does, and ESLint
+/// says so on stderr.
+#[test]
+fn the_limit_of_eslint_warnings_shows() {
+    let limit = "ESLint found too many warnings (maximum: 0).";
+    let report = r#"[{"filePath":"/w/a.ts","messages":[{"ruleId":"semi","severity":1,"message":"Missing semicolon.","line":1}],"errorCount":0,"warningCount":1}]"#;
+    let argv = ["eslint", ".", "--max-warnings", "0"];
+    let script = serde_json::json!({ "check": "eslint . --max-warnings 0" });
+    let text = eslint_text(0, 9);
+    for (own_text, (code, stdout, stderr)) in [
+        (report, run_fake(&argv, report, limit, "exit 1")),
+        (text.trim(), run_script(&script, &text, limit, 1)),
+    ] {
+        assert_eq!(code, Some(1));
+        assert!(stdout.contains(own_text), "{stdout}");
+        assert_eq!(stderr.matches(limit).count(), 1, "{stderr}");
+        assert!(!FAILURE.is_match(&stdout), "{stdout}");
+    }
+}
+
+/// The report holds each cause, so the reader gets the short summary, and the
+/// stderr of the tool after it.
+#[test]
+fn a_failed_run_with_a_known_report_keeps_its_summary() {
+    use Text::File;
+    let tsc: String = (1..30)
+        .map(|line| {
+            format!(
+                "src/a.ts({line},5): error TS2322: Type 'A' is not assignable to type 'B'.\n  \
+                 Types of property 'age' are incompatible.\n    \
+                 Type 'string' is not assignable to type 'number'.\n"
+            )
+        })
+        .collect();
+    // Without `-v`, go prints only the failed tests, and that is short enough.
+    let passed: String = (0..20)
+        .map(|i| format!("=== RUN   TestAdd{i}\n--- PASS: TestAdd{i} (0.00s)\n"))
+        .collect();
+    let go = format!(
+        "{passed}=== RUN   TestDiv\n    div_test.go:10: expected 0, got 1\n\
+         --- FAIL: TestDiv (0.00s)\nFAIL\nFAIL\texample.com/a\t0.105s\nFAIL\n"
+    );
+    let vitest_fail = File("test/vitest_fail.json").read();
+    let cases: &[(&[&str], String, i32)] = &[
+        (&["cargo", "test"], File("test/cargo_fail.json").read(), 101),
+        (&["go", "test", "-v", "./..."], go, 1),
+        (&["pytest"], File("test/pytest_fail.txt").read(), 1),
+        (&["vitest", "run"], vitest_fail.clone(), 1),
+        (&["jest"], vitest_fail, 1),
+        (
+            &["playwright", "test"],
+            File("test/playwright_fail.json").read(),
+            1,
+        ),
+        (
+            &["cypress", "run"],
+            File("test/cypress_fail.json").read(),
+            1,
+        ),
+        (&["dotnet", "test"], File("test/dotnet_fail.txt").read(), 1),
+        (&["swift", "test"], File("test/swift_fail.txt").read(), 1),
+        (
+            &["cargo", "build"],
+            File("build/cargo_build_fail.json").read(),
+            101,
+        ),
+        (
+            &["cargo", "check"],
+            File("build/cargo_build_fail.json").read(),
+            101,
+        ),
+        (
+            &["cargo", "clippy"],
+            File("build/clippy_fail.json").read(),
+            101,
+        ),
+        (&["tsc"], tsc, 2),
+        (
+            &["biome", "check"],
+            File("lint/biome_check_fail.json").read(),
+            1,
+        ),
+        (&["eslint", "."], File("lint/eslint_fail.json").read(), 1),
+        (
+            &["golangci-lint", "run"],
+            File("lint/golangci_fail.json").read(),
+            1,
+        ),
+        (&["mypy", "."], File("lint/mypy_fail.json").read(), 1),
+        (&["oxlint"], File("lint/oxlint_fail.json").read(), 1),
+        (&["rubocop"], File("lint/rubocop_fail.json").read(), 1),
+        (&["ruff", "check"], File("lint/ruff_fail.json").read(), 1),
+        (&["swiftlint"], File("lint/swiftlint_fail.json").read(), 2),
+        (&["cargo", "audit"], File("pkg/cargo_audit.json").read(), 1),
+        (&["npm", "audit"], File("pkg/npm_audit.json").read(), 1),
+        (&["npm", "ls"], File("pkg/npm_ls.json").read(), 1),
+        (
+            &["npm", "outdated"],
+            File("pkg/npm_outdated.json").read(),
+            1,
+        ),
+        (&["pnpm", "audit"], File("pkg/pnpm_audit.json").read(), 1),
+        (
+            &["pnpm", "outdated"],
+            File("pkg/pnpm_outdated.json").read(),
+            1,
+        ),
+        (
+            &["yarn", "outdated"],
+            File("pkg/yarn_outdated.ndjson").read(),
+            1,
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (argv, report, exit) in cases {
+        let (code, stdout, stderr) = run_fake(argv, report, WARNING, &format!("exit {exit}"));
+        assert_eq!(code, Some(*exit), "{argv:?}");
+        let warnings = stderr.matches(WARNING).count();
+        if !FAILURE.is_match(&stdout) || stdout.contains(WARNING) || warnings != 1 {
+            let start: String = stdout.chars().take(160).collect();
+            faults.push(format!("{argv:?}: {start:?}, stderr {stderr:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+
+    let script = serde_json::json!({ "check": "eslint ." });
+    let (code, stdout, _) = run_script(&script, &eslint_text(9, 1), "", 1);
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.starts_with("eslint 9 errors, 1 warnings"),
+        "{stdout}"
+    );
 }
 
 /// The report and the exit code do not agree, so the reader gets the text of the

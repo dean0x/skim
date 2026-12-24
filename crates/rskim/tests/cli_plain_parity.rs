@@ -164,8 +164,10 @@ fn libtest(passed: usize, failed: usize) -> String {
     text
 }
 
+/// The stderr of a failed run shows, so no warning is hidden there.
 #[test]
 fn cargo_test_names_the_hidden_compiler_warnings() {
+    let notice = "[skim] cargo: 2 warnings not shown \u{2014} SKIM_PASSTHROUGH=1 for full output";
     let warnings = read("cargo_warnings.stderr");
     for (failed, code) in [(0, 0), (1, 101)] {
         let tools = Tools::new();
@@ -176,13 +178,12 @@ fn cargo_test_names_the_hidden_compiler_warnings() {
 
         assert_eq!(run.code, Some(code));
         assert!(run.stdout.starts_with("pass: 20"), "{}", run.stdout);
-        assert!(
-            run.stderr.contains(
-                "[skim] cargo: 2 warnings not shown \u{2014} SKIM_PASSTHROUGH=1 for full output"
-            ),
-            "exit {code}: {}",
-            run.stderr
+        let shown = (
+            run.stderr.contains(notice),
+            run.stderr.matches(warnings.trim()).count(),
         );
+        let expected = if code == 0 { (true, 0) } else { (false, 1) };
+        assert_eq!(shown, expected, "exit {code}: {}", run.stderr);
         assert_not_longer(&run, &tools.plain(&["cargo", "test"]));
     }
 }
