@@ -24,7 +24,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -255,6 +255,7 @@ fn try_parse_structured(stdout: &str) -> Option<LintResult> {
     }
 
     let mut issues: Vec<LintIssue> = Vec::new();
+    let mut knows_each_line = true;
 
     for line in stdout.lines() {
         // Skip the summary line
@@ -270,10 +271,12 @@ fn try_parse_structured(stdout: &str) -> Option<LintResult> {
                 message: "Code style issues found".to_string(),
                 severity: LintSeverity::Warning,
             });
+        } else {
+            knows_each_line &= line.trim().is_empty() || line == "Checking formatting...";
         }
     }
 
-    Some(group_issues("prettier", issues))
+    Some(group_report("prettier", issues, knows_each_line))
 }
 
 // ============================================================================

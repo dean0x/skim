@@ -17,9 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "rubocop",
@@ -113,7 +114,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             let cop_name = offense
                 .get("cop_name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("(unknown)");
+                .unwrap_or(UNKNOWN_RULE);
             let severity_str = offense
                 .get("severity")
                 .and_then(|v| v.as_str())
@@ -140,7 +141,13 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         }
     }
 
-    Some(group_issues("rubocop", issues))
+    // Each offense fails the run, whatever its severity.
+    let total = v
+        .pointer("/summary/offense_count")
+        .and_then(serde_json::Value::as_u64);
+    let reads_all = knows_fields(&v, &["metadata", "files", "summary"])
+        && total.is_none_or(|total| total == issues.len() as u64);
+    Some(group_report("rubocop", issues, reads_all))
 }
 
 fn severity_to_enum(s: &str) -> LintSeverity {

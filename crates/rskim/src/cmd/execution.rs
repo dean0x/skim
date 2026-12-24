@@ -1057,6 +1057,19 @@ pub(crate) fn knows_fields(value: &serde_json::Value, known: &[&str]) -> bool {
         .is_some_and(|fields| fields.keys().all(|key| known.contains(&key.as_str())))
 }
 
+/// The output that a parser reads. For a failed child that is only stdout: its
+/// stderr always shows next to the summary, so the summary does not hold it.
+pub(crate) fn parser_input(output: &CommandOutput) -> Cow<'_, CommandOutput> {
+    if output.exit_code == Some(0) || output.stderr.is_empty() {
+        return Cow::Borrowed(output);
+    }
+    Cow::Owned(CommandOutput {
+        stdout: output.stdout.clone(),
+        stderr: String::new(),
+        ..*output
+    })
+}
+
 /// The stdout of a failed run as the body of the answer. The stderr of the child
 /// follows on stderr.
 ///

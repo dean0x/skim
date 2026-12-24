@@ -17,7 +17,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -44,6 +44,10 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
 static RE_MYPY_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(.+):(\d+):\s+(error|warning|note):\s+(.+?)(?:\s+\[(\S+)\])?$").unwrap()
 });
+
+/// `Found 3 errors in 2 files (checked 5 source files)`
+static RE_MYPY_TOTALS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Found \d+ errors? in \d+ files? \(.*\)$").unwrap());
 
 /// Run `skim mypy [args...]`.
 pub(crate) fn run(
@@ -92,6 +96,7 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
     let mut any_parsed = false;
+    let mut knows_each_line = true;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -100,14 +105,16 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         }
 
         let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            knows_each_line &= RE_MYPY_TOTALS.is_match(trimmed);
             continue;
         };
 
         // Must have at least "file" and "line" fields to be a valid mypy JSON entry
-        let Some(file) = value.get("file").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(line_num) = value.get("line").and_then(|v| v.as_i64()) else {
+        let (Some(file), Some(line_num)) = (
+            value.get("file").and_then(|v| v.as_str()),
+            value.get("line").and_then(|v| v.as_i64()),
+        ) else {
+            knows_each_line = false;
             continue;
         };
 
@@ -127,7 +134,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let code = value
             .get("code")
             .and_then(|v| v.as_str())
-            .unwrap_or("(unknown)");
+            .unwrap_or(UNKNOWN_RULE);
         let message = value.get("message").and_then(|v| v.as_str()).unwrap_or("");
 
         issues.push(LintIssue {
@@ -144,7 +151,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         return None;
     }
 
-    Some(group_issues("mypy", issues))
+    let reads_all = knows_each_line && has_error(&issues);
+    Some(group_report("mypy", issues, reads_all))
 }
 
 // ============================================================================
@@ -171,7 +179,7 @@ fn try_parse_regex(text: &str) -> Option<LintResult> {
             let code = caps
                 .get(5)
                 .map(|m| m.as_str().to_string())
-                .unwrap_or_else(|| "(unknown)".to_string());
+                .unwrap_or_else(|| UNKNOWN_RULE.to_string());
 
             issues.push(LintIssue {
                 file,

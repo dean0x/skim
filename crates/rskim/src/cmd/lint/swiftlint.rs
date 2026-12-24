@@ -17,7 +17,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -98,7 +98,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         let rule_id = entry
             .get("rule_id")
             .and_then(|v| v.as_str())
-            .unwrap_or("(unknown)");
+            .unwrap_or(UNKNOWN_RULE);
         let severity_str = entry
             .get("severity")
             .or_else(|| entry.get("type"))
@@ -121,7 +121,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    Some(group_issues("swiftlint", issues))
+    let reads_all = has_error(&issues);
+    Some(group_report("swiftlint", issues, reads_all))
 }
 
 // ============================================================================

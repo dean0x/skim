@@ -17,9 +17,10 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "oxlint",
@@ -105,7 +106,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             let rule_id = msg
                 .get("ruleId")
                 .and_then(|v| v.as_str())
-                .unwrap_or("(unknown)")
+                .unwrap_or(UNKNOWN_RULE)
                 .to_string();
             let message = msg
                 .get("message")
@@ -135,7 +136,11 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         }
     }
 
-    Some(group_issues("oxlint", issues))
+    let reads_all = arr
+        .iter()
+        .all(|file| knows_fields(file, super::eslint::FILE_FIELDS))
+        && has_error(&issues);
+    Some(group_report("oxlint", issues, reads_all))
 }
 
 /// Tier 2: regex on oxlint fancy (Rust-style) text output.

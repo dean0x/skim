@@ -24,7 +24,7 @@ use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
 use super::run_linter;
-use super::{combine_stdout_stderr, group_issues};
+use super::{combine_stdout_stderr, group_issues, group_report};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
 
@@ -59,6 +59,14 @@ static RE_RUFF_FORMAT_WOULD: LazyLock<Regex> =
 /// Matches both `"5 files already formatted"` and `"3 files left unchanged"`.
 static RE_RUFF_FORMAT_UNCHANGED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d+) files? (?:already formatted|left unchanged)").unwrap());
+
+/// `2 files would be reformatted, 3 files already formatted`
+static RE_RUFF_FORMAT_TOTALS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\d+ files? would be reformatted(?:, \d+ files? (?:already formatted|left unchanged))?$",
+    )
+    .unwrap()
+});
 
 /// Returns true when the first user argument is `"format"`.
 ///
@@ -269,7 +277,12 @@ fn try_parse_format_structured(text: &str) -> Option<LintResult> {
         return None;
     }
 
-    Some(group_issues("ruff", issues))
+    let knows_each_line = text.lines().all(|line| {
+        line.trim().is_empty()
+            || RE_RUFF_FORMAT_WOULD.is_match(line)
+            || RE_RUFF_FORMAT_TOTALS.is_match(line)
+    });
+    Some(group_report("ruff", issues, knows_each_line))
 }
 
 /// Tier 2: regex fallback for `ruff format` output.
@@ -339,7 +352,8 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    Some(group_issues("ruff", issues))
+    let reads_all = issues.len() == arr.len();
+    Some(group_report("ruff", issues, reads_all))
 }
 
 // ============================================================================
