@@ -958,6 +958,17 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
             "",
             not_shown("golangci-lint", "1 warning"),
         ),
+        // The form of Node, and its hint on the next line.
+        (
+            &["eslint", "."],
+            (
+                ESLINT_CLEAN,
+                "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.\n\
+                 (Use `node --trace-warnings ...` to show where the warning was created)\n",
+            ),
+            "",
+            not_shown("eslint", "1 warning"),
+        ),
         (
             &["npm", "install"],
             (

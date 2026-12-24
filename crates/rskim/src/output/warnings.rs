@@ -15,12 +15,14 @@ use regex::{Captures, Regex};
 
 /// The first line of one warning, with its text and, if it has one, its place
 /// (`a.c:1`): `warning: …`, `warning[E0133]: …`, `WARN …`, `[warn] …`,
-/// `npm warn …`, a name or a compiler location followed by `: warning: …`, or a
-/// log line of `key=value` fields with `level=warning`.
+/// `npm warn …`, a name or a compiler location followed by `: warning: …`, the
+/// Node form `(node:4711) [CODE] NameWarning: …`, or a log line of `key=value`
+/// fields with `level=warning`.
 static RE_WARNING_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?:\s*(?:npm )?\[?warn(?:ing)?\b[\]:\[ ](?:\S*\]:)?",
         r"|(?:(?P<place>\S+?:\d+)(?::\d+)?|\S+): warning\b:?",
+        r"|\(node:\d+\) (?:\[[^\]]*\] )?\w*warning(?::|$)",
         r#"|\s*(?:\w+=(?:"(?:\\.|[^"\\])*"|[^\s"]*) )*level=warn(?:ing)?(?: msg="?| |$))"#,
         r#"\s*(?P<text>.*?)"?\s*$"#,
     ))
@@ -114,6 +116,9 @@ mod tests {
             "time=\"2026-01-02T03:04:05Z\" level=warning msg=\"a \\\"b\\\"\"",
             "time=2026-01-02T03:04:05Z level=WARN msg=old",
             "WARNING:",
+            "(node:4711) ESLintIgnoreWarning: The \".eslintignore\" file is no longer supported.",
+            "(node:4711) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.",
+            "(node:4711) Warning: old",
         ] {
             assert_eq!(hidden_warnings(line, "pass: 1"), 1, "{line}");
         }
@@ -128,6 +133,11 @@ mod tests {
             "set level=warning for more",
             "level=info msg=\"use level=warning for more\"",
             "level=warnings msg=old",
+            "(node:4711) Error: x",
+            "(node:4711) Error: ESLintIgnoreWarning: x",
+            "(node:4711) the old Warning: x",
+            "(Use `node --trace-warnings ...` to show where the warning was created)",
+            "a.js (node:4711) Warning: x",
         ] {
             assert_eq!(hidden_warnings(line, ""), 0, "{line}");
         }
@@ -152,6 +162,7 @@ mod tests {
             ("WARNING: pip runs as root", " warning: pip runs as root"),
             ("warning[E0133]: unsafe call", " E0133: unsafe call"),
             ("level=warning msg=\"x is old\"", "x is old"),
+            ("(node:4711) [DEP0040] DeprecationWarning: x is old", "x is old"),
         ] {
             assert_eq!(hidden_warnings(raw, shown), 0, "{raw}");
             let other = format!("warning: no config\n{raw}\nwarning: no config\n");
