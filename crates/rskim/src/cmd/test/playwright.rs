@@ -62,6 +62,7 @@ pub(crate) fn run(
         install_hint: "Install Playwright (npm install -D @playwright/test)",
         node_fallback: true,
         env_overrides: &[],
+        report_to_file: None,
     };
 
     let user_args = if args.first().map(String::as_str) == Some("test") {

@@ -105,6 +105,7 @@ pub(crate) fn run(
         install_hint: "Install .NET SDK from https://dotnet.microsoft.com/download",
         node_fallback: false,
         env_overrides: &[("DOTNET_CLI_UI_LANGUAGE", "en-US")],
+        report_to_file: None,
     };
 
     run_test_runner(

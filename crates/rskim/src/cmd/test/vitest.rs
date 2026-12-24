@@ -18,6 +18,7 @@ use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
+use super::report_file::ReportToFile;
 use super::shared::{
     ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
     has_each_failure, json_reports, result_of_reports, run_test_runner, scrape_failures,
@@ -43,6 +44,15 @@ pub(crate) fn run(
         install_hint: &format!("Install {program} locally (npm install -D {program}) or globally"),
         node_fallback: true,
         env_overrides: &[],
+        report_to_file: (program == "vitest" && !chooses_a_report(args)).then_some(ReportToFile {
+            flags: |path| {
+                vec![
+                    "--reporter=json".to_string(),
+                    format!("--outputFile={path}"),
+                ]
+            },
+            parse: parse_report_file,
+        }),
     };
 
     run_test_runner(
@@ -53,21 +63,29 @@ pub(crate) fn run(
         ArgPreparation {
             // Passthrough: no subcommand to prepend, no flags to inject.
             passthrough: |a: &[String]| a.to_vec(),
-            // Normal: inject the JSON reporter flag for the normal spawn path.
+            // Normal: jest prints its JSON report. vitest writes it to a file.
             normal: |a: &[String]| {
                 let mut final_args = a.to_vec();
-                if program == "jest" {
-                    if !user_has_flag(a, &["--json"]) {
-                        final_args.push("--json".to_string());
-                    }
-                } else if !user_has_flag(a, &["--reporter"]) {
-                    final_args.push("--reporter=json".to_string());
+                if program == "jest" && !user_has_flag(a, &["--json"]) {
+                    final_args.push("--json".to_string());
                 }
                 final_args
             },
         },
         parse_with_context,
     )
+}
+
+/// Whether the user chose a reporter or an output file of vitest. `--outputFile`
+/// also has a form for one reporter: `--outputFile.json=x`.
+fn chooses_a_report(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let name = arg.split(['=', '.']).next().unwrap_or(arg);
+        matches!(
+            name,
+            "--reporter" | "--reporters" | "--outputFile" | "--output-file"
+        )
+    })
 }
 
 // ============================================================================
@@ -173,13 +191,27 @@ where
     Ok(value.unwrap_or_default())
 }
 
-/// Add up the JSON reports of the run: a workspace prints one for each package.
+/// The result of the JSON reports in the text of a run.
 ///
 /// Workspace lines, dotenv messages and other text can come before a report.
+fn try_parse_json(raw: &str) -> Option<TestResult> {
+    parse_reports(raw, false)
+}
+
+/// The result of the report that vitest wrote to a file.
+///
+/// The user never sees this text, so each message of a failed file is an entry.
+fn parse_report_file(text: &str) -> Option<TestResult> {
+    parse_reports(text, true)
+}
+
+/// Add up the JSON reports of the run: a workspace prints one for each package.
 ///
 /// A test file that does not load has no assertion, and `numFailedTests` does
 /// not count it. It becomes one failed entry with the file's own message.
-fn try_parse_json(raw: &str) -> Option<TestResult> {
+/// With `keep_messages`, the message of a file with a failed test, for example the
+/// error of a hook, is an entry too.
+fn parse_reports(raw: &str, keep_messages: bool) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
     let JsonReports {
         reports,
@@ -214,12 +246,14 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
         }
 
         let has_failed_test = suite.assertion_results.iter().any(|a| a.status == "failed");
-        if suite.status == "failed" && !has_failed_test {
+        let message = Some(suite.message.trim()).filter(|m| !m.is_empty());
+        let is_entry = !has_failed_test || (keep_messages && message.is_some());
+        if suite.status == "failed" && is_entry {
             failed_files += 1;
             entries.push(TestEntry {
                 name: suite.name.clone(),
                 outcome: TestOutcome::Fail,
-                detail: Some(suite.message.trim().to_string()).filter(|m| !m.is_empty()),
+                detail: message.map(str::to_string),
             });
         }
     }
@@ -619,34 +653,12 @@ Duration: 1.5s";
     // Flag injection tests
     // ========================================================================
 
+    /// A coverage reporter does not choose the reporter of the tests.
     #[test]
-    fn test_flag_injection_skipped_when_reporter_present() {
-        let args = vec![
-            "--reporter=verbose".to_string(),
-            "--run".to_string(),
-            "math".to_string(),
-        ];
-        assert!(
-            user_has_flag(&args, &["--reporter"]),
-            "should detect --reporter=verbose"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_skipped_bare_flag() {
-        let args = vec!["--reporter".to_string(), "json".to_string()];
-        assert!(
-            user_has_flag(&args, &["--reporter"]),
-            "should detect bare --reporter"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_needed_when_no_reporter() {
-        let args = vec!["--run".to_string(), "math".to_string()];
-        assert!(
-            !user_has_flag(&args, &["--reporter"]),
-            "should not detect --reporter when absent"
-        );
+    fn test_flag_injection_needed_without_a_reporter_of_the_tests() {
+        for args in [&["--run", "math"][..], &["--coverage.reporter=text"]] {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            assert!(!chooses_a_report(&args), "{args:?}");
+        }
     }
 }

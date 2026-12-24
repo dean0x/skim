@@ -102,6 +102,7 @@ pub(crate) fn run(
         install_hint: "Install Swift from https://swift.org/download/",
         node_fallback: false,
         env_overrides: &[],
+        report_to_file: None,
     };
 
     run_test_runner(

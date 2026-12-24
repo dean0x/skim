@@ -508,6 +508,8 @@ vitest, jest, playwright and cypress can print more than one JSON report, for ex
 - `complete`: the parser read all, and each counted failure has an entry (`has_each_failure`).
 - `replaces_reports`: `complete`, and each failure has a text. Playwright and Cypress clear it if a report holds a text that the summary does not show.
 
+**The report file of vitest (`cmd/test/report_file.rs`).** vitest 5 writes its JSON report to a file and prints only the path. So skim adds `--reporter=json --outputFile=<file>` in a private temporary folder (mode 0700), reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds neither flag if the user gives a reporter or an output file (`chooses_a_report`). The report never shows: for a failed run, the whole stdout of vitest follows the summary, and the net-savings guard does not apply. If the file is not readable, or a failed run has no failure in it, the text of vitest shows. The hint on stderr then says that this is not the full output, because vitest puts an error outside the tests in no report. A config with `reporters: [['json', { outputFile }]]` wins over the flag in vitest 4 and 5: the report goes to that file.
+
 The exit code comes from `ExitSource::code` (KB-INV-12). If a runner passes and skim cannot read its report, skim prints the text and exits 0. For a failed child, `raw_output` is stdout only (`text_to_parse`), and its stderr follows on stderr.
 
 The net-savings guard (see above) is also applied in `run_test_runner` before writing to stdout, using the same `savings_decision(raw_output, test_result.to_string())` call pattern as the build and execution paths.
