@@ -738,6 +738,45 @@ pub fn simple_last_line_truncate_with_start(
     })
 }
 
+/// Find where the last `keep` lines of `text` begin: the 0-based index of the first
+/// line, and the wording of the marker above it.
+///
+/// The window can hold fewer lines, because it never begins inside a multi-line
+/// literal that closes before the last line (see
+/// [`simple_last_line_truncate_with_start`]). A literal with no such closer keeps the
+/// raw cut, and the returned side names that cut.
+#[must_use]
+pub fn last_lines_window(text: &str, language: Language, keep: usize) -> (usize, ElidedSide) {
+    let total = text.lines().count();
+    let mut start = total.saturating_sub(keep);
+    let mut side = ElidedSide::Above;
+
+    // #511: one forward pass over `text`, run ONCE per truncation call.
+    // `start == total` (n == 0, not reachable via CLI) retains no content line,
+    // so there is no window boundary to ask about and the scan is skipped.
+    let boundary = start.checked_sub(1).filter(|_| start < total);
+    if let Some(previous) = boundary {
+        let scan = literal_scan::scan(text, language);
+        if scan.open_after(previous).is_some() {
+            // `close_line(previous)`, not `close_line(start)`. close_line(i)
+            // is documented as the first line AFTER `i` that ends clean, and
+            // is meaningful whether or not line `i` is itself inside a
+            // literal.  Asked from `previous` it names the construct's closing
+            // line; asked from `start` it would skip a closer sitting on the
+            // first retained line and drop one more line than necessary.
+            match scan.close_line(previous) {
+                // Forward, past the closer. Only ever shrinks the window, so
+                // the N bound holds without re-checking it.
+                Some(close) if close + 1 < total => start = close + 1,
+                // FAIL-SAFE: no closer before EOF, or moving forward would
+                // leave zero content lines. Keep the raw cut and disclose it.
+                _ => side = cut_inside_side(ElidedSide::Above, language),
+            }
+        }
+    }
+    (start, side)
+}
+
 /// [`simple_last_line_truncate_with_start`], with the elided-line count supplied
 /// by the caller as a function of the retained window's start.
 ///
@@ -786,32 +825,7 @@ where
     // N=1 therefore emits 1 content line + 1 marker = 2 total lines, exactly
     // as `simple_line_truncate` does for `--max-lines 1`.
     let content_count = if n > 1 { n - 1 } else { n };
-    let mut start = total.saturating_sub(content_count);
-    let mut side = ElidedSide::Above;
-
-    // #511: one forward pass over `text`, run ONCE per truncation call.
-    // `start == total` (n == 0, not reachable via CLI) retains no content line,
-    // so there is no window boundary to ask about and the scan is skipped.
-    let boundary = start.checked_sub(1).filter(|_| start < total);
-    if let Some(previous) = boundary {
-        let scan = literal_scan::scan(text, language);
-        if scan.open_after(previous).is_some() {
-            // `close_line(previous)`, not `close_line(start)`. close_line(i)
-            // is documented as the first line AFTER `i` that ends clean, and
-            // is meaningful whether or not line `i` is itself inside a
-            // literal.  Asked from `previous` it names the construct's closing
-            // line; asked from `start` it would skip a closer sitting on the
-            // first retained line and drop one more line than necessary.
-            match scan.close_line(previous) {
-                // Forward, past the closer. Only ever shrinks the window, so
-                // the N bound holds without re-checking it.
-                Some(close) if close + 1 < total => start = close + 1,
-                // FAIL-SAFE: no closer before EOF, or moving forward would
-                // leave zero content lines. Keep the raw cut and disclose it.
-                _ => side = cut_inside_side(ElidedSide::Above, language),
-            }
-        }
-    }
+    let (start, side) = last_lines_window(text, language, content_count);
 
     // The window is settled (possibly moved by #511), so the count is asked for
     // now and not before: `start` is the single authority both the marker and the

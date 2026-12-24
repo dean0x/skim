@@ -148,7 +148,8 @@ fn assert_counts_every_line(body: &str, full: &str) {
         counts.first().copied().unwrap_or(0)
     };
     let (above, below) = (hidden("lines above"), hidden("lines truncated"));
-    let shown: Vec<_> = body.lines().filter(|l| !l.contains(" ... (")).collect();
+    let marker = |line: &str| line.contains(" ... (") || line.starts_with("// [skim] ");
+    let shown: Vec<_> = body.lines().filter(|line| !marker(line)).collect();
     let full: Vec<_> = full.trim_end().lines().collect();
     assert_eq!(above + shown.len() + below, full.len(), "{body}");
     assert_eq!(shown, full[above..above + shown.len()]);
@@ -461,7 +462,8 @@ fn line_bound_bodies_are_cut_again_and_count_every_hidden_line() {
     let full = run(&home, &["input/*.rs", "--mode", "types"]);
     let full = blocks(stdout(&full));
     for flag in ["--max-lines", "--last-lines"] {
-        // The first budget has room for markers only.
+        // The first budget has room for markers only. A tail read then omits files,
+        // because each file keeps its last line.
         for n in ["180", "400"] {
             let output = run(
                 &home,
@@ -469,7 +471,12 @@ fn line_bound_bodies_are_cut_again_and_count_every_hidden_line() {
             );
             bounded(&output, n.parse().unwrap());
             let shown = blocks(stdout(&output));
-            assert_eq!(shown.len(), 10, "{}", stdout(&output));
+            let files = if (flag, n) == ("--last-lines", "180") {
+                5
+            } else {
+                10
+            };
+            assert_eq!(shown.len(), files, "{}", stdout(&output));
             for (path, body) in shown {
                 let (_, full) = full.iter().find(|(p, _)| *p == path).unwrap();
                 assert_counts_every_line(body, full);
@@ -1075,4 +1082,81 @@ fn a_larger_budget_never_shows_fewer_files_with_max_lines() {
 #[test]
 fn a_larger_budget_never_shows_fewer_files_with_last_lines() {
     assert_files_never_fall(7, &["input/*", "--last-lines", "30"]);
+}
+
+/// Files with 60 short functions, a file with an unknown extension last.
+fn tail_home() -> TempDir {
+    let source = (1..=60)
+        .map(|i| format!("pub fn function_{i:02}() {{}}\n"))
+        .collect::<String>();
+    let notes = (1..=60)
+        .map(|i| format!("plain note number {i:02}\n"))
+        .collect::<String>();
+    home(&[
+        ("a.rs", source.clone()),
+        ("b.rs", source),
+        ("c.unknown", notes),
+    ])
+}
+
+#[test]
+fn a_token_cut_of_a_last_lines_read_keeps_the_last_lines() {
+    let home = tail_home();
+    let signatures = ["input/*", "--mode", "signatures"];
+    let full = run(&home, &signatures);
+    let full = blocks(stdout(&full));
+    let mut cut = 0;
+    for n in [150, 200, 250, 300] {
+        let budget = n.to_string();
+        let output = run(
+            &home,
+            &[
+                &signatures[..],
+                &["--last-lines", "10", "--tokens", &budget],
+            ]
+            .concat(),
+        );
+        bounded(&output, n);
+        let shown = blocks(stdout(&output));
+        assert!(!shown.is_empty(), "{n}: {}", stdout(&output));
+        for (path, body) in shown {
+            let (_, view) = full.iter().find(|(p, _)| *p == path).unwrap();
+            let last = view.lines().last().unwrap();
+            assert!(body.contains(last), "{n}, {path}: {body}");
+            assert_counts_every_line(body, view);
+            assert!(body.lines().count() <= 10, "{n}, {path}: {body}");
+            cut += usize::from(body.lines().count() < 10);
+        }
+    }
+    assert!(cut > 0, "no budget cut a tail");
+}
+
+#[test]
+fn a_last_lines_read_omits_files_before_it_loses_the_last_line() {
+    let home = rust_home(24);
+    let output = run(
+        &home,
+        &["input/*.rs", "--last-lines", "10", "--tokens", "400"],
+    );
+    bounded(&output, 400);
+    let shown = blocks(stdout(&output));
+    assert!((1..24).contains(&shown.len()), "{}", stdout(&output));
+    assert!(stdout(&output).ends_with(&trailer(shown.len(), 24)));
+    for (path, body) in shown {
+        assert!(body.lines().nth(1) == Some("}"), "{path}: {body}");
+    }
+}
+
+#[test]
+fn a_very_long_last_line_does_not_hide_the_other_files() {
+    let long = format!("short\n{}\n", "word ".repeat(600));
+    let home = home(&[
+        ("a.unknown", long),
+        ("b.unknown", "first\nsecond\nthird\n".into()),
+    ]);
+    let output = run(&home, &["input/*", "--last-lines", "2", "--tokens", "150"]);
+    bounded(&output, 150);
+    let shown = blocks(stdout(&output));
+    assert_eq!(shown.len(), 2, "{}", stdout(&output));
+    assert!(shown[1].1.contains("third"), "{}", stdout(&output));
 }

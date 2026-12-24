@@ -25,12 +25,12 @@ use crate::output::{
     emitted_views_notice, run_trailer_line, run_view_marker, within_output_limit,
 };
 use crate::process::{
-    ProcessOptions, ProcessResult, line_segments, process_file, report_token_stats,
+    ProcessOptions, ProcessResult, process_file, raw_line_cut_of, report_token_stats,
     run_budget_applies,
 };
 use crate::run_budget::{
-    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, ViewHead, body_boundary, core_cut_share,
-    piece_separator, plan_char_cut, plan_cut,
+    Body, Piece, PlannedBody, RUN_SUM_STOP_FACTOR, ViewHead, ViewTail, body_boundary,
+    core_cut_share, cut_content, piece_separator, plan_char_cut, plan_cut, view_lines,
 };
 
 /// Options for multi-file processing
@@ -418,9 +418,15 @@ enum LineBound {
     /// `--max-lines`. The bounded view can have gaps, so a cut of it can not
     /// count its hidden lines. A cut starts from this text instead.
     Head(ViewHead),
-    /// `--last-lines`, with the lines of the full view.
-    Tail(usize),
+    /// `--last-lines`.
+    Tail(ViewTail),
 }
+
+/// The largest floor of a `--last-lines` body that shows its last line. A longer
+/// last line gives way to a marker, so that one file can not hide all the others.
+/// It does not depend on N, so a larger N never shows fewer files. Chosen default,
+/// not measured.
+const MAX_LAST_LINE_FLOOR: usize = 100;
 
 /// The floor includes a separator when its whole body or marker needs one.
 fn make_piece<'a>(
@@ -445,22 +451,17 @@ fn make_piece<'a>(
             body: Body::Fixed(output),
             cut_language: None,
             head: None,
-            tail_marker: None,
+            tail: None,
             count: cost,
             floor: whole_floor,
         };
     };
     let chars = matches!(budget, RunBudget::Chars(_));
     let raw = language.is_none();
-    let lines = if raw {
-        line_segments(&output).count()
-    } else {
-        output.lines().count()
-    };
-    let total = match &bound {
-        LineBound::Nothing => lines,
-        LineBound::Head(head) => head.total,
-        LineBound::Tail(total) => *total,
+    let (total, head, tail) = match bound {
+        LineBound::Nothing => (view_lines(&output, language).count(), None, None),
+        LineBound::Head(head) => (head.total, Some(head), None),
+        LineBound::Tail(tail) => (tail.total, None, Some(tail)),
     };
     // Raw cuts keep the hint and always end the marker with a newline.
     let mut marker = elision_marker_line(
@@ -469,71 +470,90 @@ fn make_piece<'a>(
         ElidedSide::Truncated,
         raw.then_some(ELISION_HINT),
     );
-    let tail_marker = matches!(bound, LineBound::Tail(_)).then(|| marker.clone());
     if raw || (chars && output.ends_with('\n')) {
         marker.push('\n');
     }
     let marker_floor = piece_count(&prefix, &marker, budget, count).saturating_add(join(&marker));
+    // The reader asked for the end of the file, so the last line goes before one
+    // more file.
+    let cut_floor = tail
+        .as_ref()
+        .and_then(|tail| {
+            let last = tail.last(language, 1).shown(language);
+            let floor = count(&prefix)?
+                .saturating_add(count(&last)?)
+                .saturating_add(join(&last));
+            (floor <= MAX_LAST_LINE_FLOOR).then_some(floor)
+        })
+        .unwrap_or(marker_floor);
     Piece {
         prefix,
         body: Body::Whole(output),
         cut_language: language,
-        head: match bound {
-            LineBound::Head(head) => Some(head),
-            LineBound::Nothing | LineBound::Tail(_) => None,
-        },
-        tail_marker,
+        head,
+        tail,
         count: cost,
-        floor: whole_floor.min(marker_floor),
+        floor: whole_floor.min(cut_floor),
     }
 }
 
-/// A pre-cut is transient. Only the plain transform above it can enter cache.
+/// Keep at most the text that fits N of each file, so that a run does not hold every
+/// file in memory. A borrowed raw body holds nothing. A pre-cut is transient: only the
+/// plain transform above it can enter cache.
 fn precut_piece<'a>(
     mut piece: Piece<'a>,
     n: usize,
     budget: RunBudget,
     count: &Counter<'_>,
 ) -> Piece<'a> {
-    if let (Body::Whole(text), Some(language)) = (&piece.body, piece.cut_language) {
-        let body_count = count(text).unwrap_or(usize::MAX);
-        if body_count > n {
-            let (base, total) = piece.cut_base(text);
-            let total_view_lines = total.unwrap_or_else(|| base.lines().count());
-            let mut kept = truncate_with_count_source(
+    let language = piece.cut_language;
+    let Body::Whole(text) = &piece.body else {
+        return piece;
+    };
+    if language.is_none() && matches!(text, Cow::Borrowed(_)) {
+        return piece;
+    }
+    let body_count = count(text).unwrap_or(usize::MAX);
+    if body_count <= n {
+        return piece;
+    }
+    let fits = |s: &str| count(s).is_some_and(|cost| cost <= n);
+    let (total_view_lines, kept, marker, tail) = if let Some(tail) = &piece.tail {
+        match tail.cut(language, fits) {
+            Some(cut) => (tail.total, cut.shown(language), String::new(), Some(cut)),
+            None => (tail.total, String::new(), tail.marker_only(language), None),
+        }
+    } else {
+        let (base, total) = piece.cut_base(text);
+        let total = total.unwrap_or_else(|| view_lines(base, language).count());
+        let mut kept = match language {
+            Some(language) => truncate_with_count_source(
                 base,
                 language,
                 core_cut_share(budget, base, n),
                 |s| count(s).unwrap_or(usize::MAX),
                 Some(body_count),
                 Some(ELISION_HINT),
-                TruncationCountSource::SourceTotal(total_view_lines),
+                TruncationCountSource::SourceTotal(total),
             )
             .unwrap_or_else(|_| {
-                elision_marker_line(
-                    Some(language),
-                    total_view_lines,
-                    ElidedSide::Truncated,
-                    None,
-                )
-            });
-            kept = piece.count_tail(kept);
-            let marked_count = count(&kept).unwrap_or(usize::MAX);
-            piece.count = piece_count(&piece.prefix, &kept, budget, count);
-            let marker_start = kept
-                .strip_suffix('\n')
-                .unwrap_or(&kept)
-                .rfind('\n')
-                .map_or(0, |i| i + 1);
-            let marker = kept.split_off(marker_start);
-            piece.body = Body::PreCut {
-                kept,
-                marker,
-                total_view_lines,
-                marked_count,
-            };
-        }
-    }
+                elision_marker_line(Some(language), total, ElidedSide::Truncated, None)
+            }),
+            None => raw_line_cut_of(base, None, Some(total), 0, fits),
+        };
+        let marker = kept.split_off(cut_content(&kept, language.is_none()).len());
+        (total, kept, marker, None)
+    };
+    let shown = format!("{kept}{marker}");
+    piece.count = piece_count(&piece.prefix, &shown, budget, count);
+    piece.body = Body::PreCut {
+        marked_count: count(&shown).unwrap_or(usize::MAX),
+        kept: kept.into_boxed_str().into_string(),
+        marker,
+        total_view_lines,
+    };
+    piece.head = None;
+    piece.tail = tail;
     piece
 }
 
@@ -595,24 +615,23 @@ fn line_bound(
     let Ok(full) = transform(path, full_opts) else {
         return LineBound::Nothing;
     };
-    let mut text = full.output;
-    let lines: Vec<usize> = if language.is_none() {
-        line_segments(&text).map(str::len).collect()
-    } else {
-        text.split_inclusive('\n').map(str::len).collect()
-    };
-    let total = lines.len();
+    let text = full.output;
+    let total = view_lines(&text, language).count();
     if total <= limit {
         return LineBound::Nothing;
     }
-    if opts.trunc.max_lines.is_none() {
-        return LineBound::Tail(total);
-    }
     // The marker is one of the `limit` lines. A limit of one shows one line and
     // the marker, as `--max-lines 1` does.
-    let end = lines.iter().take(limit.saturating_sub(1).max(1)).sum();
-    text.truncate(end);
-    LineBound::Head(ViewHead { text, total })
+    let keep = limit.saturating_sub(1).max(1);
+    if opts.trunc.max_lines.is_none() {
+        return LineBound::Tail(ViewTail::of(text, language, keep));
+    }
+    let end = view_lines(&text, language).take(keep).map(str::len).sum();
+    // A copy, because `String::truncate` keeps the memory of the whole file.
+    LineBound::Head(ViewHead {
+        text: text[..end].to_owned(),
+        total,
+    })
 }
 
 /// Keep pass 1, at most two probes (about 2N each plus one in-flight body per
@@ -2174,6 +2193,45 @@ mod tests {
             };
             assert_eq!(kept, "");
             assert!(marker.contains("(9 lines truncated)"), "{marker}");
+        }
+    }
+
+    #[test]
+    fn a_token_cut_base_keeps_only_a_small_part_of_a_large_file() {
+        let pr = result("pass 1\n");
+        for (path, bound) in [
+            ("a.unknown", None),
+            ("a.unknown", Some(false)),
+            ("a.unknown", Some(true)),
+            ("a.rs", None),
+            ("a.rs", Some(false)),
+            ("a.rs", Some(true)),
+        ] {
+            let files = [run_file(path, &pr)];
+            let mut opts = run_options();
+            match bound {
+                Some(true) => opts.trunc.last_lines = Some(5),
+                Some(false) => opts.trunc.max_lines = Some(5),
+                None => {}
+            }
+            let set = run_rung(
+                &files,
+                opts.mode,
+                RungKind::CutBase,
+                RunStage::new(RunBudget::Tokens(200), Limits::uniform),
+                opts,
+                &|_, _| Ok(result(&"a line of the view\n".repeat(20_000))),
+                &|s| Some(s.len()),
+            );
+            let piece = &set.pieces[0];
+            let Body::PreCut { kept, marker, .. } = &piece.body else {
+                panic!("{path} {bound:?}: {:?}", piece.body);
+            };
+            assert!(kept.contains("a line of the view"), "{path} {bound:?}");
+            let tail = piece.tail.as_ref().map_or(0, |tail| tail.text.capacity());
+            let head = piece.head.as_ref().map_or(0, |head| head.text.capacity());
+            let held = kept.capacity() + marker.capacity() + tail + head;
+            assert!(held <= 1_000, "{path} {bound:?}: {held} bytes");
         }
     }
 

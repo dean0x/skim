@@ -4,7 +4,8 @@ use crate::output::{ELISION_HINT, RunBudget, run_trailer_line};
 use crate::process::{line_segments, raw_line_cut_of};
 use rayon::prelude::*;
 use rskim_core::{
-    ElidedSide, Language, TruncationCountSource, elision_marker_line, truncate_with_count_source,
+    ElidedSide, Language, TruncationCountSource, elision_marker_line, last_lines_window,
+    truncate_with_count_source,
 };
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +20,8 @@ pub(crate) const MAX_DROP_RETRIES: usize = 3;
 const MAX_CUT_ROUNDS: usize = 3;
 
 /// Cuts count hidden view lines, not source lines. A worker pre-cut stores its
-/// own final marker, including its newline and any cut-inside clause. A fixed
+/// own final marker, including its newline and any cut-inside clause. The marker of
+/// a cut `--last-lines` body is the first line of `kept`, and `marker` is empty. A fixed
 /// body is all-or-nothing: pass 1 and the heatmap map use it. Borrowed
 /// text always refers to the pass-1 result for this file.
 #[derive(Clone, Debug)]
@@ -41,6 +43,110 @@ pub(crate) struct ViewHead {
     pub(crate) total: usize,
 }
 
+/// The last lines of a view, for a `--last-lines` body. A cut removes its first
+/// lines, so the end that the reader asked for stays.
+#[derive(Clone, Debug)]
+pub(crate) struct ViewTail {
+    pub(crate) text: String,
+    /// The lines of the whole view.
+    pub(crate) total: usize,
+    /// The wording of the marker above `text`.
+    side: ElidedSide,
+}
+
+impl ViewTail {
+    /// The last `keep` lines of the whole view `text`, or fewer (see
+    /// [`last_lines_window`]).
+    pub(crate) fn of(text: String, language: Option<Language>, keep: usize) -> Self {
+        let total = view_lines(&text, language).count();
+        Self {
+            text,
+            total,
+            side: ElidedSide::Above,
+        }
+        .last(language, keep)
+    }
+
+    pub(crate) fn last(&self, language: Option<Language>, keep: usize) -> Self {
+        let lines = view_lines(&self.text, language).count();
+        let (start, side) = match language {
+            // The first line is inside a literal with no closer, so each later
+            // line is too.
+            Some(language) if self.side == ElidedSide::Above => {
+                last_lines_window(&self.text, language, keep)
+            }
+            _ => (lines.saturating_sub(keep), self.side),
+        };
+        let above: usize = view_lines(&self.text, language)
+            .take(start)
+            .map(str::len)
+            .sum();
+        Self {
+            text: self.text[above..].to_owned(),
+            total: self.total,
+            side,
+        }
+    }
+
+    /// The marker, then the lines.
+    pub(crate) fn shown(&self, language: Option<Language>) -> String {
+        let above = self
+            .total
+            .saturating_sub(view_lines(&self.text, language).count());
+        let marker = elision_marker_line(language, above, self.side, Some(ELISION_HINT));
+        format!("{marker}\n{}", self.text)
+    }
+
+    /// The most last lines that `fits` accepts with their marker.
+    /// `None` means that not one line fits.
+    pub(crate) fn cut(
+        &self,
+        language: Option<Language>,
+        fits: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let mut best = None;
+        let mut low = 1;
+        let mut high = view_lines(&self.text, language).count();
+        // The range halves in each round.
+        while low <= high {
+            let keep = low + (high - low) / 2;
+            let tail = self.last(language, keep);
+            if fits(&tail.shown(language)) {
+                best = Some(tail);
+                low = keep + 1;
+            } else {
+                high = keep - 1;
+            }
+        }
+        best
+    }
+
+    /// The marker for a cut that shows no line.
+    pub(crate) fn marker_only(&self, language: Option<Language>) -> String {
+        let raw = language.is_none();
+        let marker = elision_marker_line(
+            language,
+            self.total,
+            ElidedSide::Truncated,
+            raw.then_some(ELISION_HINT),
+        );
+        let eol = if raw || self.text.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        marker + eol
+    }
+}
+
+/// The lines of a view with their line ends. Text with no language can end a line
+/// with CR.
+pub(crate) fn view_lines(text: &str, language: Option<Language>) -> impl Iterator<Item = &str> {
+    let raw = language.is_none().then(|| line_segments(text));
+    let code = language.is_some().then(|| text.split_inclusive('\n'));
+    raw.into_iter().flatten().chain(code.into_iter().flatten())
+}
+
 /// One path-ordered file. `count` covers prefix plus body. `floor` is the lesser
 /// of that count and prefix plus compact marker; fixed bodies use their full
 /// count. Workers compute these costs before the pure planner runs.
@@ -50,9 +156,8 @@ pub(crate) struct Piece<'a> {
     pub(crate) cut_language: Option<Language>,
     /// The text to cut in place of a `--max-lines` body. `None` cuts `body`.
     pub(crate) head: Option<ViewHead>,
-    /// The marker for a `--last-lines` body that shows no line. It also counts
-    /// the lines above the bound.
-    pub(crate) tail_marker: Option<String>,
+    /// The lines to cut in place of a `--last-lines` body.
+    pub(crate) tail: Option<ViewTail>,
     pub(crate) count: usize,
     pub(crate) floor: usize,
 }
@@ -78,17 +183,6 @@ impl Piece<'_> {
         self.head
             .as_ref()
             .map_or((text, None), |head| (&head.text, Some(head.total)))
-    }
-
-    /// Put [`Piece::tail_marker`] in place of a cut that keeps no line.
-    pub(crate) fn count_tail(&self, cut: String) -> String {
-        match &self.tail_marker {
-            Some(marker) if cut_content(&cut, self.cut_language.is_none()).is_empty() => {
-                let eol = if cut.ends_with('\n') { "\n" } else { "" };
-                format!("{marker}{eol}")
-            }
-            _ => cut,
-        }
     }
 }
 
@@ -320,7 +414,7 @@ fn cut_piece(
             piece_separator(text.as_bytes().last().copied(), prefix).len()
         }))
     };
-    let output = match &p.body {
+    let (text, known, total) = match &p.body {
         Body::Fixed(_) => return Some(p.body.whole()),
         Body::Whole(_) if real <= share => return Some(p.body.whole()),
         Body::PreCut { kept, .. } if real <= share || kept.is_empty() => {
@@ -328,41 +422,41 @@ fn cut_piece(
         }
         Body::Whole(s) => {
             let (text, total) = p.cut_base(s);
-            match p.cut_language {
-                Some(language) => core_cut(
-                    text,
-                    language,
-                    core_share(text),
-                    real,
-                    count,
-                    total.map_or(
-                        TruncationCountSource::ViewLines,
-                        TruncationCountSource::SourceTotal,
-                    ),
-                    budget,
-                )?,
-                None => raw_line_cut_of(text, None, total, 0, |candidate| {
-                    count(candidate).is_some_and(|cost| cost <= share)
-                }),
-            }
+            (text, real, total)
         }
         Body::PreCut {
             kept,
             total_view_lines,
             marked_count,
             ..
-        } => core_cut(
-            kept,
-            p.cut_language?,
-            core_share(kept),
-            *marked_count,
+        } => (kept.as_str(), *marked_count, Some(*total_view_lines)),
+    };
+    let language = p.cut_language;
+    let output = if let Some(tail) = &p.tail {
+        tail.cut(language, |candidate| {
+            count(candidate).is_some_and(|cost| cost <= core_share(candidate))
+        })
+        .map_or_else(|| tail.marker_only(language), |tail| tail.shown(language))
+    } else if let Some(language) = language {
+        core_cut(
+            text,
+            language,
+            core_share(text),
+            known,
             count,
-            TruncationCountSource::SourceTotal(*total_view_lines),
+            total.map_or(
+                TruncationCountSource::ViewLines,
+                TruncationCountSource::SourceTotal,
+            ),
             budget,
-        )?,
+        )?
+    } else {
+        raw_line_cut_of(text, None, total, 0, |candidate| {
+            count(candidate).is_some_and(|cost| cost <= share)
+        })
     };
     Some(PlannedBody {
-        replacement: Some(p.count_tail(output)),
+        replacement: Some(output),
         cut: true,
     })
 }
@@ -419,7 +513,7 @@ fn join_plan<'a>(
 
 /// The cutter places its marker after the retained lines. Raw cuts can end a
 /// retained line with CR instead of LF.
-fn cut_content(text: &str, raw: bool) -> &str {
+pub(crate) fn cut_content(text: &str, raw: bool) -> &str {
     let without_final_lf = text.strip_suffix('\n').unwrap_or(text);
     let end = if raw {
         without_final_lf.rfind(['\n', '\r'])
@@ -788,7 +882,7 @@ mod tests {
             body,
             cut_language: Some(Language::Rust),
             head: None,
-            tail_marker: None,
+            tail: None,
             count: prefix.len().saturating_add(output.len()),
             floor,
         }
@@ -796,6 +890,34 @@ mod tests {
 
     fn whole(text: &str) -> Piece<'static> {
         piece("", Body::Whole(text.to_owned().into()))
+    }
+
+    #[test]
+    fn a_tail_cut_does_not_begin_inside_a_literal() {
+        let view = "let a = 1;\nlet s = \"one\ntwo\nthree\";\nlet b = 2;\nlet c = 3;\n";
+        let language = Some(Language::Rust);
+        let tail = ViewTail::of(view.to_owned(), language, 5);
+        assert_eq!(tail.text, &view["let a = 1;\n".len()..]);
+        let lines = |n: usize| move |s: &str| s.lines().count() <= n;
+        // Three lines and the marker would begin at `three";`.
+        let cut = tail.cut(language, lines(4)).unwrap().shown(language);
+        assert!(cut.contains("(4 lines above)"), "{cut}");
+        assert!(cut.ends_with("\nlet b = 2;\nlet c = 3;\n"), "{cut}");
+        assert_eq!(cut.lines().count(), 3, "{cut}");
+        assert!(tail.cut(language, |_| false).is_none());
+        assert!(tail.marker_only(language).contains("(6 lines truncated)"));
+    }
+
+    #[test]
+    fn a_tail_cut_inside_an_open_literal_says_so_each_time() {
+        let view = format!("let s = \"\n{}", "text\n".repeat(20));
+        let language = Some(Language::Rust);
+        let tail = ViewTail::of(view, language, 9);
+        for keep in [9, 4, 1] {
+            let shown = tail.last(language, keep).shown(language);
+            let above = format!("({} lines above; cut inside a string literal)", 21 - keep);
+            assert!(shown.contains(&above), "{shown}");
+        }
     }
 
     fn many_lines(n: usize) -> String {
