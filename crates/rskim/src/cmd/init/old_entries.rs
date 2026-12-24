@@ -20,6 +20,7 @@ use super::state::MAX_SETTINGS_SIZE;
 use crate::cmd::display_path;
 use crate::cmd::execution::write_line_to_stderr;
 use crate::cmd::hooks::{copilot::SKIM_JSON_NAME, protocol_for_agent};
+use crate::cmd::permissions::sidecar::SIDECAR_FILENAME;
 use crate::cmd::permissions::{
     PruneMode,
     copilot::{CONFIG_FILENAME as COPILOT_PERMISSIONS, remove_old_copilot_permissions},
@@ -189,9 +190,89 @@ fn names_hook_script(hook: &Value, field: &str, script: &Path) -> bool {
     Path::new(path).file_name() == Some(HOOK_SCRIPT_NAME.as_ref())
 }
 
+/// A read-only scan and the actual cleanup use the same checks.
+enum RetiredHookOutput<'a> {
+    Plan {
+        lines: &'a mut Vec<String>,
+        notes: &'a mut Vec<String>,
+    },
+    DryRun,
+    Apply,
+}
+
+impl RetiredHookOutput<'_> {
+    fn read_only(&self) -> bool {
+        !matches!(self, Self::Apply)
+    }
+
+    fn note(&mut self, note: String) {
+        if let Self::Plan { notes, .. } = self {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        } else {
+            let _ = write_line_to_stderr(&note);
+        }
+    }
+
+    fn change(&mut self, description: String) {
+        match self {
+            Self::Plan { lines, .. } => {
+                let line = format!("Remove {description}");
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+            Self::DryRun => println!("  [dry-run] Would remove {description}"),
+            Self::Apply => println!("  {} Removed {description}", check_mark(true)),
+        }
+    }
+
+    fn hook_change(&mut self, file: &Path, result: anyhow::Result<bool>, object: &str) -> bool {
+        let path = display_path(file);
+        match result {
+            Ok(true) => {
+                self.change(format!("the old skim {object} {path}"));
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.note(format!(
+                    "  Note: did not change {path}: {}",
+                    first_line(&error)
+                ));
+                false
+            }
+        }
+    }
+}
+
+pub(super) fn plan_retired_hooks(
+    flags: &InitFlags,
+    env: &DetectionEnv,
+    lines: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) {
+    retired_hooks(flags, env, &mut RetiredHookOutput::Plan { lines, notes });
+}
+
 /// Check both scopes for the named agent, or for both agents if none is named.
 /// This check does not depend on agent detection.
-pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
+pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) -> bool {
+    let mut output = if flags.dry_run {
+        RetiredHookOutput::DryRun
+    } else {
+        RetiredHookOutput::Apply
+    };
+    retired_hooks(flags, env, &mut output)
+}
+
+fn retired_hooks(
+    flags: &InitFlags,
+    env: &DetectionEnv,
+    output: &mut RetiredHookOutput<'_>,
+) -> bool {
+    let mut any_change = false;
     for agent in [AgentKind::Cursor, AgentKind::CopilotCli] {
         if flags.agent.is_some_and(|named| named != agent) {
             continue;
@@ -199,13 +280,11 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
         let mut changed = false;
         let mut keep_scripts = false;
         for project in [true, false] {
-            match retired_hook_changes(flags.dry_run, env, agent, project) {
+            match retired_hook_changes(output.read_only(), env, agent, project) {
                 Ok(changes) => {
                     for (file, result) in changes {
                         keep_scripts |= result.as_ref().map_or(true, |effect| effect.still_named);
-                        changed |= result.as_ref().is_ok_and(|effect| effect.changed);
-                        report_hook_change(
-                            flags,
+                        changed |= output.hook_change(
                             &file,
                             result.map(|effect| effect.changed),
                             "hook entry from",
@@ -214,7 +293,7 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
                 }
                 Err(error) => {
                     keep_scripts = true;
-                    let _ = write_line_to_stderr(&format!(
+                    output.note(format!(
                         "  Note: did not change the {} hooks: {}",
                         agent.display_name(),
                         first_line(&error)
@@ -223,32 +302,35 @@ pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
             }
         }
         if flags.uninstall && !keep_scripts {
-            changed |= clean_retired_scripts(flags, env, agent);
+            changed |= clean_retired_scripts(flags, env, agent, output);
         }
         if agent == AgentKind::CopilotCli {
-            if changed && !flags.dry_run {
+            if changed && !output.read_only() {
                 println!("  To finish, restart open Copilot sessions.");
             }
-            clean_old_copilot_permissions(flags, env);
+            changed |= clean_old_copilot_permissions(env, output);
         }
+        any_change |= changed;
     }
+    any_change
 }
 
-fn clean_old_copilot_permissions(flags: &InitFlags, env: &DetectionEnv) {
+fn clean_old_copilot_permissions(env: &DetectionEnv, output: &mut RetiredHookOutput<'_>) -> bool {
     let agent = AgentKind::CopilotCli;
     let protocol = protocol_for_agent(agent);
-    let mode = if flags.dry_run {
+    let mode = if output.read_only() {
         PruneMode::Plan
     } else {
         PruneMode::Apply
     };
+    let mut changed = false;
     for project in [true, false] {
         let result = env.resolve(agent, project).and_then(|dir| {
             let config = protocol.hook_config_dir(&dir, project, env.override_for(agent).is_some());
             let scope = project
                 .then(|| ProjectHookScope::for_current_folder(agent))
                 .transpose()?;
-            remove_old_copilot_permissions(&config, mode, || {
+            let removed = remove_old_copilot_permissions(&config, mode, || {
                 if let Some(scope) = &scope {
                     let scope = scope.recheck(agent)?;
                     return scope
@@ -257,27 +339,33 @@ fn clean_old_copilot_permissions(flags: &InitFlags, env: &DetectionEnv) {
                         .ok_or_else(|| anyhow::anyhow!("no checked path for Copilot permissions"));
                 }
                 resolve_real_settings_path(&config.join(COPILOT_PERMISSIONS))
-            })
+            })?;
+            Ok(removed.map(|(path, entries)| (path, entries, config.join(SIDECAR_FILENAME))))
         });
         match result {
-            Ok(entries) if entries.is_empty() => {}
-            Ok(entries) if flags.dry_run => println!(
-                "  [dry-run] Would remove entries that skim no longer seeds: {}",
-                display_entries(&entries)
-            ),
-            Ok(entries) => println!(
-                "  {} Removed old Copilot allow entries: {}",
-                check_mark(true),
-                display_entries(&entries)
-            ),
-            Err(error) => {
-                let _ = write_line_to_stderr(&format!(
-                    "  Note: GitHub Copilot CLI: could not complete the cleanup of {COPILOT_PERMISSIONS}: {}",
-                    first_line(&error)
-                ));
+            Ok(None) => {}
+            Ok(Some((path, entries, record))) => {
+                changed = true;
+                if !entries.is_empty() {
+                    let entries = display_entries(&entries);
+                    match output {
+                        RetiredHookOutput::DryRun => println!(
+                            "  [dry-run] Would remove entries that skim no longer seeds: {entries}"
+                        ),
+                        RetiredHookOutput::Plan { .. } | RetiredHookOutput::Apply => output.change(
+                            format!("old Copilot allow entries from {}: {entries}", display_path(&path)),
+                        ),
+                    }
+                }
+                output.change(format!("the old Copilot permission record {}", display_path(&record)));
             }
+            Err(error) => output.note(format!(
+                "  Note: GitHub Copilot CLI: could not complete the cleanup of {COPILOT_PERMISSIONS}: {}",
+                first_line(&error)
+            )),
         }
     }
+    changed
 }
 
 #[derive(Default)]
@@ -399,26 +487,6 @@ fn names_script(settings: &Value) -> bool {
     })
 }
 
-fn report_hook_change(flags: &InitFlags, file: &Path, result: anyhow::Result<bool>, object: &str) {
-    let path = display_path(file);
-    match result {
-        Ok(true) if flags.dry_run => {
-            println!("  [dry-run] Would remove the old skim {object} {path}")
-        }
-        Ok(true) => println!(
-            "  {} Removed the old skim {object} {path}",
-            check_mark(true)
-        ),
-        Ok(false) => {}
-        Err(error) => {
-            let _ = write_line_to_stderr(&format!(
-                "  Note: did not change {path}: {}",
-                first_line(&error)
-            ));
-        }
-    }
-}
-
 /// Copilot can store a second command in the same entry. Keep its options too.
 fn keep_other_commands(entry: &mut Value, field: &str) -> bool {
     let Some(object) = entry.as_object_mut() else {
@@ -483,7 +551,12 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind, script: &Path) -> 
     changed
 }
 
-fn clean_retired_scripts(flags: &InitFlags, env: &DetectionEnv, agent: AgentKind) -> bool {
+fn clean_retired_scripts(
+    flags: &InitFlags,
+    env: &DetectionEnv,
+    agent: AgentKind,
+    output: &mut RetiredHookOutput<'_>,
+) -> bool {
     let protocol = protocol_for_agent(agent);
     let mut locations = Vec::new();
     for project in [true, false] {
@@ -508,7 +581,7 @@ fn clean_retired_scripts(flags: &InitFlags, env: &DetectionEnv, agent: AgentKind
                 Ok(false) => {}
                 Ok(true) => return false,
                 Err(error) => {
-                    let _ = write_line_to_stderr(&format!(
+                    output.note(format!(
                         "  Note: kept the Copilot script: {}: {}",
                         display_path(config),
                         first_line(&error)
@@ -521,15 +594,31 @@ fn clean_retired_scripts(flags: &InitFlags, env: &DetectionEnv, agent: AgentKind
     let mut changed = false;
     for (config, scope, _) in locations {
         let script = config.join("hooks").join(HOOK_SCRIPT_NAME);
-        let result = remove_retired_script(flags, agent, &config, &script, scope.as_ref());
-        changed |= result.as_ref().is_ok_and(|value| *value);
-        report_hook_change(flags, &script, result, "hook script");
+        let record = crate::cmd::integrity::manifest_path(&config, agent.cli_name());
+        let has_record = record.symlink_metadata().is_ok();
+        let result = remove_retired_script(
+            output.read_only(),
+            flags.force,
+            agent,
+            &config,
+            &script,
+            scope.as_ref(),
+        );
+        let removed = output.hook_change(&script, result, "hook script");
+        if removed && has_record {
+            output.change(format!(
+                "the old skim hook record {}",
+                display_path(&record)
+            ));
+        }
+        changed |= removed;
     }
     changed
 }
 
 fn remove_retired_script(
-    flags: &InitFlags,
+    dry_run: bool,
+    force: bool,
     agent: AgentKind,
     config: &Path,
     script: &Path,
@@ -555,13 +644,13 @@ fn remove_retired_script(
                 return Ok(false);
             }
         }
-        ScriptIntegrity::Tampered if flags.force => {}
+        ScriptIntegrity::Tampered if force => {}
         ScriptIntegrity::Tampered => {
             anyhow::bail!("the hook script does not match its record; use --force to remove it")
         }
         ScriptIntegrity::Unreadable => anyhow::bail!("could not check the hook script"),
     }
-    if !flags.dry_run {
+    if !dry_run {
         if let Some(scope) = scope {
             scope.recheck(agent)?;
         }

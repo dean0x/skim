@@ -14,14 +14,15 @@ pub(crate) const BACKUP_FILENAME: &str = "permissions-config.json.bak";
 
 /// One record can name entries in more than one project. Remove only those
 /// entries, and keep the record until the config update succeeds.
+/// Return the entries and checked path, or `None` if there is no record.
 pub(crate) fn remove_old_copilot_permissions(
     config_dir: &Path,
     mode: PruneMode,
     checked_config: impl Fn() -> anyhow::Result<PathBuf>,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Option<(PathBuf, Vec<String>)>> {
     let sidecar = config_dir.join(SIDECAR_FILENAME);
     let Some(text) = read_text(&sidecar)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let record: PermissionSidecar = serde_json::from_str(&text)?;
     anyhow::ensure!(
@@ -63,7 +64,7 @@ pub(crate) fn remove_old_copilot_permissions(
     }
     removed.sort();
     removed.dedup();
-    Ok(removed)
+    Ok(Some((path, removed)))
 }
 
 fn read_text(path: &Path) -> anyhow::Result<Option<String>> {

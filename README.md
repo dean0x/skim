@@ -123,8 +123,8 @@ Use `skim init --permissions` at a terminal to add allow entries.
 Use `skim init --wrappers` to install PATH wrappers.
 
 Use `--dry-run` to see the changes without a write.
-`skim init --uninstall` lists the changes and asks once for the whole run.
-Use `--yes` to skip that question.
+`skim init --uninstall` lists the changes and asks once before it changes files.
+This includes old Cursor and Copilot files. Use `--yes` to skip the question.
 
 ### Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`

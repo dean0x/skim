@@ -13,7 +13,8 @@ use super::helpers::{
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
 use super::old_entries::{
-    clean_retired_hooks, plan_old_crush_hooks, remove_old_crush_hooks, remove_old_policy,
+    clean_retired_hooks, plan_old_crush_hooks, plan_retired_hooks, remove_old_crush_hooks,
+    remove_old_policy,
 };
 use super::state::{detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys};
 use super::targets::{agent_names, plan_remove_targets, remove_targets};
@@ -67,7 +68,11 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     use std::process::ExitCode;
 
     let det_env = DetectionEnv::from_process();
-    clean_retired_hooks(flags, &det_env);
+    if flags.project
+        && let Some(agent) = flags.agent
+    {
+        ProjectHookScope::for_current_folder(agent)?;
+    }
     let env = InstructionEnv::from_process();
     let agents = flags
         .agent
@@ -88,6 +93,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     if !flags.yes && !flags.dry_run {
         plan.extend(plan_remove_targets(flags, &env, &mut notes));
         plan.extend(plan_old_crush_hooks(flags, &det_env));
+        plan_retired_hooks(flags, &det_env, &mut plan, &mut notes);
         if let Some(finding) = super::install::old_search_hooks_finding() {
             plan.push(format!(
                 "Remove old skim search hooks from {}",
@@ -114,13 +120,16 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         }
     }
 
+    let retired_work = clean_retired_hooks(flags, &det_env);
+    let other_work = wrapper_work || retired_work;
+
     // The old search git hooks belong to the repository, not to an agent.
     super::install::remove_legacy_search_hooks(flags.dry_run);
     remove_old_crush_hooks(flags, &det_env);
     let targets = remove_targets(flags, &env);
     let outcome = match agents.as_slice() {
         [] => {
-            if targets.handled == 0 && !wrapper_work {
+            if targets.handled == 0 && !other_work {
                 println!(
                     "  No supported agents found ({}). Nothing to uninstall.",
                     agent_names(flags)
@@ -128,11 +137,11 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
             }
             Ok(ExitCode::SUCCESS)
         }
-        &[agent] => uninstall_agent(flags, agent, &det_env, &env, wrapper_work),
+        &[agent] => uninstall_agent(flags, agent, &det_env, &env, other_work),
         _ => {
             let mut code = ExitCode::SUCCESS;
             for agent in agents {
-                match uninstall_agent(flags, agent, &det_env, &env, wrapper_work) {
+                match uninstall_agent(flags, agent, &det_env, &env, other_work) {
                     Ok(result) if result == ExitCode::SUCCESS => {}
                     Ok(result) => {
                         code = ExitCode::FAILURE;
@@ -310,7 +319,7 @@ fn uninstall_agent(
     agent: AgentKind,
     det_env: &DetectionEnv,
     env: &InstructionEnv,
-    wrapper_work: bool,
+    other_work: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
     // Before any change: a relative guidance path is refused up front, so the
     // uninstall does not stop half-done once the hook is gone.
@@ -353,7 +362,7 @@ fn uninstall_agent(
             agent,
             det_env,
             env,
-            has_permissions || wrapper_work,
+            has_permissions || other_work,
         );
     }
 
@@ -521,15 +530,21 @@ fn uninstall_guidance_without_hook(
             None
         }
     };
-    let legacy_rules =
-        agent == AgentKind::Cursor && flags.project && legacy_cursorrules_holds_block();
-    if legacy_rules {
-        if flags.dry_run {
+    let legacy_rules = if agent != AgentKind::Cursor || !flags.project {
+        false
+    } else if flags.dry_run {
+        let planned = legacy_cursorrules_holds_block();
+        if planned {
             println!("  [dry-run] Would remove guidance from .cursorrules");
-        } else if clean_legacy_cursorrules()? {
+        }
+        planned
+    } else {
+        let removed = clean_legacy_cursorrules()?;
+        if removed {
             println!("  {} Cleaned legacy .cursorrules markers", check_mark(true));
         }
-    }
+        removed
+    };
     if target.is_none() {
         if !other_work && !legacy_rules {
             println!("  skim hook not found. Nothing to uninstall.");

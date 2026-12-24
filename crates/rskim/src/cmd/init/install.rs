@@ -460,6 +460,13 @@ fn run_install_single(
             agent.display_name()
         );
     }
+    if !flags.project && !flags.no_guidance && agent.instruction_file(true, &env).is_none() {
+        report.note = Some(format!(
+            "no global guidance file (in a repository, run `skim init --agent {} --project`)",
+            agent.cli_name()
+        ));
+    }
+
     if !protocol.registers_hook() {
         report.changes.extend(install_without_hook(
             flags,
@@ -505,12 +512,6 @@ fn run_install_single(
                 let entries = crate::cmd::permissions::seeded_entries(writer.as_ref());
                 !writer.is_current(perm_dir, &entries)
             });
-    }
-    if !flags.project && !flags.no_guidance && agent.instruction_file(true, &env).is_none() {
-        report.note = Some(format!(
-            "no global guidance file (in a repository, run `skim init --agent {} --project`)",
-            agent.cli_name()
-        ));
     }
 
     // The install mode this invocation asks for.
@@ -615,7 +616,8 @@ fn install_without_hook(
     remove_legacy_search_hooks(flags.dry_run);
     let global = !flags.project;
     let is_current = is_guidance_current(agent, flags, skim_version, env);
-    if global && !flags.no_guidance && agent.instruction_file(true, env).is_none() {
+    if flags.dry_run && global && !flags.no_guidance && agent.instruction_file(true, env).is_none()
+    {
         println!("{}", no_global_file_note(agent));
     }
     if flags.no_guidance || (!flags.force && is_current) {

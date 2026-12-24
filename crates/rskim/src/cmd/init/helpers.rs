@@ -537,7 +537,7 @@ pub(super) fn confirm_proceed() -> anyhow::Result<bool> {
         return confirm_proceed_raw();
     }
     match inquire::Confirm::new("Proceed?")
-        .with_default(true)
+        .with_default(false)
         .prompt()
     {
         Ok(yes) => Ok(yes),
@@ -551,12 +551,12 @@ pub(super) fn confirm_proceed() -> anyhow::Result<bool> {
 #[allow(clippy::disallowed_methods)] // TTY interaction: flush after print! before blocking read; bounded init output
 fn confirm_proceed_raw() -> anyhow::Result<bool> {
     use std::io::{BufRead, Read, Write};
-    print!("Proceed? [Y/n] ");
+    print!("Proceed? [y/N] ");
     std::io::stdout().flush()?;
     let mut input = String::new();
     std::io::BufReader::new(std::io::stdin().lock().take(256)).read_line(&mut input)?;
     let trimmed = input.trim().to_lowercase();
-    let confirmed = trimmed.is_empty() || trimmed == "y" || trimmed == "yes";
+    let confirmed = trimmed == "y" || trimmed == "yes";
     if confirmed {
         println!();
     }

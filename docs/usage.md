@@ -47,7 +47,8 @@ Skim lists the entries before it writes them. Codex requires `--agent codex` and
 Use `--no-permissions` to omit the hint. Project installs cannot add allow entries or wrappers.
 
 Use `skim init --uninstall` to remove skim from the agents and remove the user PATH wrappers.
-It lists the changes and asks once. Use `--yes` to skip that question.
+It lists the changes, including old Cursor and Copilot files, and asks once before it changes files.
+Use `--yes` to skip the question. An empty answer cancels the uninstall.
 Use `--dry-run` with install or uninstall to see the changes without a write or a question.
 
 ## Arguments

@@ -489,6 +489,103 @@ fn cleanup_keeps_the_other_command_in_a_copilot_entry() {
     );
 }
 
+/// Refusal, EOF and a dry run must all leave every file byte-identical.
+fn check_retired_uninstall_consent(setup: &Setup, args: &[&str], files: &[&str]) {
+    let snapshot = || {
+        files
+            .iter()
+            .map(|file| fs::read(setup.path(file)).ok())
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    assert!(before.iter().all(Option::is_some));
+    for answer in ["n\n", ""] {
+        let result = setup.answer(args, answer);
+        assert_eq!(snapshot(), before, "files changed with answer {answer:?}");
+        let stdout = String::from_utf8_lossy(&result.get_output().stdout);
+        assert_eq!(stdout.matches("Proceed?").count(), 1, "{stdout}");
+        assert!(stdout.contains("Cancelled."), "{stdout}");
+        let (plan, _) = stdout.split_once("Proceed?").expect("question");
+        for file in files {
+            assert!(plan.contains(file), "{file} is missing from {plan}");
+        }
+    }
+
+    let dry_run: Vec<_> = args.iter().copied().chain(["--dry-run"]).collect();
+    setup
+        .answer(&dry_run, "")
+        .stdout(contains("Proceed?").not());
+    assert_eq!(snapshot(), before, "files changed in a dry run");
+
+    let yes: Vec<_> = args.iter().copied().chain(["--yes"]).collect();
+    setup
+        .answer(&yes, "")
+        .stdout(contains("Proceed?").not())
+        .stdout(contains("Nothing to uninstall").not());
+}
+
+#[test]
+fn uninstall_asks_before_it_changes_retired_cursor_files_without_an_agent() {
+    let setup = Setup::new();
+    let config = "proj/.cursor/hooks.json";
+    let script = "proj/.cursor/hooks/skim-rewrite.sh";
+    let record = "proj/.cursor/hooks/skim-cursor.sha256";
+    setup.write(
+        config,
+        r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#,
+    );
+    setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
+    setup.write(record, "invalid record\n");
+
+    check_retired_uninstall_consent(
+        &setup,
+        &["--uninstall", "--force"],
+        &[config, script, record],
+    );
+    assert_eq!(setup.json(config), json!({}));
+    assert!(!setup.path(script).exists());
+    assert!(!setup.path(record).exists());
+}
+
+#[test]
+fn uninstall_asks_before_it_changes_retired_copilot_files() {
+    let setup = Setup::new();
+    let config = ".copilot/hooks/skim.json";
+    let script = ".copilot/hooks/skim-rewrite.sh";
+    let record = ".copilot/hooks/skim-copilot.sha256";
+    let permissions = ".copilot/permissions-config.json";
+    let permission_record = ".copilot/skim-permissions.json";
+    let content = "#!/usr/bin/env bash\n# skim-hook v3.14.0\n";
+    setup.write(
+        config,
+        r#"{"version":1,"hooks":{"preToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#,
+    );
+    setup.write(script, content);
+    setup.write(record, &format!("sha256:{:x}\n", Sha256::digest(content)));
+    setup.write(
+        permissions,
+        r#"{"project":{"allow":["Bash(skim ls *)","Bash(echo *)"]}}"#,
+    );
+    setup.write(
+        permission_record,
+        r#"{"version":1,"tier":"seed","entries":["Bash(skim ls *)"],"source_mirrors":{},"config_hash":"old"}"#,
+    );
+
+    check_retired_uninstall_consent(
+        &setup,
+        &["--uninstall", "--agent", "copilot"],
+        &[config, script, record, permissions, permission_record],
+    );
+    assert_eq!(setup.json(config), json!({"version":1,"hooks":{}}));
+    assert_eq!(
+        setup.json(permissions),
+        json!({"project":{"allow":["Bash(echo *)"]}})
+    );
+    for file in [script, record, permission_record] {
+        assert!(!setup.path(file).exists(), "{file}");
+    }
+}
+
 #[test]
 fn uninstall_keeps_the_script_if_its_record_is_not_valid() {
     let setup = Setup::new();
