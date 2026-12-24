@@ -13,6 +13,7 @@ use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
+use super::old_entries::{remove_old_crush_hooks, remove_old_policy};
 use super::state::{detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys};
 use super::targets::{agent_names, remove_targets};
 use crate::cmd::display_path;
@@ -63,6 +64,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     super::install::remove_legacy_search_hooks(flags.dry_run);
 
     let det_env = DetectionEnv::from_process();
+    remove_old_crush_hooks(flags, &det_env);
     if resolve_single_agent(flags).is_none() {
         return run_uninstall_auto_detect(flags, &det_env);
     }
@@ -163,8 +165,10 @@ fn agents_still_using_guidance(
     agents_sharing_file(agent, &scope, env)
         .into_iter()
         .filter(|&other| {
+            let has_hook = protocol_for_agent(other).registers_hook();
             counts_as_set_up(
-                detect_state(other, project, det_env).map(|state| state.hook_installed),
+                detect_state(other, project, det_env)
+                    .map(|state| state.hook_installed || (!has_hook && state.config_dir.is_dir())),
             )
         })
         .collect()
@@ -172,11 +176,11 @@ fn agents_still_using_guidance(
 
 /// Whether an agent is still set up, given what reading its state returned.
 ///
-/// Codex has no hook to run, but `skim init` registers one entry for it like
-/// for every agent, so the hook state is the install state of both kinds. A
-/// state that cannot be read counts as set up.
-fn counts_as_set_up(hook_installed: anyhow::Result<bool>) -> bool {
-    hook_installed.unwrap_or(true)
+/// `skim init` registers an entry for each agent, also for Codex, which has no
+/// hook to run. Crush gets no entry, so its configuration folder counts. A state
+/// that cannot be read counts as set up.
+fn counts_as_set_up(is_set_up: anyhow::Result<bool>) -> bool {
+    is_set_up.unwrap_or(true)
 }
 
 fn uninstall_agent(
@@ -215,7 +219,12 @@ fn uninstall_agent(
         (reg, false)
     } else {
         // settings.json-based agents.
-        let has = read_settings_json(&settings_path).is_some_and(|json| {
+        // `remove_old_crush_hooks` has handled an agent that gets no hook.
+        let settings = protocol
+            .registers_hook()
+            .then(|| read_settings_json(&settings_path))
+            .flatten();
+        let has = settings.is_some_and(|json| {
             !skim_event_keys(&json, protocol.as_ref(), has_skim_hook_entry).is_empty()
         });
         (has, has)
@@ -224,6 +233,9 @@ fn uninstall_agent(
     let script_exists = hook_script_path.exists();
 
     if !registration_exists && !script_exists {
+        if agent == AgentKind::GeminiCli {
+            remove_old_policy(&config_dir, flags.dry_run);
+        }
         return uninstall_guidance_without_hook(flags, agent, det_env, env);
     }
 
@@ -282,6 +294,9 @@ fn uninstall_agent(
         if script_exists {
             println!("  [dry-run] Would delete {}", hook_script_path.display());
         }
+        if agent == AgentKind::GeminiCli {
+            remove_old_policy(&config_dir, flags.dry_run);
+        }
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -332,6 +347,9 @@ fn uninstall_agent(
     } else {
         &config_dir
     };
+    if agent == AgentKind::GeminiCli {
+        remove_old_policy(&config_dir, flags.dry_run);
+    }
     if let Some(permissions_protocol) =
         crate::cmd::permissions::permissions_protocol_for_agent(agent)
     {
@@ -368,28 +386,9 @@ fn uninstall_agent(
     let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
     super::install::remove_guidance(agent, global, env, &still_using)?;
 
-    // Uninstall shell wrappers (global scope only).
-    // Non-fatal: wrapper removal failure must not abort hook uninstall.
+    // The wrappers belong to the user, not to a project.
     if !flags.project {
-        match super::wrappers::uninstall_wrappers(flags.dry_run) {
-            Ok(result) if result.removed > 0 => {
-                println!(
-                    "  {} Removed {} wrapper symlink(s) from ~/.skim/bin/",
-                    check_mark(true),
-                    result.removed
-                );
-                if result.dir_removed {
-                    println!(
-                        "  {} Removed empty ~/.skim/bin/ directory",
-                        check_mark(true)
-                    );
-                }
-            }
-            Ok(_) => {} // No wrappers to remove — silently skip
-            Err(e) => {
-                eprintln!("  Note: could not remove wrappers: {e}");
-            }
-        }
+        remove_wrappers();
     }
 
     println!();
@@ -399,7 +398,31 @@ fn uninstall_agent(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-/// Remove guidance left in this scope even when no hook exists there.
+/// Remove the PATH wrappers. A failure is a note, so it does not stop the caller.
+fn remove_wrappers() {
+    match super::wrappers::uninstall_wrappers(false) {
+        Ok(result) if result.removed > 0 => {
+            println!(
+                "  {} Removed {} wrapper symlink(s) from ~/.skim/bin/",
+                check_mark(true),
+                result.removed
+            );
+            if result.dir_removed {
+                println!(
+                    "  {} Removed empty ~/.skim/bin/ directory",
+                    check_mark(true)
+                );
+            }
+        }
+        Ok(_) => {} // No wrappers to remove — silently skip
+        Err(e) => {
+            eprintln!("  Note: could not remove wrappers: {e}");
+        }
+    }
+}
+
+/// Remove what is left in this scope when no hook exists there: the guidance,
+/// and for an agent that gets no hook, the PATH wrappers.
 ///
 /// Use the same target policy and remover as a hook uninstall. A shared file
 /// keeps its block. As with guidance-only agents, a dry-run needs no prompt.
@@ -417,13 +440,19 @@ fn uninstall_guidance_without_hook(
             None
         }
     };
-    let Some(target) = target else {
+    let has_wrappers = !flags.project
+        && !protocol_for_agent(agent).registers_hook()
+        && super::wrappers::uninstall_wrappers(true).is_ok_and(|plan| plan.removed > 0);
+    if target.is_none() && !has_wrappers {
         println!("  skim hook not found. Nothing to uninstall.");
         return Ok(std::process::ExitCode::SUCCESS);
-    };
+    }
     let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
-    if !still_using.is_empty() {
+    if let Some(target) = target.as_ref().filter(|_| !still_using.is_empty()) {
         println!("{}", kept_shared_note(&target.shown, &still_using));
+    }
+    let target = target.filter(|_| still_using.is_empty());
+    if target.is_none() && !has_wrappers {
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -431,7 +460,12 @@ fn uninstall_guidance_without_hook(
         println!();
         println!("  skim init --uninstall");
         println!();
-        println!("    * Remove guidance from {}", display_path(&target.shown));
+        if let Some(target) = &target {
+            println!("    * Remove guidance from {}", display_path(&target.shown));
+        }
+        if has_wrappers {
+            println!("    * Remove the PATH wrappers");
+        }
         println!();
         if !confirm_proceed()? {
             println!("  Cancelled.");
@@ -439,13 +473,18 @@ fn uninstall_guidance_without_hook(
         }
     }
 
-    if flags.dry_run {
-        println!(
+    match &target {
+        Some(target) if flags.dry_run => println!(
             "  [dry-run] Would remove guidance from {}",
             display_path(&target.shown)
-        );
-    } else {
-        remove_from(&target, &still_using)?;
+        ),
+        Some(target) => remove_from(target, &still_using)?,
+        None => {}
+    }
+    if has_wrappers && flags.dry_run {
+        println!("  [dry-run] Would remove the PATH wrappers");
+    } else if has_wrappers {
+        remove_wrappers();
     }
     Ok(std::process::ExitCode::SUCCESS)
 }

@@ -31,9 +31,9 @@
 //! with no terminal, because the removal can only make the allow list
 //! smaller. Only an entry that a seed-tier sidecar recorded is removed
 //! ([`retired_seed_entries`]). Copilot removes it from every project in its
-//! file, because one sidecar serves all projects. The skim-owned writers
-//! (Gemini, Codex) regenerate their file from the recorded entries that skim
-//! still seeds, but only when the file is still exactly what skim wrote.
+//! file, because one sidecar serves all projects. The skim-owned writer
+//! (Codex) regenerates its file from the recorded entries that skim still
+//! seeds, but only when the file is still exactly what skim wrote.
 //! [`PermissionsProtocol::is_current`] judges the config as if that removal
 //! had run, so a `--dry-run`, which only plans it, gives the same result as
 //! the real run.
@@ -49,6 +49,8 @@ pub(crate) mod claude;
 mod codex;
 mod copilot;
 mod gemini;
+
+pub(crate) use gemini::{GEMINI_POLICY, remove_old_gemini_policy};
 
 use std::path::Path;
 
@@ -128,7 +130,6 @@ pub(crate) trait PermissionsProtocol {
     ///
     /// Examples:
     /// - Claude Code: `"df"` → `"Bash(skim df:*)"`
-    /// - Gemini CLI:  `"df"` → `"skim df"` (TOML pattern value)
     /// - Codex CLI:   `"df"` → `"df"` (raw tool token, validated against charset)
     fn render_entry(&self, tool: &str) -> String;
 
@@ -137,7 +138,7 @@ pub(crate) trait PermissionsProtocol {
     /// For **user-owned files** (Claude `settings.json`): reads the file, deduplicates,
     /// inserts missing entries, writes atomically, writes the sidecar.
     ///
-    /// For **skim-owned files** (Gemini TOML, Codex rules): generates the file
+    /// For **skim-owned files** (Codex rules): generates the file
     /// wholesale from `entries`, writes atomically, writes the sidecar.
     ///
     /// Returns [`SeedOutcome::AlreadyCurrent`] when no changes are needed,
@@ -158,13 +159,13 @@ pub(crate) trait PermissionsProtocol {
     /// For user-owned files (Claude `settings.json`, Copilot `permissions-config.json`):
     /// removes only sidecar-manifest entries that are still byte-equal present in the
     /// allow array; leaves everything else.
-    /// For skim-owned files (Gemini `policies/skim.toml`, Codex `rules/skim.rules`):
+    /// For skim-owned files (Codex `rules/skim.rules`):
     /// deletes the file only after hash-verifying against the sidecar.
     ///
     /// ## Sidecar behavior when the config file is absent
     ///
     /// This diverges by config ownership:
-    /// - **Skim-owned writers** (Gemini, Codex): both the config file and the sidecar are
+    /// - **Skim-owned writers** (Codex): both the config file and the sidecar are
     ///   skim artifacts. If the config file is already gone, the sidecar is also deleted
     ///   and `NothingToRemove` is returned — there is nothing left to clean up.
     /// - **User-owned writers** (Claude, Copilot): skim does not own the config file's
@@ -237,7 +238,7 @@ pub(crate) trait PermissionsProtocol {
 /// | Agent      | Result   | Reason                                                          |
 /// |------------|---------|-----------------------------------------------------------------|
 /// | ClaudeCode | `Some`   | Writes to `settings.json` `permissions.allow` array.            |
-/// | GeminiCli  | `Some`   | Owns `policies/skim.toml` (wholesale replacement).              |
+/// | GeminiCli  | `None`   | skim writes no Gemini policy (see [`gemini`]).                  |
 /// | CodexCli   | `Some`   | Owns `rules/skim.rules` (Starlark prefix-rule lines).           |
 /// | CopilotCli | `Some`   | Writes per-project permissions-config.json keyed by git root.   |
 /// | Cursor     | `None`   | **Permanent**: IDE-only — its CLI has no rewrite-capable hook.  |
@@ -247,7 +248,7 @@ pub(crate) fn permissions_protocol_for_agent(
 ) -> Option<Box<dyn PermissionsProtocol>> {
     match agent {
         AgentKind::ClaudeCode => Some(Box::new(claude::ClaudePermissions)),
-        AgentKind::GeminiCli => Some(Box::new(gemini::GeminiPermissions)),
+        AgentKind::GeminiCli => None,
         AgentKind::CodexCli => Some(Box::new(codex::CodexPermissions)),
         // Permanent None: Cursor is IDE-only — its CLI has no rewrite-capable
         // hook event; skim integrates via the IDE hook + .mdc guidance only.
@@ -448,10 +449,10 @@ mod tests {
     }
 
     #[test]
-    fn test_factory_gemini_returns_some() {
+    fn test_factory_gemini_returns_none() {
         assert!(
-            permissions_protocol_for_agent(AgentKind::GeminiCli).is_some(),
-            "GeminiCli must have a permissions writer"
+            permissions_protocol_for_agent(AgentKind::GeminiCli).is_none(),
+            "skim writes no Gemini policy"
         );
     }
 
@@ -494,7 +495,6 @@ mod tests {
     fn test_no_agent_seeds_rg_or_tree() {
         for &agent in &[
             AgentKind::ClaudeCode,
-            AgentKind::GeminiCli,
             AgentKind::CodexCli,
             AgentKind::CopilotCli,
         ] {
@@ -522,13 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn test_gemini_render_entry_format() {
-        let p = permissions_protocol_for_agent(AgentKind::GeminiCli).unwrap();
-        assert_eq!(p.render_entry("df"), "skim df");
-        assert_eq!(p.render_entry("grep"), "skim grep");
-    }
-
-    #[test]
     fn test_codex_render_entry_is_raw_tool_name() {
         let p = permissions_protocol_for_agent(AgentKind::CodexCli).unwrap();
         assert_eq!(p.render_entry("df"), "df");
@@ -542,7 +535,6 @@ mod tests {
     fn test_seeded_entries_are_sorted() {
         for &agent in &[
             AgentKind::ClaudeCode,
-            AgentKind::GeminiCli,
             AgentKind::CodexCli,
             AgentKind::CopilotCli,
         ] {

@@ -15,7 +15,7 @@
 //! | Cursor      | hooks.json           | preToolUse               | Shell             | ~/.config/Cursor   | permission: allow     |
 //! | Gemini CLI  | settings.json        | BeforeTool               | run_shell_command | ~/.gemini          | decision: allow       |
 //! | Copilot CLI | hooks/skim.json      | preToolUse               | bash (detect only)| ~/.copilot         | modifiedArgs (no verb)|
-//! | Crush       | crush.json           | PreToolUse               | Bash              | ~/.crush           | permission: allow     |
+//! | Crush       | none (no hook entry) | PreToolUse               | Bash              | ~/.crush           | updated_input, no verb|
 //! | Codex CLI   | (none)               | (none)                   | (none)            | (none)             | AwarenessOnly         |
 //!
 //! Only Claude Code registers a second event: `PostToolUse`, where the hook can
@@ -201,6 +201,23 @@ pub(crate) trait HookProtocol {
     /// settings.json / hooks.json / crush.json entries).
     /// Copilot CLI override: `true` (uses `hook_config_dir/hooks/skim.json`).
     fn uses_dedicated_hook_file(&self) -> bool {
+        false
+    }
+
+    /// Whether `skim init` registers a hook for this agent. When `false`, it sets
+    /// up only the instructions and the PATH wrappers.
+    ///
+    /// Default: `true`. Crush override: `false`, because Crush stops at an entry
+    /// in the form of [`upsert_hook`](Self::upsert_hook).
+    fn registers_hook(&self) -> bool {
+        true
+    }
+
+    /// Whether the hook changes commands in the current version of this agent. The
+    /// instructions speak of a hook only then.
+    ///
+    /// Default: `false`. Claude Code override: `true`.
+    fn changes_commands(&self) -> bool {
         false
     }
 

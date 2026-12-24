@@ -674,7 +674,11 @@ pub(super) use crate::cmd::ux::check_mark;
 pub(super) fn print_help() {
     println!("skim init");
     println!();
-    println!("  Install skim as an agent hook for automatic command rewriting");
+    println!("  Set up skim for your coding agents");
+    println!();
+    println!("  Claude Code: the hook, which changes commands, and the instructions.");
+    println!("  Cursor, Copilot, Gemini, Crush: the instructions. Commands are not changed yet.");
+    println!("  Codex: the instructions only.");
     println!();
     println!("Usage: skim init [OPTIONS]");
     println!();
@@ -723,8 +727,8 @@ pub(super) fn print_help() {
     println!("  skim init                          Install for each agent that skim finds;");
     println!("                                     also reverts a dev-pinned hook to strict");
     println!("  skim init --agent claude-code      Install for Claude Code only");
-    println!("  skim init --agent cursor           Install for Cursor");
-    println!("  skim init --agent gemini           Install for Gemini CLI");
+    println!("  skim init --agent cursor --project Set up the instructions for Cursor");
+    println!("  skim init --agent gemini           Set up the instructions for Gemini CLI");
     println!("  skim init --project                Install project-level hook");
     println!("  skim init --dev                    Install a dev-pinned hook");
     println!("  skim init --dev --force            Re-stamp a dev-pinned hook");

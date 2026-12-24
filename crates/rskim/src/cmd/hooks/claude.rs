@@ -121,6 +121,10 @@ impl HookProtocol for ClaudeCodeHook {
         HookSupport::RealHook
     }
 
+    fn changes_commands(&self) -> bool {
+        true
+    }
+
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
     }

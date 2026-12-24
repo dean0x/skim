@@ -265,7 +265,7 @@ fn test_agents_claude_detected_with_session_count() {
 
 #[test]
 fn test_agents_crush_shows_hook_status() {
-    // Crush should show hook status (not installed when crush dir doesn't exist)
+    // skim installs no hook for Crush.
     let dir = TempDir::new().unwrap();
     let nonexistent = dir.path().join("nonexistent");
 
@@ -285,7 +285,7 @@ fn test_agents_crush_shows_hook_status() {
         .expect("should have crush agent");
 
     assert_eq!(crush["detected"], false);
-    assert_eq!(crush["hooks"]["status"], "not_installed");
+    assert_eq!(crush["hooks"]["status"], "not_supported");
 }
 
 #[test]

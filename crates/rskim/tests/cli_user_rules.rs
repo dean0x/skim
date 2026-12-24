@@ -219,6 +219,15 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
         "head private.ts",
         "tail -n 5 private.md",
         "grep -n x private.txt",
+        "grep private.txt -e x",
+        "grep -n private.txt sub -ie x",
+        "grep private.txt --regexp=x",
+        "grep private.txt --rege x",
+        "grep private.txt -f words",
+        "rg private.txt --file words",
+        "grep private.txt {-e,x}",
+        "rg private.txt {-,}e x",
+        "head {private,public}.ts",
         "rg x closed",
         "wc -l private.txt",
         "ls closed",
@@ -238,6 +247,7 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
         "ls",
         "cd sub && ls",
         "git diff",
+        "grep -rn 'a{1,2}' sub",
         "git status private.txt",
     ] {
         rig.assert_changed(command);

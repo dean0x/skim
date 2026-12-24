@@ -260,21 +260,8 @@ fn detect_crush() -> AgentStatus {
         None
     };
 
-    let hooks = if detected {
-        let has_hook = crush_dir
-            .as_ref()
-            .and_then(|p| read_settings_guarded(&p.join("crush.json")))
-            .is_some_and(|v| has_skim_hook_in_settings(&v));
-        if has_hook {
-            HookStatus::Installed {
-                version: None,
-                integrity: "ok",
-            }
-        } else {
-            HookStatus::NotInstalled
-        }
-    } else {
-        HookStatus::NotInstalled
+    let hooks = HookStatus::NotSupported {
+        note: "guidance only (skim installs no hook)",
     };
 
     let rules = crush_dir.as_ref().map(|p| {

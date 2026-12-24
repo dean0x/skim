@@ -2142,7 +2142,8 @@ fn test_codex_uninstall_without_hook_keeps_guidance_while_crush_is_set_up() {
     let project = sandbox.project_dir("proj");
     let file = project.join("AGENTS.md");
     fs::write(&file, "# User rules\nKeep this text.\n").unwrap();
-    // Crush counts as set up through its hook registration, not its folder alone.
+    // Crush has no hook registration, so it counts as set up through its folder.
+    fs::create_dir(project.join(".crush")).unwrap();
     sandbox
         .init()
         .current_dir(&project)
@@ -2663,7 +2664,15 @@ fn test_project_hooks_refuse_outside_policy_and_rule_folders_with_retired_entrie
         fs::remove_file(&link).unwrap();
         fs::create_dir(&link).unwrap();
         fs::write(link.join(file), config).unwrap();
-        fixture.assert_prune_plan(agent, retired);
+        if agent == "gemini" {
+            fixture
+                .init(&["--agent", agent, "--dry-run"])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("Would remove the old policy file"));
+        } else {
+            fixture.assert_prune_plan(agent, retired);
+        }
     }
 }
 
@@ -4903,27 +4912,6 @@ fn test_init_backs_up_cursor_hooks_json_to_hooks_json_bak() {
     );
 }
 
-/// Crush backs up `crush.json` to `crush.json.bak`.
-#[test]
-fn test_init_backs_up_crush_json_to_crush_json_bak() {
-    let sandbox = Sandbox::bare();
-    let crush = sandbox.config_dir(".crush");
-    fs::write(crush.join("crush.json"), "{\"options\":{}}\n").unwrap();
-
-    sandbox
-        .init()
-        .args(["--yes", "--agent", "crush"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("crush.json -> crush.json.bak"));
-
-    assert_eq!(
-        fs::read_to_string(crush.join("crush.json.bak")).unwrap(),
-        "{\"options\":{}}\n"
-    );
-    assert!(!crush.join("settings.json.bak").exists());
-}
-
 /// Gemini keeps the name `settings.json.bak`.
 #[test]
 fn test_init_backs_up_gemini_settings_json_to_settings_json_bak() {
@@ -5002,7 +4990,10 @@ fn test_a_link_at_the_backup_name_stops_the_install() {
 // ============================================================================
 
 /// Install Codex and then Crush in `project`. Both rely on its `AGENTS.md`.
+///
+/// Crush itself makes the `.crush` folder in each project that it runs in.
 fn install_codex_and_crush(sandbox: &Sandbox, project: &std::path::Path) {
+    fs::create_dir(project.join(".crush")).unwrap();
     for agent in ["codex", "crush"] {
         sandbox
             .init()
@@ -5025,10 +5016,9 @@ fn uninstall_project_agent(
         .current_dir(project)
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim hook has been uninstalled"))
 }
 
-/// Uninstalling Crush keeps the block while Codex is set up. Uninstalling Codex
+/// Uninstalling Crush keeps the block while Codex is set up. Uninstalling both
 /// afterwards removes it and keeps the text of the user.
 #[test]
 fn test_uninstall_of_crush_keeps_the_agents_md_block_while_codex_is_set_up() {
@@ -5045,7 +5035,10 @@ fn test_uninstall_of_crush_keeps_the_agents_md_block_while_codex_is_set_up() {
     assert!(kept.contains("<!-- skim-start"), "{kept}");
     assert!(kept.contains("# My notes"), "{kept}");
 
-    uninstall_project_agent(&sandbox, &project, "codex")
+    uninstall_project_agent(&sandbox, &project, "codex").stdout(predicate::str::contains(
+        "Note: kept guidance in AGENTS.md; Crush still uses it",
+    ));
+    uninstall_project_agent(&sandbox, &project, "crush")
         .stdout(predicate::str::contains("kept guidance").not());
     let removed = fs::read_to_string(&agents_md).unwrap();
     assert!(!removed.contains("skim-start"), "{removed}");

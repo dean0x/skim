@@ -319,7 +319,9 @@ fn test_subcommand_help_exits_zero() {
         .assert()
         .success()
         .stdout(predicate::str::contains("skim init"))
-        .stdout(predicate::str::contains("Install skim"));
+        .stdout(predicate::str::contains(
+            "Set up skim for your coding agents",
+        ));
 }
 
 #[test]

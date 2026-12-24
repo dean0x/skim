@@ -203,8 +203,12 @@ fn file_words(words: &[Word]) -> Option<Vec<&Word>> {
 }
 
 /// The position of the search pattern, which is not a path: the first word
-/// after flags that take no value. `None` when that is not certain.
+/// after flags that take no value. `None` when that is not certain, also when a
+/// flag in any place gives the pattern and the first word is a file.
 fn search_pattern(words: &[Word], flags_without_value: &str) -> Option<usize> {
+    if words.iter().any(|word| may_give_pattern(&word.plain)) {
+        return None;
+    }
     let at = words.iter().position(|word| {
         !word.plain.strip_prefix('-').is_some_and(|flags| {
             !flags.is_empty() && flags.chars().all(|c| flags_without_value.contains(c))
@@ -212,6 +216,20 @@ fn search_pattern(words: &[Word], flags_without_value: &str) -> Option<usize> {
     })?;
     let word = &words[at];
     (!word.needs_shell && !word.plain.starts_with('-')).then_some(at)
+}
+
+/// Whether `word` can be a flag that gives the search pattern: `-e` or `-f`, also
+/// in a group of short flags, or `--regexp` or `--file`, also cut short.
+fn may_give_pattern(word: &str) -> bool {
+    match word.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            !name.is_empty() && ["regexp", "file"].iter().any(|flag| flag.starts_with(name))
+        }
+        None => word
+            .strip_prefix('-')
+            .is_some_and(|flags| flags.contains(['e', 'f'])),
+    }
 }
 
 /// The texts of a word that can be a path: the word, and the value of a flag.

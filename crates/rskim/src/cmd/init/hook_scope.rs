@@ -19,7 +19,9 @@ use super::guidance_path::{
 use super::helpers::{HOOK_SCRIPT_NAME, config_backup_name, resolve_real_settings_path};
 use crate::cmd::hooks::{copilot::SKIM_JSON_NAME, protocol_for_agent};
 use crate::cmd::integrity::manifest_path;
-use crate::cmd::permissions::{permissions_protocol_for_agent, sidecar::SIDECAR_FILENAME};
+use crate::cmd::permissions::{
+    GEMINI_POLICY, permissions_protocol_for_agent, sidecar::SIDECAR_FILENAME,
+};
 use crate::cmd::session::AgentKind;
 
 pub(super) const CURSOR_LEGACY_SETTINGS: &str = "settings.json";
@@ -88,6 +90,12 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
     if agent == AgentKind::Cursor {
         targets.push(UserFile(dir.join(CURSOR_LEGACY_SETTINGS)));
     }
+    if agent == AgentKind::GeminiCli {
+        // Only for the removal of the old policy file.
+        targets.push(Owned(dir.join(SIDECAR_FILENAME)));
+        targets.push(Folder(dir.join("policies")));
+        targets.push(Owned(dir.join(GEMINI_POLICY)));
+    }
     if let Some(permissions) = permissions_protocol_for_agent(agent) {
         targets.push(Owned(dir.join(SIDECAR_FILENAME)));
         let config = permissions.config_filename();
@@ -96,7 +104,7 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
                 targets.push(UserFile(dir.join(config)));
                 targets.push(Owned(dir.join(format!("{config}.bak"))));
             }
-            AgentKind::GeminiCli | AgentKind::CodexCli => {
+            AgentKind::CodexCli => {
                 let file = dir.join(config);
                 if let Some(parent) = file.parent() {
                     targets.push(Folder(parent.to_path_buf()));
@@ -104,7 +112,8 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
                 targets.push(Owned(file));
             }
             // Claude uses the same settings file for hooks and permissions.
-            AgentKind::ClaudeCode | AgentKind::Cursor | AgentKind::Crush => {}
+            AgentKind::ClaudeCode | AgentKind::Cursor | AgentKind::GeminiCli | AgentKind::Crush => {
+            }
         }
     }
     targets
