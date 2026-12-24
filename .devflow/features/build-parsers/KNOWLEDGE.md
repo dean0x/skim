@@ -30,8 +30,8 @@ referencedFiles:
   - crates/rskim/src/cmd/rewrite/hook.rs
   - crates/rskim/src/cmd/rewrite/types.rs
 created: 2026-05-14
-updated: 2026-11-29
-version: 21
+updated: 2026-12-24
+version: 22
 ---
 
 # Build Tool Output Parsers
@@ -55,6 +55,8 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-AP-5** Do not expect `skim rewrite` or `discover` to probe `node_modules/.bin`. Only the PreToolUse hook does (`hook_cwd`, `local_bin_probe`, `hook_rewrite`). A failed probe, or an unknown folder, leaves only the first `npx` segment as typed. The other segments of a compound still rewrite, so a segment that masks output (`env`, `printenv`, `curl`) keeps its rewrite, also in auto mode. A command with nothing else to rewrite gets no response, and nothing goes to stderr. Do not add a match arm that drops a whole compound for a failed probe.
 - **KB-AP-6** Do not print the tool's install hint for an npx start. `Launch::install_hint` gives `None` there, and `Launch::spawn_error_line` names `npx`. A global install does not help `npx --no-install`.
 - **KB-INV-9** Use `served_view` for Bash savings in `discover`. The after-run hook uses the same function. Measure stored output and charge for the notice. Do not start the command.
+- **KB-INV-10** A failed run never gets a summary that shows no failure. Every test, build, lint and package parser goes through `raw_unless_failure_is_shown` (`cmd/execution.rs`). If the child failed and `ReportsFailure::reports_failure` is false, skim prints the tool's own text. A build that failed with zero errors counts as no failure shown. If skim added the JSON flag, the own text is stderr, not the JSON (`own_failure_text`). `tests/cli_failed_run.rs` runs each tool with a fake child that fails: add a new tool there.
+- **KB-INV-11** `exit_code_from_status` (`cmd/execution.rs`) is the only way from a child status to skim's exit byte. A signal kill and a negative Windows status give 1. Do not write `clamp(0, 255)`.
 
 ## Overview
 
@@ -271,7 +273,7 @@ Both `run_check` and `run_fmt` are dispatched through `build/mod.rs`: `"check" =
 ### Standard `cargo test`
 Dispatched from `dispatch_cargo` "test" arm → `run_cargo_tests(args_without_test_token, false, analytics)` → `test::cargo::run(filtered, is_nextest=false, ...)`.
 
-`build_cargo_args(args, false)` prepends `"test"` to args. `--message-format=json` is injected unless the user already set it. Expected exit codes: `&[101]` — libtest failure, compressible (libtest writes results to stdout where the parser operates).
+`build_cargo_args(args, false)` prepends `"test"` to args. No format flag is added: libtest writes text to stdout, and with `--message-format=json` a compile error reached the reader as cargo's JSON. Expected exit codes: `&[101]` — libtest failure, compressible (libtest writes results to stdout where the parser operates).
 
 ### `cargo nextest run`
 Dispatched from `dispatch_cargo` "nextest" arm → `run_cargo_tests(args, true, analytics)` → `test::cargo::run(args, is_nextest=true, ...)`.

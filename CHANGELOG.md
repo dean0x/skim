@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed run no longer looks like a success (#767).**
+  Before, `skim go test` printed `pass: 0 fail: 0` and exit code 0 for test code that does not compile.
+  Plain `go test` gives exit code 1. The hook changes `go test` to `skim go test`, so an agent could take broken code for good code.
+  We then checked each test, build, lint, package and infrastructure tool that skim reads.
+  Now a tool that fails always gives an exit code that is not 0.
+  If the skim summary shows no failure, skim prints the text of the tool.
+  This also corrects other tools:
+  - `cargo test`, `pytest`, `vitest`, `jest`, `playwright` and `cypress`: a crash, a coverage limit, a file that does not load or an error outside a test now shows.
+    Cypress runs with more than one spec file show the failures of all files.
+  - `dotnet test` and `swift test`: skim now counts all projects and all test classes, and Swift Testing. Before, it counted only the first one.
+  - `cargo build`, `cargo check`, `cargo clippy`, `cargo fmt`, `tsc`, `make`, `gradle` and `mvn`: no `BUILD OK` or `errors: 0` for a failed build.
+  - `npm`, `pnpm`, `yarn`, `pip` and `cargo audit`: no zero counts for a failed command.
+  - `terraform`: exit code 2 means "changes found" only for `plan -detailed-exitcode`.
+  - `eslint`, `ruff`, `rustfmt`, `mypy`, `rubocop`, `swiftlint`, `oxlint`, `biome` and `dprint`: a file that does not parse, and an error with no rule or line, now count.
+- `skim cargo test` shows a compile error as the text of the compiler, not as JSON.
+- Skim now says how many warnings on stderr it does not show.
+  One stderr line gives the count and names `SKIM_PASSTHROUGH=1`.
 - A larger `--tokens` budget on a folder, a glob or a list of files no longer shows fewer files (#760).
   Before, one file that was too large could remove itself and all later files, and some budgets showed no file at all.
   Skim now cuts such a file and counts its hidden lines.
