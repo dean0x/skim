@@ -4889,7 +4889,7 @@ fn test_a_link_at_the_backup_name_stops_the_install() {
         "{}\n"
     );
     assert!(
-        !gemini.join("GEMINI.md").exists(),
+        !project.join("GEMINI.md").exists(),
         "a stopped install must not write the guidance file"
     );
 }

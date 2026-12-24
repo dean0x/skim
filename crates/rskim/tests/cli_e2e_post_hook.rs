@@ -426,8 +426,17 @@ fn commands_left_as_typed_keep_their_after_run_view() {
             &["--write", "--fix"],
         ),
     ];
+    let before_run = |command: &str| {
+        let mut input = common::claude_hook_input(command);
+        input["permission_mode"] = json!("default");
+        input
+    };
     let pointer = "/hookSpecificOutput/updatedToolOutput";
     for (sample, control_label, prefix, flags) in cases {
+        assert!(
+            bounded_hook_for(&before_run(control_label)).is_some(),
+            "the hook must answer this form of input: {control_label}"
+        );
         let (control, _) = sample();
         let baseline = bounded_hook_for(&control).expect(control_label);
         let mut expected = baseline.pointer(pointer).unwrap().clone();
@@ -438,9 +447,8 @@ fn commands_left_as_typed_keep_their_after_run_view() {
         for flag in *flags {
             let command = format!("{prefix} {flag}");
             let command = command.trim_end();
-            let pre = json!({"hook_event_name": "PreToolUse", "permission_mode": "default", "tool_input": {"command": command}});
             assert!(
-                bounded_hook_for(&pre).is_none(),
+                bounded_hook_for(&before_run(command)).is_none(),
                 "before the run: {command}"
             );
             let after = bounded_hook_for(&call(command, stdout_of(&control)))
