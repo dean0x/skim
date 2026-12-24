@@ -1,34 +1,21 @@
 //! Hook protocol abstraction for multi-agent hook integration.
 //!
-//! Each agent that supports tool interception hooks implements `HookProtocol`.
-//! Agents without hook support use awareness-only installation.
+//! ## Hook entries that init writes
 //!
-//! ## Config lifecycle methods
+//! | Agent | Config file | Event keys | Matcher | Default global folder |
+//! |---|---|---|---|---|
+//! | Claude Code | `settings.json` | `PreToolUse`, `PostToolUse` | `Bash` | `~/.claude` |
+//! | Gemini CLI | `settings.json` | `BeforeTool` | `run_shell_command` | `~/.gemini` |
+//! | Cursor, Copilot CLI, Crush, Codex CLI | None | None | None | None |
 //!
-//! The trait includes config-lifecycle methods with sane defaults covering the
-//! Claude Code `settings.json` / `hooks.<event>` format. Agents that use a
-//! different on-disk format override the relevant methods:
+//! Only the Claude Code hook changes commands. It can also replace the captured
+//! output of a Bash call after the run. The Gemini hook can set the exact-byte
+//! marker for PATH wrappers but gives no response.
 //!
-//! | Agent       | Config file          | Event keys               | Matcher           | Hook artifacts dir |
-//! |-------------|----------------------|--------------------------|-------------------|--------------------|
-//! | Claude Code | settings.json        | PreToolUse, PostToolUse  | Bash              | ~/.claude          |
-//! | Cursor      | hooks.json           | preToolUse               | Shell             | ~/.config/Cursor   |
-//! | Gemini CLI  | settings.json        | BeforeTool               | run_shell_command | ~/.gemini          |
-//! | Copilot CLI | hooks/skim.json      | preToolUse               | bash (detect only)| ~/.copilot         |
-//! | Crush       | none (no hook entry) | PreToolUse               | Bash              | ~/.crush           |
-//! | Codex CLI   | (none)               | (none)                   | (none)            | (none)             |
-//!
-//! Only Claude Code registers a second event: `PostToolUse`, where the hook can
-//! replace the captured output of a Bash call that already ran (see
-//! `claude::format_post_response`). Every other agent has the one event key.
-//!
-//! **Copilot CLI** is special: hook artifacts (script, sidecar, `skim.json`) live
-//! under `~/.copilot/hooks/` while the agent's settings/rules remain at `~/.github/`.
-//! `dot_dir_name()` stays `".github"` for the rules-dir and project instructions;
-//! only `hook_config_dir()` redirects to `~/.copilot`.
-//!
-//! Only Claude Code gets a changed command. For a tool whose output skim
-//! must mask, the hook can pass on `ask` or `deny` from the user's own rules.
+//! The Cursor, Copilot and Crush protocols still describe files from earlier
+//! installs so init and uninstall can remove skim entries and keep user entries.
+//! For Copilot, `hook_config_dir()` locates the old hooks under `~/.copilot`.
+//! The project folder for Copilot remains `.github`.
 
 pub(crate) mod claude;
 mod claude_rules;

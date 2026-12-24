@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The hook does not block a command if skim is missing or cannot start. The hook answers only calls from its own agent.
+  `skim init` removes old Cursor and Copilot hook entries that have no effect. Uninstall also removes these entries. User entries stay.
+  Skim removes the Copilot allow entries it added. `skim init --permissions` adds no entries for Copilot.
+  Run `skim init` again to apply these changes. After init or uninstall removes a Copilot hook, restart open Copilot sessions.
+  Claude Code shows no hook error when skim is missing. Use `skim doctor` to check the installation.
 - `skim golangci-lint run` works with version 2. Before, it failed, because version 2 does not know `--out-format`.
   Skim now runs the typed command again and gives its text and its exit code.
 - A `mypy` run with notes only gives exit code 0, as plain mypy does. The JSON format that skim adds makes mypy exit with 1.

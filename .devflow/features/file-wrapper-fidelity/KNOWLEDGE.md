@@ -183,9 +183,8 @@ Two public entry points gate access to the shared `dispatch_inner(Surface, …)`
 
 ### Force-Raw Marker: Accepted Limitations
 
-The `{ppid}.{tool}.raw` sidecar marker carries the rewrite engine's stdout-destination verdict to the wrapper surface. The marker is set (or cleared) on every hook invocation via `session_sidecar::set_force_raw(force_raw, tools, cache_dir)`.
-
-**Five hook early returns occur before `set_force_raw` is called** (stdin read failure, JSON parse failure, missing/unparseable field, and two others). These paths do not clear any previous marker — if a prior command set a force-raw marker, it may persist until the next full hook invocation.
+The `{ppid}.{tool}.raw` sidecar marker gives PATH wrappers the hook's exact-byte decision. The hook sets or clears it after it reads the command, before it decides whether to answer.
+The Gemini hook can supply this marker without a rewrite. See [The Stdout Destination Gate and Force-Raw Sidecar](../hook-binary-pinning/KNOWLEDGE.md#the-stdout-destination-gate-and-force-raw-sidecar) for the exits that leave the marker unchanged.
 
 **A stale or missing marker can cost bytes.** Measured: 304 bytes delivered vs 6803 raw bytes when skim compressed into `| tee f` after the marker was absent (same-tool clear #514, or no hook). Three accepted limitations:
 1. **No hook**: a bare wrapper invocation with no PreToolUse hook gets `fstat`-only behaviour (no marker).

@@ -8,10 +8,15 @@ skim [FILE|DIRECTORY] [OPTIONS]
 
 ## Command wrapping
 
-The hook works in Claude Code.
-In Cursor, Copilot, Gemini and Crush, `skim init` sets up the instructions, and commands are not changed yet.
-Codex gets the instructions only.
-In these agents, use an explicit `skim <tool>` command or the wrapper links.
+Only the Claude Code hook changes commands.
+Cursor, Copilot, Gemini, Crush and Codex run commands as typed.
+In these agents, use an explicit `skim <tool>` command or opt in to PATH wrappers with `skim init --wrappers`.
+If no hook runs, a wrapper can shorten output that a program reads through a pipe.
+Use `SKIM_PASSTHROUGH=1` when the program needs the exact bytes.
+
+For old Cursor and Copilot entries, init and uninstall check both the global scope and the current project.
+With `--agent`, they check only the named agent.
+Run init or uninstall in each project that has old Copilot hook entries.
 
 The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
