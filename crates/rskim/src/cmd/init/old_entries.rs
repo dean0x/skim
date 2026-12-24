@@ -540,7 +540,7 @@ fn remove_retired_script(
         }
         ScriptIntegrity::Tampered if flags.force => {}
         ScriptIntegrity::Tampered => {
-            anyhow::bail!("the hook script changed; use --force to remove it")
+            anyhow::bail!("the hook script does not match its record; use --force to remove it")
         }
         ScriptIntegrity::Unreadable => anyhow::bail!("could not check the hook script"),
     }

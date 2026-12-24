@@ -461,7 +461,7 @@ fn uninstall_keeps_the_script_if_its_record_is_not_valid() {
     setup
         .init(&["--uninstall", "--yes", "--agent", "copilot"])
         .success()
-        .stderr(contains("could not check the hook script"));
+        .stderr(contains("does not match its record; use --force"));
     assert!(setup.path(script).is_file());
     assert_eq!(setup.read(record), "incomplete");
 }

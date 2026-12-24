@@ -109,22 +109,20 @@ pub(crate) fn write_hash_manifest(
     Ok(())
 }
 
-/// Only an absent record allows a check by the script header alone.
+/// The hash in the record of an agent, or `None` when there is no record.
+///
+/// A record that skim cannot read or parse is an error. It is not "no record",
+/// because skim would then accept each script text.
 fn read_hash_manifest(config_dir: &Path, agent_cli_name: &str) -> anyhow::Result<Option<String>> {
-    const MAX_MANIFEST_BYTES: u64 = 4096;
-    let path = manifest_path(config_dir, agent_cli_name);
-    let file = match safe_fs::read_regular_bounded(&path, MAX_MANIFEST_BYTES) {
-        Ok(file) => file,
-        Err(ReadFailure::Missing) => return Ok(None),
-        Err(_) => anyhow::bail!("could not read the hook record"),
+    let content = match std::fs::read_to_string(manifest_path(config_dir, agent_cli_name)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
-    let (content, _) = file
-        .into_text()
-        .map_err(|_| anyhow::anyhow!("invalid hook record"))?;
     let hash = content
         .strip_prefix("sha256:")
         .and_then(|s| s.split_whitespace().next())
-        .ok_or_else(|| anyhow::anyhow!("invalid hook record"))?;
+        .context("invalid hook record")?;
     Ok(Some(hash.to_owned()))
 }
 
@@ -140,9 +138,9 @@ pub(crate) enum ScriptIntegrity {
     /// No manifest present — pre-manifest install (backward compat).
     /// Treat as advisory, not failure.
     NoManifest,
-    /// Script contents differ from the stored hash — tampered.
+    /// Script contents differ from the stored hash, or the record is damaged.
     Tampered,
-    /// Skim cannot read the script or its record.
+    /// Script file cannot be read (missing, permission denied, etc.).
     Unreadable,
 }
 
@@ -151,8 +149,9 @@ pub(crate) enum ScriptIntegrity {
 /// Returns:
 /// - `Verified`   — hash matches.
 /// - `NoManifest` — no manifest file (pre-manifest install; backward compat).
-/// - `Tampered`   — stored hash differs from current file hash.
-/// - `Unreadable` — skim cannot read the script or its record.
+/// - `Tampered`   — stored hash differs from current file hash, or the record is
+///   damaged. `skim init` then writes the script and its record again.
+/// - `Unreadable` — script file cannot be read (I/O error).
 pub(crate) fn classify_script_integrity(
     config_dir: &Path,
     agent_cli_name: &str,
@@ -161,16 +160,12 @@ pub(crate) fn classify_script_integrity(
     let stored = match read_hash_manifest(config_dir, agent_cli_name) {
         Ok(Some(hash)) => hash,
         Ok(None) => return ScriptIntegrity::NoManifest,
-        Err(_) => return ScriptIntegrity::Unreadable,
+        Err(_) => return ScriptIntegrity::Tampered,
     };
-    let Ok(file) = safe_fs::read_regular_bounded(script_path, crate::cmd::init::MAX_SETTINGS_SIZE)
-    else {
-        return ScriptIntegrity::Unreadable;
-    };
-    if format!("{:x}", Sha256::digest(file.bytes)) == stored {
-        ScriptIntegrity::Verified
-    } else {
-        ScriptIntegrity::Tampered
+    match compute_file_hash(script_path) {
+        Ok(cur) if cur == stored => ScriptIntegrity::Verified,
+        Ok(_) => ScriptIntegrity::Tampered,
+        Err(_) => ScriptIntegrity::Unreadable,
     }
 }
 

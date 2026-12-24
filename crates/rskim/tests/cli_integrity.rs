@@ -247,6 +247,50 @@ fn test_uninstall_clean_script_proceeds() {
 }
 
 // ============================================================================
+// Install again: a damaged record, a linked script
+// ============================================================================
+
+#[test]
+fn init_replaces_a_changed_script_if_the_record_is_damaged() {
+    let home = TempDir::new().unwrap();
+    let home = home.path();
+    let config = claude_config_dir(home);
+    skim_init_cmd(home).args(["--yes"]).assert().success();
+
+    let script = config.join("hooks/skim-rewrite.sh");
+    let record = config.join("hooks/skim-claude-code.sha256");
+    let (good_script, good_record) = (fs::read(&script).unwrap(), fs::read(&record).unwrap());
+    let changed = [good_script.as_slice(), b"echo changed\n"].concat();
+    fs::write(&script, changed).unwrap();
+    fs::write(&record, "incomplete").unwrap();
+
+    skim_init_cmd(home).args(["--yes"]).assert().success();
+
+    assert_eq!(fs::read(&script).unwrap(), good_script);
+    assert_eq!(fs::read(&record).unwrap(), good_record);
+}
+
+#[test]
+fn init_accepts_a_linked_hook_script() {
+    let home = TempDir::new().unwrap();
+    let home = home.path();
+    let config = claude_config_dir(home);
+    skim_init_cmd(home).args(["--yes"]).assert().success();
+
+    let script = config.join("hooks/skim-rewrite.sh");
+    let target = home.join("skim-rewrite.sh");
+    fs::rename(&script, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &script).unwrap();
+
+    skim_init_cmd(home)
+        .args(["--force", "--yes"])
+        .assert()
+        .success();
+
+    assert!(script.is_symlink(), "init must keep a link that is correct");
+}
+
+// ============================================================================
 // Hook mode: tamper warning goes to log, NOT stderr
 // ============================================================================
 
