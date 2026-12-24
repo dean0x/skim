@@ -862,11 +862,13 @@ fn check_causes(cases: &[FailedRun]) {
 
 /// The same for the build tools, the linters and the package tools.
 ///
-/// The files are recorded runs: tsc 6.0.3 and rustc 1.96.0.
+/// The files are recorded runs: tsc 6.0.3, rustc 1.96.0, ruff 0.15.6 and ESLint 10.17.0.
+/// golangci-lint, mypy and rubocop are written from the known form.
 #[test]
 fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
-    use Text::File;
+    use Text::{File, Inline};
     const CARGO: &[&str] = &["cargo", "build"];
+    const RUFF: &[&str] = &["ruff", "check"];
     check_causes(&[
         (
             "tsc tells on the next lines why a type does not fit",
@@ -919,8 +921,52 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
                  --> src/main.rs:3:22\n",
             ],
         ),
+        (
+            "ruff gives a syntax error a name in place of a code",
+            RUFF,
+            File("lint/failed_run/ruff_syntax_error.json").read(),
+            &["unexpected EOF while parsing"],
+        ),
+        (
+            "ruff gives a file that it can not read a code",
+            RUFF,
+            File("lint/failed_run/ruff_missing_file.json").read(),
+            &["No such file or directory (os error 2)"],
+        ),
+        (
+            "golangci-lint gives a compile error to `typecheck`",
+            &["golangci-lint", "run"],
+            File("lint/failed_run/golangci_typecheck.json").read(),
+            &["undefined: openStore"],
+        ),
+        (
+            "mypy gives many errors the code `misc`",
+            &["mypy", "."],
+            Inline(MYPY_MISC).read(),
+            &["Class cannot subclass \\\"Base\\\" (has type \\\"Any\\\")"],
+        ),
+        (
+            "rubocop gives a syntax error to a cop",
+            &["rubocop"],
+            File("lint/failed_run/rubocop_syntax.json").read(),
+            &["unexpected token kEND"],
+        ),
+        (
+            "ESLint gives an error about a rule to that rule",
+            &["eslint", "."],
+            File("lint/failed_run/eslint_rule_not_found.json").read(),
+            &[
+                "Definition for rule 'react-hooks/exhaustive-deps' was not found.",
+                "Inline configuration for rule \\\"curly\\\" is invalid",
+            ],
+        ),
     ]);
 }
+
+/// Two errors of mypy. The first one has a code that tells what is wrong.
+const MYPY_MISC: &str = r#"{"file": "app/api.py", "line": 41, "column": 11, "message": "Name \"user\" is not defined", "hint": null, "code": "name-defined", "severity": "error"}
+{"file": "app/api.py", "line": 52, "column": 0, "message": "Class cannot subclass \"Base\" (has type \"Any\")", "hint": null, "code": "misc", "severity": "error"}
+"#;
 
 /// The text of rustc for an error is no dropped detail, so the notice counts only
 /// the errors that have one line.
@@ -1560,6 +1606,14 @@ fn the_limit_of_eslint_warnings_shows() {
     }
 }
 
+/// Findings that the name of the linter or the code tells.
+const GOLANGCI_KNOWN: &str = r#"{"Issues":[
+{"FromLinter":"errcheck","Text":"Error return value of `os.Remove` is not checked","Severity":"","SourceLines":["\tos.Remove(p)"],"Pos":{"Filename":"pkg/cleanup.go","Offset":0,"Line":18,"Column":9}},
+{"FromLinter":"unused","Text":"func `helper` is unused","Severity":"","SourceLines":["func helper() {"],"Pos":{"Filename":"cmd/main.go","Offset":0,"Line":42,"Column":6}}],"Report":{}}"#;
+const MYPY_KNOWN: &str = r#"{"file": "src/main.py", "line": 10, "column": 5, "message": "Name \"user\" is not defined", "hint": null, "code": "name-defined", "severity": "error"}
+{"file": "src/utils.py", "line": 3, "column": 1, "message": "Cannot find implementation or library stub for module named \"nonexistent\"", "hint": null, "code": "import-not-found", "severity": "error"}
+"#;
+
 /// The report holds each cause, so the reader gets the short summary, and the
 /// stderr of the tool after it.
 #[test]
@@ -1624,12 +1678,8 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
             1,
         ),
         (&["eslint", "."], File("lint/eslint_fail.json").read(), 1),
-        (
-            &["golangci-lint", "run"],
-            File("lint/golangci_fail.json").read(),
-            1,
-        ),
-        (&["mypy", "."], File("lint/mypy_fail.json").read(), 1),
+        (&["golangci-lint", "run"], GOLANGCI_KNOWN.to_string(), 1),
+        (&["mypy", "."], MYPY_KNOWN.to_string(), 1),
         (&["oxlint"], File("lint/oxlint_fail.json").read(), 1),
         (&["rubocop"], File("lint/rubocop_fail.json").read(), 1),
         (&["ruff", "check"], File("lint/ruff_fail.json").read(), 1),

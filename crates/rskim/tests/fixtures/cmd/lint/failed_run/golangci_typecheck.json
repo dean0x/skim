@@ -1,0 +1,1 @@
+{"Issues":[{"FromLinter":"typecheck","Text":"undefined: openStore","Severity":"","SourceLines":["\ts := openStore()"],"Pos":{"Filename":"cmd/main.go","Offset":0,"Line":12,"Column":7},"ExpectNoLint":false,"ExpectedNoLintLinter":""}],"Report":{"Linters":[{"Name":"govet","Enabled":true}]}}
