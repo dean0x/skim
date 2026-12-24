@@ -1212,14 +1212,7 @@ fn test_init_malformed_json() {
 // ============================================================================
 
 fn hook_payload(command: &str) -> String {
-    serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {
-            "command": command
-        }
-    })
-    .to_string()
+    common::claude_hook_input(command).to_string()
 }
 
 #[test]
@@ -1314,13 +1307,9 @@ fn test_hook_malformed_json_exits_zero() {
 
 #[test]
 fn test_hook_missing_command_field() {
-    let payload = serde_json::json!({
-        "tool_name": "Bash",
-        "tool_input": {
-            "description": "no command field here"
-        }
-    })
-    .to_string();
+    let mut payload = common::claude_hook_input("cargo test");
+    payload["tool_input"] = serde_json::json!({"description": "no command field here"});
+    let payload = payload.to_string();
 
     let sandbox = Sandbox::bare();
     let output = sandbox

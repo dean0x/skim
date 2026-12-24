@@ -264,11 +264,7 @@ fn test_hook_mode_tamper_warning_goes_to_log_not_stderr() {
     fs::write(&script_path, "#!/bin/bash\necho 'tampered'\n").unwrap();
 
     // Run hook mode with a simple command
-    let hook_input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let hook_input = common::claude_hook_input("cargo test");
 
     // The sandbox already points SKIM_CACHE_DIR inside the home, so the log is
     // found by asking the table where it went rather than by re-setting the
@@ -344,11 +340,7 @@ fn test_integrity_suppresses_version_mismatch() {
     fs::write(&script_path, "#!/bin/bash\necho 'tampered'\n").unwrap();
 
     // Run hook mode with a MISMATCHED version env
-    let hook_input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let hook_input = common::claude_hook_input("cargo test");
 
     // Set a mismatched hook version -- integrity warning should subsume it.
     // `SKIM_HOOK_VERSION` is a REMOVED sandbox var, not a redirected one, so

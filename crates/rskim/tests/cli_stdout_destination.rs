@@ -240,7 +240,7 @@ mod destination {
         /// stdout (the agent-protocol JSON response, or empty for passthrough).
         fn fire_hook_with(&self, command: &str, extra_env: &[(&str, &str)]) -> String {
             use std::io::Write as _;
-            let payload = serde_json::json!({ "tool_input": { "command": command } });
+            let payload = crate::common::claude_hook_input(command);
             let mut cmd = self.base(skim_bin().to_str().unwrap());
             cmd.args(["rewrite", "--hook", "--agent", "claude-code"]);
             for (k, v) in extra_env {
