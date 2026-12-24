@@ -27,6 +27,14 @@ const CAUSE: &str = "cause-of-the-failure-4711";
 /// A line on stderr that does not tell why the run failed.
 const WARNING: &str = "warning: old config key\n";
 
+/// Three errors of rustc: two have one line in the summary, and one needs its whole
+/// text.
+const CARGO_MIXED: &str = "build/failed_run/cargo_mixed_errors.json";
+/// Five lints that `-D warnings` makes errors.
+const CLIPPY_DENY: &str = "build/failed_run/clippy_deny_warnings.json";
+/// Two warnings of rustc in a run that passes.
+const CARGO_WARNINGS: &str = "../plain_parity/cargo_warnings.json";
+
 /// The JSON of a tool that could not make its report.
 const ERROR_REPORT: &str =
     "{\"error\":{\"code\":\"E1\",\"summary\":\"cause-of-the-failure-4711\",\"detail\":\"\"}}\n";
@@ -101,6 +109,8 @@ struct Row {
     argv: &'static [&'static str],
     /// The report of a good run.
     good: Text,
+    /// What the tool prints on stderr next to that report.
+    progress: &'static str,
     /// The report of a run with failures, and a part of it that must show.
     failing: Option<(Text, &'static str)>,
     /// The exit code of a run with failures.
@@ -153,6 +163,7 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
     Row {
         argv,
         good,
+        progress: "",
         failing: None,
         code: 1,
         parsed: true,
@@ -166,6 +177,11 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
 impl Row {
     const fn failing(mut self, report: Text, part: &'static str) -> Self {
         self.failing = Some((report, part));
+        self
+    }
+
+    const fn progress(mut self, text: &'static str) -> Self {
+        self.progress = text;
         self
     }
 
@@ -521,7 +537,7 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
     let good = row.good.read();
     let mut faults = Vec::new();
     let mut pass = |kind, report: &str| {
-        let cell = Cell::new(kind, Some(0), report, "");
+        let cell = Cell::new(kind, Some(0), report, row.progress);
         let shown = run(dir, row, &cell);
         faults.extend(shown.fault(&cell));
         shown
@@ -1000,32 +1016,34 @@ const MYPY_MISC: &str = r#"{"file": "app/api.py", "line": 41, "column": 11, "mes
 "#;
 
 /// The text of rustc for an error is no dropped detail, so the notice counts only
-/// the errors that have one line.
+/// the errors that have one line. If each error needs its text, the summary is not
+/// shorter than that text, and there is no notice.
 #[test]
 fn the_notice_of_a_build_counts_only_the_errors_that_lost_a_part() {
-    for (report, notice) in [
-        ("build/failed_run/cargo_linker.json", None),
-        (
-            "build/failed_run/cargo_macro_panic.json",
-            Some("[skim] cargo: 1 diagnostic summarised ("),
-        ),
-    ] {
+    let run = |report| {
         let report = Text::File(report).read();
-        let (code, stdout, stderr) = run_fake(&["cargo", "build"], &report, "", "exit 101");
-        assert_eq!(code, Some(101));
-        assert!(FAILURE.is_match(&stdout), "{stdout}");
-        match notice {
-            Some(start) => assert!(stderr.starts_with(start), "{stderr}"),
-            None => assert!(!stderr.contains("summarised"), "{stderr}"),
-        }
-    }
+        run_fake(&["cargo", "build"], &report, "", "exit 101")
+    };
+
+    let (code, stdout, stderr) = run(CARGO_MIXED);
+    assert_eq!(code, Some(101));
+    let summary = "FAILED warnings: 0 errors: 3\n";
+    assert!(stdout.starts_with(summary), "{stdout}");
+    let notice = "[skim] cargo: 2 diagnostics summarised (";
+    assert!(stderr.starts_with(notice), "{stderr}");
+
+    let (code, stdout, stderr) = run("build/failed_run/cargo_linker.json");
+    assert_eq!((code, stdout.as_str()), (Some(101), ""));
+    let text = "error: linking with `cc` failed: exit status: 1\n";
+    assert!(stderr.starts_with(text), "{stderr}");
+    assert!(!stderr.contains("[skim]"), "{stderr}");
 }
 
 /// The name and the message of a lint tell what is wrong. Its notes tell only how to
 /// change the lint.
 #[test]
 fn a_failed_clippy_run_shows_one_line_for_each_lint() {
-    let report = Text::File("build/failed_run/clippy_deny_warnings.json").read();
+    let report = Text::File(CLIPPY_DENY).read();
     let (code, stdout, _) = run_fake(&["cargo", "clippy"], &report, "", "exit 101");
     assert_eq!(
         (code, stdout.as_str()),
@@ -1106,26 +1124,32 @@ fn a_run_that_passes_with_more_than_one_result_of_a_test_keeps_its_summary() {
 #[test]
 fn a_failed_build_never_looks_like_a_success() {
     use Text::{File, Inline};
-    // With fewer errors, the text of tsc is shorter than the summary.
-    let tsc_fail = Inline(
-        "src/index.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'.\n\
-         src/index.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n\
-         src/index.ts(14,9): error TS2304: Cannot find name 'user'.\n\
-         src/index.ts(21,9): error TS2304: Cannot find name 'role'.\n\
-         src/index.ts(35,3): error TS7006: Parameter 'x' implicitly has an 'any' type.\n\
-         src/utils.ts(3,1): error TS1005: ',' expected.\n",
-    );
+    // With fewer errors, the text of tsc is not longer than the summary and its notice.
+    let tsc_fail: String = (10..40)
+        .map(|line| {
+            format!(
+                "src/index.ts({line},5): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+            )
+        })
+        .chain(["src/utils.ts(3,1): error TS1005: ',' expected.\n".to_string()])
+        .collect();
+    let tsc_fail = Inline(tsc_fail.leak());
+    let progress = "   Compiling my-crate v0.1.0 (/work/my-crate)\n    \
+                    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s\n";
     check(&[
         row(&["cargo", "build"], File("build/cargo_build_ok.json"))
-            .failing(File("build/cargo_build_fail.json"), "mismatched types")
+            .progress(progress)
+            .failing(File(CARGO_MIXED), "mismatched types")
             .code(101),
         row(&["cargo", "check"], File("build/cargo_build_ok.json"))
-            .failing(File("build/cargo_build_fail.json"), "mismatched types")
+            .progress(progress)
+            .failing(File(CARGO_MIXED), "mismatched types")
             .code(101),
         row(&["cargo", "clippy"], File("build/cargo_build_ok.json"))
-            .failing(File("build/clippy_fail.json"), "mismatched types")
+            .progress(progress)
+            .failing(File(CLIPPY_DENY), "unused import")
             .code(101),
-        row(&["cargo", "clippy"], File("build/clippy_warnings.json")).code(101),
+        row(&["cargo", "clippy"], File(CARGO_WARNINGS)).code(101),
         row(&["cargo", "fmt", "--check"], Inline(""))
             .failing(File("lint/rustfmt_check_fail.txt"), "src/lib.rs")
             .summary_never_shows(),
@@ -1491,32 +1515,34 @@ fn make_counts_the_failure_after_a_folder_that_is_up_to_date() {
 
 #[test]
 fn a_failed_cargo_build_shows_an_error_without_a_code_next_to_a_warning() {
-    let message = |level: &str, text: &str| {
-        format!(
-            "{{\"reason\":\"compiler-message\",\"message\":{{\"rendered\":\"{level}: {text}\\n\",\
-             \"level\":\"{level}\",\"message\":\"{text}\",\"code\":null,\"spans\":[],\"children\":[]}}}}\n"
-        )
-    };
-    let warning = message("warning", "unused variable");
+    let recorded = Text::File(CARGO_WARNINGS).read();
+    let warnings: String = recorded
+        .split_inclusive('\n')
+        .filter(|line| line.contains("\"compiler-message\""))
+        .collect();
     let finished = "{\"reason\":\"build-finished\",\"success\":false}\n";
 
     // The compiler reports the error.
-    let error = message("error", "linking with cc failed");
+    let text = "linking with cc failed";
+    let error = format!(
+        "{{\"reason\":\"compiler-message\",\"message\":{{\"rendered\":\"error: {text}\\n\",\
+         \"level\":\"error\",\"message\":\"{text}\",\"code\":null,\"spans\":[],\"children\":[]}}}}\n"
+    );
     let (code, stdout, _) = run_fake(
         &["cargo", "build"],
-        &format!("{warning}{error}{finished}"),
+        &format!("{warnings}{error}{finished}"),
         "error: could not compile `a` (bin \"a\") due to 1 previous error\n",
         "exit 101",
     );
     assert_eq!(code, Some(101));
     assert!(stdout.contains("errors: 1"), "{stdout}");
-    assert!(stdout.contains("linking with cc failed"), "{stdout}");
+    assert!(stdout.contains(text), "{stdout}");
 
     // Only cargo reports the error, on stderr.
     let cause = "error: failed to run custom build command for `b v0.1.0`";
     let (code, stdout, stderr) = run_fake(
         &["cargo", "build"],
-        &format!("{warning}{finished}"),
+        &format!("{warnings}{finished}"),
         &format!("{cause}\n"),
         "exit 101",
     );
@@ -1687,21 +1713,9 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         ),
         (&["dotnet", "test"], File("test/dotnet_fail.txt").read(), 1),
         (&["swift", "test"], File("test/swift_fail.txt").read(), 1),
-        (
-            &["cargo", "build"],
-            File("build/cargo_build_fail.json").read(),
-            101,
-        ),
-        (
-            &["cargo", "check"],
-            File("build/cargo_build_fail.json").read(),
-            101,
-        ),
-        (
-            &["cargo", "clippy"],
-            File("build/clippy_fail.json").read(),
-            101,
-        ),
+        (&["cargo", "build"], File(CARGO_MIXED).read(), 101),
+        (&["cargo", "check"], File(CARGO_MIXED).read(), 101),
+        (&["cargo", "clippy"], File(CLIPPY_DENY).read(), 101),
         (&["tsc"], tsc, 2),
         (
             &["biome", "check"],
@@ -1905,18 +1919,18 @@ fn a_swift_crash_next_to_a_failed_test_shows() {
 fn the_notice_about_a_signal_comes_once_and_before_the_output() {
     let notice = "killed by signal; output may be partial";
     let remedy = "SKIM_PASSTHROUGH=1 for full output";
-    // The remedy is named only if it works: not for a build tool, and not if the
-    // reader used it already.
+    // The remedy is named only if it works: not if the reader used it already.
     let cases: &[(&[&str], &str, bool)] = &[
         (&["go", "test", "./..."], "", true),
         (&["pytest"], "", true),
         (&["vitest", "run"], "", true),
         (&["cargo", "test"], "", true),
-        (&["make"], "", false),
+        (&["make"], "", true),
         (&["eslint", "."], "", true),
         (&["vitest", "run"], "SKIM_PASSTHROUGH=1", false),
         (&["pytest"], "SKIM_PASSTHROUGH=1", false),
         (&["eslint", "."], "SKIM_PASSTHROUGH=1", false),
+        (&["make"], "SKIM_PASSTHROUGH=1", false),
     ];
     for (argv, passthrough, has_remedy) in cases {
         let dir = TempDir::new().unwrap();
@@ -1939,9 +1953,9 @@ fn the_notice_about_a_signal_comes_once_and_before_the_output() {
         assert_eq!(output.status.code(), Some(1), "{argv:?}: {shown}");
         assert_eq!(shown.matches(notice).count(), 1, "{argv:?}: {shown}");
         assert_eq!(shown.contains(remedy), *has_remedy, "{argv:?}: {shown}");
-        // `SKIM_PASSTHROUGH=1` streams the text of a linter, so skim knows the
-        // end of the tool only after the text.
-        let streamed = argv[0] == "eslint" && !passthrough.is_empty();
+        // `SKIM_PASSTHROUGH=1` streams the text of these tools, so skim knows
+        // the end of the tool only after the text.
+        let streamed = ["eslint", "make"].contains(&argv[0]) && !passthrough.is_empty();
         let first = shown.find(notice) < shown.find("some text");
         assert_eq!(first, !streamed, "{argv:?}: {shown}");
     }
