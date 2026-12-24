@@ -251,6 +251,16 @@ pub(crate) enum ParseResult<T> {
 }
 
 impl<T> ParseResult<T> {
+    /// Change the parsed value. The tier, the markers and a raw text stay.
+    pub(crate) fn map<U>(self, change: impl FnOnce(T) -> U) -> ParseResult<U> {
+        match self {
+            ParseResult::Full(value) => ParseResult::Full(change(value)),
+            ParseResult::Degraded(value, markers) => ParseResult::Degraded(change(value), markers),
+            ParseResult::Passthrough(text) => ParseResult::Passthrough(text),
+            ParseResult::RawPassthrough => ParseResult::RawPassthrough,
+        }
+    }
+
     /// Returns `true` if this is a `Full` result.
     pub(crate) fn is_full(&self) -> bool {
         matches!(self, ParseResult::Full(_))

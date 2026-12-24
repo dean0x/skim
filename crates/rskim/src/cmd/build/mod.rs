@@ -11,6 +11,7 @@ pub(crate) mod make;
 pub(crate) mod maven;
 pub(crate) mod tsc;
 
+use std::borrow::Cow;
 use std::process::ExitCode;
 
 use crate::cmd::execution::{
@@ -272,8 +273,9 @@ pub(super) fn run_parsed_command(
         ..output
     };
 
-    let result = raw_unless_failure_is_shown(parser(&output), output.exit_code != Some(0), || {
-        super::combine_output(&output).into_owned()
+    let source = ExitSource::Process(output.exit_code);
+    let result = raw_unless_failure_is_shown(parser(&output), source.child_failed(), || {
+        output.stdout.clone()
     });
 
     // Emit markers to stderr (warnings, notices)
@@ -311,10 +313,18 @@ pub(super) fn run_parsed_command(
     // `result` for the rest of the function.
     let rolled_up = rolled_up_warnings(&result);
 
-    let content = result.content();
+    let body = result.content();
+    // The stderr of a failed child always shows, so both sides of the size
+    // comparison and the counts hold it.
+    let stderr_follows = source.child_failed() && !output.stderr.is_empty();
+    let content = if stderr_follows {
+        Cow::Owned(format!("{body}\n{}", output.stderr))
+    } else {
+        Cow::Borrowed(body)
+    };
     let tier_name = result.tier_name();
     let effective_tier = if tier_name != "passthrough" {
-        match crate::cmd::execution::savings_decision(raw_cow.as_ref(), content) {
+        match crate::cmd::execution::savings_decision(raw_cow.as_ref(), &content) {
             crate::cmd::execution::SavingsDecision::Keep => {
                 // ADR-011 class-1 disclosure, gated on TWO conditions.
                 //
@@ -348,8 +358,14 @@ pub(super) fn run_parsed_command(
                         &crate::output::diagnostics_summary_marker(program, diagnostics, rolled_up),
                     );
                 }
-                if !content.is_empty()
-                    && crate::cmd::execution::write_line_to_stdout(content)?
+                if !body.is_empty()
+                    && crate::cmd::execution::write_line_to_stdout(body)?
+                        == crate::cmd::execution::StdoutStatus::PipeClosed
+                {
+                    return Ok(crate::cmd::execution::pipe_closed_exit());
+                }
+                if stderr_follows
+                    && crate::cmd::execution::write_to_stderr(&output.stderr)?
                         == crate::cmd::execution::StdoutStatus::PipeClosed
                 {
                     return Ok(crate::cmd::execution::pipe_closed_exit());
@@ -478,7 +494,7 @@ pub(super) fn run_parsed_command(
         let served: &str = if effective_tier == "passthrough" {
             raw_cow.as_ref()
         } else {
-            content
+            &content
         };
         let (orig, comp) = crate::tokens::count_token_pair(raw_cow.as_ref(), served);
         crate::process::report_token_stats(orig, comp, "");
@@ -504,7 +520,7 @@ pub(super) fn run_parsed_command(
     crate::analytics::try_record_command(
         rec.with_tier(effective_tier),
         raw_cow.into_owned(),
-        content.to_string(),
+        content.into_owned(),
         super::format_analytics_label("build", program, &args.join(" ")),
         output.duration,
     );

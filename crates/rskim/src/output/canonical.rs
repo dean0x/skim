@@ -18,6 +18,16 @@ pub(crate) trait ReportsFailure {
     fn reads_as_failed_run(&self) -> bool {
         false
     }
+
+    /// Whether the parser proved that the summary holds each cause of a failure
+    /// that the tool printed on stdout. The default is `false`.
+    fn is_complete(&self) -> bool;
+
+    /// Set [`ReportsFailure::is_complete`]. The proof is positive evidence, for
+    /// example that the parser knows each line or each field of the report. A
+    /// search for bad words is no proof.
+    #[must_use]
+    fn complete_if(self, proof: bool) -> Self;
 }
 
 // ============================================================================
@@ -90,6 +100,9 @@ pub(crate) struct TestResult {
     pub(crate) context: Option<String>,
     #[serde(default, skip_serializing)]
     rendered: String,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
 }
 
 impl TestResult {
@@ -110,6 +123,7 @@ impl TestResult {
             entries,
             context,
             rendered,
+            complete: false,
         }
     }
 
@@ -151,6 +165,15 @@ impl ReportsFailure for TestResult {
 
     fn reads_as_failed_run(&self) -> bool {
         self.reports_failure()
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
     }
 }
 
@@ -323,6 +346,9 @@ pub(crate) struct BuildResult {
     pub(crate) warnings_rolled_up: bool,
     #[serde(default, skip_serializing)]
     rendered: String,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
 }
 
 /// `skip_serializing_if` predicate for a `bool` that defaults to `false`.
@@ -396,6 +422,7 @@ impl BuildResult {
             warning_messages: Vec::new(),
             warnings_rolled_up: false,
             rendered: String::new(),
+            complete: false,
         };
         let rendered = result.render();
         result.rendered = rendered;
@@ -479,6 +506,15 @@ impl ReportsFailure for BuildResult {
 
     fn reads_as_failed_run(&self) -> bool {
         !self.success
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
     }
 }
 
@@ -565,6 +601,9 @@ pub(crate) struct LintResult {
     pub(crate) files_formatted: Option<usize>,
     #[serde(default, skip_serializing)]
     rendered: String,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
 }
 
 // ============================================================================
@@ -608,6 +647,9 @@ pub(crate) struct PkgResult {
     pub(crate) details: Vec<String>,
     #[serde(default, skip_serializing)]
     rendered: String,
+    /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
+    #[serde(skip)]
+    complete: bool,
 }
 
 impl LintResult {
@@ -629,6 +671,7 @@ impl LintResult {
             groups,
             files_formatted: None,
             rendered,
+            complete: false,
         }
     }
 
@@ -648,6 +691,7 @@ impl LintResult {
             groups: vec![],
             files_formatted: Some(files_formatted),
             rendered,
+            complete: false,
         }
     }
 
@@ -714,6 +758,7 @@ impl PkgResult {
             success,
             details,
             rendered,
+            complete: false,
         }
     }
 
@@ -772,6 +817,15 @@ impl ReportsFailure for LintResult {
     fn reports_failure(&self) -> bool {
         self.errors > 0 || self.warnings > 0 || !self.groups.is_empty()
     }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
+    }
 }
 
 impl ReportsFailure for PkgResult {
@@ -784,6 +838,15 @@ impl ReportsFailure for PkgResult {
             PkgOperation::Check { issues } => issues > 0,
             PkgOperation::List { flagged, .. } => flagged > 0,
         }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    fn complete_if(mut self, proof: bool) -> Self {
+        self.complete = proof;
+        self
     }
 }
 
@@ -1744,6 +1807,7 @@ mod tests {
             entries: vec![],
             context: None,
             rendered: String::new(),
+            complete: false,
         };
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();
@@ -2031,6 +2095,32 @@ mod tests {
     }
 
     #[test]
+    fn the_completeness_note_is_not_a_part_of_the_json_output() {
+        fn check<T: ReportsFailure + Serialize>(result: T) {
+            assert!(!result.is_complete(), "the default is not complete");
+            let without = serde_json::to_string(&result).unwrap();
+            let result = result.complete_if(true);
+            assert!(result.is_complete());
+            assert_eq!(serde_json::to_string(&result).unwrap(), without);
+        }
+        let summary = TestSummary {
+            pass: 1,
+            fail: 1,
+            skip: 0,
+            duration_ms: None,
+        };
+        check(TestResult::new(summary, vec![]));
+        check(BuildResult::new(false, 0, 1, None, vec![]));
+        check(LintResult::new("eslint".into(), 1, 0, vec![]));
+        check(PkgResult::new(
+            "npm".into(),
+            PkgOperation::Outdated { count: 1 },
+            false,
+            vec![],
+        ));
+    }
+
+    #[test]
     fn test_lint_result_ensure_rendered_recomputes_when_empty() {
         let mut result = LintResult {
             tool: "mypy".to_string(),
@@ -2039,6 +2129,7 @@ mod tests {
             groups: vec![],
             files_formatted: None,
             rendered: String::new(),
+            complete: false,
         };
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();
@@ -2099,6 +2190,7 @@ mod tests {
             success: true,
             details: vec![],
             rendered: String::new(),
+            complete: false,
         };
         assert_eq!(result.as_ref(), "");
         result.ensure_rendered();

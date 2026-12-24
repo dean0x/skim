@@ -754,13 +754,10 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
 ///    command for nothing.  [`run_tool_inner`] enforces this by comparing the
 ///    argv before and after `prepare_args`, not by trusting the route opt-in.
 ///
-/// 3. **`forward_stderr: false`.** `resolve` returns the re-run's stdout and
-///    drops its stderr, which is never read on any path.  A `forward_stderr:
-///    true` family would therefore forward the *injected* run's diagnostics
-///    beside the *re-run's* body — two invocations' output presented as one, on
-///    the single branch that exists to show the user their own command.
-///    [`run_tool_inner`] carries a `debug_assert!` for this; pair the two
-///    streams before lifting it.
+/// 3. **`forward_stderr: false`.** The stderr of a failed or empty re-run
+///    replaces the stderr of the injected run, so that both streams come from one
+///    run.  No `forward_stderr: true` family has a test for this pair, and
+///    [`run_tool_inner`] carries a `debug_assert!` for it.
 ///
 /// 4. **Not a streaming sink** (PF-021).  `resolve` buffers the child's output
 ///    rather than streaming it.  That is sound only because its consumer
@@ -977,6 +974,11 @@ impl ExitSource {
         }
     }
 
+    /// Whether this is a child that failed. Its stderr always shows.
+    pub(crate) fn child_failed(self) -> bool {
+        matches!(self, ExitSource::Process(code) if code != Some(0))
+    }
+
     /// The exit code of skim: the code of the child, or 1 for piped text of a
     /// failed run.
     pub(crate) fn code(self, failed: bool) -> u8 {
@@ -1006,10 +1008,16 @@ pub(crate) fn emit_signal_notice_if_due(hatch_open: bool, program: &str, source:
 
 /// Serve the tool's own text when the summary does not agree with the run.
 ///
-/// A failed run whose summary shows no failure (`pass: 5 fail: 0`, `BUILD OK`,
-/// `OK 0 issues`) reads as a success and hides the cause: a compile error, a
-/// crash, a coverage limit. A run that passed and has a summary of a failed run
-/// is a wrong reading of the text.
+/// A failed run gets its summary only if the summary shows a failure and the
+/// parser proved that no cause on stdout is missing
+/// ([`ReportsFailure::is_complete`]). Else a compile error, a crash or a coverage
+/// limit can stay hidden, or the run reads as a success (`pass: 5 fail: 0`,
+/// `OK warnings: 0 errors: 0`, `eslint OK 0 issues`).
+/// A run that passed and has a summary of a failed run is a wrong reading of the
+/// text.
+///
+/// `raw` gives the text on stdout. The stderr of a failed child is not a part of
+/// it, because the caller always shows that text on stderr.
 /// Every test, build, lint and package parser goes through this check.
 pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
     result: ParseResult<T>,
@@ -1018,12 +1026,13 @@ pub(crate) fn raw_unless_failure_is_shown<T: ReportsFailure>(
 ) -> ParseResult<T> {
     let agrees = match &result {
         ParseResult::Full(summary) | ParseResult::Degraded(summary, _) if failed => {
-            summary.reports_failure()
+            summary.reports_failure() && summary.is_complete()
         }
         ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
             !summary.reads_as_failed_run()
         }
-        ParseResult::Passthrough(_) | ParseResult::RawPassthrough => true,
+        ParseResult::Passthrough(_) => !failed,
+        ParseResult::RawPassthrough => true,
     };
     if agrees {
         result
@@ -1039,17 +1048,25 @@ pub(crate) fn adds_json_format(typed: &[String], prepared: &[String]) -> bool {
         .any(|arg| arg.contains("json") && !typed.contains(arg))
 }
 
-/// The tool's own text about a failed run.
+/// Whether `value` is an object with no other field than `known`.
 ///
-/// When skim asked for JSON (`json_added`), the JSON on stdout is a format that
-/// the reader did not ask for, and the tool says the cause on stderr too. So
-/// only stderr is given, if it has text.
+/// A field that a parser does not know can hold the cause of a failure.
+pub(crate) fn knows_fields(value: &serde_json::Value, known: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|fields| fields.keys().all(|key| known.contains(&key.as_str())))
+}
+
+/// The stdout of a failed run as the body of the answer. The stderr of the child
+/// follows on stderr.
+///
+/// JSON that skim asked for (`json_added`) and that holds nothing says nothing
+/// about the failure, so it goes away. All other JSON can hold the cause.
 pub(crate) fn own_failure_text(output: &CommandOutput, json_added: bool) -> String {
-    let stdout_is_json = || serde_json::from_str::<serde::de::IgnoredAny>(&output.stdout).is_ok();
-    if json_added && !output.stderr.trim().is_empty() && stdout_is_json() {
-        output.stderr.clone()
+    if json_added && matches!(output.stdout.trim(), "[]" | "{}") {
+        String::new()
     } else {
-        combine_output(output).into_owned()
+        output.stdout.clone()
     }
 }
 
@@ -1659,6 +1676,11 @@ where
         return passthrough_raw(&output);
     }
 
+    // The stderr of a failed child can hold a cause, so it always shows, after
+    // the body. No parser and no size comparison decides about it.
+    let stderr_always_shows = forward_stderr;
+    let forward_stderr = forward_stderr || source.child_failed();
+
     // Child stderr to forward verbatim on the compressed path (#317).
     // Captured before ANSI stripping so the forwarded bytes are faithful.
     let mut stderr_to_forward = if forward_stderr && !output.stderr.is_empty() {
@@ -1729,6 +1751,13 @@ where
          the ANSI-strip step above already shadowed `output`, so the reader would get \
          stripped bytes (tabs included).  Build this config via passthrough_config."
     );
+
+    // A parser of an infrastructure tool can put both streams in the body.
+    if !stderr_always_shows
+        && matches!(&result, ParseResult::Passthrough(body) if body.contains(&output.stderr))
+    {
+        stderr_to_forward = None;
+    }
 
     let _ = result.emit_markers(&mut io::stderr().lock());
     // `mut`: when the guard's `Passthrough` arm serves a RE-RUN's bytes instead
@@ -1953,14 +1982,22 @@ where
                 // passthrough file family, whose streamed sink appends a newline
                 // by design and whose streamed/buffered parity for one command
                 // is pinned by `t7b_missing_trailing_newline_is_added_exactly_once`.
-                // A failed run says its cause on stderr, so that text follows too.
-                if (served.is_empty() || code != 0) && !forward_stderr {
-                    stderr_to_forward = match &rerun {
-                        Some(raw) => (!raw.stderr.is_empty()).then(|| raw.stderr.clone()),
-                        None => stderr_only.take(),
-                    };
-                } else if !forward_stderr {
-                    emit_hidden_warnings_if_due(program, output_format, &output.stderr, &served);
+                //
+                // The stderr that follows is the one of the run that gave the body.
+                match &rerun {
+                    Some(raw) if forward_stderr || served.is_empty() || code != 0 => {
+                        stderr_to_forward = (!raw.stderr.is_empty()).then(|| raw.stderr.clone());
+                    }
+                    None if forward_stderr => {}
+                    None if served.is_empty() => stderr_to_forward = stderr_only.take(),
+                    _ => {
+                        emit_hidden_warnings_if_due(
+                            program,
+                            output_format,
+                            &output.stderr,
+                            &served,
+                        );
+                    }
                 }
                 let (tier, status) = emit_raw_passthrough_exact(&served)?;
                 if status == StdoutStatus::PipeClosed {
@@ -2686,6 +2723,45 @@ mod tests {
         ParseResult::Full(BuildResult::new(true, 1, 0, None, vec![]))
     }
 
+    fn build_with_an_error(complete: bool) -> BuildResult {
+        BuildResult::new(false, 0, 1, None, vec!["no such file".into()]).complete_if(complete)
+    }
+
+    #[test]
+    fn a_failed_child_with_a_complete_summary_keeps_it() {
+        for result in [
+            ParseResult::Full(build_with_an_error(true)),
+            ParseResult::Degraded(build_with_an_error(true), vec![]),
+        ] {
+            let shown = raw_unless_failure_is_shown(result, true, || {
+                unreachable!("the summary holds each cause")
+            });
+            assert!(!shown.is_passthrough());
+            assert!(shown.content().contains("no such file"));
+        }
+    }
+
+    #[test]
+    fn a_failed_child_with_an_incomplete_summary_gives_its_own_text() {
+        for result in [
+            ParseResult::Full(build_with_an_error(false)),
+            ParseResult::Degraded(build_with_an_error(false), vec![]),
+            ParseResult::Passthrough("the text that the parser chose".into()),
+        ] {
+            let shown = raw_unless_failure_is_shown(result, true, || "own text".to_string());
+            assert!(shown.is_passthrough());
+            assert_eq!(shown.content(), "own text");
+        }
+    }
+
+    #[test]
+    fn a_complete_summary_without_a_failure_does_not_explain_a_failed_child() {
+        let result = BuildResult::new(true, 1, 0, None, vec![]).complete_if(true);
+        let shown =
+            raw_unless_failure_is_shown(ParseResult::Full(result), true, || "own text".to_string());
+        assert_eq!(shown.content(), "own text");
+    }
+
     #[test]
     fn a_failed_child_with_a_summary_without_a_failure_gives_its_own_text() {
         let result =
@@ -2710,6 +2786,26 @@ mod tests {
             let result = raw_unless_failure_is_shown(failed, false, || "own text".to_string());
             assert!(result.is_passthrough(), "errors: {errors}");
         }
+    }
+
+    #[test]
+    fn the_own_text_drops_only_the_empty_json_that_skim_asked_for() {
+        let own = |stdout: &str, json_added: bool| {
+            let output = CommandOutput {
+                stdout: stdout.to_string(),
+                stderr: "warning: old config".to_string(),
+                exit_code: Some(1),
+                duration: std::time::Duration::ZERO,
+            };
+            own_failure_text(&output, json_added)
+        };
+        for empty in ["[]\n", "{}\n", ""] {
+            assert_eq!(own(empty, true).trim(), "", "{empty:?}");
+        }
+        for report in ["{\"error\":\"no lockfile\"}\n", "[1]\n", "no config\n"] {
+            assert_eq!(own(report, true), report);
+        }
+        assert_eq!(own("[]\n", false), "[]\n");
     }
 
     // ========================================================================
