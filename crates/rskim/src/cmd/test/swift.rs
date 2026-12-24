@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, run_test_runner};
 
@@ -66,6 +66,25 @@ static RE_SUITE_END: LazyLock<Regex> = LazyLock::new(|| {
 /// With that flag XCTest gives no lines and no totals for tests that pass.
 static RE_PARALLEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\[\d+/\d+\] Testing ").expect("valid regex"));
+
+/// Why a test failed, with the name of the test:
+/// `/path/A.swift:5: error: -[LibTests.BTests testB2] : XCTAssertEqual failed: ...`,
+/// `✘ Test bad() recorded an issue at C.swift:3:20: Expectation failed: 1 == 2`.
+static RE_REASON: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"^(?:\S.*?:\d+: error: (?P<xctest>.+?) : |\S+ +Test (?P<testing>".*?"|\S+\(.*?\)) recorded an issue\b)"#,
+    )
+    .expect("valid regex")
+});
+
+/// The other lines of a run: the build steps, and the start, the end and the
+/// counts of a test, a suite and the run.
+static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:\[\d+/\d+\] |Building for |Build complete!|Test (?:Suite|Case) '.+' (?:started|passed|failed|skipped)\b|\s*Executed \d+ tests?, with |.+ : Test skipped\b|◇ |↳ |✔ |➜ |✘ (?:Test|Suite) .* failed after )",
+    )
+    .expect("valid regex")
+});
 
 // ============================================================================
 // Public entry point
@@ -129,8 +148,7 @@ fn parse(raw: &str) -> ParseResult<TestResult> {
 fn try_parse(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
 
-    let count = |line: &Regex| line.find_iter(&cleaned).count();
-    if RE_PARALLEL.is_match(&cleaned) || count(&RE_SUITE_START) > count(&RE_SUITE_END) {
+    if RE_PARALLEL.is_match(&cleaned) || stopped_in_a_suite(&cleaned) {
         return None;
     }
 
@@ -149,17 +167,47 @@ fn try_parse(raw: &str) -> Option<TestResult> {
         return None;
     }
 
-    let entries: Vec<TestEntry> = xctest.into_iter().chain(testing).collect();
+    let mut entries: Vec<TestEntry> = xctest.into_iter().chain(testing).collect();
     if entries.is_empty() {
         return None;
     }
+    let complete = cleaned.lines().all(|line| {
+        line.trim().is_empty() || add_reason(line, &mut entries) || RE_NO_CAUSE.is_match(line)
+    });
     let summary = TestSummary {
         pass: count_in(&entries, TestOutcome::Pass),
         fail: count_in(&entries, TestOutcome::Fail),
         skip: count_in(&entries, TestOutcome::Skip),
         duration_ms: None,
     };
-    Some(TestResult::new(summary, entries))
+    Some(TestResult::new(summary, entries).complete_if(complete))
+}
+
+/// Whether a suite started and did not end: the test process stopped.
+pub(super) fn stopped_in_a_suite(text: &str) -> bool {
+    RE_SUITE_START.find_iter(text).count() > RE_SUITE_END.find_iter(text).count()
+}
+
+/// Add a line that tells why a test failed to the entry of that test.
+fn add_reason(line: &str, entries: &mut [TestEntry]) -> bool {
+    let Some(caps) = RE_REASON.captures(line) else {
+        return false;
+    };
+    let name = caps.name("xctest").or(caps.name("testing"));
+    let failed = entries.iter_mut().find(|entry| {
+        entry.outcome == TestOutcome::Fail && name.is_some_and(|n| n.as_str() == entry.name)
+    });
+    let Some(entry) = failed else {
+        return false;
+    };
+    match &mut entry.detail {
+        Some(detail) => {
+            detail.push_str("\n  ");
+            detail.push_str(line);
+        }
+        None => entry.detail = Some(line.to_string()),
+    }
+    true
 }
 
 /// One entry for each match: group 1 is the name, the last group is the result.

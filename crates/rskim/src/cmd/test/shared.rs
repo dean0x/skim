@@ -21,7 +21,7 @@ use crate::cmd::execution::{
     ExitSource, emit_signal_notice_if_due, exit_code_from_status, raw_unless_failure_is_shown,
 };
 use crate::output::ParseResult;
-use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
 // ============================================================================
@@ -83,7 +83,8 @@ pub(super) struct TestRunnerConfig<'a> {
 /// 3. Spawn — otherwise, spawn the process via `spawn_runner`.
 /// 4. Parse — call `parse_fn` on the raw output string.
 /// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
-///    call [`emit_failure_context`] when failures are present.
+///    call [`emit_failure_context`] when failures are present. The stderr of a
+///    failed process goes to stderr, after the body.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -125,16 +126,22 @@ where
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
-    let (raw_output, exit_source) = if let Some(stdin_content) = try_read_stdin(args)? {
-        (stdin_content, ExitSource::Stdin)
+    let (raw_output, failed_stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
+        (text, String::new(), ExitSource::Stdin)
     } else {
         let prepared = (arg_prep.normal)(args);
-        let (text, code) = spawn_runner(config, &prepared)?;
-        (text, ExitSource::Process(code))
+        let output = spawn_runner(config, &prepared)?;
+        let source = ExitSource::Process(output.exit_code);
+        let (text, stderr) = text_and_failed_stderr(&output);
+        (text, stderr, source)
     };
     emit_signal_notice_if_due(true, config.program, exit_source);
 
-    let parsed = parse_fn(&raw_output);
+    // A short text is in the failure context as a whole.
+    let parsed = parse_fn(&raw_output).map(|summary| {
+        let proof = summary.is_complete() || context_shows_the_rest(&raw_output, |_| false);
+        summary.complete_if(proof)
+    });
     let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
     let code = exit_source.code(failed);
     let result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
@@ -156,7 +163,8 @@ where
             }
 
             // Net-savings guard (Cluster C / #317):
-            // "raw" baseline = raw_output (combined stdout+stderr, ANSI-stripped).
+            // "raw" baseline = raw_output (stdout+stderr, ANSI-stripped). The stderr
+            // of a failed run follows both views, so it is in neither side.
             // Exempt: already-passthrough tier (handled in the arm below).
             // Preserve emit_failure_context — it writes to stdout AFTER the
             // main result, and reads from raw_output (not the compressed string),
@@ -190,8 +198,9 @@ where
             }
         }
         ParseResult::Passthrough(raw) => {
-            if crate::cmd::execution::write_line_to_stdout(raw)?
-                == crate::cmd::execution::StdoutStatus::PipeClosed
+            if !raw.is_empty()
+                && crate::cmd::execution::write_line_to_stdout(raw)?
+                    == crate::cmd::execution::StdoutStatus::PipeClosed
             {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
@@ -207,6 +216,12 @@ where
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
         }
+    }
+
+    if crate::cmd::execution::write_to_stderr(&failed_stderr)?
+        == crate::cmd::execution::StdoutStatus::PipeClosed
+    {
+        return Ok(crate::cmd::execution::pipe_closed_exit());
     }
 
     if show_stats {
@@ -271,27 +286,36 @@ fn text_shows_failure(text: &str, kind: TestKind) -> bool {
             r"^(?:Test (?:Case|Suite) '.+' failed\b|\S+ +(?:Test|Suite) .* failed after [\d.]+ seconds(?: with .*)?\.\s*$|\S.*\.swift:\d+:\d+: error: |error: )"
         }
     };
-    Regex::new(&format!("(?m){lines}"))
+    let text = crate::output::strip_ansi_cow(text);
+    let shows_failure = Regex::new(&format!("(?m){lines}"))
         .expect("valid failure lines")
-        .is_match(&crate::output::strip_ansi_cow(text))
+        .is_match(&text);
+    shows_failure || (matches!(kind, TestKind::Swift) && super::swift::stopped_in_a_suite(&text))
 }
 
-/// Spawn the test runner, combine stdout+stderr, and strip ANSI escape codes.
+/// The text to parse, without ANSI escape codes, and the stderr that shows apart
+/// from it.
 ///
-/// Used by the normal (non-passthrough) path of [`run_test_runner`]. Returns
-/// the clean combined output paired with the process exit code. The exit code
-/// is `None` when the process was killed by a signal before exiting normally.
-///
-/// Returning the exit code lets [`run_test_runner`] treat a non-zero or missing
-/// exit as a failure even when the parser reports zero failed tests (e.g. the
-/// runner was OOM-killed before executing any test cases).
-fn spawn_runner(
-    config: &TestRunnerConfig<'_>,
-    args: &[String],
-) -> anyhow::Result<(String, Option<i32>)> {
+/// The stderr of a failed child always shows as the child wrote it, so it is not
+/// a part of the text. A run that passed gives both streams as one text.
+pub(super) fn text_and_failed_stderr(output: &CommandOutput) -> (String, String) {
+    if ExitSource::Process(output.exit_code).child_failed() {
+        (
+            crate::output::strip_ansi(&output.stdout),
+            output.stderr.clone(),
+        )
+    } else {
+        let combined = crate::cmd::combine_output(output);
+        (crate::output::strip_ansi(&combined), String::new())
+    }
+}
+
+/// Spawn the test runner for the normal (non-passthrough) path of
+/// [`run_test_runner`].
+fn spawn_runner(config: &TestRunnerConfig<'_>, args: &[String]) -> anyhow::Result<CommandOutput> {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let runner = CommandRunner::new();
-    let output = if config.node_fallback {
+    if config.node_fallback {
         runner.run_with_node_fallback(config.program, &arg_refs)
     } else if config.env_overrides.is_empty() {
         runner.run(config.program, &arg_refs)
@@ -304,11 +328,7 @@ fn spawn_runner(
             config.program,
             config.install_hint
         )
-    })?;
-
-    let exit_code = output.exit_code;
-    let combined = crate::cmd::combine_output(&output);
-    Ok((crate::output::strip_ansi(&combined), exit_code))
+    })
 }
 
 /// Spawn the test runner for the passthrough path, returning a [`CommandOutput`].
@@ -532,7 +552,12 @@ const FAILURE_CONTEXT_HEAD_LINES: usize = 300;
 /// Lines that mark the start of failure diagnostics across the supported
 /// runners (cargo, go, pytest, vitest/jest, dotnet). A false-early match only
 /// WIDENS the section — never loses the real error below it.
+///
+/// Pytest prints a coverage failure before or after its failed tests, and not
+/// in one of them.
 const FAILURE_MARKERS: &[&str] = &[
+    "Coverage failure:",
+    "coverage: platform ",
     "FAILED",
     "--- FAIL:",
     "panicked at",
@@ -555,16 +580,7 @@ const FAILURE_MARKERS: &[&str] = &[
 /// Returns `None` when the output is empty/whitespace.
 pub(super) fn failure_context_body(raw_output: &str) -> Option<String> {
     let cleaned = crate::output::strip_ansi_cow(raw_output);
-
-    let section: &str = cleaned
-        .lines()
-        .find(|line| FAILURE_MARKERS.iter().any(|m| line.contains(m)))
-        .map(|first_marker_line| {
-            // Slice from the marker line's start to the end of output.
-            let offset = first_marker_line.as_ptr() as usize - cleaned.as_ptr() as usize;
-            &cleaned[offset..]
-        })
-        .unwrap_or_else(|| last_n_lines(&cleaned, MAX_FAILURE_CONTEXT_LINES));
+    let section = failure_section(&cleaned);
 
     if section.trim().is_empty() {
         return None;
@@ -587,6 +603,46 @@ pub(super) fn failure_context_body(raw_output: &str) -> Option<String> {
         marker,
         tail.trim_end()
     ))
+}
+
+/// The text from the first failure marker to the end, or the last lines.
+fn failure_section(cleaned: &str) -> &str {
+    cleaned
+        .lines()
+        .find(|line| FAILURE_MARKERS.iter().any(|m| line.contains(m)))
+        .map(|first_marker_line| &cleaned[offset_in(cleaned, first_marker_line)..])
+        .unwrap_or_else(|| last_n_lines(cleaned, MAX_FAILURE_CONTEXT_LINES))
+}
+
+/// Where `part`, a slice of `text`, starts.
+fn offset_in(text: &str, part: &str) -> usize {
+    part.as_ptr() as usize - text.as_ptr() as usize
+}
+
+/// Whether the failure context ([`failure_context_body`]) shows each line that
+/// the parser does not know.
+///
+/// `known` gets the lines in order. It accepts a line that the summary holds, and
+/// a line with a form that never tells a cause.
+pub(super) fn context_shows_the_rest(
+    raw_output: &str,
+    mut known: impl FnMut(&str) -> bool,
+) -> bool {
+    let cleaned = crate::output::strip_ansi_cow(raw_output);
+    let section = failure_section(&cleaned);
+    let start = offset_in(&cleaned, section);
+    let cut = if section.lines().count() <= FAILURE_CONTEXT_WHOLE_THRESHOLD {
+        0..0
+    } else {
+        let head = section.lines().nth(FAILURE_CONTEXT_HEAD_LINES);
+        let tail = last_n_lines(section, MAX_FAILURE_CONTEXT_LINES);
+        head.map_or(start, |line| offset_in(&cleaned, line))..offset_in(&cleaned, tail)
+    };
+    cleaned.lines().all(|line| {
+        let at = offset_in(&cleaned, line);
+        let shown = at >= start && !cut.contains(&at);
+        known(line) || shown || line.trim().is_empty()
+    })
 }
 
 /// Write the compressed-output hint of a failed test run to stderr.
@@ -656,6 +712,20 @@ pub(super) fn last_n_lines(text: &str, n: usize) -> &str {
     text
 }
 
+/// Whether each failure that the summary counts has an entry.
+pub(super) fn has_each_failure(summary: &TestSummary, entries: &[TestEntry]) -> bool {
+    let failed = entries.iter().filter(|e| e.outcome == TestOutcome::Fail);
+    failed.count() == summary.fail
+}
+
+/// The JSON reports in a text.
+pub(super) struct JsonReports<T> {
+    pub reports: Vec<T>,
+    /// Whether the text holds nothing else: only blank lines, and the lines that
+    /// a package manager prints before a script (`> vitest run`).
+    pub nothing_else: bool,
+}
+
 /// Every JSON report in `text`: the objects that read as a `T` and pass
 /// `is_report`, in order.
 ///
@@ -667,23 +737,32 @@ pub(super) fn last_n_lines(text: &str, n: usize) -> &str {
 pub(super) fn json_reports<T: serde::de::DeserializeOwned>(
     text: &str,
     is_report: impl Fn(&T) -> bool,
-) -> Vec<T> {
+) -> JsonReports<T> {
     let mut reports = Vec::new();
+    let mut other_text = String::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find('{') {
         let start = from + offset;
         let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<T>();
-        from = match stream.next() {
-            Some(Ok(value)) => {
-                if is_report(&value) {
-                    reports.push(value);
-                }
-                start + stream.byte_offset()
-            }
-            _ => start + 1,
+        let (end, report) = match stream.next() {
+            Some(Ok(value)) => (
+                start + stream.byte_offset(),
+                Some(value).filter(|value| is_report(value)),
+            ),
+            _ => (start + 1, None),
         };
+        other_text.push_str(&text[from..if report.is_some() { start } else { end }]);
+        reports.extend(report);
+        from = end;
     }
-    reports
+    other_text.push_str(&text[from..]);
+    let nothing_else = other_text
+        .lines()
+        .all(|line| line.trim().is_empty() || line.starts_with("> "));
+    JsonReports {
+        reports,
+        nothing_else,
+    }
 }
 
 #[cfg(test)]
@@ -1286,6 +1365,50 @@ mod tests {
     }
 
     // ========================================================================
+    // The proof that a failed run hides nothing
+    // ========================================================================
+
+    #[test]
+    fn a_line_that_the_failure_context_leaves_out_is_not_hidden() {
+        let lines = |n: usize| "test ok\n".repeat(n);
+        let known = |line: &str| line == "test ok" || line == "in a block";
+        let block = "in a block\n".repeat(400);
+        for (text, shown) in [
+            // The context shows the last lines and all after the first marker.
+            (format!("{}no disk\n{}", lines(80), lines(10)), true),
+            (
+                format!("{}FAILED a\nno disk\n{}", lines(80), lines(80)),
+                true,
+            ),
+            // An unknown line before that part, or in the part that is cut out.
+            (format!("no disk\n{}", lines(80)), false),
+            (format!("no disk\n{}FAILED a\n", lines(10)), false),
+            (format!("FAILED a\n{block}no disk\n{block}"), false),
+            // Only known lines.
+            (format!("FAILED a\n{block}{block}"), true),
+            (String::new(), true),
+        ] {
+            let start: String = text.chars().take(40).collect();
+            assert_eq!(context_shows_the_rest(&text, known), shown, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_stderr_of_a_failed_child_stays_apart() {
+        let split = |exit_code| {
+            text_and_failed_stderr(&make_output_full(
+                "\u{1b}[31mout\u{1b}[0m",
+                "err",
+                exit_code,
+            ))
+        };
+        for failed in [Some(1), None] {
+            assert_eq!(split(failed), ("out".to_string(), "err".to_string()));
+        }
+        assert_eq!(split(Some(0)), ("out\nerr".to_string(), String::new()));
+    }
+
+    // ========================================================================
     // json_reports
     // ========================================================================
 
@@ -1296,6 +1419,7 @@ mod tests {
 
     fn counts(text: &str) -> Vec<usize> {
         json_reports(text, |r: &Report| r.count.is_some())
+            .reports
             .into_iter()
             .filter_map(|r| r.count)
             .collect()
@@ -1306,6 +1430,26 @@ mod tests {
         let text = "{project} log { open\n{\"other\":{\"count\":9}}\n\
                     {\"count\":1,\"s\":\"has } and \\\" {\"}\nmore\n{\"count\":2}\n";
         assert_eq!(counts(text), [1, 2]);
+    }
+
+    #[test]
+    fn json_reports_says_whether_the_text_holds_nothing_else() {
+        let nothing_else =
+            |text: &str| json_reports(text, |r: &Report| r.count.is_some()).nothing_else;
+        for text in [
+            "{\"count\":1}",
+            "\n> pkg@1.0.0 test\n> vitest run\n\n{\"count\":1}\n{\"count\":2}\n",
+        ] {
+            assert!(nothing_else(text), "{text}");
+        }
+        for text in [
+            "{\"count\":1}\nlast words\n",
+            "first words {\"count\":1}",
+            "{\"count\":1}{\"cause\":\"disk\"}",
+            "{\"count\":1} {",
+        ] {
+            assert!(!nothing_else(text), "{text}");
+        }
     }
 
     #[test]

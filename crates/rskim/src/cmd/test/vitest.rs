@@ -16,10 +16,11 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
-    ArgPreparation, TestKind, TestRunnerConfig, json_reports, run_test_runner, scrape_failures,
+    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, has_each_failure, json_reports,
+    run_test_runner, scrape_failures,
 };
 
 // ============================================================================
@@ -143,7 +144,10 @@ struct VitestAssertion {
 /// not count it. It becomes one failed entry with the file's own message.
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
-    let reports = json_reports(&cleaned, |r: &VitestJson| r.num_failed_tests.is_some());
+    let JsonReports {
+        reports,
+        nothing_else,
+    } = json_reports(&cleaned, |r: &VitestJson| r.num_failed_tests.is_some());
     if reports.is_empty() {
         return None;
     }
@@ -191,7 +195,15 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
         duration_ms: None,
     };
 
-    Some(TestResult::new(summary, entries))
+    // Jest repeats the failure texts in the message of the file, each below a `●`
+    // line. Any other message next to a failed test has no place in the summary.
+    let messages_show = reports.iter().flat_map(|r| &r.test_results).all(|suite| {
+        suite.message.trim().is_empty()
+            || suite.message.contains('●')
+            || entries.iter().any(|e| e.name == suite.name)
+    });
+    let complete = nothing_else && messages_show && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 // ============================================================================

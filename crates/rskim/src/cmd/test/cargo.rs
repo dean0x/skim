@@ -20,13 +20,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::execution::raw_unless_failure_is_shown;
+use crate::cmd::execution::{ExitSource, knows_fields, raw_unless_failure_is_shown};
 use crate::cmd::{OutputFormat, ParsedCommandConfig, run_parsed_command_with_exit};
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::CommandOutput;
 
-use super::shared::{TestKind, failure_context_body, piped_text_failed, scrape_failures};
+use super::shared::{
+    TestKind, context_shows_the_rest, failure_context_body, has_each_failure, piped_text_failed,
+    scrape_failures,
+};
 
 // Static regex patterns compiled once via LazyLock (avoids per-call compilation).
 static RE_PASSED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s+passed").unwrap());
@@ -41,6 +44,19 @@ static RE_CARGO_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 /// contain spaces (e.g. `src/lib.rs - module (line 10)`).
 static RE_FAILURE_BLOCK_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^---- (.+?) (?:stdout|stderr) ----$").expect("valid regex"));
+
+/// The lines of a libtest run that never tell a cause: the steps of cargo, the
+/// start and the counts of a test binary, the result of a test, the list of the
+/// failed tests, and the lines of cargo that repeat that tests failed.
+static RE_CARGO_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?: *(?:Blocking|Compiling|Downloaded|Downloading|Finished|Locking|Running|",
+        r"Updating|Doc-tests) .*|running \d+ tests?|test result: .*|failures:|",
+        r"test .* \.\.\. (?:ok|FAILED|ignored.*)|test .* has been running for over .*|",
+        r"error: test failed, to rerun .*|error: \d+ targets? failed:|    `.*`)$",
+    ))
+    .expect("valid regex")
+});
 
 /// Build the cargo command arguments for a test run.
 ///
@@ -140,7 +156,7 @@ pub(crate) fn run(
             let parsed = parse_impl(output, is_nextest);
             let failed =
                 source.failed(|| piped_text_failed(&parsed, TestKind::Cargo, &output.stdout));
-            let shown = raw_unless_failure_is_shown(parsed, failed, || combined_text(output));
+            let shown = raw_unless_failure_is_shown(parsed, failed, || output.stdout.clone());
             (shown, failed)
         },
     )
@@ -174,8 +190,13 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
         }
     }
 
-    // Tier 2: regex fallback on combined output.
-    let combined = combined_text(output);
+    // Tier 2: regex fallback on combined output. The stderr of a failed run shows
+    // apart from the summary, so it is not a part of the text.
+    let combined = if ExitSource::Process(output.exit_code).child_failed() {
+        output.stdout.clone()
+    } else {
+        combined_text(output)
+    };
 
     if let Some(result) = try_parse_regex(&combined) {
         return ParseResult::Degraded(
@@ -192,6 +213,22 @@ pub(crate) fn parse_impl(output: &CommandOutput, is_nextest: bool) -> ParseResul
 // Tier 1: JSON NDJSON parsing (libtest `--format json`)
 // ============================================================================
 
+/// The fields of the libtest events.
+const LIBTEST_FIELDS: &[&str] = &[
+    "type",
+    "event",
+    "name",
+    "stdout",
+    "exec_time",
+    "test_count",
+    "shuffle_seed",
+    "passed",
+    "failed",
+    "ignored",
+    "measured",
+    "filtered_out",
+];
+
 /// Attempt to parse cargo test JSON (NDJSON) output.
 ///
 /// Looks for lines with `"type": "test"` and `"type": "suite"` events.
@@ -203,11 +240,15 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
     let mut failed: usize = 0;
     let mut ignored: usize = 0;
     let mut exec_time_ms: Option<u64> = None;
+    // Whether each line is an event of a test or a suite, with known fields.
+    let mut only_events = true;
 
     for line in stdout.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            only_events &= line.trim().is_empty();
             continue;
         };
+        only_events &= knows_fields(&value, LIBTEST_FIELDS);
 
         let Some(type_field) = value.get("type").and_then(|v| v.as_str()) else {
             continue;
@@ -283,7 +324,8 @@ fn try_parse_json(stdout: &str) -> Option<TestResult> {
         duration_ms: exec_time_ms,
     };
 
-    Some(TestResult::new(summary, entries))
+    let complete = only_events && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 // ============================================================================
@@ -349,6 +391,9 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
 
     // Track stdout capture blocks for failure detail.
     let mut capture = CaptureState::Idle;
+    // Whether each line has a known form. The stderr of a test is not in the
+    // summary, so a line of it is an unknown one.
+    let mut only_known_lines = true;
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -413,7 +458,12 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
             total_failed = summary.1;
             total_skipped = summary.2;
             duration_ms = summary.3;
+            continue;
         }
+
+        only_known_lines &= trimmed.is_empty()
+            || trimmed.starts_with("Starting ")
+            || trimmed.starts_with("Finished ");
     }
 
     // Finalize any pending stdout capture.
@@ -430,7 +480,8 @@ fn try_parse_nextest(stdout: &str) -> Option<TestResult> {
         duration_ms,
     };
 
-    Some(TestResult::new(summary, entries))
+    let complete = only_known_lines && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 /// Push a deduplicated nextest entry into `entries`.
@@ -634,7 +685,37 @@ fn try_parse_regex(text: &str) -> Option<TestResult> {
         None
     };
 
-    Some(TestResult::with_context(summary, entries, context))
+    // Each block of a failed test went to an entry, or the context shows it.
+    let known = known_cargo_lines();
+    let each_line_shows = match context {
+        Some(_) => context_shows_the_rest(text, known),
+        None => details.is_empty() && text.lines().all(known),
+    };
+    let complete = each_line_shows && has_each_failure(&summary, &entries);
+    Some(TestResult::with_context(summary, entries, context).complete_if(complete))
+}
+
+/// Accepts the lines of a libtest run that hold no cause, and the lines of a
+/// block: the output of a failed test, and a compiler warning.
+fn known_cargo_lines() -> impl FnMut(&str) -> bool {
+    let mut in_failed_test = false;
+    let mut in_list = false;
+    let mut in_warning = false;
+    move |line| {
+        if RE_FAILURE_BLOCK_HEADER.is_match(line) {
+            in_failed_test = true;
+        } else if line == "failures:" || line.starts_with("test result:") {
+            in_failed_test = false;
+            in_list = line == "failures:";
+        }
+        let blank = line.trim().is_empty();
+        in_warning = !blank && (in_warning || line.starts_with("warning: "));
+        in_failed_test
+            || in_warning
+            || blank
+            || (in_list && line.starts_with("    "))
+            || RE_CARGO_NO_CAUSE.is_match(line)
+    }
 }
 
 // ============================================================================

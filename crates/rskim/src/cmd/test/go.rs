@@ -11,13 +11,13 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::cmd::combine_output;
 use crate::cmd::execution::{
     ExitSource, SavingsDecision, StdoutStatus, emit_raw_passthrough, emit_signal_notice_if_due,
     pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, write_line_to_stdout,
+    write_to_stderr,
 };
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
 use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
@@ -50,8 +50,8 @@ pub(crate) fn run(
         );
     }
 
-    let (combined, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {
-        (raw, ExitSource::Stdin, Duration::ZERO)
+    let (text, failed_stderr, exit_source, duration) = if let Some(raw) = try_read_stdin(args)? {
+        (raw, String::new(), ExitSource::Stdin, Duration::ZERO)
     } else {
         // Build `go test [args...]`, with `-json` unless the user already set
         // `-json` or `-v`.
@@ -61,28 +61,27 @@ pub(crate) fn run(
         let go_args = build_go_args(args);
         let go_args_ref: Vec<&str> = go_args.iter().map(String::as_str).collect();
         let output = run_go(&go_args_ref)?;
-        // go test writes to both streams.
-        let combined = combine_output(&output).into_owned();
-        (
-            combined,
-            ExitSource::Process(output.exit_code),
-            output.duration,
-        )
+        let exit_source = ExitSource::Process(output.exit_code);
+        let (text, failed_stderr) = shared::text_and_failed_stderr(&output);
+        (text, failed_stderr, exit_source, output.duration)
     };
     let spawned = matches!(exit_source, ExitSource::Process(_));
     emit_signal_notice_if_due(true, "go", exit_source);
 
-    let events = read_events(&combined);
+    let events = read_events(&text);
     // What the reader gets in place of a summary. The events are a format that
     // skim asked for, so they go out as the text of plain `go test`.
     let raw: &str = match &events {
         Some(run) if !(spawned && go_has_flag(args, "-json")) => &run.text,
-        _ => &combined,
+        _ => &text,
     };
 
-    let parsed = match parse(&combined) {
+    // The failure context below shows the part of the events that no failed test
+    // explains. Text without events has no such part.
+    let complete = events.is_some() || shared::context_shows_the_rest(&text, |_| false);
+    let parsed = match parse(&text) {
         ParseResult::Passthrough(_) => ParseResult::Passthrough(raw.to_string()),
-        parsed => parsed,
+        parsed => parsed.map(|summary| summary.complete_if(complete)),
     };
     // Piped text that is not go output says nothing about the run, so it is no
     // success.
@@ -101,7 +100,7 @@ pub(crate) fn run(
         (ParseResult::Passthrough(_), _) => None,
         _ if !failed => None,
         (_, Some(run)) => Some(run.unexplained.clone()).filter(|text| !text.trim().is_empty()),
-        (_, None) => shared::failure_context_body(&combined),
+        (_, None) => shared::failure_context_body(&text),
     };
     if spawned && events.is_some() && !result.is_passthrough() {
         let mut shown = result.content().to_string();
@@ -133,7 +132,9 @@ pub(crate) fn run(
         };
         write_line_to_stdout(&shown)?
     };
-    if status == StdoutStatus::PipeClosed {
+    if status == StdoutStatus::PipeClosed
+        || write_to_stderr(&failed_stderr)? == StdoutStatus::PipeClosed
+    {
         return Ok(pipe_closed_exit());
     }
 

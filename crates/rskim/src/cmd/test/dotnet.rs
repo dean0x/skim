@@ -15,9 +15,11 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, run_test_runner};
+use super::shared::{
+    ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, run_test_runner,
+};
 
 // ============================================================================
 // Regex patterns
@@ -45,6 +47,20 @@ static RE_DOTNET_FAILED_TEST: LazyLock<Regex> =
 /// the whole result.
 static RE_DOTNET_NOT_COMPLETE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r": error (?:[A-Z]+\d+)?: |[Tt]est [Rr]un (?:was )?[Aa]borted").expect("valid regex")
+});
+
+/// The lines of a run that never tell a cause: the restore and build steps, the
+/// banner of the test host, a compiler warning, and the results that count.
+static RE_DOTNET_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(?:Determining projects to restore|All projects are up-to-date|Restored \S|",
+        r"\S+ -> \S|Build (?:started|succeeded)|\d+ (?:Warning|Error)\(s\)|Time Elapsed |",
+        r"Test run for |Microsoft \(R\) |Copyright \(|VSTest version |",
+        r"Starting test execution|A total of \d+ test files? matched|Results File: |",
+        r"\S.*: warning [A-Z]+\d*: |\[xUnit\.net [\d:.]+\].* \[(?:SKIP|FAIL)\]$|",
+        r"(?:Passed|Skipped) \S.*\[|(?:Passed|Failed|Skipped)!? +- Failed: )",
+    ))
+    .expect("valid regex")
 });
 
 // ============================================================================
@@ -233,7 +249,9 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
     match (files, try_parse_regex(&cleaned, projects)) {
         // Tier 1: TRX XML. The console lines, when present, must agree.
         (Some(files), Some(console)) if same_counts(&files.summary, &console.summary) => {
-            ParseResult::Full(files)
+            let complete =
+                has_each_failure(&files.summary, &files.entries) && text_adds_no_cause(&cleaned);
+            ParseResult::Full(files.complete_if(complete))
         }
         (Some(files), None) if trx.len() >= projects => ParseResult::Full(files),
         // Tier 2: the summary lines on the console.
@@ -243,6 +261,22 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
         ),
         _ => own_text(),
     }
+}
+
+/// Whether the console text tells nothing that the TRX files do not tell: each
+/// line has a known form, or is in the paragraph of a failed test.
+fn text_adds_no_cause(cleaned: &str) -> bool {
+    let mut in_failed_test = false;
+    cleaned.lines().all(|line| {
+        if RE_DOTNET_NO_CAUSE.is_match(line) || line.trim().is_empty() {
+            in_failed_test = false;
+        } else if RE_DOTNET_FAILED_TEST.is_match(line) {
+            in_failed_test = true;
+        } else {
+            return in_failed_test;
+        }
+        true
+    })
 }
 
 fn same_counts(a: &TestSummary, b: &TestSummary) -> bool {

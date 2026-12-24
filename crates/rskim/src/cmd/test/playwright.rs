@@ -14,9 +14,11 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::shared::{ArgPreparation, TestKind, TestRunnerConfig, json_reports, run_test_runner};
+use super::shared::{
+    ArgPreparation, TestKind, TestRunnerConfig, has_each_failure, json_reports, run_test_runner,
+};
 
 // ============================================================================
 // Tier-2 regex patterns
@@ -231,10 +233,8 @@ impl PlaywrightError {
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
 
-    let results: Vec<TestResult> = json_reports(&cleaned, PlaywrightReport::is_report)
-        .iter()
-        .map(read_report)
-        .collect();
+    let found = json_reports(&cleaned, PlaywrightReport::is_report);
+    let results: Vec<TestResult> = found.reports.iter().map(read_report).collect();
     if results.is_empty() {
         return None;
     }
@@ -248,8 +248,9 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
             .filter_map(|r| r.summary.duration_ms)
             .reduce(u64::saturating_add),
     };
-    let entries = results.into_iter().flat_map(|r| r.entries).collect();
-    Some(TestResult::new(summary, entries))
+    let entries: Vec<TestEntry> = results.into_iter().flat_map(|r| r.entries).collect();
+    let complete = found.nothing_else && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 fn read_report(report: &PlaywrightReport) -> TestResult {

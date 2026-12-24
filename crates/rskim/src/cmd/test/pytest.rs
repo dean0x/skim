@@ -25,12 +25,12 @@ use std::time::Duration;
 use regex::Regex;
 
 use crate::cmd::execution::{ExitSource, emit_signal_notice_if_due, raw_unless_failure_is_shown};
-use crate::cmd::{combine_output, user_has_flag};
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
-use crate::output::{ParseResult, strip_ansi};
+use crate::cmd::user_has_flag;
+use crate::output::ParseResult;
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 use crate::runner::{CommandOutput, CommandRunner};
 
-use super::shared::{self, TestKind, piped_text_failed, try_read_stdin};
+use super::shared::{self, TestKind, has_each_failure, piped_text_failed, try_read_stdin};
 
 // ============================================================================
 // Public entry point
@@ -80,10 +80,9 @@ pub(crate) fn run(
 
     emit_signal_notice_if_due(true, "pytest", exit_source);
 
-    let combined = combine_output(&output);
-    // Strip ANSI escape codes before parsing so color sequences (e.g.,
+    // The text has no ANSI escape codes, so color sequences (e.g.,
     // `pytest --color=yes`) do not interfere with string matching.
-    let cleaned = strip_ansi(&combined);
+    let (cleaned, _) = shared::text_and_failed_stderr(&output);
     let parsed = parse(&cleaned, exit_source);
     // Piped text that is not pytest output says nothing about the run, so it is
     // no success.
@@ -192,19 +191,38 @@ pub(crate) fn parse(output: &str, source: ExitSource) -> ParseResult<TestResult>
 /// - `============================== 5 passed in 0.12s ===============================`
 /// - `=== 3 failed in 0.15s ===`
 /// - `============== 4 passed, 1 failed, 1 skipped in 0.20s =============`
-/// - `1 failed, 2 error in 0.30s`
+/// - `1 failed, 2 errors in 0.30s`
+/// - `5 passed, 2 warnings in 0.10s`
 ///
 /// The pattern matches `in <duration>s` at the end, with optional `=` padding.
 /// Individual counts (passed/failed/skipped/error) are extracted by a separate
-/// per-pair regex so that "passed" is not required.
+/// per-pair regex so that "passed" is not required. The line must have only
+/// known counts, because the summary has no place for the others.
 static SUMMARY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"=*\s*(?:\d+\s+(?:passed|failed|skipped|error)(?:,\s+)?)+\s+in\s+([\d.]+)s\s*=*")
-        .expect("summary line regex is valid")
+    Regex::new(
+        r"^=*\s*(?:\d+\s+(?:passed|failed|skipped|errors?|warnings?)(?:,\s+)?)+\s+in\s+([\d.]+)s\b",
+    )
+    .expect("summary line regex is valid")
 });
 
 /// Regex extracting individual `N category` pairs from a summary line.
 static SUMMARY_PAIR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(\d+)\s+(passed|failed|skipped|error)").expect("summary pair regex is valid")
+});
+
+/// The lines outside the failed tests that never tell a cause: the header of the
+/// session, the progress, the result of a test, and the stop after a failure.
+static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:=+ (?:test session starts|FAILURES|ERRORS|warnings summary|",
+        r"short test summary info)\b.*=|platform .*|",
+        r"(?:asyncio|cachedir|configfile|plugins|rootdir|testpaths): .*|",
+        r"collecting .*|collected \d+ items?.*|(?:\S+ )?[.FEsxX]+\s*(?:\[ *\d+%\])?|",
+        r"\S+::.* (?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b.*|",
+        r"(?:FAILED|ERROR|SKIPPED|XFAIL|XPASS) \S.*|",
+        r"!+ (?:stopping after \d+ failures|Interrupted: \d+ errors? during collection) !+)$",
+    ))
+    .expect("valid regex")
 });
 
 /// Parsed summary counts extracted from a pytest summary line.
@@ -296,7 +314,7 @@ fn parse_verbose_marker(line: &str) -> Option<(String, TestOutcome)> {
 enum PytestSection {
     /// Outside any special section.
     Normal,
-    /// Inside the `=== FAILURES ===` block.
+    /// Inside the `=== FAILURES ===` or the `=== ERRORS ===` block.
     Failures,
     /// Inside the `=== short test summary info ===` block.
     SummaryInfo,
@@ -309,14 +327,14 @@ enum PytestSection {
 /// processing).
 ///
 /// The three patterns, in priority order:
-/// 1. Contains `"FAILURES"` → `Failures` section begins.
+/// 1. Contains `"FAILURES"` or `"ERRORS"` → `Failures` section begins.
 /// 2. Contains `"short test summary info"` → `SummaryInfo` section begins.
 /// 3. Starts **and** ends with `"==="` (catch-all) → `Normal` (section ends).
 fn detect_section_header(trimmed: &str) -> Option<PytestSection> {
     if !trimmed.starts_with("===") {
         return None;
     }
-    if trimmed.contains("FAILURES") {
+    if trimmed.contains("FAILURES") || trimmed.contains(" ERRORS ") {
         Some(PytestSection::Failures)
     } else if trimmed.contains("short test summary info") {
         Some(PytestSection::SummaryInfo)
@@ -338,6 +356,9 @@ fn detect_section_header(trimmed: &str) -> Option<PytestSection> {
 /// that a test started.
 fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
     let mut entries: Vec<TestEntry> = Vec::new();
+    // The failed tests as the FAILURES section and the short summary give them.
+    let mut blocks: Vec<TestEntry> = Vec::new();
+    let mut listed: Vec<TestEntry> = Vec::new();
     let mut section = PytestSection::Normal;
     let mut current_failure_name: Option<String> = None;
     let mut current_failure_detail: Vec<String> = Vec::new();
@@ -345,8 +366,34 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
     // Track summary values
     let mut summary_counts: Option<SummaryCounts> = None;
 
+    // For each line, whether the summary holds it or it never tells a cause.
+    let mut known_lines: Vec<bool> = Vec::new();
+    let mut in_warnings = false;
+
     for line in output.lines() {
         let trimmed = line.trim();
+        if trimmed.starts_with("===") {
+            in_warnings = trimmed.contains(" warnings summary ");
+        } else if trimmed.starts_with("-- Docs: ") {
+            in_warnings = false;
+            known_lines.push(true);
+            continue;
+        }
+        // The coverage report has no `===` header in each version.
+        if section == PytestSection::Failures && trimmed.contains(" coverage: platform ") {
+            flush_failure(
+                &mut blocks,
+                &mut current_failure_name,
+                &mut current_failure_detail,
+            );
+            section = PytestSection::Normal;
+        }
+        known_lines.push(
+            in_warnings
+                || (section == PytestSection::Failures && current_failure_name.is_some())
+                || RE_NO_CAUSE.is_match(trimmed)
+                || SUMMARY_LINE_RE.is_match(trimmed),
+        );
 
         // Detect summary line
         if let Some(counts) = parse_summary_line(trimmed) {
@@ -362,7 +409,7 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
             // Flush any pending failure when leaving Failures or entering SummaryInfo.
             if section == PytestSection::Failures || new_section == PytestSection::SummaryInfo {
                 flush_failure(
-                    &mut entries,
+                    &mut blocks,
                     &mut current_failure_name,
                     &mut current_failure_detail,
                 );
@@ -373,11 +420,13 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
 
         // Inside FAILURES section: extract individual test failure blocks
         if section == PytestSection::Failures {
-            // Test failure headers look like: "________ test_name ________"
-            if trimmed.starts_with('_') && trimmed.ends_with('_') {
+            // Test failure headers look like: "________ test_name ________". A line
+            // `_ _ _ _` stands between the frames of one failure.
+            let between_frames = trimmed.contains("_ _ _");
+            if trimmed.starts_with('_') && trimmed.ends_with('_') && !between_frames {
                 // Flush previous failure
                 flush_failure(
-                    &mut entries,
+                    &mut blocks,
                     &mut current_failure_name,
                     &mut current_failure_detail,
                 );
@@ -386,6 +435,8 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
                 if !name.is_empty() {
                     current_failure_name = Some(name);
                 }
+                known_lines.pop();
+                known_lines.push(true);
             } else if current_failure_name.is_some() {
                 current_failure_detail.push(line.to_string());
             }
@@ -407,7 +458,7 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
                 } else {
                     (rest.to_string(), None)
                 };
-                entries.push(TestEntry {
+                listed.push(TestEntry {
                     name,
                     outcome: TestOutcome::Fail,
                     detail,
@@ -431,7 +482,7 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
 
     // Flush any remaining failure
     flush_failure(
-        &mut entries,
+        &mut blocks,
         &mut current_failure_name,
         &mut current_failure_detail,
     );
@@ -439,13 +490,23 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
     // Must have found a summary line to be a tier 1 result
     let counts = summary_counts?;
 
-    // Deduplicate entries by test name and result. When pytest outputs verbose
-    // mode AND a FAILURES section AND "short test summary info", the same test
-    // can appear multiple times. Keep the first occurrence (which has the richest
-    // detail from the FAILURES section). A test that passed in one run and failed
-    // in the next one has two entries.
-    let mut seen = HashSet::new();
+    // One entry for each failed test. The short summary has its full name, and
+    // the FAILURES section has all its details.
+    for entry in &mut listed {
+        if let Some(at) = blocks
+            .iter()
+            .position(|b| is_block_of(&b.name, &entry.name))
+        {
+            entry.detail = blocks.remove(at).detail.or(entry.detail.take());
+        }
+    }
+    let failed: Vec<TestEntry> = listed.into_iter().chain(blocks).collect();
+
+    // Verbose mode has a line for each test too. A test that passed in one run and
+    // failed in the next one has two entries.
+    let mut seen: HashSet<_> = failed.iter().map(|e| (e.name.clone(), e.outcome)).collect();
     entries.retain(|e| seen.insert((e.name.clone(), e.outcome)));
+    entries.extend(failed);
 
     let summary = TestSummary {
         pass: counts.pass,
@@ -454,7 +515,30 @@ fn tier1_parse(output: &str, source: ExitSource) -> Option<TestResult> {
         duration_ms: counts.duration_ms,
     };
 
-    Some(TestResult::new(summary, entries))
+    let mut known_lines = known_lines.into_iter();
+    let each_line_shows =
+        shared::context_shows_the_rest(output, |_| known_lines.next().unwrap_or(false));
+    let complete = each_line_shows && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
+}
+
+/// Whether the header of a failure block (`TestA.test_x`, `ERROR at setup of
+/// test_x`, `ERROR collecting a.py`) is for a test of the short summary
+/// (`a.py::TestA::test_x`, `a.py`).
+fn is_block_of(header: &str, listed: &str) -> bool {
+    let name = match listed.split_once("::") {
+        Some((_, test)) => test.replace("::", "."),
+        None => listed.to_string(),
+    };
+    let header = [
+        "ERROR at setup of ",
+        "ERROR at teardown of ",
+        "ERROR collecting ",
+    ]
+    .iter()
+    .find_map(|kind| header.strip_prefix(kind))
+    .unwrap_or(header);
+    header == name
 }
 
 /// Flush a pending failure entry from the FAILURES section.
@@ -554,8 +638,8 @@ fn emit_result(
         }
     }
 
-    // If there were stderr warnings from pytest itself, forward them
-    if !output.stderr.is_empty() && !result.is_passthrough() {
+    // Stderr is a part of the raw text only if pytest passed.
+    if output.exit_code != Some(0) || !result.is_passthrough() {
         write!(err, "{}", output.stderr)?;
     }
 

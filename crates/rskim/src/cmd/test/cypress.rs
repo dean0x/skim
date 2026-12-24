@@ -14,10 +14,11 @@ use regex::Regex;
 
 use crate::cmd::user_has_flag;
 use crate::output::ParseResult;
-use crate::output::canonical::{TestEntry, TestOutcome, TestResult, TestSummary};
+use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
 use super::shared::{
-    ArgPreparation, TestKind, TestRunnerConfig, json_reports, run_test_runner, scrape_failures,
+    ArgPreparation, JsonReports, TestKind, TestRunnerConfig, has_each_failure, json_reports,
+    run_test_runner, scrape_failures,
 };
 
 // ============================================================================
@@ -171,7 +172,10 @@ impl MochaTest {
 /// Add up the reports of the run: Cypress prints one for each spec file.
 fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
-    let reports = json_reports(&cleaned, |r: &MochaReport| r.stats.is_some());
+    let JsonReports {
+        reports,
+        nothing_else,
+    } = json_reports(&cleaned, |r: &MochaReport| r.stats.is_some());
     if reports.is_empty() {
         return None;
     }
@@ -215,7 +219,8 @@ fn try_parse_json(raw: &str) -> Option<TestResult> {
         }
     }
 
-    Some(TestResult::new(summary, entries))
+    let complete = nothing_else && has_each_failure(&summary, &entries);
+    Some(TestResult::new(summary, entries).complete_if(complete))
 }
 
 // ============================================================================
