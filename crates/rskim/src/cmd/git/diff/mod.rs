@@ -26,7 +26,7 @@ use crate::output::canonical::{DiffFileEntry, DiffResult};
 use crate::output::fidelity::Completeness;
 use crate::runner::CommandRunner;
 
-use super::{finalize_git_output_owned, map_exit_code};
+use super::finalize_git_output_owned;
 
 /// Maximum file size for AST processing (100 KB). Larger files fall back
 /// to raw diff hunks.
@@ -191,7 +191,7 @@ fn handle_error_exit(
         rec.with_tier("passthrough"),
         duration,
     );
-    Ok(map_exit_code(exit_code))
+    Ok(ExitCode::from(exec::exit_code_from_status(exit_code)))
 }
 
 /// Render a non-empty list of parsed file diffs into the requested output format.

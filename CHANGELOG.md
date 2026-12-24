@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If git fails, `skim git status`, `diff`, `log`, `show`, `fetch`, `push` and `commit` end with the exit code of git, for example 128 or 129.
+  Before, the exit code was always 1. A script that tests for "equal to 1" must test for "not 0".
 - `skim golangci-lint run` works with version 2. Before, it failed, because version 2 does not know `--out-format`.
   Skim now runs the typed command again and gives its text and its exit code.
 - A `mypy` run with notes only gives exit code 0, as plain mypy does. The JSON format that skim adds makes mypy exit with 1.
