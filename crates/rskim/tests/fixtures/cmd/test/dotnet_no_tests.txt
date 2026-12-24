@@ -1,0 +1,25 @@
+Test run for /path/to/All/P1/bin/Debug/net7.0/P1.dll (.NETCoreApp,Version=v7.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+Test run for /path/to/All/P2/bin/Debug/net7.0/P2.dll (.NETCoreApp,Version=v7.0)
+Test run for /path/to/All/P3/bin/Debug/net7.0/P3.dll (.NETCoreApp,Version=v7.0)
+A total of 1 test files matched the specified pattern.
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+Microsoft (R) Test Execution Command Line Tool Version 17.6.0 (arm64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+
+Starting test execution, please wait...
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 ms - P1.dll (net7.0)
+No test is available in /path/to/All/P3/bin/Debug/net7.0/P3.dll. Make sure that test discoverer & executors are registered and platform & framework version settings are appropriate and try again.
+
+Additionally, path to test adapters can be specified using /TestAdapterPath command. Example  /TestAdapterPath:<pathToCustomAdapters>.
+
+Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: < 1 ms - P2.dll (net7.0)
