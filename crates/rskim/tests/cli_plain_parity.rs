@@ -283,25 +283,44 @@ fn a_failed_cargo_build_shows_no_json_events() {
     assert_eq!(run.stderr, format!("warning: tiny\n\n{error}"));
 }
 
+/// Skim shortens each text here, so a run that ignores the variable does not give it.
 #[test]
 fn passthrough_reaches_the_build_tools_without_a_terminal() {
-    let tools = Tools::new();
-    let warnings = read("cargo_warnings.stderr");
-    tools.stub("cargo", CARGO_JSON, ("{}\n", ""), ("", &warnings), 0);
-    let make = ("cc -c a.c\n", "a.c:1:1: warning: x\n");
-    tools.stub("make", "never", ("", ""), make, 2);
-    let on = [("SKIM_PASSTHROUGH", "1")];
+    let (json, warnings) = (read("cargo_warnings.json"), read("cargo_warnings.stderr"));
+    // Skim keeps the words of `cargo fmt`, and removes only their color.
+    let diff = "\u{1b}[31m-    let sum=add( 1,2 );\u{1b}[0m\n";
+    let gradle = "> Task :app:compileJava UP-TO-DATE\n".repeat(20) + "BUILD SUCCESSFUL in 2s\n";
+    let make = "cc -O2 -c src/a.c -o build/a.o\n".repeat(20);
+    let maven = "[INFO] Downloading from central: https://example.com/a.pom\n".repeat(20)
+        + "[INFO] BUILD SUCCESS\n";
+    let tsc = "src/a.ts(1,5): error TS2304: Cannot find name 'user'.\n".repeat(40);
+    let unused = "src/a.c:3:1: warning: unused variable 'x' [-Wunused-variable]\n";
+    for (argv, plain, code) in [
+        (&["cargo", "build"][..], ("", warnings.as_str()), 0),
+        (&["cargo", "b"], ("", &warnings), 0),
+        (&["cargo", "check"], ("", &warnings), 0),
+        (&["cargo", "c"], ("", &warnings), 0),
+        (&["cargo", "clippy"], ("", &warnings), 0),
+        (&["cargo", "fmt"], (diff, ""), 1),
+        (&["gradle"], (&gradle, ""), 0),
+        (&["gradlew"], (&gradle, ""), 0),
+        (&["make"], (&make, unused), 0),
+        (&["mvn"], (&maven, ""), 0),
+        (&["mvnw"], (&maven, ""), 0),
+        (&["tsc"], (&tsc, ""), 2),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], CARGO_JSON, (&json, ""), plain, code);
+        let expected = (plain.0, plain.1, code);
 
-    for argv in [&["cargo", "check"][..], &["cargo", "b"], &["make"]] {
-        let plain = tools.plain(argv);
-        for (surface, run) in [
-            ("explicit", tools.skim_env(argv, &on)),
-            ("wrapper", tools.wrapper(argv, &on)),
-        ] {
-            assert_eq!(run.stdout, plain.stdout, "{surface} {argv:?}");
-            assert_eq!(run.stderr, plain.stderr, "{surface} {argv:?}");
-            assert_eq!(run.code, plain.code, "{surface} {argv:?}");
-        }
+        let short = tools.skim(argv);
+        assert!(short.bytes() < plain.0.len() + plain.1.len(), "{argv:?}");
+        assert_ne!(outcome(&short), expected, "{argv:?}");
+
+        let explicit = tools.skim_env(argv, &PASSTHROUGH);
+        assert_eq!(outcome(&explicit), expected, "explicit: {argv:?}");
+        let wrapper = tools.wrapper(argv, &PASSTHROUGH);
+        assert_eq!(outcome(&wrapper), expected, "wrapper: {argv:?}");
     }
 }
 
@@ -442,19 +461,9 @@ fn a_build_tool_gets_the_piped_text() {
     ] {
         let script = "#!/bin/sh\necho the tool runs\ncat\n";
         common::write_stub_script(tools.0.path(), argv[0], script);
-        for passthrough in ["0", "1"] {
-            let mut cmd = common::skim_sandboxed_std(tools.0.path(), &common::skim_bin());
-            cmd.args(argv)
-                .env("PATH", common::stub_path(tools.0.path()))
-                .env("SKIM_PASSTHROUGH", passthrough)
-                .stdin(std::fs::File::open(&pipe).unwrap());
-            let run = Run::from(common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT));
-            assert_eq!(
-                (run.code, run.stdout.as_str(), run.stderr.as_str()),
-                (Some(0), "the tool runs\npiped text\n", ""),
-                "{argv:?}, SKIM_PASSTHROUGH={passthrough}"
-            );
-        }
+        let run = tools.skim_with_stdin(argv, &[], std::fs::File::open(&pipe).unwrap());
+        let expected = ("the tool runs\npiped text\n", "", 0);
+        assert_eq!(outcome(&run), expected, "{argv:?}");
     }
 }
 
