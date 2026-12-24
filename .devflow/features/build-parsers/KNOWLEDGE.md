@@ -59,7 +59,7 @@ These rules cover the project-local npx launcher, help dispatch and stdin policy
 - **KB-INV-11** `exit_code_from_status` (`cmd/execution.rs`) is the only way from a child status to skim's exit byte. A signal kill and a negative Windows status give 1. Do not write `clamp(0, 255)`.
 - **KB-INV-12** The exit code of the child is the exit code of skim. `ExitSource` (`cmd/execution.rs`) is the one place for this rule. One exception: `FlagEffect` (`ToolRoute::FlagMatters`). `Refused`: the tool does not know the argument that skim added (golangci-lint 2), and one run of the typed command gives the answer. Its proof is a failed exit code, an empty stdout and the words `unknown flag: --out-format` on stderr, because the rest of the text changes between releases (2.2.0). `FailsAPass`: the tool fails only because of that argument (mypy with notes only), and skim exits 0. `FailsAPass` needs an exact proof, never a search for words. The words of the output decide only for piped text, which has no exit code: 1 if they name a failure, else 0.
 - **KB-INV-13** The stderr of a failed child always shows, once, on stderr after the body. No parser and no size comparison decides about it. For a failed child, a parser reads stdout only (`parser_input`, `text_to_parse`), so the summary does not repeat that text.
-- **KB-INV-14** For a child that passed, one stderr line before the summary counts the warnings that the view does not show (`emit_hidden_warnings_if_due`, `output/warnings.rs`). A warning is hidden only if the view has neither its line, its place (`a.swift:1`) nor its text. The build family uses it too (`hidden_warnings_notice` in `build/mod.rs`) and counts it in the size comparison. `go` prices it in the size comparison, and pytest forwards its stderr. A clean eslint or golangci-lint run (`SILENT_WHEN_CLEAN`) has no view, so its stderr shows byte for byte and there is no count.
+- **KB-INV-14** For a child that passed, one stderr line before the summary counts the warnings that the view does not show (`emit_hidden_warnings_if_due`, `output/warnings.rs`). A warning is hidden only if the view has neither its line, its place (`a.swift:1`) nor its text. The build family and the test runners get the line from `hidden_warnings_notice` (`cmd/execution.rs`) and count it in the size comparison. pytest forwards its stderr instead. A clean eslint or golangci-lint run (`SILENT_WHEN_CLEAN`) has no view, so its stderr shows byte for byte and there is no count.
 - **KB-INV-15** `emit_signal_notice_if_due` is the only writer of the line about a signal, and the line is unconditional. `hatch_open` says if `SKIM_PASSTHROUGH=1` is a remedy: false for a handler that refuses the hatch and for a run that is a passthrough already.
 
 ## Overview
@@ -107,13 +107,13 @@ pub(crate) fn emit_raw_passthrough(raw: &str) -> io::Result<&'static str>
 - **Size cap (256 KiB)**: above this threshold, falls back to byte comparison for performance (~0.3 s/MB in release for tokenization).
 - **Longest-run guard (4 KiB)**: if either string has a non-whitespace run > 4 KiB, falls back to byte comparison to avoid O(n²) BPE merge cost on minified JS / base64 blobs.
 - **Already-passthrough exempt**: if the parse tier is `"passthrough"`, compressed IS raw — skip the guard.
-- **The lines of skim count**: the exit hint (`compressed_hint_if_due`) and the notices of the build family are a part of the view, so they count on its side.
+- **The lines of skim count**: the exit hint (`compressed_hint_if_due`), the notices of the build family and each part of the `View` of a test runner are a part of the view, so they count on its side.
 - **JSON exempt**: callers that use `OutputFormat::Json` must not call this guard (JSON must never be rewritten to non-JSON). Use the `skip_net_savings_guard` field instead.
 
 ### Where the guard is applied
 - **`run_parsed_command_with_mode`** (non-build families): applied after serialization, before writing to stdout.
 - **`build::run_parsed_command`** (build family): applied in `build/mod.rs` to the notices and the body against the text of the command that the user typed. If skim added `--message-format=json`, `BuildParser::plain` (`cargo.rs::plain_output`) makes that text from the JSON. On `SavingsDecision::Passthrough`, `emit_raw_passthrough_split` writes that text, and the analytics tier is `"passthrough"`.
-- **`run_test_runner`** (test/shared.rs): applied to `test_result.to_string()` vs `raw_output`; if `Passthrough`, calls `emit_raw_passthrough`.
+- **`run_test_runner`** (test/shared.rs), pytest and go: `View::is_smaller_than` applies it to the notice, the summary and the failure context against the text of the tool. If the view is not smaller, only that text shows, without an added line end.
 
 ### `skip_net_savings_guard` opt-out
 Both `ParsedCommandConfig` and `ToolRunConfig` have a `skip_net_savings_guard: bool` field. Set it to `true` for commands whose compressed output is always an improvement and skipping the guard is justified (e.g. structured JSON output paths). It defaults to `false` — the guard is always active by default.
@@ -253,7 +253,7 @@ The other tiers never prove that a summary is complete. So a failed `make`, `gra
 
 **The rule of a linter** (`rule_tells_the_finding` in `cmd/lint/mod.rs`). For most linters the summary has the rule and the place, not the message. So `group_report` is complete only if each rule has a known form that tells the finding: a form for biome, eslint, oxlint, rubocop, ruff and swiftlint. golangci-lint and mypy (`SHOWS_MESSAGES`) show the message of each issue, so there an issue needs a file and a message that is not empty. A new linter starts with no known rule.
 
-**The two text forms of a linter** (`report_with_list`, `known_report`, `list_issues` in `cmd/lint/mod.rs`). eslint, mypy, golangci-lint, biome and oxlint have the summary by rule and a list by file. `run_linter_on` prints the shorter one, and the hint line counts for the form that needs it. The list needs no hint if the parser proves with `whole_list_if` that it has each fact that the plain text gives for each issue. A parse error of eslint or biome (`is_parse_error`) has no rule that tells the finding, so the report shows only as the list. `escape_text` makes control characters visible in both forms, because the JSON decoder brings them back. A fact about the run that is no finding goes into both forms with `LintResult::with_note` (`notes` in `--json`): the changed files of biome, the early stop of mypy. `LintResult::without_files` (`no_files` in `--json`) is for an oxlint run that checked no file: it is no clean run. The size table is in `tests/cli_plain_parity.rs`.
+**The two text forms of a linter** (`report_with_list`, `known_report`, `list_issues` in `cmd/lint/mod.rs`). eslint, mypy, golangci-lint, biome and oxlint have the summary by rule and a list by file. `run_linter_on` prints the shorter one, and the hint line counts for the form that needs it. The list needs no hint if the parser proves with `whole_list_if` that it has each fact that the plain text gives for each issue. A parse error of eslint or biome (`is_parse_error`) has no rule that tells the finding, so the report shows only as the list. `escape_text` makes control characters visible in both forms, because the JSON decoder brings them back. A fact about the run that is no finding goes into both forms with `LintResult::with_note` (`notes` in `--json`): the changed files of biome, the early stop of mypy. `LintResult::without_files` (`no_files` in `--json`) is for an oxlint or biome run that checked no file: it is no clean run. If biome fails and gives the reason on stderr (`REASON_ON_STDERR`), only that text shows, except with `--json`. Piped text has no exit code, so the text of `biome format --write` gets a summary only if biome printed no other line (`read_write_run` in `biome.rs`). The size table is in `tests/cli_plain_parity.rs`.
 
 The `compilation terminated.` check in make's Tier 2 is a literal `starts_with` check, not a regex — it is hardcoded alongside the three `LazyLock<Regex>` noise patterns.
 
@@ -486,7 +486,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 
 `try_parse_regex` (Tier 2) uses `parse_failure_details` to attach `detail` to each `TestEntry`. If block parsing yields no `detail` for any entry (e.g. very old toolchain format), a `failure_context_body` safety net attaches the raw failure section as `context` so the `panicked at` diagnostic is never dropped.
 
-## `failure_context_body` + `emit_failure_context` (shared.rs, #317)
+## `failure_context_body` + `View` (shared.rs, #317)
 
 `failure_context_body(raw_output: &str) -> Option<String>` (in `cmd/test/shared.rs`) extracts the failure-diagnostic section:
 
@@ -496,16 +496,31 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored
 - Section > 350 lines → `head(300)` + `elision_marker(shown, total, "lines")` + `last_n_lines(50)` (recap block)
 - Returns `None` when output is empty/whitespace
 
-`emit_failure_hint(exit_code: i32)` writes `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` to stderr. The handler calls it BEFORE the summary, so a harness that shows only the start of a large output still shows it. `emit_failure_context(raw_output: &str)` then calls `failure_context_body` and, if `Some`, prints `--- failure context ---` to stdout followed by the body. `run_test_runner` (vitest, jest, playwright, cypress, dotnet, swift) and pytest call both for a failed run with a summary. Two cases have no failure context:
+`View` is all that the reader gets of a run with a summary: a notice, the summary, and the failure context below the banner `--- failure context ---`. `run_test_runner` (vitest, jest, playwright, cypress, dotnet, swift), pytest and go use it.
+
+- **The notice** of a failed run is the hint `[skim] compressed output (exit N). SKIM_PASSTHROUGH=1 for full output.` The notice of a run that passed counts the hidden warnings (`hidden_warnings_notice`). pytest has no such line, because it forwards its stderr.
+- **`View::write`** writes the notice to stderr BEFORE the body, so a harness that shows only the start of a large output still shows it.
+- **`View::is_smaller_than`** compares the whole view with the text of the tool: the notice, the summary and the failure context count together. If the view is not smaller, only the text of the tool shows, one time, without a notice and without an added line end.
+
+Two cases have no failure context:
 
 - Skim serves the own text of the tool.
 - Skim added the JSON flag and `TestResult::replaces_reports` is true: the summary holds each text of the reports.
 
+The size comparison has these exceptions:
+
+- **Piped text** has no plain command. In `run_test_runner` only the summary counts there. go and pytest do not compare it.
+- **JSON that skim asked for** (jest, playwright, cypress) is not what the plain command prints. So its size does not count: a summary that KB-INV-10 allows always shows.
+- **pytest** compares only a failed run.
+- **go** compares a run that passed only if skim has its events (`-json`), and not if the summary counts a skipped test. Plain `go test` does not name that test.
+
 go builds its context from the output that belongs to no failed test (`unexplained`). Go gives a text to the test that printed last, so a panic can be a text of a passed test, and only a failed test explains its text. If a test has more than one result (`-count=2`), the event summary is not complete and the text of go shows.
+
+**The coverage of go (`coverage_lines` in `cmd/test/go.rs`).** For a run that passed, the summary gets one line for each package with a coverage (`TestResult::with_lines`): the package, a tab and the text of go. `RE_COVERAGE` knows the forms of go: the end of an `ok` line, the line of a package without tests, and a line with only the coverage. Without a package argument, go prints that last form before the `ok` line, which has the name of the package. The coverage lines count in the size comparison. For a package with a failed test, the failure context has no coverage line, because that line does not name the package.
 
 `context_shows_the_rest` is a proof for `complete_if`: the failure context shows each line that the parser does not know.
 
-The cargo `run_parsed_command_with_exit` path does NOT call `emit_failure_context` — the context is attached directly to `TestResult.context` and rendered inline.
+The cargo `run_parsed_command_with_exit` path does NOT use `View` — the context is attached directly to `TestResult.context` and rendered inline.
 
 ## JSON Reports of the Test Runners (`json_reports`, `result_of_reports`)
 
@@ -515,11 +530,19 @@ vitest, jest, playwright and cypress can print more than one JSON report, for ex
 - `complete`: the parser read all, and each counted failure has an entry (`has_each_failure`).
 - `replaces_reports`: `complete`, and each failure has a text. Playwright and Cypress clear it if a report holds a text that the summary does not show. For Playwright, a flaky test, a failed test without an error and printed text also make the summary not complete.
 
-**The report file of vitest (`cmd/test/report_file.rs`).** The JSON report of vitest has no difference of a `toEqual`, no error of a `beforeAll` in a `describe` and no error outside a test. vitest 5 also writes it to a file and prints only the path. So skim adds `--reporter=default --reporter=json --outputFile=<file>`, with the file in a private temporary folder (mode 0700). It reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds no flag if the user gives a reporter or an output file (`chooses_a_report`). The report gives the counts of a run that passed, and the net-savings guard compares them with the text of vitest. Its result is never complete, so a failed run shows the text of vitest, with no hint and no failure context. The line about the file of skim never shows. Do not use `--outputFile.json=<file>`: one path in `outputFile` of the config wins over it, and vitest 4 and 5 then write the JSON to that path, for example `junit.xml`. A config with `reporters: [['json', { outputFile }]]` wins over the plain flag too: skim gets no report, and the text of vitest shows.
+**The report file of vitest (`cmd/test/report_file.rs`).** The JSON report of vitest has no difference of a `toEqual`, no error of a `beforeAll` in a `describe` and no error outside a test. vitest 5 also writes it to a file and prints only the path. So skim adds `--reporter=<text reporter> --reporter=json --outputFile=<file>`, with the file in a private temporary folder (mode 0700). It reads the file after the run and removes the folder (`TestRunnerConfig::report_to_file`). It adds no flag if the user gives a reporter or an output file (`chooses_a_report`). The report gives the counts of a run that passed, and the net-savings guard compares them with the text of vitest. Its result is never complete, so a failed run shows the text of vitest, with no hint and no failure context. The line about the file of skim never shows. Do not use `--outputFile.json=<file>`: one path in `outputFile` of the config wins over it, and vitest 4 and 5 then write the JSON to that path, for example `junit.xml`. A config with `reporters: [['json', { outputFile }]]` wins over the plain flag too: skim gets no report, and the text of vitest shows.
+
+**The text reporter of vitest (`text_reporter` in `cmd/test/vitest_reporter.rs`).** If skim adds only the `json` reporter, vitest prints no text of its own. So skim also names the reporter that plain vitest chooses: `agent` in an AI agent, else `default`. `agent` prints the failed tests, each error and the totals, but not what a passed test printed. Skim uses `agent` only if all these conditions are true:
+
+- `in_agent`: the environment shows an agent. `AGENT_VARIABLES` and this function are the rule of `std-env` 4.3, the library that vitest 4.1 and 5 use. Keep them equal to that rule.
+- `has_agent_reporter`: the version is 4.1 to 5.x and no prerelease. An older vitest stops with an error if it gets `agent`. `installed_version` reads the `package.json` of the copy that starts (`node_package_file` in `runner.rs`), and starts no process. An unknown version gives `default`.
+- `config_can_choose` is false: the arguments have no `--root`, `-r`, `--config` or `-c`, and the config file has no text `reporters` or `mergeConfig`. An unreadable config gives `default`. A config that imports its reporters without one of these words still gets `agent`.
+
+A test of this rule must set or remove the variables of an agent, because the test can run in an agent.
 
 The exit code comes from `ExitSource::code` (KB-INV-12). If a runner passes and skim cannot read its report, skim prints the text and exits 0. For a failed child, `raw_output` is stdout only (`text_to_parse`), and its stderr follows on stderr.
 
-The net-savings guard (see above) is also applied in `run_test_runner` before writing to stdout, using the same `savings_decision(raw_output, test_result.to_string())` call pattern as the build and execution paths.
+The net-savings guard (see above) is also applied in `run_test_runner` before writing to stdout, through `View::is_smaller_than` (see "`failure_context_body` + `View`").
 
 ## Loud Elision Markers (`output::elision_marker`, #317)
 
@@ -535,14 +558,14 @@ pub(crate) fn elision_marker_unbounded(shown_desc: &str, unit: &str) -> String
 // → "[skim] {unit} elided beyond {shown_desc} — SKIM_PASSTHROUGH=1 for full output"
 
 // Canonical compressed-output hint for stderr after a non-zero expected-failure exit (#317).
-// Written BEFORE the body (`emit_compressed_hint`, `emit_failure_hint`).
+// Written BEFORE the body (`emit_compressed_hint`, `View::write`).
 pub(crate) fn compressed_output_hint(code: i32) -> String
 // → "[skim] compressed output (exit {code}). SKIM_PASSTHROUGH=1 for full output."
 ```
 
 Always use these functions — never construct elision notices inline. `elision_marker` returns `None` when nothing is omitted, so callers can do `if let Some(m) = elision_marker(...) { ... }` cleanly.
 
-**`compressed_output_hint`** is the single source of truth for the compressed-output hint string. It is used by both `cmd/execution.rs` (`emit_compressed_hint`, the notice matrix) and `cmd/test/shared.rs` (`emit_failure_hint`) to keep the hint byte-identical across both paths.
+**`compressed_output_hint`** is the single source of truth for the compressed-output hint string. It is used by both `cmd/execution.rs` (`compressed_hint_if_due`, the notice matrix) and the test runners that build a `View` (`cmd/test/shared.rs`, `pytest.rs`, `go.rs`) to keep the hint byte-identical across both paths.
 
 **Preferred `unit` strings for `elision_marker`** — use these consistently across call sites to prevent string drift:
 
@@ -629,7 +652,7 @@ PR #340 fixed a class of silent false-negatives in the command-rewrite hook. Six
 
 ### Fix A — Flag-Drop Root Cause + Recurrence Guard
 
-Rules that baked a required flag into `prefix` but not `rewrite_to` silently dropped it. Example: `grep -rn` → `skim grep` lost `-rn` → non-recursive → "Is a directory" → false-negative. Similarly, `ruff format --check` dropped both `format` and `--check`, silently turning a dry-run into a destructive file rewrite.
+Rules that baked a required flag into `prefix` but not `rewrite_to` silently dropped it. Example: `ruff format --check` → `skim ruff` lost both `format` and `--check`, silently turning a dry-run into a destructive file rewrite.
 
 **Correction**: All flags in `prefix[1..]` must appear in `rewrite_to`, unless the rule is on the `WRAPPER_REINJECTS` allowlist (each entry citing the compensating wrapper function).
 
@@ -642,8 +665,6 @@ The before-run hook also leaves all `cargo fmt` commands as typed.
 **`WRAPPER_REINJECTS` allowlist** — only the `python -m` rows, which give an after-run view. Each other rule keeps its flags in `rewrite_to`, because a formatter handler adds no mode flag.
 
 **Affected rules corrected**:
-- `grep -rn` → `rewrite_to: ["skim", "grep", "-rn"]`
-- `grep -r` → `rewrite_to: ["skim", "grep", "-r"]`
 - `ls -la` → `rewrite_to: ["skim", "ls", "-la"]`
 - `ls -R` → `rewrite_to: ["skim", "ls", "-R"]`
 - `gofmt -d` → `rewrite_to: ["skim", "gofmt", "-d"]`
@@ -670,11 +691,20 @@ Fix D corrects stderr-error forwarding for grep/rg exit ≥ 2 (already provided 
 
 ### Fix E — Pipe-Source Passthrough (global pipe short-circuit)
 
-Commands appearing as the _source_ side of a pipe (`ls | head`, `git diff | head`, `rg pat | head`) are NEVER rewritten, with **one exception**: a bare `<cmd> | cat` (exactly two segments, no redirects on the source, consumer is the literal token `cat` with no arguments). This is enforced GLOBALLY in `compound.rs`: `try_rewrite_compound` checks `has_pipe_operator(segments) && !is_bare_cat_pipeline(segments)` and returns `None` when that holds, so every OTHER pipe shape passes through untouched. No per-rule field controls this. `| cat > f`, `| cat | tee f`, and `| cat -n` are not bare and still refuse — `is_bare_cat_pipeline` re-checks `command_needs_exact_bytes` on the rejoined text before conceding the exception. Full mechanism and rationale: `hook-binary-pinning` feature knowledge, "The `| cat` Pipeline Exception."
+Commands appearing as the _source_ side of a pipe (`ls | head`, `git diff | head`, `wc -l f | head`) are NEVER rewritten, with **one exception**: a bare `<cmd> | cat` (exactly two segments, no redirects on the source, consumer is the literal token `cat` with no arguments). This is enforced GLOBALLY in `compound.rs`: `try_rewrite_compound` checks `has_pipe_operator(segments) && !is_bare_cat_pipeline(segments)` and returns `None` when that holds, so every OTHER pipe shape passes through untouched. No per-rule field controls this. `| cat > f`, `| cat | tee f`, and `| cat -n` are not bare and still refuse — `is_bare_cat_pipeline` re-checks `command_needs_exact_bytes` on the rejoined text before conceding the exception. Full mechanism and rationale: `hook-binary-pinning` feature knowledge, "The `| cat` Pipeline Exception."
 
 ### Fix F — (Shared handler correctness for additional tools)
 
 Additional lint handler fixes (gofmt, prettier, rustfmt) that affect both the hook/rewrite surface and the PATH-wrapper surface.
+
+### `grep` and `rg` Have No Rewrite Rule
+
+The hook and `skim rewrite` leave each `grep` and `rg` command as typed, also as a segment of a compound command and in front of `| cat`. There are two reasons:
+
+- Claude Code reads exit code 1 of a typed `grep` or `rg` as "no match", but it marks `skim grep` with exit code 1 as an error.
+- `skim grep` and `skim rg` forward the bytes of the tool unchanged, so a rewrite saves nothing.
+
+`grep_and_rg_have_no_rule` in `rules.rs` pins this. `skim grep`, `skim rg` and the PATH wrappers exist. On the wrapper surface, `skip_flags_for_tool` reads the flags that belong to a tool from its rewrite rules. So a wrapped tool without a rule needs a row in `SKIP_FLAGS_WITHOUT_RULE` (`cmd/rewrite/mod.rs`). Without the row, skim takes `rg --json` as its own flag. `PATH_COMMANDS` (`cmd/hooks/path_rules.rs`) has no search commands, because the host checks a typed command itself.
 
 ## Global PATH-Resolvability Bail (`try_rewrite` Step 2b)
 
@@ -686,7 +716,7 @@ A fourth rewrite-engine-only bail, added independently of PR #340's Fix A–F (l
 1. `main()` calls `strip_skim_wrappers_from_path()` before anything else, so the probe sees `PATH` with `~/.skim/bin` already removed — correct for the eventual spawn, but not the `PATH` the user's shell used to resolve `program` in the first place.
 2. A shell function, alias, or builtin is invisible to any `PATH` probe by construction — the exact `rg` case above.
 
-**Resolution rules** (`resolves_in`, unit-testable against a synthetic `PATH`): a `program` containing `/` is stat'd directly as an explicit path (mirrors `CommandRunner::run_with_env_node_fallback`'s "the caller has a specific binary in mind" rule); an **absent** `PATH` variable reads as unresolvable (declining is the safe default when reachability can't be verified); an **empty** `PATH` element means the current directory, per POSIX/`execvp`. Windows `\`-separated absolute paths are not recognized as explicit paths (only `/` is checked) and fall through to the `PATH` search.
+**Resolution rules** (`resolves_in`, unit-testable against a synthetic `PATH`): a `program` containing `/` is stat'd directly as an explicit path (mirrors `CommandRunner::run_with_node_fallback`'s "the caller has a specific binary in mind" rule); an **absent** `PATH` variable reads as unresolvable (declining is the safe default when reachability can't be verified); an **empty** `PATH` element means the current directory, per POSIX/`execvp`. Windows `\`-separated absolute paths are not recognized as explicit paths (only `/` is checked) and fall through to the `PATH` search.
 
 **Global in effect, not per-rule** — for two independent reasons. The predicate is program-agnostic: it asks nothing about which rule would fire, only whether the token the shell would have executed is spawnable. And `RewriteRule` structurally cannot express it: every one of its fields is a compile-time constant (`&'static [&'static str]`, `bool`, or a `Copy` enum), so no rule can carry a runtime probe.
 
@@ -712,7 +742,7 @@ A fourth rewrite-engine-only bail, added independently of PR #340's Fix A–F (l
 
 **Interaction with `WRAPPER_REINJECTS`**: the `["prettier", "--check"]`, `["npx", "prettier", "--check"]`, `["rustfmt", "--check"]`, `["cargo", "fmt", "--check"]`, and `["cargo", "fmt", "--", "--check"]` entries appear in BOTH `ACK_PREFIX_PATTERNS` and `WRAPPER_REINJECTS`. The ACK list covers the classification path (the `skim rewrite` CLI and discover/classify), not the hook; `WRAPPER_REINJECTS` covers their corresponding rewrite rules in the rule table. These two allowlists are independent.
 
-**Discover labels and statuses.** A label identifies a program or a two-word prefix from the rewrite table. Other labels include `(compound)`, `(script)`, and `(other)`. The report does not print command text. A logged `skim` command gets `served by skim` before the raw head check. A served row uses a known skim subcommand or a rewrite rule program, with a second word only for a rewrite rule prefix. If a file-read origin tag is present, only `cat`, `head`, and `tail` give a name. Unknown names give `(other)`. For other commands with one segment and one recognized head, `RAW_BY_DESIGN_TOOLS` gives `raw by design` for `df`, `du`, `find`, `grep`, `ls`, `ps`, `rg`, and `wc`. The remaining statuses come from `classify_command`: `rewritable`, `already compact`, `raw by design` (`cat` of a code file), or `unhandled`. Except for `raw by design`, status can depend on `PATH` and the working folder of the run.
+**Discover labels and statuses.** A label identifies a program or a two-word prefix from the rewrite table. Other labels include `(compound)`, `(script)`, and `(other)`. The report does not print command text. A logged `skim` command gets `served by skim` before the raw head check. A served row uses a known skim subcommand or a rewrite rule program, with a second word only for a rewrite rule prefix. If a file-read origin tag is present, only `cat`, `head`, and `tail` give a name. Unknown names give `(other)`. For other commands with one segment and one recognized head, `RAW_BY_DESIGN_TOOLS` gives `raw by design` for `df`, `du`, `find`, `grep`, `ls`, `ps`, `rg`, and `wc`. The remaining statuses come from `classify_command`: `rewritable`, `already compact`, `raw by design` (`is_raw_by_design`: `cat` of a code file, `grep` and `rg`), or `unhandled`. A search in a compound command does not hide the other segments: `cargo test && grep x a` is `rewritable`. Except for `raw by design`, status can depend on `PATH` and the working folder of the run.
 
 ## `BuildResult` — Output Type
 
@@ -858,7 +888,7 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 
 - **`offset_in` uses pointer arithmetic to slice from the marker line**: `part.as_ptr() as usize - text.as_ptr() as usize`. This is valid because `failure_section` passes a `lines()` element that borrows from the same text. Do not replicate this pattern without confirming the lifetime guarantee.
 
-- **`emit_failure_hint` writes to stderr, `emit_failure_context` to stdout**: the `[skim] compressed output` hint goes to stderr first; the `--- failure context ---` banner and body, if due, go to stdout after the summary. The stderr of the failed child comes last, on stderr.
+- **`View::write` uses both streams**: the `[skim] compressed output` hint, or the line about hidden warnings of a run that passed, goes to stderr first; the `--- failure context ---` banner and body, if due, go to stdout after the summary. The stderr of the failed child comes last, on stderr.
 
 - **A parser verdict never changes the exit code of a child**: in `run_parsed_command_with_exit` the `bool` of the closure sets the exit code only for `ExitSource::Stdin`. A child that exits 0 with failure words in its text gives exit 0.
 
@@ -905,7 +935,8 @@ Do not redeclare local versions — use the canonical source to prevent drift.
 - `crates/rskim/src/cmd/rewrite/engine.rs` — `try_rewrite` (Step 2b: `target_program_is_unresolvable` / `target_program_resolves` — global PATH-resolvability bail, `#[cfg(test)]`-overridable via `RESOLVER_OVERRIDE`), `try_custom_handlers`, `strip_env_vars`, `strip_cargo_toolchain`, `split_at_separator`; `npx_tool` on the rewrite result and `--via-npx` insertion for the `NPX_LOCAL_BIN_RULES` rules
 - `crates/rskim/src/cmd/rewrite/hook.rs` — `run_hook_mode`, `parse_agent_flag`, `audit_hook`; `inject_session_id_into_parts` removed (#350); session attribution via `write_session_id` sidecar only; `hook_cwd`, `local_bin_probe` and `hook_rewrite` (the npx probe, applied to the rewrite before the auto-mode withhold arm in the response `match`)
 - `crates/rskim/src/cmd/test/cargo.rs` — `run(args, is_nextest, show_stats, rec)` for `skim cargo test` and `skim cargo nextest run`; `build_cargo_args(args, is_nextest)` and `cargo_expected_exit_codes(is_nextest)` as pure extracted helpers (#367); `parse_failure_details` state machine for stable-toolchain `---- name stdout/stderr ----` blocks (#317)
-- `crates/rskim/src/cmd/test/shared.rs` — `run_test_runner`, `scrape_failures`, `failure_context_body`, `emit_failure_context` (#317), `emit_failure_hint`, `context_shows_the_rest`, `json_reports`, `result_of_reports`, `piped_text_failed`, `text_to_parse`, `try_read_stdin`, `TestKind`, `ArgPreparation`, `TestRunnerConfig`; net-savings guard applied in `run_test_runner` (#350)
+- `crates/rskim/src/cmd/test/shared.rs` — `run_test_runner`, `scrape_failures`, `failure_context_body` (#317), `View`, `context_shows_the_rest`, `json_reports`, `result_of_reports`, `piped_text_failed`, `text_to_parse`, `try_read_stdin`, `run_passthrough`, `TestKind`, `ArgPreparation`, `TestRunnerConfig`; net-savings guard applied in `run_test_runner` (#350)
+- `crates/rskim/src/cmd/test/vitest_reporter.rs` — `text_reporter` (the reporter that plain vitest chooses), `AGENT_VARIABLES`
 - `crates/rskim/tests/fixtures/cmd/build/` — fixture files: `cargo_build_fail.json`, `cargo_build_ok.json`, `clippy_fail.json`, `clippy_warnings.json`, `make_errors.txt`, `make_nothing.txt`, `make_recursive.txt`, `make_success.txt`, `make_warnings_only.txt`, `tsc_errors.txt`
 - `crates/rskim/tests/fixtures/cmd/test/` — fixture files: `cargo_pass.json`, `cargo_fail.json`, `cargo_panic_char_boundary.txt` (regression for Addendum 2 char-boundary panic)
 
