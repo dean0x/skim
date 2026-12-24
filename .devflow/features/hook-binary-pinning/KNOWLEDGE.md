@@ -304,7 +304,7 @@ A rebuild at a new commit makes the commit pin stale at once. `--dev` waives the
 
 `hook_status_line()` control flow by integrity state:
 - `Tampered` → drift (`✗`), early-returns (suppresses drift at hook-exec time for ClaudeCode)
-  A damaged record is also `Tampered`, never `NoManifest`: `init` writes the script and the record again, and uninstall needs `--force`.
+  A damaged record is also `Tampered`, never `NoManifest`. This includes a link to an absent file. For each of them, `init` writes the script and the record again, and uninstall needs `--force`.
 - `Unreadable` → drift (`✗`), early-returns (does NOT suppress drift detection — maps to `false` in `check_hook_integrity`, so drift still runs)
 - `NoManifest` → advisory note appended, **falls through** to pin/currency checks (pre-manifest hooks still report stale)
 - `Verified` → falls through to pin/currency checks

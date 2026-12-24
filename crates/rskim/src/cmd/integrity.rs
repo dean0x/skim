@@ -111,12 +111,15 @@ pub(crate) fn write_hash_manifest(
 
 /// The hash in the record of an agent, or `None` when there is no record.
 ///
-/// A record that skim cannot read or parse is an error. It is not "no record",
-/// because skim would then accept each script text.
+/// A record that skim cannot read or parse is an error, also a link to an absent
+/// file. It is not "no record", because skim would then accept each script text.
 fn read_hash_manifest(config_dir: &Path, agent_cli_name: &str) -> anyhow::Result<Option<String>> {
-    let content = match std::fs::read_to_string(manifest_path(config_dir, agent_cli_name)) {
+    let path = manifest_path(config_dir, agent_cli_name);
+    let content = match std::fs::read_to_string(&path) {
         Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+            return Ok(None);
+        }
         Err(error) => return Err(error.into()),
     };
     let hash = content
@@ -193,13 +196,13 @@ pub(crate) fn verify_script_integrity(
     }
 }
 
-/// Delete hash manifest for an agent. No-op if the file does not exist.
+/// Delete hash manifest for an agent. A link goes, not its target. No-op if
+/// nothing is at the path.
 pub(crate) fn remove_hash_manifest(config_dir: &Path, agent_cli_name: &str) -> anyhow::Result<()> {
-    let path = manifest_path(config_dir, agent_cli_name);
-    if path.exists() {
-        std::fs::remove_file(&path)?;
+    match std::fs::remove_file(manifest_path(config_dir, agent_cli_name)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Write hash manifest for an awareness file.

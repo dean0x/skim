@@ -250,24 +250,64 @@ fn test_uninstall_clean_script_proceeds() {
 // Install again: a damaged record, a linked script
 // ============================================================================
 
+/// Put a damaged record at `record`: a text without a hash, or a link to an
+/// absent file.
+fn damage_record(record: &std::path::Path, as_link: bool) {
+    fs::remove_file(record).unwrap();
+    if as_link {
+        std::os::unix::fs::symlink(record.with_file_name("absent"), record).unwrap();
+    } else {
+        fs::write(record, "incomplete").unwrap();
+    }
+}
+
 #[test]
 fn init_replaces_a_changed_script_if_the_record_is_damaged() {
+    for as_link in [false, true] {
+        let home = TempDir::new().unwrap();
+        let home = home.path();
+        let config = claude_config_dir(home);
+        skim_init_cmd(home).args(["--yes"]).assert().success();
+
+        let script = config.join("hooks/skim-rewrite.sh");
+        let record = config.join("hooks/skim-claude-code.sha256");
+        let (good_script, good_record) = (fs::read(&script).unwrap(), fs::read(&record).unwrap());
+        let changed = [good_script.as_slice(), b"echo changed\n"].concat();
+        fs::write(&script, changed).unwrap();
+        damage_record(&record, as_link);
+
+        skim_init_cmd(home).args(["--yes"]).assert().success();
+
+        assert!(fs::read(&script).unwrap() == good_script, "link={as_link}");
+        assert!(fs::read(&record).unwrap() == good_record, "link={as_link}");
+        assert!(!record.is_symlink());
+    }
+}
+
+#[test]
+fn uninstall_needs_force_if_the_record_is_a_link_to_an_absent_file() {
     let home = TempDir::new().unwrap();
     let home = home.path();
     let config = claude_config_dir(home);
     skim_init_cmd(home).args(["--yes"]).assert().success();
-
     let script = config.join("hooks/skim-rewrite.sh");
     let record = config.join("hooks/skim-claude-code.sha256");
-    let (good_script, good_record) = (fs::read(&script).unwrap(), fs::read(&record).unwrap());
-    let changed = [good_script.as_slice(), b"echo changed\n"].concat();
-    fs::write(&script, changed).unwrap();
-    fs::write(&record, "incomplete").unwrap();
+    damage_record(&record, true);
 
-    skim_init_cmd(home).args(["--yes"]).assert().success();
+    skim_init_cmd(home)
+        .args(["--uninstall", "--yes"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--force"));
+    assert!(script.exists());
+    assert!(record.is_symlink());
 
-    assert_eq!(fs::read(&script).unwrap(), good_script);
-    assert_eq!(fs::read(&record).unwrap(), good_record);
+    skim_init_cmd(home)
+        .args(["--uninstall", "--yes", "--force"])
+        .assert()
+        .success();
+    assert!(!script.exists());
+    assert!(!record.is_symlink());
 }
 
 #[test]
