@@ -1,0 +1,87 @@
+# TEMPORARY: measurement only. Removed before the pull request.
+name: nextest experiment
+on:
+  push:
+    branches: [ ci/nextest ]
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  one-job:
+    name: one job (debug=${{ matrix.debug }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debug: [ 'full', 'line-tables-only' ]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.debug }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: exp-${{ matrix.debug }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+      - name: Compile
+        run: cargo nextest run --all-features --no-run
+      - name: Run
+        run: cargo nextest run --all-features --no-fail-fast
+      - name: Doc all-features
+        if: '!cancelled()'
+        run: cargo test --doc --all-features
+      - name: Doc default
+        if: '!cancelled()'
+        run: cargo test --doc
+  archive:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: exp-line-tables-only
+          save-if: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+      - name: Archive
+        run: |
+          cargo nextest archive --all-features --archive-file nextest.tar.zst
+          ls -l nextest.tar.zst
+      - uses: actions/upload-artifact@v5
+        with:
+          name: nextest-archive
+          path: nextest.tar.zst
+          retention-days: 1
+          compression-level: 0
+  part:
+    name: part ${{ matrix.part }}
+    needs: archive
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ 1, 2, 3 ]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+      - uses: actions/download-artifact@v5
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+      - name: Run
+        run: >-
+          cargo nextest run --archive-file "$RUNNER_TEMP/nextest.tar.zst"
+          --extract-to "$GITHUB_WORKSPACE" --extract-overwrite
+          --no-fail-fast --partition slice:${{ matrix.part }}/3
