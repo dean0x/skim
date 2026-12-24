@@ -356,6 +356,82 @@ pub fn make_stub_bytes(dir: &std::path::Path, name: &str, stdout: &[u8], stderr:
     write_stub_script(dir, name, &script);
 }
 
+/// The start of a fake `vitest`: it reads the flags as vitest 4 and 5 do.
+///
+/// `$text` is set if vitest prints its normal text: with the default reporter, or
+/// without a reporter. `$file` is the place of the JSON report. Without
+/// `--outputFile`, that is a file in the project, as in vitest 5. It is empty if
+/// there is no JSON reporter.
+#[cfg(unix)]
+pub const VITEST_FLAGS: &str = "#!/bin/sh
+text=
+json=
+file=\"$PWD/.vitest/json/output.json\"
+for arg in \"$@\"; do
+  case \"$arg\" in
+    --reporter=default) text=1;;
+    --reporter=json) json=1;;
+    --outputFile=*) file=\"${arg#--outputFile=}\";;
+  esac
+done
+if [ -n \"$json\" ]; then mkdir -p \"${file%/*}\"; else text=1; file=; fi
+";
+
+/// The last steps of a fake `vitest`: write `fake.json` of `dir` to the report file
+/// and name that file.
+#[cfg(unix)]
+pub fn vitest_report_steps(dir: &std::path::Path) -> String {
+    format!(
+        "if [ -n \"$file\" ]; then\n  cp '{}/fake.json' \"$file\"\n  \
+         echo \"JSON report written to $file\"\nfi\n",
+        dir.display()
+    )
+}
+
+/// The script of a fake `vitest`. It prints `fake.out` and `fake.err` of `dir` as its
+/// normal text, writes `fake.json` as its report, and ends with `end`.
+#[cfg(unix)]
+pub fn vitest_script(dir: &std::path::Path, end: &str) -> String {
+    format!(
+        "{VITEST_FLAGS}if [ -n \"$text\" ]; then cat '{dir}/fake.out'; cat '{dir}/fake.err' >&2; fi\n\
+         {report}{end}\n",
+        dir = dir.display(),
+        report = vitest_report_steps(dir),
+    )
+}
+
+/// Create a fake `vitest` in `dir` that exits with `code`.
+#[cfg(unix)]
+pub fn make_vitest_stub(
+    dir: &std::path::Path,
+    stdout: &str,
+    stderr: &str,
+    report: &str,
+    code: i32,
+) {
+    for (name, text) in [
+        ("fake.out", stdout),
+        ("fake.err", stderr),
+        ("fake.json", report),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    write_stub_script(dir, "vitest", &vitest_script(dir, &format!("exit {code}")));
+}
+
+/// A recorded run of vitest 4.1.12 (`coverage_limit`: 5.1.2) with the default and the
+/// JSON reporter, as (stdout, stderr, report). The line about the report file is not
+/// in the stdout, because skim never shows it.
+pub fn vitest_run(case: &str) -> (String, String, String) {
+    let base =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cmd/test/vitest_run");
+    let read = |kind: &str| {
+        let path = base.join(format!("{case}.{kind}"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    (read("out"), read("err"), read("json"))
+}
+
 /// PATH with `dir` prepended so skim's spawned child resolves to the stub.
 ///
 /// Unix-only: uses `:` as the PATH separator.

@@ -1,0 +1,15 @@
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  t/hook.test.js > users
+Error: database is down
+ ❯ t/hook.test.js:3:27
+      1| import { describe, it, expect, beforeAll } from "vitest";
+      2| describe("users", () => {
+      3|   beforeAll(() => { throw new Error("database is down"); });
+       |                           ^
+      4|   it("lists", () => {});
+      5| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

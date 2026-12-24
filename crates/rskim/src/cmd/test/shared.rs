@@ -88,13 +88,14 @@ pub(super) struct TestRunnerConfig<'a> {
 ///    the raw output.
 /// 3. Spawn — otherwise, spawn the process via `spawn_runner`. With
 ///    `report_to_file`, read the report from its file.
-/// 4. Parse — call `parse_fn` on the raw output string.
+/// 4. Parse — use the result of the report file, else call `parse_fn` on the raw
+///    output string.
 /// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
 ///    call [`emit_failure_context`] when failures are present, except for JSON
 ///    that only skim asked for and that the summary replaces. A report in a file
-///    never shows: the stdout of the tool follows its summary. The stderr of a
-///    failed process goes to stderr, after the body. For a process that passed,
-///    one line before the summary counts the warnings of its stderr.
+///    never shows, and no line about that file. The stderr of a failed process
+///    goes to stderr, after the body. For a process that passed, one line before
+///    the summary counts the warnings of its stderr.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -143,7 +144,6 @@ where
     // Prefer stdin if piped; otherwise spawn the process.
     let mut skim_added_a_flag = false;
     let mut report = None;
-    let mut report_written = false;
     let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
         (text, String::new(), ExitSource::Stdin)
     } else {
@@ -156,24 +156,19 @@ where
             let read = file.take(&output.stdout);
             output.stdout = read.stdout;
             report = read.report;
-            report_written = read.written;
         }
         let source = ExitSource::Process(output.exit_code);
         (text_to_parse(&output), output.stderr, source)
     };
     emit_signal_notice_if_due(true, config.program, exit_source);
 
-    let (report, parsed) = match report {
-        // The whole stdout follows the summary of a report in a file.
-        Some((text, summary)) => (Some(text), ParseResult::Full(summary.complete_if(true))),
+    let parsed = match report {
+        Some(summary) => ParseResult::Full(summary),
         // A short text is in the failure context as a whole.
-        None => {
-            let parsed = parse_fn(&raw_output).map(|summary| {
-                let proof = summary.is_complete() || context_shows_the_rest(&raw_output, |_| false);
-                summary.complete_if(proof)
-            });
-            (None, parsed)
-        }
+        None => parse_fn(&raw_output).map(|summary| {
+            let proof = summary.is_complete() || context_shows_the_rest(&raw_output, |_| false);
+            summary.complete_if(proof)
+        }),
     };
     let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
     let code = exit_source.code(failed);
@@ -200,13 +195,8 @@ where
             // Preserve emit_failure_context — it writes to stdout AFTER the
             // main result, and reads from raw_output (not the compressed string),
             // so it is unaffected by whether we emit compressed or raw here.
-            // A result from a report file always stays: raw_output does not have it.
             let compressed_str = test_result.to_string();
-            let decision = if report.is_some() {
-                crate::cmd::execution::SavingsDecision::Keep
-            } else {
-                crate::cmd::execution::savings_decision(&raw_output, &compressed_str)
-            };
+            let decision = crate::cmd::execution::savings_decision(&raw_output, &compressed_str);
             match decision {
                 crate::cmd::execution::SavingsDecision::Keep => {
                     if !failed {
@@ -236,22 +226,15 @@ where
 
             // The user did not ask for the JSON, and the summary has its failures.
             let only_json = skim_added_a_flag && test_result.replaces_reports;
-            let status = if failed && report.is_some() {
-                write_failure_context(raw_output.trim_end())?
-            } else if failed && !only_json {
-                emit_failure_context(&raw_output)?
-            } else {
-                crate::cmd::execution::StdoutStatus::Written
-            };
-            if status == crate::cmd::execution::StdoutStatus::PipeClosed {
+            if failed
+                && !only_json
+                && emit_failure_context(&raw_output)?
+                    == crate::cmd::execution::StdoutStatus::PipeClosed
+            {
                 return Ok(crate::cmd::execution::pipe_closed_exit());
             }
         }
         ParseResult::Passthrough(raw) => {
-            // The tool wrote a report, and this text does not have it.
-            if report.is_some() || report_written {
-                emit_failure_hint(code.into());
-            }
             if !raw.is_empty()
                 && crate::cmd::execution::write_line_to_stdout(raw)?
                     == crate::cmd::execution::StdoutStatus::PipeClosed
@@ -279,11 +262,6 @@ where
         return Ok(crate::cmd::execution::pipe_closed_exit());
     }
 
-    // The summary replaces the report and the text. The own text replaces nothing.
-    let raw_output = match report {
-        Some(report) if !result.is_passthrough() => format!("{report}\n{raw_output}"),
-        _ => raw_output,
-    };
     if show_stats {
         let (orig, comp) = crate::tokens::count_token_pair(&raw_output, result.content());
         crate::process::report_token_stats(orig, comp, "");
@@ -702,7 +680,7 @@ pub(super) fn context_shows_the_rest(
     })
 }
 
-/// Write the hint that the output is not the full output to stderr.
+/// Write the compressed-output hint of a failed test run to stderr.
 ///
 /// Call it BEFORE the summary and the failure context: an agent harness can
 /// join stdout and stderr in write order and show only the start of a large
@@ -731,21 +709,16 @@ pub(super) fn emit_failure_hint(exit_code: i32) {
 pub(super) fn emit_failure_context(
     raw_output: &str,
 ) -> anyhow::Result<crate::cmd::execution::StdoutStatus> {
-    write_failure_context(&failure_context_body(raw_output).unwrap_or_default())
-}
-
-/// Write `body` below the line that starts the failure context. A blank body
-/// writes nothing.
-fn write_failure_context(body: &str) -> anyhow::Result<crate::cmd::execution::StdoutStatus> {
-    // Tool output (a slice of the runner's own bytes), so it takes the
-    // panic-free sink: `println!` here exits 101 when the reader is gone.
-    if !body.trim().is_empty()
-        && (crate::cmd::execution::write_line_to_stdout("\n--- failure context ---")?
+    if let Some(body) = failure_context_body(raw_output) {
+        // Tool output (a slice of the runner's own bytes), so it takes the
+        // panic-free sink: `println!` here exits 101 when the reader is gone.
+        if crate::cmd::execution::write_line_to_stdout("\n--- failure context ---")?
             == crate::cmd::execution::StdoutStatus::PipeClosed
-            || crate::cmd::execution::write_line_to_stdout(body)?
-                == crate::cmd::execution::StdoutStatus::PipeClosed)
-    {
-        return Ok(crate::cmd::execution::StdoutStatus::PipeClosed);
+            || crate::cmd::execution::write_line_to_stdout(&body)?
+                == crate::cmd::execution::StdoutStatus::PipeClosed
+        {
+            return Ok(crate::cmd::execution::StdoutStatus::PipeClosed);
+        }
     }
     Ok(crate::cmd::execution::StdoutStatus::Written)
 }

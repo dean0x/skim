@@ -427,7 +427,7 @@ fn vitest_failure_hint_comes_before_the_summary() {
 #[cfg(unix)]
 #[test]
 fn the_line_about_hidden_warnings_of_a_test_run_comes_before_the_summary() {
-    let vitest = r#"{"numPassedTests":2,"numFailedTests":0,"numPendingTests":0,"testResults":[]}"#;
+    let (vitest, _, report) = common::vitest_run("pass");
     let go: String = (0..9)
         .map(|i| {
             format!(
@@ -440,10 +440,15 @@ fn the_line_about_hidden_warnings_of_a_test_run_comes_before_the_summary() {
     let dir = TempDir::new().unwrap();
     let path = common::stub_path(dir.path());
     for (args, stdout, view) in [
-        (["vitest", "run"], vitest, "pass: 2 fail: 0"),
+        (["vitest", "run"], &vitest, "pass: 1 fail: 0"),
         (["go", "test"], &go, "pass: 9 fail: 0"),
     ] {
-        common::make_stub(dir.path(), args[0], stdout, "tool: warning: old\n", 0);
+        let warning = "tool: warning: old\n";
+        if args[0] == "vitest" {
+            common::make_vitest_stub(dir.path(), stdout, warning, &report, 0);
+        } else {
+            common::make_stub(dir.path(), args[0], stdout, warning, 0);
+        }
         let runs = run_both_ways(
             dir.path(),
             Call {

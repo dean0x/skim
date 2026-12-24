@@ -1,0 +1,28 @@
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  t/diff.test.js > maps a user
+AssertionError: expected { id: 1, name: 'a', …(3) } to deeply equal { id: 1, name: 'a', …(3) }
+
+- Expected
++ Received
+
+@@ -5,7 +5,7 @@
+      "zip": "z",
+    },
+    "id": 1,
+    "mail": "a@b.c",
+    "name": "a",
+-   "role": "guest",
++   "role": "admin",
+  }
+
+ ❯ t/diff.test.js:3:49
+      1| import { it, expect } from "vitest";
+      2| const user = (role) => ({ id: 1, name: "a", mail: "a@b.c", address: { …
+      3| it("maps a user", () => { expect(user("admin")).toEqual(user("guest"))…
+       |                                                 ^
+      4|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

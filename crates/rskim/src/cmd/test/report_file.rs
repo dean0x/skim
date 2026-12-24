@@ -1,9 +1,11 @@
 //! The JSON report that a test runner writes to a file for skim.
 //!
-//! vitest 5 writes its report to a file in the project and prints only the path.
-//! So skim gives it a path in a private folder, reads the report there and removes
-//! the folder. If skim itself is killed, the folder stays in the temporary folder
-//! of the system.
+//! The report gives the counts of a run that passed. The tool also prints its normal
+//! text, and that text is the answer for a failed run.
+//!
+//! vitest 5 writes the report to the project if it gets no path. So skim gives it a
+//! path in a private folder, reads the report there and removes the folder. If skim
+//! itself is killed, the folder stays in the temporary folder of the system.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -17,9 +19,11 @@ use crate::runner::MAX_OUTPUT_BYTES;
 /// How a tool writes its JSON report to a file, and how skim reads that report.
 #[derive(Clone, Copy)]
 pub(super) struct ReportToFile {
-    /// The arguments that make the tool write the report to this path.
+    /// The arguments that make the tool print its normal text and write the report to
+    /// this path.
     pub flags: fn(&str) -> Vec<String>,
-    /// The result of the report, or `None` if the text is no report.
+    /// The result of the report, or `None` if the text is no report. It is complete only
+    /// if the report has each cause that the text of the tool has.
     pub parse: fn(&str) -> Option<TestResult>,
 }
 
@@ -37,10 +41,8 @@ pub(super) struct ReportFile {
 pub(super) struct ReportRead {
     /// The stdout of the tool, without the line about the file of skim.
     pub stdout: String,
-    /// The report and its result.
-    pub report: Option<(String, TestResult)>,
-    /// Whether the tool says that it wrote a report to a file.
-    pub written: bool,
+    /// The result of the report.
+    pub report: Option<TestResult>,
 }
 
 impl ReportFile {
@@ -78,8 +80,7 @@ impl ReportFile {
                 .collect(),
             report: self
                 .read(MAX_OUTPUT_BYTES as u64)
-                .and_then(|text| (self.how.parse)(&text).map(|result| (text, result))),
-            written: stdout.lines().any(|line| line.starts_with(WRITTEN)),
+                .and_then(|text| (self.how.parse)(&text)),
         }
     }
 
@@ -123,7 +124,5 @@ mod tests {
         let read = file.take(&stdout);
 
         assert_eq!(read.stdout, format!("a\r\n{other}b"));
-        assert!(read.written);
-        assert!(!report_file().take("a\nb\n").written);
     }
 }

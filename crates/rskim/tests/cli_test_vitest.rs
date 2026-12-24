@@ -189,7 +189,7 @@ fn assert_empty_stdin_starts_the_tool(tool: &str, args: &str) {
 #[cfg(unix)]
 #[test]
 fn test_vitest_with_args_does_not_read_stdin() {
-    assert_empty_stdin_starts_the_tool("vitest", "run --reporter=json");
+    assert_empty_stdin_starts_the_tool("vitest", "run --reporter=default --reporter=json");
 }
 
 #[cfg(unix)]
@@ -208,40 +208,37 @@ struct FakeVitest {
     home: tempfile::TempDir,
 }
 
-/// The start of a fake that takes `--outputFile`. Without it, the report goes to
-/// the project, as in vitest 5. The script runs in the folder of the test.
 #[cfg(unix)]
-const TAKES_OUTPUT_FILE: &str = "#!/bin/sh
-file=\"$PWD/.vitest/json/output.json\"
-for arg in \"$@\"; do
-  case \"$arg\" in --outputFile=*) file=\"${arg#--outputFile=}\";; esac
-done
-mkdir -p \"${file%/*}\"
-ls -ld \"${file%/*}\" > folder.txt
-";
-
-/// Write the report, and say so.
-#[cfg(unix)]
-const WRITES_REPORT: &str = "cp report.json \"$file\"\necho \"JSON report written to $file\"\n";
-
-#[cfg(unix)]
-const FAIL_SUMMARY: &str =
-    "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n";
-
-#[cfg(unix)]
-const FAIL_HINT: &str = "[skim] compressed output (exit 1). SKIM_PASSTHROUGH=1 for full output.\n";
+const PASS_SUMMARY: &str = "pass: 1 fail: 0 skip: 1\n";
 
 #[cfg(unix)]
 impl FakeVitest {
-    /// `steps` follow [`TAKES_OUTPUT_FILE`], and `report` is in `report.json`.
-    fn new(report: &str, steps: &str) -> Self {
-        let fake = Self::with_tool("vitest", &format!("{TAKES_OUTPUT_FILE}{steps}"));
-        std::fs::write(fake.home.path().join("report.json"), report).unwrap();
-        fake
+    /// Print `text` and write `report`, as vitest does, then run `end`. The script
+    /// runs in the folder of the test.
+    fn new(text: &str, report: &str, end: &str) -> Self {
+        Self::with_steps(text, report, |report_steps| format!("{report_steps}{end}"))
+    }
+
+    /// `steps` gets the steps that write the report. It gives all steps that follow
+    /// the text.
+    fn with_steps(text: &str, report: &str, steps: impl FnOnce(&str) -> String) -> Self {
+        let home = tempfile::TempDir::new().unwrap();
+        std::fs::write(home.path().join("fake.out"), text).unwrap();
+        std::fs::write(home.path().join("fake.json"), report).unwrap();
+        let script = format!(
+            "{}if [ -n \"$text\" ]; then cat fake.out; fi\n\
+             if [ -n \"$file\" ]; then ls -ld \"${{file%/*}}\" > folder.txt; fi\n{}",
+            common::VITEST_FLAGS,
+            steps(&common::vitest_report_steps(home.path())),
+        );
+        Self::in_folder(home, "vitest", &script)
     }
 
     fn with_tool(tool: &str, script: &str) -> Self {
-        let home = tempfile::TempDir::new().unwrap();
+        Self::in_folder(tempfile::TempDir::new().unwrap(), tool, script)
+    }
+
+    fn in_folder(home: tempfile::TempDir, tool: &str, script: &str) -> Self {
         std::fs::create_dir(home.path().join("tmp")).unwrap();
         common::write_stub_script(home.path(), tool, script);
         Self { home }
@@ -278,166 +275,148 @@ impl FakeVitest {
 #[cfg(unix)]
 #[test]
 fn a_report_file_gives_the_summary_of_a_run_that_passes() {
-    let vitest = FakeVitest::new(&read_fixture("vitest_pass.json"), WRITES_REPORT);
+    let (text, _, report) = common::vitest_run("pass");
+    let vitest = FakeVitest::new(&text, &report, "");
 
     let run = vitest.skim(&["vitest", "run"]);
 
-    let summary = "pass: 3 fail: 0 skip: 0\n".to_string();
-    assert_eq!(run, (Some(0), summary, String::new()));
+    assert_eq!(run, (Some(0), PASS_SUMMARY.to_string(), String::new()));
     // No other user can read the report or put a link in its place.
     let folder = vitest.file("folder.txt");
     assert!(folder.starts_with("drwx------"), "{folder}");
 }
 
+/// The report does not have each cause, so no part of it shows: vitest prints its
+/// own counts and errors.
 #[cfg(unix)]
 #[test]
-fn a_report_file_gives_the_test_and_the_error_of_a_failed_run() {
-    let steps = format!("{WRITES_REPORT}echo 'a note' >&2\nexit 1\n");
-    let vitest = FakeVitest::new(&read_fixture("vitest_fail.json"), &steps);
+fn a_failed_run_shows_the_text_of_vitest_and_not_its_report() {
+    let (text, _, report) = common::vitest_run("to_equal");
+    let vitest = FakeVitest::new(&text, &report, "echo 'a note' >&2\nexit 1\n");
 
-    let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
+    let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!(code, Some(1));
-    assert_eq!(stdout, FAIL_SUMMARY);
-    assert_eq!(stderr, format!("{FAIL_HINT}a note\n"));
+    assert_eq!(run, (Some(1), format!("{text}\n"), "a note\n".to_string()));
 }
 
-/// The report has all failures of the tests, and stdout can have another cause.
+/// The text can be longer than a failure context, and a step after the report can
+/// print a cause.
 #[cfg(unix)]
 #[test]
-fn the_other_stdout_of_a_failed_run_follows_the_summary_as_a_whole() {
-    let steps = format!(
-        "i=0\nwhile [ $i -lt 400 ]; do echo \"line $i\"; i=$((i+1)); done\n{WRITES_REPORT}\
-         echo 'the teardown broke'\nexit 1\n"
-    );
-    let vitest = FakeVitest::new(&read_fixture("vitest_fail.json"), &steps);
+fn the_text_of_a_failed_run_shows_as_a_whole() {
+    let lines: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    let (_, _, report) = common::vitest_run("to_equal");
+    let vitest = FakeVitest::new(&lines, &report, "echo 'the teardown broke'\nexit 1\n");
 
     let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
 
-    let lines: String = (0..400).map(|i| format!("line {i}\n")).collect();
-    let expected = format!("{FAIL_SUMMARY}\n--- failure context ---\n{lines}the teardown broke\n");
-    assert_eq!((code, stderr.as_str()), (Some(1), FAIL_HINT));
+    let expected = format!("{lines}the teardown broke\n\n");
+    assert_eq!((code, stderr.as_str()), (Some(1), ""));
     assert!(stdout == expected, "{} bytes", stdout.len());
 }
 
+/// An old vitest does not know `--outputFile`. It prints the report after its text.
 #[cfg(unix)]
 #[test]
-fn the_error_of_a_hook_shows_next_to_a_failed_test() {
-    let report = r#"{"numPassedTests":0,"numFailedTests":1,"numPendingTests":0,"testResults":[
-        {"name":"/w/a.test.js","status":"failed","message":"the afterAll hook broke","assertionResults":[
-        {"status":"failed","fullName":"adds","failureMessages":["Expected 3"]}]}]}"#;
-    let vitest = FakeVitest::new(report, &format!("{WRITES_REPORT}exit 1\n"));
-
-    let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
-
-    assert_eq!((code, stderr.as_str()), (Some(1), FAIL_HINT));
-    assert_eq!(
-        stdout,
-        "pass: 0 fail: 2 skip: 0\n FAIL: adds\n  Expected 3\n \
-         FAIL: /w/a.test.js\n  the afterAll hook broke\n"
-    );
-}
-
-/// An old or a wrapped vitest can print the report and write no file.
-#[cfg(unix)]
-#[test]
-fn a_report_on_stdout_gives_the_same_summary() {
-    for (fixture, code, stdout, stderr) in [
-        ("vitest_pass.json", 0, "pass: 3 fail: 0 skip: 0\n", ""),
-        ("vitest_fail.json", 1, FAIL_SUMMARY, FAIL_HINT),
-    ] {
-        let steps = format!("cat report.json\nexit {code}\n");
-        let vitest = FakeVitest::new(&read_fixture(fixture), &steps);
+fn a_report_on_stdout_gives_the_summary_of_a_run_that_passes_only() {
+    for (case, code) in [("pass", 0), ("to_equal", 1)] {
+        let (text, _, report) = common::vitest_run(case);
+        let steps = |_: &str| format!("cat fake.json\nexit {code}\n");
+        let vitest = FakeVitest::with_steps(&text, &report, steps);
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        assert_eq!(run, (Some(code), stdout.to_string(), stderr.to_string()));
+        let stdout = match code {
+            0 => PASS_SUMMARY.to_string(),
+            _ => format!("{text}{report}\n"),
+        };
+        assert_eq!(run, (Some(code), stdout, String::new()));
     }
 }
 
-/// Without a readable report, the streams of vitest show as they are. The hint
-/// tells that vitest wrote a report which does not show.
+/// Without a readable report, the streams of vitest show as they are.
 #[cfg(unix)]
 #[test]
 fn a_failed_run_without_a_readable_report_shows_its_own_text() {
+    let (text, _, report) = common::vitest_run("to_equal");
     let names_file = "echo \"JSON report written to $file\"\n";
-    for (case, steps, hint) in [
-        ("no report", String::new(), ""),
+    for (case, steps) in [
+        ("no report", String::new()),
         (
             "not JSON",
             format!("echo '{{\"num' > \"$file\"\n{names_file}"),
-            FAIL_HINT,
         ),
         (
             "other JSON",
             format!("echo '{{}}' > \"$file\"\n{names_file}"),
-            FAIL_HINT,
         ),
         (
             "a link",
-            format!("ln -s \"$PWD/report.json\" \"$file\"\n{names_file}"),
-            FAIL_HINT,
+            format!("ln -s \"$PWD/fake.json\" \"$file\"\n{names_file}"),
         ),
-        (
-            "a folder",
-            format!("mkdir \"$file\"\n{names_file}"),
-            FAIL_HINT,
-        ),
+        ("a folder", format!("mkdir \"$file\"\n{names_file}")),
     ] {
-        let steps = format!("echo 'no test files'\n{steps}echo 'a broken config' >&2\nexit 3\n");
-        let vitest = FakeVitest::new(&read_fixture("vitest_fail.json"), &steps);
+        let steps = |_: &str| format!("{steps}echo 'a broken config' >&2\nexit 3\n");
+        let vitest = FakeVitest::with_steps(&text, &report, steps);
 
-        let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
+        let run = vitest.skim(&["vitest", "run"]);
 
-        assert_eq!(code, Some(3), "{case}");
-        assert_eq!(stdout, "no test files\n\n", "{case}");
-        let hint = hint.replace("exit 1", "exit 3");
-        assert_eq!(stderr, format!("{hint}a broken config\n"), "{case}");
+        let expected = (
+            Some(3),
+            format!("{text}\n"),
+            "a broken config\n".to_string(),
+        );
+        assert_eq!(run, expected, "{case}");
     }
 }
 
 #[cfg(unix)]
 #[test]
 fn a_run_that_passes_without_a_readable_report_shows_its_own_text() {
-    let steps = "echo 'no result'\n: > \"$file\"\necho \"JSON report written to $file\"\n";
-    let vitest = FakeVitest::new("", steps);
+    let (text, _, _) = common::vitest_run("pass");
+    let vitest = FakeVitest::new(&text, "", "");
 
     let run = vitest.skim(&["vitest", "run"]);
 
-    let hint = FAIL_HINT.replace("exit 1", "exit 0");
-    assert_eq!(run, (Some(0), "no result\n\n".to_string(), hint));
+    assert_eq!(run, (Some(0), format!("{text}\n"), String::new()));
 }
 
 /// vitest does not put an error outside the tests in the report.
 #[cfg(unix)]
 #[test]
 fn a_failed_run_with_no_failure_in_the_report_is_not_a_pass() {
-    let steps = format!("{WRITES_REPORT}echo 'the coverage is too low' >&2\nexit 1\n");
-    let vitest = FakeVitest::new(&read_fixture("vitest_pass.json"), &steps);
+    let (text, _, report) = common::vitest_run("pass");
+    let end = "echo 'the coverage is too low' >&2\nexit 1\n";
+    let vitest = FakeVitest::new(&text, &report, end);
 
-    let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
+    let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!((code, stdout.as_str()), (Some(1), ""));
-    assert_eq!(stderr, format!("{FAIL_HINT}the coverage is too low\n"));
+    let stderr = "the coverage is too low\n".to_string();
+    assert_eq!(run, (Some(1), format!("{text}\n"), stderr));
 }
 
 /// The config of a project can send the report to another file (vitest 4 and 5).
 #[cfg(unix)]
 #[test]
 fn the_line_about_another_report_file_stays() {
+    let (text, _, _) = common::vitest_run("pass");
     let line = "JSON report written to /w/report.json";
-    let vitest = FakeVitest::new("", &format!("echo '{line}'\nexit 1\n"));
+    for code in [0, 1] {
+        let steps = |_: &str| format!("echo '{line}'\nexit {code}\n");
+        let vitest = FakeVitest::with_steps(&text, "", steps);
 
-    let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
+        let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!((code, stdout), (Some(1), format!("{line}\n\n")));
-    assert_eq!(stderr, FAIL_HINT);
+        let expected = format!("{text}{line}\n\n");
+        assert_eq!(run, (Some(code), expected, String::new()));
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn a_vitest_that_a_signal_stops_leaves_no_folder() {
-    let vitest = FakeVitest::new("", "echo 'RUN v5'\n: > \"$file\"\nkill -9 $$\n");
+    let end = |_: &str| ": > \"$file\"\nkill -9 $$\n".to_string();
+    let vitest = FakeVitest::with_steps("RUN v5\n", "", end);
 
     let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
 

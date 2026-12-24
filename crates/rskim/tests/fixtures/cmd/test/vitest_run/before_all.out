@@ -1,0 +1,12 @@
+
+ RUN  v4.1.12 /w
+
+ ❯ t/hook.test.js (2 tests | 1 skipped) 3ms
+     ↓ lists
+     ✓ adds 1ms
+
+ Test Files  1 failed (1)
+      Tests  1 passed | 1 skipped (2)
+   Start at  08:48:44
+   Duration  104ms (transform 11ms, setup 0ms, import 17ms, tests 3ms, environment 0ms)
+

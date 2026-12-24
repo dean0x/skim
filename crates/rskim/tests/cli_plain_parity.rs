@@ -285,20 +285,52 @@ fn go_test_of_one_package_is_not_longer_than_go() {
 const VITEST_FAIL: &str = include_str!("fixtures/cmd/test/vitest_fail.json");
 
 #[test]
-fn a_failed_vitest_run_shows_no_json_report() {
+fn a_failed_jest_run_shows_no_json_report() {
     let tools = Tools::new();
     let noise = "stderr | a.test.js\nconsole noise of a failing test\n";
-    for (tool, flag) in [("vitest", "--reporter=json"), ("jest", "--json")] {
-        tools.stub(tool, flag, (VITEST_FAIL, noise), ("", ""), 1);
+    tools.stub("jest", "--json", (VITEST_FAIL, noise), ("", ""), 1);
 
-        let run = tools.skim(&[tool, "run"]);
+    let run = tools.skim(&["jest", "run"]);
 
-        assert_eq!(run.code, Some(1));
-        assert_eq!(
-            run.stdout,
-            "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n"
-        );
-        assert!(run.stderr.ends_with(noise), "{}", run.stderr);
+    assert_eq!(run.code, Some(1));
+    assert_eq!(
+        run.stdout,
+        "pass: 1 fail: 1 skip: 1\n FAIL: math > divides\n  Expected 0, received Infinity\n"
+    );
+    assert!(run.stderr.ends_with(noise), "{}", run.stderr);
+}
+
+/// Skim adds nothing to a failed vitest run: no summary, no report and no line
+/// about the report.
+#[test]
+fn a_failed_vitest_run_shows_the_plain_text() {
+    let tools = Tools::new();
+    let (out, err, report) = common::vitest_run("to_equal");
+    common::make_vitest_stub(tools.0.path(), &out, &err, &report, 1);
+
+    let run = tools.skim(&["vitest", "run"]);
+
+    let plain = tools.plain(&["vitest", "run"]);
+    assert_eq!((run.code, plain.code), (Some(1), Some(1)));
+    assert_eq!(run.stdout, format!("{}\n", plain.stdout));
+    assert_eq!(run.stderr, plain.stderr);
+}
+
+/// The counts replace the text, so a run with many files is not longer.
+#[test]
+fn a_vitest_run_that_passes_shows_its_counts_only() {
+    let tools = Tools::new();
+    let (out, _, report) = common::vitest_run("pass");
+    let file = " ✓ t/pass.test.js (2 tests | 1 skipped) 2ms\n";
+    assert!(out.contains(file));
+    for text in [out.clone(), out.replace(file, &file.repeat(200))] {
+        common::make_vitest_stub(tools.0.path(), &text, "", &report, 0);
+
+        let run = tools.skim(&["vitest", "run"]);
+
+        assert_eq!(run.code, Some(0));
+        assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1\n");
+        assert_eq!(run.stderr, "");
     }
 }
 
@@ -318,9 +350,9 @@ fn a_json_report_that_the_caller_asked_for_stays() {
 fn a_json_report_next_to_an_unknown_line_stays() {
     let tools = Tools::new();
     let out = format!("the database is not there\n{VITEST_FAIL}");
-    tools.stub("vitest", "--reporter=json", (&out, ""), ("", ""), 1);
+    tools.stub("jest", "--json", (&out, ""), ("", ""), 1);
 
-    let run = tools.skim(&["vitest", "run"]);
+    let run = tools.skim(&["jest", "run"]);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
@@ -328,16 +360,16 @@ fn a_json_report_next_to_an_unknown_line_stays() {
 }
 
 #[test]
-fn a_vitest_file_that_does_not_load_keeps_its_error() {
+fn a_jest_file_that_does_not_load_keeps_its_error() {
     let tools = Tools::new();
     let json = "{\"numPassedTests\":1,\"numFailedTests\":0,\"numPendingTests\":0,\"testResults\":[\
         {\"name\":\"/w/ok.test.js\",\"status\":\"passed\",\"message\":\"\",\"assertionResults\":[\
         {\"status\":\"passed\",\"fullName\":\"ok\",\"failureMessages\":[]}]},\
         {\"name\":\"/w/a.test.js\",\"status\":\"failed\",\"message\":\"Failed to load url ./nope.js\",\
         \"assertionResults\":[]}]}";
-    tools.stub("vitest", "--reporter=json", (json, ""), ("", ""), 1);
+    tools.stub("jest", "--json", (json, ""), ("", ""), 1);
 
-    let run = tools.skim(&["vitest", "run"]);
+    let run = tools.skim(&["jest", "run"]);
 
     assert_eq!(run.code, Some(1));
     assert!(run.stdout.starts_with("pass: 1 fail: 1"), "{}", run.stdout);
@@ -511,9 +543,23 @@ fn a_linter_run_that_passes_shows_its_count_and_no_json() {
     }
 }
 
+/// A test can write a warning on the stderr of vitest.
+#[test]
+fn a_vitest_run_that_passes_counts_the_warnings_that_it_hides() {
+    let tools = Tools::new();
+    let (out, _, report) = common::vitest_run("pass");
+    let warning = "\u{1b}[33mwarning\u{1b}[39m: a timer is open\n";
+    common::make_vitest_stub(tools.0.path(), &out, warning, &report, 0);
+
+    let run = tools.skim(&["vitest", "run"]);
+
+    assert_eq!(run.code, Some(0));
+    assert_eq!(run.stdout, "pass: 1 fail: 0 skip: 1\n");
+    assert_eq!(run.stderr, not_shown("vitest", "1 warning"));
+}
+
 #[test]
 fn a_run_that_passes_counts_the_warnings_that_it_hides() {
-    let vitest = r#"{"numPassedTests":2,"numFailedTests":0,"numPendingTests":0,"testResults":[{"name":"/w/a.test.js","status":"passed","message":"","assertionResults":[]}]}"#;
     let npm = "\nadded 5 packages, removed 1 package, and audited 60 packages in 1s\n\n\
                12 packages are looking for funding\n  run `npm fund` for details\n\nfound 0 vulnerabilities\n";
     for (argv, tool, view, notice) in [
@@ -535,12 +581,6 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
             ),
             "npm install added: 5 removed: 1 changed: 0 warnings: 0\n",
             not_shown("npm", "2 warnings"),
-        ),
-        (
-            &["vitest", "run"],
-            (vitest, "\u{1b}[33mwarning\u{1b}[39m: a timer is open\n"),
-            "pass: 2 fail: 0 skip: 0\n",
-            not_shown("vitest", "1 warning"),
         ),
         // The stderr of pytest shows as it is.
         (

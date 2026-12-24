@@ -113,6 +113,9 @@ struct Row {
     summary_shows: bool,
     /// The npm script that starts the tool.
     script: Option<&'static str>,
+    /// The JSON reports that the tool writes to a file, for a good run and for a run
+    /// with failures.
+    files: Option<(Text, Text)>,
     json: JsonFlag,
 }
 
@@ -156,6 +159,7 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
         summary_shows: true,
         script: None,
         json: JsonFlag::Unknown,
+        files: None,
     }
 }
 
@@ -187,6 +191,11 @@ impl Row {
 
     const fn json(mut self, json: JsonFlag) -> Self {
         self.json = json;
+        self
+    }
+
+    const fn files(mut self, good: Text, failing: Text) -> Self {
+        self.files = Some((good, failing));
         self
     }
 
@@ -317,10 +326,14 @@ impl Tools {
         let tool = row.argv[0];
         let dir = self.0.entry(tool).or_insert_with(|| {
             let dir = TempDir::new().unwrap();
-            let script = format!(
-                "#!/bin/sh\ncat '{dir}/fake.out'\ncat '{dir}/fake.err' >&2\n. '{dir}/fake.end'\n",
-                dir = dir.path().display(),
-            );
+            let dir_path = dir.path().display();
+            let script = if tool == "vitest" {
+                common::vitest_script(dir.path(), &format!(". '{dir_path}/fake.end'"))
+            } else {
+                format!(
+                    "#!/bin/sh\ncat '{dir_path}/fake.out'\ncat '{dir_path}/fake.err' >&2\n. '{dir_path}/fake.end'\n",
+                )
+            };
             common::write_stub_script(dir.path(), tool, &script);
             dir
         });
@@ -329,6 +342,14 @@ impl Tools {
             std::fs::write(dir.path().join("package.json"), package.to_string()).unwrap();
         }
         dir.path().to_path_buf()
+    }
+}
+
+/// Set the JSON report that the tool of `row` writes to a file.
+fn set_file(dir: &Path, row: &Row, failing: bool) {
+    if let Some((good, with_failures)) = row.files {
+        let report = if failing { with_failures } else { good };
+        std::fs::write(dir.join("fake.json"), report.read()).unwrap();
     }
 }
 
@@ -402,6 +423,7 @@ fn with_cause_inside(good: &str) -> Option<String> {
 
 /// The report counts no failure, or there is no report.
 fn faults_without_a_failing_report(dir: &Path, row: &Row) -> Vec<String> {
+    set_file(dir, row, false);
     let good = row.good.read();
     let half: String = good.chars().take(good.chars().count() / 2).collect();
     let good_then_cause = format!("{good}\n{CAUSE}\n");
@@ -466,6 +488,7 @@ fn faults_next_to_a_failing_report(dir: &Path, row: &Row) -> Vec<String> {
     let Some((report, part)) = row.failing else {
         return Vec::new();
     };
+    set_file(dir, row, true);
     let report = report.read();
     assert!(report.contains(part), "{} has no `{part}`", row.name());
     let report_then_cause = format!("{report}\n{CAUSE}\n");
@@ -494,6 +517,7 @@ fn faults_next_to_a_failing_report(dir: &Path, row: &Row) -> Vec<String> {
 /// knows the reports of the row: skim gives its summary. A row without this proof
 /// can not find a fault.
 fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
+    set_file(dir, row, false);
     let good = row.good.read();
     let mut faults = Vec::new();
     let mut pass = |kind, report: &str| {
@@ -505,6 +529,7 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
     let passed = pass("good report", &good);
     let failing = row.failing.map(|(report, _)| report.read());
     if let Some(report) = &failing {
+        set_file(dir, row, true);
         pass("failing report", report);
     }
 
@@ -574,7 +599,12 @@ fn a_failed_test_runner_never_looks_like_a_success() {
         ),
         row(&["pytest"], File("test/pytest_pass.txt"))
             .failing(File("test/pytest_fail.txt"), "test_divide"),
-        row(&["vitest", "run"], vitest_pass).failing(vitest_fail, "math > divides"),
+        row(&["vitest", "run"], File("test/vitest_run/pass.out"))
+            .failing(File("test/vitest_run/to_equal.out"), "× maps a user")
+            .files(
+                File("test/vitest_run/pass.json"),
+                File("test/vitest_run/to_equal.json"),
+            ),
         row(&["jest"], vitest_pass).failing(vitest_fail, "math > divides"),
         row(&["playwright", "test"], File("test/playwright_pass.json"))
             .failing(File("test/playwright_fail.json"), "should work"),
@@ -594,6 +624,80 @@ fn a_failed_test_runner_never_looks_like_a_success() {
             .failing(vitest_fail, "math > divides")
             .script("jest"),
     ]);
+}
+
+/// Causes that vitest prints and that its JSON report does not have, or has only in
+/// part. Each run is a recorded one ([`common::vitest_run`]).
+///
+/// The reader gets the text of vitest, so each cause shows, and it shows one time.
+#[test]
+fn a_failed_vitest_run_shows_each_cause_of_its_own_text() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "to_equal",
+            &[
+                " FAIL  t/diff.test.js > maps a user\n",
+                "-   \"role\": \"guest\",\n+   \"role\": \"admin\",\n",
+            ],
+        ),
+        (
+            "before_all",
+            &[" FAIL  t/hook.test.js > users\nError: database is down\n"],
+        ),
+        (
+            "before_all_and_test",
+            &[
+                " FAIL  t/both.test.js > orders\nError: queue is down\n",
+                " FAIL  t/both.test.js > total\nAssertionError: expected 1 to be 2 ",
+            ],
+        ),
+        (
+            "outside_a_test",
+            &[
+                " FAIL  t/unh.test.js > total\nAssertionError: expected 1 to be 2 ",
+                "Error: job crashed\n",
+            ],
+        ),
+        (
+            "coverage_limit",
+            &["ERROR: Coverage for lines (50%) does not meet global threshold (90%)\n"],
+        ),
+        (
+            "load",
+            &[" FAIL  t/load.test.js [ t/load.test.js ]\n\
+               Error: Cannot find module './nope.js' imported from /w/t/load.test.js\n"],
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (case, causes) in cases {
+        let (out, err, report) = common::vitest_run(case);
+        let dir = TempDir::new().unwrap();
+        common::make_vitest_stub(dir.path(), &out, &err, &report, 1);
+        let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+        cmd.args(["vitest", "run"])
+            .env("PATH", common::stub_path(dir.path()))
+            .env("SKIM_DISABLE_ANALYTICS", "1");
+        let output = common::run_bounded(cmd);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+
+        let shown = format!("{stdout}{stderr}");
+        for cause in *causes {
+            let count = shown.matches(cause).count();
+            if count != 1 {
+                faults.push(format!("{case}: shows {cause:?} {count} times"));
+            }
+        }
+        // Skim adds a line end to the text of a tool.
+        if stdout != format!("{out}\n") || stderr != err {
+            let start: String = shown.chars().take(120).collect();
+            faults.push(format!("{case}: not the text of vitest: {start:?}"));
+        }
+        if output.status.code() != Some(1) {
+            faults.push(format!("{case}: exit code {:?}", output.status.code()));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 #[test]
@@ -1154,7 +1258,12 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
         (&["cargo", "test"], File("test/cargo_fail.json").read(), 101),
         (&["go", "test", "-v", "./..."], go, 1),
         (&["pytest"], File("test/pytest_fail.txt").read(), 1),
-        (&["vitest", "run"], vitest_fail.clone(), 1),
+        // The user asks for the JSON, and vitest 4 prints it.
+        (
+            &["vitest", "run", "--reporter=json"],
+            vitest_fail.clone(),
+            1,
+        ),
         (&["jest"], vitest_fail, 1),
         (
             &["playwright", "test"],
@@ -1304,7 +1413,7 @@ fn a_run_that_passes_never_gets_a_summary_of_a_failure() {
             "2 passed, 1 failed in 0.15s",
         ),
         (
-            &["vitest", "run"],
+            &["vitest", "run", "--reporter=json"],
             File("test/vitest_fail.json"),
             "numFailedTests",
         ),

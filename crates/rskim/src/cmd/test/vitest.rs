@@ -45,8 +45,11 @@ pub(crate) fn run(
         node_fallback: true,
         env_overrides: &[],
         report_to_file: (program == "vitest" && !chooses_a_report(args)).then_some(ReportToFile {
+            // Not `--outputFile.json`: an `outputFile` of the config that is one path
+            // wins over that form, and the report then replaces, for example, `junit.xml`.
             flags: |path| {
                 vec![
+                    "--reporter=default".to_string(),
                     "--reporter=json".to_string(),
                     format!("--outputFile={path}"),
                 ]
@@ -63,7 +66,7 @@ pub(crate) fn run(
         ArgPreparation {
             // Passthrough: no subcommand to prepend, no flags to inject.
             passthrough: |a: &[String]| a.to_vec(),
-            // Normal: jest prints its JSON report. vitest writes it to a file.
+            // Normal: jest prints its JSON report. The flags of vitest are above.
             normal: |a: &[String]| {
                 let mut final_args = a.to_vec();
                 if program == "jest" && !user_has_flag(a, &["--json"]) {
@@ -191,27 +194,22 @@ where
     Ok(value.unwrap_or_default())
 }
 
-/// The result of the JSON reports in the text of a run.
-///
-/// Workspace lines, dotenv messages and other text can come before a report.
-fn try_parse_json(raw: &str) -> Option<TestResult> {
-    parse_reports(raw, false)
-}
-
 /// The result of the report that vitest wrote to a file.
 ///
-/// The user never sees this text, so each message of a failed file is an entry.
+/// Never complete. The report has no difference of a `toEqual`, no error of a
+/// `beforeAll` in a `describe`, no error outside a test and no coverage limit. Only
+/// the text of vitest has them.
 fn parse_report_file(text: &str) -> Option<TestResult> {
-    parse_reports(text, true)
+    try_parse_json(text).map(|result| result.complete_if(false))
 }
 
 /// Add up the JSON reports of the run: a workspace prints one for each package.
 ///
+/// Workspace lines, dotenv messages and other text can come before a report.
+///
 /// A test file that does not load has no assertion, and `numFailedTests` does
 /// not count it. It becomes one failed entry with the file's own message.
-/// With `keep_messages`, the message of a file with a failed test, for example the
-/// error of a hook, is an entry too.
-fn parse_reports(raw: &str, keep_messages: bool) -> Option<TestResult> {
+fn try_parse_json(raw: &str) -> Option<TestResult> {
     let cleaned = crate::output::strip_ansi_cow(raw);
     let JsonReports {
         reports,
@@ -246,14 +244,12 @@ fn parse_reports(raw: &str, keep_messages: bool) -> Option<TestResult> {
         }
 
         let has_failed_test = suite.assertion_results.iter().any(|a| a.status == "failed");
-        let message = Some(suite.message.trim()).filter(|m| !m.is_empty());
-        let is_entry = !has_failed_test || (keep_messages && message.is_some());
-        if suite.status == "failed" && is_entry {
+        if suite.status == "failed" && !has_failed_test {
             failed_files += 1;
             entries.push(TestEntry {
                 name: suite.name.clone(),
                 outcome: TestOutcome::Fail,
-                detail: message.map(str::to_string),
+                detail: Some(suite.message.trim().to_string()).filter(|m| !m.is_empty()),
             });
         }
     }
