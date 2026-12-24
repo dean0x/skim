@@ -14,7 +14,7 @@ use super::helpers::{
 use super::hook_scope::{
     CURSOR_LEGACY_SETTINGS, ProjectHookScope, SettingsFile, settings_write_path,
 };
-use super::old_entries::{remove_old_crush_hooks, remove_old_policy};
+use super::old_entries::{clean_retired_hooks, remove_old_crush_hooks, remove_old_policy};
 use super::state::{
     DetectedState, ForeignPostHook, detect_state, has_skim_hook_entry, read_settings_json,
 };
@@ -502,6 +502,7 @@ fn write_permissions(state: &DetectedState, tier: PermissionsTier) -> anyhow::Re
 
 pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::ExitCode> {
     let det_env = DetectionEnv::from_process();
+    clean_retired_hooks(flags, &det_env);
     remove_old_crush_hooks(flags, &det_env);
     if let Some(agent) = resolve_single_agent(flags) {
         // Explicit --agent: single-agent mode

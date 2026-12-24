@@ -114,16 +114,6 @@ impl HookProtocol for CopilotCliHook {
         Ok(true)
     }
 
-    fn remove_hook_registration(&self, hook_config_dir: &Path) -> anyhow::Result<bool> {
-        let skim_json = hook_config_dir.join("hooks").join(SKIM_JSON_NAME);
-        if skim_json.exists() {
-            std::fs::remove_file(&skim_json)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
     fn scan_foreign_hooks(&self, hook_config_dir: &Path) -> Vec<String> {
         scan_copilot_foreign_hooks(hook_config_dir)
     }
@@ -805,28 +795,6 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let others = hook().scan_foreign_hooks(dir.path());
         assert!(others.is_empty());
-    }
-
-    /// remove_hook_registration deletes skim.json.
-    #[test]
-    fn test_copilot_remove_hook_registration_deletes_skim_json() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let script = dir.path().join("hooks/skim-rewrite.sh");
-        write_copilot_skim_json(dir.path(), script.to_str().unwrap(), &CopilotCliHook).unwrap();
-        let skim_json = dir.path().join("hooks/skim.json");
-        assert!(skim_json.exists());
-
-        let removed = hook().remove_hook_registration(dir.path()).unwrap();
-        assert!(removed, "must return true when skim.json was present");
-        assert!(!skim_json.exists(), "skim.json must be removed");
-    }
-
-    /// remove_hook_registration is a no-op when skim.json is absent.
-    #[test]
-    fn test_copilot_remove_hook_registration_noop_when_absent() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let removed = hook().remove_hook_registration(dir.path()).unwrap();
-        assert!(!removed, "must return false when skim.json was absent");
     }
 
     // ========================================================================

@@ -250,14 +250,6 @@ pub(crate) trait HookProtocol {
         Ok(false)
     }
 
-    /// Remove the hook registration from its agent-specific location.
-    ///
-    /// For settings.json-based agents: no-op, returns `Ok(false)`.
-    /// Copilot CLI: deletes `hooks/skim.json`, returns `Ok(true)` on success.
-    fn remove_hook_registration(&self, _hook_config_dir: &std::path::Path) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-
     /// Scan for non-skim hooks at the agent-specific hook location.
     ///
     /// Default: delegates to `scan_other_hooks(hook_config_dir)` which reads

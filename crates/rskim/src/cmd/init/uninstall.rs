@@ -13,7 +13,7 @@ use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
-use super::old_entries::{remove_old_crush_hooks, remove_old_policy};
+use super::old_entries::{clean_retired_hooks, remove_old_crush_hooks, remove_old_policy};
 use super::state::{detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys};
 use super::targets::{agent_names, remove_targets};
 use crate::cmd::display_path;
@@ -64,6 +64,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     super::install::remove_legacy_search_hooks(flags.dry_run);
 
     let det_env = DetectionEnv::from_process();
+    clean_retired_hooks(flags, &det_env);
     remove_old_crush_hooks(flags, &det_env);
     if resolve_single_agent(flags).is_none() {
         return run_uninstall_auto_detect(flags, &det_env);
@@ -213,10 +214,8 @@ fn uninstall_agent(
     let hook_script_path = hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
 
     // Check if anything is installed — dispatch on hook file style.
-    let (registration_exists, settings_has_hook) = if protocol.uses_dedicated_hook_file() {
-        // Copilot: check hooks/skim.json; settings.json is not used.
-        let reg = protocol.detect_hook_registration(&hook_config_dir);
-        (reg, false)
+    let registration_exists = if protocol.uses_dedicated_hook_file() {
+        false
     } else {
         // settings.json-based agents.
         // `remove_old_crush_hooks` has handled an agent that gets no hook.
@@ -224,10 +223,9 @@ fn uninstall_agent(
             .registers_hook()
             .then(|| read_settings_json(&settings_path))
             .flatten();
-        let has = settings.is_some_and(|json| {
+        settings.is_some_and(|json| {
             !skim_event_keys(&json, protocol.as_ref(), has_skim_hook_entry).is_empty()
-        });
-        (has, has)
+        })
     };
 
     let script_exists = hook_script_path.exists();
@@ -262,12 +260,7 @@ fn uninstall_agent(
         println!("  skim init --uninstall");
         println!();
         if registration_exists {
-            if protocol.uses_dedicated_hook_file() {
-                let skim_json = hook_config_dir.join("hooks").join("skim.json");
-                println!("    * Remove {}", skim_json.display());
-            } else {
-                println!("    * Remove hook entry from {}", settings_path.display());
-            }
+            println!("    * Remove hook entry from {}", settings_path.display());
         }
         if script_exists {
             println!("    * Delete {}", hook_script_path.display());
@@ -281,15 +274,10 @@ fn uninstall_agent(
 
     if flags.dry_run {
         if registration_exists {
-            if protocol.uses_dedicated_hook_file() {
-                let skim_json = hook_config_dir.join("hooks").join("skim.json");
-                println!("  [dry-run] Would remove {}", skim_json.display());
-            } else {
-                println!(
-                    "  [dry-run] Would remove hook entry from {}",
-                    settings_path.display()
-                );
-            }
+            println!(
+                "  [dry-run] Would remove hook entry from {}",
+                settings_path.display()
+            );
         }
         if script_exists {
             println!("  [dry-run] Would delete {}", hook_script_path.display());
@@ -305,13 +293,7 @@ fn uninstall_agent(
         .map(|scope| scope.recheck(agent))
         .transpose()?;
 
-    // Remove hook registration — dispatch on style.
-    if protocol.uses_dedicated_hook_file() {
-        if protocol.remove_hook_registration(&hook_config_dir)? {
-            let skim_json = hook_config_dir.join("hooks").join("skim.json");
-            println!("  {} Removed: {}", check_mark(true), skim_json.display());
-        }
-    } else if settings_has_hook {
+    if registration_exists {
         remove_hook_entries_from_settings(
             project_scope.as_ref(),
             &settings_path,

@@ -73,6 +73,147 @@ fn old_entry(folder: &Path) -> Value {
     })
 }
 
+const CURSOR_FILES: [&str; 4] = [
+    ".cursor/hooks.json",
+    ".cursor/settings.json",
+    "proj/.cursor/hooks.json",
+    "proj/.cursor/settings.json",
+];
+const COPILOT_FILES: [&str; 3] = [
+    ".copilot/hooks/skim.json",
+    "proj/.github/hooks/skim.json",
+    ".github/settings.json",
+];
+
+fn write_retired_entries(setup: &Setup, file: &str, entries: [Value; 2], user: Value) -> Value {
+    let config = |before, after| {
+        json!({
+            "version": 1,
+            "hooks": { "preToolUse": before, "PreToolUse": after, "postToolUse": [] },
+            "options": {"debug": false},
+        })
+    };
+    setup.write(
+        file,
+        &config(json!([entries[0], user]), json!([entries[1], user])).to_string(),
+    );
+    config(json!([user]), json!([user]))
+}
+
+#[test]
+fn init_and_uninstall_keep_user_entries_in_cursor_and_copilot_files() {
+    for uninstall in [false, true] {
+        let setup = Setup::new();
+        let cursor = CURSOR_FILES.map(|file| {
+            write_retired_entries(
+                &setup,
+                file,
+                [
+                    json!({"command": "./hooks/skim-rewrite.sh"}),
+                    old_entry(&setup.path(".cursor")),
+                ],
+                json!({"command": "./hooks/my-skim-rewrite.sh"}),
+            )
+        });
+        let copilot = COPILOT_FILES.map(|file| {
+            write_retired_entries(
+                &setup,
+                file,
+                [
+                    json!({"bash": "./hooks/skim-rewrite.sh"}),
+                    json!({"bash": "\"/my folder/skim-rewrite.sh\""}),
+                ],
+                json!({"bash": "./hooks/skim-rewrite.sh.backup"}),
+            )
+        });
+        let mut args = vec!["--agent", "claude", "--no-wrappers", "--yes"];
+        if uninstall {
+            args.push("--uninstall");
+        } else {
+            fs::create_dir_all(setup.path(".claude")).unwrap();
+        }
+        let mut dry_run = args.clone();
+        dry_run.push("--dry-run");
+        let files = CURSOR_FILES
+            .into_iter()
+            .chain(COPILOT_FILES)
+            .collect::<Vec<_>>();
+        let before = files
+            .iter()
+            .map(|file| setup.read(file))
+            .collect::<Vec<_>>();
+        let init = |args: &[&str]| {
+            common::skim_sandboxed(setup.home.path())
+                .current_dir(setup.path("proj"))
+                .env_remove("COPILOT_CONFIG_DIR")
+                .arg("init")
+                .args(args)
+                .assert()
+                .success()
+        };
+        init(&dry_run);
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| setup.read(file))
+                .collect::<Vec<_>>(),
+            before
+        );
+
+        init(&args);
+        for (file, expected) in files.iter().zip(cursor.into_iter().chain(copilot)) {
+            assert_eq!(setup.json(file).to_string(), expected.to_string(), "{file}");
+        }
+        let after = files
+            .iter()
+            .map(|file| setup.read(file))
+            .collect::<Vec<_>>();
+        init(&args);
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| setup.read(file))
+                .collect::<Vec<_>>(),
+            after
+        );
+    }
+}
+
+#[test]
+fn malformed_copilot_hook_file_stays_with_one_note() {
+    let setup = Setup::new();
+    let file = "proj/.github/hooks/skim.json";
+    setup.write(file, "{broken");
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "claude"])
+        .success()
+        .stderr(contains("Note: did not change").count(1))
+        .stderr(contains("skim.json"));
+    assert_eq!(setup.read(file), "{broken");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_cleanup_leaves_a_copilot_hook_file_outside_the_project() {
+    let setup = Setup::new();
+    setup.write(
+        "other.json",
+        r#"{"hooks":{"preToolUse":[{"bash":"./skim-rewrite.sh"}]}}"#,
+    );
+    fs::create_dir_all(setup.path("proj/.github/hooks")).unwrap();
+    std::os::unix::fs::symlink(
+        setup.path("other.json"),
+        setup.path("proj/.github/hooks/skim.json"),
+    )
+    .unwrap();
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "claude"])
+        .success()
+        .stderr(contains("skim.json"));
+    assert!(setup.read("other.json").contains("./skim-rewrite.sh"));
+    assert!(setup.path("proj/.github/hooks/skim.json").is_symlink());
+}
+
 const CRUSH_FILES: [&str; 2] = ["proj/.crush/crush.json", ".crush/crush.json"];
 
 /// Put the old entry between two hooks of the user, with other content around.

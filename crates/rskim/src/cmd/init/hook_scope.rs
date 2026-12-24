@@ -26,6 +26,7 @@ use crate::cmd::session::AgentKind;
 
 pub(super) const CURSOR_LEGACY_SETTINGS: &str = "settings.json";
 
+#[derive(Clone, Copy)]
 pub(super) enum SettingsFile {
     Agent,
     CursorLegacy,
@@ -82,7 +83,7 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
 
     let hook = protocol_for_agent(agent);
     if hook.uses_dedicated_hook_file() {
-        targets.push(Owned(hooks.join(SKIM_JSON_NAME)));
+        targets.push(UserFile(hooks.join(SKIM_JSON_NAME)));
     } else {
         targets.push(UserFile(dir.join(hook.config_filename())));
         targets.push(Owned(dir.join(config_backup_name(agent))));
@@ -161,9 +162,12 @@ impl ProjectHookScope {
                 HookTarget::UserFile(_) => {
                     let checked = resolve_project_at_root(relative, &root)?.path;
                     check_config_file(&root.join(relative), relative)?;
-                    if !hook.uses_dedicated_hook_file()
-                        && relative.file_name() == Some(hook.config_filename().as_ref())
-                    {
+                    let hook_config = if agent == AgentKind::CopilotCli {
+                        SKIM_JSON_NAME
+                    } else {
+                        hook.config_filename()
+                    };
+                    if relative.file_name() == Some(hook_config.as_ref()) {
                         settings = Some(checked);
                     } else if agent == AgentKind::Cursor
                         && relative.file_name() == Some(CURSOR_LEGACY_SETTINGS.as_ref())

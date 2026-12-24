@@ -13,10 +13,15 @@ use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
     resolve_real_settings_path,
 };
-use super::hook_scope::ProjectHookScope;
+use super::hook_scope::{
+    CURSOR_LEGACY_SETTINGS, ProjectHookScope, SettingsFile, settings_write_path,
+};
+use super::state::MAX_SETTINGS_SIZE;
 use crate::cmd::display_path;
-use crate::cmd::hooks::protocol_for_agent;
+use crate::cmd::execution::write_line_to_stderr;
+use crate::cmd::hooks::{copilot::SKIM_JSON_NAME, protocol_for_agent};
 use crate::cmd::permissions::{PruneMode, remove_old_gemini_policy};
+use crate::cmd::safe_fs::{ReadFailure, read_regular_bounded};
 use crate::cmd::session::AgentKind;
 
 /// Remove the old hook entry from the Crush configuration of this project and of
@@ -134,13 +139,169 @@ fn remove_old_entry(settings: &mut Value) -> bool {
 }
 
 fn starts_hook_script(hook: &Value) -> bool {
-    hook.get("command")
+    names_hook_script(hook, "command")
+}
+
+fn names_hook_script(hook: &Value, field: &str) -> bool {
+    hook.get(field)
         .and_then(Value::as_str)
         .is_some_and(|command| {
             Path::new(command.trim_matches(['"', '\'']))
                 .file_name()
                 .is_some_and(|name| name == HOOK_SCRIPT_NAME)
         })
+}
+
+/// Check both scopes before agent detection. Report only files that change or
+/// files that cannot be checked.
+pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) {
+    for agent in [AgentKind::Cursor, AgentKind::CopilotCli] {
+        for project in [true, false] {
+            let changes = retired_hook_changes(flags, env, agent, project);
+            match changes {
+                Ok(changes) => {
+                    for (file, result) in changes {
+                        report_hook_change(flags, &file, result);
+                    }
+                }
+                Err(error) => {
+                    let _ = write_line_to_stderr(&format!(
+                        "  Note: did not change the {} hooks: {}",
+                        agent.display_name(),
+                        first_line(&error)
+                    ));
+                }
+            }
+        }
+    }
+}
+
+type HookChange = (PathBuf, anyhow::Result<bool>);
+
+fn retired_hook_changes(
+    flags: &InitFlags,
+    env: &DetectionEnv,
+    agent: AgentKind,
+    project: bool,
+) -> anyhow::Result<Vec<HookChange>> {
+    let dir = env.resolve(agent, project)?;
+    let scope = project
+        .then(|| ProjectHookScope::for_current_folder(agent))
+        .transpose()?;
+    let protocol = protocol_for_agent(agent);
+    let hook_dir = protocol.hook_config_dir(&dir, project, env.override_for(agent).is_some());
+    let mut files = Vec::new();
+    if agent == AgentKind::Cursor {
+        files.push((dir.join(protocol.config_filename()), SettingsFile::Agent));
+        files.push((dir.join(CURSOR_LEGACY_SETTINGS), SettingsFile::CursorLegacy));
+    } else {
+        files.push((
+            hook_dir.join("hooks").join(SKIM_JSON_NAME),
+            SettingsFile::Agent,
+        ));
+        if !project {
+            files.push((dir.join(protocol.config_filename()), SettingsFile::Agent));
+        }
+    }
+    Ok(files
+        .into_iter()
+        .map(|(file, kind)| {
+            let checked = || {
+                let current = scope
+                    .as_ref()
+                    .map(|scope| scope.recheck(agent))
+                    .transpose()?;
+                settings_write_path(current.as_ref(), kind, &file)
+            };
+            let result = prune_hook_file(flags.dry_run, agent, checked);
+            (file, result)
+        })
+        .collect())
+}
+
+fn prune_hook_file(
+    dry_run: bool,
+    agent: AgentKind,
+    checked_path: impl Fn() -> anyhow::Result<PathBuf>,
+) -> anyhow::Result<bool> {
+    let path = checked_path()?;
+    let input = match read_regular_bounded(&path, MAX_SETTINGS_SIZE) {
+        Ok(input) => input,
+        Err(ReadFailure::Missing) => return Ok(false),
+        Err(_) => anyhow::bail!("could not read a regular settings file"),
+    };
+    let (text, _) = input
+        .into_text()
+        .map_err(|_| anyhow::anyhow!("settings are not UTF-8"))?;
+    let mut settings: Value = serde_json::from_str(&text)?;
+    let changed = prune_before_hooks(&mut settings, agent);
+    if changed && !dry_run {
+        anyhow::ensure!(checked_path()? == path, "settings path changed");
+        atomic_write_settings(&settings, &path)?;
+    }
+    Ok(changed)
+}
+
+fn report_hook_change(flags: &InitFlags, file: &Path, result: anyhow::Result<bool>) {
+    let path = display_path(file);
+    match result {
+        Ok(true) if flags.dry_run => {
+            println!("  [dry-run] Would remove the old skim hook entry from {path}")
+        }
+        Ok(true) => println!(
+            "  {} Removed the old skim hook entry from {path}",
+            check_mark(true)
+        ),
+        Ok(false) => {}
+        Err(error) => {
+            let _ = write_line_to_stderr(&format!(
+                "  Note: did not change {path}: {}",
+                first_line(&error)
+            ));
+        }
+    }
+}
+
+fn prune_before_hooks(settings: &mut Value, agent: AgentKind) -> bool {
+    let Some(root) = settings.as_object_mut() else {
+        return false;
+    };
+    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for event in ["PreToolUse", "preToolUse"] {
+        let Some(entries) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let before = entries.len();
+        entries.retain_mut(|entry| {
+            if agent == AgentKind::CopilotCli {
+                return !names_hook_script(entry, "bash");
+            }
+            if entry.get("command").is_some() {
+                return !starts_hook_script(entry);
+            }
+            let Some(commands) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = commands.len();
+            commands.retain(|command| !starts_hook_script(command));
+            let removed = commands.len() < before;
+            changed |= removed;
+            !removed || !commands.is_empty()
+        });
+        if entries.len() < before {
+            changed = true;
+            if entries.is_empty() {
+                hooks.shift_remove(event);
+            }
+        }
+    }
+    if changed && hooks.is_empty() {
+        root.shift_remove("hooks");
+    }
+    changed
 }
 
 /// Remove the policy file that earlier versions wrote for Gemini CLI.

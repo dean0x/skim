@@ -65,7 +65,7 @@ fn copilot_targets_cover_dedicated_hooks_and_permissions() {
             Folder(".github/hooks".into()),
             Owned(".github/hooks/skim-rewrite.sh".into()),
             Owned(".github/hooks/skim-copilot.sha256".into()),
-            Owned(".github/hooks/skim.json".into()),
+            UserFile(".github/hooks/skim.json".into()),
             Owned(".github/skim-permissions.json".into()),
             UserFile(".github/permissions-config.json".into()),
             Owned(".github/permissions-config.json.bak".into()),
@@ -132,7 +132,7 @@ fn an_empty_root_passes_without_any_creation() {
     for &agent in AgentKind::all_supported() {
         let scope = ProjectHookScope::check(agent, root.path()).unwrap();
         let settings = match agent {
-            CopilotCli => None,
+            CopilotCli => Some(canonical.join(".github/hooks/skim.json")),
             Cursor => Some(canonical.join(".cursor/hooks.json")),
             Crush => Some(canonical.join(".crush/crush.json")),
             _ => Some(canonical.join(agent.dot_dir_name()).join("settings.json")),
