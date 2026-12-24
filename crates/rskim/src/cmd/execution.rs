@@ -1738,6 +1738,9 @@ where
     // The run says nothing on stdout, so its stderr is the whole answer.
     let silent = hides_nothing && result.content().is_empty();
     let mut stderr_only = own_stderr.filter(|_| no_stdout || silent);
+    // The stderr of a silent run, and of a second run, gets no line end that the tool did
+    // not print.
+    let mut adds_line_end = !silent;
 
     // INVARIANT (ADR-009 / PF-006): `RawPassthrough` serves `output.stdout` straight
     // to the reader with no parser in between, so it MUST come from a config that
@@ -1926,6 +1929,7 @@ where
                 match typed_run {
                     Some(run) => {
                         stderr_to_forward = Some(run.stderr).filter(|text| !text.is_empty());
+                        adds_line_end = false;
                         stderr_only = None;
                     }
                     None if forward_stderr => {}
@@ -1996,8 +2000,7 @@ where
 
     if let Some(err_text) = stderr_to_forward {
         let mut err = io::stderr().lock();
-        // The text of a silent run gets no line end that the tool did not print.
-        match write_and_flush(&mut err, &err_text, !silent) {
+        match write_and_flush(&mut err, &err_text, adds_line_end) {
             Ok(()) => {}
             Err(e) if is_broken_pipe(&e) => return Ok(pipe_closed_exit()),
             Err(e) => return Err(e.into()),

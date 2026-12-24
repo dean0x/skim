@@ -237,6 +237,13 @@ fn the_second_run_is_the_answer_also_when_it_fails() {
             "a note\n",
             0,
         ),
+        // No stream gets a line end that gh did not print.
+        (
+            "printf 'text'; printf 'a note' >&2; exit 4",
+            "text",
+            "a note",
+            4,
+        ),
         ("exit 0", "", "", 0),
     ] {
         assert_eq!(
