@@ -12,7 +12,7 @@ directories:
   - crates/rskim/src/cascade.rs
   - crates/rskim/src/runner.rs
 created: 2026-07-25
-updated: 2026-11-29
+updated: 2026-12-24
 ---
 
 # File-Wrapper Output Fidelity
@@ -232,6 +232,8 @@ Conflicting flags stripped before forwarding: `CONFLICTING_SHORT_OPTS = &['s', '
 ### git log: run_stdout_degrade + Unconditional Elision Marker
 
 Uses `runner.run_stdout_degrade()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ceiling. When truncated, an **unconditional elision marker** is appended (ADR-011 class-1). No commit count cap (ADR-010). Gated by ADR-022 ahead of dispatch — `log`'s own former `--format`/`--pretty` gate is hoisted into the shared one; `log::commit_shape_is_broken_by` is the predicate consulted by `json_envelope_would_misreport` (above) to decide which of `log`'s contract flags stay armed under `--json`.
+
+**Hidden commit bodies (#761).** The text view has no commit bodies. `LOG_FORMAT_BODY_MARK` adds a NUL and the first two columns of the body to the injected format. `take_body_marks` counts the commits with a body and removes the marks before the parser and the guard see the text. If the count is not zero, `hidden_bodies_marker` gives one unconditional stderr line (ADR-011 class 1) before stdout. `--oneline` and `--json` use a format without the mark. Do not inject the full `%b`: it uses up the 64 MiB capture, and the log then shows fewer commits.
 
 ### git show `<rev>:<path>` — ADR-022 Verbatim Default (supersedes `AD-GIT-SHOW-PSEUDO`)
 

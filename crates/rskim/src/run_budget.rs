@@ -14,6 +14,9 @@ type Counter<'a> = dyn Fn(&str) -> Option<usize> + Sync + 'a;
 /// that would fit. It cannot accept an over-budget join.
 pub(crate) const RUN_SUM_STOP_FACTOR: usize = 2;
 pub(crate) const MAX_DROP_RETRIES: usize = 3;
+/// Cut rounds for one set of files: the plain shares, the shares less the
+/// overrun, and the floors.
+const MAX_CUT_ROUNDS: usize = 3;
 
 /// Cuts count hidden view lines, not source lines. A worker pre-cut stores its
 /// own final marker, including its newline and any cut-inside clause. A fixed
@@ -597,23 +600,21 @@ pub(crate) fn plan_char_cut(pieces: &[Piece<'_>], n: usize, count: &Counter<'_>)
     })
 }
 
-/// Cut the first `kept` bodies that are over their shares, in the caller's rayon
-/// pool. Character runs can reuse slack in two rounds: one more line per cut
-/// file, then fill in path order. Keep the prior body if a re-cut fails or the
-/// exact join does not fit. `None` means that a count failed.
+/// Cut the bodies that are over their shares, in the caller's rayon pool.
+/// Character runs can reuse slack in two rounds: one more line per cut file,
+/// then fill in path order. Keep the prior body if a re-cut fails or the exact
+/// join does not fit. `None` means that a count failed.
 fn cut_prefix(
     pieces: &[Piece<'_>],
-    kept: usize,
+    shares: &[(usize, usize)],
     budget: RunBudget,
-    reserve: usize,
     count: &Counter<'_>,
     trailer: Option<&str>,
 ) -> Option<Vec<PlannedBody>> {
-    let (RunBudget::Tokens(n) | RunBudget::Chars(n)) = budget;
-    let shares = shares(pieces, kept, budget, n, reserve, count)?;
+    let kept = shares.len();
     let mut bodies: Vec<_> = pieces[..kept]
         .par_iter()
-        .zip(&shares)
+        .zip(shares)
         .enumerate()
         .map(|(idx, (p, &(share, real)))| {
             let boundary =
@@ -621,15 +622,58 @@ fn cut_prefix(
             cut_piece(p, share, real, count, budget, boundary)
         })
         .collect::<Option<_>>()?;
-    if matches!(budget, RunBudget::Chars(_)) {
-        fill_char_slack(&pieces[..kept], &mut bodies, &shares, n, count, trailer);
+    if let RunBudget::Chars(n) = budget {
+        fill_char_slack(&pieces[..kept], &mut bodies, shares, n, count, trailer);
     }
     Some(bodies)
 }
 
+/// Cut the first `kept` bodies so that the joined count is at most N.
+///
+/// Token joins are not additive, so a cut can be over N. The second round adds
+/// the overrun to `reserve`. The last round gives each body its floor only, so
+/// its count does not depend on N, and a larger N can not lose a file here
+/// (#760). `None` means that the last round is over N too.
+fn cut_to_fit(
+    pieces: &[Piece<'_>],
+    kept: usize,
+    budget: RunBudget,
+    mut reserve: usize,
+    count: &Counter<'_>,
+    trailer: Option<&str>,
+) -> Result<Option<CutPlan>, CountFailed> {
+    let (RunBudget::Tokens(n) | RunBudget::Chars(n)) = budget;
+    let mut tried = None;
+    for round in 1..=MAX_CUT_ROUNDS {
+        let shares = shares(pieces, kept, budget, n, reserve, count).ok_or(CountFailed)?;
+        if tried.as_ref() == Some(&shares) {
+            reserve = usize::MAX;
+            continue;
+        }
+        let bodies = cut_prefix(pieces, &shares, budget, count, trailer).ok_or(CountFailed)?;
+        let output = join_plan(pieces, &bodies, budget, trailer);
+        let cost = count(&output).ok_or(CountFailed)?;
+        if cost <= n {
+            return Ok(Some(CutPlan {
+                output,
+                omitted: pieces.len().saturating_sub(kept),
+                bodies,
+            }));
+        }
+        reserve = if round == 1 {
+            reserve.saturating_add(cost - n)
+        } else {
+            usize::MAX
+        };
+        tried = Some(shares);
+    }
+    Ok(None)
+}
+
 /// Keep the longest path prefix whose floors fit, and cut its bodies.
-/// The final check can drop at most three last files. Only the trailer-only
-/// result can exceed a tiny N. Returned bodies match the accepted string.
+/// If the cut bodies do not fit, drop at most three last files. Only the
+/// trailer-only result can exceed a tiny N. Returned bodies match the accepted
+/// string.
 ///
 /// `trailer_line` receives the kept and total piece counts. It returns a line
 /// with a final newline, or `None`. The counts can include a header piece.
@@ -667,52 +711,31 @@ pub(crate) fn plan_cut_with_trailer(
         Err(CountFailed) => return trailer_only(),
     }
     // If all floors fit and the full set has no trailer, try it without the
-    // reserve: a trailer that is not printed must not cost a file. Token joins
-    // are not additive, so a joined count over N falls through to the reserve.
+    // reserve: a trailer that is not printed must not cost a file.
     if full_trailer.is_none() && kept_prefix(pieces, n, 0) == total {
-        let Some(bodies) = cut_prefix(pieces, total, budget, 0, count, None) else {
-            return trailer_only();
-        };
-        let output = join_plan(pieces, &bodies, budget, None);
-        match count(&output) {
-            Some(cost) if cost <= n => {
-                return CutPlan {
-                    output,
-                    omitted: 0,
-                    bodies,
-                };
-            }
-            Some(_) => {}
-            None => return trailer_only(),
+        match cut_to_fit(pieces, total, budget, 0, count, None) {
+            Ok(Some(plan)) => return plan,
+            Ok(None) => {}
+            Err(CountFailed) => return trailer_only(),
         }
     }
     let trailer = reserve().saturating_add(trailer_join);
-    let k = kept_prefix(pieces, n, trailer);
-    if k == 0 {
-        return trailer_only();
-    }
-    let kept_trailer = trailer_line(k, total);
-    let Some(mut bodies) = cut_prefix(pieces, k, budget, trailer, count, kept_trailer.as_deref())
-    else {
-        return trailer_only();
-    };
-    for attempt in 0..=MAX_DROP_RETRIES {
-        let trailer = trailer_line(bodies.len(), total);
-        let output = join_plan(pieces, &bodies, budget, trailer.as_deref());
-        let Some(cost) = count(&output) else {
-            break;
-        };
-        if cost <= n {
-            return CutPlan {
-                output,
-                omitted: total.saturating_sub(bodies.len()),
-                bodies,
-            };
+    let most = kept_prefix(pieces, n, trailer);
+    let least = most.saturating_sub(MAX_DROP_RETRIES).max(1);
+    for kept in (least..=most).rev() {
+        let kept_trailer = trailer_line(kept, total);
+        match cut_to_fit(
+            pieces,
+            kept,
+            budget,
+            trailer,
+            count,
+            kept_trailer.as_deref(),
+        ) {
+            Ok(Some(plan)) => return plan,
+            Ok(None) => {}
+            Err(CountFailed) => break,
         }
-        if attempt == MAX_DROP_RETRIES || bodies.len() <= 1 {
-            break;
-        }
-        bodies.pop();
     }
     trailer_only()
 }
@@ -930,9 +953,37 @@ mod tests {
         let plan = plan_cut(&pieces, 1000, &count);
         assert_eq!(plan.output, run_trailer_line(0, 8).unwrap());
         // The full set without a trailer reserve, then with it, then the drops.
-        assert_eq!(*joined_sizes.lock().unwrap(), vec![8, 8, 7, 6, 5]);
-        assert_eq!(joined_sizes.lock().unwrap().len(), 2 + MAX_DROP_RETRIES);
+        // Each set gets every cut round that changes a share.
+        let mut sizes = joined_sizes.into_inner().unwrap();
+        assert!(sizes.len() <= (2 + MAX_DROP_RETRIES) * MAX_CUT_ROUNDS);
+        sizes.dedup();
+        assert_eq!(sizes, [8, 7, 6, 5]);
         assert_eq!(plan.omitted, 8);
+    }
+
+    #[test]
+    fn a_joined_overcount_cuts_again_before_it_drops_a_file() {
+        // Each joined run costs three more than the sum of its parts.
+        let count = |s: &str| {
+            let joined = s.contains("shown)") && s.starts_with("HEADER\n");
+            Some(s.len() + if joined { 3 } else { 0 })
+        };
+        let pieces: Vec<_> = (0..3)
+            .map(|_| piece("HEADER\n", Body::Whole(many_lines(200).into())))
+            .chain([piece("HEADER\n", Body::Fixed("x".repeat(5000).into()))])
+            .collect();
+        let shown = |n| {
+            let plan = plan_cut(&pieces, n, &count);
+            assert!(plan.bodies.is_empty() || count(&plan.output).unwrap() <= n);
+            plan.bodies.len()
+        };
+        let mut last = 0;
+        for n in 1..1500 {
+            let now = shown(n);
+            assert!(now >= last, "{last} files, then {now} at {n}");
+            last = now;
+        }
+        assert_eq!(last, 3);
     }
 
     #[test]
