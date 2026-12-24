@@ -862,19 +862,107 @@ fn check_causes(cases: &[FailedRun]) {
 
 /// The same for the build tools, the linters and the package tools.
 ///
-/// The file is a recorded run of tsc 6.0.3.
+/// The files are recorded runs: tsc 6.0.3 and rustc 1.96.0.
 #[test]
 fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
     use Text::File;
-    check_causes(&[(
-        "tsc tells on the next lines why a type does not fit",
-        &["tsc"],
-        File("build/failed_run/tsc_detail_lines.txt").read(),
-        &[
-            "        Type 'number' is not assignable to type 'string'.\n",
-            "    Argument of type 'boolean' is not assignable to parameter of type 'number'.\n",
-        ],
-    )]);
+    const CARGO: &[&str] = &["cargo", "build"];
+    check_causes(&[
+        (
+            "tsc tells on the next lines why a type does not fit",
+            &["tsc"],
+            File("build/failed_run/tsc_detail_lines.txt").read(),
+            &[
+                "        Type 'number' is not assignable to type 'string'.\n",
+                "    Argument of type 'boolean' is not assignable to parameter of type 'number'.\n",
+            ],
+        ),
+        (
+            "rustc gives the text of the linker in a note",
+            CARGO,
+            File("build/failed_run/cargo_linker.json").read(),
+            &[
+                "error: linking with `cc` failed: exit status: 1\n",
+                "  = note: Undefined symbols for architecture arm64:\n            \
+                 \"_missing_symbol\", referenced from:\n",
+                "ld: symbol(s) not found for architecture arm64\n",
+            ],
+        ),
+        (
+            "rustc gives the message of a macro that panics in a help line",
+            CARGO,
+            File("build/failed_run/cargo_macro_panic.json").read(),
+            &[
+                "error: proc-macro derive panicked\n --> app/src/main.rs:1:10\n",
+                "  = help: message: no field `id`\n",
+                "  = help: message: DATABASE_URL must be set\n",
+                "error[E0308]: mismatched types: expected `i32`, found `&str` in app/src/main.rs:4",
+            ],
+        ),
+        (
+            "rustc gives the cause in a label or in a note",
+            CARGO,
+            File("build/failed_run/cargo_labels_and_notes.json").read(),
+            &[
+                "error[E0308]: mismatched types: expected `u16`, found `&str` in src/main.rs:8\n",
+                "           `Key: Eq`\n           `Key: Hash`\n",
+                "- has type `Rc<i32>` which is not `Send`\n",
+            ],
+        ),
+        (
+            "rustc gives a message of its own to the place that needs a constant",
+            CARGO,
+            File("build/failed_run/cargo_notes_after_an_error.json").read(),
+            &[
+                "error[E0080]: evaluation panicked: buffer is too small",
+                "note: the above error was encountered while instantiating `fn Buf::<2>::new`\n \
+                 --> src/main.rs:3:22\n",
+            ],
+        ),
+    ]);
+}
+
+/// The text of rustc for an error is no dropped detail, so the notice counts only
+/// the errors that have one line.
+#[test]
+fn the_notice_of_a_build_counts_only_the_errors_that_lost_a_part() {
+    for (report, notice) in [
+        ("build/failed_run/cargo_linker.json", None),
+        (
+            "build/failed_run/cargo_macro_panic.json",
+            Some("[skim] cargo: 1 diagnostic summarised ("),
+        ),
+    ] {
+        let report = Text::File(report).read();
+        let (code, stdout, stderr) = run_fake(&["cargo", "build"], &report, "", "exit 101");
+        assert_eq!(code, Some(101));
+        assert!(FAILURE.is_match(&stdout), "{stdout}");
+        match notice {
+            Some(start) => assert!(stderr.starts_with(start), "{stderr}"),
+            None => assert!(!stderr.contains("summarised"), "{stderr}"),
+        }
+    }
+}
+
+/// The name and the message of a lint tell what is wrong. Its notes tell only how to
+/// change the lint.
+#[test]
+fn a_failed_clippy_run_shows_one_line_for_each_lint() {
+    let report = Text::File("build/failed_run/clippy_deny_warnings.json").read();
+    let (code, stdout, _) = run_fake(&["cargo", "clippy"], &report, "", "exit 101");
+    assert_eq!(
+        (code, stdout.as_str()),
+        (
+            Some(101),
+            "FAILED warnings: 0 errors: 5\n \
+             error[unused_imports]: unused import: `std::collections::HashMap` in src/main.rs:1\n \
+             error[clippy::too_many_arguments]: this function has too many arguments (8/7) in \
+             src/main.rs:3\n \
+             error[clippy::needless_return]: unneeded `return` statement in src/main.rs:4\n \
+             error[clippy::len_zero]: length comparison to zero in src/main.rs:9\n \
+             error[clippy::out_of_bounds_indexing]: index is out of bounds in src/main.rs:12\n"
+        )
+    );
 }
 
 /// Tests of a Playwright report. The first one fails.

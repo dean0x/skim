@@ -149,7 +149,10 @@ fn print_help() {
 #[must_use]
 fn summarised_diagnostics(result: &ParseResult<BuildResult>) -> usize {
     match result {
-        ParseResult::Full(r) | ParseResult::Degraded(r, _) => r.errors + r.warnings,
+        // An entry with the whole text of the tool lost nothing.
+        ParseResult::Full(r) | ParseResult::Degraded(r, _) => {
+            r.errors.saturating_sub(r.errors_in_full) + r.warnings
+        }
         ParseResult::Passthrough(_) | ParseResult::RawPassthrough => 0,
     }
 }
@@ -544,6 +547,8 @@ mod tests {
     fn test_summarised_diagnostics_counts_errors_and_warnings() {
         let inner = BuildResult::new(false, 3, 2, None, Vec::new());
         assert_eq!(summarised_diagnostics(&ParseResult::Full(inner)), 5);
+        let inner = BuildResult::new(false, 3, 2, None, Vec::new()).with_errors_in_full(2);
+        assert_eq!(summarised_diagnostics(&ParseResult::Full(inner)), 3);
     }
 
     #[test]

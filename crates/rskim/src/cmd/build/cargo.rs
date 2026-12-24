@@ -225,12 +225,69 @@ fn parse(output: &CommandOutput) -> ParseResult<BuildResult> {
 fn primary_span(spans: &[serde_json::Value]) -> Option<&serde_json::Value> {
     spans
         .iter()
-        .find(|span| {
-            span.get("is_primary")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-        })
+        .find(|span| is_primary(span))
         .or_else(|| spans.first())
+}
+
+fn is_primary(span: &serde_json::Value) -> bool {
+    span.get("is_primary")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The label of the error site, if one line tells why the error came. The label is
+/// empty if the message of the error tells it alone.
+///
+/// Two forms of an error have proof for that:
+/// - A lint (`unused_variables`, `clippy::len_zero`). Its name and its message tell
+///   what is wrong. Its notes tell how to change the lint.
+/// - An error with one site, a label there, and no `note`.
+///
+/// For all others the cause can be in another label or in the `children`: the text
+/// of the linker, the message of a macro that panics, a trait bound.
+fn label_of_a_one_line_error<'a>(message: &'a serde_json::Value, code: &str) -> Option<&'a str> {
+    let list = |name| message.get(name).and_then(serde_json::Value::as_array);
+    let mut sites = list("spans")
+        .into_iter()
+        .flatten()
+        .filter(|span| is_primary(span));
+    let label = match (sites.next(), sites.next()) {
+        (Some(site), None) => site.get("label").and_then(serde_json::Value::as_str),
+        _ => None,
+    };
+    if is_lint_name(code) {
+        return Some(label.unwrap_or(""));
+    }
+    let has_note = list("children").is_some_and(|children| {
+        let level = |child: &serde_json::Value| child.get("level") == Some(&"note".into());
+        children.iter().any(level)
+    });
+    label.filter(|label| !label.is_empty() && !has_note)
+}
+
+/// Whether `code` is the name of a lint, and not the number of an error (`E0308`).
+fn is_lint_name(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ':'))
+}
+
+/// The text that rustc prints for a message. `None` if the event does not hold all
+/// of it: the short format of rustc has one line, without the `children`.
+fn text_of_rustc(message: &serde_json::Value) -> Option<&str> {
+    let text = message.get("rendered")?.as_str()?.trim_end();
+    let has_children = message
+        .get("children")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|children| !children.is_empty());
+    (!text.is_empty() && (text.contains('\n') || !has_children)).then_some(text)
+}
+
+/// Whether a `failure-note` tells only where to read about the codes of the errors.
+fn names_only_error_codes(text: &str) -> bool {
+    text.starts_with("Some errors have detailed explanations: E")
+        || text.starts_with("For more information about ") && text.contains("`rustc --explain E")
 }
 
 /// Render a span as `file:line`, substituting placeholders for absent keys.
@@ -416,8 +473,14 @@ fn roll_up_warning_codes(warning_codes: &BTreeMap<String, usize>, total: usize) 
 /// `{"reason":"compiler-message",...}` JSON object, accumulating results into
 /// the caller's mutable accumulators.
 ///
-/// Returns `false` when the summary does not show the event: the `message` key
-/// is absent (malformed event) or the level is unknown.
+/// Returns `false` when the summary does not show each part of the event that can
+/// tell a cause: the `message` key is absent (malformed event), the level is
+/// unknown, or an error needs the text of rustc and the event does not hold it.
+///
+/// An error has one line if that line tells the cause
+/// ([`label_of_a_one_line_error`]). Else its entry is the text of rustc, and
+/// `errors_in_full` counts it. A message of the level `note` or `help` belongs to
+/// the error above it.
 ///
 /// Accepts `&mut` references to the caller's pre-allocated accumulators instead
 /// of returning a freshly heap-allocated struct per message. For large builds
@@ -426,9 +489,10 @@ fn roll_up_warning_codes(warning_codes: &BTreeMap<String, usize>, total: usize) 
 ///
 /// # There are no separate counters, by design
 ///
-/// Every `error` level pushes exactly one line to `error_messages` and every
+/// Every `error` level pushes exactly one entry to `error_messages` and every
 /// `warning` level exactly one to `warning_messages`, from the same match arm,
 /// so the vectors' lengths ARE the counts and the caller reads `.len()`.
+/// `errors_in_full` is another fact: which entries lost nothing.
 ///
 /// Do not add `errors: &mut usize` / `warnings: &mut usize` parameters back.
 /// A counter incremented beside each push is a second source for a fact the
@@ -439,6 +503,7 @@ fn roll_up_warning_codes(warning_codes: &BTreeMap<String, usize>, total: usize) 
 fn process_compiler_message(
     json: &serde_json::Value,
     error_messages: &mut Vec<String>,
+    errors_in_full: &mut usize,
     warning_messages: &mut Vec<String>,
     warning_codes: &mut BTreeMap<String, usize>,
 ) -> bool {
@@ -466,16 +531,41 @@ fn process_compiler_message(
         .unwrap_or_default();
 
     match level {
-        "error" => {
-            error_messages.push(format_diagnostic("error", code, msg_text, &location));
-        }
+        "error" => match (
+            label_of_a_one_line_error(message, code),
+            text_of_rustc(message),
+        ) {
+            (Some(label), _) if msg_text.contains(label) => {
+                error_messages.push(format_diagnostic("error", code, msg_text, &location));
+            }
+            (Some(label), _) => {
+                let text = format!("{msg_text}: {label}");
+                error_messages.push(format_diagnostic("error", code, &text, &location));
+            }
+            (None, Some(text)) => {
+                error_messages.push(text.to_string());
+                *errors_in_full += 1;
+            }
+            (None, None) => {
+                error_messages.push(format_diagnostic("error", code, msg_text, &location));
+                return false;
+            }
+        },
         "warning" => {
             warning_messages.push(format_diagnostic("warning", code, msg_text, &location));
             if !code.is_empty() {
                 *warning_codes.entry(code.to_string()).or_insert(0) += 1;
             }
         }
-        "note" | "help" | "failure-note" => {}
+        "failure-note" if names_only_error_codes(msg_text) => {}
+        "note" | "help" | "failure-note" => {
+            let (Some(error), Some(text)) = (error_messages.last_mut(), text_of_rustc(message))
+            else {
+                return false;
+            };
+            error.push('\n');
+            error.push_str(text);
+        }
         _ => return false,
     }
 
@@ -489,6 +579,7 @@ fn process_compiler_message(
 /// - `{"reason":"build-finished","success":true/false}` for final status
 fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
     let mut error_messages: Vec<String> = Vec::new();
+    let mut errors_in_full = 0;
     let mut warning_messages: Vec<String> = Vec::new();
     let mut warning_codes: BTreeMap<String, usize> = BTreeMap::new();
     let mut found_build_finished = false;
@@ -515,6 +606,7 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
                 complete &= process_compiler_message(
                     &json,
                     &mut error_messages,
+                    &mut errors_in_full,
                     &mut warning_messages,
                     &mut warning_codes,
                 );
@@ -537,7 +629,7 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
     }
 
     // Counts ARE the vectors' lengths: every "error"/"warning" level pushes
-    // exactly one diagnostic line (see `process_compiler_message`), so each
+    // exactly one entry (see `process_compiler_message`), so each
     // figure has exactly one source and cannot disagree with itself.
     let errors = error_messages.len();
 
@@ -556,6 +648,7 @@ fn try_tier1_json(stdout: &str) -> Option<ParseResult<BuildResult>> {
     Some(ParseResult::Full(
         BuildResult::new(success, warnings.total, errors, duration_ms, error_messages)
             .with_warnings(warnings.channel)
+            .with_errors_in_full(errors_in_full)
             .complete_if(complete),
     ))
 }
@@ -640,12 +733,14 @@ mod tests {
     #[test]
     fn test_summary_is_complete_only_if_each_line_is_a_known_event() {
         let finished = "{\"reason\":\"build-finished\",\"success\":false}\n";
-        let message = |level: &str| {
+        let event = |level: &str, text: &str, rendered: &str, children: &str| {
             format!(
                 "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"{level}\",\
-                 \"message\":\"m\",\"code\":null,\"spans\":[]}}}}\n"
+                 \"message\":\"{text}\",\"code\":null,\"spans\":[],\"rendered\":{rendered},\
+                 \"children\":[{children}]}}}}\n"
             )
         };
+        let message = |level: &str| event(level, "m", "\"m\\n\"", "");
         let complete = |stdout: String| {
             let output = make_output_full(&stdout, "", Some(101));
             match parse(&output) {
@@ -655,15 +750,97 @@ mod tests {
         };
 
         assert!(complete(format!("{}{finished}", message("error"))));
-        assert!(complete(format!("{}{finished}", message("failure-note"))));
+        for hint in [
+            "For more information about this error, try `rustc --explain E0308`.",
+            "Some errors have detailed explanations: E0277, E0308.",
+        ] {
+            let hint = event("failure-note", hint, "null", "");
+            assert!(complete(format!("{hint}{finished}")), "{hint}");
+        }
         assert!(!complete(format!(
             "{}{finished}",
             message("error: internal compiler error")
         )));
         assert!(!complete(format!("no JSON\n{finished}")));
+
+        // A note belongs to the error above it.
+        for level in ["note", "help", "failure-note"] {
+            let note = message(level);
+            assert!(complete(format!("{}{note}{finished}", message("error"))));
+            assert!(!complete(format!("{note}{finished}")), "{level}");
+        }
+
+        // The event does not hold the text of rustc. The short format has one line,
+        // and the child is not in it.
+        let child = "{\"level\":\"note\",\"message\":\"ld: symbol not found\"}";
+        for (rendered, children) in [("null", ""), ("\"\\n\"", ""), ("\"m\\n\"", child)] {
+            let error = event("error", "m", rendered, children);
+            assert!(!complete(format!("{error}{finished}")), "{error}");
+        }
+        let error = event("error", "m", "\"m\\n = note: ld\\n\"", child);
+        assert!(complete(format!("{error}{finished}")));
         assert!(!complete(format!(
             "{{\"reason\":\"future-incompat\"}}\n{finished}"
         )));
+    }
+
+    /// One line only if it tells the cause: a lint, or one site with a label and no
+    /// note. The message is not repeated.
+    #[test]
+    fn test_an_error_has_one_line_only_if_that_line_tells_the_cause() {
+        let site = |label: &str| {
+            format!(
+                "{{\"file_name\":\"a.rs\",\"line_start\":3,\"is_primary\":true,\"label\":{label}}}"
+            )
+        };
+        let labelled = site("\"expected `i32`\"");
+        let two_sites = format!("{labelled},{}", site("\"expected `u8`\""));
+        let secondary = labelled.replace("true", "false");
+        let note = "{\"level\":\"note\",\"message\":\"n\"}";
+        let help = "{\"level\":\"help\",\"message\":\"h\"}";
+        let in_full = "the text\nof rustc";
+        for (code, spans, children, entry) in [
+            (
+                "E0308",
+                labelled.as_str(),
+                help,
+                "error[E0308]: m: expected `i32` in a.rs:3",
+            ),
+            ("E0308", &site("\"m\""), help, "error[E0308]: m in a.rs:3"),
+            ("E0308", &labelled, note, in_full),
+            ("E0308", &two_sites, "", in_full),
+            ("E0308", &secondary, "", in_full),
+            ("E0308", &site("null"), "", in_full),
+            ("E0308", &site("\"\""), "", in_full),
+            ("E0308", "", "", in_full),
+            ("", &labelled, "", "error: m: expected `i32` in a.rs:3"),
+            ("", &site("null"), help, in_full),
+            (
+                "dead_code",
+                &site("null"),
+                note,
+                "error[dead_code]: m in a.rs:3",
+            ),
+            (
+                "clippy::len_zero",
+                &labelled,
+                note,
+                "error[clippy::len_zero]: m: expected `i32` in a.rs:3",
+            ),
+        ] {
+            let stdout = format!(
+                "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"error\",\"message\":\"m\",\
+                 \"code\":{{\"code\":\"{code}\"}},\"spans\":[{spans}],\"children\":[{children}],\
+                 \"rendered\":\"the text\\nof rustc\\n\\n\"}}}}\n\
+                 {{\"reason\":\"build-finished\",\"success\":false}}\n"
+            );
+            let ParseResult::Full(result) = parse(&make_output_full(&stdout, "", Some(101))) else {
+                panic!("no summary for {stdout}");
+            };
+            assert_eq!(result.error_messages, [entry], "{stdout}");
+            assert_eq!(result.errors_in_full, usize::from(entry == in_full));
+            assert!(result.is_complete(), "{stdout}");
+        }
     }
 
     #[test]
@@ -981,7 +1158,7 @@ mod tests {
         let mut warn_msgs: Vec<String> = Vec::new();
         let mut codes: BTreeMap<String, usize> = BTreeMap::new();
 
-        let ok = process_compiler_message(&json, &mut msgs, &mut warn_msgs, &mut codes);
+        let ok = process_compiler_message(&json, &mut msgs, &mut 0, &mut warn_msgs, &mut codes);
 
         assert!(!ok, "should return false for missing message key");
         assert!(msgs.is_empty());
@@ -992,7 +1169,8 @@ mod tests {
     #[test]
     fn test_process_compiler_message_error_with_code_and_location() {
         // An error event with both a rustc error code and a span should produce
-        // a fully qualified "error[E####]: ... in file:line" message.
+        // a fully qualified "error[E####]: ... in file:line" message. It has no
+        // label and no text of rustc, so the cause can be missing.
         let json = make_compiler_message(
             "error",
             "mismatched types",
@@ -1004,9 +1182,9 @@ mod tests {
         let mut warn_msgs: Vec<String> = Vec::new();
         let mut codes: BTreeMap<String, usize> = BTreeMap::new();
 
-        let ok = process_compiler_message(&json, &mut msgs, &mut warn_msgs, &mut codes);
+        let ok = process_compiler_message(&json, &mut msgs, &mut 0, &mut warn_msgs, &mut codes);
 
-        assert!(ok, "should return true for valid compiler-message");
+        assert!(!ok, "nothing proves that the message tells the cause");
         assert_eq!(msgs.len(), 1);
         assert!(warn_msgs.is_empty(), "an error is not a warning");
         assert_eq!(msgs[0], "error[E0308]: mismatched types in src/main.rs:42");
@@ -1018,16 +1196,16 @@ mod tests {
 
     #[test]
     fn test_process_compiler_message_error_without_code_or_location() {
-        // An error with neither a code nor a span should fall back to the
-        // plain "error: <message>" format.
+        // An error with neither a code nor a span nor the text of rustc should
+        // fall back to the plain "error: <message>" format.
         let json = make_compiler_message("error", "internal compiler error", None, None, None);
         let mut msgs: Vec<String> = Vec::new();
         let mut warn_msgs: Vec<String> = Vec::new();
         let mut codes: BTreeMap<String, usize> = BTreeMap::new();
 
-        let ok = process_compiler_message(&json, &mut msgs, &mut warn_msgs, &mut codes);
+        let ok = process_compiler_message(&json, &mut msgs, &mut 0, &mut warn_msgs, &mut codes);
 
-        assert!(ok);
+        assert!(!ok, "nothing proves that the message tells the cause");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0], "error: internal compiler error");
     }
@@ -1048,7 +1226,7 @@ mod tests {
         let mut warn_msgs: Vec<String> = Vec::new();
         let mut codes: BTreeMap<String, usize> = BTreeMap::new();
 
-        let ok = process_compiler_message(&json, &mut msgs, &mut warn_msgs, &mut codes);
+        let ok = process_compiler_message(&json, &mut msgs, &mut 0, &mut warn_msgs, &mut codes);
 
         assert!(ok);
         assert!(msgs.is_empty(), "warnings should not add to error_messages");
@@ -1072,7 +1250,7 @@ mod tests {
         let mut warn_msgs: Vec<String> = Vec::new();
         let mut codes: BTreeMap<String, usize> = BTreeMap::new();
 
-        let ok = process_compiler_message(&json, &mut msgs, &mut warn_msgs, &mut codes);
+        let ok = process_compiler_message(&json, &mut msgs, &mut 0, &mut warn_msgs, &mut codes);
 
         assert!(ok);
         assert!(codes.is_empty());
@@ -1168,14 +1346,15 @@ mod tests {
         let mut warn_msgs: Vec<String> = Vec::new();
         let mut codes: BTreeMap<String, usize> = BTreeMap::new();
 
-        let ok = process_compiler_message(&json, &mut msgs, &mut warn_msgs, &mut codes);
+        let ok = process_compiler_message(&json, &mut msgs, &mut 0, &mut warn_msgs, &mut codes);
 
         assert!(ok);
         assert_eq!(msgs.len(), 1);
         assert_eq!(
             msgs[0],
-            "error[E0499]: cannot borrow `s` as mutable more than once at a time in src/main.rs:5",
-            "the reported location must be the primary span, not spans[0]"
+            "error[E0499]: cannot borrow `s` as mutable more than once at a time: \
+             second mutable borrow occurs here in src/main.rs:5",
+            "the reported location and label must be of the primary span, not spans[0]"
         );
     }
 

@@ -349,6 +349,10 @@ pub(crate) struct BuildResult {
     /// field existed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) warnings_rolled_up: bool,
+    /// How many of the `error_messages` are the whole text of the tool. A note for
+    /// skim, not a part of `--json`.
+    #[serde(skip)]
+    pub(crate) errors_in_full: usize,
     #[serde(default, skip_serializing)]
     rendered: String,
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
@@ -426,6 +430,7 @@ impl BuildResult {
             error_messages,
             warning_messages: Vec::new(),
             warnings_rolled_up: false,
+            errors_in_full: 0,
             rendered: String::new(),
             complete: false,
         };
@@ -450,6 +455,13 @@ impl BuildResult {
         self.warnings_rolled_up = rolled_up;
         let rendered = self.render();
         self.rendered = rendered;
+        self
+    }
+
+    /// Set how many errors have the whole text of the tool as their entry.
+    #[must_use]
+    pub(crate) fn with_errors_in_full(mut self, count: usize) -> Self {
+        self.errors_in_full = count;
         self
     }
 

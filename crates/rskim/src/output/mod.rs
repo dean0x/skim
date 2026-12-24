@@ -969,10 +969,11 @@ pub(crate) fn diagnostics_summary_marker(
 /// class 1). Each arm was read off that parser rather than inferred:
 ///
 /// - **cargo** — `cargo.rs::format_diagnostic` renders `level[code]: msg in
-///   file:line` and keeps nothing else: the `rendered` source-snippet/caret
-///   frame, the `help:`/`note:` children and the `rustc --explain` pointer
-///   (which arrives at `level: "failure-note"` and matches no arm of the level
-///   match) are all dropped.
+///   file:line`, with the label of the error site, and keeps nothing else: the
+///   source-snippet/caret frame, the `help:`/`note:` children and the
+///   `rustc --explain` pointer (`level: "failure-note"`) are all dropped. An error
+///   that needs these lines keeps the text of rustc, and the marker does not count
+///   it (`BuildResult::errors_in_full`).
 /// - **tsc** — `tsc.rs::TSC_ERROR_RE` keeps `TSxxxx: msg (file:line)` per
 ///   matching line, so only the column goes. With any other line (an indented
 ///   detail line, a source snippet) the reader gets the text of tsc.
