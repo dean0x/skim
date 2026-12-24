@@ -82,7 +82,7 @@ fn run_linter_on(
         let clean = matches!(&parsed, ParseResult::Full(report) if report.is_proven_clean());
         let parsed = parsed.map(|report| {
             if may_be_silent && clean {
-                report.silent()
+                report.with_text(String::new())
             } else {
                 report
             }

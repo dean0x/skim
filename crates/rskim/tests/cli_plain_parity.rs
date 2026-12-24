@@ -111,6 +111,10 @@ impl Tools {
     }
 }
 
+fn outcome(run: &Run) -> (&str, &str, i32) {
+    (&run.stdout, &run.stderr, run.code.unwrap())
+}
+
 fn assert_not_longer(skim: &Run, plain: &Run) {
     assert!(
         skim.bytes() <= plain.bytes(),
@@ -1185,6 +1189,101 @@ fn the_json_view_has_the_messages_next_to_the_places() {
 }
 
 // ============================================================================
+// mypy with notes only: a pass in the plain form, and exit code 1 with JSON
+// ============================================================================
+
+const MYPY_NOTE: &str = r#"{"file": "app/api.py", "line": 3, "column": 12, "end_line": 3, "end_column": 13, "message": "Revealed type is \"builtins.int\"", "hint": null, "code": "misc", "severity": "note"}
+"#;
+
+#[test]
+fn a_mypy_run_with_notes_only_passes_and_shows_each_note() {
+    let unchecked = "By default the bodies of untyped functions are not checked, consider using --check-untyped-defs";
+    let two = format!(
+        r#"{MYPY_NOTE}{{"file": "app/db.py", "line": -1, "column": -1, "end_line": -1, "end_column": -1, "message": "{unchecked}", "hint": null, "code": "annotation-unchecked", "severity": "note"}}
+"#
+    );
+    let note = "app/api.py:3: note: Revealed type is \"builtins.int\"\n";
+    let notes = format!("{note}app/db.py: note: {unchecked}  [annotation-unchecked]\n");
+    for (report, count, notes) in [(MYPY_NOTE, "1 note", note), (&two, "2 notes", &notes)] {
+        let tools = Tools::new();
+        let plain = format!("{notes}Success: no issues found in 1 source file\n");
+        tools.stub("mypy", "json", (report, ""), (&plain, ""), 1);
+        let view = format!("mypy 0 errors, {count}\n{notes}");
+        for on_wrapper in [false, true] {
+            let run = tools.on_surface(on_wrapper, &["mypy", "app"]);
+            assert_eq!(outcome(&run), (view.as_str(), "", 0));
+            assert_not_longer(&run, &tools.plain(&["mypy", "app"]));
+        }
+
+        let json = tools.skim(&["mypy", "app", "--json"]);
+        let view: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        assert_eq!((&view["errors"], json.code), (&0.into(), Some(0)));
+        assert!(
+            json.stdout.contains("note: Revealed type"),
+            "{}",
+            json.stdout
+        );
+    }
+}
+
+/// In doubt, the exit code of mypy stays, and with it the text of mypy.
+#[test]
+fn a_mypy_run_that_can_have_an_error_keeps_its_exit_code() {
+    let error = MYPY_REPORT.lines().next().unwrap();
+    let line = format!("{MYPY_NOTE}app/models.py: a plugin did not load\n");
+    let other_json = format!("{MYPY_NOTE}{{\"x\": 1}}\n");
+    let blank = format!("{MYPY_NOTE}\n");
+    let field = MYPY_NOTE.replacen("\"hint\"", "\"related\": \"x\", \"hint\"", 1);
+    let no_file = MYPY_NOTE.replacen("\"app/api.py\"", "null", 1);
+    let empty_file = MYPY_NOTE.replacen("app/api.py", "", 1);
+    let no_line = MYPY_NOTE.replacen("\"line\": 3", "\"line\": null", 1);
+    let severity = MYPY_NOTE.replacen("\"note\"", "\"warning\"", 1);
+    for (report, stderr, code) in [
+        (line.as_str(), "", 1),
+        (&other_json, "", 1),
+        (&blank, "", 1),
+        (&field, "", 1),
+        (&no_file, "", 1),
+        (&empty_file, "", 1),
+        (&no_line, "", 1),
+        (&severity, "", 1),
+        ("", "", 1),
+        (MYPY_NOTE, "a plugin did not load\n", 1),
+        (MYPY_NOTE, "", 2),
+        (MYPY_NOTE, "", 3),
+    ] {
+        let tools = Tools::new();
+        tools.stub("mypy", "json", (report, stderr), ("", ""), code);
+        let run = tools.skim(&["mypy", "app"]);
+        assert_eq!(outcome(&run), (report, stderr, code));
+    }
+
+    let tools = Tools::new();
+    let mixed = format!("{MYPY_NOTE}{error}\n");
+    tools.stub("mypy", "json", (&mixed, ""), ("", ""), 1);
+    let run = tools.skim(&["mypy", "app"]);
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.starts_with("mypy 1 errors, 0 warnings\n"));
+    assert!(run.stdout.contains("app/api.py:3: note: Revealed type"));
+}
+
+/// The plain command of this caller exits with 1 too.
+#[test]
+fn a_typed_format_of_mypy_keeps_the_exit_code() {
+    for typed in [
+        &["--output", "json"][..],
+        &["--output=json"],
+        &["-O", "json"],
+        &["-Ojson"],
+    ] {
+        let tools = Tools::new();
+        tools.stub("mypy", "*json*", (MYPY_NOTE, ""), ("", ""), 1);
+        let run = tools.skim(&[&["mypy"], typed, &["app"]].concat());
+        assert_eq!(outcome(&run), (MYPY_NOTE, "", 1), "{typed:?}");
+    }
+}
+
+// ============================================================================
 // golangci-lint 2: it does not know the format argument that skim adds
 // ============================================================================
 
@@ -1220,10 +1319,6 @@ fn starts(tools: &Tools) -> Vec<String> {
     let text = std::fs::read_to_string(&log).unwrap();
     std::fs::remove_file(log).unwrap();
     text.lines().map(String::from).collect()
-}
-
-fn outcome(run: &Run) -> (&str, &str, i32) {
-    (&run.stdout, &run.stderr, run.code.unwrap())
 }
 
 #[test]

@@ -721,13 +721,9 @@ impl LintResult {
         self.complete && !self.reports_failure()
     }
 
-    /// The same result with an empty text form, for a tool that prints nothing when it
-    /// finds nothing. `--json` keeps its data.
-    pub(crate) fn silent(self) -> Self {
-        Self {
-            rendered: String::new(),
-            ..self
-        }
+    /// The same result with another text form. `--json` keeps its data.
+    pub(crate) fn with_text(self, rendered: String) -> Self {
+        Self { rendered, ..self }
     }
 
     /// Recompute rendered field if empty (e.g., after deserialization)

@@ -7,6 +7,7 @@
 //! - **Tier 2 (Degraded)**: Regex on default text output
 //! - **Tier 3 (Passthrough)**: Raw stdout+stderr concatenation
 
+use std::fmt::Write;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -16,11 +17,11 @@ use crate::output::ParseResult;
 use crate::output::canonical::{LintIssue, LintResult, LintSeverity};
 use crate::runner::CommandOutput;
 
-use super::run_linter;
+use super::run_linter_on;
 use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
-use crate::cmd::execution::knows_fields;
+use crate::cmd::execution::{FlagEffect, ToolRoute, knows_fields};
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "mypy",
@@ -56,12 +57,26 @@ pub(crate) fn run(
     args: &[String],
     ctx: &crate::cmd::RunContext,
 ) -> anyhow::Result<std::process::ExitCode> {
-    run_linter(CONFIG, args, ctx, prepare_args, parse_impl)
+    let route = ToolRoute::FlagMatters(effect_of_json);
+    run_linter_on(route, CONFIG, args, ctx, prepare_args, parse_impl)
 }
 
-/// Inject `--output json` if not already present.
+/// mypy passes a run with notes only, but not with `--output json`: `main` in
+/// `mypy/main.py` compares the number of messages with the number of the ones that have
+/// the text `: note:` (`count_stats` in `mypy/util.py`), and a JSON entry does not.
+fn effect_of_json(output: &CommandOutput) -> Option<FlagEffect> {
+    let is_note = |line: &str| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|entry| is_known_entry(&entry) && entry["severity"] == "note")
+    };
+    let only_notes = !output.stdout.is_empty() && output.stdout.lines().all(is_note);
+    let fails_a_pass = output.exit_code == Some(1) && output.stderr.is_empty() && only_notes;
+    fails_a_pass.then_some(FlagEffect::FailsAPass)
+}
+
+/// Inject `--output json` if the user did not choose a format (`--output`, `-O`).
 fn prepare_args(cmd_args: &mut Vec<String>) {
-    if !user_has_flag(cmd_args, &["--output"]) {
+    if !user_has_flag(cmd_args, &["--output"]) && !cmd_args.iter().any(|a| a.starts_with("-O")) {
         cmd_args.insert(0, "json".to_string());
         cmd_args.insert(0, "--output".to_string());
     }
@@ -103,13 +118,15 @@ const ENTRY_FIELDS: &[&str] = &[
     "severity",
 ];
 
-/// Whether the summary has each text of `entry`. A field, a severity or a type that
-/// mypy does not have can hold a cause that the summary does not show.
+/// Whether the summary has the place and each text of `entry`. A field, a severity or a
+/// type that mypy does not have can hold a cause that the summary does not show.
 fn is_known_entry(entry: &serde_json::Value) -> bool {
     let text = |field| entry.get(field).and_then(|value| value.as_str());
     let text_or_null =
         |field| text(field).is_some() || entry.get(field).is_none_or(|value| value.is_null());
     knows_fields(entry, ENTRY_FIELDS)
+        && text("file").is_some_and(|file| !file.is_empty())
+        && entry.get("line").is_some_and(serde_json::Value::is_i64)
         && matches!(text("severity"), Some("error" | "note"))
         && text("message").is_some_and(|message| !message.trim().is_empty())
         && text_or_null("hint")
@@ -128,6 +145,28 @@ fn message_with_notes(message: &str, hint: &str, severity: &LintSeverity) -> Str
     };
     let notes: String = hint.lines().map(|note| format!("\nnote: {note}")).collect();
     format!("{mark}{message}{notes}")
+}
+
+/// The codes that plain mypy shows next to a note (`SHOW_NOTE_CODES` in
+/// `mypy/errors.py`).
+const SHOWN_NOTE_CODES: &[&str] = &["annotation-unchecked", "deprecated"];
+
+/// The text of a report with notes only: their count, and the lines of plain mypy.
+fn show_notes(notes: &[LintIssue]) -> String {
+    let unit = if notes.len() == 1 { "note" } else { "notes" };
+    let mut text = format!("mypy 0 errors, {} {unit}", notes.len());
+    for note in notes {
+        let _ = write!(text, "\n{}", note.file);
+        // A note about the whole file has no line.
+        if note.line > 0 {
+            let _ = write!(text, ":{}", note.line);
+        }
+        let _ = write!(text, ": {}", note.message);
+        if SHOWN_NOTE_CODES.contains(&note.rule.as_str()) {
+            let _ = write!(text, "  [{}]", note.rule);
+        }
+    }
+    text
 }
 
 /// Parse mypy NDJSON output format.
@@ -196,7 +235,13 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
     }
 
     let reads_all = knows_each_line && has_error(&issues);
-    Some(group_report("mypy", issues, reads_all))
+    let only_notes = issues.iter().all(|i| i.severity == LintSeverity::Info);
+    let notes = only_notes.then(|| show_notes(&issues));
+    let report = group_report("mypy", issues, reads_all);
+    Some(match notes {
+        Some(text) => report.with_text(text),
+        None => report,
+    })
 }
 
 // ============================================================================

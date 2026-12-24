@@ -1625,6 +1625,9 @@ pub(crate) enum FlagEffect {
     /// The tool does not know the argument, and ended before it did anything. The
     /// typed command gives the answer.
     Refused,
+    /// The typed command passes, and the tool fails this run only because of the
+    /// argument. The exit code of skim is 0: only here is it not the one of the tool.
+    FailsAPass,
 }
 
 /// The typed command, for a tool with a [`FlagEffect`].
@@ -1749,6 +1752,14 @@ where
                 ControlFlow::Continue((output, source)) => (typed.args, output, source),
                 ControlFlow::Break(code) => return Ok(code),
             }
+        }
+        _ if effect == Some(FlagEffect::FailsAPass) => {
+            let exit_code = Some(0);
+            let output = CommandOutput {
+                exit_code,
+                ..output
+            };
+            (args, output, ExitSource::Process(exit_code))
         }
         _ => (args, output, source),
     };
