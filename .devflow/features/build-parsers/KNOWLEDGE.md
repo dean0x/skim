@@ -512,7 +512,7 @@ The size comparison has these exceptions:
 - **Piped text** has no plain command. In `run_test_runner` only the summary counts there. go and pytest do not compare it.
 - **JSON that skim asked for** (jest, playwright, cypress) is not what the plain command prints. So its size does not count: a summary that KB-INV-10 allows always shows.
 - **pytest** compares only a failed run.
-- **go** compares a run that passed only if skim has its events (`-json`), and not if the summary counts a skipped test. Plain `go test` does not name that test.
+- **go** compares a run that passed only if skim has its events (`-json`), and not if the summary counts a skipped test and has no coverage lines. Plain `go test` does not name that test.
 
 go builds its context from the output that belongs to no failed test (`unexplained`). Go gives a text to the test that printed last, so a panic can be a text of a passed test, and only a failed test explains its text. If a test has more than one result (`-count=2`), the event summary is not complete and the text of go shows.
 

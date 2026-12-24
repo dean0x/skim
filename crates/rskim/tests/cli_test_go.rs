@@ -399,19 +399,32 @@ fn a_run_that_passes_shows_the_coverage_of_each_package() {
     }
 }
 
-/// The count of the skipped tests stays, and the coverage stays next to it.
+/// With coverage lines, the shorter text wins, also if a test was skipped: the text of go,
+/// or the counts with the coverage below them.
 #[cfg(unix)]
 #[test]
-fn a_run_with_a_skipped_test_shows_its_coverage() {
+fn a_run_with_a_skipped_test_and_coverage_shows_the_shorter_text() {
     let coverage = "coverage: 25.0% of statements";
-    let ok = format!("ok  \tex.com/a\t0.150s\t{coverage}");
     let tests = [("TestAdd", "pass"), ("TestServer", "skip")];
-    let events = passed_package("ex.com/a", &tests, &["PASS", coverage, &ok]);
-    let run = run_fake_go(&["-cover", "./..."], &events, "", "", 0);
-    assert_eq!(
-        run.stdout,
-        format!("pass: 1 fail: 0 skip: 1 150ms\nex.com/a\t{coverage}\n")
-    );
+    for (count, is_text_of_go) in [(1, true), (2, true), (3, false), (6, false)] {
+        let (mut events, mut text, mut lines) = (String::new(), String::new(), String::new());
+        for package in (0..count).map(|i| format!("ex.com/a{i}")) {
+            let ok = format!("ok  \t{package}\t0.150s\t{coverage}");
+            events += &passed_package(&package, &tests, &["PASS", coverage, &ok]);
+            text += &format!("{ok}\n");
+            lines += &format!("{package}\t{coverage}\n");
+        }
+        let run = run_fake_go(&["-cover", "./..."], &events, &text, "", 0);
+        if is_text_of_go {
+            assert_eq!(run.stdout, text);
+        } else {
+            let (counts, below) = run.stdout.split_once('\n').unwrap();
+            let expected = format!("pass: {count} fail: 0 skip: {count} ");
+            assert!(counts.starts_with(&expected), "{counts}");
+            assert_eq!(below, lines);
+        }
+        assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    }
 }
 
 /// With `-v` go prints text. Without a package argument, the coverage is only on the line

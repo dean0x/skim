@@ -105,10 +105,12 @@ pub(crate) fn run(
     // A package that does not compile has no test, so the counts alone read as
     // a success.
     let mut result = raw_unless_failure_is_shown(parsed, failed, || raw.to_string());
-    if !failed {
-        let plain = events.as_ref().map_or(text.as_str(), |run| &run.text);
-        result = result.map(|report| report.with_lines(&coverage_lines(plain)));
-    }
+    let coverage = if failed {
+        String::new()
+    } else {
+        coverage_lines(events.as_ref().map_or(text.as_str(), |run| &run.text))
+    };
+    result = result.map(|report| report.with_lines(&coverage));
 
     let code = exit_source.code(failed);
     let notice = if failed {
@@ -121,9 +123,11 @@ pub(crate) fn run(
     let context = Some(rest.trim_end()).filter(|rest| failed && !rest.is_empty());
     let view = View::new(result.content(), notice, context);
     // The text of plain `go test` does not name the skipped tests of a run that
-    // passed, so there the summary with their count stays, also if it is longer.
-    let only_summary_counts_skips =
-        !failed && matches!(&result, ParseResult::Full(report) if report.summary.skip > 0);
+    // passed, so there the summary with their count stays, also if it is longer. With
+    // coverage lines the shorter text wins.
+    let only_summary_counts_skips = !failed
+        && coverage.is_empty()
+        && matches!(&result, ParseResult::Full(report) if report.summary.skip > 0);
     if spawned
         && (events.is_some() || failed)
         && !only_summary_counts_skips
