@@ -159,31 +159,38 @@ fn test_skim_test_jest_alias_works() {
 // Args prevent stdin mode (regression: subprocess stdin detection bug)
 // ============================================================================
 
-/// The child writes its error to stdout or to stderr.
-fn assert_child_text_shows(tool: &str) {
-    let run = common::skim()
-        .env_remove("SKIM_PASSTHROUGH")
-        .env_remove("SKIM_DEBUG")
-        .args([tool, "run"])
-        .assert()
-        .failure();
-    let output = run.get_output();
-    assert!(!(output.stdout.is_empty() && output.stderr.is_empty()));
+/// Run `skim <tool> run` over a fake tool, with an empty stdin that is not a
+/// terminal. `run` is no real argument, so skim looks at stdin first.
+///
+/// The arguments on stdout prove that skim started the tool. Each stream of the
+/// tool and its exit code must come back as they are.
+#[cfg(unix)]
+fn assert_empty_stdin_starts_the_tool(tool: &str, args: &str) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let script = "#!/bin/sh\necho \"no report for: $*\"\necho 'no test files' >&2\nexit 3\n";
+    common::write_stub_script(dir.path(), tool, script);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    cmd.args([tool, "run"])
+        .env("PATH", common::stub_path(dir.path()))
+        .env("SKIM_DISABLE_ANALYTICS", "1");
+    let output = common::run_bounded(cmd);
+
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim_end(),
+        format!("no report for: {args}")
+    );
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "no test files\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn test_vitest_with_args_does_not_read_stdin() {
-    // assert_cmd provides non-terminal stdin by default. Without write_stdin,
-    // stdin is non-terminal but EMPTY. `should_read_stdin(["run"])` returns true
-    // (run is treated as a routing hint, not a real arg), but `try_read_stdin`
-    // finds empty stdin → returns Ok(None) → falls through to the spawn path.
-    //
-    // The key assertion: the text of the child shows. Skim spawns vitest run (which
-    // is not installed), and npx or vitest gives an error message.
-    assert_child_text_shows("vitest");
+    assert_empty_stdin_starts_the_tool("vitest", "run --reporter=json");
 }
 
+#[cfg(unix)]
 #[test]
 fn test_jest_with_args_does_not_read_stdin() {
-    assert_child_text_shows("jest");
+    assert_empty_stdin_starts_the_tool("jest", "run --json");
 }
