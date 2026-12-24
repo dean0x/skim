@@ -2,10 +2,8 @@
 //!
 //! ## TTY constraint
 //!
-//! The test harness stdin is NEVER a TTY (pipe/subprocess stdin). This IS the
-//! test: `confirm_grant` must refuse silently on non-TTY, so ALL integration
-//! paths exercise the refusal branch. The consent-YES path is covered by unit
-//! tests in `cmd/init/helpers.rs` and `cmd/permissions/` only.
+//! These tests use pipes for stdin. Check that a pipe cannot add allow entries.
+//! See `cli_init_no_questions.rs` for the tests that use a real terminal.
 //!
 //! ## Isolation
 //!
@@ -58,7 +56,7 @@ fn agent_config_dir(home: &TempDir, var: &str) -> std::path::PathBuf {
 /// Core non-TTY contract: `skim init --agent claude --permissions` on a
 /// non-interactive stdin must exit 0 and write NO sidecar.
 ///
-/// The TTY gate in `confirm_grant` is the primary defense against prompt-injected
+/// The TTY gate in the terminal check is the primary defense against prompt-injected
 /// self-grant. This test verifies it fires on the integration path.
 #[test]
 fn test_permissions_non_tty_writes_nothing_claude() {
@@ -220,8 +218,8 @@ fn test_permissions_dry_run_enumerates_6_claude_entries() {
 
     // Sanity: the consent-annotation line must be present.
     assert!(
-        stdout.contains("consent required at install"),
-        "dry-run must annotate that consent is required at install, got:\n{stdout}"
+        stdout.contains("requires a terminal"),
+        "dry-run must show that a terminal is required, got:\n{stdout}"
     );
 
     // Sanity: [dry-run] prefix present and no files written beyond temp dir.
@@ -276,7 +274,7 @@ fn test_permissions_non_tty_explicit_request_prints_notice() {
         "notice must mention non-interactive cause, got:\n{stdout}"
     );
     assert!(
-        stdout.contains("interactively"),
+        stdout.contains("Run skim init --permissions at a terminal"),
         "notice must mention interactive re-run remedy, got:\n{stdout}"
     );
 }
@@ -317,7 +315,7 @@ fn test_permissions_non_tty_yes_flag_prints_notice() {
         "notice must mention non-interactive cause, got:\n{stdout}"
     );
     assert!(
-        stdout.contains("interactively"),
+        stdout.contains("Run skim init --permissions at a terminal"),
         "notice must mention interactive re-run remedy, got:\n{stdout}"
     );
 }
@@ -419,13 +417,7 @@ fn contract_read_only_subcommands_absent_from_rewrite_dispatch() {
 // Mirror tier: empty mirror proposals must not prompt and must print a notice
 // ============================================================================
 
-/// `skim init --agent claude --permissions --permissions-tier mirror` with no
-/// existing allow-list entries: must exit 0, print the "nothing to seed" notice,
-/// and write nothing.
-///
-/// Pins I-24: the empty-mirror path (a) does not prompt `confirm_grant`,
-/// (b) writes no sidecar and no config change, and (c) prints a notice instead
-/// of silently returning `Ok(true)` (fabricated consent).
+/// A mirror install on a pipe adds nothing and explains why.
 #[test]
 fn test_permissions_mirror_empty_proposals_no_prompt_no_write() {
     let home = TempDir::new().unwrap();
@@ -476,11 +468,12 @@ fn test_permissions_mirror_empty_proposals_no_prompt_no_write() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
 
-    // (c) The "nothing to seed" notice must appear.
+    // A pipe must never reach the mirror writer, even when it would add nothing.
     assert!(
-        stdout.contains("No existing allow-list entries eligible to mirror"),
-        "must print 'nothing to seed' notice, got:\n{stdout}"
+        stdout.contains("--permissions was requested but not granted: non-interactive"),
+        "must explain why permission setup was refused, got:\n{stdout}"
     );
+    assert!(!stdout.contains("Proceed?"), "{stdout}");
 }
 
 /// In auto-detect mode (`skim init --permissions` without `--agent`), Codex CLI
@@ -774,7 +767,7 @@ fn test_dry_run_shows_planned_removal_and_writes_nothing() {
 /// entries that skim no longer seeds and still reports the install as up to
 /// date: the removal runs before the up-to-date check.
 #[test]
-fn test_rerun_on_current_install_removes_entries_and_is_up_to_date() {
+fn test_rerun_on_current_install_reports_only_removed_entries() {
     let home = TempDir::new().unwrap();
     let cfg = agent_config_dir(&home, "CLAUDE_CONFIG_DIR");
     let init = || {
@@ -807,8 +800,10 @@ fn test_rerun_on_current_install_removes_entries_and_is_up_to_date() {
         "stdout must report the removal, got:\n{stdout}"
     );
     assert!(
-        stdout.contains("Already up to date. Nothing to do."),
-        "the install must still be reported as up to date, got:\n{stdout}"
+        stdout
+            .lines()
+            .any(|line| line.contains("Claude Code: removed 2 entries") && !line.contains(";")),
+        "the agent line must report only the removed entries, got:\n{stdout}"
     );
     let left: Vec<&str> = OLDER_CLAUDE_SEED
         .iter()
@@ -928,8 +923,9 @@ fn test_removal_lines_show_control_characters_escaped() {
         stdout
             .split_once("no longer seeds: ")
             .and_then(|(_, rest)| rest.lines().next())
+            .and_then(|line| line.split(';').next())
             .map(str::to_string)
-            .unwrap_or_else(|| panic!("no removal line, got:\n{stdout}"))
+            .unwrap_or_else(|| panic!("no removal section, got:\n{stdout}"))
     };
 
     assert_eq!(listed(&["--dry-run"]), r"Bash(skim rg\u{1b}[2J:*)");

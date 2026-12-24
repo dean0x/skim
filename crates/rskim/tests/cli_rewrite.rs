@@ -14,17 +14,14 @@ mod common;
 /// `try_rewrite`'s Step 2b declines to rewrite `<tool> …` when nothing named
 /// `<tool>` can be spawned (#317, PF-038), which makes an unadorned
 /// `common::skim` verdict a function of the host: on the machine this helper
-/// was added on, 30
-/// of the 64 programs the rule table names resolve nowhere.  Routing every
+/// was added on, about half
+/// of the programs the rule table names resolve nowhere.  Routing every
 /// invocation in this file through [`common::rewrite_stub_path`] makes the
 /// verdicts identical on every host — including for tools not exercised here
 /// yet, so a test added later inherits the guarantee instead of silently
 /// becoming host-dependent.
 ///
-/// The three sites this closes today are `go test ./...`, and the
-/// `rg pattern` / `rg pattern | head` pipe-source pair, whose discrimination
-/// collapses when `rg` resolves nowhere: both halves then decline, for reasons
-/// neither test is about (PF-025).
+/// `go test ./...` is one site that needs it.
 fn skim_cmd() -> assert_cmd::Command {
     let mut cmd = common::skim();
     cmd.env("PATH", common::rewrite_stub_path());
@@ -725,7 +722,7 @@ fn test_rewrite_short_help() {
 }
 
 // ============================================================================
-// Task 1 regression: find/rg pipe-source exclusion (AD-RW-2)
+// Task 1 regression: find/ps pipe-source exclusion (AD-RW-2)
 // ============================================================================
 
 /// `find . | head` must NOT be rewritten on the pipe source — raw output is
@@ -739,12 +736,12 @@ fn test_find_pipe_not_rewritten() {
         .failure(); // exit 1 = Unhandled (pipe source excluded)
 }
 
-/// `rg pattern | head` must NOT be rewritten on the pipe source. (AD-RW-2)
+/// `ps aux | head` must NOT be rewritten on the pipe source. (AD-RW-2)
 #[test]
-fn test_rg_pipe_not_rewritten() {
+fn test_ps_pipe_not_rewritten() {
     skim_cmd()
         .arg("rewrite")
-        .write_stdin("rg pattern | head\n")
+        .write_stdin("ps aux | head\n")
         .assert()
         .failure(); // exit 1 = Unhandled (pipe source excluded)
 }
@@ -760,15 +757,46 @@ fn test_find_standalone_rewritten() {
         .stdout(predicate::str::contains("skim find"));
 }
 
-/// Standalone `rg pattern` (no pipe) SHOULD still be rewritten.
+/// Standalone `ps aux` (no pipe) SHOULD still be rewritten.
 #[test]
-fn test_rg_standalone_rewritten() {
+fn test_ps_standalone_rewritten() {
     skim_cmd()
         .arg("rewrite")
-        .write_stdin("rg pattern\n")
+        .write_stdin("ps aux\n")
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim rg"));
+        .stdout(predicate::str::contains("skim ps aux"));
+}
+
+/// `grep` and `rg` stay as typed, alone and in a pipeline.
+#[test]
+fn test_grep_and_rg_are_not_rewritten() {
+    for command in [
+        "grep -rn x src",
+        "grep -r x src",
+        "grep x file",
+        "rg x",
+        "grep x file | cat",
+        "rg x | head",
+    ] {
+        skim_cmd()
+            .arg("rewrite")
+            .write_stdin(command)
+            .assert()
+            .code(1)
+            .stdout("");
+    }
+}
+
+/// The other segments of a compound command change as without the search.
+#[test]
+fn test_grep_segment_stays_as_typed_in_a_compound_command() {
+    skim_cmd()
+        .arg("rewrite")
+        .write_stdin("cargo test && grep x file")
+        .assert()
+        .success()
+        .stdout("skim cargo test && grep x file\n");
 }
 
 /// `find . || echo fail` — `||` is NOT a pipe, so `find` IS rewritten.
@@ -797,12 +825,12 @@ fn test_rewrite_ls_help_passthrough() {
         .failure(); // skip_if_flag_prefix fires
 }
 
-/// `grep --version` must NOT be rewritten.
+/// `wc --version` must NOT be rewritten.
 #[test]
-fn test_rewrite_grep_version_passthrough() {
+fn test_rewrite_wc_version_passthrough() {
     skim_cmd()
         .arg("rewrite")
-        .write_stdin("grep --version\n")
+        .write_stdin("wc --version\n")
         .assert()
         .failure(); // skip_if_flag_prefix fires
 }
@@ -1241,14 +1269,14 @@ fn test_rewrite_stub_path_makes_every_rewritable_program_resolvable() {
 // where each rewritable program resolves.  So nothing above reaches the probe
 // the shipped binary uses.  These tests do: each runs the real binary with a
 // private `PATH`, and each pair holds the command fixed so that only whether
-// `rg` resolves changes between the two halves.
+// `wc` resolves changes between the two halves.
 
 /// A sandboxed skim whose `PATH` is exactly `path_dir`.
 ///
 /// `skim_sandboxed` redirects `HOME` and `SKIM_CACHE_DIR` into `home`, which is
 /// what keeps hook mode's force-raw sidecar and `hook.log` away from the real
 /// cache (PF-017).  `PATH` is then replaced rather than prepended to, so the
-/// host's own `rg` (or any other tool) cannot make the program resolve.
+/// host's own `wc` (or any other tool) cannot make the program resolve.
 #[cfg(unix)]
 fn skim_with_private_path(
     home: &std::path::Path,
@@ -1265,7 +1293,7 @@ fn hook_payload(command: &str) -> String {
     common::claude_hook_input(command).to_string()
 }
 
-/// `skim rewrite rg -n x src/` declines when no `rg` is on `PATH`.
+/// `skim rewrite wc -l file` declines when no `wc` is on `PATH`.
 #[cfg(unix)]
 #[test]
 fn test_rewrite_declines_a_program_that_resolves_nowhere() {
@@ -1273,22 +1301,22 @@ fn test_rewrite_declines_a_program_that_resolves_nowhere() {
     let empty_path = TempDir::new().unwrap();
 
     skim_with_private_path(home.path(), empty_path.path())
-        .args(["rewrite", "rg", "-n", "x", "src/"])
+        .args(["rewrite", "wc", "-l", "file"])
         .assert()
         .code(1)
         .stdout(predicate::str::is_empty());
 }
 
-/// The same tokens rewrite once a `rg` executable is on `PATH`.
+/// The same tokens rewrite once a `wc` executable is on `PATH`.
 #[cfg(unix)]
 #[test]
 fn test_rewrite_rewrites_the_same_program_once_it_resolves() {
     let home = TempDir::new().unwrap();
     let path_dir = TempDir::new().unwrap();
-    common::make_stub(path_dir.path(), "rg", "", "", 0);
+    common::make_stub(path_dir.path(), "wc", "", "", 0);
 
     let output = skim_with_private_path(home.path(), path_dir.path())
-        .args(["rewrite", "rg", "-n", "x", "src/"])
+        .args(["rewrite", "wc", "-l", "file"])
         .assert()
         .success()
         .get_output()
@@ -1297,11 +1325,11 @@ fn test_rewrite_rewrites_the_same_program_once_it_resolves() {
 
     assert_eq!(
         String::from_utf8(output).unwrap().trim_end(),
-        "skim rg -n x src/"
+        "skim wc -l file"
     );
 }
 
-/// Hook mode writes no response for `rg …` when no `rg` is on `PATH`, so the
+/// Hook mode writes no response for `wc …` when no `wc` is on `PATH`, so the
 /// agent's original command runs untouched.
 #[cfg(unix)]
 #[test]
@@ -1311,24 +1339,24 @@ fn test_hook_declines_a_program_that_resolves_nowhere() {
 
     skim_with_private_path(home.path(), empty_path.path())
         .args(["rewrite", "--hook"])
-        .write_stdin(hook_payload("rg -n x src/"))
+        .write_stdin(hook_payload("wc -l file"))
         .assert()
         .success()
         .stdout(predicate::str::is_empty());
 }
 
-/// Hook mode answers the same command with a rewrite once `rg` resolves.
+/// Hook mode answers the same command with a rewrite once `wc` resolves.
 #[cfg(unix)]
 #[test]
 fn test_hook_rewrites_the_same_program_once_it_resolves() {
     let home = TempDir::new().unwrap();
     let path_dir = TempDir::new().unwrap();
-    common::make_stub(path_dir.path(), "rg", "", "", 0);
+    common::make_stub(path_dir.path(), "wc", "", "", 0);
 
     skim_with_private_path(home.path(), path_dir.path())
         .args(["rewrite", "--hook"])
-        .write_stdin(hook_payload("rg -n x src/"))
+        .write_stdin(hook_payload("wc -l file"))
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim rg -n x src/"));
+        .stdout(predicate::str::contains("skim wc -l file"));
 }

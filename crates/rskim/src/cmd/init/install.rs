@@ -8,14 +8,16 @@ use super::flags::{
 };
 use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, backup_config_file, check_mark, config_backup_name,
-    confirm_grant, confirm_proceed, display_entries, load_or_create_settings,
+    display_entries, load_or_create_settings,
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
+use super::install_report::{self, AgentInstall, entry_noun};
 use super::old_entries::{clean_retired_hooks, remove_old_crush_hooks, remove_old_policy};
 #[cfg(test)]
 use super::state::read_settings_json;
 use super::state::{DetectedState, ForeignPostHook, detect_state};
 use super::targets::{agent_names, install_targets};
+use crate::cmd::execution::write_line_to_stderr;
 use crate::cmd::hooks::{generate_hook_script, protocol_for_agent};
 use crate::cmd::session::{AgentKind, InstructionEnv};
 use crate::cmd::{display_path, sanitize_for_display};
@@ -27,13 +29,8 @@ use crate::cmd::{display_path, sanitize_for_display};
 impl DetectedState {
     /// Whether the installed hook is the artefact THIS INVOCATION would write.
     ///
-    /// The single predicate every WRITE DECISION consults, and the reason there
-    /// is one: three sites in this file ask the same question from three angles —
-    /// [`print_install_summary`] ("will we write?"), the fast path in
-    /// `run_install_single` ("can we skip?") and [`create_hook_script`]'s
-    /// idempotence check ("do we write?"). They must agree, or the installer
-    /// either announces a no-op it then performs or reinstalls on every run. Spelt
-    /// as a conjunction at each site, they agreed only by inspection.
+    /// The fast path and the script writer use the same predicate. An install
+    /// that needs a new script must not take the fast path.
     ///
     /// # Why it lives here and not on `DetectedState` in `state.rs`
     ///
@@ -129,110 +126,31 @@ fn is_guidance_current(
     }
 }
 
-fn print_install_header(agent_name: &str) {
-    println!();
-    println!("  skim init -- {} integration setup", agent_name);
-    println!();
+fn print_collision_warning(agent: AgentKind, hooks: &[String]) {
+    let hooks: Vec<_> = hooks
+        .iter()
+        .map(|hook| sanitize_for_display(hook))
+        .collect();
+    println!(
+        "  WARNING: {}: Other hooks detected for the same tool matcher: {}. Both hooks run on Bash commands.",
+        agent.display_name(),
+        hooks.join(", ")
+    );
 }
 
-fn print_collision_warning(hooks: &[String]) {
-    println!("  WARNING: Other hooks detected for the same tool matcher:");
-    for hook_cmd in hooks {
-        println!("    - {}", sanitize_for_display(hook_cmd));
-    }
-    println!("  Both hooks will fire on Bash commands. This is usually harmless");
-    println!("  but may cause unexpected behavior if the other hook also modifies commands.");
-    println!();
+/// Only an explicit request can add allow entries to an installed agent.
+fn permissions_blocks_fast_path(flags: &InitFlags, agent: AgentKind) -> bool {
+    flags.permissions == Some(true)
+        && crate::cmd::permissions::permissions_protocol_for_agent(agent).is_some()
 }
 
-fn print_already_up_to_date() {
-    println!("  Already up to date. Nothing to do.");
-    println!();
-}
-
-fn print_dual_scope_warning(warning: &str) {
-    println!("  WARNING: {warning}");
-    println!();
-}
-
-/// Print what the install is about to do.
-///
-/// Reads the same [`DetectedState::matches_request`] the write path decides on,
-/// so the summary cannot claim a no-op that `create_hook_script` then performs
-/// (or the reverse).
-fn print_install_summary(state: &DetectedState, agent: AgentKind, dev_requested: bool) {
-    println!("  Summary:");
-    let script_stale = !state.hook_installed || !state.matches_request(dev_requested);
-    if script_stale || !state.missing_hook_events.is_empty() {
-        if script_stale {
-            let hook_script_path = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
-            println!("    * Create hook script: {}", hook_script_path.display());
-        }
-        let protocol = protocol_for_agent(agent);
-        println!(
-            "    * Patch settings: {} (add {} hook)",
-            state.settings_path.display(),
-            protocol.hook_event_keys().join(", "),
-        );
-    }
-    println!();
-}
-
-fn print_completion_message(agent: AgentKind) {
-    let name = agent.display_name();
-    println!();
-    if protocol_for_agent(agent).changes_commands() {
-        println!("  Done! skim is now active in {name}.");
-    } else {
-        println!("  Done! skim is set up for {name}.");
-        println!("  skim does not change commands in {name} yet.");
-    }
-    println!();
-}
-
-// ============================================================================
-// Permissions install helpers
-// ============================================================================
-
-/// Returns `true` when the "already up to date" fast path must be bypassed
-/// because permissions work may be needed.
-///
-/// Rule:
-/// - `Some(false)` → never block (explicit opt-out).
-/// - `Some(true)` → always block when a writer exists (explicit request).
-/// - `None` → block only when the sidecar exists but entries are stale (auto-update).
-fn permissions_blocks_fast_path(
-    flags: &InitFlags,
-    agent: AgentKind,
-    perm_dir: &std::path::Path,
-) -> bool {
-    match flags.permissions {
-        Some(false) => false,
-        Some(true) => crate::cmd::permissions::permissions_protocol_for_agent(agent).is_some(),
-        None => {
-            let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent)
-            else {
-                return false;
-            };
-            // Stale = sidecar exists AND entries are not all present in agent config.
-            let sidecar_path = perm_dir.join("skim-permissions.json");
-            if !sidecar_path.exists() {
-                return false; // Never seeded → don't auto-seed on upgrade.
-            }
-            let entries = crate::cmd::permissions::seeded_entries(protocol.as_ref());
-            !protocol.is_current(perm_dir, &entries)
-        }
-    }
-}
-
-/// Remove the entries that skim no longer seeds from the agent config, and
-/// print one line when there are any. Returns them.
+/// Remove and return the entries that skim no longer seeds.
 ///
 /// This step needs no consent and no terminal, and it runs for every
 /// permissions flag, the explicit opt-out included: it removes only entries
 /// that a seed-tier sidecar records, so it can only make the allow list
-/// smaller. It runs before the fast path and the consent prompt, so neither
-/// can skip it. On `--dry-run` it writes nothing and prints the planned
+/// smaller. It runs before the fast path. On `--dry-run` it writes nothing
+/// and prints the planned
 /// removal instead.
 ///
 /// A failure does not stop `skim init`: it prints one line on stderr that
@@ -268,78 +186,32 @@ fn prune_retired_permissions(
     let removed = match result {
         Ok(removed) => removed,
         Err(e) => {
-            eprintln!(
+            let _ = write_line_to_stderr(&format!(
                 "  Note: {}: could not remove the entries that skim no longer seeds from {}, \
                  so nothing was removed: {}",
                 protocol.agent_label(),
-                perm_dir.join(protocol.config_filename()).display(),
+                display_path(&perm_dir.join(protocol.config_filename())),
                 e.to_string().lines().collect::<Vec<_>>().join(" ")
-            );
+            ));
             return Vec::new();
         }
     };
-    if removed.is_empty() {
-        return removed;
-    }
-    if dry_run {
+    if dry_run && !removed.is_empty() {
         println!(
             "  [dry-run] Would remove entries that skim no longer seeds: {}",
-            display_entries(&removed)
-        );
-    } else {
-        println!(
-            "  {} Permissions: removed {} entr{} that skim no longer seeds: {}",
-            check_mark(true),
-            removed.len(),
-            if removed.len() == 1 { "y" } else { "ies" },
             display_entries(&removed)
         );
     }
     removed
 }
 
-/// Resolve whether consent has been obtained to seed permissions.
-///
-/// Calls `confirm_grant` at most once (the single consent resolution point).
-/// `removed` lists the entries that skim no longer seeds and that
-/// [`prune_retired_permissions`] removed; the prompt shows them so the user
-/// knows that the answer does not keep them.
-///
-/// Returns `Ok(true)` when the user consented.
-/// Returns `Ok(false)` when consent was not obtained: non-TTY, explicit opt-out,
-/// user declined, no writer exists for this agent, empty mirror proposals, or
-/// Copilot seeding is impossible (not inside a git repository).
-fn resolve_permissions_consent(
-    flags: &InitFlags,
-    agent: AgentKind,
-    perm_dir: &std::path::Path,
-    removed: &[String],
-) -> anyhow::Result<bool> {
-    // Explicit opt-out.
-    if flags.permissions == Some(false) {
-        return Ok(false);
-    }
+/// A person must type `--permissions` at a terminal to add allow entries.
+/// Refuse pipes and other non-terminal input. `--yes` applies only to uninstall
+/// and cannot bypass this check.
+fn resolve_permissions_consent(flags: &InitFlags, agent: AgentKind) -> anyhow::Result<bool> {
+    use std::io::IsTerminal;
 
-    // No writer for this agent (Cursor, Gemini CLI, Crush).
-    let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent) else {
-        return Ok(false);
-    };
-
-    // Determine whether seeding is desired.
-    let requested = match flags.permissions {
-        Some(true) => true,
-        None => {
-            // Auto: only when sidecar exists and is stale.
-            let sidecar_path = perm_dir.join("skim-permissions.json");
-            if !sidecar_path.exists() {
-                return Ok(false);
-            }
-            let entries = crate::cmd::permissions::seeded_entries(protocol.as_ref());
-            !protocol.is_current(perm_dir, &entries)
-        }
-        Some(false) => return Ok(false), // already handled above; exhaustive match
-    };
-    if !requested {
+    if !permissions_blocks_fast_path(flags, agent) {
         return Ok(false);
     }
 
@@ -352,127 +224,144 @@ fn resolve_permissions_consent(
         );
     }
 
-    // Compute entries and target file for the consent prompt.
-    let (entries_for_prompt, config_file) = match flags.permissions_tier {
-        PermissionsTier::Mirror if agent == AgentKind::ClaudeCode => {
-            let proposals = crate::cmd::permissions::claude::propose_mirrors(perm_dir)?;
-            if proposals.is_empty() {
-                println!("  No existing allow-list entries eligible to mirror; nothing to seed.");
-                return Ok(false);
-            }
-            // Display entries with a `[mutating tool]` annotation for user clarity.
-            // The annotation is display-only: actual writes use `p.mirror` verbatim.
-            let entries: Vec<String> = proposals
-                .iter()
-                .map(|p| {
-                    if p.is_mutating {
-                        format!("{} [mutating tool]", p.mirror)
-                    } else {
-                        p.mirror.clone()
-                    }
-                })
-                .collect();
-            (entries, perm_dir.join(protocol.config_filename()))
-        }
-        _ => {
-            if flags.permissions_tier == PermissionsTier::Mirror {
-                println!("  mirror tier is not supported for {agent}; falling back to seed tier");
-            }
-            let entries = crate::cmd::permissions::seeded_entries(protocol.as_ref());
-            (entries, perm_dir.join(protocol.config_filename()))
-        }
-    };
-
-    // Blanket tier: second confirmation before the main consent prompt.
+    if !std::io::stdin().is_terminal() {
+        println!(
+            "  Note: {}: --permissions was requested but not granted: non-interactive \
+             session. Run {} at a terminal. --yes cannot grant permissions.",
+            agent.display_name(),
+            install_report::permissions_command(Some(agent))
+        );
+        return Ok(false);
+    }
     if flags.permissions_tier == PermissionsTier::Blanket {
-        use std::io::IsTerminal;
-        if !std::io::stdin().is_terminal() {
-            return Ok(false);
-        }
-        println!();
-        println!("  WARNING: Blanket permission tier grants skim broad access to all wrapped");
-        println!("  tools, including mutating operations. This is a broad grant.");
-        println!();
-        if !confirm_proceed()? {
-            return Ok(false);
-        }
+        println!(
+            "  WARNING: {}: The blanket tier can allow commands that change files or data.",
+            agent.display_name()
+        );
     }
-
-    // Codex CLI: additional "unsandboxed" confirmation (Codex lacks a sandbox).
     if agent == AgentKind::CodexCli {
-        use std::io::IsTerminal;
-        if !std::io::stdin().is_terminal() {
-            return Ok(false);
-        }
-        println!();
-        println!("  WARNING: Codex CLI does not sandbox tool calls. Seeding permissions for");
-        println!("  Codex may allow unintended tool access if the model is compromised.");
-        println!();
-        if !confirm_proceed()? {
-            return Ok(false);
-        }
+        println!("  WARNING: Codex CLI does not sandbox tool calls.");
     }
-
-    // Non-negotiable TTY gate — confirm_grant returns false on non-TTY.
-    let granted = confirm_grant(
-        protocol.agent_label(),
-        &config_file,
-        &entries_for_prompt,
-        removed,
-    );
-    Ok(granted)
+    Ok(true)
 }
 
-/// Seed permissions into the agent config after consent has been obtained.
-///
-fn write_permissions(state: &DetectedState, tier: PermissionsTier) -> anyhow::Result<()> {
+/// Add allow entries after the hook is set up.
+fn write_permissions(
+    state: &DetectedState,
+    tier: PermissionsTier,
+) -> anyhow::Result<Option<String>> {
     let agent = agent_from_state(state)?;
     let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent) else {
-        return Ok(());
+        return Ok(None);
     };
 
     let perm_dir = &state.config_dir;
 
+    let config_file = perm_dir.join(protocol.config_filename());
     let outcome = match tier {
         PermissionsTier::Mirror if agent == AgentKind::ClaudeCode => {
             let proposals = crate::cmd::permissions::claude::propose_mirrors(perm_dir)?;
+            if proposals.is_empty() {
+                println!("  Note: Claude Code has no new allow entries to mirror.");
+                return Ok(None);
+            }
+            print_allow_entries(agent, &config_file, &mirror_labels(&proposals));
             crate::cmd::permissions::claude::seed_mirrors(perm_dir, &proposals)?
         }
         _ => {
+            if tier == PermissionsTier::Mirror {
+                println!(
+                    "  Note: {} does not support the mirror tier. Use the seed tier.",
+                    agent.display_name()
+                );
+            }
             let entries = crate::cmd::permissions::seeded_entries(protocol.as_ref());
+            print_allow_entries(agent, &config_file, &entries);
             protocol.seed(perm_dir, tier, &entries)?
         }
     };
 
-    match outcome {
-        crate::cmd::permissions::SeedOutcome::Added { entries_added } => {
-            println!(
-                "  {} Permissions: added {} entr{} to {}",
-                check_mark(true),
-                entries_added.len(),
-                if entries_added.len() == 1 { "y" } else { "ies" },
-                protocol.config_filename()
-            );
-        }
-        crate::cmd::permissions::SeedOutcome::AlreadyCurrent => {
-            println!("  {} Permissions: already current", check_mark(true));
-        }
-    }
+    Ok(match outcome {
+        crate::cmd::permissions::SeedOutcome::Added { entries_added } => Some(format!(
+            "added {} allow {} to {}",
+            entries_added.len(),
+            entry_noun(entries_added.len()),
+            display_path(&config_file)
+        )),
+        crate::cmd::permissions::SeedOutcome::AlreadyCurrent => None,
+    })
+}
 
-    Ok(())
+fn mirror_labels(proposals: &[crate::cmd::permissions::claude::MirrorProposal]) -> Vec<String> {
+    proposals
+        .iter()
+        .map(|proposal| {
+            if proposal.is_mutating {
+                format!("{} [mutating tool]", proposal.mirror)
+            } else {
+                proposal.mirror.clone()
+            }
+        })
+        .collect()
+}
+
+fn print_allow_entries(agent: AgentKind, file: &std::path::Path, entries: &[String]) {
+    println!(
+        "  Allow entries for {} in {}:",
+        agent.display_name(),
+        display_path(file)
+    );
+    for entry in entries {
+        println!("    {}", entry.escape_debug());
+    }
 }
 
 pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::ExitCode> {
     let det_env = DetectionEnv::from_process();
     clean_retired_hooks(flags, &det_env);
     remove_old_crush_hooks(flags, &det_env);
-    if let Some(agent) = resolve_single_agent(flags) {
-        // Explicit --agent: single-agent mode
-        run_install_single(flags, agent, &det_env)
+    let mut reports = Vec::new();
+    let outcome = if let Some(agent) = resolve_single_agent(flags) {
+        install_agent(flags, agent, &det_env, &mut reports)
+            .map(|()| std::process::ExitCode::SUCCESS)
     } else {
-        // No --agent: auto-detect all installed agents
-        run_install_auto_detect(flags, &det_env)
+        run_install_auto_detect(flags, &det_env, &mut reports)
+    };
+    let wrappers = if reports.iter().any(|report| !report.failed) {
+        maybe_install_wrappers(flags)
+    } else {
+        Ok(None)
+    };
+    // Before the errors, so that a failed run still names what it changed.
+    if !flags.dry_run && !reports.is_empty() {
+        let installed = wrappers.as_ref().ok().and_then(Option::as_ref);
+        install_report::print(flags, &reports, installed);
     }
+    match (outcome, wrappers) {
+        (Err(error), Err(wrapper_error)) => {
+            // The caller prints only one error.
+            let _ = write_line_to_stderr(&format!("  ✗ PATH wrappers: failed — {wrapper_error}"));
+            Err(error)
+        }
+        (outcome, wrappers) => wrappers.and(outcome),
+    }
+}
+
+/// Install skim for one agent and add its result to `reports`. A failure adds a
+/// result only when something changed before it.
+fn install_agent(
+    flags: &InitFlags,
+    agent: AgentKind,
+    det_env: &DetectionEnv,
+    reports: &mut Vec<AgentInstall>,
+) -> anyhow::Result<()> {
+    let mut report = AgentInstall::new(agent.display_name());
+    let result = run_install_single(flags, agent, det_env, &mut report);
+    report.failed = result.is_err();
+    if !report.failed || !report.changes.is_empty() {
+        reports.push(report);
+    }
+    result
 }
 
 /// Build the per-agent `InitFlags` for auto-detect mode.
@@ -500,65 +389,54 @@ fn agent_flags_for_auto_detect(agent: AgentKind, flags: &InitFlags) -> InitFlags
 fn run_install_auto_detect(
     flags: &InitFlags,
     det_env: &DetectionEnv,
+    reports: &mut Vec<AgentInstall>,
 ) -> anyhow::Result<std::process::ExitCode> {
-    // The guidance-only agents come before both early returns below: a user who
-    // has only one of them, or only one other agent, still gets their files.
-    let targets = install_targets(flags, &InstructionEnv::from_process());
-
+    let targets = install_targets(flags, &InstructionEnv::from_process(), reports);
     let agents = detect_installed_agents(det_env);
-    if agents.is_empty() {
-        if targets.handled > 0 {
-            return Ok(targets.exit_code_with(std::process::ExitCode::SUCCESS));
+    let code = match agents.as_slice() {
+        [] if targets.handled == 0 => {
+            let _ = write_line_to_stderr(&format!(
+                "No supported agents found. Install one of: {}",
+                agent_names(flags)
+            ));
+            std::process::ExitCode::FAILURE
         }
-        eprintln!(
-            "No supported agents found. Install one of: {}",
-            agent_names(flags)
-        );
-        return Ok(std::process::ExitCode::FAILURE);
-    }
-
-    // Single-agent fast path: skip the loop overhead when only one agent is detected.
-    // This also preserves the original error propagation behaviour (errors are returned
-    // rather than caught-and-summarised), which is important for test assertions.
-    if agents.len() == 1 {
-        let agent_flags = agent_flags_for_auto_detect(agents[0], flags);
-        let code = run_install_single(&agent_flags, agents[0], det_env)?;
-        return Ok(targets.exit_code_with(code));
-    }
-
-    let mut any_failed = false;
-    for &agent in &agents {
-        let agent_flags = agent_flags_for_auto_detect(agent, flags);
-        match run_install_single(&agent_flags, agent, det_env) {
-            Ok(code) if code == std::process::ExitCode::SUCCESS => {}
-            Ok(code) => {
-                any_failed = true;
-                eprintln!(
-                    "  ✗ {}: failed (exit code: {:?})",
-                    agent.display_name(),
-                    code
-                );
-            }
-            Err(e) => {
-                any_failed = true;
-                eprintln!("  ✗ {}: failed — {e}", agent.display_name());
-            }
+        [] => std::process::ExitCode::SUCCESS,
+        &[agent] => {
+            install_agent(
+                &agent_flags_for_auto_detect(agent, flags),
+                agent,
+                det_env,
+                reports,
+            )?;
+            std::process::ExitCode::SUCCESS
         }
-    }
-
-    Ok(targets.exit_code_with(if any_failed {
-        std::process::ExitCode::FAILURE
-    } else {
-        std::process::ExitCode::SUCCESS
-    }))
+        _ => {
+            let mut code = std::process::ExitCode::SUCCESS;
+            for agent in agents {
+                let agent_flags = agent_flags_for_auto_detect(agent, flags);
+                if let Err(error) = install_agent(&agent_flags, agent, det_env, reports) {
+                    code = std::process::ExitCode::FAILURE;
+                    let _ = write_line_to_stderr(&format!(
+                        "  ✗ {}: failed — {error}",
+                        agent.display_name()
+                    ));
+                }
+            }
+            code
+        }
+    };
+    Ok(targets.exit_code_with(code))
 }
 
-/// Install skim for a single, explicit agent.
+/// Install skim for a single agent. Write each change to `report` when it is
+/// done, so that a later error does not hide it.
 fn run_install_single(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
-) -> anyhow::Result<std::process::ExitCode> {
+    report: &mut AgentInstall,
+) -> anyhow::Result<()> {
     let env = InstructionEnv::from_process();
     // Before any write: a relative guidance path is refused up front, so the
     // install does not stop half-done once the hook is in place.
@@ -570,7 +448,11 @@ fn run_install_single(
     let perm_dir = &state.config_dir;
 
     verify_agent_installed(&state, agent, flags)?;
-    print_install_header(agent.display_name());
+    let protocol = protocol_for_agent(agent);
+    report.cannot_change_commands = !protocol.changes_commands();
+    if flags.dry_run {
+        println!("  [dry-run] {}", agent.display_name());
+    }
     let has_permissions = crate::cmd::permissions::permissions_protocol_for_agent(agent).is_some();
     if flags.permissions == Some(true) && !has_permissions {
         println!(
@@ -578,13 +460,18 @@ fn run_install_single(
             agent.display_name()
         );
     }
-    if !protocol_for_agent(agent).registers_hook() {
-        return install_without_hook(flags, agent, &state.skim_version, &env);
+    if !protocol.registers_hook() {
+        report.changes.extend(install_without_hook(
+            flags,
+            agent,
+            &state.skim_version,
+            &env,
+        )?);
+        return Ok(());
     }
-    print_detected_state(&state);
 
     if !state.existing_hooks.is_empty() {
-        print_collision_warning(&state.existing_hooks);
+        print_collision_warning(agent, &state.existing_hooks);
     }
     if !state.existing_post_hooks.found.is_empty() {
         let hooks: Vec<String> = state
@@ -594,11 +481,10 @@ fn run_install_single(
             .map(ForeignPostHook::describe)
             .collect();
         println!(
-            "  WARNING: Other PostToolUse hooks can select Bash: {}",
+            "  WARNING: {}: Other PostToolUse hooks can select Bash: {}. Claude Code uses one result per call; it can drop the result from skim.",
+            agent.display_name(),
             hooks.join(", ")
         );
-        println!("  Claude Code uses one PostToolUse result per call; skim's may be dropped.");
-        println!();
     }
 
     // Before the fast path, so that an install that is already current still
@@ -611,7 +497,21 @@ fn run_install_single(
         prune_retired_permissions(agent, perm_dir, flags.dry_run, state.project_scope.as_ref());
 
     let guidance_current = is_guidance_current(agent, flags, &state.skim_version, &env);
-    let permissions_blocked = permissions_blocks_fast_path(flags, agent, perm_dir);
+    let permissions_blocked = permissions_blocks_fast_path(flags, agent);
+    report.retired_permissions(&removed);
+    if !flags.project && flags.permissions.is_none() {
+        report.offer_permissions = crate::cmd::permissions::permissions_protocol_for_agent(agent)
+            .is_some_and(|writer| {
+                let entries = crate::cmd::permissions::seeded_entries(writer.as_ref());
+                !writer.is_current(perm_dir, &entries)
+            });
+    }
+    if !flags.project && !flags.no_guidance && agent.instruction_file(true, &env).is_none() {
+        report.note = Some(format!(
+            "no global guidance file (in a repository, run `skim init --agent {} --project`)",
+            agent.cli_name()
+        ));
+    }
 
     // The install mode this invocation asks for.
     //
@@ -632,7 +532,7 @@ fn run_install_single(
     // Variant decisions:
     // - Verified   → fast path ALLOWED: hash matches the stored manifest.
     // - Tampered   → fast path BLOCKED: must reach create_hook_script, which
-    //                regenerates from source and prints "Repaired". Allowing the
+    //                regenerates from source and reports the repair. Allowing the
     //                fast path here would launder the divergence and produce a
     //                non-converging repair loop (same shape as the binary-pin bug
     //                this branch already fixed once).
@@ -660,63 +560,31 @@ fn run_install_single(
         && !flags.force
         && integrity_verified
     {
-        // Wrappers run inside the fast path so that `skim init --wrappers` on a
-        // current hook install still installs wrappers without falling through to
-        // a full reinstall (C-3 fix: repeat `--wrappers` no longer clobbers
-        // settings.json.bak).  `flags.dry_run` is forwarded so `--dry-run
-        // --wrappers` on a current install shows dry-run output rather than
-        // actually creating symlinks.
-        if !flags.project {
-            maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
+        if flags.dry_run {
+            if report.note.is_some() {
+                println!("{}", no_global_file_note(agent));
+            }
+            println!("  [dry-run] No change");
         }
-        if !flags.project && !flags.no_guidance && agent.instruction_file(true, &env).is_none() {
-            println!("{}", no_global_file_note(agent));
-        }
-        print_already_up_to_date();
-        return Ok(std::process::ExitCode::SUCCESS);
+        return Ok(());
     }
 
-    if let Some(ref warning) = state.dual_scope_warning {
-        print_dual_scope_warning(warning);
+    if let Some(warning) = &state.dual_scope_warning {
+        println!(
+            "  WARNING ({}): {}",
+            agent.display_name(),
+            warning.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+        );
     }
 
     let global = !flags.project;
-    print_install_summary(&state, agent, dev_requested);
-
     if flags.dry_run {
-        // Dry-run writes nothing, so consent is not required to DISPLAY what
-        // would happen.  We deliberately do NOT call resolve_permissions_consent
-        // here — that function may prompt on a real TTY and must never fire on
-        // a pure-display path.  Permission entries are enumerated (with a
-        // "(consent required at install)" annotation) by print_dry_run_permissions.
         print_dry_run_actions(&state, flags.no_guidance, global, &env, agent)?;
         print_dry_run_permissions(agent, flags.permissions, flags.permissions_tier, perm_dir)?;
-        // Also show dry-run for wrappers if they would be installed.
-        if !flags.project {
-            maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
-        }
-        return Ok(std::process::ExitCode::SUCCESS);
+        return Ok(());
     }
 
-    // Resolve consent ONCE before any install action.
-    // Returns Ok(false) on non-TTY (the test harness never has a TTY).
-    let grant_permissions = resolve_permissions_consent(flags, agent, perm_dir, &removed)?;
-
-    // F2/F3: Print a loud notice when --permissions was explicitly requested
-    // but refused because stdin is not a terminal.  A TTY user who types 'n'
-    // gets no extra notice (they saw the prompt).  Default (None) non-TTY
-    // installs stay silent.
-    if flags.permissions == Some(true) && has_permissions && !grant_permissions {
-        use std::io::IsTerminal;
-        if !std::io::stdin().is_terminal() {
-            println!(
-                "  Note: --permissions was requested but not granted: non-interactive \
-                 session (a human must approve at a TTY; --yes cannot grant). \
-                 Re-run skim init --permissions interactively."
-            );
-        }
-    }
-
+    let grant_permissions = resolve_permissions_consent(flags, agent)?;
     let state = DetectedState {
         project_scope: state
             .project_scope
@@ -733,89 +601,33 @@ fn run_install_single(
         grant_permissions,
         flags.permissions_tier,
         dev_requested,
-    )?;
-
-    // Install shell wrappers (global scope only — wrappers are per-user, not per-project).
-    if !flags.project {
-        maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
-    }
-
-    print_completion_message(agent);
-
-    Ok(std::process::ExitCode::SUCCESS)
+        &mut report.changes,
+    )
 }
 
-/// Set up an agent that gets no hook: the instructions and the PATH wrappers.
+/// Set up the instructions for an agent that does not support a hook.
 fn install_without_hook(
     flags: &InitFlags,
     agent: AgentKind,
     skim_version: &str,
     env: &InstructionEnv,
-) -> anyhow::Result<std::process::ExitCode> {
+) -> anyhow::Result<Option<String>> {
     remove_legacy_search_hooks(flags.dry_run);
     let global = !flags.project;
     let is_current = is_guidance_current(agent, flags, skim_version, env);
-    let is_written = !flags.no_guidance && (flags.force || !is_current);
-    if is_written {
+    if global && !flags.no_guidance && agent.instruction_file(true, env).is_none() {
+        println!("{}", no_global_file_note(agent));
+    }
+    if flags.no_guidance || (!flags.force && is_current) {
         if flags.dry_run {
-            print_dry_run_guidance(agent, global, env)?;
-        } else {
-            inject_guidance(agent, global, env)?;
+            println!("  [dry-run] No change");
         }
-    }
-    if global {
-        maybe_install_wrappers(flags.wrappers, flags.dry_run)?;
-    }
-    if !is_written {
-        if agent == AgentKind::Cursor && global && !flags.no_guidance {
-            println!("{}", no_global_file_note(agent));
-        }
-        print_already_up_to_date();
-    } else if !flags.dry_run {
-        print_completion_message(agent);
-    }
-    Ok(std::process::ExitCode::SUCCESS)
-}
-
-/// Print the detected state summary to stdout.
-pub(super) fn print_detected_state(state: &DetectedState) {
-    println!("  Checking current state...");
-    let compiled_commit = option_env!("SKIM_GIT_COMMIT").unwrap_or("unknown");
-    println!(
-        "  {} skim binary: {} (v{}, commit {})",
-        check_mark(true),
-        state.skim_binary.display(),
-        state.skim_version,
-        compiled_commit,
-    );
-
-    let config_label = if state.settings_exists {
-        "exists"
+    } else if flags.dry_run {
+        print_dry_run_guidance(agent, global, env)?;
     } else {
-        "will be created"
-    };
-    println!(
-        "  {} Config: {} ({})",
-        check_mark(state.settings_exists),
-        state.settings_path.display(),
-        config_label
-    );
-
-    let hook_label = if state.hook_installed {
-        match &state.hook_version {
-            Some(v) if v == &state.skim_version => format!("installed (v{v})"),
-            Some(v) => format!("installed (v{v} -> v{} available)", state.skim_version),
-            None => "installed".to_string(),
-        }
-    } else {
-        "not installed".to_string()
-    };
-    println!(
-        "  {} Hook: {}",
-        check_mark(state.hook_installed),
-        hook_label
-    );
-    println!();
+        return inject_guidance(agent, global, env);
+    }
+    Ok(None)
 }
 
 /// Resolve the `AgentKind` for a state's `agent_cli_name`.
@@ -831,6 +643,9 @@ fn agent_from_state(state: &DetectedState) -> anyhow::Result<AgentKind> {
     })
 }
 
+/// Write the hook, the settings, the allow entries and the instructions of one
+/// agent. Each step adds what it changed to `changes`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_install(
     state: &DetectedState,
     no_guidance: bool,
@@ -839,18 +654,18 @@ pub(super) fn execute_install(
     grant_permissions: bool,
     tier: PermissionsTier,
     dev_requested: bool,
+    changes: &mut Vec<String>,
 ) -> anyhow::Result<()> {
-    // B7: Create hook script
-    create_hook_script(state, dev_requested)?;
+    changes.extend(create_hook_script(state, dev_requested)?);
 
-    patch_settings(state)?;
+    changes.extend(patch_settings(state)?);
     if grant_permissions {
-        write_permissions(state, tier)?;
+        changes.extend(write_permissions(state, tier)?);
     }
 
     // Inject guidance into agent instruction file
     if !no_guidance {
-        inject_guidance(agent_from_state(state)?, global, env)?;
+        changes.extend(inject_guidance(agent_from_state(state)?, global, env)?);
     }
 
     Ok(())
@@ -945,82 +760,23 @@ pub(crate) fn old_search_hooks_finding() -> Option<crate::cmd::search::hooks::Ho
     crate::cmd::search::hooks::find_search_hooks(&project_root)
 }
 
-/// Install or prompt for shell wrapper installation in `~/.skim/bin/`.
-///
-/// - `Some(true)`: install unconditionally.
-/// - `Some(false)`: skip.
-/// - `None`: prompt interactively on TTY; default to false on non-TTY.
-///
-/// Wrapper installation is global-only; callers should not call this for
-/// `--project` scope installs.
-fn maybe_install_wrappers(wrappers: Option<bool>, dry_run: bool) -> anyhow::Result<()> {
-    use super::helpers::confirm_proceed;
-    use std::io::IsTerminal;
-
-    let should_install = match wrappers {
-        Some(v) => v,
-        None => {
-            if !std::io::stdin().is_terminal() {
-                // Non-interactive: default to false, do not prompt.
-                return Ok(());
-            }
-            println!();
-            println!("  Shell wrappers in ~/.skim/bin/ let sub-agents bypass hooks.");
-            println!("  Install PATH wrappers? (requires adding ~/.skim/bin to PATH)");
-            confirm_proceed()?
-        }
-    };
-
-    if !should_install {
-        return Ok(());
+/// Install PATH wrappers only when the user supplies `--wrappers`.
+/// Project installs do not change user wrappers.
+fn maybe_install_wrappers(
+    flags: &InitFlags,
+) -> anyhow::Result<Option<super::wrappers::InstallResult>> {
+    if flags.project || flags.wrappers != Some(true) {
+        return Ok(None);
     }
-
     let skim_binary = super::helpers::resolve_skim_binary()?;
-
-    let result = super::wrappers::install_wrappers(&skim_binary, dry_run)?;
-
-    print_wrapper_install_result(&result, dry_run);
-
-    Ok(())
-}
-
-/// Print the post-install summary for wrapper installation.
-///
-/// Separated from `maybe_install_wrappers` to keep the decision/IO boundary
-/// clear and to allow independent unit testing of the output logic.
-fn print_wrapper_install_result(result: &super::wrappers::InstallResult, dry_run: bool) {
-    if dry_run {
+    let result = super::wrappers::install_wrappers(&skim_binary, flags.dry_run)?;
+    if flags.dry_run {
         println!(
-            "  [dry-run] Wrappers: would create {}, update {}, skip {} (correct), \
-             skip {} (non-symlink)",
+            "  [dry-run] Wrappers: would create {}, update {}, skip {} (correct), skip {} (non-symlink)",
             result.created, result.updated, result.skipped_correct, result.skipped_non_symlink
         );
-    } else {
-        println!(
-            "  {} Wrappers: created {}, updated {}, skipped {} (already correct)",
-            super::helpers::check_mark(true),
-            result.created,
-            result.updated,
-            result.skipped_correct,
-        );
-        if result.skipped_non_symlink > 0 {
-            println!(
-                "  Warning: {} path(s) skipped — existing non-symlink files were not overwritten",
-                result.skipped_non_symlink
-            );
-        }
-        // Only print the PATH setup instructions when wrappers were actually
-        // created or updated. When all are already correct (re-run of `init
-        // --wrappers` on an up-to-date install) the blurb is noise.
-        if result.created + result.updated > 0 {
-            println!();
-            println!("  To enable wrappers, add to ~/.zshrc or ~/.bashrc:");
-            println!("    export PATH=\"$HOME/.skim/bin:$PATH\"");
-            println!();
-            println!("  Set SKIM_SESSION_ID in your shell profile for analytics attribution:");
-            println!("    export SKIM_SESSION_ID=\"<your-session-id>\"");
-        }
     }
+    Ok(Some(result))
 }
 
 /// Walk up from `cwd` looking for a directory that contains `.git`.
@@ -1090,12 +846,15 @@ fn mode_transition(installed: crate::cmd::hooks::HookMode, dev_requested: bool) 
 ///
 /// `dev_requested` is the mode this invocation asks for, and the idempotence
 /// check below consults [`DetectedState::matches_request`] — the same predicate
-/// the caller's fast path and the summary use — rather than re-spelling the
+/// the caller's fast path uses — rather than re-spelling the
 /// conjunction. It is a term HERE and not merely in the caller: an installed
 /// script that declares a mode this command did not ask for is not the artefact
 /// this command produces, so skipping the write would leave the declaration in
 /// place and make dev mode sticky state (ADR-019).
-fn create_hook_script(state: &DetectedState, dev_requested: bool) -> anyhow::Result<()> {
+fn create_hook_script(
+    state: &DetectedState,
+    dev_requested: bool,
+) -> anyhow::Result<Option<String>> {
     let hooks_dir = state.hook_config_dir.join("hooks");
     let script_path = hooks_dir.join(HOOK_SCRIPT_NAME);
 
@@ -1111,7 +870,7 @@ fn create_hook_script(state: &DetectedState, dev_requested: bool) -> anyhow::Res
 
     // Check if existing script is current (idempotent).
     // Uses the already-detected hook state rather than re-reading the script.
-    if script_path.exists() {
+    let change = if script_path.exists() {
         if state.matches_request(dev_requested) {
             // Script is current — but only self-heal the manifest when integrity
             // passes. A Tampered verdict means the on-disk bytes are unknown;
@@ -1138,26 +897,9 @@ fn create_hook_script(state: &DetectedState, dev_requested: bool) -> anyhow::Res
                         HOOK_SCRIPT_NAME,
                         &hash,
                     )?;
-                    println!(
-                        "  {} Skipped: {} (already v{})",
-                        check_mark(true),
-                        script_path.display(),
-                        state.skim_version
-                    );
-                    return Ok(());
+                    return Ok(None);
                 }
-                ScriptIntegrity::Tampered => {
-                    // Script content was modified after install. Do NOT hash the
-                    // tampered bytes — that would launder the divergence. Fall
-                    // through to the regeneration path below so the known-good
-                    // content is written and the manifest is recomputed from it.
-                    println!(
-                        "  {} Repaired: {} (content tampered; regenerating from source v{})",
-                        check_mark(true),
-                        script_path.display(),
-                        state.skim_version,
-                    );
-                }
+                ScriptIntegrity::Tampered => "hook repaired".to_owned(),
                 ScriptIntegrity::Unreadable => {
                     anyhow::bail!(
                         "cannot read hook script {} to verify its integrity: check permissions\n\
@@ -1168,45 +910,22 @@ fn create_hook_script(state: &DetectedState, dev_requested: bool) -> anyhow::Res
                 }
             }
         } else if let Some(transition) = mode_transition(state.hook_mode, dev_requested) {
-            // The install mode changed. Reported instead of the version pair
-            // because that pair is `(v2.14.0 -> v2.14.0)` on exactly this path —
-            // a revert does not move the version, so the version message would
-            // print a no-op and hide the only thing that actually changed.
-            //
-            // Unreachable without `--dev`: with no flag and no marker in any
-            // generated script, both sides of the comparison are `Strict`.
-            println!(
-                "  {} Updated: {} ({transition})",
-                check_mark(true),
-                script_path.display()
-            );
-        } else {
-            // Different version — will overwrite
-            if let Some(old_ver) = &state.hook_version {
-                println!(
-                    "  {} Updated: {} (v{} -> v{})",
-                    check_mark(true),
-                    script_path.display(),
-                    old_ver,
-                    state.skim_version
-                );
+            format!("hook changed ({transition})")
+        } else if let Some(old) = &state.hook_version {
+            if old == &state.skim_version {
+                format!("hook updated (new build of {old})")
             } else {
-                println!("  {} Updated: {}", check_mark(true), script_path.display());
+                format!("hook updated {old} to {}", state.skim_version)
             }
+        } else {
+            "hook updated".to_owned()
         }
     } else {
-        println!("  {} Created: {}", check_mark(true), script_path.display());
-    }
+        "hook added".to_owned()
+    };
 
-    // Resolve the canonical binary path for embedding in the hook script.
-    // B5b: failure here must be loud — a silent empty path produces an
-    // unpinned hook script, which is exactly the state this whole change
-    // exists to eliminate. `create_hook_script` returns `Result`, so we
-    // thread the error instead of falling back to an empty string.
-    // Uses the shared `resolve_skim_binary()` helper so this site and
-    // `maybe_install_wrappers` always produce the same canonical path.
-    let binary_path = super::helpers::resolve_skim_binary()?;
-    let binary_path_str = binary_path.to_string_lossy();
+    // Detection already resolved the canonical binary path before any write.
+    let binary_path_str = state.skim_binary.to_string_lossy();
 
     // Delegate to the shared generator in hooks/mod.rs so install.rs and per-agent
     // HookProtocol impls always produce identical scripts. generate_hook_script
@@ -1243,7 +962,7 @@ fn create_hook_script(state: &DetectedState, dev_requested: bool) -> anyhow::Res
         &hash,
     )?;
 
-    Ok(())
+    Ok(Some(change))
 }
 
 /// Publish the script from an exclusive temporary file. On Unix, set mode
@@ -1260,7 +979,7 @@ fn atomic_write_executable(script_path: &std::path::Path, content: &str) -> std:
 // Settings.json patching (B8)
 // ============================================================================
 
-fn patch_settings(state: &DetectedState) -> anyhow::Result<()> {
+fn patch_settings(state: &DetectedState) -> anyhow::Result<Option<String>> {
     let agent = agent_from_state(state)?;
     let protocol = protocol_for_agent(agent);
     let hook_script_path = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
@@ -1277,32 +996,22 @@ fn patch_settings(state: &DetectedState) -> anyhow::Result<()> {
     )?;
     let mut settings = load_or_create_settings(&real_path)?;
 
-    // Back up the existing file under the name of its own config file. The
-    // backup owner stops the install when a link or a folder sits at that name.
-    if real_path.exists() {
-        let backup_name = config_backup_name(agent);
-        backup_config_file(&real_path, &state.config_dir.join(&backup_name))?;
-        println!(
-            "  {} Backed up: {} -> {}",
-            check_mark(true),
-            state.settings_path.display(),
-            backup_name
-        );
+    let before = settings.clone();
+    protocol.upsert_hook(&mut settings, &hook_script_path.display().to_string())?;
+    if settings == before {
+        return Ok(None);
     }
 
-    // Upsert hook entry via the agent-specific protocol (correct event key and format)
-    protocol.upsert_hook(&mut settings, &hook_script_path.display().to_string())?;
-
+    let shown = display_path(&state.settings_path);
+    let change = if real_path.exists() {
+        let backup_name = config_backup_name(agent);
+        backup_config_file(&real_path, &state.config_dir.join(&backup_name))?;
+        format!("changed {shown} (copy: {backup_name})")
+    } else {
+        format!("created {shown}")
+    };
     atomic_write_settings(&settings, &real_path)?;
-
-    println!(
-        "  {} Patched: {} ({} hook added)",
-        check_mark(true),
-        state.settings_path.display(),
-        protocol.hook_event_keys().join(", "),
-    );
-
-    Ok(())
+    Ok(Some(change))
 }
 
 // ============================================================================
@@ -1327,91 +1036,36 @@ pub(super) use super::guidance_block::{find_skim_section, strip_skim_section};
 // Dry-run output (B11)
 // ============================================================================
 
-/// Enumerate permissions entries in dry-run output without performing any
-/// consent check or write.
-///
-/// Prints what permissions would be seeded, annotated with
-/// "(consent required at install)", so the user understands that a real
-/// install would still require interactive approval.  Called immediately
-/// after `print_dry_run_actions` from `run_install_single`.
-///
-/// On the Mirror tier, if `propose_mirrors` returns an error the fallback
-/// is the seed-tier entry list; a `SKIM_DEBUG=1` notice is emitted to stderr
-/// so the error is visible without changing control flow.
+/// List allow entries only when the user requests them explicitly.
 fn print_dry_run_permissions(
     agent: AgentKind,
     permissions: Option<bool>,
     tier: PermissionsTier,
     perm_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
-    // Skip if permissions are explicitly disabled or no writer exists.
-    if permissions == Some(false) {
+    if permissions != Some(true) {
         return Ok(());
     }
     let Some(protocol) = crate::cmd::permissions::permissions_protocol_for_agent(agent) else {
         return Ok(());
     };
-
-    // Determine whether permissions are active for this dry-run.
-    let permissions_active = match permissions {
-        Some(false) => false, // explicit opt-out (already guarded above)
-        Some(true) => true,   // explicitly requested
-        None => {
-            // Auto-mode: active only when the sidecar already exists and
-            // is stale (same condition as permissions_blocks_fast_path).
-            let sidecar_path = perm_dir.join("skim-permissions.json");
-            if sidecar_path.exists() {
-                let entries = crate::cmd::permissions::seeded_entries(protocol.as_ref());
-                !protocol.is_current(perm_dir, &entries)
-            } else {
-                false
-            }
-        }
-    };
-    if !permissions_active {
-        return Ok(());
-    }
-
     let entries = match tier {
         PermissionsTier::Mirror if agent == AgentKind::ClaudeCode => {
-            let proposals = match crate::cmd::permissions::claude::propose_mirrors(perm_dir) {
-                Ok(p) => p,
-                Err(e) => {
-                    if std::env::var("SKIM_DEBUG").as_deref() == Ok("1") {
-                        eprintln!(
-                            "[skim:debug] dry-run mirror preview: could not read allow-list: {e}"
-                        );
-                    }
-                    Vec::new()
-                }
-            };
-            if proposals.is_empty() {
-                // No mirroring candidates: fall back to seed entries.
-                crate::cmd::permissions::seeded_entries(protocol.as_ref())
-            } else {
-                proposals
-                    .into_iter()
-                    .map(|p| {
-                        if p.is_mutating {
-                            format!("{} [mutating tool]", p.mirror)
-                        } else {
-                            p.mirror
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            }
+            mirror_labels(&crate::cmd::permissions::claude::propose_mirrors(perm_dir)?)
         }
         _ => crate::cmd::permissions::seeded_entries(protocol.as_ref()),
     };
-    let config_file = perm_dir.join(protocol.config_filename());
-    println!(
-        "  [dry-run] Would seed permissions (consent required at install): {}",
-        config_file.display()
-    );
-    for entry in &entries {
-        println!("    {}", entry.escape_debug());
+    if !entries.is_empty() {
+        let file = perm_dir.join(protocol.config_filename());
+        println!(
+            "  [dry-run] Would seed permissions for {} (requires a terminal): {}",
+            agent.display_name(),
+            display_path(&file)
+        );
+        for entry in &entries {
+            println!("    {}", entry.escape_debug());
+        }
     }
-
     Ok(())
 }
 
@@ -1905,22 +1559,6 @@ mod tests {
         );
     }
 
-    // ---- maybe_install_wrappers project-scope guard ----
-
-    #[test]
-    fn test_project_scope_skips_wrapper_installation() {
-        // Invariant: maybe_install_wrappers must NOT be called when flags.project is true.
-        // This test exercises the guard by verifying that the skip path in
-        // maybe_install_wrappers (wrappers: Some(false)) returns Ok without installing.
-        // The call-site guards in run_install_single at lines 228 and 237 enforce this
-        // invariant; this test locks down the skip path to catch accidental removal.
-        let result = maybe_install_wrappers(Some(false), false);
-        assert!(
-            result.is_ok(),
-            "maybe_install_wrappers(Some(false), _) must return Ok without touching the filesystem"
-        );
-    }
-
     // ---- mode_transition ----
 
     /// THE INVARIANT, on the install-output side. Without `--dev` the requested
@@ -2125,7 +1763,6 @@ mod tests {
 
     #[test]
     fn test_permissions_blocks_fast_path_some_false_never_blocks() {
-        let tmp = tempfile::TempDir::new().unwrap();
         let flags = super::super::flags::InitFlags {
             project: false,
             yes: false,
@@ -2140,14 +1777,13 @@ mod tests {
             permissions_tier: super::super::flags::PermissionsTier::Seed,
         };
         assert!(
-            !super::permissions_blocks_fast_path(&flags, AgentKind::ClaudeCode, tmp.path()),
+            !super::permissions_blocks_fast_path(&flags, AgentKind::ClaudeCode),
             "Some(false) must never block the fast path"
         );
     }
 
     #[test]
     fn test_permissions_blocks_fast_path_some_true_blocks_when_writer_exists() {
-        let tmp = tempfile::TempDir::new().unwrap();
         let flags = super::super::flags::InitFlags {
             project: false,
             yes: false,
@@ -2162,19 +1798,18 @@ mod tests {
             permissions_tier: super::super::flags::PermissionsTier::Seed,
         };
         assert!(
-            super::permissions_blocks_fast_path(&flags, AgentKind::ClaudeCode, tmp.path()),
+            super::permissions_blocks_fast_path(&flags, AgentKind::ClaudeCode),
             "Some(true) must block the fast path when a writer exists"
         );
         // Cursor has no writer → must not block even with Some(true).
         assert!(
-            !super::permissions_blocks_fast_path(&flags, AgentKind::Cursor, tmp.path()),
+            !super::permissions_blocks_fast_path(&flags, AgentKind::Cursor),
             "Some(true) must not block when agent has no writer (Cursor)"
         );
     }
 
     #[test]
-    fn test_permissions_blocks_fast_path_none_no_sidecar_does_not_block() {
-        let tmp = tempfile::TempDir::new().unwrap();
+    fn test_permissions_blocks_fast_path_none_does_not_block() {
         let flags = super::super::flags::InitFlags {
             project: false,
             yes: false,
@@ -2188,10 +1823,9 @@ mod tests {
             permissions: None,
             permissions_tier: super::super::flags::PermissionsTier::Seed,
         };
-        // No sidecar → no auto-seed → does not block.
         assert!(
-            !super::permissions_blocks_fast_path(&flags, AgentKind::ClaudeCode, tmp.path()),
-            "None with no sidecar must not block the fast path"
+            !super::permissions_blocks_fast_path(&flags, AgentKind::ClaudeCode),
+            "None must not block the fast path"
         );
     }
 

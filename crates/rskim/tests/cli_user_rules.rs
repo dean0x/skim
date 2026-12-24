@@ -44,13 +44,9 @@ impl Rig {
     }
 
     fn hook_in(&self, mode: &str, cwd: &Path, command: &str) -> Option<Value> {
-        let input = json!({
-            "hook_event_name": "PreToolUse",
-            "permission_mode": mode,
-            "tool_name": "Bash",
-            "tool_input": { "command": command },
-            "cwd": cwd,
-        });
+        let mut input = common::claude_hook_input(command);
+        input["permission_mode"] = json!(mode);
+        input["cwd"] = json!(cwd);
         let output = common::skim_sandboxed(self.home.path())
             .args(["rewrite", "--hook", "--agent", "claude-code"])
             .env("PATH", common::rewrite_stub_path())
@@ -218,17 +214,7 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
         "cat private.json",
         "head private.ts",
         "tail -n 5 private.md",
-        "grep -n x private.txt",
-        "grep private.txt -e x",
-        "grep -n private.txt sub -ie x",
-        "grep private.txt --regexp=x",
-        "grep private.txt --rege x",
-        "grep private.txt -f words",
-        "rg private.txt --file words",
-        "grep private.txt {-e,x}",
-        "rg private.txt {-,}e x",
         "head {private,public}.ts",
-        "rg x closed",
         "wc -l private.txt",
         "ls closed",
         "find closed",
@@ -242,16 +228,89 @@ fn a_file_command_with_a_denied_path_runs_as_typed() {
     for command in [
         "cat public.json",
         "head public.ts",
-        "grep -rn \"private.*x\" sub",
-        "rg private.txt sub",
         "ls",
         "cd sub && ls",
         "git diff",
-        "grep -rn 'a{1,2}' sub",
         "git status private.txt",
     ] {
         rig.assert_changed(command);
     }
     let asks = Rig::with_rules(json!({ "ask": ["Read(./private.ts)"] }));
     asks.assert_changed("head private.ts");
+}
+
+/// skim does not change a search, so a path rule for its file does not stop the change of
+/// the other commands. The host checks the answer, and there the search is as typed.
+#[test]
+fn a_search_next_to_a_changed_command_keeps_its_text_for_the_path_rule() {
+    let rules = ["Read(./private.txt)", "Read(**/private.txt)"];
+    for permissions in [json!({ "deny": rules }), json!({ "ask": rules })] {
+        let rig = Rig::with_rules(permissions.clone());
+        for search in [
+            "grep x private.txt",
+            "grep -rn 'x y' ./private.txt",
+            "rg \"$X\" private.txt",
+        ] {
+            for (typed, changed) in [
+                (
+                    format!("cargo test && {search}"),
+                    format!("skim cargo test && {search}"),
+                ),
+                (
+                    format!("{search}; cargo test"),
+                    format!("{search} ; skim cargo test"),
+                ),
+            ] {
+                let expected = json!({
+                    "hookEventName": "PreToolUse",
+                    "updatedInput": { "command": changed },
+                });
+                assert_eq!(rig.hook(&typed), Some(expected), "{permissions}: {typed}");
+            }
+            rig.assert_as_typed(search);
+        }
+    }
+    let denies = Rig::with_rules(json!({ "deny": rules }));
+    for command in [
+        "cat private.txt && cargo test",
+        "cargo test && cat private.txt",
+        "cargo test; head -n 5 ./private.txt",
+        "cargo test && grep x private.txt && tail private.txt",
+    ] {
+        denies.assert_as_typed(command);
+    }
+}
+
+/// Claude Code reads exit code 1 of a typed `grep` or `rg` as "no match", not as an error.
+#[test]
+fn a_search_runs_as_typed() {
+    let searches = [
+        "grep -rn x src",
+        "grep -r x src",
+        "grep x file",
+        "rg x",
+        "grep x file | cat",
+        "A=1 rg x 2>&1",
+    ];
+    let mut rigs = vec![Rig::new()];
+    for kind in ["deny", "ask"] {
+        rigs.push(Rig::with_rules(
+            json!({ kind: ["Bash(grep *)", "Bash(rg *)", "Read(./file)"] }),
+        ));
+    }
+    for command in searches {
+        for rig in &rigs {
+            rig.assert_as_typed(command);
+        }
+    }
+
+    let command = "cargo test && grep x file; ls -la";
+    let output = rigs[0].hook(command).expect("a response");
+    assert_eq!(
+        output["updatedInput"]["command"],
+        "skim cargo test && grep x file ; skim ls -la"
+    );
+    for rig in &rigs[1..] {
+        rig.assert_as_typed(command);
+    }
 }

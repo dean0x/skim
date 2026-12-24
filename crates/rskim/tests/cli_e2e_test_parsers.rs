@@ -389,57 +389,28 @@ fn test_stderr_hint_contains_passthrough_instruction() {
 }
 
 // ============================================================================
-// Go test: passthrough exec path (#49)
+// go and pytest: SKIM_PASSTHROUGH=1 without the tool (#49)
 // ============================================================================
-//
-// NOTE: `skim go test` does NOT read from stdin. Unlike vitest/cargo, the go
-// handler always spawns the `go` binary directly (with `-json` injection or
-// without it in SKIM_PASSTHROUGH mode). There is no stdin-reading code path.
-// The unit tests in src/cmd/test/go.rs cover the three-tier parse() function
-// exhaustively. The E2E test below verifies the passthrough exec path
-// dispatches to `go` and surfaces the install hint when `go` is absent.
 
-/// Verify that `skim go test` with SKIM_PASSTHROUGH=1 attempts to exec `go`
-/// and surfaces the install hint when the binary is not available.
-///
-/// This test is skipped when `go` is installed because the exec succeeds (or
-/// fails for a different reason — missing package args) and the install hint
-/// is not emitted. The intent is to exercise the passthrough exec code path
-/// on CI environments where `go` is not present.
+/// With `SKIM_PASSTHROUGH=1` and an empty stdin, skim starts the typed command. If the tool
+/// is missing, the error says how to install it. The only folder on PATH is empty, so the
+/// test does not depend on the tools of the host.
 #[test]
-fn test_go_passthrough_exec_path_surfaces_install_hint() {
-    // Skip this test if `go` is installed — the exec path succeeds and the
-    // "install Go" hint is not emitted.
-    if std::process::Command::new("go")
-        .arg("version")
-        .output()
-        .is_ok()
-    {
-        return;
+fn test_passthrough_exec_path_surfaces_install_hint() {
+    let empty = tempfile::TempDir::new().unwrap();
+    for (argv, hint) in [
+        (&["go", "test"][..], "https://go.dev/dl/"),
+        (&["pytest"], "pip install pytest"),
+    ] {
+        skim_cmd()
+            .args(argv)
+            .env("PATH", empty.path())
+            .env("SKIM_PASSTHROUGH", "1")
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(hint));
     }
-
-    // With SKIM_PASSTHROUGH=1 and no `go` binary, the passthrough branch
-    // tries runner.run("go", &["test"]) which fails with "failed to execute".
-    // The go::run() function maps that error to include the install hint.
-    let output = skim_cmd()
-        .args(["go", "test"])
-        .env("SKIM_PASSTHROUGH", "1")
-        .output()
-        .unwrap();
-
-    // Process must exit non-zero (go binary not found).
-    assert_ne!(
-        output.status.code(),
-        Some(0),
-        "expected non-zero exit when go is not installed"
-    );
-
-    // The error output must contain the install hint injected by go::run().
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("https://go.dev/dl/"),
-        "expected Go install hint in error output, got: {stderr}"
-    );
 }
 
 // ============================================================================

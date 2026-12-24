@@ -41,7 +41,7 @@ use compound::{
     splice_redirects_back, split_compound, try_rewrite_compound,
 };
 use engine::try_rewrite;
-use handlers::is_raw_code_cat;
+use handlers::is_raw_by_design;
 use hook::{parse_agent_flag, run_hook_mode};
 use suggest::{print_help, print_suggest};
 use types::{CommandSegment, CompoundOp, CompoundSplitResult, RewriteCategory, RewriteResult};
@@ -79,7 +79,7 @@ pub(crate) enum CommandClassification {
     Rewritten(String),
     /// Command is intentionally left alone — its output is already near-optimal.
     AlreadyCompact,
-    /// The reader gets the exact bytes on purpose: `cat` of a code file (#757).
+    /// The reader gets the exact bytes on purpose: `cat` of a code file (#757), `grep`, `rg`.
     RawByDesign,
     /// No rule matched and no acknowledgement exists — this is a compression gap.
     Unhandled,
@@ -206,7 +206,14 @@ pub(crate) fn interactive_tool_for(tool_name: &str) -> bool {
     matches!(tool_name, "psql" | "mysql" | "sqlite3")
 }
 
-/// Return the `skip_if_flag_prefix` entries for a tool from its rewrite rules.
+/// The tool-owned flags of the wrapped tools that have no rewrite rule.
+const SKIP_FLAGS_WITHOUT_RULE: &[(&str, &[&str])] = &[
+    ("grep", &["-c", "--count", "-l"]),
+    ("rg", &["--json", "-c", "--count", "-l", "--files"]),
+];
+
+/// Return the `skip_if_flag_prefix` entries for a tool from its rewrite rules, or its
+/// [`SKIP_FLAGS_WITHOUT_RULE`].
 ///
 /// Used by `dispatch_for_wrapper` (D4) to enforce tool-specific passthrough flags
 /// on the wrapper surface — mirroring `skip_if_flag_prefix` on the rewrite surface.
@@ -231,6 +238,12 @@ pub(crate) fn skip_flags_for_tool(tool_name: &str) -> Vec<&'static str> {
                 types::AFTER_RUN_ONLY | "--help" | "-h" | "--version" | "-V"
             )
         })
+        .chain(
+            SKIP_FLAGS_WITHOUT_RULE
+                .iter()
+                .filter(|(tool, _)| *tool == tool_name)
+                .flat_map(|(_, flags)| flags.iter().copied()),
+        )
         .collect()
 }
 
@@ -288,7 +301,7 @@ pub(super) enum SegmentClassification {
     Rewritten(Vec<String>),
     /// Segment is acknowledged compact — store original tokens for passthrough.
     AlreadyCompact(Vec<String>),
-    /// `cat` of a code file — store original tokens for passthrough.
+    /// Raw output on purpose — store original tokens for passthrough.
     RawByDesign(Vec<String>),
     /// No rule matched. Carries no payload: callers that reach this branch
     /// return `Unhandled` immediately without inspecting the tokens.
@@ -302,7 +315,7 @@ fn classify_segment(tokens: &[&str]) -> CommandClassification {
     }
     match try_rewrite(tokens) {
         Some(r) => CommandClassification::Rewritten(r.tokens.join(" ")),
-        None if is_raw_code_cat(tokens) => CommandClassification::RawByDesign,
+        None if is_raw_by_design(tokens) => CommandClassification::RawByDesign,
         None => CommandClassification::Unhandled,
     }
 }
@@ -321,7 +334,7 @@ fn classify_segment_fine(tokens: &[&str]) -> SegmentClassification {
     }
     match try_rewrite(tokens) {
         Some(r) => SegmentClassification::Rewritten(r.tokens),
-        None if is_raw_code_cat(tokens) => {
+        None if is_raw_by_design(tokens) => {
             SegmentClassification::RawByDesign(tokens.iter().map(|s| s.to_string()).collect())
         }
         None => SegmentClassification::NoMatch,
@@ -550,7 +563,7 @@ pub(crate) fn run(
     //
     // `positional_args.join(" ")` is correct for both shell invocation shapes:
     //   `skim rewrite 'git log\nprintf done'`  → one arg with interior `\n` → bail ✓
-    //   `skim rewrite grep -rn x dir`          → multiple args, no `\n` → proceeds ✓
+    //   `skim rewrite ls -la dir`              → multiple args, no `\n` → proceeds ✓
     if !positional_args.is_empty() {
         let raw = positional_args.join(" ");
         if command_needs_passthrough(&raw) {

@@ -23,6 +23,7 @@ use super::shared::{
     ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
     has_each_failure, json_reports, result_of_reports, run_test_runner, scrape_failures,
 };
+use super::vitest_reporter::text_reporter;
 
 // ============================================================================
 // Public entry point
@@ -47,9 +48,9 @@ pub(crate) fn run(
         report_to_file: (program == "vitest" && !chooses_a_report(args)).then_some(ReportToFile {
             // Not `--outputFile.json`: an `outputFile` of the config that is one path
             // wins over that form, and the report then replaces, for example, `junit.xml`.
-            flags: |path| {
+            flags: |args, path| {
                 vec![
-                    "--reporter=default".to_string(),
+                    format!("--reporter={}", text_reporter(args)),
                     "--reporter=json".to_string(),
                     format!("--outputFile={path}"),
                 ]

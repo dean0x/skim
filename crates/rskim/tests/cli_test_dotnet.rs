@@ -131,7 +131,9 @@ fn the_counts_of_two_result_files_are_added() {
 
 #[test]
 fn a_failed_test_in_one_of_two_result_files_shows() {
-    let text = fixture("dotnet_two_projects_fail.txt");
+    // The text of a short run is smaller than the summary.
+    let restored = "  Restored /path/to/All/P1/P1.csproj (in 90 ms).\n".repeat(60);
+    let text = restored + &fixture("dotnet_two_projects_fail.txt");
     let failed = [
         ("P2.T.Bad", "values differ"),
         ("P2.T.Th(x: 2)", "wrong row"),

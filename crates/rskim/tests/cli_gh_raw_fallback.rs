@@ -191,6 +191,81 @@ fn the_stderr_of_a_failed_second_run_shows_once_as_written() {
     assert_eq!(String::from_utf8_lossy(&run.stderr), user_err);
 }
 
+/// Run `skim gh issue view 93` over a `gh` that answers the `--json` run with
+/// [`MINIMAL_JSON`] and a note, and then does `after_json`. Without `--json` it does
+/// `typed`. Both are shell lines. Gives stdout, stderr and the exit code of skim.
+fn view_with_second_run(after_json: &str, typed: &str) -> (String, String, Option<i32>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = --json ]; then\n\
+         printf '%s' '{MINIMAL_JSON}'\nprintf 'a note of the first run\\n' >&2\n\
+         {after_json}\nexit 0\nfi; done\n{typed}\n"
+    );
+    common::write_stub_script(dir.path(), "gh", &script);
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    // No other `gh` is on this PATH, so a stub that is gone cannot start.
+    cmd.args(["gh", "issue", "view", "93"])
+        .env("PATH", dir.path());
+    let run = common::run_bounded(cmd);
+    (
+        String::from_utf8(run.stdout).unwrap(),
+        String::from_utf8(run.stderr).unwrap(),
+        run.status.code(),
+    )
+}
+
+/// The second run is the command that the reader typed, so it is the whole answer: both
+/// streams and the exit code. A failure never shows the JSON of the first run with exit
+/// code 0.
+#[test]
+fn the_second_run_is_the_answer_also_when_it_fails() {
+    let killed = "[skim] gh killed by signal; output may be partial\n";
+    for (typed, stdout, stderr, code) in [
+        ("printf 'HTTP 404\\n' >&2; exit 1", "", "HTTP 404\n", 1),
+        (
+            "printf 'part\\n'; printf 'log in\\n' >&2; exit 4",
+            "part\n",
+            "log in\n",
+            4,
+        ),
+        ("exit 1", "", "", 1),
+        ("printf 'part\\n'; kill -9 $$", "part\n", killed, 1),
+        ("printf 'text\\n'; exit 8", "text\n", "", 8),
+        (
+            "printf 'text\\n'; printf 'a note\\n' >&2",
+            "text\n",
+            "a note\n",
+            0,
+        ),
+        // No stream gets a line end that gh did not print.
+        (
+            "printf 'text'; printf 'a note' >&2; exit 4",
+            "text",
+            "a note",
+            4,
+        ),
+        ("exit 0", "", "", 0),
+    ] {
+        assert_eq!(
+            view_with_second_run("", typed),
+            (stdout.to_string(), stderr.to_string(), Some(code)),
+            "{typed}"
+        );
+    }
+}
+
+/// Without a second run, the output of the first one is all there is, and one line says
+/// that it is not the output of the typed command.
+#[test]
+fn a_second_run_that_cannot_start_leaves_the_first_output_and_a_line() {
+    let (stdout, stderr, code) = view_with_second_run("/bin/rm \"$0\"", "exit 9");
+
+    assert_eq!(stdout, MINIMAL_JSON);
+    assert!(stderr.starts_with("[skim] gh: the second run"), "{stderr}");
+    assert!(stderr.contains("could not start"), "{stderr}");
+    assert_eq!(code, Some(0));
+}
+
 // ============================================================================
 // Laziness
 // ============================================================================
@@ -255,4 +330,77 @@ fn mutating_catch_all_routes_are_never_re_run() {
         "`gh pr create` creates a pull request — a second run is not a display \
          improvement, it is a second pull request"
     );
+}
+
+// ============================================================================
+// --exit-status
+// ============================================================================
+
+/// Run skim over a workflow run that failed, as `skim gh <args>` or as the PATH wrapper
+/// `gh <args>`. The `gh` stub answers `--json` with the data of the run and exit code 0.
+/// The typed command prints [`FAILED_RUN`] and [`FAILED_RUN_NOTE`] and fails.
+///
+/// Gives the run of skim, and the arguments of each start of `gh`.
+fn run_of_a_failed_workflow(wrapper: bool, args: &[&str]) -> (std::process::Output, String) {
+    use std::os::unix::process::CommandExt as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let json = include_str!("fixtures/cmd/infra/gh_run_view.json");
+    std::fs::write(dir.path().join("run.json"), json).unwrap();
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{dir}/calls.log'\n\
+         for a in \"$@\"; do if [ \"$a\" = --json ]; then cat '{dir}/run.json'; exit 0; fi; done\n\
+         printf '%s' '{FAILED_RUN}'\nprintf '%s' '{FAILED_RUN_NOTE}' >&2\nexit 1\n",
+        dir = dir.path().display(),
+    );
+    common::write_stub_script(dir.path(), "gh", &script);
+
+    let mut cmd = common::skim_sandboxed_std(dir.path(), &common::skim_bin());
+    if wrapper {
+        cmd.arg0("gh");
+    } else {
+        cmd.arg("gh");
+    }
+    cmd.args(args).env("PATH", common::stub_path(dir.path()));
+    let run = common::run_bounded(cmd);
+    let calls = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+    (run, calls)
+}
+
+const FAILED_RUN: &str = "X main CI 451\n\nJOBS\nX test in 7s (ID 9)\n";
+const FAILED_RUN_NOTE: &str = "a note of gh\n";
+
+/// The exit code is the answer of this flag, so skim starts only the typed command.
+#[test]
+fn a_command_with_exit_status_runs_as_typed_and_keeps_its_exit_code() {
+    for args in [
+        &["run", "view", "451", "--exit-status"][..],
+        &["run", "view", "--exit-status", "451"],
+        &["run", "view", "451", "--exit-status=true"],
+        &["run", "view", "--job", "9", "--exit-status"],
+        &["run", "watch", "451", "--exit-status"],
+        &["run", "watch", "--exit-status=true", "451"],
+    ] {
+        for wrapper in [false, true] {
+            let (run, calls) = run_of_a_failed_workflow(wrapper, args);
+            let name = format!("wrapper: {wrapper}, {args:?}");
+            assert_eq!(run.status.code(), Some(1), "{name}");
+            assert_eq!(String::from_utf8_lossy(&run.stdout), FAILED_RUN, "{name}");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(stderr, FAILED_RUN_NOTE, "{name}");
+            assert_eq!(calls, format!("{}\n", args.join(" ")), "{name}");
+        }
+    }
+}
+
+/// After `--` it is an argument, so the summary shows as without it.
+#[test]
+fn exit_status_after_the_separator_is_no_flag() {
+    for wrapper in [false, true] {
+        let args = ["run", "view", "451", "--", "--exit-status"];
+        let (run, calls) = run_of_a_failed_workflow(wrapper, &args);
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("gh run view"), "{wrapper}: {stdout}");
+        assert!(calls.contains("--json"), "{wrapper}: {calls}");
+    }
 }

@@ -18,12 +18,14 @@ use std::time::Instant;
 use regex::Regex;
 
 use crate::cmd::execution::{
-    ExitSource, OutputFormat, emit_hidden_warnings_if_due, emit_signal_notice_if_due,
-    exit_code_from_status, is_npm_header, raw_unless_failure_is_shown,
+    ExitSource, OutputFormat, SavingsDecision, StdoutStatus, adds_json_format,
+    emit_raw_passthrough_exact, emit_signal_notice_if_due, hidden_warnings_notice, is_npm_header,
+    pipe_closed_exit, raw_unless_failure_is_shown, savings_decision, stream_passthrough_raw,
+    write_line_to_stderr, write_line_to_stdout, write_to_stderr, write_to_stdout,
 };
-use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
-use crate::runner::{CommandOutput, CommandRunner};
+use crate::output::{ParseResult, compressed_output_hint};
+use crate::runner::{CommandOutput, CommandRunner, node_command};
 
 use super::report_file::{ReportFile, ReportToFile};
 
@@ -71,8 +73,8 @@ pub(super) struct TestRunnerConfig<'a> {
     /// When `true`, fall back to `npx <program>` if the binary is not in PATH
     /// (appropriate for Node.js tools: vitest, jest, playwright, cypress).
     pub node_fallback: bool,
-    /// Extra environment variables to set when spawning the process. Pass `&[]`
-    /// if none are needed.
+    /// Extra environment variables for the process, but not with
+    /// `SKIM_PASSTHROUGH=1`. Pass `&[]` if none are needed.
     pub env_overrides: &'a [(&'a str, &'a str)],
     /// Set for a tool that writes its JSON report to a file for skim. `None` if the
     /// tool prints its report, or if the user chose where it goes.
@@ -90,12 +92,12 @@ pub(super) struct TestRunnerConfig<'a> {
 ///    `report_to_file`, read the report from its file.
 /// 4. Parse — use the result of the report file, else call `parse_fn` on the raw
 ///    output string.
-/// 5. Emit — print parsed result to stdout, emit tier markers to stderr, and
-///    call [`emit_failure_context`] when failures are present, except for JSON
-///    that only skim asked for and that the summary replaces. A report in a file
-///    never shows, and no line about that file. The stderr of a failed process
-///    goes to stderr, after the body. For a process that passed, one line before
-///    the summary counts the warnings of its stderr.
+/// 5. Emit — print the [`View`] if it is smaller than the text of the tool, else that
+///    text. The view of a failed run has the hint, the summary and the failure
+///    context, but no JSON that only skim asked for and that the summary replaces. The
+///    view of a run that passed counts the warnings of its stderr in one line. A
+///    report in a file never shows, and no line about that file. The stderr of a
+///    failed process goes to stderr, after the body.
 /// 6. Stats — emit token-reduction stats when `show_stats` is `true`.
 /// 7. Analytics — record usage via [`crate::analytics::try_record_command`].
 ///
@@ -129,34 +131,38 @@ where
 {
     // Passthrough mode: bypass compression, run the raw command and forward output.
     if crate::cmd::is_passthrough_mode() {
-        let piped = try_read_stdin(args)?;
-        return run_passthrough(
-            config.program,
-            args,
-            piped,
-            arg_prep.passthrough,
-            |arg_refs| spawn_runner_raw(config, arg_refs),
-        );
+        return run_passthrough(args, || {
+            let typed = (arg_prep.passthrough)(args);
+            let (program, typed) = if config.node_fallback {
+                node_command(config.program, typed)
+            } else {
+                (config.program.to_string(), typed)
+            };
+            stream_passthrough_raw(&program, &typed, &[], config.install_hint)
+        });
     }
 
     let start = Instant::now();
 
     // Prefer stdin if piped; otherwise spawn the process.
-    let mut skim_added_a_flag = false;
+    let mut json_added = false;
     let mut report = None;
     let (raw_output, stderr, exit_source) = if let Some(text) = try_read_stdin(args)? {
         (text, String::new(), ExitSource::Stdin)
     } else {
         let mut prepared = (arg_prep.normal)(args);
         let report_file = config.report_to_file.and_then(ReportFile::create);
-        prepared.extend(report_file.iter().flat_map(ReportFile::flags));
-        skim_added_a_flag = prepared.len() > (arg_prep.passthrough)(args).len();
+        prepared.extend(report_file.iter().flat_map(|file| file.flags(args)));
+        json_added = adds_json_format(args, &prepared);
+        let prepared: Vec<&str> = prepared.iter().map(String::as_str).collect();
         let mut output = spawn_runner(config, &prepared)?;
         if let Some(file) = report_file {
             let read = file.take(&output.stdout);
             output.stdout = read.stdout;
             report = read.report;
         }
+        // A report in a file is not a part of the text.
+        json_added &= report.is_none();
         let source = ExitSource::Process(output.exit_code);
         (text_to_parse(&output), output.stderr, source)
     };
@@ -172,94 +178,54 @@ where
     };
     let failed = exit_source.failed(|| piped_text_failed(&parsed, config.kind, &raw_output));
     let code = exit_source.code(failed);
-    let result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
+    let mut result = raw_unless_failure_is_shown(parsed, failed, || raw_output.clone());
 
-    // Track the effective analytics tier; may be overridden to "passthrough"
-    // if the net-savings guard fires on the Full/Degraded arm.
-    let mut effective_tier = result.tier_name();
-
-    match &result {
-        ParseResult::Full(test_result) | ParseResult::Degraded(test_result, _) => {
-            let _ = result.emit_markers(&mut io::stderr().lock());
-
-            // The hint goes before the summary and the failure context, so a
-            // harness that shows only the start of a large output still shows it.
-            if failed {
-                emit_failure_hint(code.into());
-            }
-
-            // Net-savings guard (Cluster C / #317):
-            // "raw" baseline = raw_output (stdout+stderr, ANSI-stripped). The stderr
-            // of a failed run follows both views, so it is in neither side.
-            // Exempt: already-passthrough tier (handled in the arm below).
-            // Preserve emit_failure_context — it writes to stdout AFTER the
-            // main result, and reads from raw_output (not the compressed string),
-            // so it is unaffected by whether we emit compressed or raw here.
-            let compressed_str = test_result.to_string();
-            let decision = crate::cmd::execution::savings_decision(&raw_output, &compressed_str);
-            match decision {
-                crate::cmd::execution::SavingsDecision::Keep => {
-                    if !failed {
-                        emit_hidden_warnings_if_due(
-                            config.program,
-                            OutputFormat::Text,
-                            &crate::output::strip_ansi_cow(&stderr),
-                            &compressed_str,
-                        );
-                    }
-                    if crate::cmd::execution::write_line_to_stdout(&compressed_str)?
-                        == crate::cmd::execution::StdoutStatus::PipeClosed
-                    {
-                        return Ok(crate::cmd::execution::pipe_closed_exit());
-                    }
+    let view = match &result {
+        ParseResult::Full(summary) | ParseResult::Degraded(summary, _) => {
+            // Only skim asked for this JSON, so its size does not count, and it shows only
+            // if the summary does not have all of it.
+            let json_of_skim = json_added && result.is_full();
+            let notice = if failed {
+                Some(compressed_output_hint(code.into()))
+            } else {
+                let stderr = crate::output::strip_ansi_cow(&stderr);
+                hidden_warnings_notice(
+                    config.program,
+                    OutputFormat::Text,
+                    &stderr,
+                    result.content(),
+                )
+            };
+            let context = if failed && !(json_of_skim && summary.replaces_reports) {
+                failure_context_body(&raw_output)
+            } else {
+                None
+            };
+            let view = View::new(result.content(), notice, context.as_deref());
+            let shows = match exit_source {
+                // Piped text has no plain command, so only the summary counts.
+                ExitSource::Stdin => {
+                    savings_decision(&raw_output, result.content()) == SavingsDecision::Keep
                 }
-                crate::cmd::execution::SavingsDecision::Passthrough => {
-                    // Emit raw verbatim; drop the compressed summary.
-                    // Record analytics under "passthrough" so the hint stays silent.
-                    let (tier, status) = crate::cmd::execution::emit_raw_passthrough(&raw_output)?;
-                    if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-                        return Ok(crate::cmd::execution::pipe_closed_exit());
-                    }
-                    effective_tier = tier;
-                }
-            }
-
-            // The user did not ask for the JSON, and the summary has its failures.
-            let only_json = skim_added_a_flag && test_result.replaces_reports;
-            if failed
-                && !only_json
-                && emit_failure_context(&raw_output)?
-                    == crate::cmd::execution::StdoutStatus::PipeClosed
-            {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
+                ExitSource::Process(_) => json_of_skim || view.is_smaller_than(&raw_output),
+            };
+            shows.then_some(view)
         }
-        ParseResult::Passthrough(raw) => {
-            if !raw.is_empty()
-                && crate::cmd::execution::write_line_to_stdout(raw)?
-                    == crate::cmd::execution::StdoutStatus::PipeClosed
-            {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
-            let _ = result.emit_markers(&mut io::stderr().lock());
-        }
-        ParseResult::RawPassthrough => {
-            // RawPassthrough: payload-less passthrough — serve raw_output byte-faithfully.
-            // Shared plumbing, behavior-preserving: mirrors execution.rs text-mode arm.
-            // effective_tier is already "passthrough" from result.tier_name() above.
-            let _ = result.emit_markers(&mut io::stderr().lock());
-            let (_, status) = crate::cmd::execution::emit_raw_passthrough(&raw_output)?;
-            if status == crate::cmd::execution::StdoutStatus::PipeClosed {
-                return Ok(crate::cmd::execution::pipe_closed_exit());
-            }
-        }
+        ParseResult::Passthrough(_) | ParseResult::RawPassthrough => None,
+    };
+    if view.is_none() {
+        result = ParseResult::Passthrough(raw_output.clone());
     }
 
-    if failed
-        && crate::cmd::execution::write_to_stderr(&stderr)?
-            == crate::cmd::execution::StdoutStatus::PipeClosed
+    let _ = result.emit_markers(&mut io::stderr().lock());
+    let status = match &view {
+        Some(view) => view.write()?,
+        None => emit_raw_passthrough_exact(&raw_output)?.1,
+    };
+    if status == StdoutStatus::PipeClosed
+        || (failed && write_to_stderr(&stderr)? == StdoutStatus::PipeClosed)
     {
-        return Ok(crate::cmd::execution::pipe_closed_exit());
+        return Ok(pipe_closed_exit());
     }
 
     if show_stats {
@@ -268,7 +234,7 @@ where
     }
 
     crate::analytics::try_record_command(
-        rec.with_tier(effective_tier),
+        rec.with_tier(result.tier_name()),
         raw_output,
         result.content().to_string(),
         crate::cmd::format_analytics_label("test", config.program, &args.join(" ")),
@@ -343,41 +309,14 @@ pub(super) fn text_to_parse(output: &CommandOutput) -> String {
     }
 }
 
-/// Spawn the test runner for the normal (non-passthrough) path of
-/// [`run_test_runner`].
-fn spawn_runner(config: &TestRunnerConfig<'_>, args: &[String]) -> anyhow::Result<CommandOutput> {
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+/// Start the test runner of `config` with `args` and its extra environment.
+fn spawn_runner(config: &TestRunnerConfig<'_>, args: &[&str]) -> anyhow::Result<CommandOutput> {
     let runner = CommandRunner::new();
+    let env = config.env_overrides;
     if config.node_fallback {
-        runner.run_with_node_fallback(config.program, &arg_refs)
-    } else if config.env_overrides.is_empty() {
-        runner.run(config.program, &arg_refs)
+        runner.run_with_node_fallback(config.program, args, env)
     } else {
-        runner.run_with_env(config.program, &arg_refs, config.env_overrides)
-    }
-    .map_err(|e| {
-        anyhow::anyhow!(
-            "failed to run {}: {e}\nHint: {}",
-            config.program,
-            config.install_hint
-        )
-    })
-}
-
-/// Spawn the test runner for the passthrough path, returning a [`CommandOutput`].
-///
-/// Does NOT combine or strip — passthrough forwards the raw process output.
-fn spawn_runner_raw(
-    config: &TestRunnerConfig<'_>,
-    arg_refs: &[&str],
-) -> anyhow::Result<CommandOutput> {
-    let runner = CommandRunner::new();
-    if config.node_fallback {
-        runner.run_with_node_fallback(config.program, arg_refs)
-    } else if config.env_overrides.is_empty() {
-        runner.run(config.program, arg_refs)
-    } else {
-        runner.run_with_env(config.program, arg_refs, config.env_overrides)
+        runner.run_with_env(config.program, args, env)
     }
     .map_err(|e| {
         anyhow::anyhow!(
@@ -450,74 +389,33 @@ static RE_VITEST_FAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*[✕✗×]\s+(.+?)$").expect("valid vitest fail regex")
 });
 
-/// Try to read piped stdin, returning `Some(content)` only when there is
-/// non-whitespace data to process.
-///
-/// Combines three steps that all test parsers previously duplicated:
-/// 1. [`should_read_stdin`] guard — if false, return `Ok(None)` immediately.
-/// 2. [`crate::cmd::read_stdin_bounded`] — propagate I/O errors via `?`.
-/// 3. Whitespace check — `bytes().any(|b| !b.is_ascii_whitespace())` for
-///    short-circuit on the first non-whitespace byte; returns `Ok(None)` when
-///    the pipe is empty so callers fall through to the spawn path.
-///
-/// Returns `Ok(Some(content))` when there is content to parse, `Ok(None)` when
-/// the guard is false or the pipe is empty/whitespace-only.
+/// The text of piped stdin. `None` if skim does not read stdin for `args`
+/// ([`crate::cmd::should_read_stdin`]), or if stdin holds only white space: then the
+/// caller starts the tool.
 pub(super) fn try_read_stdin(args: &[String]) -> anyhow::Result<Option<String>> {
     if !crate::cmd::should_read_stdin(args) {
         return Ok(None);
     }
-    let content = crate::cmd::read_stdin_bounded()?;
-    if content.bytes().any(|b| !b.is_ascii_whitespace()) {
-        Ok(Some(content))
-    } else {
-        Ok(None)
-    }
+    crate::cmd::read_stdin_text()
 }
 
-/// Run the passthrough path for a test runner.
+/// Answer for a test runner with `SKIM_PASSTHROUGH=1`.
 ///
-/// Handles the two sub-cases of SKIM_PASSTHROUGH mode for test runners:
-/// 1. Piped stdin — print the raw content and return FAILURE (no exit code available).
-/// 2. Spawn mode — run the command via `run_cmd` and forward the combined output.
-///
-/// # Stdin path always returns FAILURE
-///
-/// When input arrives from stdin, no process exit code is available — skim does not
-/// know whether the upstream command succeeded or failed. `FAILURE` is returned as a
-/// conservative default so that callers in a pipeline treat ambiguous output as an
-/// error rather than silently swallowing it. Full exit-code semantics are only
-/// available on the spawn path (sub-case 2).
-///
-/// `program` is the name for the notice about a signal.
-/// `piped` is the text of [`try_read_stdin`].
-/// `prepare_args` transforms the user args into the final argument list that
-/// `run_cmd` receives (e.g., adding `--reporter=json` or `--tb=short`).
-/// `run_cmd` receives the prepared args as `&[&str]` and returns a `CommandOutput`.
+/// Piped text goes back as it is. It has no exit code of a process, so skim does not
+/// know whether the run passed: the answer is FAILURE, and a caller in a pipeline sees
+/// an error. Without piped text, `stream_typed` streams the typed command: it can put
+/// back the subcommand that the dispatcher took, and adds no flag.
 pub(super) fn run_passthrough(
-    program: &str,
     args: &[String],
-    piped: Option<String>,
-    prepare_args: impl FnOnce(&[String]) -> Vec<String>,
-    run_cmd: impl FnOnce(&[&str]) -> anyhow::Result<CommandOutput>,
+    stream_typed: impl FnOnce() -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    if let Some(raw) = piped {
-        if crate::cmd::execution::write_to_stdout(&raw)?
-            == crate::cmd::execution::StdoutStatus::PipeClosed
-        {
-            return Ok(crate::cmd::execution::pipe_closed_exit());
-        }
-        return Ok(ExitCode::FAILURE);
+    let Some(raw) = try_read_stdin(args)? else {
+        return stream_typed();
+    };
+    match write_to_stdout(&raw)? {
+        StdoutStatus::PipeClosed => Ok(pipe_closed_exit()),
+        StdoutStatus::Written => Ok(ExitCode::FAILURE),
     }
-    let final_args = prepare_args(args);
-    let arg_refs: Vec<&str> = final_args.iter().map(String::as_str).collect();
-    let output = run_cmd(&arg_refs)?;
-    emit_signal_notice_if_due(false, program, ExitSource::Process(output.exit_code));
-    if crate::cmd::execution::write_to_stdout(&crate::cmd::combine_output(&output))?
-        == crate::cmd::execution::StdoutStatus::PipeClosed
-    {
-        return Ok(crate::cmd::execution::pipe_closed_exit());
-    }
-    Ok(ExitCode::from(exit_code_from_status(output.exit_code)))
 }
 
 /// Extract failing test entries from plain-text runner output when JSON parsing
@@ -680,47 +578,41 @@ pub(super) fn context_shows_the_rest(
     })
 }
 
-/// Write the compressed-output hint of a failed test run to stderr.
-///
-/// Call it BEFORE the summary and the failure context: an agent harness can
-/// join stdout and stderr in write order and show only the start of a large
-/// output, so a hint written after them can be hidden. The caller pairs it
-/// with [`emit_failure_context`] under the same failure condition.
-///
-/// `exit_code` is the actual process exit code (e.g. `1` for test failures,
-/// `2` for compilation errors in `go test`), so the caller knows the precise
-/// exit status to reproduce.
-pub(super) fn emit_failure_hint(exit_code: i32) {
-    // ADR-011 class 1. A closed stderr is no reason to fail the command.
-    let _ = crate::cmd::execution::write_line_to_stderr(&crate::output::compressed_output_hint(
-        exit_code,
-    ));
+/// What the reader gets of a run with a summary.
+pub(super) struct View {
+    /// The line about what the view hides. For a failed run that is the hint.
+    notice: Option<String>,
+    /// The summary, and the failure context below it.
+    body: String,
 }
 
-/// Append raw failure context to stdout.
-///
-/// Called by test-runner handlers (vitest, go, …) when `summary.fail > 0` so
-/// the agent can read the actual error messages without re-running with
-/// `SKIM_PASSTHROUGH=1`. The caller wrote the hint first
-/// ([`emit_failure_hint`]).
-///
-/// # Parameters
-/// - `raw_output`: the full raw output string from the test runner.
-pub(super) fn emit_failure_context(
-    raw_output: &str,
-) -> anyhow::Result<crate::cmd::execution::StdoutStatus> {
-    if let Some(body) = failure_context_body(raw_output) {
-        // Tool output (a slice of the runner's own bytes), so it takes the
-        // panic-free sink: `println!` here exits 101 when the reader is gone.
-        if crate::cmd::execution::write_line_to_stdout("\n--- failure context ---")?
-            == crate::cmd::execution::StdoutStatus::PipeClosed
-            || crate::cmd::execution::write_line_to_stdout(&body)?
-                == crate::cmd::execution::StdoutStatus::PipeClosed
-        {
-            return Ok(crate::cmd::execution::StdoutStatus::PipeClosed);
-        }
+impl View {
+    pub(super) fn new(summary: &str, notice: Option<String>, context: Option<&str>) -> Self {
+        let body = match context {
+            Some(context) => format!("{summary}\n\n--- failure context ---\n{context}"),
+            None => summary.to_string(),
+        };
+        Self { notice, body }
     }
-    Ok(crate::cmd::execution::StdoutStatus::Written)
+
+    /// Whether the view is smaller than the text of the tool. Each line of the view
+    /// counts. The stderr of a failed run follows both, so it is in neither side.
+    pub(super) fn is_smaller_than(&self, raw: &str) -> bool {
+        let notice = self.notice.as_deref().unwrap_or_default();
+        let view = format!("{notice}\n{}", self.body);
+        savings_decision(raw, &view) == SavingsDecision::Keep
+    }
+
+    /// Write the notice to stderr BEFORE the body: an agent harness can join both
+    /// streams in write order and show only the start of a large output. The notice
+    /// tells about a loss, so it does not depend on the debug mode.
+    pub(super) fn write(&self) -> anyhow::Result<StdoutStatus> {
+        if let Some(notice) = &self.notice {
+            // A closed stderr is no reason to fail the command.
+            let _ = write_line_to_stderr(notice);
+        }
+        write_line_to_stdout(&self.body)
+    }
 }
 
 /// Return the last `n` lines of `text` as a `&str` slice.
@@ -906,106 +798,6 @@ mod tests {
         ] {
             assert!(!text_shows_failure(text, kind), "{kind:?}: {text}");
         }
-    }
-
-    // ========================================================================
-    // run_passthrough tests (spawn branch)
-    //
-    // A unit test gives the piped text (here: none), because the stdin of the
-    // test program can be a socket that never ends. The stdin branch is covered
-    // by E2E tests in
-    // cli_e2e_test_parsers (test_vitest_passthrough_* and
-    // test_pytest_passthrough_*) which pipe stdin via `write_stdin`.
-    // ========================================================================
-
-    #[test]
-    fn test_run_passthrough_spawn_exit_zero_returns_success() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("ok output\n", "", Some(0))),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(code, ExitCode::SUCCESS);
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_exit_nonzero_preserves_code() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("fail output\n", "", Some(2))),
-        )
-        .expect("run_passthrough should not error");
-        // exit code 2 → ExitCode::from(2)
-        assert_eq!(code, ExitCode::from(2u8));
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_exit_none_returns_failure() {
-        // When the command is killed by a signal, exit_code is None.
-        // run_passthrough falls back to exit code 1 (FAILURE).
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("", "", None)),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(code, ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_prepare_args_is_called() {
-        // Verify that prepare_args is invoked: inject a sentinel arg and assert
-        // run_cmd receives it.
-        let mut received_args: Vec<String> = Vec::new();
-        let code = run_passthrough(
-            "tool",
-            &["base-arg".to_string()],
-            None,
-            |a| {
-                let mut v = a.to_vec();
-                v.push("--injected".to_string());
-                v
-            },
-            |arg_refs| {
-                received_args = arg_refs.iter().map(|s| s.to_string()).collect();
-                Ok(make_output_full("", "", Some(0)))
-            },
-        )
-        .expect("run_passthrough should not error");
-        assert!(
-            received_args.contains(&"--injected".to_string()),
-            "prepare_args sentinel must reach run_cmd: {received_args:?}"
-        );
-        assert!(
-            received_args.contains(&"base-arg".to_string()),
-            "original args must be forwarded: {received_args:?}"
-        );
-        assert_eq!(code, ExitCode::SUCCESS);
-    }
-
-    #[test]
-    fn test_run_passthrough_spawn_run_cmd_error_propagates() {
-        let result = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Err(anyhow::anyhow!("spawn failed: binary not found")),
-        );
-        assert!(result.is_err(), "error from run_cmd must propagate");
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("spawn failed"),
-            "error message should contain spawn context: {msg}"
-        );
     }
 
     #[test]
@@ -1278,158 +1070,6 @@ mod tests {
         // n=2 → find 2nd \n from end, which is after "line1\r", return "line2\r\nline3"
         let result = last_n_lines(text, 2);
         assert_eq!(result, "line2\r\nline3");
-    }
-
-    // ========================================================================
-    // Issue regression: passthrough must NOT inject reporter flags
-    //
-    // Before the fix, run_test_runner passed `prepare_args` (which injects
-    // --reporter=json) to run_passthrough. The passthrough path must call
-    // `passthrough_prepare_args` instead, which is flag-free.
-    // ========================================================================
-
-    /// Regression: vitest passthrough must NOT inject `--reporter=json`.
-    ///
-    /// The passthrough closure for vitest is `|a| a.to_vec()` (identity).
-    /// run_passthrough must receive exactly the user-supplied args, with no
-    /// reporter flag appended.
-    #[test]
-    fn test_passthrough_prepare_args_does_not_inject_reporter_vitest() {
-        let user_args = vec!["--run".to_string(), "math".to_string()];
-        let mut received_args: Vec<String> = Vec::new();
-
-        let exit_code = run_passthrough(
-            "tool",
-            &user_args,
-            None,
-            // identity — mimics vitest's passthrough_prepare_args
-            |a| a.to_vec(),
-            |arg_refs| {
-                received_args = arg_refs.iter().map(|s| s.to_string()).collect();
-                Ok(make_output_full("", "", Some(0)))
-            },
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(exit_code, std::process::ExitCode::SUCCESS);
-
-        assert!(
-            !received_args.iter().any(|a| a.contains("--reporter")),
-            "passthrough must not inject --reporter flag: {received_args:?}"
-        );
-        assert!(
-            !received_args.iter().any(|a| a.contains("--json")),
-            "passthrough must not inject --json flag: {received_args:?}"
-        );
-        assert_eq!(
-            received_args,
-            vec!["--run", "math"],
-            "passthrough must forward user args unchanged: {received_args:?}"
-        );
-    }
-
-    /// Regression: playwright/cypress passthrough must prepend the subcommand
-    /// token ("test" or "run") but must NOT inject `--reporter=json`.
-    ///
-    /// The passthrough closure for playwright is:
-    ///   `|a| { let mut v = vec!["test".to_string()]; v.extend_from_slice(a); v }`
-    /// run_passthrough must receive ["test", ...user_args] with no reporter flag.
-    #[test]
-    fn test_passthrough_prepare_args_prepends_subcommand_without_reporter() {
-        let user_args = vec!["--project=chromium".to_string()];
-        let mut received_args: Vec<String> = Vec::new();
-
-        let exit_code = run_passthrough(
-            "tool",
-            &user_args,
-            None,
-            // subcommand-only — mimics playwright's passthrough_prepare_args
-            |a| {
-                let mut v = vec!["test".to_string()];
-                v.extend_from_slice(a);
-                v
-            },
-            |arg_refs| {
-                received_args = arg_refs.iter().map(|s| s.to_string()).collect();
-                Ok(make_output_full("", "", Some(0)))
-            },
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(exit_code, std::process::ExitCode::SUCCESS);
-
-        assert_eq!(
-            received_args.first().map(String::as_str),
-            Some("test"),
-            "first arg must be the subcommand token: {received_args:?}"
-        );
-        assert!(
-            !received_args.iter().any(|a| a.contains("--reporter")),
-            "passthrough must not inject --reporter flag: {received_args:?}"
-        );
-        assert_eq!(
-            received_args,
-            vec!["test", "--project=chromium"],
-            "passthrough must be [subcommand, ...user_args]: {received_args:?}"
-        );
-    }
-
-    // ========================================================================
-    // Issue regression: spawn_runner exit code surfacing
-    //
-    // Before the fix, spawn_runner returned only String and the exit code was
-    // discarded. The run_test_runner function now receives (String, Option<i32>)
-    // and treats non-zero / missing exit codes as failures even when the parser
-    // reports zero failing tests.
-    //
-    // We test the run_passthrough exit-code forwarding as a proxy for the
-    // spawn_exit_code semantics (the passthrough path already surfaces the exit
-    // code correctly and those tests cover exit code 0, non-zero, and None).
-    //
-    // The spawn_runner itself cannot be called from unit tests (it requires a
-    // live binary), so we instead test the outcome logic via make_output helpers
-    // that exercise the same Option<Option<i32>> handling indirectly through the
-    // run_passthrough path (which already has full exit-code tests above).
-    // ========================================================================
-
-    /// Regression: signal-killed process (exit_code=None) must return FAILURE.
-    ///
-    /// Previously run_passthrough (and by extension run_test_runner) would use
-    /// .unwrap_or(1) — this test verifies that path is still correct.
-    #[test]
-    fn test_passthrough_signal_kill_returns_failure() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("partial output\n", "", None)),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(
-            code,
-            ExitCode::FAILURE,
-            "signal-killed process must map to FAILURE"
-        );
-    }
-
-    /// Regression: non-zero exit code must be preserved even when stdout is empty.
-    ///
-    /// Exercises the path where the process exited with code 2 (e.g. compilation
-    /// error) and produced no parseable test output.
-    #[test]
-    fn test_passthrough_compilation_error_exit_code_preserved() {
-        let code = run_passthrough(
-            "tool",
-            &[],
-            None,
-            |a| a.to_vec(),
-            |_| Ok(make_output_full("error: could not compile\n", "", Some(2))),
-        )
-        .expect("run_passthrough should not error");
-        assert_eq!(
-            code,
-            ExitCode::from(2u8),
-            "compilation error exit code 2 must be forwarded"
-        );
     }
 
     // ========================================================================

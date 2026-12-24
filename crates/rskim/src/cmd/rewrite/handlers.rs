@@ -72,18 +72,19 @@ fn mode_for_files(files: &[&str]) -> Option<&'static str> {
     }
 }
 
-/// Whether a segment is a `cat` that names a code file, so its raw output is the
-/// design and not a compression gap (#757). A redirect target is not a file it reads.
-pub(super) fn is_raw_code_cat(tokens: &[&str]) -> bool {
-    let command = &tokens[strip_env_vars(tokens)..];
-    command.first() == Some(&"cat")
-        && command
+/// Whether the raw output of a segment is the design and not a compression gap: a search,
+/// or a `cat` that names a code file (#757). A redirect target is not a file that it reads.
+pub(super) fn is_raw_by_design(tokens: &[&str]) -> bool {
+    match &tokens[strip_env_vars(tokens)..] {
+        ["grep" | "rg", ..] => true,
+        ["cat", words @ ..] => words
             .iter()
-            .skip(1)
             .take_while(|word| !word.starts_with(['<', '>']))
             .any(|word| {
                 is_code_file(word) && !is_declaration_file(word) && !is_prose_or_data_file(word)
-            })
+            }),
+        _ => false,
+    }
 }
 
 /// Rewrite `cat` command.

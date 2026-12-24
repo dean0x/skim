@@ -11,7 +11,7 @@
 //! spliced back into the emitted token stream at their original positions,
 //! preserving shell semantics.
 //!
-//! SEE: AD-RW-2 — catch-all ls/grep + pipe exclusion design note.
+//! SEE: AD-RW-2 — catch-all ls + pipe exclusion design note.
 
 use super::engine::try_rewrite;
 use super::types::{
@@ -2204,21 +2204,38 @@ mod tests {
         }
     }
 
-    /// `grep foo file | head` must NOT be rewritten (catch-all pipe-source exclusion).
+    /// `wc -l file | head` must NOT be rewritten (pipe-source exclusion).
     #[test]
-    fn test_pipe_catch_all_grep_not_rewritten() {
-        match split_compound("grep foo file | head") {
+    fn test_pipe_wc_not_rewritten() {
+        match split_compound("wc -l file | head") {
             CompoundSplitResult::Compound(segments) => {
                 let result = try_rewrite_compound(&segments);
                 assert!(
                     result.is_none(),
-                    "grep | head must not be rewritten (catch-all pipe-source exclusion): {result:?}"
+                    "wc | head must not be rewritten (pipe-source exclusion): {result:?}"
                 );
             }
-            other => panic!(
-                "Expected Compound for grep foo file | head, got {:?}",
-                other
+            other => panic!("Expected Compound for wc -l file | head, got {other:?}"),
+        }
+    }
+
+    /// A search stays as typed, and the segments around it change.
+    #[test]
+    fn a_search_segment_stays_as_typed_in_a_compound_command() {
+        for (command, expected) in [
+            (
+                "cargo test && grep -rn x src",
+                Some("skim cargo test && grep -rn x src"),
             ),
+            ("rg x || ls -la", Some("rg x || skim ls -la")),
+            ("grep x file && rg y", None),
+            ("grep x file | cat", None),
+        ] {
+            let CompoundSplitResult::Compound(segments) = split_compound(command) else {
+                panic!("Expected Compound for {command}");
+            };
+            let joined = try_rewrite_compound(&segments).map(|result| result.tokens.join(" "));
+            assert_eq!(joined.as_deref(), expected, "{command}");
         }
     }
 
@@ -2448,8 +2465,8 @@ mod tests {
             "trailing newline must not force passthrough"
         );
         assert!(
-            !command_needs_passthrough("grep -rn pattern src/\n"),
-            "grep -rn with trailing newline must not force passthrough"
+            !command_needs_passthrough("ls -la src/\n"),
+            "ls -la with trailing newline must not force passthrough"
         );
         assert!(
             !command_needs_passthrough("cargo test\r\n"),
@@ -2554,34 +2571,24 @@ mod tests {
         }
     }
 
-    /// Binary verdict: `skim rewrite 'grep -rn foo src'` → exit 0,
-    /// stdout = `skim grep -rn foo src`.
-    /// Binary verdict: `skim rewrite 'grep -rn foo src | cat'` → exit 1 (no rewrite).
-    ///
-    /// `grep -rn foo src` is rewritten standalone; when piped to bare `cat` the
-    /// source must be rewritten as the standalone form with ` | cat` appended.
-    ///
-    /// Note: `grep foo file | head` is separately pinned as NOT rewritten by
-    /// `test_pipe_catch_all_grep_not_rewritten` (non-cat downstream, outside
-    /// the narrow shape).
-    ///
-    /// RED: fails today (has_pipe_operator bails); passes after the reversal.
+    /// `ls -la src` is rewritten standalone; when piped to bare `cat` the source must
+    /// be rewritten as the standalone form with ` | cat` appended.
     #[test]
-    fn pipe_to_bare_cat_rewrites_grep_source() {
-        match split_compound("grep -rn foo src | cat") {
+    fn pipe_to_bare_cat_rewrites_ls_source() {
+        match split_compound("ls -la src | cat") {
             CompoundSplitResult::Compound(segments) => {
                 let result = try_rewrite_compound(&segments);
                 let joined = result
-                    .expect("grep -rn foo src | cat must be rewritten after AD-RW-2 reversal")
+                    .expect("ls -la src | cat must be rewritten")
                     .tokens
                     .join(" ");
                 assert_eq!(
-                    joined, "skim grep -rn foo src | cat",
+                    joined, "skim ls -la src | cat",
                     "source rewritten as standalone form; | cat appended verbatim"
                 );
             }
             other => {
-                panic!("Expected Compound for `grep -rn foo src | cat`, got {other:?}")
+                panic!("Expected Compound for `ls -la src | cat`, got {other:?}")
             }
         }
     }

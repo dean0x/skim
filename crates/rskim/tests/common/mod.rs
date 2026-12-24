@@ -179,6 +179,7 @@ pub const SANDBOX_REMOVED_VARS: &[&str] = &[
     "GIT_CEILING_DIRECTORIES",  // `skim search` root walk; a host value moves the root
     "GIT_DIR",                  // heatmap card repo lookup; a host value pins the repo
     "GIT_WORK_TREE",            // heatmap card repo lookup; a host value pins the repo
+    "GOFLAGS",                  // `skim go test` reads it for `-cover`; go reads it too
 ];
 
 /// Env vars deliberately inherited from the host.
@@ -603,7 +604,6 @@ pub const REWRITE_RULE_TABLE_PROGRAMS: &[&str] = &[
     "golangci-lint",
     "gradle",
     "gradlew",
-    "grep",
     "jest",
     "kubectl",
     "ls",
@@ -627,7 +627,6 @@ pub const REWRITE_RULE_TABLE_PROGRAMS: &[&str] = &[
     "pytest",
     "python",
     "python3",
-    "rg",
     "rubocop",
     "ruff",
     "rustfmt",
@@ -661,8 +660,8 @@ pub const REWRITE_CUSTOM_HANDLER_PROGRAMS: &[&str] = &["cat", "head", "tail"];
 /// cannot run hands the reader a failing command in place of a working one
 /// (#317, PF-038).  That makes the rewrite verdict a function of the HOST, not
 /// only of the token stream: measured on the machine this harness was written
-/// on, 30 of the 64 programs the rule table names — `aws`, `gradle`, `jest`,
-/// `mysql`, `psql`, `rg`, `tsc`, `vitest`, … — resolve nowhere.  Without this
+/// on, about half of the programs the rule table names — `aws`, `gradle`, `jest`,
+/// `mysql`, `psql`, `tsc`, `vitest`, … — resolve nowhere.  Without this
 /// `PATH`, 43 rewrite assertions across the four rewrite-engine test files pass
 /// only where the tool happens to be installed, and a further 15 that assert a
 /// rewrite is DECLINED stop discriminating altogether: they go on passing while

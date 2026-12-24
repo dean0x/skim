@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use super::{
     GuidanceFormat, GuidanceHooks, GuidanceScope, PathRefusal, TargetRefusal, agents_sharing_file,
     guidance_target, inject_guidance, kept_shared_note, no_global_file_note, remove_guidance,
-    writable_target,
 };
 use crate::cmd::init::guidance_block::CURSOR_RULE_FRONTMATTER;
 use crate::cmd::init::helpers::guidance_content;
@@ -110,7 +109,7 @@ fn cursor_has_no_global_target() {
 fn a_global_install_for_cursor_has_no_target_and_does_not_fall_back_to_the_project_file() {
     let env = env_with_all(RELATIVE_DIR);
 
-    let target = writable_target(AgentKind::Cursor, true, &env).unwrap();
+    let target = inject_guidance(AgentKind::Cursor, true, &env).unwrap();
 
     assert_eq!(
         target, None,
@@ -860,7 +859,7 @@ fn a_rule_file_with_no_markers_is_left_unchanged_and_the_note_names_the_file() {
 
     assert_eq!(outcome, UpdateOutcome::Left(LeftReason::NoMarkers));
     assert_eq!(after, text);
-    let note = outcome.message(&target.shown, RENDER_VERSION).unwrap();
+    let note = outcome.message(&target.shown).unwrap();
     assert!(note.contains(".cursor/rules/skim.mdc"), "{note}");
 }
 
@@ -900,7 +899,7 @@ fn a_changed_block_is_replaced_and_the_note_names_the_file() {
 
     assert_eq!(outcome, UpdateOutcome::Replaced { changed: true });
     assert_eq!(after, format!("# Mine\n\n{}\n", new_block()));
-    let note = outcome.message(&target.shown, RENDER_VERSION).unwrap();
+    let note = outcome.message(&target.shown).unwrap();
     assert_eq!(
         note,
         "  Note: Replaced changed guidance in CLAUDE.md; review the diff before a commit"

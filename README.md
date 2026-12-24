@@ -59,14 +59,14 @@ That same 80-file project that wouldn't fit? Now you can ask: *"Explain the enti
 ### Command Rewriting (`skim init`)
 - Only the Claude Code hook changes commands. Cursor, Copilot, Gemini and Crush run commands as typed. For these agents, opt in to PATH wrappers with `skim init --wrappers`.
 - `skim doctor` reports old Cursor and Copilot hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.
-- PreToolUse hook rewrites `ls`, `grep`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
+- PreToolUse hook rewrites `ls`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
 - `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](#default-single-input-limit) does not apply.
 - Two-layer rule system with declarative prefix-swap and custom argument handlers
 - One command installs the hook for automatic, invisible context savings
 - Round-trip safe: commands with newlines, heredocs, or command substitution are never rewritten, and neither is a command whose target binary skim cannot resolve on `PATH` (a shell function or alias is invisible to a `PATH` probe by construction, so the real command runs untouched); piped commands are refused too, with one exception — `<cmd> | cat` (bare `cat`, sole consumer, no redirects) rewrites its source, because bare `cat` renders a stream for a reader rather than consuming its bytes
-- The hook leaves installs, fetches, commits, pushes, and in-place edits as typed. For example, it leaves `cargo fmt`, `eslint --fix`, `npm ci` and `git diff --output report` as typed.
-- Your own ask and deny rules in Claude Code also hold for commands that skim changes. When a rule matches the typed command, the hook leaves the command as typed. This includes deny `Read(path)` rules for `cat`, `head`, `tail`, `grep`, `rg`, `wc`, `ls`, `find` and `git diff`. Rules from command line flags or a server are not visible to skim.
+- The hook leaves installs, fetches, commits, pushes, and in-place edits as typed. For example, it leaves `cargo fmt`, `eslint --fix`, `npm ci` and `git diff --output report` as typed. It also leaves `grep` and `rg` as typed, because skim does not make their output shorter.
+- Your own ask and deny rules in Claude Code also hold for commands that skim changes. When a rule matches the typed command, the hook leaves the command as typed. This includes deny `Read(path)` rules for `cat`, `head`, `tail`, `wc`, `ls`, `find` and `git diff`. Rules from command line flags or a server are not visible to skim.
 - The hook leaves `python -m`, `pip3`, `bundle exec`, `gmake` and the `npx` test commands as typed. The typed launcher selects the program.
 - The `npx` rules cover `tsc` and supported check forms of `eslint`, `prettier`, `biome` and `oxlint`. The tool must be in `node_modules/.bin` in the current folder or a parent up to the repository root. Skim runs `npx --no-install <tool>` with the project's copy. For example, `npx eslint src` becomes `skim eslint --via-npx src`. Without the project tool, the command runs as typed.
 - Dev installs (`skim init --dev`): while working on skim itself, the hook's commit pin goes stale the moment you rebuild at a new commit, which forces a full reinstall on the next `skim init` and makes `skim doctor` exit 1 for being behind HEAD — neither of which rebuilding can fix, because HEAD keeps moving. `--dev` marks the installed hook as dev-pinned: the real commit is still recorded, and only the commit-staleness check is waived, so repeat installs take the already-up-to-date fast path and doctor stops failing. Version and binary-path checks are unchanged, and the waiver applies only to a hook whose SHA-256 manifest verifies. Dev mode is a property of the command, not stored state — running `skim init` **without** `--dev` reverts the hook to a strict install and reports `dev-pinned -> pinned`, so there is no `--undev`; `skim init --dev --force` re-stamps one in place
@@ -117,7 +117,14 @@ Keep the same `--agent` and `--project` options, if used. Hooks and wrappers do 
 `skim doctor` has a **Guidance** section with file states and scope-specific refresh commands.
 Its notes do not change files or the exit code. Fix broken markers by hand before a refresh.
 
-`--dry-run` previews changes. `skim init --uninstall` also removes guidance-only files after confirmation; `--yes` skips that prompt.
+`skim init` asks no questions. It reports changes on one line per agent.
+It does not add allow entries or PATH wrappers by default.
+Use `skim init --permissions` at a terminal to add allow entries.
+Use `skim init --wrappers` to install PATH wrappers.
+
+Use `--dry-run` to see the changes without a write.
+`skim init --uninstall` lists the changes and asks once for the whole run.
+Use `--yes` to skip that question.
 
 ### Test Output Compression
 - `skim cargo test`, `skim pytest`, `skim vitest`, `skim jest`, `skim go test`
@@ -589,7 +596,7 @@ On Windows and other non-Unix systems, the read can still block.
 - `--last-lines N` - Emit at most N lines from the tail; when content is elided, one slot goes to the elision marker. The same `N=1` exception applies — the carve-out is a property of the bound, not of the direction
 - `--tokens N` - One budget covers the whole output of a run, including headers, line numbers and markers
 - `--symbol NAME` - Print the raw source lines of a named declaration or Markdown section in one file. `Type::name` or `Type.name` selects a declaration inside one container. If two or more declarations have the name, skim prints all of them, each after a header line. One stderr notice states how many lines skim did not show. `--max-lines`, `--last-lines` and `--line-numbers` apply to the selected lines. Exit code 1: no declaration or heading has the name. Exit code 2: the command is not a symbol read (stdin, two or more files, a glob, a directory, an empty name, `--tokens`, or a `--mode` other than `full`). Exit code 3: JSON, YAML, TOML, a file with no detected language, or Markdown at the nesting limit. Known limits: raw source only. Skim cannot find functions in C and C++ files because their names are inside the declarator. The range does not include attributes, doc comments or decorators above a declaration. See the [usage guide](docs/usage.md#symbol-read).
-- `--passthrough` - Bypass compression and exec the real tool with raw argv (equivalent to `SKIM_PASSTHROUGH=1`). **Not universal:** `env`/`printenv` keep credential redaction regardless of passthrough state, and `cargo test`, `cargo nextest`, `cargo audit`, `dotnet`, `go` and `swift` without more arguments read stdin when it is a pipe, a file or `/dev/null` — as in most agent harnesses, CI jobs and pipelines. Run the tool directly when you need its raw output there. The build tools (`cargo build`, `check`, `clippy` and `fmt`, `make`, `gradle`, `mvn`, `tsc`) always honor it
+- `--passthrough` - Bypass compression and exec the real tool with raw argv (equivalent to `SKIM_PASSTHROUGH=1`). **Not universal:** `env`/`printenv` keep credential redaction regardless of passthrough state, and `cargo test`, `cargo nextest`, `cargo audit`, `dotnet`, `go` and `swift` without more arguments first read stdin when it is a pipe, a file or `/dev/null` — as in most agent harnesses, CI jobs and pipelines. If stdin has text, skim prints that text and does not start the tool. If stdin is empty, skim starts the command that you typed and prints its raw output. The build tools (`cargo build`, `check`, `clippy` and `fmt`, `make`, `gradle`, `mvn`, `tsc`) always honor it
 - `--debug` - Enable raw-fallback diagnostic banners on stderr (loss-bearing elision markers are always emitted regardless)
 - `--no-cache` - Disable caching
 - `--show-stats` - Show token reduction stats
@@ -1069,9 +1076,9 @@ cargo bench
 - Three-tier degradation: Structured → Regex → Passthrough
 
 ✅ **Agent Integration:**
-- `skim init` — [shell command support](#command-rewriting-skim-init) and [agent instructions](#agent-guidance-skim-init).
-- `--permissions` adds entries only for Claude Code and for Codex when you name it with `--agent codex`. Skim asks first.
-- Use `--dev` to pin a hook during skim development.
+- `skim init` — the hook and instructions for Claude Code; instructions for Cursor, Codex, Gemini, Copilot and Crush. See [Agent Guidance](#agent-guidance-skim-init) for files, scope and refresh commands
+- Guidance-only agents: Kiro, Roo Code, Cline, Augment and Windsurf
+- Optional init features: `--permissions` at a terminal, `--wrappers` for PATH wrappers, and `--dev` for dev-pinned hooks
 - `skim doctor` checks the installation. It reports which `skim` on `$PATH` wins, the hook state for each agent, wrapper targets and staleness relative to repo HEAD. It exits 0 when healthy and 1 on drift. A winner at a different path is advisory only if skim verifies identical file bytes and exact version and commit matches. If skim cannot verify the match, it reports drift.
   - A dev-pinned hook shows `⚠ … dev-pinned (binary commit <sha>)`. The line gives the pinned commit and the build commit. Use `skim doctor | grep dev-pinned` to check for a dev pin.
   - Doctor also reports PostToolUse hooks of other tools that can select Bash, in either scope or in `settings.local.json`. These notices do not change the exit code. Claude Code gives the model one PostToolUse result per call, so another hook can replace skim's output. Doctor does not check plugin hooks.

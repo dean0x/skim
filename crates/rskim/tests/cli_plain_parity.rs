@@ -78,12 +78,16 @@ impl Tools {
         Run::from(common::run_bounded(cmd))
     }
 
-    fn skim_env(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+    fn skim_command(&self, argv: &[&str], envs: &[(&str, &str)]) -> std::process::Command {
         let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
         cmd.args(argv)
             .env("PATH", common::stub_path(self.0.path()))
             .envs(envs.iter().copied());
-        Run::from(common::run_bounded(cmd))
+        cmd
+    }
+
+    fn skim_env(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+        Run::from(common::run_bounded(self.skim_command(argv, envs)))
     }
 
     fn skim(&self, argv: &[&str]) -> Run {
@@ -96,16 +100,17 @@ impl Tools {
         envs: &[(&str, &str)],
         stdin: impl Into<std::process::Stdio>,
     ) -> Run {
-        let mut cmd = common::skim_sandboxed_std(self.0.path(), &common::skim_bin());
-        cmd.args(argv)
-            .env("PATH", common::stub_path(self.0.path()))
-            .envs(envs.iter().copied())
-            .stdin(stdin);
+        let mut cmd = self.skim_command(argv, envs);
+        cmd.stdin(stdin);
         Run::from(common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT))
     }
 
     /// skim as the tool itself, through a PATH wrapper.
     fn wrapper(&self, argv: &[&str], envs: &[(&str, &str)]) -> Run {
+        Run::from(self.wrapper_output(argv, envs))
+    }
+
+    fn wrapper_output(&self, argv: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
         let links = TempDir::new().unwrap();
         let link = links.path().join(argv[0]);
         std::os::unix::fs::symlink(common::skim_bin(), &link).unwrap();
@@ -113,7 +118,7 @@ impl Tools {
         cmd.args(&argv[1..])
             .env("PATH", common::stub_path(self.0.path()))
             .envs(envs.iter().copied());
-        Run::from(common::run_bounded(cmd))
+        common::run_bounded(cmd)
     }
 
     fn on_surface(&self, wrapper: bool, argv: &[&str]) -> Run {
@@ -574,6 +579,39 @@ fn go_test_of_one_package_is_not_longer_than_go() {
     assert_eq!(run.stdout, plain.stdout);
 }
 
+/// `go test -cover` of go 1.27.4: packages with tests, without tests and without
+/// statements.
+#[test]
+fn go_test_shows_the_coverage_of_each_package() {
+    let tools = Tools::new();
+    let (json, text) = (read("go_cover.json"), read("go_cover.stdout"));
+    tools.stub("go", "-json", (&json, ""), (&text, ""), 0);
+    let argv = ["go", "test", "-cover", "./..."];
+    let run = tools.skim(&argv);
+
+    let view = "example.com/shop/invoice\tcoverage: 100.0% of statements\n\
+                example.com/shop/ledger\tcoverage: 25.0% of statements\n\
+                example.com/shop/onlytest\tcoverage: [no statements]\n\
+                example.com/shop/notest\tcoverage: 0.0% of statements\n";
+    assert_eq!(run.stdout, format!("pass: 3 fail: 0 skip: 0 66ms\n{view}"));
+    assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    assert_not_longer(&run, &tools.plain(&argv));
+}
+
+/// Without a package argument, the `ok` line of go has no coverage.
+#[test]
+fn go_test_of_the_current_folder_shows_the_coverage() {
+    let ok = "ok  \texample.com/shop/ledger\t0.129s\n";
+    let plain = format!("PASS\ncoverage: 25.0% of statements\n{ok}");
+    let tools = Tools::new();
+    let json = read("go_cover_folder.json");
+    tools.stub("go", "-json", (&json, ""), (&plain, ""), 0);
+    let run = tools.skim(&["go", "test", "-cover"]);
+
+    assert_eq!(run.stdout, format!("coverage: 25.0% of statements\n{ok}"));
+    assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+}
+
 // ============================================================================
 // vitest, playwright, cypress
 // ============================================================================
@@ -608,7 +646,7 @@ fn a_failed_vitest_run_shows_the_plain_text() {
 
     let plain = tools.plain(&["vitest", "run"]);
     assert_eq!((run.code, plain.code), (Some(1), Some(1)));
-    assert_eq!(run.stdout, format!("{}\n", plain.stdout));
+    assert_eq!(run.stdout, plain.stdout);
     assert_eq!(run.stderr, plain.stderr);
 }
 
@@ -638,8 +676,10 @@ fn a_json_report_that_the_caller_asked_for_stays() {
     let run = tools.skim(&["vitest", "run", "--reporter=json"]);
 
     assert_eq!(run.code, Some(1));
-    assert!(run.stdout.contains("FAIL: math"), "{}", run.stdout);
-    assert!(run.stdout.contains(VITEST_FAIL.trim()), "{}", run.stdout);
+    assert_eq!(
+        (run.stdout.as_str(), run.stderr.as_str()),
+        (VITEST_FAIL, "")
+    );
 }
 
 #[test]
@@ -997,6 +1037,194 @@ fn a_long_failure_report_gets_a_summary_and_one_hint() {
         format!("[skim] compressed output (exit 1). SKIM_PASSTHROUGH=1 for full output.\n{error}")
     );
     assert_not_longer(&run, &tools.plain(&["rustfmt", "--check", "a.rs"]));
+}
+
+// ============================================================================
+// Failed test runs: the size of the whole view
+// ============================================================================
+
+/// A failed run that prints `extra` more lines about tests that passed.
+struct FailedRun {
+    argv: &'static [&'static str],
+    /// The machine format that skim asks for, if any.
+    machine: fn(usize) -> Option<String>,
+    plain: fn(usize) -> String,
+    /// The first numbers of extra lines that give the text of the tool and the summary.
+    extra: std::ops::Range<usize>,
+}
+
+fn swift_text(extra: usize) -> String {
+    let passed: String = (0..extra)
+        .map(|i| format!("Test Case '-[L.T t{i}]' passed (0.001 seconds).\n"))
+        .collect();
+    format!(
+        "Test Suite 'All tests' started at 2026-01-01 00:00:00.000\n{passed}\
+         Test Case '-[L.T bad]' started.\n\
+         /w/T.swift:15: error: -[L.T bad] : XCTAssertEqual failed: (\"1\") is not equal to (\"2\")\n\
+         Test Case '-[L.T bad]' failed (0.003 seconds).\n\
+         Test Suite 'All tests' failed at 2026-01-01 00:00:00.008.\n\
+         \t Executed {} tests, with 1 failure (1 unexpected) in 0.004 (0.008) seconds\n",
+        extra + 1
+    )
+}
+
+fn pytest_text(extra: usize) -> String {
+    let passed: String = (0..extra)
+        .map(|i| format!("t.py::test_good_{i} PASSED [ 50%]\n"))
+        .collect();
+    format!(
+        "{passed}t.py::test_bad FAILED [100%]\n\
+         === FAILURES ===\n___ test_bad ___\nt.py:5: in test_bad\n    assert 1 == 2\n\
+         E   assert 1 == 2\n=== short test summary info ===\n\
+         FAILED t.py::test_bad - assert 1 == 2\n1 failed, {extra} passed in 0.01s\n"
+    )
+}
+
+/// The packages that passed, and a package with a failed test and a line that no test
+/// explains.
+fn go_run(extra: usize) -> (String, String) {
+    let (mut events, mut text) = (String::new(), String::new());
+    for i in 0..extra {
+        let ok = format!("ok  \tex.com/a{i}\t0.1s\n");
+        events += &format!(
+            "{{\"Action\":\"output\",\"Package\":\"ex.com/a{i}\",\"Output\":{ok:?}}}\n\
+             {{\"Action\":\"pass\",\"Package\":\"ex.com/a{i}\"}}\n"
+        );
+        text += &ok;
+    }
+    let lines = [
+        (true, "--- FAIL: TestBad (0.00s)\n"),
+        (true, "    b_test.go:7: no\n"),
+        (false, "a line of the test program\n"),
+        (false, "FAIL\n"),
+        (false, "FAIL\tex.com/b\t0.2s\n"),
+    ];
+    for (of_test, line) in lines {
+        let test = if of_test { "\"Test\":\"TestBad\"," } else { "" };
+        events += &format!(
+            "{{\"Action\":\"output\",\"Package\":\"ex.com/b\",{test}\"Output\":{line:?}}}\n"
+        );
+        text += line;
+    }
+    events += "{\"Action\":\"fail\",\"Package\":\"ex.com/b\",\"Test\":\"TestBad\"}\n\
+               {\"Action\":\"fail\",\"Package\":\"ex.com/b\"}\n";
+    (events, text + "FAIL\n")
+}
+
+const FAILED_RUNS: [FailedRun; 3] = [
+    FailedRun {
+        argv: &["swift", "test"],
+        machine: |_| None,
+        plain: swift_text,
+        extra: 40..60,
+    },
+    FailedRun {
+        argv: &["pytest", "t.py"],
+        machine: |_| None,
+        plain: pytest_text,
+        extra: 0..12,
+    },
+    FailedRun {
+        argv: &["go", "test", "./..."],
+        machine: |extra| Some(go_run(extra).0),
+        plain: |extra| go_run(extra).1,
+        extra: 0..20,
+    },
+];
+
+/// Each line that skim prints counts: the hint, the summary and the failure context. If
+/// they are longer than the text of the tool, only that text shows.
+///
+/// jest, playwright and cypress are the exception. skim asks them for JSON, so it does not
+/// have the text of the plain command, and it can print more than that command.
+#[test]
+fn a_failed_test_run_is_not_longer_than_the_plain_command() {
+    const NOTE: &str = "a line of the tool\n";
+    let hint = format!("[skim] compressed output (exit 1). {HINT}{NOTE}");
+    for run in FAILED_RUNS {
+        let mut views = (0, 0);
+        for extra in run.extra {
+            let plain = (run.plain)(extra);
+            let machine = (run.machine)(extra).unwrap_or_else(|| plain.clone());
+            let tools = Tools::new();
+            tools.stub(run.argv[0], "-json", (&machine, NOTE), (&plain, NOTE), 1);
+
+            let skim = tools.skim(run.argv);
+
+            let at = format!("{:?} with {extra} lines", run.argv);
+            assert_eq!(skim.code, Some(1), "{at}");
+            assert!(
+                skim.bytes() <= plain.len() + NOTE.len(),
+                "{at}: skim printed {} bytes, the plain command {}",
+                skim.bytes(),
+                plain.len() + NOTE.len()
+            );
+            if skim.stdout.starts_with("pass: ") {
+                views.0 += 1;
+                assert_eq!(skim.stderr, hint, "{at}");
+            } else {
+                views.1 += 1;
+                assert_eq!(skim.stderr, NOTE, "{at}");
+                // The events of go do not have its last line.
+                let without_last_line = plain.strip_suffix("FAIL\n");
+                let is_own_text =
+                    [Some(plain.as_str()), without_last_line].contains(&Some(skim.stdout.as_str()));
+                assert!(is_own_text, "{at}: {}", skim.stdout);
+            }
+        }
+        assert!(views.0 > 0 && views.1 > 0, "{:?}: {views:?}", run.argv);
+    }
+}
+
+/// The reader gets the text of the tool one time, and skim records no saving.
+#[test]
+fn a_short_failed_test_run_shows_the_text_of_the_tool_once() {
+    for (argv, text) in [
+        (["swift", "test"], swift_text(1)),
+        (["dotnet", "test"], read("../cmd/test/dotnet_fail.txt")),
+    ] {
+        let tools = Tools::new();
+        let error = "a line of the tool\n";
+        tools.stub(argv[0], "*", (&text, error), (&text, error), 1);
+
+        let run = skim_records_no_saving(&tools, &argv);
+
+        assert_eq!(outcome(&run), (text.as_str(), error, 1), "{argv:?}");
+    }
+}
+
+/// Only skim asked for the JSON report. It does not show, also if it is so short that the
+/// summary with its hint is longer.
+#[test]
+fn a_short_json_report_that_only_skim_asked_for_does_not_show() {
+    let jest =
+        r#"{"numFailedTests":0,"testResults":[{"name":"t","status":"failed","message":"no"}]}"#;
+    let playwright = r#"{"stats":{"unexpected":1},"suites":[{"specs":[{"title":"t","ok":false,"tests":[{"results":[{"status":"failed","error":{"message":"no"}}]}]}]}]}"#;
+    let cypress =
+        r#"{"stats":{"failures":1},"failures":[{"fullTitle":"t","err":{"message":"no"}}]}"#;
+    for (argv, json) in [
+        (["jest", "a.test.js"], jest),
+        (["playwright", "test"], playwright),
+        (["cypress", "run"], cypress),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], "*json", (json, ""), ("", ""), 1);
+
+        let run = tools.skim(&argv);
+
+        let (code, all) = (run.code, run.all());
+        assert_eq!(code, Some(1), "{argv:?}: {all}");
+        assert!(run.stdout.starts_with("pass: 0 fail: 1"), "{argv:?}: {all}");
+        assert!(run.stdout.contains("FAIL: t\n"), "{argv:?}: {all}");
+        assert!(run.stdout.trim_end().ends_with("no"), "{argv:?}: {all}");
+        assert!(!all.contains('{'), "{argv:?}: {all}");
+    }
+
+    let tools = Tools::new();
+    let text = " FAIL  a.test.js > t\nno\n";
+    common::make_vitest_stub(tools.0.path(), text, "", jest, 1);
+    let run = tools.skim(&["vitest", "run"]);
+    assert_eq!(outcome(&run), (text, "", 1));
 }
 
 /// A test can write a warning on the stderr of vitest.
@@ -1457,6 +1685,18 @@ fn golangci_lint_2_gives_the_answer_of_the_typed_command() {
     skim_records_no_saving(&tools, &["golangci-lint", "run"]);
 }
 
+/// The second run of gh is the answer, so the text of its failure is what skim records.
+#[test]
+fn a_failed_second_run_of_gh_records_no_saving() {
+    let json = r#"{"number":93,"state":"OPEN","title":"Test","body":"","labels":[],"assignees":[],"comments":[]}"#;
+    let tools = logged("gh", "--json", (json, "", 0), ("a part\n", "HTTP 502\n", 1));
+
+    let run = skim_records_no_saving(&tools, &["gh", "issue", "view", "93"]);
+
+    assert_eq!(outcome(&run), ("a part\n", "HTTP 502\n", 1));
+    assert_eq!(starts(&tools).len(), 2);
+}
+
 /// The second run is the last one, whatever it prints.
 #[test]
 fn golangci_lint_starts_at_most_two_times() {
@@ -1610,8 +1850,10 @@ fn passthrough_without_a_path_starts_the_typed_command() {
     .map(|tool| (vec![tool], "*", report));
     let both_versions = [refusal, (GOLANGCI_REPORT, "", 1)]
         .map(|known| (vec!["golangci-lint", "run"], "--out-format*", known));
+    let biome = BIOME_WORDS.map(|word| (vec!["biome", word], "--reporter*", report));
 
-    for (argv, added, known) in without_arguments.into_iter().chain(both_versions) {
+    let commands = without_arguments.into_iter().chain(both_versions);
+    for (argv, added, known) in commands.chain(biome) {
         let answer = ("a line of the tool\n", "a warning of the tool\n", 1);
         let tools = logged(argv[0], added, known, answer);
         for (surface, run) in [
@@ -1621,6 +1863,99 @@ fn passthrough_without_a_path_starts_the_typed_command() {
             assert_eq!(outcome(&run), answer, "{surface} {argv:?}");
         }
         assert_eq!(starts(&tools), [argv[1..].join(" "), argv[1..].join(" ")]);
+    }
+}
+
+/// The test runners, and one linter. Each byte stays, also one that is not UTF-8.
+/// `skim playwright` and `skim cypress` are the forms that the hook writes for
+/// `playwright test` and `cypress run`.
+#[test]
+fn passthrough_without_a_path_gives_each_byte_of_the_typed_command() {
+    let script = "#!/bin/sh\nprintf 'args: %s\\n%s %s\\n\\377no line end' \
+                  \"$*\" \"$CARGO_TERM_COLOR\" \"$DOTNET_CLI_UI_LANGUAGE\"\n\
+                  printf 'a warning \\377' >&2\nexit 3\n";
+    // The settings of the user stay too.
+    let envs = [
+        PASSTHROUGH[0],
+        ("CARGO_TERM_COLOR", "always"),
+        ("DOTNET_CLI_UI_LANGUAGE", "de"),
+    ];
+    for (argv, typed) in [
+        (&["cargo", "test"][..], "test"),
+        (&["cargo", "nextest", "run"], "nextest run"),
+        (&["go", "test"], "test"),
+        (&["pytest"], ""),
+        (&["vitest", "run"], "run"),
+        (&["jest"], ""),
+        (&["playwright", "test"], "test"),
+        (&["cypress", "run"], "run"),
+        (&["dotnet", "test"], "test"),
+        (&["swift", "test"], "test"),
+        (&["mypy"], ""),
+    ] {
+        let tools = Tools::new();
+        common::write_stub_script(tools.0.path(), argv[0], script);
+        let check = |form: &str, run: std::process::Output| {
+            let start = format!("args: {typed}\nalways de\n");
+            let shown = (&*run.stdout, &*run.stderr, run.status.code());
+            let stdout = [start.as_bytes(), b"\xffno line end"].concat();
+            assert_eq!(
+                shown,
+                (&*stdout, &b"a warning \xff"[..], Some(3)),
+                "{form}: {argv:?}"
+            );
+        };
+        let explicit = |argv: &[&str]| common::run_bounded(tools.skim_command(argv, &envs));
+
+        check("explicit", explicit(argv));
+        check("wrapper", tools.wrapper_output(argv, &envs));
+        if matches!(argv[0], "playwright" | "cypress") {
+            check("hook", explicit(&argv[..1]));
+        }
+    }
+}
+
+/// A node tool that is not on PATH starts from the project, or through npx. No other tool
+/// is on this PATH, so an `npx` of the host can not start.
+#[test]
+fn passthrough_without_a_path_finds_a_node_tool_of_the_project() {
+    let script = "#!/bin/sh\nprintf '%s\\377' \"$*\"\nexit 3\n";
+    let tools = Tools::new();
+    let envs = [PASSTHROUGH[0], ("PATH", tools.0.path().to_str().unwrap())];
+    let local = tools.0.path().join("node_modules/.bin");
+    std::fs::create_dir_all(&local).unwrap();
+    let run = || {
+        let run = common::run_bounded(tools.skim_command(&["vitest", "run"], &envs));
+        (run.stdout, run.status.code())
+    };
+
+    let missing = common::run_bounded(tools.skim_command(&["vitest", "run"], &envs));
+    assert_eq!(missing.status.code(), Some(1));
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert!(error.contains("vitest") && error.contains("npm install -D vitest"));
+
+    common::write_stub_script(tools.0.path(), "npx", script);
+    assert_eq!(run(), (b"--no-install vitest run\xff".to_vec(), Some(3)));
+
+    common::write_stub_script(&local, "vitest", script);
+    assert_eq!(run(), (b"run\xff".to_vec(), Some(3)));
+}
+
+/// skim keeps at most 64 MiB of a run that it compresses. This run is not one.
+#[test]
+fn passthrough_without_a_path_has_no_size_limit() {
+    const SIZE: usize = 64 * 1024 * 1024 + 1;
+    for argv in [["cargo", "test"], ["vitest", "run"]] {
+        let tools = Tools::new();
+        let script = format!("#!/bin/sh\nhead -c {SIZE} /dev/zero\nexit 3\n");
+        common::write_stub_script(tools.0.path(), argv[0], &script);
+
+        let mut cmd = tools.skim_command(&argv, &PASSTHROUGH);
+        let run = cmd.stdin(std::process::Stdio::null()).output().unwrap();
+
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!((run.stdout.len(), &*stderr), (SIZE, ""), "{argv:?}");
+        assert_eq!(run.status.code(), Some(3), "{argv:?}");
     }
 }
 
@@ -1641,9 +1976,15 @@ fn passthrough_with_a_silent_pipe_starts_the_typed_command() {
     assert_eq!(starts(&tools), [""]);
 }
 
+/// The subcommands of biome that have a parser. A command with one of them and no path can
+/// have piped text.
+const BIOME_WORDS: [&str; 4] = ["check", "ci", "format", "lint"];
+
 #[test]
 fn passthrough_gives_piped_text_back_and_starts_no_tool() {
-    for argv in [&["golangci-lint", "run"][..], &["mypy"]] {
+    let biome = BIOME_WORDS.map(|word| vec!["biome", word]);
+    let others = [vec!["golangci-lint", "run"], vec!["mypy"], vec!["biome"]];
+    for argv in others.iter().chain(&biome) {
         let tools = logged(argv[0], "*", ("", "", 1), ("", "", 1));
         let pipe = tools.0.path().join("pipe");
         std::fs::write(&pipe, "a.py:1: error: x  [misc]").unwrap();
@@ -1780,11 +2121,104 @@ fn a_biome_run_without_files_shows_the_reason_and_no_report() {
     );
     assert_not_longer(&run, &tools.plain(&["biome", "check", "src"]));
 
-    // Without a reason on stderr the JSON report shows.
+    // The data for `--json` says it too.
+    let run = tools.skim(&["biome", "check", "src", "--json"]);
+    let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!((&view["no_files"], run.code), (&true.into(), Some(1)));
+}
+
+/// Recorded runs of biome 2.6.9. `--no-errors-on-unmatched` gives exit code 0 and no reason.
+#[test]
+fn a_biome_run_that_checked_no_file_says_so_and_keeps_its_exit_code() {
+    let json = read("biome_2_6_none.json");
+    let error = read("biome_2_6_none.json.stderr");
+    let note = format!("{}\n", error.lines().next().unwrap());
+    let plain = "Checked 0 files in 597\u{b5}s. No fixes applied.\n";
+    let own_line = "biome: no files checked\n";
+    // The second run failed without a reason.
+    for code in [0, 1] {
+        let tools = Tools::new();
+        tools.stub("biome", "*json*", (&json, &note), ("", plain), code);
+        let argv = ["biome", "check", "--no-errors-on-unmatched", "src"];
+
+        let run = tools.skim(&argv);
+        assert_eq!(outcome(&run), (own_line, "", code));
+        assert_not_longer(&run, &tools.plain(&argv));
+
+        let run = tools.skim(&["biome", "check", "src", "--json"]);
+        let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!((&view["no_files"], run.code), (&true.into(), Some(code)));
+    }
+}
+
+/// Recorded runs with exit code 0. biome 2.4.4 and 2.5.14 print the line on stdout, 2.6.9
+/// on stderr.
+#[test]
+fn biome_format_shows_how_many_files_it_fixed() {
+    let warning = "biome.json:1:11 deserialize  DEPRECATED  \u{2501}\u{2501}\n\n  \
+                   ! The property experimentalScannerIgnores is deprecated.\n\n\
+                   Formatted 1 file in 1169\u{b5}s. Fixed 1 file.\n";
+    let checked = "Checked 1 file in 921\u{b5}s. No fixes applied.\n";
+    for (option, text, view) in [
+        (
+            "--write",
+            "Formatted 2 files in 914\u{b5}s. Fixed 2 files.\n",
+            "biome OK (2 files formatted, 2 fixed)\n",
+        ),
+        (
+            "--write",
+            "Formatted 3 files in 1s. Fixed 1 file.\n",
+            "biome OK (3 files formatted, 1 fixed)\n",
+        ),
+        (
+            "--write",
+            "Formatted 1 file in 825\u{b5}s. No fixes applied.\n",
+            "biome OK (1 files formatted, 0 fixed)\n",
+        ),
+        (
+            "--write",
+            "Formatted 0 files in 597\u{b5}s. No fixes applied.\n",
+            "biome: no files checked\n",
+        ),
+        // A line that the summary does not tell.
+        ("--write", warning, warning),
+        ("--colors=off", checked, checked),
+    ] {
+        for tool in [(text, ""), ("", text)] {
+            assert_shows(&["biome", "format", option, "src"], tool, (view, ""));
+        }
+    }
+}
+
+#[test]
+fn the_json_view_of_biome_format_has_the_number_of_fixed_files() {
     let tools = Tools::new();
-    let note = error.lines().next().unwrap();
-    tools.stub("biome", "*json*", (&json, note), ("", ""), 1);
-    assert_eq!(tools.skim(&["biome", "check", "src"]).all(), json);
+    let text = "Formatted 3 files in 914\u{b5}s. Fixed 2 files.\n";
+    tools.stub("biome", "*", ("", text), ("", text), 0);
+
+    let run = tools.skim(&["biome", "format", "--write", "src", "--json"]);
+
+    let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(view["files_formatted"], 3);
+    assert_eq!(view["notes"], serde_json::json!(["changed files: 2"]));
+}
+
+/// Piped text has no exit code. Recorded from biome 2.6.9: one file is not formatted, and
+/// one does not parse.
+#[test]
+fn piped_text_of_a_failed_biome_format_is_no_success() {
+    let text = "src/c.js:1:7 parse \u{2501}\u{2501}\n\n  \
+                \u{d7} Expected an identifier, an array pattern, or an object pattern but instead \
+                found '='.\n\nFormatted 3 files in 1009\u{b5}s. Fixed 1 file.\nFound 3 errors.\n\
+                format \u{2501}\u{2501}\n\n  \
+                \u{d7} Some errors were emitted while running checks.\n\n";
+    let run = common::skim_sandboxed(TempDir::new().unwrap().path())
+        .args(["biome", "format"])
+        .write_stdin(text)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), text);
+    assert_eq!(run.status.code(), Some(1));
 }
 
 /// Recorded runs with exit code 0. A warning or a note is not a failure.

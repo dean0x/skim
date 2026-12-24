@@ -1,0 +1,33 @@
+{"Time":"2026-12-24T17:27:49.270568+02:00","Action":"start","Package":"example.com/shop/ledger"}
+{"Time":"2026-12-24T17:27:49.270748+02:00","Action":"run","Package":"example.com/shop/ledger","Test":"TestAdd"}
+{"Time":"2026-12-24T17:27:49.27076+02:00","Action":"output","Package":"example.com/shop/ledger","Test":"TestAdd","Output":"=== RUN   TestAdd\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.270785+02:00","Action":"output","Package":"example.com/shop/ledger","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.270768+02:00","Action":"start","Package":"example.com/shop/invoice"}
+{"Time":"2026-12-24T17:27:49.27082+02:00","Action":"run","Package":"example.com/shop/invoice","Test":"TestTotal"}
+{"Time":"2026-12-24T17:27:49.270825+02:00","Action":"start","Package":"example.com/shop/notest"}
+{"Time":"2026-12-24T17:27:49.270791+02:00","Action":"pass","Package":"example.com/shop/ledger","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.270853+02:00","Action":"start","Package":"example.com/shop/empty"}
+{"Time":"2026-12-24T17:27:49.270828+02:00","Action":"output","Package":"example.com/shop/invoice","Test":"TestTotal","Output":"=== RUN   TestTotal\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.270919+02:00","Action":"start","Package":"example.com/shop/onlytest"}
+{"Time":"2026-12-24T17:27:49.27094+02:00","Action":"run","Package":"example.com/shop/onlytest","Test":"TestA"}
+{"Time":"2026-12-24T17:27:49.270855+02:00","Action":"output","Package":"example.com/shop/ledger","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.27097+02:00","Action":"output","Package":"example.com/shop/ledger","Output":"coverage: 25.0% of statements\n"}
+{"Time":"2026-12-24T17:27:49.270988+02:00","Action":"output","Package":"example.com/shop/ledger","Output":"ok  \texample.com/shop/ledger\t(cached)\tcoverage: 25.0% of statements\n"}
+{"Time":"2026-12-24T17:27:49.270918+02:00","Action":"output","Package":"example.com/shop/invoice","Test":"TestTotal","Output":"--- PASS: TestTotal (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.271017+02:00","Action":"pass","Package":"example.com/shop/invoice","Test":"TestTotal","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.271026+02:00","Action":"output","Package":"example.com/shop/invoice","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.271035+02:00","Action":"output","Package":"example.com/shop/invoice","Output":"coverage: 100.0% of statements\n"}
+{"Time":"2026-12-24T17:27:49.271041+02:00","Action":"output","Package":"example.com/shop/invoice","Output":"ok  \texample.com/shop/invoice\t(cached)\tcoverage: 100.0% of statements\n"}
+{"Time":"2026-12-24T17:27:49.271056+02:00","Action":"pass","Package":"example.com/shop/invoice","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.271018+02:00","Action":"output","Package":"example.com/shop/empty","Output":"?   \texample.com/shop/empty\t[no test files]\n"}
+{"Time":"2026-12-24T17:27:49.271092+02:00","Action":"skip","Package":"example.com/shop/empty","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.270999+02:00","Action":"pass","Package":"example.com/shop/ledger","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.27095+02:00","Action":"output","Package":"example.com/shop/onlytest","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.27116+02:00","Action":"output","Package":"example.com/shop/onlytest","Test":"TestA","Output":"--- PASS: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.271175+02:00","Action":"pass","Package":"example.com/shop/onlytest","Test":"TestA","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.271181+02:00","Action":"output","Package":"example.com/shop/onlytest","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-24T17:27:49.271215+02:00","Action":"output","Package":"example.com/shop/onlytest","Output":"coverage: [no statements]\n"}
+{"Time":"2026-12-24T17:27:49.271226+02:00","Action":"output","Package":"example.com/shop/onlytest","Output":"ok  \texample.com/shop/onlytest\t(cached)\tcoverage: [no statements]\n"}
+{"Time":"2026-12-24T17:27:49.271247+02:00","Action":"pass","Package":"example.com/shop/onlytest","Elapsed":0}
+{"Time":"2026-12-24T17:27:49.336562+02:00","Action":"output","Package":"example.com/shop/notest","Output":"\texample.com/shop/notest\t\tcoverage: 0.0% of statements\n"}
+{"Time":"2026-12-24T17:27:49.336602+02:00","Action":"pass","Package":"example.com/shop/notest","Elapsed":0.066}

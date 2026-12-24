@@ -551,7 +551,7 @@ fn init_writes_no_crush_hook_and_sets_up_the_instructions() {
     setup
         .init(&["--agent", "crush", "--project"])
         .success()
-        .stdout(contains("Already up to date"));
+        .stdout(contains("Crush: no change"));
     assert_eq!(setup.read("proj/AGENTS.md"), guidance);
 
     fs::create_dir_all(setup.path(".crush")).unwrap();

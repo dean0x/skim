@@ -247,7 +247,6 @@ impl FakeVitest {
     /// The exit code, the stdout and the stderr of `skim <args>`.
     ///
     /// No run leaves a file in the project or in the folder for temporary files.
-    /// Skim adds a line end to the text of a tool.
     fn skim(&self, args: &[&str]) -> (Option<i32>, String, String) {
         let home = self.home.path();
         let mut cmd = common::skim_sandboxed_std(home, &common::skim_bin());
@@ -296,7 +295,7 @@ fn a_failed_run_shows_the_text_of_vitest_and_not_its_report() {
 
     let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!(run, (Some(1), format!("{text}\n"), "a note\n".to_string()));
+    assert_eq!(run, (Some(1), text, "a note\n".to_string()));
 }
 
 /// The text can be longer than a failure context, and a step after the report can
@@ -310,7 +309,7 @@ fn the_text_of_a_failed_run_shows_as_a_whole() {
 
     let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
 
-    let expected = format!("{lines}the teardown broke\n\n");
+    let expected = format!("{lines}the teardown broke\n");
     assert_eq!((code, stderr.as_str()), (Some(1), ""));
     assert!(stdout == expected, "{} bytes", stdout.len());
 }
@@ -328,7 +327,7 @@ fn a_report_on_stdout_gives_the_summary_of_a_run_that_passes_only() {
 
         let stdout = match code {
             0 => PASS_SUMMARY.to_string(),
-            _ => format!("{text}{report}\n"),
+            _ => format!("{text}{report}"),
         };
         assert_eq!(run, (Some(code), stdout, String::new()));
     }
@@ -361,11 +360,7 @@ fn a_failed_run_without_a_readable_report_shows_its_own_text() {
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        let expected = (
-            Some(3),
-            format!("{text}\n"),
-            "a broken config\n".to_string(),
-        );
+        let expected = (Some(3), text.clone(), "a broken config\n".to_string());
         assert_eq!(run, expected, "{case}");
     }
 }
@@ -378,7 +373,7 @@ fn a_run_that_passes_without_a_readable_report_shows_its_own_text() {
 
     let run = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!(run, (Some(0), format!("{text}\n"), String::new()));
+    assert_eq!(run, (Some(0), text, String::new()));
 }
 
 /// vitest does not put an error outside the tests in the report.
@@ -392,7 +387,7 @@ fn a_failed_run_with_no_failure_in_the_report_is_not_a_pass() {
     let run = vitest.skim(&["vitest", "run"]);
 
     let stderr = "the coverage is too low\n".to_string();
-    assert_eq!(run, (Some(1), format!("{text}\n"), stderr));
+    assert_eq!(run, (Some(1), text, stderr));
 }
 
 /// The config of a project can send the report to another file (vitest 4 and 5).
@@ -407,7 +402,7 @@ fn the_line_about_another_report_file_stays() {
 
         let run = vitest.skim(&["vitest", "run"]);
 
-        let expected = format!("{text}{line}\n\n");
+        let expected = format!("{text}{line}\n");
         assert_eq!(run, (Some(code), expected, String::new()));
     }
 }
@@ -420,7 +415,7 @@ fn a_vitest_that_a_signal_stops_leaves_no_folder() {
 
     let (code, stdout, stderr) = vitest.skim(&["vitest", "run"]);
 
-    assert_eq!((code, stdout.as_str()), (Some(1), "RUN v5\n\n"));
+    assert_eq!((code, stdout.as_str()), (Some(1), "RUN v5\n"));
     let notice = "[skim] vitest killed by signal; output may be partial — \
                   SKIM_PASSTHROUGH=1 for full output\n";
     assert_eq!(stderr, notice);
@@ -442,8 +437,195 @@ fn a_reporter_or_an_output_file_of_the_user_runs_as_typed() {
 
         let (code, stdout, stderr) = vitest.skim(&[&["vitest", "run"], flags].concat());
 
-        let typed = format!("args: run {}\n\n", flags.join(" "));
+        let typed = format!("args: run {}\n", flags.join(" "));
         assert_eq!((code, stdout, stderr), (Some(1), typed, String::new()));
+    }
+}
+
+/// The variables that vitest reads to find an agent. The tests can run in one.
+#[cfg(unix)]
+const AGENT_VARIABLES: [&str; 17] = [
+    "AI_AGENT",
+    "CLAUDECODE",
+    "CLAUDE_CODE",
+    "REPL_ID",
+    "GEMINI_CLI",
+    "CODEX_SANDBOX",
+    "CODEX_THREAD_ID",
+    "OPENCODE",
+    "AUGMENT_AGENT",
+    "GOOSE_PROVIDER",
+    "JUNIE_DATA",
+    "JUNIE_SHIM_PATH",
+    "COPILOT_AGENT",
+    "COPILOT_CLI",
+    "CURSOR_AGENT",
+    "EDITOR",
+    "TERM_PROGRAM",
+];
+
+/// A folder with a copy of vitest in `node_modules`, and that `package.json`. The copy
+/// starts by `node_modules/.bin/vitest`, a link as npm writes it. It fails, and it says
+/// which text it gives. A version before 4.1 does not know the reporter `agent`.
+#[cfg(unix)]
+fn install_vitest(folder: &std::path::Path, package_json: &str, knows_agent: bool) {
+    let agent = if knows_agent {
+        "echo short"
+    } else {
+        "echo 'Failed to load custom Reporter from agent'"
+    };
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in\n  *' --reporter=agent '*) {agent};;\n  \
+         *' --reporter=default '*) echo long;;\nesac\nexit 1\n"
+    );
+    let package = folder.join("node_modules/vitest");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
+    std::fs::write(package.join("package.json"), package_json).unwrap();
+    common::write_stub_script(&package, "vitest.mjs", &script);
+    std::os::unix::fs::symlink(
+        "../vitest/vitest.mjs",
+        folder.join("node_modules/.bin/vitest"),
+    )
+    .unwrap();
+}
+
+/// The text of a failed `skim vitest run <args>` in `folder`, where only `agent` is a sign
+/// of an agent. `bin` is a folder at the start of PATH.
+#[cfg(unix)]
+fn failed_vitest_text(
+    folder: &std::path::Path,
+    bin: Option<&std::path::Path>,
+    agent: Option<(&str, &str)>,
+    args: &[&str],
+) -> String {
+    let mut cmd = common::skim_sandboxed_std(folder, &common::skim_bin());
+    for name in AGENT_VARIABLES {
+        cmd.env_remove(name);
+    }
+    let system = [
+        std::path::Path::new("/usr/bin"),
+        std::path::Path::new("/bin"),
+    ];
+    cmd.args(["vitest", "run"])
+        .args(args)
+        .current_dir(folder)
+        .env(
+            "PATH",
+            std::env::join_paths(bin.into_iter().chain(system)).unwrap(),
+        )
+        .env("SKIM_DISABLE_ANALYTICS", "1")
+        .envs(agent);
+    let output = common::run_bounded(cmd);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Plain vitest 4.1 and 5 choose the reporter `agent` in an agent. Another version can
+/// stop with an error if it gets that reporter.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_shows_the_text_that_plain_vitest_chooses() {
+    let agent = Some(("CLAUDECODE", "1"));
+    let version = |v: &str| format!(r#"{{"name":"vitest","version":"{v}"}}"#);
+    for (package_json, agent, text) in [
+        (version("4.1.0"), agent, "short\n"),
+        (version("4.12.3"), agent, "short\n"),
+        (version("5.1.2"), Some(("AI_AGENT", "x")), "short\n"),
+        (version("5.1.2"), Some(("AI_AGENT", "")), "long\n"),
+        (version("5.1.2"), None, "long\n"),
+        (version("4.0.18"), agent, "long\n"),
+        (version("3.2.4"), agent, "long\n"),
+        (version("4.1.0-beta.1"), agent, "long\n"),
+        (version("6.0.0"), agent, "long\n"),
+        (version("5"), agent, "long\n"),
+        (version("x.y.z"), agent, "long\n"),
+        ("{}".to_string(), agent, "long\n"),
+        ("no JSON".to_string(), agent, "long\n"),
+    ] {
+        let project = tempfile::TempDir::new().unwrap();
+        install_vitest(project.path(), &package_json, text == "short\n");
+        let folder = project.path().join("src/a");
+        std::fs::create_dir_all(&folder).unwrap();
+        let bin = project.path().join("node_modules/.bin");
+
+        let shown = failed_vitest_text(&folder, Some(&bin), agent, &[]);
+
+        assert_eq!(shown, text, "{package_json}, {agent:?}");
+    }
+}
+
+/// The reporter `agent` hides what a passed test prints. Plain vitest does not use it if
+/// the config of the project chooses the reporters.
+#[cfg(unix)]
+#[test]
+fn a_project_that_can_choose_its_reporters_does_not_get_the_short_text() {
+    let config = "export default { test: { globals: true } }";
+    let chooses = "export default { test: { reporters: ['default'] } }";
+    let merges = "export default mergeConfig(base, {})";
+    let too_large = config.to_string() + &" ".repeat(1024 * 1024);
+    for (file, content, args, text) in [
+        ("vitest.config.ts", config, &[][..], "short\n"),
+        ("src/vite.config.mjs", config, &[], "short\n"),
+        ("vitest.config.ts", chooses, &[], "long\n"),
+        ("src/vite.config.mjs", chooses, &[], "long\n"),
+        ("vitest.config.js", merges, &[], "long\n"),
+        ("other.ts", chooses, &["--config", "../other.ts"], "long\n"),
+        ("other.ts", chooses, &["--config=../other.ts"], "long\n"),
+        ("b/vitest.config.ts", chooses, &["--root", "../b"], "long\n"),
+        ("b/vitest.config.ts", chooses, &["-r", "../b"], "long\n"),
+        ("other.ts", chooses, &["-c", "../other.ts"], "long\n"),
+        // skim can not know what this config chooses: it is above the limit of 1 MiB, or
+        // it is a folder, which no user can read as a file.
+        ("vitest.config.ts", &too_large, &[], "long\n"),
+        ("vitest.config.ts/", "", &[], "long\n"),
+    ] {
+        let project = tempfile::TempDir::new().unwrap();
+        install_vitest(project.path(), r#"{"version":"4.1.12"}"#, true);
+        let folder = project.path().join("src");
+        for folder in [&folder, &project.path().join("b")] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let config = project.path().join(file);
+        if file.ends_with('/') {
+            std::fs::create_dir(config).unwrap();
+        } else {
+            std::fs::write(config, content).unwrap();
+        }
+        let bin = project.path().join("node_modules/.bin");
+
+        let shown = failed_vitest_text(&folder, Some(&bin), Some(("CLAUDECODE", "1")), args);
+
+        assert_eq!(shown, text, "{file}: {content:.60}, {args:?}");
+    }
+}
+
+/// The version is the version of the copy that starts: first the one on PATH, then the
+/// one of the project.
+#[cfg(unix)]
+#[test]
+fn the_reporter_fits_the_copy_of_vitest_that_starts() {
+    let agent = Some(("CLAUDECODE", "1"));
+    let new = r#"{"version":"5.1.2"}"#;
+    let old = r#"{"version":"3.2.4"}"#;
+    for (on_path, in_project, text) in [
+        (Some(old), new, "long\n"),
+        (Some(new), old, "short\n"),
+        (None, new, "short\n"),
+        (None, old, "long\n"),
+    ] {
+        let project = tempfile::TempDir::new().unwrap();
+        install_vitest(project.path(), in_project, in_project == new);
+        let global = tempfile::TempDir::new().unwrap();
+        let bin = global.path().join("node_modules/.bin");
+        if let Some(package_json) = on_path {
+            install_vitest(global.path(), package_json, package_json == new);
+        }
+
+        let shown = failed_vitest_text(project.path(), on_path.map(|_| bin.as_path()), agent, &[]);
+
+        assert_eq!(shown, text, "{on_path:?}, {in_project}");
     }
 }
 

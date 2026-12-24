@@ -14,6 +14,7 @@ mod report_file;
 mod shared;
 pub(crate) mod swift;
 pub(crate) mod vitest;
+mod vitest_reporter;
 
 use std::process::ExitCode;
 

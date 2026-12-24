@@ -115,9 +115,12 @@ impl PermissionsProtocol for ClaudePermissions {
             backup_settings_file(config_dir, &config_path)?;
         }
 
-        // Atomic write.
+        // The removal record names only entries skim added.
+        let mut owned = retired_seed_entries(config_dir, entries).kept;
+        owned.retain(|entry| !entries_added.contains(entry));
+        owned.extend(entries_added.iter().cloned());
         atomic_write_settings(&settings, &config_path)?;
-        write_seed_sidecar(config_dir, &config_path, entries)?;
+        write_seed_sidecar(config_dir, &config_path, &owned)?;
 
         Ok(SeedOutcome::Added { entries_added })
     }
@@ -134,9 +137,15 @@ impl PermissionsProtocol for ClaudePermissions {
             )
         })?;
 
+        // A record that matches nothing goes too. If it stays, a later uninstall
+        // removes an entry that the user adds after this one.
+        let nothing_to_remove = || {
+            let _ = std::fs::remove_file(&sidecar_path);
+            Ok(RemoveOutcome::NothingToRemove)
+        };
         let config_path = config_dir.join(CONFIG_FILENAME);
         if !config_path.exists() {
-            return Ok(RemoveOutcome::NothingToRemove);
+            return nothing_to_remove();
         }
 
         let mut settings = load_or_create_settings(&config_path)?;
@@ -144,7 +153,7 @@ impl PermissionsProtocol for ClaudePermissions {
         // Navigate to permissions.allow. If absent, nothing to remove.
         let allow_array = match get_allow_array_mut(&mut settings) {
             Some(arr) => arr,
-            None => return Ok(RemoveOutcome::NothingToRemove),
+            None => return nothing_to_remove(),
         };
 
         // Remove only entries that are BOTH in the sidecar AND byte-equal present.
@@ -162,7 +171,7 @@ impl PermissionsProtocol for ClaudePermissions {
         });
 
         if entries_removed.is_empty() {
-            return Ok(RemoveOutcome::NothingToRemove);
+            return nothing_to_remove();
         }
 
         // Write the modified settings.
@@ -499,19 +508,15 @@ pub(crate) fn seed_mirrors(
     }
 
     // Collect current allow values (post-removal) for dedup.
-    let existing: HashSet<String> = allow_array
+    let mut existing: HashSet<&str> = allow_array.iter().filter_map(|v| v.as_str()).collect();
+    let added: Vec<_> = proposals
         .iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
+        .filter(|proposal| existing.insert(proposal.mirror.as_str()))
         .collect();
-
-    // Add fresh mirrors.
-    let all_mirrors: Vec<String> = proposals.iter().map(|p| p.mirror.clone()).collect();
-    let mut entries_added: Vec<String> = Vec::new();
-    for mirror in &all_mirrors {
-        if !existing.contains(mirror) {
-            allow_array.push(serde_json::Value::String(mirror.clone()));
-            entries_added.push(mirror.clone());
-        }
+    let mut entries_added = Vec::new();
+    for proposal in &added {
+        allow_array.push(serde_json::Value::String(proposal.mirror.clone()));
+        entries_added.push(proposal.mirror.clone());
     }
 
     if entries_added.is_empty() && prev_mirrors.is_empty() {
@@ -535,15 +540,15 @@ pub(crate) fn seed_mirrors(
              this is an internal error; please file a bug report"
         )
     })?;
-    let source_mirrors: HashMap<String, String> = proposals
-        .iter()
+    let source_mirrors: HashMap<String, String> = added
+        .into_iter()
         .map(|p| (p.source.clone(), p.mirror.clone()))
         .collect();
 
     let sidecar = PermissionSidecar {
         version: 1,
         tier: "mirror".to_string(),
-        entries: all_mirrors,
+        entries: entries_added.clone(),
         source_mirrors,
         config_hash,
     };
@@ -736,6 +741,64 @@ mod tests {
             }
             SeedOutcome::AlreadyCurrent => panic!("should have added one new entry"),
         }
+    }
+
+    #[test]
+    fn seed_removal_keeps_the_users_entry_after_two_seeds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let p = protocol();
+        let [own, first, second] = ["df", "grep", "wc"].map(|tool| p.render_entry(tool));
+        std::fs::write(
+            dir.path().join(CONFIG_FILENAME),
+            serde_json::json!({ "permissions": { "allow": [&own] } }).to_string(),
+        )
+        .unwrap();
+
+        p.seed(
+            dir.path(),
+            PermissionsTier::Seed,
+            &[own.clone(), first.clone()],
+        )
+        .unwrap();
+        p.seed(
+            dir.path(),
+            PermissionsTier::Seed,
+            &[own.clone(), first.clone(), second.clone()],
+        )
+        .unwrap();
+        let record = load_sidecar(&dir.path().join(SIDECAR_FILENAME)).unwrap();
+        p.remove_seeded(dir.path()).unwrap();
+
+        assert_eq!(allow_entries(dir.path()), [own]);
+        assert_eq!(record.entries, [first, second]);
+    }
+
+    #[test]
+    fn mirror_removal_keeps_the_users_entry_if_it_exists_at_write_time() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let settings = dir.path().join(CONFIG_FILENAME);
+        let sources = ["Bash(ls:*)", "Bash(git:*)"];
+        let own = "Bash(skim ls:*)";
+        std::fs::write(
+            &settings,
+            serde_json::json!({ "permissions": { "allow": sources } }).to_string(),
+        )
+        .unwrap();
+        let proposals = propose_mirrors(dir.path()).unwrap();
+        std::fs::write(
+            &settings,
+            serde_json::json!({ "permissions": { "allow": [sources[0], sources[1], own] } })
+                .to_string(),
+        )
+        .unwrap();
+
+        seed_mirrors(dir.path(), &proposals).unwrap();
+        let record = load_sidecar(&dir.path().join(SIDECAR_FILENAME)).unwrap();
+        protocol().remove_seeded(dir.path()).unwrap();
+
+        assert_eq!(allow_entries(dir.path()), [sources[0], sources[1], own]);
+        assert_eq!(record.entries, ["Bash(skim git:*)"]);
+        assert!(!record.source_mirrors.contains_key(sources[0]));
     }
 
     /// Write `allow` to settings.json and a seed-tier sidecar that records `recorded`.

@@ -19,9 +19,9 @@ use crate::runner::MAX_OUTPUT_BYTES;
 /// How a tool writes its JSON report to a file, and how skim reads that report.
 #[derive(Clone, Copy)]
 pub(super) struct ReportToFile {
-    /// The arguments that make the tool print its normal text and write the report to
-    /// this path.
-    pub flags: fn(&str) -> Vec<String>,
+    /// From the arguments of the user and a path: the arguments to add, so that the tool
+    /// prints its normal text and writes the report to this path.
+    pub flags: fn(&[String], &str) -> Vec<String>,
     /// The result of the report, or `None` if the text is no report. It is complete only
     /// if the report has each cause that the text of the tool has.
     pub parse: fn(&str) -> Option<TestResult>,
@@ -63,9 +63,9 @@ impl ReportFile {
         Some(Self { folder, path, how })
     }
 
-    /// The arguments to add for the tool.
-    pub(super) fn flags(&self) -> Vec<String> {
-        (self.how.flags)(&self.path)
+    /// The arguments to add to `args` for the tool.
+    pub(super) fn flags(&self, args: &[String]) -> Vec<String> {
+        (self.how.flags)(args, &self.path)
     }
 
     /// Read what the tool left, and remove the folder.
@@ -100,7 +100,7 @@ mod tests {
 
     fn report_file() -> ReportFile {
         ReportFile::create(ReportToFile {
-            flags: |path| vec![path.to_string()],
+            flags: |_, path| vec![path.to_string()],
             parse: |_| None,
         })
         .expect("a folder")
