@@ -26,7 +26,7 @@ use super::flags::InitFlags;
 use super::guidance::{GuidanceTarget, block_is_current, holds_block, inject_into, remove_from};
 use super::guidance_block::{GuidanceFormat, GuidanceHooks};
 use super::guidance_path::{GuidanceScope, PathRefusal, resolve_guidance_path};
-use super::helpers::confirm_proceed;
+use super::install_report::AgentInstall;
 use crate::cmd::display_path;
 use crate::cmd::session::{AgentKind, InstructionEnv};
 
@@ -166,16 +166,20 @@ impl TargetsRun {
 /// With `--dry-run` it prints what it would write and writes nothing. A target
 /// that fails prints a line and is counted; the next target still runs. A path
 /// the policy refuses prints a note and is not a failure.
-pub(super) fn install_targets(flags: &InitFlags, env: &InstructionEnv) -> TargetsRun {
-    install_with(flags, env, |target| inject_into(target, true))
+pub(super) fn install_targets(
+    flags: &InitFlags,
+    env: &InstructionEnv,
+    reports: &mut Vec<AgentInstall>,
+) -> TargetsRun {
+    install_with(flags, env, reports, inject_into)
 }
 
-/// [`install_targets`] with the writer passed in, so a test can make one write
-/// fail.
+/// Accept the writer so a test can make one target fail.
 fn install_with(
     flags: &InitFlags,
     env: &InstructionEnv,
-    write: impl Fn(&GuidanceTarget) -> anyhow::Result<()>,
+    reports: &mut Vec<AgentInstall>,
+    write: impl Fn(&GuidanceTarget) -> anyhow::Result<Option<String>>,
 ) -> TargetsRun {
     let mut run = TargetsRun::default();
     if !targets_apply(flags) {
@@ -187,27 +191,33 @@ fn install_with(
             continue;
         };
         run.handled += 1;
-        println!();
-        println!("  skim init -- {} guidance setup", agent.name);
-        println!();
-        let target = match resolved {
-            Ok(target) => target,
-            Err(refusal) => {
-                println!("  Note: {refusal}");
-                continue;
-            }
-        };
+        let mut report = AgentInstall::new(agent.name);
         if flags.dry_run {
-            let shown = display_path(&target.shown);
-            if block_is_current(&target, version) {
-                println!("  [dry-run] Guidance in {shown} is already current");
-            } else {
-                println!("  [dry-run] Would inject guidance into {shown}");
-            }
-        } else if let Err(error) = write(&target) {
-            eprintln!("  ✗ {}: guidance failed — {error}", agent.name);
-            run.failed += 1;
+            println!("  [dry-run] {}", agent.name);
         }
+        match resolved {
+            Ok(target) if flags.dry_run => {
+                let shown = display_path(&target.shown);
+                if block_is_current(&target, version) {
+                    println!("  [dry-run] Guidance in {shown} is already current");
+                } else {
+                    println!("  [dry-run] Would inject guidance into {shown}");
+                }
+            }
+            Ok(target) => match write(&target) {
+                Ok(change) => report.changes.extend(change),
+                Err(error) => {
+                    let _ = crate::cmd::execution::write_line_to_stderr(&format!(
+                        "  ✗ {}: guidance failed — {error}",
+                        agent.name
+                    ));
+                    run.failed += 1;
+                    continue;
+                }
+            },
+            Err(refusal) => println!("  Note: {}: {refusal}", agent.name),
+        }
+        reports.push(report);
     }
     run
 }
@@ -215,9 +225,8 @@ fn install_with(
 /// Remove the guidance file of each target agent that has one.
 ///
 /// Only a file that holds a skim block is touched, and the remover decides
-/// whether the whole file goes or only the block. Unless `--yes` or `--dry-run`
-/// is given, it lists the files and asks first. With `--dry-run` it prints what
-/// it would remove and removes nothing.
+/// whether the whole file goes or only the block. With `--dry-run` it prints
+/// what it would remove and removes nothing.
 pub(super) fn remove_targets(flags: &InitFlags, env: &InstructionEnv) -> TargetsRun {
     remove_with(flags, env, |target| remove_from(target, &[]))
 }
@@ -233,53 +242,58 @@ fn remove_with(
     if !targets_apply(flags) {
         return run;
     }
-    let mut found = Vec::new();
-    for agent in TARGETS {
-        match agent.resolve(env) {
-            Some(Ok(target)) if holds_block(&target) => found.push((agent, target)),
-            Some(Err(refusal)) => println!("  Note: {refusal}"),
-            Some(Ok(_)) | None => {}
-        }
-    }
-    run.handled = found.len();
-    if found.is_empty() {
-        return run;
-    }
-
-    if !flags.yes && !flags.dry_run {
-        println!();
-        println!("  skim init --uninstall");
-        println!();
-        for (_, target) in &found {
-            println!("    * Remove guidance from {}", display_path(&target.shown));
-        }
-        println!();
-        match confirm_proceed() {
-            Ok(true) => {}
-            Ok(false) => {
-                println!("  Cancelled.");
-                return run;
+    for (agent, target) in removal_targets(env) {
+        let target = match target {
+            Ok(target) => target,
+            Err(refusal) => {
+                println!("  Note: {}: {refusal}", agent.name);
+                continue;
             }
-            Err(error) => {
-                eprintln!("  ✗ guidance-only agents: could not ask for confirmation — {error}");
-                run.failed += 1;
-                return run;
-            }
-        }
-    }
-
-    for (agent, target) in &found {
+        };
+        run.handled += 1;
         if flags.dry_run {
             println!(
                 "  [dry-run] Would remove guidance from {}",
                 display_path(&target.shown)
             );
-        } else if let Err(error) = remove(target) {
-            eprintln!("  ✗ {}: guidance removal failed — {error}", agent.name);
+        } else if let Err(error) = remove(&target) {
+            let _ = crate::cmd::execution::write_line_to_stderr(&format!(
+                "  ✗ {}: guidance removal failed — {error}",
+                agent.name
+            ));
             run.failed += 1;
         }
     }
     run
+}
+
+fn removal_targets(
+    env: &InstructionEnv,
+) -> impl Iterator<Item = (&GuidanceOnlyAgent, Result<GuidanceTarget, PathRefusal>)> {
+    TARGETS.iter().filter_map(|agent| {
+        let target = agent.resolve(env)?;
+        match &target {
+            Ok(target) if !holds_block(target) => None,
+            _ => Some((agent, target)),
+        }
+    })
+}
+
+pub(super) fn plan_remove_targets(flags: &InitFlags, env: &InstructionEnv) -> Vec<String> {
+    if !targets_apply(flags) {
+        return Vec::new();
+    }
+    removal_targets(env)
+        .filter_map(|(agent, target)| {
+            target.ok().map(|target| {
+                format!(
+                    "{}: Remove guidance from {}",
+                    agent.name,
+                    display_path(&target.shown)
+                )
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

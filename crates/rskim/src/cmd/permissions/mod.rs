@@ -6,7 +6,7 @@
 //! ## Design doctrine (user-ratified)
 //!
 //! skim **never self-approves**: permissions seeding happens ONLY at `skim init`
-//! time, gated on interactive human consent via `confirm_grant()`. The runtime
+//! time, with `--permissions` and a terminal on stdin. The runtime
 //! hook **never** writes permissions. The one change made without consent is
 //! the removal of entries that skim no longer seeds (see below), because it
 //! can only make the allow list smaller. The `permissions_protocol_for_agent`
@@ -116,7 +116,7 @@ pub(crate) enum RemoveOutcome {
 ///
 /// [`seed`]: PermissionsProtocol::seed
 pub(crate) trait PermissionsProtocol {
-    /// Human-readable agent label for consent prompts (e.g. `"Claude Code"`).
+    /// Human-readable agent label for messages (e.g. `"Claude Code"`).
     fn agent_label(&self) -> &str;
 
     /// Name of the config file (or relative path) that this writer targets.
@@ -141,8 +141,7 @@ pub(crate) trait PermissionsProtocol {
     /// For **skim-owned files** (Codex rules): generates the file
     /// wholesale from `entries`, writes atomically, writes the sidecar.
     ///
-    /// Returns [`SeedOutcome::AlreadyCurrent`] when no changes are needed,
-    /// allowing the caller to skip the TTY consent prompt.
+    /// Returns [`SeedOutcome::AlreadyCurrent`] when no changes are needed.
     fn seed(
         &self,
         config_dir: &Path,

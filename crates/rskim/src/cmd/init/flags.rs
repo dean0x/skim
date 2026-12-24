@@ -72,21 +72,19 @@ pub(super) struct InitFlags {
     pub(super) dev: bool,
     /// Target agent for installation.
     ///
-    /// `None` means auto-detect: scan installed agents and install to the first one found.
-    /// Defaults to `None` when `--agent` is not supplied.
-    /// Resolved to a concrete `AgentKind` by `resolve_agent()` before use.
+    /// If omitted, use all detected agents.
     pub(super) agent: Option<AgentKind>,
-    /// Whether to install/uninstall shell wrappers in `~/.skim/bin/`.
+    /// Whether to install PATH wrappers in `~/.skim/bin/`.
     ///
     /// `Some(true)` — `--wrappers` flag: install wrappers.
     /// `Some(false)` — `--no-wrappers` flag: skip wrappers.
-    /// `None` — neither flag: prompt interactively (or default to false in non-TTY).
+    /// `None` — neither flag: do not install wrappers or ask a question.
     pub(super) wrappers: Option<bool>,
     /// Whether to seed agent-native allow-list entries for skim's read-only tools.
     ///
-    /// `Some(true)` — `--permissions` flag: seed entries.
+    /// `Some(true)` — `--permissions` flag: add entries if stdin is a terminal.
     /// `Some(false)` — `--no-permissions` flag: skip seeding.
-    /// `None` — neither flag: follow default (no seeding unless explicitly requested).
+    /// `None` — neither flag: do not add entries or ask a question.
     ///
     /// CONSTRAINT: mutually exclusive with `--project` — permissions seeding is
     /// user-scope only. Project settings are repository-controlled and must not
@@ -302,38 +300,6 @@ pub(super) fn detect_installed_agents(env: &DetectionEnv) -> Vec<AgentKind> {
         })
         .copied()
         .collect()
-}
-
-/// Resolve the target agent from flags (single-agent compatibility shim).
-///
-/// - If `flags.agent` is `Some(kind)`, return it directly.
-/// - If `None`, scan for installed agents via `env.home_dir` and return the
-///   first found. Falls back to `AgentKind::ClaudeCode` when nothing is detected
-///   (mirrors old default behaviour so `skim init` without `--agent` still works
-///   on a clean system).
-///
-/// Accepts a [`DetectionEnv`] so that callers can inject a controlled home dir
-/// in tests — the same DI pattern used by [`detect_installed_agents`].
-///
-/// Used by `run_uninstall` for single-agent uninstall. Install uses
-/// `detect_installed_agents()` instead to support multi-agent auto-detect.
-pub(super) fn resolve_agent(flags: &InitFlags, env: &DetectionEnv) -> AgentKind {
-    if let Some(agent) = flags.agent {
-        return agent;
-    }
-
-    // Auto-detect: pick the first agent whose config directory exists.
-    for &agent in AgentKind::all_supported() {
-        if let Some(ref h) = env.home_dir {
-            let config_dir = agent.config_dir(h);
-            if config_dir.is_dir() {
-                return agent;
-            }
-        }
-    }
-
-    // Fallback: Claude Code (backward-compatible default)
-    AgentKind::ClaudeCode
 }
 
 pub(super) fn parse_flags(args: &[String]) -> anyhow::Result<InitFlags> {
@@ -691,59 +657,6 @@ mod tests {
     }
 
     // ---- resolve_agent (compat shim) ----
-
-    #[test]
-    fn test_resolve_agent_explicit() {
-        let flags = InitFlags {
-            project: false,
-            yes: false,
-            dry_run: false,
-            uninstall: false,
-            force: false,
-            no_guidance: false,
-            dev: false,
-            agent: Some(AgentKind::Cursor),
-            wrappers: None,
-            permissions: None,
-            permissions_tier: PermissionsTier::Seed,
-        };
-        // env is unused when agent is explicit; default env is fine
-        assert_eq!(
-            resolve_agent(&flags, &DetectionEnv::default()),
-            AgentKind::Cursor
-        );
-    }
-
-    #[test]
-    fn test_resolve_agent_fallback_when_none() {
-        // Inject a non-existent home dir so no agent config dirs can match,
-        // forcing the ClaudeCode fallback. Previously called dirs::home_dir()
-        // directly, making this branch untestable.
-        let flags = InitFlags {
-            project: false,
-            yes: false,
-            dry_run: false,
-            uninstall: false,
-            force: false,
-            no_guidance: false,
-            dev: false,
-            agent: None,
-            wrappers: None,
-            permissions: None,
-            permissions_tier: PermissionsTier::Seed,
-        };
-        let env = DetectionEnv {
-            home_dir: Some(std::path::PathBuf::from(
-                "/tmp/__skim_test_nonexistent_home_dir__",
-            )),
-            ..DetectionEnv::default()
-        };
-        assert_eq!(
-            resolve_agent(&flags, &env),
-            AgentKind::ClaudeCode,
-            "should fall back to ClaudeCode when no agent config dirs exist"
-        );
-    }
 
     // ---- --wrappers / --no-wrappers ----
 

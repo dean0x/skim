@@ -1,0 +1,107 @@
+//! Results of one `skim init` run. Show each agent once, after all writes.
+
+use super::flags::InitFlags;
+use super::helpers::{check_mark, display_entries};
+use super::wrappers::InstallResult;
+
+pub(super) struct AgentInstall {
+    name: &'static str,
+    pub(super) changes: Vec<String>,
+    pub(super) cannot_change_commands: bool,
+    pub(super) offer_permissions: bool,
+    pub(super) note: Option<String>,
+}
+
+impl AgentInstall {
+    pub(super) fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            changes: Vec::new(),
+            cannot_change_commands: false,
+            offer_permissions: false,
+            note: None,
+        }
+    }
+
+    pub(super) fn retired_permissions(&mut self, removed: &[String]) {
+        if !removed.is_empty() {
+            self.changes.push(format!(
+                "removed {} {} that skim no longer seeds: {}",
+                removed.len(),
+                entry_noun(removed.len()),
+                display_entries(removed)
+            ));
+        }
+    }
+}
+
+pub(super) fn entry_noun(count: usize) -> &'static str {
+    if count == 1 { "entry" } else { "entries" }
+}
+
+pub(super) fn print(flags: &InitFlags, agents: &[AgentInstall], wrappers: Option<&InstallResult>) {
+    let mark = check_mark(true);
+    for agent in agents {
+        let mut line = if agent.changes.is_empty() {
+            "no change".to_owned()
+        } else {
+            agent.changes.join("; ")
+        };
+        if let Some(note) = &agent.note {
+            line.push_str("; ");
+            line.push_str(note);
+        }
+        println!("  {mark} {}: {line}", agent.name);
+    }
+
+    let wrapper_changed = wrappers.is_some_and(|result| result.created + result.updated > 0);
+    if let Some(result) = wrappers {
+        let path_hint = if wrapper_changed {
+            "; add ~/.skim/bin to PATH"
+        } else {
+            ""
+        };
+        println!(
+            "  {mark} Wrappers: created {}, updated {}, kept {}, skipped {} (not links){path_hint}",
+            result.created, result.updated, result.skipped_correct, result.skipped_non_symlink
+        );
+    }
+
+    let unchanged_commands: Vec<_> = agents
+        .iter()
+        .filter(|agent| agent.cannot_change_commands)
+        .map(|agent| agent.name)
+        .collect();
+    if !unchanged_commands.is_empty() {
+        println!(
+            "  skim does not change commands in {} yet. These agents get the instructions.",
+            unchanged_commands.join(", ")
+        );
+    }
+
+    if wrapper_changed || agents.iter().any(|agent| !agent.changes.is_empty()) {
+        let mut undo = String::from("  Undo: skim init --uninstall");
+        if let Some(agent) = flags.agent {
+            undo.push_str(&format!(" --agent {}", agent.cli_name()));
+        }
+        if flags.project {
+            undo.push_str(" --project");
+        }
+        println!("{undo}");
+    }
+
+    if !flags.project {
+        let mut hints = Vec::new();
+        if flags.permissions.is_none() && agents.iter().any(|agent| agent.offer_permissions) {
+            hints.push("skim init --permissions");
+        }
+        if flags.wrappers.is_none()
+            && super::wrappers::count_wrappers().is_ok_and(|count| count == 0)
+        {
+            hints.push("skim init --wrappers");
+        }
+        if !hints.is_empty() {
+            println!("  Optional: {}", hints.join("; "));
+        }
+    }
+}

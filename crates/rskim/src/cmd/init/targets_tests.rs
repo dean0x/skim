@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use tempfile::TempDir;
 
 use super::{
-    GuidanceOnlyAgent, TARGETS, TargetsRun, agent_names, install_targets, install_with,
-    remove_targets, remove_with, targets_apply,
+    GuidanceOnlyAgent, TARGETS, TargetsRun, agent_names, install_with, remove_targets, remove_with,
+    targets_apply,
 };
 use crate::cmd::init::flags::{InitFlags, PermissionsTier};
 use crate::cmd::init::guidance::{inject_into, remove_from};
@@ -37,6 +37,10 @@ fn flags() -> InitFlags {
         permissions: None,
         permissions_tier: PermissionsTier::Seed,
     }
+}
+
+fn install_targets(flags: &InitFlags, env: &InstructionEnv) -> TargetsRun {
+    super::install_targets(flags, env, &mut Vec::new())
 }
 
 fn env_at(home: &Path) -> InstructionEnv {
@@ -463,11 +467,11 @@ fn a_failed_target_is_counted_and_the_other_targets_still_run() {
     let kiro_folder = home.path().join(".kiro");
 
     // The write for Kiro fails; the writer is the real one for the others.
-    let run = install_with(&flags(), &env_at(home.path()), |target| {
+    let run = install_with(&flags(), &env_at(home.path()), &mut Vec::new(), |target| {
         if target.path.starts_with(&kiro_folder) {
             anyhow::bail!("no space left on the device")
         }
-        inject_into(target, true)
+        inject_into(target)
     });
 
     assert_eq!(

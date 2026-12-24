@@ -563,107 +563,6 @@ fn confirm_proceed_raw() -> anyhow::Result<bool> {
     Ok(confirmed)
 }
 
-/// Gate agent-permission seeding on explicit human consent at a TTY.
-///
-/// # Security contract
-///
-/// TTY-gating is the **primary defense** against prompt-injected agent
-/// self-grant: if stdin is not an interactive terminal (CI, piped input,
-/// sub-agent invocation), this function refuses immediately and returns
-/// `false` — no I/O, no prompt, no grant.
-///
-/// Residual pty risk: a malicious agent that already controls the pty can
-/// simulate keystrokes. This attack requires prior execution compromise, which
-/// is outside the install-time threat model. Defense-in-depth controls (sidecar
-/// manifests, per-tool scope) limit blast radius.
-///
-/// # Bypass prohibition
-///
-/// The `--yes` flag is for hook uninstall confirmation only. It does NOT bypass
-/// this function — callers invoke `confirm_grant` unconditionally
-/// whenever permissions are requested. Do NOT add a flag parameter that skips
-/// the TTY check.
-///
-/// # Return value
-///
-/// Returns `true` only when stdin is an interactive TTY **and** the user
-/// explicitly types `y` or `yes` (case-insensitive). Returns `false` for:
-/// - Non-TTY stdin (CI, pipes, agent invocations).
-/// - Empty input (default is deny).
-/// - Anything other than `y` / `yes`.
-/// - EOF before a response.
-/// - Any I/O error.
-///
-/// # Arguments
-///
-/// - `agent_label` — human-readable agent name for the prompt (e.g. "Claude Code").
-/// - `config_file` — exact path of the file that will be modified.
-/// - `entries` — each entry that will be added, printed in full with each
-///   control character shown as an escape.
-/// - `removed` — entries that skim no longer seeds and that are removed with
-///   or without consent; printed the same way, so the user knows the answer
-///   does not keep them. Empty for most runs.
-#[allow(clippy::disallowed_methods)] // TTY interaction: flush after print! before blocking read; bounded init output
-pub(crate) fn confirm_grant(
-    agent_label: &str,
-    config_file: &Path,
-    entries: &[String],
-    removed: &[String],
-) -> bool {
-    use std::io::{BufRead, IsTerminal, Read, Write};
-
-    // Non-TTY: refuse immediately without printing anything.
-    // This is the non-negotiable first gate — no prompt on pipes or sub-agents.
-    if !std::io::stdin().is_terminal() {
-        return false;
-    }
-
-    // Print the consent prompt.
-    println!();
-    println!(
-        "skim wants to add allow-list entries to: {}",
-        config_file.display()
-    );
-    println!("  Agent:  {agent_label}");
-    println!("  Entries to add ({} total):", entries.len());
-    for entry in entries {
-        println!("    {}", entry.escape_debug());
-    }
-    if !removed.is_empty() {
-        println!(
-            "  Entries that skim no longer seeds, removed with or without consent ({} total):",
-            removed.len()
-        );
-        for entry in removed {
-            println!("    {}", entry.escape_debug());
-        }
-    }
-    println!();
-    println!("These entries grant skim read-only tool permissions at install time.");
-    println!("skim never modifies permissions at runtime — only `skim init` does.");
-    println!();
-
-    print!("Grant these permissions? [y/N] ");
-    if std::io::stdout().flush().is_err() {
-        return false;
-    }
-
-    let mut input = String::new();
-    // Read at most 64 bytes — a valid answer is always short.
-    let n = match std::io::BufReader::new(std::io::stdin().lock().take(64)).read_line(&mut input) {
-        Ok(n) => n,
-        Err(_) => return false,
-    };
-
-    // EOF on a TTY (n == 0) → deny.
-    if n == 0 {
-        return false;
-    }
-
-    let trimmed = input.trim().to_ascii_lowercase();
-    trimmed == "y" || trimmed == "yes"
-}
-
 /// Colored status mark re-exported for the `init` module namespace.
 pub(super) use crate::cmd::ux::check_mark;
 
@@ -686,18 +585,18 @@ pub(super) fn print_help() {
     println!("  --global            Install to user-level config directory (default)");
     println!("  --project           Install to project-level config directory");
     println!("  --agent <name>      Set up one agent only (default: each agent that skim finds)");
-    println!("                      --uninstall alone uses the first agent that skim finds");
     println!("                      Supported: claude-code, cursor, gemini, copilot, codex, crush");
-    println!(
-        "  --yes, -y           Skip confirmation (uninstall only; install is always non-interactive)"
-    );
+    println!("  --yes, -y           Skip the one uninstall question. Install asks no questions.");
     println!("  --dry-run           Print actions without writing");
-    println!("  --uninstall         Remove hook and clean up");
+    println!("  --uninstall         Remove skim from each agent that it finds. Ask once.");
     println!("  --no-guidance       Skip injecting guidance into agent instruction file");
     println!("  --force             Force uninstall even if hook script was modified");
     println!("  --dev               Install a dev-pinned hook (see Dev Installs below)");
-    println!("  --wrappers          Install PATH wrappers in ~/.skim/bin/ (skip prompt)");
-    println!("  --no-wrappers       Skip PATH wrapper installation (skip prompt)");
+    println!("  --wrappers          Install PATH wrappers in ~/.skim/bin/");
+    println!("  --no-wrappers       Do not install PATH wrappers (default)");
+    println!("  --permissions       Add allow entries. Type this flag at a terminal.");
+    println!("  --no-permissions    Do not add allow entries (default)");
+    println!("  --permissions-tier <tier>  Select seed (default), mirror, or blanket");
     println!("  --help, -h          Print help information");
     println!();
     println!("Dev Installs:");
@@ -1204,43 +1103,6 @@ mod tests {
 
         let plain = render_file(&GuidanceFormat::markdown(GuidanceHooks::Hook), "2.1.0");
         assert!(plain.starts_with("<!-- skim-start v2.1.0 -->"));
-    }
-
-    // ---- confirm_grant — non-TTY refusal ----
-
-    /// The test harness stdin is never a TTY, so confirm_grant must return false
-    /// immediately without blocking on a read.
-    #[test]
-    fn test_confirm_grant_refuses_non_tty() {
-        // In a test harness stdin is not a TTY. confirm_grant must return false
-        // without blocking. We pass nonsense entries — they must not be written
-        // to anything because the function exits before any output or read.
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_file = dir.path().join("settings.json");
-        let entries = vec!["Bash(skim df:*)".to_string()];
-        let result = confirm_grant("Claude Code", &config_file, &entries, &[]);
-        assert!(
-            !result,
-            "confirm_grant must return false in a non-TTY context"
-        );
-    }
-
-    /// Multiple calls must all refuse consistently — confirm_grant must not
-    /// change state or block on repeated invocations in a non-TTY context.
-    #[test]
-    fn test_confirm_grant_non_tty_is_idempotent() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_file = dir.path().join("settings.json");
-        let entries = vec![
-            "Bash(skim grep:*)".to_string(),
-            "Bash(skim ls:*)".to_string(),
-        ];
-        for _ in 0..3 {
-            assert!(
-                !confirm_grant("Claude Code", &config_file, &entries, &[]),
-                "confirm_grant must consistently return false in non-TTY context"
-            );
-        }
     }
 
     // ---- atomic_write_settings ----

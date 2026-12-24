@@ -272,6 +272,18 @@ fn install_one_symlink(
 // Uninstallation
 // ============================================================================
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Apply,
+    Preview,
+    Count,
+}
+
+/// Count the wrappers that an uninstall can remove. Do not print or write.
+pub(super) fn count_wrappers() -> anyhow::Result<usize> {
+    Ok(remove_wrappers_in(&wrappers_dir()?, Removal::Count)?.removed)
+}
+
 /// Remove skim-pointing symlinks from `~/.skim/bin/`.
 ///
 /// Delegates to [`uninstall_wrappers_in`] with the canonical wrappers directory
@@ -294,6 +306,15 @@ pub(super) fn uninstall_wrappers(dry_run: bool) -> anyhow::Result<UninstallResul
 ///
 /// When `dry_run` is `true`, no filesystem changes are made.
 pub(super) fn uninstall_wrappers_in(dir: &Path, dry_run: bool) -> anyhow::Result<UninstallResult> {
+    let mode = if dry_run {
+        Removal::Preview
+    } else {
+        Removal::Apply
+    };
+    remove_wrappers_in(dir, mode)
+}
+
+fn remove_wrappers_in(dir: &Path, mode: Removal) -> anyhow::Result<UninstallResult> {
     // Circuit breaker: ~/.skim/bin/ is managed entirely by skim and should
     // never contain more entries than ~2× the number of wrapper targets (~59).
     // A count well above that indicates a corrupted or adversarial directory.
@@ -319,11 +340,11 @@ pub(super) fn uninstall_wrappers_in(dir: &Path, dry_run: bool) -> anyhow::Result
         }
 
         let entry = entry.map_err(|e| anyhow::anyhow!("read dir entry: {e}"))?;
-        classify_and_remove_entry(&entry.path(), dry_run, &mut result)?;
+        classify_and_remove_entry(&entry.path(), mode, &mut result)?;
     }
 
     // Remove the directory if it is now empty.
-    if !dry_run
+    if mode == Removal::Apply
         && let Ok(mut remaining) = std::fs::read_dir(dir)
         && remaining.next().is_none()
     {
@@ -348,7 +369,7 @@ pub(super) fn uninstall_wrappers_in(dir: &Path, dry_run: bool) -> anyhow::Result
 /// normal operation.
 fn classify_and_remove_entry(
     path: &Path,
-    dry_run: bool,
+    mode: Removal,
     result: &mut UninstallResult,
 ) -> anyhow::Result<()> {
     // Only process symlinks; preserve anything else.
@@ -395,9 +416,12 @@ fn classify_and_remove_entry(
     }
 
     // This is a skim-pointing symlink — remove it.
-    if dry_run {
-        println!("  [dry-run] Would remove: {}", path.display());
-    } else {
+    if mode == Removal::Preview {
+        println!(
+            "  [dry-run] Would remove: {}",
+            crate::cmd::display_path(path)
+        );
+    } else if mode == Removal::Apply {
         std::fs::remove_file(path)
             .map_err(|e| anyhow::anyhow!("remove {}: {}", path.display(), e))?;
     }

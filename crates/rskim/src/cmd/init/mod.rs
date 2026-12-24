@@ -1,4 +1,4 @@
-//! Interactive hook installation for Claude Code (#44)
+//! Hook and instruction setup for coding agents.
 //!
 //! `skim init` installs skim as a Claude Code PreToolUse and PostToolUse hook,
 //! enabling automatic command rewriting and after-run output compression.
@@ -25,6 +25,7 @@ mod guidance_report;
 mod helpers;
 mod hook_scope;
 mod install;
+mod install_report;
 mod old_entries;
 mod state;
 mod targets;
@@ -223,7 +224,7 @@ pub(super) fn script_has_pinned_marker(contents: &str) -> bool {
 /// Build the clap `Command` definition for shell completions.
 pub(super) fn command() -> clap::Command {
     clap::Command::new("init")
-        .about("Install skim as an agent hook")
+        .about("Set up skim for coding agents. Install asks no questions.")
         .arg(
             clap::Arg::new("global")
                 .long("global")
@@ -247,7 +248,7 @@ pub(super) fn command() -> clap::Command {
                 .long("yes")
                 .short('y')
                 .action(clap::ArgAction::SetTrue)
-                .help("Skip confirmation (uninstall only; install is always non-interactive)"),
+                .help("Skip the one uninstall question"),
         )
         .arg(
             clap::Arg::new("dry-run")
@@ -259,7 +260,7 @@ pub(super) fn command() -> clap::Command {
             clap::Arg::new("uninstall")
                 .long("uninstall")
                 .action(clap::ArgAction::SetTrue)
-                .help("Remove hook and clean up"),
+                .help("Remove skim from each agent that it finds. Ask once."),
         )
         .arg(
             clap::Arg::new("no-guidance")
@@ -288,14 +289,14 @@ pub(super) fn command() -> clap::Command {
                 .long("wrappers")
                 .action(clap::ArgAction::SetTrue)
                 .conflicts_with("no-wrappers")
-                .help("Install PATH wrappers in ~/.skim/bin/ (skip interactive prompt)"),
+                .help("Install PATH wrappers in ~/.skim/bin/"),
         )
         .arg(
             clap::Arg::new("no-wrappers")
                 .long("no-wrappers")
                 .action(clap::ArgAction::SetTrue)
                 .conflicts_with("wrappers")
-                .help("Skip PATH wrapper installation (skip interactive prompt)"),
+                .help("Do not install PATH wrappers (default)"),
         )
         .arg(
             clap::Arg::new("permissions")
@@ -303,26 +304,20 @@ pub(super) fn command() -> clap::Command {
                 .action(clap::ArgAction::SetTrue)
                 .conflicts_with("no-permissions")
                 .conflicts_with("project")
-                .help(
-                    "Seed agent-native allow-list entries for skim read-only tools \
-                     (user-scope only; incompatible with --project)",
-                ),
+                .help("Add allow entries. Type this flag at a terminal. Not for --project."),
         )
         .arg(
             clap::Arg::new("no-permissions")
                 .long("no-permissions")
                 .action(clap::ArgAction::SetTrue)
                 .conflicts_with("permissions")
-                .help("Skip seeding agent permission entries"),
+                .help("Do not add allow entries (default)"),
         )
         .arg(
             clap::Arg::new("permissions-tier")
                 .long("permissions-tier")
                 .value_name("TIER")
-                .help(
-                    "Which tier of permissions to seed: seed (default), mirror, blanket. \
-                     Effective only when --permissions is set.",
-                ),
+                .help("Select seed (default), mirror, or blanket. Use with --permissions."),
         )
 }
 
