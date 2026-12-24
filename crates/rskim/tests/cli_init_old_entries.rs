@@ -51,6 +51,17 @@ impl Setup {
             .args(args)
             .assert()
     }
+
+    /// `skim init` with `args`, and `answer` to its question.
+    fn answer(&self, args: &[&str], answer: &str) -> assert_cmd::assert::Assert {
+        common::skim_sandboxed(self.home.path())
+            .current_dir(self.path("proj"))
+            .arg("init")
+            .args(args)
+            .write_stdin(answer)
+            .assert()
+            .success()
+    }
 }
 
 /// The entry that earlier versions wrote for a hook script in `folder`.
@@ -253,6 +264,43 @@ fn uninstall_removes_each_part_of_a_crush_setup() {
     assert!(!wrappers.exists());
 }
 
+/// The links go also when the setup has no instructions.
+#[test]
+fn uninstall_of_crush_removes_wrapper_links_without_instructions() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.path(".crush")).unwrap();
+    setup
+        .init(&["--agent", "crush", "--wrappers", "--no-guidance"])
+        .success();
+    let wrappers = setup.path(".skim/bin");
+    let uninstall = &["--uninstall", "--agent", "crush"][..];
+    setup
+        .answer(uninstall, "n\n")
+        .stdout(contains("Remove the PATH wrappers"))
+        .stdout(contains("Cancelled."));
+    assert!(wrappers.exists());
+    setup.answer(uninstall, "y\n");
+    assert!(!wrappers.exists());
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "crush"])
+        .success()
+        .stdout(contains("Nothing to uninstall"));
+}
+
+#[test]
+fn uninstall_asks_before_it_changes_the_crush_config() {
+    let setup = Setup::new();
+    let config = write_mixed_config(&setup, CRUSH_FILES[0]);
+    let before = setup.read(CRUSH_FILES[0]);
+    let uninstall = &["--uninstall", "--agent", "crush", "--project"][..];
+    setup
+        .answer(uninstall, "n\n")
+        .stdout(contains("Cancelled."));
+    assert_eq!(setup.read(CRUSH_FILES[0]), before);
+    setup.answer(uninstall, "y\n");
+    assert_eq!(setup.json(CRUSH_FILES[0]), config);
+}
+
 const POLICY: &str = ".gemini/policies/skim.toml";
 const RECORD: &str = ".gemini/skim-permissions.json";
 
@@ -292,6 +340,50 @@ fn init_and_uninstall_remove_the_old_gemini_policy_file() {
         assert!(!setup.path(RECORD).exists(), "{args:?}");
         assert_eq!(setup.read(".gemini/policies/mine.toml"), "# mine\n");
     }
+
+    // Also without a hook.
+    let setup = Setup::new();
+    write_old_policy(&setup);
+    let uninstall = ["--uninstall", "--yes", "--agent", "gemini"];
+    setup
+        .init(&[&uninstall[..], &["--dry-run"]].concat())
+        .success()
+        .stdout(contains("Would remove the old policy file"));
+    assert!(setup.path(POLICY).exists());
+    setup.init(&uninstall).success();
+    assert!(!setup.path(POLICY).exists());
+}
+
+/// The instructions speak of a hook only where the hook changes commands.
+#[test]
+fn only_the_claude_code_instructions_speak_of_a_rewrite_hook() {
+    let setup = Setup::new();
+    for (agent, file, has_hook) in [
+        ("claude-code", "proj/CLAUDE.md", true),
+        ("cursor", "proj/.cursor/rules/skim.mdc", false),
+        ("gemini", "proj/GEMINI.md", false),
+        ("copilot", "proj/.github/copilot-instructions.md", false),
+        ("codex", "proj/AGENTS.md", false),
+    ] {
+        setup.init(&["--agent", agent, "--project"]).success();
+        let text = setup.read(file);
+        assert!(text.contains("<!-- skim-start"), "{agent}");
+        assert_eq!(text.contains("rewrite hook"), has_hook, "{agent}");
+    }
+}
+
+#[test]
+fn a_permission_request_for_an_agent_without_them_gets_a_plain_answer() {
+    let setup = Setup::new();
+    for (agent, name) in [("gemini", "Gemini CLI"), ("crush", "Crush")] {
+        fs::create_dir_all(setup.path(&format!(".{agent}"))).unwrap();
+        setup
+            .init(&["--agent", agent, "--permissions"])
+            .success()
+            .stdout(contains(format!("skim writes no permissions for {name}")))
+            .stdout(contains("Re-run").not());
+    }
+    assert!(!setup.path(".gemini/policies").exists());
 }
 
 #[test]

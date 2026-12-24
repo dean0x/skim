@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The hook works in Claude Code. In Cursor, Copilot, Gemini and Crush, `skim init` sets up the instructions, and commands are not changed yet. The README, the usage guide and `skim init` now say this.
+  The installed instructions of these agents no longer say that a hook is active. Run `skim init` again to update them.
 
 ## [3.13.0] - 2026-12-23
 

@@ -213,6 +213,14 @@ pub(crate) trait HookProtocol {
         true
     }
 
+    /// Whether the hook changes commands in the current version of this agent. The
+    /// instructions speak of a hook only then.
+    ///
+    /// Default: `false`. Claude Code override: `true`.
+    fn changes_commands(&self) -> bool {
+        false
+    }
+
     /// Detect whether the skim hook is registered via the dedicated hook-file
     /// mechanism.
     ///

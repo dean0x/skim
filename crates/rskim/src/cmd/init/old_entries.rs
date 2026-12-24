@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::flags::{DetectionEnv, InitFlags};
 use super::helpers::{
-    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, load_or_create_settings,
+    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, confirm_proceed, load_or_create_settings,
     resolve_real_settings_path,
 };
 use super::hook_scope::ProjectHookScope;
@@ -24,6 +24,7 @@ use crate::cmd::session::AgentKind;
 ///
 /// It runs for Crush and when no agent is named. It does not depend on a Crush
 /// folder in the home folder, because Crush can keep its configuration elsewhere.
+/// An uninstall asks first.
 pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) {
     if flags.agent.is_some_and(|agent| agent != AgentKind::Crush) {
         return;
@@ -35,7 +36,7 @@ pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) {
             if project_config.as_ref() == Some(&config) {
                 return Ok(());
             }
-            remove_from_config(&config, flags.dry_run)?;
+            remove_from_config(&config, flags)?;
             project_config = Some(config);
             Ok(())
         });
@@ -61,17 +62,27 @@ fn crush_config(project: bool, env: &DetectionEnv) -> anyhow::Result<PathBuf> {
     Ok(path.canonicalize().unwrap_or(path))
 }
 
-fn remove_from_config(config: &Path, dry_run: bool) -> anyhow::Result<()> {
+fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<()> {
     let mut settings = load_or_create_settings(config)?;
     if !remove_old_entry(&mut settings) {
         return Ok(());
     }
-    if dry_run {
+    if flags.dry_run {
         println!(
             "  [dry-run] Would remove the old skim hook entry from {}",
             display_path(config)
         );
         return Ok(());
+    }
+    if flags.uninstall && !flags.yes {
+        println!(
+            "    * Remove the old skim hook entry from {}",
+            display_path(config)
+        );
+        if !confirm_proceed()? {
+            println!("  Cancelled.");
+            return Ok(());
+        }
     }
     atomic_write_settings(&settings, config)?;
     println!(
@@ -133,6 +144,8 @@ fn starts_hook_script(hook: &Value) -> bool {
 }
 
 /// Remove the policy file that earlier versions wrote for Gemini CLI.
+///
+/// It needs no consent, because it can only make the allow list smaller.
 pub(super) fn remove_old_policy(config_dir: &Path, dry_run: bool) {
     let mode = if dry_run {
         PruneMode::Plan

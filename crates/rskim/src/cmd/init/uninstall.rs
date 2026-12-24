@@ -219,7 +219,12 @@ fn uninstall_agent(
         (reg, false)
     } else {
         // settings.json-based agents.
-        let has = read_settings_json(&settings_path).is_some_and(|json| {
+        // `remove_old_crush_hooks` has handled an agent that gets no hook.
+        let settings = protocol
+            .registers_hook()
+            .then(|| read_settings_json(&settings_path))
+            .flatten();
+        let has = settings.is_some_and(|json| {
             !skim_event_keys(&json, protocol.as_ref(), has_skim_hook_entry).is_empty()
         });
         (has, has)
@@ -228,6 +233,9 @@ fn uninstall_agent(
     let script_exists = hook_script_path.exists();
 
     if !registration_exists && !script_exists {
+        if agent == AgentKind::GeminiCli {
+            remove_old_policy(&config_dir, flags.dry_run);
+        }
         return uninstall_guidance_without_hook(flags, agent, det_env, env);
     }
 
@@ -286,6 +294,9 @@ fn uninstall_agent(
         if script_exists {
             println!("  [dry-run] Would delete {}", hook_script_path.display());
         }
+        if agent == AgentKind::GeminiCli {
+            remove_old_policy(&config_dir, flags.dry_run);
+        }
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -337,7 +348,7 @@ fn uninstall_agent(
         &config_dir
     };
     if agent == AgentKind::GeminiCli {
-        remove_old_policy(perm_dir, flags.dry_run);
+        remove_old_policy(&config_dir, flags.dry_run);
     }
     if let Some(permissions_protocol) =
         crate::cmd::permissions::permissions_protocol_for_agent(agent)
@@ -377,7 +388,7 @@ fn uninstall_agent(
 
     // The wrappers belong to the user, not to a project.
     if !flags.project {
-        remove_wrappers(flags.dry_run);
+        remove_wrappers();
     }
 
     println!();
@@ -388,8 +399,8 @@ fn uninstall_agent(
 }
 
 /// Remove the PATH wrappers. A failure is a note, so it does not stop the caller.
-fn remove_wrappers(dry_run: bool) {
-    match super::wrappers::uninstall_wrappers(dry_run) {
+fn remove_wrappers() {
+    match super::wrappers::uninstall_wrappers(false) {
         Ok(result) if result.removed > 0 => {
             println!(
                 "  {} Removed {} wrapper symlink(s) from ~/.skim/bin/",
@@ -410,7 +421,8 @@ fn remove_wrappers(dry_run: bool) {
     }
 }
 
-/// Remove guidance left in this scope even when no hook exists there.
+/// Remove what is left in this scope when no hook exists there: the guidance,
+/// and for an agent that gets no hook, the PATH wrappers.
 ///
 /// Use the same target policy and remover as a hook uninstall. A shared file
 /// keeps its block. As with guidance-only agents, a dry-run needs no prompt.
@@ -428,13 +440,19 @@ fn uninstall_guidance_without_hook(
             None
         }
     };
-    let Some(target) = target else {
+    let has_wrappers = !flags.project
+        && !protocol_for_agent(agent).registers_hook()
+        && super::wrappers::uninstall_wrappers(true).is_ok_and(|plan| plan.removed > 0);
+    if target.is_none() && !has_wrappers {
         println!("  skim hook not found. Nothing to uninstall.");
         return Ok(std::process::ExitCode::SUCCESS);
-    };
+    }
     let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
-    if !still_using.is_empty() {
+    if let Some(target) = target.as_ref().filter(|_| !still_using.is_empty()) {
         println!("{}", kept_shared_note(&target.shown, &still_using));
+    }
+    let target = target.filter(|_| still_using.is_empty());
+    if target.is_none() && !has_wrappers {
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -442,7 +460,12 @@ fn uninstall_guidance_without_hook(
         println!();
         println!("  skim init --uninstall");
         println!();
-        println!("    * Remove guidance from {}", display_path(&target.shown));
+        if let Some(target) = &target {
+            println!("    * Remove guidance from {}", display_path(&target.shown));
+        }
+        if has_wrappers {
+            println!("    * Remove the PATH wrappers");
+        }
         println!();
         if !confirm_proceed()? {
             println!("  Cancelled.");
@@ -450,16 +473,18 @@ fn uninstall_guidance_without_hook(
         }
     }
 
-    if flags.dry_run {
-        println!(
+    match &target {
+        Some(target) if flags.dry_run => println!(
             "  [dry-run] Would remove guidance from {}",
             display_path(&target.shown)
-        );
-    } else {
-        remove_from(&target, &still_using)?;
+        ),
+        Some(target) => remove_from(target, &still_using)?,
+        None => {}
     }
-    if !flags.project && !protocol_for_agent(agent).registers_hook() {
-        remove_wrappers(flags.dry_run);
+    if has_wrappers && flags.dry_run {
+        println!("  [dry-run] Would remove the PATH wrappers");
+    } else if has_wrappers {
+        remove_wrappers();
     }
     Ok(std::process::ExitCode::SUCCESS)
 }

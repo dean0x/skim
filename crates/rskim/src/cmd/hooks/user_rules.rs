@@ -256,7 +256,7 @@ pub(super) struct Word {
     pub(super) glob_at: Option<usize>,
     /// The word starts with an unquoted `~` for the home folder.
     pub(super) is_from_home: bool,
-    /// The word has a variable or the home folder of another user.
+    /// The word has a variable, a brace or the home folder of another user.
     pub(super) needs_shell: bool,
 }
 
@@ -271,6 +271,11 @@ impl Word {
                 self.is_from_home = next
                     .is_none_or(|n| n.is_whitespace() || matches!(n, '/' | ';' | '|' | '&' | ')'));
                 self.needs_shell = !self.is_from_home;
+            }
+            // `{a,b}` and `{a..b}` give more than one word; `{}` and `{1}` are text.
+            // Behind a glob, only the folder in front of the glob counts.
+            ',' | '.' if self.plain.contains('{') && self.glob_at.is_none() => {
+                self.needs_shell |= c == ',' || next == Some('.');
             }
             _ => self.note_variable(c, next),
         }

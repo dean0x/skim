@@ -93,7 +93,7 @@ fn the_cursor_project_file_is_a_cursor_rule_file() {
     assert_eq!(target.shown, PathBuf::from(".cursor/rules/skim.mdc"));
     assert_eq!(
         target.format,
-        GuidanceFormat::cursor_rule(GuidanceHooks::Hook)
+        GuidanceFormat::cursor_rule(GuidanceHooks::NoHook)
     );
 }
 
@@ -186,12 +186,12 @@ fn the_text_of_a_target_follows_its_format() {
         rule_file.render("9.9.9"),
         format!(
             "{CURSOR_RULE_FRONTMATTER}{}",
-            guidance_content("9.9.9", GuidanceHooks::Hook)
+            guidance_content("9.9.9", GuidanceHooks::NoHook)
         )
     );
     assert_eq!(
         rule_file.block("9.9.9"),
-        guidance_content("9.9.9", GuidanceHooks::Hook)
+        guidance_content("9.9.9", GuidanceHooks::NoHook)
     );
 }
 
@@ -523,9 +523,9 @@ use crate::cmd::init::targets::TARGETS;
 const RENDER_VERSION: &str = "3.0.1";
 
 /// `true` when the text for the file of `agent` in this scope may speak of a
-/// hook. Codex and Crush have no hook.
+/// hook, which changes commands only in Claude Code.
 fn expects_hook(agent: AgentKind) -> bool {
-    !matches!(agent, AgentKind::CodexCli | AgentKind::Crush)
+    agent == AgentKind::ClaudeCode
 }
 
 #[test]
@@ -807,7 +807,8 @@ fn an_upgrade_leaves_a_skim_shaped_rule_file_with_exactly_one_frontmatter() {
     let (outcome, after) = update(&target, &doubled);
 
     assert_eq!(outcome, UpdateOutcome::Replaced { changed: false });
-    assert_eq!(after, format!("{CURSOR_RULE_FRONTMATTER}{}\n", new_block()));
+    let block = target.block(RENDER_VERSION);
+    assert_eq!(after, format!("{CURSOR_RULE_FRONTMATTER}{block}\n"));
     assert_eq!(after.matches("alwaysApply: true").count(), 1);
 }
 
@@ -829,7 +830,7 @@ fn an_upgrade_keeps_the_user_text_of_a_rule_file_byte_for_byte() {
         after,
         format!(
             "{CURSOR_RULE_FRONTMATTER}{user_before}{}{user_after}",
-            new_block()
+            target.block(RENDER_VERSION)
         )
     );
 }
@@ -840,7 +841,7 @@ fn a_rule_file_with_user_text_and_a_current_block_is_left_byte_unchanged() {
     let target = cursor_target(&root);
     let text = format!(
         "{CURSOR_RULE_FRONTMATTER}My notes.\n\n{}\n\nMore notes.\n",
-        new_block()
+        target.block(RENDER_VERSION)
     );
 
     let (outcome, after) = update(&target, &text);

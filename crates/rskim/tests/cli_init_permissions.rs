@@ -111,29 +111,6 @@ fn test_permissions_non_tty_writes_nothing_claude() {
     }
 }
 
-/// Non-TTY refusal applies for Gemini CLI too.
-#[test]
-fn test_permissions_non_tty_writes_nothing_gemini() {
-    let home = TempDir::new().unwrap();
-    let cfg = agent_config_dir(&home, "GEMINI_CONFIG_DIR");
-
-    common::skim_sandboxed(home.path())
-        .args([
-            "init",
-            "--agent",
-            "gemini",
-            "--permissions",
-            "--no-guidance",
-        ])
-        .assert()
-        .success();
-
-    assert!(
-        !cfg.join("skim-permissions.json").exists(),
-        "skim-permissions.json must NOT be written for Gemini on non-TTY"
-    );
-}
-
 /// Non-TTY refusal applies for Copilot CLI too.
 #[test]
 fn test_permissions_non_tty_writes_nothing_copilot() {

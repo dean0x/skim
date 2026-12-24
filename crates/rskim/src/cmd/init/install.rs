@@ -196,10 +196,10 @@ fn print_install_summary(state: &DetectedState, agent: AgentKind, dev_requested:
 fn print_completion_message(agent: AgentKind) {
     let name = agent.display_name();
     println!();
-    if agent == AgentKind::ClaudeCode {
+    if protocol_for_agent(agent).changes_commands() {
         println!("  Done! skim is now active in {name}.");
     } else {
-        println!("  Done! The skim instructions are set up for {name}.");
+        println!("  Done! skim is set up for {name}.");
         println!("  skim does not change commands in {name} yet.");
     }
     println!();
@@ -614,6 +614,13 @@ fn run_install_single(
 
     verify_agent_installed(&state, agent, flags)?;
     print_install_header(agent.display_name());
+    let has_permissions = crate::cmd::permissions::permissions_protocol_for_agent(agent).is_some();
+    if flags.permissions == Some(true) && !has_permissions {
+        println!(
+            "  Note: skim writes no permissions for {}.",
+            agent.display_name()
+        );
+    }
     if !protocol_for_agent(agent).registers_hook() {
         return install_without_hook(flags, agent, &state.skim_version, &env);
     }
@@ -742,7 +749,7 @@ fn run_install_single(
     // but refused because stdin is not a terminal.  A TTY user who types 'n'
     // gets no extra notice (they saw the prompt).  Default (None) non-TTY
     // installs stay silent.
-    if flags.permissions == Some(true) && !grant_permissions {
+    if flags.permissions == Some(true) && has_permissions && !grant_permissions {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() {
             println!(

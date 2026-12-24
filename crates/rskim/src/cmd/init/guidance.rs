@@ -18,7 +18,7 @@ use super::guidance_path::{
 };
 use super::helpers::{check_mark, guidance_content, render_file};
 use crate::cmd::display_path;
-use crate::cmd::hooks::{HookSupport, protocol_for_agent};
+use crate::cmd::hooks::protocol_for_agent;
 use crate::cmd::safe_fs::{self, ReadFailure};
 use crate::cmd::session::{AgentKind, InstructionEnv};
 
@@ -128,18 +128,15 @@ fn resolved_path(
 /// Whether the text of the file at the resolved `path` may speak of a skim
 /// hook.
 ///
-/// It may not when any agent that reads the file has no hook. The test is on
-/// the resolved path, so agents that share one `AGENTS.md` never rewrite each
-/// other's block, and a `CLAUDE.md` that is a link to `AGENTS.md` gets the same
-/// text as `AGENTS.md`. It does not depend
-/// on which agents are installed.
+/// It may not when the hook changes no commands in an agent that reads the file.
+/// The test is on the resolved path, so agents that share one `AGENTS.md` never
+/// rewrite each other's block, and a `CLAUDE.md` that is a link to `AGENTS.md`
+/// gets the same text as `AGENTS.md`. It does not depend on which agents are
+/// installed.
 fn hooks_for_file(path: &Path, scope: &GuidanceScope, env: &InstructionEnv) -> GuidanceHooks {
     let hookless_reader = agents_reading_file(path, scope, env)
         .into_iter()
-        .any(|reader| {
-            let hook = protocol_for_agent(reader);
-            !hook.registers_hook() || hook.hook_support() == HookSupport::AwarenessOnly
-        });
+        .any(|reader| !protocol_for_agent(reader).changes_commands());
     if hookless_reader {
         GuidanceHooks::NoHook
     } else {
