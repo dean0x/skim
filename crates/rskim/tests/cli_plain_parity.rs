@@ -772,14 +772,8 @@ const GOLANGCI_CLEAN: &str = r#"{"Issues":[],"Report":{"Linters":[]}}"#;
 fn a_linter_run_that_passes_shows_its_count_and_no_json() {
     let convention = r#"{"files":[{"path":"a.rb","offenses":[{"cop_name":"Style/StringLiterals","severity":"convention","message":"Prefer single quotes.","location":{"start_line":3}}]}],"summary":{"offense_count":1}}"#;
     let cases: &[(&[&str], &str, &str)] = &[
-        (&["eslint", "."], "[]", "eslint OK 0 issues\n"),
         (&["oxlint", "."], "[]", "oxlint OK 0 issues\n"),
         (&["swiftlint"], "[\n\n]", "swiftlint OK 0 issues\n"),
-        (
-            &["golangci-lint", "run"],
-            GOLANGCI_CLEAN,
-            "golangci-lint OK 0 issues\n",
-        ),
         (
             &["rubocop"],
             r#"{"files":[{"path":"a.rb","offenses":[]}],"summary":{"offense_count":0}}"#,
@@ -793,6 +787,81 @@ fn a_linter_run_that_passes_shows_its_count_and_no_json() {
     ];
     for (argv, stdout, view) in cases {
         assert_shows(argv, (stdout, ""), (view, ""));
+    }
+}
+
+const ESLINT_CLEAN: &str =
+    r#"[{"filePath":"/w/a.js","messages":[],"errorCount":0,"warningCount":0}]"#;
+
+/// These tools print nothing when they find nothing.
+#[test]
+fn a_linter_that_is_silent_when_clean_stays_silent() {
+    for (argv, report) in [
+        (&["eslint", "a.js"][..], ESLINT_CLEAN),
+        (&["eslint", "--no-error-on-unmatched-pattern", "b"], "[]"),
+        (&["golangci-lint", "run"], GOLANGCI_CLEAN),
+        (&["golangci-lint", "run"], r#"{"Issues":null}"#),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], "json", (report, ""), ("", ""), 0);
+
+        let run = tools.skim(argv);
+        assert_eq!((run.code, run.all().as_str()), (Some(0), ""), "{argv:?}");
+
+        let json = tools.skim(&[argv, &["--json"]].concat());
+        assert!(json.stdout.contains(r#""errors":0"#), "{}", json.stdout);
+    }
+}
+
+/// An empty report is a pass only with exit code 0. Else the text of the tool shows.
+#[test]
+fn a_failed_linter_with_an_empty_report_is_not_silent() {
+    for (argv, report) in [
+        (["eslint", "a.js"], ESLINT_CLEAN),
+        (["golangci-lint", "run"], GOLANGCI_CLEAN),
+    ] {
+        for error in ["", "a plugin did not load\n"] {
+            let tools = Tools::new();
+            tools.stub(argv[0], "json", (report, error), ("", ""), 1);
+
+            let run = tools.skim(&argv);
+
+            assert_eq!(run.code, Some(1), "{argv:?}");
+            assert_eq!(
+                (run.stdout.trim_end(), run.stderr.as_str()),
+                (report, error)
+            );
+        }
+    }
+}
+
+/// The caller sees a line for a report that the caller asked for: typed, or in the
+/// pipe, where no exit code proves a pass.
+#[test]
+fn a_clean_lint_report_that_the_caller_asked_for_gets_a_line() {
+    for (typed, piped, report, view) in [
+        (
+            &["eslint", "--format", "json", "a.js"][..],
+            &["eslint"][..],
+            ESLINT_CLEAN,
+            "eslint OK 0 issues\n",
+        ),
+        (
+            &["golangci-lint", "run", "--out-format", "json"],
+            &["golangci-lint"],
+            GOLANGCI_CLEAN,
+            "golangci-lint OK 0 issues\n",
+        ),
+    ] {
+        assert_shows(typed, (report, ""), (view, ""));
+
+        let folder = TempDir::new().unwrap();
+        let output = common::skim_sandboxed(folder.path())
+            .args(piped)
+            .write_stdin(report)
+            .output()
+            .unwrap();
+        assert_eq!(Run::from(output).all(), view, "{piped:?}");
     }
 }
 
@@ -823,7 +892,7 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
                 "level=warning msg=\"[runner] The linter 'scopelint' is deprecated\"\n\
                  level=info msg=\"[runner] level=warning hides nothing here\"\n",
             ),
-            "golangci-lint OK 0 issues\n",
+            "",
             not_shown("golangci-lint", "1 warning"),
         ),
         (

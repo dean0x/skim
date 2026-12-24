@@ -92,7 +92,7 @@ pub(crate) fn run(
             args,
             ctx,
             prepare_tree_args,
-            parse_tree,
+            |output, _| parse_tree(output),
             ToolRoute::Query(StdinRead::IfReady.for_args(args).into()),
         ),
         _ => super::run_passthrough_tool(

@@ -32,7 +32,7 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     expected_exit_codes: &[1],
     forward_stderr: false,
     skip_net_savings_guard: false,
-    // eslint --format json outputs `[]` on success (non-empty) → Full tier; no blank output to fill.
+    // A clean run prints nothing, and skim too: see `SILENT_WHEN_CLEAN`.
     synthesize_success_line: None,
     injected_format_flag: None,
     raw_override: None,
@@ -171,9 +171,21 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         .filter_map(|file| file.get("errorCount")?.as_u64())
         .sum();
     let reads_all = arr.iter().all(|file| knows_fields(file, FILE_FIELDS))
-        && error_count > 0
-        && error_count == count_errors(&issues);
+        && if error_count > 0 {
+            error_count == count_errors(&issues)
+        } else {
+            arr.iter().all(has_no_finding)
+        };
     Some(group_report("eslint", issues, reads_all))
+}
+
+/// Whether the report of a file proves that ESLint found nothing in it.
+fn has_no_finding(file: &serde_json::Value) -> bool {
+    let is_empty = |list: &serde_json::Value| list.as_array().is_some_and(Vec::is_empty);
+    file.get("messages").is_some_and(is_empty)
+        && ["errorCount", "fatalErrorCount", "warningCount"]
+            .iter()
+            .all(|count| file.get(count).is_none_or(|count| count == 0))
 }
 
 fn count_errors(issues: &[LintIssue]) -> u64 {

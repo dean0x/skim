@@ -260,7 +260,14 @@ pub(super) fn run_passthrough_tool(
                 StdinRead::IfReady => ToolRoute::Query(stdin),
                 _ => ToolRoute::Plain,
             };
-            run_tool_inner(passthrough_config(spec), args, ctx, |_| {}, parse_fn, route)
+            run_tool_inner(
+                passthrough_config(spec),
+                args,
+                ctx,
+                |_| {},
+                |output, _| parse_fn(output),
+                route,
+            )
         }
     }
 }

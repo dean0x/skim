@@ -712,6 +712,20 @@ impl LintResult {
         }
     }
 
+    /// Whether the parser proved that the report has no finding.
+    pub(crate) fn is_proven_clean(&self) -> bool {
+        self.complete && !self.reports_failure()
+    }
+
+    /// The same result with an empty text form, for a tool that prints nothing when it
+    /// finds nothing. `--json` keeps its data.
+    pub(crate) fn silent(self) -> Self {
+        Self {
+            rendered: String::new(),
+            ..self
+        }
+    }
+
     /// Recompute rendered field if empty (e.g., after deserialization)
     pub(crate) fn ensure_rendered(&mut self) {
         if self.rendered.is_empty() {

@@ -121,6 +121,9 @@ struct Row {
     /// Whether the summary can show. If not, it is never shorter than the text of
     /// the tool.
     summary_shows: bool,
+    /// Whether the tool prints nothing when it finds nothing. Then skim prints nothing
+    /// too, and only its JSON view shows that the parser knows the report.
+    silent_when_clean: bool,
     /// The npm script that starts the tool.
     script: Option<&'static str>,
     /// The JSON reports that the tool writes to a file, for a good run and for a run
@@ -168,6 +171,7 @@ const fn row(argv: &'static [&'static str], good: Text) -> Row {
         code: 1,
         parsed: true,
         summary_shows: true,
+        silent_when_clean: false,
         script: None,
         json: JsonFlag::Unknown,
         files: None,
@@ -197,6 +201,11 @@ impl Row {
 
     const fn summary_never_shows(mut self) -> Self {
         self.summary_shows = false;
+        self
+    }
+
+    const fn silent_when_clean(mut self) -> Self {
+        self.silent_when_clean = true;
         self
     }
 
@@ -549,9 +558,12 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
         pass("failing report", report);
     }
 
+    let json_view = || run(dir, row, &Cell::new("", Some(0), &good, "").json());
     let known = if passed.code != Some(0) {
         // This is a fault already, and it changes the text too.
         true
+    } else if row.silent_when_clean {
+        passed.start().is_empty() && json_view().matches(&SUCCESS)
     } else if !row.summary_shows {
         passed.stdout == good
     } else if passed.matches(&SUCCESS) {
@@ -559,7 +571,6 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
     } else {
         // The report is too short for a summary. The JSON view or the report of a
         // failed run shows one.
-        let json_view = || run(dir, row, &Cell::new("", Some(0), &good, "").json());
         let failed_view = |report: &String| {
             run(dir, row, &Cell::new("", Some(row.code), report, "")).matches(&FAILURE)
         };
@@ -1219,6 +1230,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             .json(JsonFlag::View),
         row(&["dprint", "fmt"], File("lint/dprint_fmt_output.txt")).json(JsonFlag::View),
         row(&["eslint", "."], File("lint/eslint_pass.json"))
+            .silent_when_clean()
             .failing(eslint_fail, "no-explicit-any")
             .json(JsonFlag::View),
         row(&["gofmt", "-l", "."], Inline(""))
@@ -1229,6 +1241,7 @@ fn a_failed_linter_never_looks_like_a_success() {
             &["golangci-lint", "run"],
             Inline("{\"Issues\":[],\"Report\":{}}"),
         )
+        .silent_when_clean()
         .failing(File("lint/golangci_fail.json"), "errcheck")
         .json(JsonFlag::View),
         row(&["mypy", "."], Inline(""))

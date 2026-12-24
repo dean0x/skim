@@ -2302,7 +2302,14 @@ pub(crate) fn run_tool<T>(
 where
     T: AsRef<str> + serde::Serialize,
 {
-    run_tool_inner(config, args, ctx, prepare_args, parse_fn, ToolRoute::Plain)
+    run_tool_inner(
+        config,
+        args,
+        ctx,
+        prepare_args,
+        |output, _| parse_fn(output),
+        ToolRoute::Plain,
+    )
 }
 
 /// Whether the ADR-001 raw fallback should be armed for this invocation.
@@ -2363,7 +2370,7 @@ where
         args,
         ctx,
         prepare_args,
-        parse_fn,
+        |output, _| parse_fn(output),
         ToolRoute::Rerunnable,
     )
 }
@@ -2378,12 +2385,14 @@ pub(crate) enum ToolRoute {
 }
 
 /// Shared execution path for plain, rerunnable, and query routes.
+///
+/// `parse_fn` also gets where the output comes from: piped text has no exit code.
 pub(crate) fn run_tool_inner<T>(
     config: ToolRunConfig<'_>,
     args: &[String],
     ctx: &RunContext,
     prepare_args: impl FnOnce(&mut Vec<String>),
-    parse_fn: impl FnOnce(&CommandOutput) -> ParseResult<T>,
+    parse_fn: impl FnOnce(&CommandOutput, ExitSource) -> ParseResult<T>,
     route: ToolRoute,
 ) -> anyhow::Result<std::process::ExitCode>
 where
@@ -2467,7 +2476,7 @@ where
             raw_override: config.raw_override,
             never_passthrough: config.never_passthrough,
         },
-        |output, source| (parse_fn(output), source.failed(|| false)),
+        |output, source| (parse_fn(output, source), source.failed(|| false)),
         raw_fallback,
     )
 }

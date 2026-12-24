@@ -1006,6 +1006,24 @@ mod tests {
         assert!(respond(&call("cat main.d.ts", source)).is_none());
     }
 
+    /// Without text there is nothing to replace, and JSON that the caller asked for
+    /// stays. A config file of golangci-lint can ask for JSON too: that report gets a
+    /// line, and never an empty view.
+    #[test]
+    fn a_clean_linter_gets_no_marker_for_an_empty_stdout() {
+        let linters = [r#"{"Name":"errcheck","Enabled":true}"#; 10].join(",");
+        let report = format!(r#"{{"Issues":[],"Report":{{"Linters":[{linters}]}}}}"#);
+        for (command, stdout) in [
+            ("eslint src", ""),
+            ("golangci-lint run", ""),
+            ("golangci-lint run --out-format json", report.as_str()),
+        ] {
+            assert!(respond(&call(command, stdout)).is_none(), "{command}");
+        }
+        let response = respond(&call("golangci-lint run", &report)).expect("must compress");
+        assert_eq!(updated(&response)["stdout"], "golangci-lint OK 0 issues");
+    }
+
     #[test]
     fn an_output_no_parser_understands_gives_no_view_and_a_panic_gives_no_response() {
         assert!(parsed_view(PostTool::CargoTest, "cargo test", "no tests here\n").is_none());

@@ -25,15 +25,24 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::execution::{
-    adds_json_format, own_failure_text, parser_input, raw_unless_failure_is_shown,
+    ExitSource, ToolRoute, adds_json_format, own_failure_text, parser_input,
+    raw_unless_failure_is_shown, run_tool_inner,
 };
-use super::{RunContext, ToolRunConfig, extract_show_stats, run_tool};
+use super::{RunContext, ToolRunConfig, extract_show_stats};
 use crate::output::ParseResult;
 use crate::output::canonical::{LintGroup, LintIssue, LintResult, LintSeverity, ReportsFailure};
 use crate::runner::CommandOutput;
 
+/// The linters that print nothing when they find nothing. With JSON that skim added,
+/// their answer is a report without a finding.
+const SILENT_WHEN_CLEAN: &[&str] = &["eslint", "golangci-lint"];
+
 /// Run a linter through the shared pipeline. A lint result with no issues
 /// cannot explain a failed run, so the tool's diagnostics replace it.
+///
+/// A linter in [`SILENT_WHEN_CLEAN`] stays silent only if its exit code is 0 and the
+/// parser proved that the report has no finding. Piped text has no exit code, and a
+/// caller who asked for JSON expects an answer, so both get the summary line.
 fn run_linter(
     config: ToolRunConfig<'_>,
     args: &[String],
@@ -44,17 +53,26 @@ fn run_linter(
     let mut prepared = args.to_vec();
     prepare_args(&mut prepared);
     let json_added = adds_json_format(args, &prepared);
+    let silent_when_clean = json_added && SILENT_WHEN_CLEAN.contains(&config.program);
     let config = ToolRunConfig {
         // The reader did not ask for this JSON, so it never replaces the summary.
         skip_net_savings_guard: config.skip_net_savings_guard || json_added,
         ..config
     };
-    run_tool(config, args, ctx, prepare_args, |output| {
-        let parsed = parse(&parser_input(output));
+    let parse_run = |output: &CommandOutput, source| {
+        let may_be_silent = silent_when_clean && matches!(source, ExitSource::Process(Some(0)));
+        let parsed = parse(&parser_input(output)).map(|report| {
+            if may_be_silent && report.is_proven_clean() {
+                report.silent()
+            } else {
+                report
+            }
+        });
         raw_unless_failure_is_shown(parsed, output.exit_code != Some(0), || {
             own_failure_text(output, json_added)
         })
-    })
+    };
+    run_tool_inner(config, args, ctx, prepare_args, parse_run, ToolRoute::Plain)
 }
 
 /// Known linters that the lint handler can dispatch to.
@@ -550,6 +568,59 @@ mod tests {
                     assert_eq!(result.is_complete(), tells, "{tool}: {rule:?}");
                 }
             }
+        }
+    }
+
+    /// Only such a report makes a run silent.
+    #[test]
+    fn a_report_is_proven_clean_only_if_each_part_says_so() {
+        type Parse = fn(&CommandOutput) -> ParseResult<LintResult>;
+        let cases: &[(Parse, &str, bool)] = &[
+            (eslint::parse_impl, "[]", true),
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[],"suppressedMessages":[],"errorCount":0,"fatalErrorCount":0,"warningCount":0}]"#,
+                true,
+            ),
+            (eslint::parse_impl, r#"[{"filePath":"/a.js"}]"#, false),
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[],"crash":"m"}]"#,
+                false,
+            ),
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[],"warningCount":1}]"#,
+                false,
+            ),
+            // A message that the parser drops, because it has no severity.
+            (
+                eslint::parse_impl,
+                r#"[{"filePath":"/a.js","messages":[{"message":"m"}],"errorCount":0}]"#,
+                false,
+            ),
+            (golangci::parse_impl, r#"{"Issues":null}"#, true),
+            (
+                golangci::parse_impl,
+                r#"{"Issues":[],"Report":{"Warnings":[],"Linters":[]}}"#,
+                true,
+            ),
+            (
+                golangci::parse_impl,
+                r#"{"Issues":[],"Report":{"Error":"m"}}"#,
+                false,
+            ),
+            (
+                golangci::parse_impl,
+                r#"{"Issues":[{"Text":"m"}],"Report":{}}"#,
+                false,
+            ),
+        ];
+        for (parse, report, clean) in cases {
+            let ParseResult::Full(result) = parse(&make_output(report)) else {
+                panic!("no summary for {report}");
+            };
+            assert_eq!(result.is_proven_clean(), *clean, "{report}");
         }
     }
 
