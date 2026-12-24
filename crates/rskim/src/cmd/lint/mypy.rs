@@ -20,6 +20,7 @@ use super::run_linter;
 use super::{UNKNOWN_RULE, combine_stdout_stderr, group_issues, group_report, has_error};
 use crate::analytics::CommandType;
 use crate::cmd::ToolRunConfig;
+use crate::cmd::execution::knows_fields;
 
 const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     program: "mypy",
@@ -28,7 +29,8 @@ const CONFIG: ToolRunConfig<'static> = ToolRunConfig {
     family: "lint",
     skip_ansi_strip: false,
     command_type: CommandType::Lint,
-    expected_exit_codes: &[1],
+    // 2 is an error that stops mypy, for example a syntax error.
+    expected_exit_codes: &[1, 2],
     forward_stderr: false,
     skip_net_savings_guard: false,
     // R3: skim injects `--output json` when the user did not supply `--output`.
@@ -87,11 +89,52 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 // Tier 1: NDJSON parsing
 // ============================================================================
 
+/// The fields of an entry in mypy 1.11 to 1.20 (`JSONFormatter` in
+/// `mypy/error_formatter.py`). The columns and `end_line` only narrow the place.
+const ENTRY_FIELDS: &[&str] = &[
+    "file",
+    "line",
+    "column",
+    "end_line",
+    "end_column",
+    "message",
+    "hint",
+    "code",
+    "severity",
+];
+
+/// Whether the summary has each text of `entry`. A field, a severity or a type that
+/// mypy does not have can hold a cause that the summary does not show.
+fn is_known_entry(entry: &serde_json::Value) -> bool {
+    let text = |field| entry.get(field).and_then(|value| value.as_str());
+    let text_or_null =
+        |field| text(field).is_some() || entry.get(field).is_none_or(|value| value.is_null());
+    knows_fields(entry, ENTRY_FIELDS)
+        && matches!(text("severity"), Some("error" | "note"))
+        && text("message").is_some_and(|message| !message.trim().is_empty())
+        && text_or_null("hint")
+        && text_or_null("code")
+}
+
+/// The message of an entry, with each note of mypy marked as one.
+///
+/// mypy gives the notes of an error in `hint`, one on each line. A note about another
+/// place is an entry of its own.
+fn message_with_notes(message: &str, hint: &str, severity: &LintSeverity) -> String {
+    let mark = if *severity == LintSeverity::Info {
+        "note: "
+    } else {
+        ""
+    };
+    let notes: String = hint.lines().map(|note| format!("\nnote: {note}")).collect();
+    format!("{mark}{message}{notes}")
+}
+
 /// Parse mypy NDJSON output format.
 ///
 /// mypy `--output json` produces one JSON object per line (NDJSON):
 /// ```json
-/// {"file": "...", "line": 10, "column": 5, "message": "...", "code": "...", "severity": "error"}
+/// {"file": "...", "line": 10, "column": 5, "message": "...", "hint": null, "code": "...", "severity": "error"}
 /// ```
 fn try_parse_json(stdout: &str) -> Option<LintResult> {
     let mut issues: Vec<LintIssue> = Vec::new();
@@ -119,6 +162,7 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         };
 
         any_parsed = true;
+        knows_each_line &= is_known_entry(&value);
 
         let severity_str = value
             .get("severity")
@@ -135,14 +179,14 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
             .get("code")
             .and_then(|v| v.as_str())
             .unwrap_or(UNKNOWN_RULE);
-        let message = value.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        let text = |field| value.get(field).and_then(|v| v.as_str()).unwrap_or("");
 
         issues.push(LintIssue {
             file: file.to_string(),
             // An error of the whole file has the line -1.
             line: u32::try_from(line_num.max(0)).unwrap_or(u32::MAX),
             rule: code.to_string(),
-            message: message.to_string(),
+            message: message_with_notes(text("message"), text("hint"), &severity),
             severity,
         });
     }

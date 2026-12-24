@@ -984,13 +984,13 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
             "golangci-lint gives a compile error to `typecheck`",
             &["golangci-lint", "run"],
             File("lint/failed_run/golangci_typecheck.json").read(),
-            &["undefined: openStore"],
+            &["  cmd/main.go:12: undefined: openStore\n"],
         ),
         (
             "mypy gives many errors the code `misc`",
             &["mypy", "."],
             Inline(MYPY_MISC).read(),
-            &["Class cannot subclass \\\"Base\\\" (has type \\\"Any\\\")"],
+            &["  app/api.py:52: Class cannot subclass \"Base\" (has type \"Any\")\n"],
         ),
         (
             "rubocop gives a syntax error to a cop",
@@ -1021,7 +1021,7 @@ fn a_failed_build_lint_or_audit_shows_each_cause_that_its_tool_prints() {
     ]);
 }
 
-/// Two errors of mypy. The first one has a code that tells what is wrong.
+/// Two errors of mypy. The code of the second one tells nothing.
 const MYPY_MISC: &str = r#"{"file": "app/api.py", "line": 41, "column": 11, "message": "Name \"user\" is not defined", "hint": null, "code": "name-defined", "severity": "error"}
 {"file": "app/api.py", "line": 52, "column": 0, "message": "Class cannot subclass \"Base\" (has type \"Any\")", "hint": null, "code": "misc", "severity": "error"}
 "#;

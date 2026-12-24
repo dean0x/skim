@@ -220,45 +220,10 @@ pub(crate) use super::combine_output as combine_stdout_stderr;
 /// The rule of an issue that has no rule in the report.
 pub(crate) const UNKNOWN_RULE: &str = "(unknown)";
 
-/// The linters of golangci-lint that have one kind of finding, so the name of the
-/// linter tells it. `govet`, `staticcheck`, `revive`, `gosec` and others have many
-/// kinds, and `typecheck` is a compile error.
-const GOLANGCI_FINDINGS: &[&str] = &[
-    "bodyclose",
-    "errcheck",
-    "gci",
-    "gofmt",
-    "gofumpt",
-    "goimports",
-    "ineffassign",
-    "lll",
-    "misspell",
-    "unconvert",
-    "unused",
-];
-
-/// The codes of mypy that tell what is wrong at a place. `arg-type`, `assignment`,
-/// `attr-defined`, `union-attr` and others are not here: only the message has the
-/// types or the name that do not fit. `misc` and `syntax` tell nothing.
-const MYPY_FINDINGS: &[&str] = &[
-    "func-returns-value",
-    "ignore-without-code",
-    "import-not-found",
-    "import-untyped",
-    "name-defined",
-    "no-redef",
-    "no-untyped-call",
-    "no-untyped-def",
-    "possibly-undefined",
-    "redundant-cast",
-    "return",
-    "type-arg",
-    "unreachable",
-    "unused-coroutine",
-    "unused-ignore",
-    "used-before-def",
-    "var-annotated",
-];
+/// The linters whose summary has the message of each issue next to its place. Their
+/// rules do not tell the finding: `arg-type` of mypy has the types that do not fit
+/// only in the message, and `govet` of golangci-lint has many kinds of findings.
+const SHOWS_MESSAGES: &[&str] = &["golangci-lint", "mypy"];
 
 /// `lint/suspicious/noDoubleEquals`. The category `format` is not a finding: it also
 /// says that a file does not parse.
@@ -293,8 +258,6 @@ fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
                     .iter()
                     .any(|quote| issue.message.contains(&format!("{quote}{rule}{quote}")))
         }
-        "golangci-lint" => GOLANGCI_FINDINGS.contains(&rule),
-        "mypy" => MYPY_FINDINGS.contains(&rule),
         "prettier" | "rustfmt" => rule == "formatting",
         // `Lint/Syntax` is a file that does not parse.
         "rubocop" => RE_RUBOCOP_COP.is_match(rule) && rule != "Lint/Syntax",
@@ -308,13 +271,19 @@ fn rule_tells_the_finding(tool: &str, issue: &LintIssue) -> bool {
 /// Group the issues of a report. The summary is complete if `reads_all` says that
 /// the parser knows each other part of the report and that no issue is missing.
 ///
-/// The summary names the rule and the file of an issue, but not its message. So
-/// each issue needs a file and a rule that tells the finding.
+/// The summary names the file of an issue and its rule. So each issue needs a file,
+/// and a rule that tells the finding or, for a linter in [`SHOWS_MESSAGES`], a message.
 pub(crate) fn group_report(tool: &str, issues: Vec<LintIssue>, reads_all: bool) -> LintResult {
-    let explained = issues
-        .iter()
-        .all(|issue| !issue.file.is_empty() && rule_tells_the_finding(tool, issue));
-    group_issues(tool, issues).complete_if(reads_all && explained)
+    let shows_messages = SHOWS_MESSAGES.contains(&tool);
+    let explained = issues.iter().all(|issue| {
+        let tells_the_finding = if shows_messages {
+            !issue.message.trim().is_empty()
+        } else {
+            rule_tells_the_finding(tool, issue)
+        };
+        !issue.file.is_empty() && tells_the_finding
+    });
+    group_by_rule(tool, issues, shows_messages).complete_if(reads_all && explained)
 }
 
 /// Whether an issue is an error. For most linters a warning is no cause of a
@@ -325,10 +294,13 @@ pub(crate) fn has_error(issues: &[LintIssue]) -> bool {
         .any(|issue| issue.severity == LintSeverity::Error)
 }
 
-/// Group individual lint issues by rule into a `LintResult`.
-///
-/// Uses `BTreeMap` for deterministic ordering of rule groups.
+/// Group individual lint issues by rule into a `LintResult` without their messages.
 pub(crate) fn group_issues(tool: &str, issues: Vec<LintIssue>) -> LintResult {
+    group_by_rule(tool, issues, false)
+}
+
+/// Uses `BTreeMap` for deterministic ordering of rule groups.
+fn group_by_rule(tool: &str, issues: Vec<LintIssue>, shows_messages: bool) -> LintResult {
     let mut groups: BTreeMap<String, LintGroup> = BTreeMap::new();
     let mut errors = 0usize;
     let mut warnings = 0usize;
@@ -346,9 +318,13 @@ pub(crate) fn group_issues(tool: &str, issues: Vec<LintIssue>) -> LintResult {
                 count: 0,
                 severity: issue.severity,
                 locations: Vec::new(),
+                messages: Vec::new(),
             });
         group.count += 1;
         group.locations.push(location);
+        if shows_messages {
+            group.messages.push(issue.message.trim().to_string());
+        }
     }
     LintResult::new(
         tool.to_string(),
@@ -518,23 +494,6 @@ mod tests {
                 &["Parsing error:"],
             ),
             ("oxlint", &["eqeqeq"], &["eslint(eqeqeq)"]),
-            (
-                "golangci-lint",
-                &["errcheck", "unused", "ineffassign", "gofmt", "goimports"],
-                &[
-                    "typecheck",
-                    "govet",
-                    "staticcheck",
-                    "revive",
-                    "gosec",
-                    "new",
-                ],
-            ),
-            (
-                "mypy",
-                &["name-defined", "import-not-found", "return"],
-                &["misc", "syntax", "arg-type", "union-attr", "new-code"],
-            ),
             ("prettier", &["formatting"], &["other"]),
             ("rustfmt", &["formatting"], &["other"]),
             (
@@ -566,6 +525,35 @@ mod tests {
                     };
                     let result = group_report(tool, vec![issue], true);
                     assert_eq!(result.is_complete(), tells, "{tool}: {rule:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_tells_the_finding_of_a_linter_that_shows_messages() {
+        for tool in SHOWS_MESSAGES {
+            for (file, message, tells) in [
+                ("a", "m", true),
+                ("a", "m\n\n\tn\n", true),
+                ("a", "", false),
+                ("a", " \n", false),
+                ("", "m", false),
+            ] {
+                let issue = LintIssue {
+                    file: file.to_string(),
+                    line: 1,
+                    rule: UNKNOWN_RULE.to_string(),
+                    message: message.to_string(),
+                    severity: LintSeverity::Error,
+                };
+                let result = group_report(tool, vec![issue.clone()], true);
+                assert_eq!(result.is_complete(), tells, "{tool}: {file:?} {message:?}");
+                assert!(!group_report(tool, vec![issue], false).is_complete());
+                if tells {
+                    let shown = message.trim().replace('\n', "\n    ");
+                    let view = format!(" (unknown) (1 error):\n  a:1: {shown}");
+                    assert!(result.as_ref().ends_with(&view), "{}", result.as_ref());
                 }
             }
         }
@@ -640,10 +628,7 @@ mod tests {
             r#"[{"file":"a.swift","line":1,"rule_id":"force_cast","severity":"Error"}]"#;
         let oxlint =
             r#"[{"filePath":"a.ts","messages":[{"ruleId":"eqeqeq","severity":2,"line":1}]}]"#;
-        let mypy = r#"{"file":"a.py","line":1,"message":"m","code":"return","severity":"error"}"#;
-        // A type that `reveal_type` prints.
-        let mypy_with_note = r#"{"file":"a.py","line":2,"message":"Revealed type is \"int\"","code":null,"severity":"note"}
-{"file""#;
+        let mypy = r#"{"file":"a.py","line":1,"message":"m","hint":null,"code":"return","severity":"error"}"#;
         let prettier = "Checking formatting...\n[warn] a.ts\n\
                         [warn] Code style issues found in the above file. Run Prettier.\n";
         let cases: &[(Parse, &str, &str, &str)] = &[
@@ -697,6 +682,20 @@ mod tests {
             ),
             (golangci::parse_impl, golangci, "\"Line\":1", "\"Row\":1"),
             (
+                golangci::parse_impl,
+                golangci,
+                "\"Line\":1",
+                "\"Line\":1,\"Cause\":\"m\"",
+            ),
+            (
+                golangci::parse_impl,
+                golangci,
+                "\"Text\"",
+                "\"Cause\":\"m\",\"Text\"",
+            ),
+            (golangci::parse_impl, golangci, "\"m\"", "\"\""),
+            (golangci::parse_impl, golangci, "a.go", ""),
+            (
                 rubocop::parse_impl,
                 rubocop,
                 "\"offense_count\":1",
@@ -713,7 +712,18 @@ mod tests {
             (swiftlint::parse_impl, swiftlint, "Error", "Warning"),
             (oxlint::parse_impl, oxlint, "\"eqeqeq\"", "null"),
             (mypy::parse_impl, mypy, "{\"file\"", "Traceback:\n{\"file\""),
-            (mypy::parse_impl, mypy, "{\"file\"", mypy_with_note),
+            (
+                mypy::parse_impl,
+                mypy,
+                "\"message\"",
+                "\"cause\":\"m\",\"message\"",
+            ),
+            (mypy::parse_impl, mypy, "\"m\"", "\"\""),
+            (mypy::parse_impl, mypy, "a.py", ""),
+            (mypy::parse_impl, mypy, "null", "{\"cause\":\"m\"}"),
+            (mypy::parse_impl, mypy, "\"error\"", "\"fatal\""),
+            // A note alone does not tell why the run failed.
+            (mypy::parse_impl, mypy, "\"error\"", "\"note\""),
             (
                 prettier::parse_check_impl,
                 prettier,

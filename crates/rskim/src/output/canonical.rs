@@ -586,6 +586,10 @@ pub(crate) struct LintGroup {
     pub(crate) count: usize,
     pub(crate) severity: LintSeverity,
     pub(crate) locations: Vec<String>,
+    /// The message of the issue at each place, with the same index as `locations`.
+    /// Empty for a linter whose summary has no messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) messages: Vec<String>,
 }
 
 /// Complete lint result with summary and grouped issues
@@ -765,8 +769,11 @@ impl LintResult {
                 "\n {} ({} {}{suffix}):",
                 group.rule, group.count, group.severity
             );
-            for loc in &group.locations {
-                let _ = write!(output, "\n  {loc}");
+            for (index, location) in group.locations.iter().enumerate() {
+                let _ = write!(output, "\n  {location}");
+                if let Some(message) = group.messages.get(index) {
+                    let _ = write!(output, ": {}", message.replace('\n', "\n    "));
+                }
             }
         }
 
@@ -1984,6 +1991,7 @@ mod tests {
                     "src/api/users.ts:34".to_string(),
                     "src/utils/format.ts:8".to_string(),
                 ],
+                messages: vec![],
             },
             LintGroup {
                 rule: "@typescript-eslint/no-explicit-any".to_string(),
@@ -1993,6 +2001,7 @@ mod tests {
                     "src/types.ts:45".to_string(),
                     "src/api/client.ts:89".to_string(),
                 ],
+                messages: vec![],
             },
         ];
         let result = LintResult::new("eslint".to_string(), 2, 3, groups);
@@ -2011,9 +2020,11 @@ mod tests {
             count: 2,
             severity: LintSeverity::Error,
             locations: vec!["src/main.py:1".to_string(), "src/main.py:2".to_string()],
+            messages: vec![],
         }];
         let original = LintResult::new("ruff".to_string(), 2, 0, groups);
         let json = serde_json::to_string(&original).unwrap();
+        assert!(!json.contains("messages"), "{json}");
         let mut deserialized: LintResult = serde_json::from_str(&json).unwrap();
         deserialized.ensure_rendered();
         assert_eq!(format!("{original}"), format!("{deserialized}"));

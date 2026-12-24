@@ -1024,3 +1024,154 @@ fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
         assert_shows(argv, ("", stderr), (view, &notice));
     }
 }
+
+// ============================================================================
+// Failed runs of mypy and golangci-lint: the summary has each message
+// ============================================================================
+
+const HINT: &str = "SKIM_PASSTHROUGH=1 for full output.\n";
+
+/// mypy gives the notes of an error in `hint`, and a note about another place in an
+/// entry of its own.
+const MYPY_REPORT: &str = r#"{"file": "app/api.py", "line": 41, "column": 11, "end_line": 41, "end_column": 15, "message": "Argument 1 to \"load\" has incompatible type \"str\"; expected \"int\"", "hint": null, "code": "arg-type", "severity": "error"}
+{"file": "app/api.py", "line": 52, "column": 9, "end_line": 52, "end_column": 13, "message": "Argument 1 to \"total\" has incompatible type \"list[int]\"; expected \"list[float]\"", "hint": "\"list\" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance\nConsider using \"Sequence\" instead, which is covariant", "code": "arg-type", "severity": "error"}
+{"file": "app/api.py", "line": 60, "column": 4, "end_line": 60, "end_column": 20, "message": "Unexpected keyword argument \"limit\" for \"rows\"", "hint": null, "code": "call-arg", "severity": "error"}
+{"file": "app/db.py", "line": 9, "column": 0, "end_line": 12, "end_column": 8, "message": "\"rows\" defined here", "hint": null, "code": "call-arg", "severity": "note"}
+"#;
+const MYPY_PLAIN: &str = r#"app/api.py:41: error: Argument 1 to "load" has incompatible type "str"; expected "int"  [arg-type]
+app/api.py:52: error: Argument 1 to "total" has incompatible type "list[int]"; expected "list[float]"  [arg-type]
+app/api.py:52: note: "list" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance
+app/api.py:52: note: Consider using "Sequence" instead, which is covariant
+app/api.py:60: error: Unexpected keyword argument "limit" for "rows"  [call-arg]
+app/db.py:9: note: "rows" defined here
+Found 3 errors in 1 file (checked 2 source files)
+"#;
+const MYPY_VIEW: &str = r#"mypy 3 errors, 0 warnings
+ arg-type (2 errors):
+  app/api.py:41: Argument 1 to "load" has incompatible type "str"; expected "int"
+  app/api.py:52: Argument 1 to "total" has incompatible type "list[int]"; expected "list[float]"
+    note: "list" is invariant -- see https://mypy.readthedocs.io/en/stable/common_issues.html#variance
+    note: Consider using "Sequence" instead, which is covariant
+ call-arg (2 errors):
+  app/api.py:60: Unexpected keyword argument "limit" for "rows"
+  app/db.py:9: note: "rows" defined here
+"#;
+
+const GOLANGCI_REPORT: &str = r#"{"Issues":[{"FromLinter":"govet","Text":"printf: fmt.Printf format %d has arg name of wrong type string","Severity":"","SourceLines":["\tfmt.Printf(\"%d\\n\", name)"],"Pos":{"Filename":"cmd/main.go","Offset":310,"Line":42,"Column":2},"ExpectNoLint":false,"ExpectedNoLintLinter":""},{"FromLinter":"typecheck","Text":"cannot use s (variable of type *Store) as Reader value in argument to run: *Store does not implement Reader (wrong type for method Read)\n\t\thave Read()\n\t\twant Read(int)","Severity":"","SourceLines":["\trun(s)"],"Pos":{"Filename":"cmd/main.go","Offset":420,"Line":55,"Column":6},"ExpectNoLint":false,"ExpectedNoLintLinter":""}],"Report":{"Linters":[{"Name":"govet","Enabled":true}]}}
+"#;
+const GOLANGCI_PLAIN: &str = "cmd/main.go:42:2: printf: fmt.Printf format %d has arg name of wrong type string (govet)\n\
+\tfmt.Printf(\"%d\\n\", name)\n\
+\t^\n\
+cmd/main.go:55:6: cannot use s (variable of type *Store) as Reader value in argument to run: *Store does not implement Reader (wrong type for method Read)\n\
+\t\thave Read()\n\
+\t\twant Read(int) (typecheck)\n\
+\trun(s)\n\
+\t    ^\n";
+const GOLANGCI_VIEW: &str = "golangci-lint 0 errors, 2 warnings\n govet (1 warning):\n  \
+cmd/main.go:42: printf: fmt.Printf format %d has arg name of wrong type string\n \
+typecheck (1 warning):\n  \
+cmd/main.go:55: cannot use s (variable of type *Store) as Reader value in argument to run: *Store does not implement Reader (wrong type for method Read)\n    \
+\t\thave Read()\n    \
+\t\twant Read(int)\n";
+
+#[test]
+fn a_failed_run_of_mypy_or_golangci_lint_shows_each_message_with_its_place() {
+    let syntax = r#"{"file": "app/api.py", "line": 3, "column": 0, "message": "invalid syntax", "hint": null, "code": "syntax", "severity": "error"}
+"#;
+    let syntax_plain = "app/api.py:3: error: invalid syntax  [syntax]\n\
+                        Found 1 error in 1 file (errors prevented further checking)\n";
+    let syntax_view =
+        "mypy 1 errors, 0 warnings\n syntax (1 error):\n  app/api.py:3: invalid syntax\n";
+    for (argv, code, report, plain, view) in [
+        (["mypy", "app"], 1, MYPY_REPORT, MYPY_PLAIN, MYPY_VIEW),
+        // mypy stops at this error.
+        (["mypy", "app"], 2, syntax, syntax_plain, syntax_view),
+        (
+            ["golangci-lint", "run"],
+            1,
+            GOLANGCI_REPORT,
+            GOLANGCI_PLAIN,
+            GOLANGCI_VIEW,
+        ),
+    ] {
+        let tools = Tools::new();
+        let error = "a line of the tool\n";
+        tools.stub(argv[0], "json", (report, error), (plain, error), code);
+
+        let run = tools.skim(&argv);
+
+        assert_eq!(run.code, Some(code), "{argv:?}");
+        assert_eq!(run.stdout, view, "{argv:?}");
+        let hint = format!("[skim] compressed output (exit {code}). {HINT}{error}");
+        assert_eq!(run.stderr, hint, "{argv:?}");
+    }
+}
+
+/// A part of the report that skim does not know can hold the cause.
+#[test]
+fn a_failed_run_of_mypy_or_golangci_lint_with_an_unknown_part_shows_the_whole_report() {
+    let field = MYPY_REPORT.replacen("\"hint\": null", "\"hint\": null, \"related\": \"x\"", 1);
+    let line = format!("{MYPY_REPORT}app/models.py: a plugin did not load\n");
+    let no_message = MYPY_REPORT.replacen(
+        r#""Unexpected keyword argument \"limit\" for \"rows\"""#,
+        r#""""#,
+        1,
+    );
+    let linter_error = GOLANGCI_REPORT.replacen("\"Report\":{", "\"Report\":{\"Error\":\"x\",", 1);
+    let issue_field = GOLANGCI_REPORT.replacen("\"Severity\"", "\"Reason\":\"x\",\"Severity\"", 1);
+    let no_file = GOLANGCI_REPORT.replacen("cmd/main.go", "", 1);
+    for (argv, report) in [
+        (["mypy", "app"], field),
+        (["mypy", "app"], line),
+        (["mypy", "app"], no_message),
+        (["golangci-lint", "run"], linter_error),
+        (["golangci-lint", "run"], issue_field),
+        (["golangci-lint", "run"], no_file),
+    ] {
+        assert!(![MYPY_REPORT, GOLANGCI_REPORT].contains(&report.as_str()));
+        let tools = Tools::new();
+        tools.stub(argv[0], "json", (&report, ""), ("", ""), 1);
+
+        let run = tools.skim(&argv);
+
+        assert_eq!(run.code, Some(1), "{argv:?}");
+        assert_eq!(run.all(), report, "{argv:?}");
+    }
+}
+
+/// The fields of the JSON view keep their meaning, and `messages` is new.
+#[test]
+fn the_json_view_has_the_messages_next_to_the_places() {
+    for (argv, report, group) in [
+        (
+            ["mypy", "app", "--json"],
+            MYPY_REPORT,
+            serde_json::json!({
+                "rule": "call-arg", "count": 2, "severity": "Error",
+                "locations": ["app/api.py:60", "app/db.py:9"],
+                "messages": [
+                    "Unexpected keyword argument \"limit\" for \"rows\"",
+                    "note: \"rows\" defined here",
+                ],
+            }),
+        ),
+        (
+            ["golangci-lint", "run", "--json"],
+            GOLANGCI_REPORT,
+            serde_json::json!({
+                "rule": "govet", "count": 1, "severity": "Warning",
+                "locations": ["cmd/main.go:42"],
+                "messages": ["printf: fmt.Printf format %d has arg name of wrong type string"],
+            }),
+        ),
+    ] {
+        let tools = Tools::new();
+        tools.stub(argv[0], "json", (report, ""), ("", ""), 1);
+
+        let run = tools.skim(&argv);
+
+        let view: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+        let groups = view["groups"].as_array().unwrap();
+        assert!(groups.contains(&group), "{}", run.stdout);
+    }
+}

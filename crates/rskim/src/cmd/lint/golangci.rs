@@ -104,6 +104,31 @@ pub(crate) fn parse_impl(output: &CommandOutput) -> ParseResult<LintResult> {
 // Tier 1: JSON parsing
 // ============================================================================
 
+/// The fields of an issue in golangci-lint 1.55 to 2 (`Issue` in
+/// `pkg/result/issue.go`). The finding is `Text`. The other fields tell the place, its
+/// source lines, how to change them, or a setting of golangci-lint.
+const ISSUE_FIELDS: &[&str] = &[
+    "FromLinter",
+    "Text",
+    "Severity",
+    "SourceLines",
+    "Replacement",
+    "SuggestedFixes",
+    "Pos",
+    "LineRange",
+    "HunkPos",
+    "ExpectNoLint",
+    "ExpectedNoLintLinter",
+];
+
+/// Whether an issue has no other field than the ones that golangci-lint gives it.
+fn is_known_issue(issue: &serde_json::Value) -> bool {
+    knows_fields(issue, ISSUE_FIELDS)
+        && issue
+            .get("Pos")
+            .is_some_and(|pos| knows_fields(pos, &["Filename", "Offset", "Line", "Column"]))
+}
+
 /// Parse golangci-lint JSON output format.
 ///
 /// golangci-lint `--out-format json` produces:
@@ -158,14 +183,16 @@ fn try_parse_json(stdout: &str) -> Option<LintResult> {
         });
     }
 
-    // Each issue fails the run, whatever its severity. `Report` has a field
-    // `Error` when a linter did not run.
+    // Each issue fails the run, whatever its severity. `Report` has a field `Error`
+    // when a linter did not run. golangci-lint writes each entry of `Warnings` to
+    // stderr too, and the stderr of a failed run always shows.
     let report_is_known = obj
         .get("Report")
         .is_none_or(|report| report.is_null() || knows_fields(report, &["Linters", "Warnings"]));
     let reads_all = knows_fields(&value, &["Issues", "Report"])
         && report_is_known
-        && issues.len() == issues_arr.len();
+        && issues.len() == issues_arr.len()
+        && issues_arr.iter().all(is_known_issue);
     Some(group_report("golangci-lint", issues, reads_all))
 }
 
