@@ -108,3 +108,31 @@ fn piped_go_output_with_a_failed_package_is_a_failure() {
             );
     }
 }
+
+/// go gives all arguments after `-args`, `--args` or `--` to the test binary, so
+/// skim puts its `-json` flag before them.
+#[test]
+fn arguments_of_the_test_binary_get_no_flag_of_skim() {
+    if StdCommand::new("go").arg("version").output().is_err() {
+        eprintln!("Skipping: Go not installed");
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("go.mod"), "module ex.com/a\n\ngo 1.21\n").unwrap();
+    std::fs::write(
+        dir.path().join("a_test.go"),
+        "package a\n\nimport (\n\t\"flag\"\n\t\"testing\"\n)\n\nvar n = flag.Int(\"n\", 0, \"\")\n\n\
+         func TestN(t *testing.T) {\n\tif *n != 1 {\n\t\tt.Fatal(*n)\n\t}\n}\n",
+    )
+    .unwrap();
+    for args in [&["-args", "-n=1"][..], &["--args", "-n=1"]] {
+        common::skim()
+            .current_dir(dir.path())
+            .args(["go", "test"])
+            .args(args)
+            .timeout(std::time::Duration::from_secs(120))
+            .assert()
+            .code(0)
+            .stdout(predicate::str::starts_with("ok  \tex.com/a\t"));
+    }
+}

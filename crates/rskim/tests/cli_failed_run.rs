@@ -490,9 +490,9 @@ fn faults_next_to_a_failing_report(dir: &Path, row: &Row) -> Vec<String> {
     faults_of(dir, row, &cells)
 }
 
-/// Exit code 0 stays, whatever the text says. The same runs prove that the
-/// parser knows the reports of the row: skim gives its summary. A row without
-/// this proof can not find a fault.
+/// Exit code 0 stays, whatever the text says. This also proves that the parser
+/// knows the reports of the row: skim gives its summary. A row without this proof
+/// can not find a fault.
 fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
     let good = row.good.read();
     let mut faults = Vec::new();
@@ -503,9 +503,10 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
         shown
     };
     let passed = pass("good report", &good);
-    let counted = row
-        .failing
-        .map(|(report, _)| pass("failing report", &report.read()));
+    let failing = row.failing.map(|(report, _)| report.read());
+    if let Some(report) = &failing {
+        pass("failing report", report);
+    }
 
     let known = if passed.code != Some(0) {
         // This is a fault already, and it changes the text too.
@@ -515,11 +516,14 @@ fn faults_of_a_run_that_passes(dir: &Path, row: &Row) -> Vec<String> {
     } else if passed.matches(&SUCCESS) {
         true
     } else {
-        // The report is too short for a summary. The report with failures or the
-        // JSON view shows one.
+        // The report is too short for a summary. The JSON view or the report of a
+        // failed run shows one.
         let json_view = || run(dir, row, &Cell::new("", Some(0), &good, "").json());
+        let failed_view = |report: &String| {
+            run(dir, row, &Cell::new("", Some(row.code), report, "")).matches(&FAILURE)
+        };
         good.trim().len() <= SHORT_REPORT
-            && (counted.is_some_and(|shown| shown.matches(&FAILURE))
+            && (failing.as_ref().is_some_and(failed_view)
                 || row.json == JsonFlag::View && json_view().matches(&SUCCESS))
     };
     if !known {
@@ -975,4 +979,157 @@ fn a_failed_npm_script_shows_the_text_of_its_tool() {
     assert_eq!(output.status.code(), Some(1));
     assert!(shown.contains(cause), "{shown}");
     assert!(!shown.contains("OK 0 issues"), "{shown}");
+}
+
+/// The report and the exit code do not agree, so the reader gets the text of the
+/// tool, with no hint and no failure context.
+#[test]
+fn a_run_that_passes_never_gets_a_summary_of_a_failure() {
+    use Text::{File, Inline};
+    let cases: &[(&[&str], Text, &str)] = &[
+        (&["cargo", "test"], File("test/cargo_fail.json"), "test_b"),
+        (
+            &["go", "test", "./..."],
+            File("test/go_test_fail.json"),
+            "div_test.go:10: expected 0, got 1",
+        ),
+        (
+            &["go", "test", "-v", "./..."],
+            Inline(
+                "=== RUN   TestLog\n--- FAIL: TestInner (0.00s)\n--- PASS: TestLog (0.00s)\nPASS\nok  \ta\t0.1s\n",
+            ),
+            "--- FAIL: TestInner",
+        ),
+        (
+            &["pytest"],
+            File("test/pytest_fail.txt"),
+            "2 passed, 1 failed in 0.15s",
+        ),
+        (
+            &["vitest", "run"],
+            File("test/vitest_fail.json"),
+            "numFailedTests",
+        ),
+        (
+            &["playwright", "test"],
+            File("test/playwright_fail.json"),
+            "\"unexpected\":1",
+        ),
+        (
+            &["cypress", "run"],
+            File("test/cypress_fail.json"),
+            "\"stats\"",
+        ),
+        (
+            &["dotnet", "test"],
+            File("test/dotnet_fail.txt"),
+            "Failed!  - ",
+        ),
+        (
+            &["swift", "test"],
+            File("test/swift_fail.txt"),
+            "Test Suite 'All tests' failed",
+        ),
+        (&["make"], File("build/make_errors.txt"), "'foo' undeclared"),
+        (
+            &["tsc"],
+            Inline(
+                "src/a.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'.\n  Types are incompatible.\n",
+            ),
+            "Types are incompatible.",
+        ),
+    ];
+    for (argv, report, part) in cases {
+        let (code, stdout, stderr) = run_fake(argv, &report.read(), "", "exit 0");
+        let start: String = stdout.chars().take(300).collect();
+        assert_eq!(code, Some(0), "{argv:?}: {start}");
+        assert!(stdout.contains(part), "{argv:?}: {start}");
+        assert!(!FAILURE.is_match(&stdout), "{argv:?}: {start}");
+        assert!(!stdout.contains("failure context"), "{argv:?}: {start}");
+        assert!(!stderr.contains("compressed output"), "{argv:?}: {stderr}");
+    }
+}
+
+/// `swift test --parallel` prints no totals for the XCTest tests that pass, so
+/// the totals of Swift Testing are not the whole result.
+#[test]
+fn a_parallel_swift_run_shows_its_own_text() {
+    for (report, code) in [
+        ("test/swift_parallel_pass.txt", 0),
+        ("test/swift_parallel_fail.txt", 1),
+    ] {
+        let report = Text::File(report).read();
+        let argv = &["swift", "test", "--parallel"];
+        let (shown, stdout, _) = run_fake(argv, &report, "", &format!("exit {code}"));
+        assert_eq!(shown, Some(code));
+        assert_eq!(stdout.trim_end(), report.trim_end());
+    }
+}
+
+/// An XCTest class stops the process, and then a test of Swift Testing fails.
+#[test]
+fn a_swift_crash_next_to_a_failed_test_shows() {
+    let report = Text::File("test/swift_crash_fail.txt").read();
+    // Many tests, so that the crash is not near the end of the output.
+    let passed: String = (0..150)
+        .map(|n| format!("✔ Test t{n}() passed after 0.001 seconds.\n"))
+        .collect();
+    let report = report
+        .replace(
+            "✔ Test good() passed",
+            &format!("{passed}✔ Test good() passed"),
+        )
+        .replace("Test run with 2 tests", "Test run with 152 tests");
+    let (code, stdout, _) = run_fake(&["swift", "test"], &report, "", "exit 1");
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("Fatal error: boom"), "no crash line");
+    assert!(!FAILURE.is_match(&stdout), "a summary without the crash");
+}
+
+/// Both streams go to one pipe, so their order shows. A harness can cut the end
+/// of a large output, so the notice comes first.
+#[test]
+fn the_notice_about_a_signal_comes_once_and_before_the_output() {
+    let notice = "killed by signal; output may be partial";
+    let remedy = "SKIM_PASSTHROUGH=1 for full output";
+    // The remedy is named only if it works: not for a build tool, and not if the
+    // reader used it already.
+    let cases: &[(&[&str], &str, bool)] = &[
+        (&["go", "test", "./..."], "", true),
+        (&["pytest"], "", true),
+        (&["vitest", "run"], "", true),
+        (&["cargo", "test"], "", true),
+        (&["make"], "", false),
+        (&["eslint", "."], "", true),
+        (&["vitest", "run"], "SKIM_PASSTHROUGH=1", false),
+        (&["pytest"], "SKIM_PASSTHROUGH=1", false),
+        (&["eslint", "."], "SKIM_PASSTHROUGH=1", false),
+    ];
+    for (argv, passthrough, has_remedy) in cases {
+        let dir = TempDir::new().unwrap();
+        common::write_stub_script(
+            dir.path(),
+            argv[0],
+            "#!/bin/sh\necho some text\nkill -9 $$\n",
+        );
+        let script = format!(
+            "#!/bin/sh\nexec env {passthrough} '{}' {} 2>&1\n",
+            common::skim_bin().display(),
+            argv.join(" "),
+        );
+        common::write_stub_script(dir.path(), "both-streams", &script);
+        let mut cmd = common::skim_sandboxed_std(dir.path(), &dir.path().join("both-streams"));
+        cmd.env("PATH", common::stub_path(dir.path()))
+            .env("SKIM_DISABLE_ANALYTICS", "1");
+        let output = common::run_bounded(cmd);
+        let shown = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{argv:?}: {shown}");
+        assert_eq!(shown.matches(notice).count(), 1, "{argv:?}: {shown}");
+        assert_eq!(shown.contains(remedy), *has_remedy, "{argv:?}: {shown}");
+        // `SKIM_PASSTHROUGH=1` streams the text of a linter, so skim knows the
+        // end of the tool only after the text.
+        let streamed = argv[0] == "eslint" && !passthrough.is_empty();
+        let first = shown.find(notice) < shown.find("some text");
+        assert_eq!(first, !streamed, "{argv:?}: {shown}");
+    }
 }
