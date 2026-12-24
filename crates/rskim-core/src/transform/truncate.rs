@@ -590,7 +590,7 @@ pub fn simple_line_truncate(
     //
     // Bound: the loop decreases `content_lines` by at least 1 each iteration
     // (guarded by `open < content_lines`), so it runs at most `lines.len()`
-    // times — which satisfies CLAUDE.md's "every loop has an explicit bound".
+    // times — which satisfies the rule "every loop has an explicit bound".
     //
     // `content_lines == 0` (only reachable via `max_lines == 0`) has no last
     // retained line to ask about, so the loop body is skipped entirely.

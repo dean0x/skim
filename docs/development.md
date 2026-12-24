@@ -203,7 +203,29 @@ hyperfine 'cat file.ts' 'bat file.ts' 'skim file.ts'
 
 ## Adding New Languages
 
-**Time estimate:** ~30 minutes per language
+**Time estimate:** ~60 minutes per language. The check of the grammar node names takes about half of it.
+
+To see each place that has a table per language, run `git grep -l 'Language::Swift' -- crates`.
+
+**The compiler finds an omission in these tables.** Each is an exhaustive `match` with no wildcard arm. Do not add a `_ =>` arm:
+
+| Function | File | Content |
+|---|---|---|
+| `to_tree_sitter()` | `crates/rskim-core/src/types.rs` | The grammar of the language |
+| `literal_syntax()` | `crates/rskim-core/src/transform/literal_scan.rs` | The delimiters of strings and comments |
+| `literal_fragment_kinds()` | `crates/rskim-core/src/transform/literals.rs` | The node kinds of the text inside a literal |
+| `get_comment_prefix()` | `crates/rskim-core/src/transform/utils.rs` | The prefix of a one-line comment |
+
+**Check each node kind name against `node-types.json` of the grammar, at the version in `Cargo.toml`.** The compiler does not find a wrong name: skim then leaves out content with no error.
+
+Also read `crates/rskim-core/src/parser/grammar_limits.rs`. The scanner of a grammar can stop the whole process on deep input, so such a grammar needs a limit there.
+
+**A data format** (as JSON, YAML and TOML) has no tree-sitter grammar:
+
+1. Return `None` from `to_tree_sitter()` and from the node type functions, and add the language to `is_serde_based()`.
+2. Write a transform module in `crates/rskim-core/src/transform/` with a maximum depth and a maximum number of keys.
+3. Add its route in `Language::transform_source()`.
+4. Add the language to `LanguageArg` in `crates/rskim/src/main.rs`.
 
 ### Step-by-Step Guide
 
@@ -648,66 +670,14 @@ git push origin feature/my-new-feature
 
 ## Release Process
 
-**For maintainers only.**
+**For maintainers only.** The full steps are in [`.release/RELEASE-FLOW.md`](../.release/RELEASE-FLOW.md).
 
-### 1. Update Version
-
-Update version in `Cargo.toml`:
-
-```toml
-[package]
-name = "rskim"
-version = "0.6.0"  # ← Bump version
-```
-
-### 2. Update CHANGELOG.md
-
-Add release notes:
-
-```markdown
-## [0.6.0] - 2024-01-15
-
-### Added
-- New feature X
-- New language Y support
-
-### Fixed
-- Bug Z
-
-### Changed
-- Improved performance by 20%
-```
-
-### 3. Commit and Tag
-
-```bash
-git add Cargo.toml CHANGELOG.md
-git commit -m "Release v0.6.0"
-git tag v0.6.0
-git push origin main --tags
-```
-
-### 4. Automated Release (cargo-dist)
-
-GitHub Actions automatically:
-- Builds for all platforms (Linux, macOS, Windows)
-- Creates GitHub release with binaries
-- Publishes to crates.io
-- Publishes to npm
-
-### 5. Verify Release
-
-```bash
-# Check crates.io
-cargo search rskim
-
-# Check npm
-npm info rskim
-
-# Test installation
-cargo install rskim
-npm install -g rskim
-```
+1. Create the branch `release/vX.Y.Z`.
+2. Run `./scripts/release-prep.sh X.Y.Z`. It does the checks and sets the version in each crate and in the README. It stops before any edit if one version is different.
+3. Write the entry in `CHANGELOG.md`.
+4. Open a pull request and merge it.
+5. Push the tag `vX.Y.Z`. The tag starts `.github/workflows/release.yml`, which publishes to GitHub, crates.io, npm and Homebrew.
+6. Check each channel, Homebrew included.
 
 ## Getting Help
 

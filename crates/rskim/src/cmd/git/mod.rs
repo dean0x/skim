@@ -416,8 +416,8 @@ fn json_envelope_would_misreport(subcmd: &str, args: &[String]) -> bool {
 ///
 /// # The set, and why it is narrower than `dispatch::strip_skim_flags`
 ///
-/// Exactly the two flags `CLAUDE.md` documents as "additionally stripped for
-/// `git` only": a bare `--json` and `--mode` / `--mode=<val>`.  Those are the
+/// Exactly the two flags that `dispatch::strip_skim_flags` strips only for
+/// `git`: a bare `--json` and `--mode` / `--mode=<val>`.  Those are the
 /// two that git handlers extract for themselves (`extract_output_format`,
 /// `extract_diff_mode`), which is what makes them provably skim-only on this
 /// tool.

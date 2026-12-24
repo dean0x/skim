@@ -1626,8 +1626,8 @@ fn no_contract_flag_with_json_yields_a_false_log_envelope() {
         // every non-zero child status to 1 and cannot forward git's `128`
         // ("unrecognized argument") or `129` ("unknown option").  That is
         // pre-existing, uniform across the armed and disarmed paths, and
-        // orthogonal to this gate — CLAUDE.md's exit-code section scopes
-        // child-code forwarding to the *wrapped build tools*, which the git
+        // orthogonal to this gate — skim promises exact
+        // child-code forwarding only for the *wrapped build tools*, which the git
         // family is not.  Asserting equality here would pin a contract skim
         // does not offer; asserting failure pins the one it does.
         if !raw.status.success() {

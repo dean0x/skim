@@ -68,7 +68,7 @@ Automated by `release-prep.sh`:
 1. Create branch: `git checkout -b release/v{version} main`
 2. Run `./scripts/release-prep.sh {version}` (pre-flight + version bumps + doc sync)
 3. Write CHANGELOG entry manually
-4. Update CLAUDE.md subcommand descriptions if changed
+4. Update the knowledge file table in CLAUDE.md if this release adds an area
 5. Commit: `release: v{version} — {summary}`
 6. Push branch, open PR to main
 
