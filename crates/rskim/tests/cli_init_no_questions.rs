@@ -458,7 +458,10 @@ fn uninstall_asks_one_question_for_the_whole_run() {
         let (list, _) = stdout.split_once("Proceed?").expect("question");
         assert!(list.contains(name), "{name}: {list}");
     }
-    assert!(setup.files() == before, "a refused uninstall changed a file");
+    assert!(
+        setup.files() == before,
+        "a refused uninstall changed a file"
+    );
 
     let stdout = setup.answer(&["--uninstall"], "y\n");
     assert_eq!(stdout.matches("Proceed?").count(), 1, "{stdout}");
