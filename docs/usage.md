@@ -15,6 +15,7 @@ It can still wrap `git status`, `eslint .` or `black --check src/`.
 Your own ask and deny rules in Claude Code also hold for commands that skim changes.
 When a rule matches the typed command, the hook leaves the command as typed.
 If skim cannot read a settings file with rules, it also leaves the command as typed.
+In that case, Claude Code asks you before each `curl`, `env` or `printenv` command. To end this, repair the settings file.
 Rules from command line flags or a server are not visible to skim.
 
 Use an explicit `skim <tool>` command to request its output view.
