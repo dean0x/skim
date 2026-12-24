@@ -814,6 +814,8 @@ impl PkgResult {
 }
 
 impl ReportsFailure for LintResult {
+    /// Whether there is a finding. For most linters warnings alone do not fail a
+    /// run; their parsers say so with [`ReportsFailure::is_complete`].
     fn reports_failure(&self) -> bool {
         self.errors > 0 || self.warnings > 0 || !self.groups.is_empty()
     }

@@ -1241,6 +1241,44 @@ fn a_failed_run_with_a_known_report_keeps_its_summary() {
     );
 }
 
+/// The stderr of a failed tool shows one time, on stderr, also if the answer is
+/// the text of the tool.
+#[test]
+fn the_stderr_of_a_failed_run_shows_once_next_to_each_form_of_answer() {
+    use Text::{File, Inline};
+    let audit = File("pkg/npm_audit.json");
+    let cases: &[(&[&str], Text)] = &[
+        // The parser does not know why the run failed.
+        (&["pytest"], File("test/pytest_pass.txt")),
+        (&["go", "test", "./..."], File("test/go_test_pass.json")),
+        (&["make", "all"], File("build/make_errors.txt")),
+        (&["eslint", "."], File("lint/eslint_pass.json")),
+        (&["npm", "install"], File("pkg/npm_install.json")),
+        // The text of the tool is shorter than a summary.
+        (
+            &["pytest"],
+            Inline("FAILED a.py::t - x\n1 failed in 0.1s\n"),
+        ),
+        (&["tsc"], Inline("a.ts(1,1): error TS1: x\n")),
+        (&["make", "all"], Inline("")),
+        // The reader asked for JSON.
+        (&["eslint", ".", "--json"], File("lint/eslint_fail.json")),
+        (&["npm", "audit", "--json"], audit),
+    ];
+    let mut faults = Vec::new();
+    for (argv, report) in cases {
+        let (code, stdout, stderr) = run_fake(argv, &report.read(), WARNING, "exit 1");
+        let counts = (
+            stdout.matches(WARNING.trim()).count(),
+            stderr.matches(WARNING.trim()).count(),
+        );
+        if code != Some(1) || counts != (0, 1) {
+            faults.push(format!("{argv:?}: exit code {code:?}, counts {counts:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 /// The report and the exit code do not agree, so the reader gets the text of the
 /// tool, with no hint and no failure context.
 #[test]

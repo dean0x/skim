@@ -630,6 +630,7 @@ pub(crate) struct ParsedCommandConfig<'a, S = StdinRead> {
     /// When `true`, forward child stderr verbatim to skim's stderr on the
     /// compressed path. Set for tools whose parsers only consume stdout, so
     /// warnings/diagnostics on stderr are never silently dropped. (#317)
+    /// The stderr of a failed child is forwarded for every tool.
     pub forward_stderr: bool,
     /// When `true`, skip the net-savings guard for this command (#317 / Cluster C).
     ///
