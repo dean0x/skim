@@ -263,7 +263,7 @@ Adding any entry changes the golden hash, so the next `check` says "bless requir
 
 Three golden tables and two concept fields freeze the answers a plain-word search must give (#540). Each frozen set
 comes from `git grep -nw` at the pin plus a hand read of every line, never from skim's output. Each corpus holds 3
-`[[refs]]` entries, 1 `[[clash]]` entry for a name with two definitions, 2 concept entries with `first`, and
+`[[refs]]` entries, 1 `[[clash]]` entry for a name with two definitions, 2 or more concept entries with `first`, and
 17 `[[stakes]]` entries (the same subjects in each corpus). Zod holds a second clash entry, `zod-D02`, with three definitions.
 
 Each corpus also holds `[[lookup]]` entries `U01` to `U10`. Zod also holds `zod-U11`. For each name, read the full

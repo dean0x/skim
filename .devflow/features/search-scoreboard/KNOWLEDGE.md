@@ -128,7 +128,7 @@ Freeze whole-word site sets with `git grep -nw` at the pin and a hand read of ea
 the sets against the oracle, so a missing or an extra site cannot move the target. The oracle reads `-w` as `rg -w`
 does; `git grep -w` takes each byte from 0x80 up as a non-word character, so a site that git froze next to a mark or a
 connector character fails integrity and is settled by hand. Each corpus holds 3+ `[[refs]]`
-(ids `<corpus>-R<nn>`), at least one `[[clash]]` (`-D<nn>`), 2 concept entries with `first`, and 17 `[[stakes]]` (`-Q01` a zero-hit query with `exit = 1`; `-Q02` a match with `exit = 0`; `-Q03` the
+(ids `<corpus>-R<nn>`), at least one `[[clash]]` (`-D<nn>`), 2 or more concept entries with `first`, and 17 `[[stakes]]` (`-Q01` a zero-hit query with `exit = 1`; `-Q02` a match with `exit = 0`; `-Q03` the
 conflicting flags `-F -E` with `exit = 2`; `-Q04`..`-Q17` flag cases that expect `files`, `lines` or `counts`, built
 from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of stakes ids is the same on every corpus.
 Zod's `zod-D02` freezes three definitions for a block-local name and grades the call marks. `zod-U11` freezes the exact source range of a function variable inside a block. The role oracle and the TypeScript rival rule test the direct function value without an engine dependency.

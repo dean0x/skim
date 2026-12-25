@@ -320,7 +320,7 @@ These rules are for the links only. The best declaration has its own scorer, `La
 it reads the complete declaration list and counts the distinct query words (case ignored) in each name.
 Below two words, a name does not count. Most words win, then the earliest name line, then the byte column.
 It leaves out fields, enum variants, modules and namespaces, but it takes types and top-level constants.
-A kind that the shared declaration rule does not list, for example a Python variable, gives no best declaration.
+A kind that the shared declaration rule does not list gives no best declaration: C and C++ functions, Python variables and Go type aliases.
 
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.

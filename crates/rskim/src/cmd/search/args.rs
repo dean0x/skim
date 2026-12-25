@@ -754,7 +754,8 @@ The PATTERN is a literal. It gives one of two views.
                        The name test ignores case and matches whole tokens.
                        Each file shows its best such definition first. If no listed line
                        shows the name, a pointer does: def PATH:FIRST-LAST: NAME
-                       Fields, enum variants and modules do not count.
+                       Fields, enum variants, modules, C and C++ functions, Python variables
+                       and Go type aliases do not count.
                        The called-definitions block lists, by name, callable definitions
                        that listed source files call when the name holds a query word.
                        It uses only files already parsed and skips definitions in listed files.
