@@ -462,7 +462,7 @@ skim/
 
 ### Separation of Concerns
 
-**rskim-core:**
+**rskim-core:** a library for programs ([crate](https://crates.io/crates/rskim-core), [documentation](https://docs.rs/rskim-core))
 - Pure transformation logic
 - No file I/O
 - No caching

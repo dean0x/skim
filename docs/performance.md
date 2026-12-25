@@ -118,7 +118,7 @@ Each run gave one question to a Claude Sonnet agent with one search tool and a f
 | Serena | 2.1.0 | 14 to 17 November | 33 of 42 | 5,522 |
 | Semble | 0.7.3 | 14 to 17 November | 14 of 42 | 19,915 |
 
-ripgrep ran the same 14 tasks on an earlier day, next to an earlier build of skim. That build had 40 of 42 right answers and 3,049 tokens. The tokens are the size of the last model turn above the fixed prompt, so they are a lower bound of the real cost.
+ripgrep ran the same 14 tasks on an earlier day, next to the same build of skim. On that day, skim had 40 of 42 right answers and 3,049 tokens. The tokens are the size of the last model turn above the fixed prompt, so they are a lower bound of the real cost.
 
 [Search](search.md#agent-trial) has the medians for each class of task.
 

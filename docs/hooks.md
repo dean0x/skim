@@ -10,6 +10,9 @@
 | `skim doctor` | Check the installation |
 | `skim init --uninstall` | Remove skim from the agents |
 
+An older Homebrew has no `brew trust` command. There, install skim with `brew install dean0x/tap/skim` only.
+Use `npx rskim` to try skim. For regular use, install it, because `npx` adds about 100 to 500 ms to each call.
+
 ## Command rewriting
 - Only the Claude Code hook changes commands. Cursor, Copilot, Gemini and Crush run commands as typed. For these agents, opt in to PATH wrappers with `skim init --wrappers`.
 - `skim doctor` reports old Cursor and Copilot hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.

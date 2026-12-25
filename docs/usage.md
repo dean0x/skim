@@ -173,9 +173,11 @@ See [Transformation Modes](./modes.md) for detailed information.
 
 Override language detection (recommended for stdin; skim also checks a shebang)
 
-**Values:** `typescript`, `javascript`, `python`, `rust`, `go`, `java`, `c`, `cpp`, `csharp`, `ruby`, `sql`, `kotlin`, `swift`, `markdown`, `json`, `yaml`, `toml`
+**Values:** `typescript`, `javascript`, `python`, `rust`, `go`, `java`, `c`, `cpp`, `csharp`, `ruby`, `sql`, `kotlin`, `swift`, `bash`, `markdown`, `json`, `yaml`, `toml`
 
 **Auto-detection:** Language is automatically detected from file extensions by default
+
+**File name for stdin:** `skim - --filename=main.rs < main.rs` detects the language from the name.
 
 **Use when:**
 - Stdin without a shebang

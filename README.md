@@ -29,7 +29,7 @@ The package is `rskim`, the command is `skim`. For Claude Code, Codex, Cursor, G
 | Serena | 33 of 42 | 5,522 |
 | Semble | 14 of 42 | 19,915 |
 
-Other tools cost you twice: more tokens, and fewer right answers. ast-grep took 2 times the tokens of plain ripgrep. Semble took 3.7 times.
+ast-grep, Serena and Semble cost you twice: more tokens, and fewer right answers. ast-grep took 2 times the tokens of plain ripgrep. Semble took 3.7 times.
 
 Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs each, every answer scored against a fixed answer key. [Method and versions](https://github.com/dean0x/skim/blob/main/docs/performance.md)
 
@@ -38,7 +38,7 @@ Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs 
 | Your agent runs | It reads |
 |---|---|
 | `skim cargo test` | Failures and counts, not a wall of green |
-| `skim git log -5` | 5 commits of this repo: 3,707 tokens become **164** |
+| `skim git log -5 v3.13.0` | 5 commits of this repo: 3,707 tokens become **164** |
 
 Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
 
@@ -97,7 +97,7 @@ src/hono-base.ts:239,390
 ...
 ```
 
-The definition first, then every call. **196 tokens, where `rg -n` returns 3,722.** Ready the second you install it, and every answer matches the code you have right now.
+The definition first, then every call. **196 tokens, where `rg -n compose .` returns 3,722.** Ready the second you install it, and every answer matches the code you have right now.
 
 ## Know what breaks before you touch it
 
@@ -126,7 +126,7 @@ One command, no questions. `skim init` finds your agents and teaches them to rea
 
 ## Go deeper
 
-[Usage](https://github.com/dean0x/skim/blob/main/docs/usage.md) · [Modes](https://github.com/dean0x/skim/blob/main/docs/modes.md) · [Search](https://github.com/dean0x/skim/blob/main/docs/search.md) · [Hooks and agent setup](https://github.com/dean0x/skim/blob/main/docs/hooks.md) · [Performance](https://github.com/dean0x/skim/blob/main/docs/performance.md) · [Your token savings](https://github.com/dean0x/skim/blob/main/docs/analytics.md) · [Security](https://github.com/dean0x/skim/blob/main/docs/security.md) · [Contributing](https://github.com/dean0x/skim/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/dean0x/skim/blob/main/CHANGELOG.md)
+[Website](https://dean0x.github.io/x/skim/) · [Usage](https://github.com/dean0x/skim/blob/main/docs/usage.md) · [Modes](https://github.com/dean0x/skim/blob/main/docs/modes.md) · [Search](https://github.com/dean0x/skim/blob/main/docs/search.md) · [Hooks and agent setup](https://github.com/dean0x/skim/blob/main/docs/hooks.md) · [Performance](https://github.com/dean0x/skim/blob/main/docs/performance.md) · [Your token savings](https://github.com/dean0x/skim/blob/main/docs/analytics.md) · [Security](https://github.com/dean0x/skim/blob/main/docs/security.md) · [Contributing](https://github.com/dean0x/skim/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/dean0x/skim/blob/main/CHANGELOG.md)
 
 Built by [Dean Sharon](https://github.com/dean0x) on [tree-sitter](https://tree-sitter.github.io/). Works great with [Devflow](https://github.com/dean0x/devflow), the meta harness for Claude Code.
 

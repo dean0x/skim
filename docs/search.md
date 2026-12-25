@@ -50,13 +50,13 @@ Text output uses LF line ends and escapes control characters and bidirectional t
 
 ## Agent trial
 
-This trial compares `skim search` with three code search tools for agents. Each run gives one question to an LLM sub-agent (Claude Sonnet), with one search tool and a file read tool. Each task ran 3 times for each tool: 4 lookup tasks, 8 multi-site tasks, 2 same-name tasks and 2 pattern tasks, on one Rust repository and two TypeScript repositories. A scorer compares each answer with a fixed answer key, and the pattern class is for information only. The trial ran from 2026-11-14 to 2026-11-17. The re-check ran only the skim arm again, on the lookup and same-name classes, with the search changes of this release, on 2026-11-18, with the same prompts, repository versions and scorer.
+This trial compares `skim search` with three code search tools for agents. Each run gives one question to an LLM sub-agent (Claude Sonnet), with one search tool and a file read tool. Each task ran 3 times for each tool: 4 lookup tasks, 8 multi-site tasks, 2 same-name tasks and 2 pattern tasks, on one Rust repository and two TypeScript repositories. A scorer compares each answer with a fixed answer key, and the pattern class is for information only. The trial ran from 2026-11-14 to 2026-11-17. The re-check ran only the skim arm again, on the lookup and same-name classes, with the search changes of 3.1.0, on 2026-11-18, with the same prompts, repository versions and scorer.
 
 Median calls counts the search calls in the wrapper log of each run; file reads are not in that log. Median tokens is the size of the last model turn above the fixed prompt, so it is a lower bound of the real cost. The prompt showed the subcommand word, so some skim calls typed it twice; each such call exits 2 and the agent calls again. These calls are in the skim counts: lookup 14 of 35 calls (trial) and 7 of 23 (re-check), same name 4 of 11 (trial) and 4 of 10 (re-check). Without them, the skim median calls is 1.0 in lookup and in same name, in both runs.
 
 | Class | Run | Tool (version) | Right | Median calls | Median tokens (lower bound) |
 |---|---|---|---:|---:|---:|
-| Lookup | re-check | skim (this release) | 10/12 | 2.0 | 3,768 |
+| Lookup | re-check | skim 3.1.0 | 10/12 | 2.0 | 3,768 |
 | Lookup | trial | skim 3.0.0 pre-release | 9/12 | 2.0 | 3,548 |
 | Lookup | trial | ast-grep 0.51.2 | 10/12 | 3.0 | 8,447 |
 | Lookup | trial | Semble 0.7.3 | 6/12 | 1.0 | 3,634 |
@@ -65,7 +65,7 @@ Median calls counts the search calls in the wrapper log of each run; file reads 
 | Multi-site | trial | ast-grep 0.51.2 | 19/24 | 2.5 | 7,018 |
 | Multi-site | trial | Semble 0.7.3 | 7/24 | 4.0 | 22,218 |
 | Multi-site | trial | Serena 2.1.0 | 18/24 | 1.5 | 5,240 |
-| Same name | re-check | skim (this release) | 6/6 | 2.0 | 3,504 |
+| Same name | re-check | skim 3.1.0 | 6/6 | 2.0 | 3,504 |
 | Same name | trial | skim 3.0.0 pre-release | 6/6 | 2.0 | 3,176 |
 | Same name | trial | ast-grep 0.51.2 | 5/6 | 2.5 | 12,886 |
 | Same name | trial | Semble 0.7.3 | 1/6 | 4.5 | 29,623 |

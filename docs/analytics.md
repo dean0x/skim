@@ -20,6 +20,8 @@ The ledger counts a `head`-style or `tail`-style read against the requested line
 
 Only `skim stats --clear` writes to the database; other views open it read-only, create no file and delete no row. Stats shows no data if it finds no database, a zero-byte file with no sidecars, or a WAL file without an SHM file. If a closed WAL snapshot changes, stats retries the read. If all attempts fail or the database stays locked, stats exits 1 with one error line. If a text view reads an invalid row type or token value, stats exits 1 with one error line and no report. An unknown flag or invalid value exits 1 with a usage line on stderr.
 
+Use `--disable-analytics` to record nothing for one run.
+
 **Environment variables:**
 
 | Variable | Description |

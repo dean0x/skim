@@ -1,6 +1,6 @@
 # Commands
 
-Put `skim` in front of a command to get a shorter view of its output. The command runs with the same arguments. A command that fails also fails with `skim`.
+Put `skim` in front of a command to get a shorter view of its output. The command runs with the same arguments. A command that fails also fails with `skim`. If git fails, `skim git` ends with the exit code of git.
 
 ```bash
 skim cargo test
@@ -20,7 +20,7 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Files | `ls`, `tree`, `find`, `grep`, `rg` |
 | Infrastructure | `gh`, `docker`, `kubectl`, `terraform`, `aws`, `curl`, `wget`, `dig`, `nslookup` |
 | Databases | `psql`, `mysql`, `sqlite3` |
-| Logs | `skim log` reads JSON or plain text from stdin and joins repeated lines |
+| Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces |
 
 If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
 
@@ -66,6 +66,6 @@ SKIM_PASSTHROUGH=1 skim cargo test
 
 ## Find more savings
 
-- `skim discover` measures possible token savings from stored Read and Bash results. The default report shows command labels, not command text or file paths.
+- `skim discover` measures possible token savings from stored Read and Bash results. The default report shows command labels, not command text or file paths. Only `--detail files` shows Read paths, and only `--debug` shows session paths, on stderr.
 - `skim learn` detects CLI error-retry patterns and generates correction rules
 
