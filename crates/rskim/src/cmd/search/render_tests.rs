@@ -132,6 +132,50 @@ fn lines(output: &str) -> Vec<&str> {
     output.lines().collect()
 }
 
+#[test]
+fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
+    let q = pattern("north_lamp");
+    let records = std::iter::once(definition(1, 1, 10, "north_lamp", "fn north_lamp() {"))
+        .chain((2..=35).map(|line| Record {
+            call_def: Some(1),
+            ..record(line, Role::Call, None, "north_lamp();")
+        }))
+        .collect();
+    let a = file("a.rs", FilePrior::Source, records);
+    let b = file(
+        "b.rs",
+        FilePrior::Source,
+        vec![definition(1, 1, 1, "north_lamp", "fn north_lamp() {}")],
+    );
+    let scan = scan_of(vec![a, b]);
+    let report = Report {
+        query: &q,
+        scan: &scan,
+        layout: Layout::default(),
+        duration_ms: 0,
+    };
+    let printed = DefinitionSite {
+        path: "a.rs".into(),
+        name: "north_lamp".into(),
+        first_line: 1,
+        last_line: 10,
+        word_count: 1,
+        body: Ok(super::super::scan::WholeDefText::fixture(
+            "fn north_lamp() {}\n",
+        )),
+    };
+    let view = usual_view(&report, &[&printed]);
+    assert!(!view.text().contains("def a.rs:1-10:"));
+    assert!(view.text().contains("calls: 34 lines in 1 file"));
+    assert!(
+        view.text().contains("a.rs (def 1): 11,12,13"),
+        "{}",
+        view.text()
+    );
+    assert_eq!(view.records(view.len()), 26);
+    assert!(total_line(&report).contains("36 lines in 2 files, all listed or counted"));
+}
+
 fn call_file(path: &str, prior: FilePrior, numbers: &[u32]) -> FileScan {
     let records = numbers
         .iter()

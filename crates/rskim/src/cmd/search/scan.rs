@@ -435,10 +435,15 @@ pub(super) struct WholeDefText {
 }
 
 impl WholeDefText {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "The budget renderer consumes the whole view")
-    )]
+    #[cfg(test)]
+    pub(super) fn fixture(text: &str) -> Self {
+        Self {
+            text: Arc::from(text),
+            end: text.len(),
+            lines_escaped: 0,
+        }
+    }
+
     pub(super) fn as_str(&self) -> &str {
         &self.text[..self.end]
     }

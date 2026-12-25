@@ -37,6 +37,7 @@
 //! and never infer a cause from the totals.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -46,7 +47,9 @@ use super::rank::{
     WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_words,
 };
 use super::roles::{BestDeclaration, Role, Unlabelled, WordDeclaration};
-use super::scan::{CapsHit, DefBody, DefText, FileScan, Limits, Record, ScanOutput};
+use super::scan::{
+    CapsHit, DefBody, DefText, DefinitionSite, FileScan, Limits, Record, ScanOutput,
+};
 use super::universe::LeftOut;
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path, shown_text};
 
@@ -603,15 +606,135 @@ fn markers(report: &Report<'_>, shortfall: Shortfall) -> Vec<String> {
         .collect()
 }
 
-/// The listing so far, one line at a time.
+/// One intact block of the usual view. Ranges identify the matching records,
+/// not the number of display lines (a packed call line can hold many records).
+struct Group {
+    end: usize,
+    ranges: Vec<RangeInclusive<u32>>,
+    word_file: bool,
+}
+
 #[derive(Default)]
-struct Text(String);
+struct Groups {
+    items: Vec<Group>,
+    word_head: Option<(usize, WordHeading)>,
+    word_fallback: Option<(usize, WordHeading)>,
+}
+
+/// Unbudgeted text uses the same writer without the group index.
+#[derive(Default)]
+struct Text(String, Option<Groups>);
 
 impl Text {
-    fn line(&mut self, line: &str) {
+    fn push_line(&mut self, line: &str) {
         self.0.push_str(line);
         self.0.push('\n');
     }
+
+    fn line(&mut self, line: &str) {
+        self.push_line(line);
+        self.end_group(false, std::iter::empty());
+    }
+
+    fn match_line(&mut self, line: &str, ranges: impl IntoIterator<Item = RangeInclusive<u32>>) {
+        self.push_line(line);
+        self.end_group(false, ranges);
+    }
+
+    fn end_group(
+        &mut self,
+        word_file: bool,
+        ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
+    ) {
+        if let Some(groups) = &mut self.1 {
+            groups.items.push(Group {
+                end: self.0.len(),
+                ranges: ranges.into_iter().collect(),
+                word_file,
+            });
+        }
+    }
+
+    fn word_fallback(&mut self, heading: WordHeading) {
+        if let Some(groups) = &mut self.1 {
+            groups.word_fallback = Some((groups.items.len(), heading));
+        }
+        self.line(&heading.fallback_note(true));
+    }
+
+    fn word_heading(&mut self, heading: WordHeading, listed: usize) {
+        if let Some(groups) = &mut self.1 {
+            groups.word_head = Some((groups.items.len(), heading));
+        }
+        self.line(&heading.line(listed));
+    }
+}
+
+/// Access to the usual view in print order, without the fixed total line.
+pub(super) struct UsualView {
+    text: String,
+    groups: Groups,
+    pub(super) stderr: Vec<String>,
+}
+
+impl UsualView {
+    pub(super) fn len(&self) -> usize {
+        self.groups.items.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn parts(&self) -> impl Iterator<Item = &str> {
+        let mut start = 0;
+        self.groups.items.iter().map(move |group| {
+            let text = &self.text[start..group.end];
+            start = group.end;
+            text
+        })
+    }
+
+    pub(super) fn records(&self, prefix: usize) -> usize {
+        self.groups.items[..prefix]
+            .iter()
+            .map(|g| g.ranges.len())
+            .sum()
+    }
+
+    pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) {
+        if prefix == self.len() {
+            out.push_str(&self.text);
+            return;
+        }
+        let listed = self.groups.items[..prefix]
+            .iter()
+            .filter(|g| g.word_file)
+            .count();
+        for (index, part) in self.parts().take(prefix).enumerate() {
+            if let Some((head, heading)) = self.groups.word_head
+                && head == index
+            {
+                out.push_str(&heading.line(listed));
+                out.push('\n');
+            } else if let Some((note, heading)) = self.groups.word_fallback
+                && note == index
+            {
+                out.push_str(&heading.fallback_note(listed > heading.all));
+                out.push('\n');
+            } else {
+                out.push_str(part);
+            }
+        }
+    }
+}
+
+/// Body coverage is a source range, not a property of the rendered text.
+fn in_body(sites: &[&DefinitionSite], file: &FileScan, line: u32) -> bool {
+    sites
+        .iter()
+        .any(|site| site.path == file.path && (site.first_line..=site.last_line).contains(&line))
 }
 
 // ============================================================================
@@ -943,11 +1066,15 @@ fn section_name(role: Role) -> &'static str {
 /// One file has at most one assignment target. Wholly unsplit groups keep the
 /// existing `path:10,22,31` form; split groups use `path (def N): 10,22` and
 /// `path: 31`, with either empty group omitted.
-fn compact_line(file: &FileScan, role: Role, assignments: bool) -> Option<String> {
+fn compact_line<'a>(
+    file: &FileScan,
+    records: impl Iterator<Item = &'a Record>,
+    assignments: bool,
+) -> Option<String> {
     let mut assigned = Vec::new();
     let mut other = Vec::new();
     let mut target = None;
-    for record in file.records.iter().filter(|r| r.role == role) {
+    for record in records {
         if let Some(line) = call_definition(record, assignments) {
             target = Some(line);
             assigned.push(record.line.to_string());
@@ -1021,7 +1148,14 @@ fn context_blocks(
 }
 
 /// One section of the labelled view.
-fn section(out: &mut Text, report: &Report<'_>, ranked: &[Ranked], role: Role, assignments: bool) {
+fn section(
+    out: &mut Text,
+    report: &Report<'_>,
+    ranked: &[Ranked],
+    role: Role,
+    assignments: bool,
+    bodies: &[&DefinitionSite],
+) {
     let files = &report.scan.files;
     let in_section: Vec<&Ranked> = ranked
         .iter()
@@ -1052,9 +1186,14 @@ fn section(out: &mut Text, report: &Report<'_>, ranked: &[Ranked], role: Role, a
     let mut first_block = true;
     for ranked_file in page {
         let file = &files[ranked_file.index];
+        let records = || {
+            file.records
+                .iter()
+                .filter(|r| r.role == role && !in_body(bodies, file, r.line))
+        };
         if compact {
-            if let Some(line) = compact_line(file, role, assignments) {
-                out.line(&line);
+            if let Some(line) = compact_line(file, records(), assignments) {
+                out.match_line(&line, records().map(|r| r.line..=r.line));
             }
         } else if layout.context > 0 {
             context_blocks(
@@ -1067,8 +1206,11 @@ fn section(out: &mut Text, report: &Report<'_>, ranked: &[Ranked], role: Role, a
             );
         } else {
             let path = quote_path(&file.path);
-            for record in file.records.iter().filter(|r| r.role == role) {
-                out.line(&match_line(&path, record, assignments));
+            for record in records() {
+                out.match_line(
+                    &match_line(&path, record, assignments),
+                    [record.line..=record.line],
+                );
             }
         }
     }
@@ -1138,7 +1280,7 @@ fn clash_note(
 fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Rendered {
     let mut out = Text::default();
     let stderr = match report.query.view() {
-        View::Labelled => labelled_text(&mut out, report, answer),
+        View::Labelled => labelled_text(&mut out, report, answer, &[]),
         View::Words => words_text(&mut out, report),
     };
     out.line(&total_line(report));
@@ -1148,7 +1290,24 @@ fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Re
     }
 }
 
-fn total_line(report: &Report<'_>) -> String {
+pub(super) fn usual_view(report: &Report<'_>, bodies: &[&DefinitionSite]) -> UsualView {
+    let mut out = Text(String::new(), Some(Groups::default()));
+    let stderr = match report.query.view() {
+        View::Labelled => labelled_text(&mut out, report, None, bodies),
+        View::Words => words_text(&mut out, report),
+    };
+    UsualView {
+        text: out.0,
+        groups: out.1.unwrap_or_default(),
+        stderr,
+    }
+}
+
+pub(super) fn word_view(report: &Report<'_>) -> bool {
+    report.query.view() == View::Words
+}
+
+pub(super) fn total_line(report: &Report<'_>) -> String {
     let scan = report.scan;
     let matches = lines_in_files(scan.total_lines(), scan.files.len() as u64);
     let detail = match report.query.view() {
@@ -1163,6 +1322,7 @@ fn labelled_text(
     out: &mut Text,
     report: &Report<'_>,
     answer: Option<&DefinitionAnswer<'_>>,
+    bodies: &[&DefinitionSite],
 ) -> Vec<String> {
     let scan = report.scan;
     let layout = &report.layout;
@@ -1177,10 +1337,14 @@ fn labelled_text(
     for ranked_file in page {
         let file = &scan.files[ranked_file.index];
         for record in &file.defs {
+            if in_body(bodies, file, record.line) {
+                continue;
+            }
             if let Some(body) = answer.and_then(|answer| answer.body_at(file)) {
                 write_definition_text(out, file, record, &body.text_view);
             } else {
-                out.line(&def_line(file, record));
+                let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
+                out.match_line(&def_line(file, record), [first..=last]);
             }
         }
     }
@@ -1215,7 +1379,7 @@ fn labelled_text(
         &DEFAULT_SECTIONS
     };
     for role in sections {
-        section(out, report, &ranked, *role, def_count >= 2);
+        section(out, report, &ranked, *role, def_count >= 2, bodies);
     }
     if !layout.all
         && let Some(line) = other_line(scan)
@@ -1248,6 +1412,39 @@ fn word_counts(words: &[String], file: &FileScan) -> String {
         .join(" ")
 }
 
+#[derive(Clone, Copy)]
+struct WordHeading {
+    all: usize,
+    some: Option<usize>,
+    words: usize,
+}
+
+impl WordHeading {
+    fn fallback_note(self, show_weaker: bool) -> String {
+        let holds = match self.all {
+            0 => "no file holds".to_owned(),
+            1 => "only 1 file holds".to_owned(),
+            n => format!("only {n} files hold"),
+        };
+        let suffix = if show_weaker {
+            "; files with fewer words follow (most words first)"
+        } else {
+            ""
+        };
+        format!("note: {holds} all {} words{suffix}", self.words)
+    }
+
+    fn line(self, listed: usize) -> String {
+        let Self { all, some, words } = self;
+        if let Some(some) = some {
+            let verb = if all == 1 { "holds" } else { "hold" };
+            format!("files: {all} {verb} all {words} words, {some} hold some; {listed} listed")
+        } else {
+            format!("files: {all} hold all {words} words; {listed} listed")
+        }
+    }
+}
+
 fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
@@ -1257,37 +1454,21 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let list = candidates(report, &ranked);
     let (page, hidden) = Page::of(&report.layout, View::Words).take(list);
 
+    let heading = WordHeading {
+        all,
+        some: fallback.then_some(scan.files.len() - all),
+        words: words_total,
+    };
     if fallback {
-        let holds = match all {
-            0 => "no file holds".to_owned(),
-            1 => "only 1 file holds".to_owned(),
-            n => format!("only {n} files hold"),
-        };
-        out.line(&format!(
-            "note: {holds} all {words_total} words; files with fewer words follow \
-             (most words first)"
-        ));
-        let some = scan.files.len() - all;
-        out.line(&format!(
-            "files: {} all {words_total} words, {some} hold some; {} listed",
-            match all {
-                1 => "1 holds".to_owned(),
-                n => format!("{n} hold"),
-            },
-            page.len()
-        ));
-    } else {
-        out.line(&format!(
-            "files: {all} hold all {words_total} words; {} listed",
-            page.len()
-        ));
+        out.word_fallback(heading);
     }
+    out.word_heading(heading, page.len());
 
     let mut shortfall = Shortfall::default();
     for ranked_file in page {
         let file = &scan.files[ranked_file.index];
         let path = quote_path(&file.path);
-        out.line(&format!(
+        out.push_line(&format!(
             "{path}  {}",
             word_counts(&report.query.words, file)
         ));
@@ -1298,7 +1479,7 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
                 .is_none_or(|r| !word_definition_is_shown(definition, r))
         {
             let site = &definition.site;
-            out.line(&format!(
+            out.push_line(&format!(
                 "def {path}:{}-{}: {}",
                 site.first_line,
                 site.end_line,
@@ -1309,9 +1490,10 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
             best.len() as u64,
         );
-        for record in best {
-            out.line(&match_line(&path, record, false));
+        for record in &best {
+            out.push_line(&match_line(&path, record, false));
         }
+        out.end_group(true, best.iter().map(|r| r.line..=r.line));
     }
     if hidden > 0 {
         let verb = if hidden == 1 { "holds" } else { "hold" };
@@ -1323,13 +1505,13 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
 
     let called = called_definitions(report, page);
     if !called.sites.is_empty() {
-        out.line(&format!(
+        out.push_line(&format!(
             "called: {} definitions that the listed files call hold a query word (by name)",
             called.sites.len()
         ));
         for pointer in &called.sites {
             let site = pointer.site;
-            out.line(&format!(
+            out.push_line(&format!(
                 "def {}:{}-{}: {}, called from {}:{}",
                 quote_path(pointer.path),
                 site.first_line,
@@ -1339,6 +1521,7 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
                 pointer.caller_line
             ));
         }
+        out.end_group(false, std::iter::empty());
     }
     for note in notices(report, shortfall, Some(&called)) {
         // Display cuts keep the `not listed:` grammar in text and in JSON notes.

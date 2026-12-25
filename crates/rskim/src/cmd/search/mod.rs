@@ -24,6 +24,7 @@
 //! and `skim --clear-cache` remove old data, and `skim doctor` reports it.
 
 pub(in crate::cmd) mod args;
+mod budget;
 mod classifier;
 mod field;
 mod fields;
@@ -326,7 +327,12 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     };
     let stage = Instant::now();
-    let rendered = render::render(&report, format_of(flags));
+    let rendered = match flags.tokens {
+        Some(limit) => budget::render(&report, limit, crate::tokens::cl100k_is_ready, |text| {
+            crate::tokens::count_tokens(text).unwrap_or(text.len())
+        }),
+        None => render::render(&report, format_of(flags)),
+    };
     crate::debug_log!(
         "skim search [debug]: rank and render: {:?}",
         stage.elapsed()
