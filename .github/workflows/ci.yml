@@ -206,7 +206,7 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-nightly-${{ hashFiles('**/Cargo.lock') }}
@@ -385,7 +385,7 @@ jobs:
       # job succeeds, so a clone cut off mid-way (which the harness refuses to
       # delete) is never cached.
       - name: Cache scoreboard corpora
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .bench-corpus/scoreboard
           key: ${{ runner.os }}-scoreboard-corpora-${{ hashFiles('crates/rskim-bench/scoreboard/corpora.toml') }}
