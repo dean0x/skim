@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::flags::{DetectionEnv, InitFlags};
+use super::guidance_path::guidance_file_key;
 use super::helpers::{
     HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, display_entries, load_or_create_settings,
     resolve_real_settings_path,
@@ -404,9 +405,15 @@ fn retired_hooks(
                     incomplete: true,
                 }
             }));
-        } else if !entry_removed && !unchecked && !hooks_changed_recently(env, agent) {
-            // A script that skim cannot check or remove has no effect, so init
-            // gives no note. The uninstall names it.
+        } else if flags.project
+            && !entry_removed
+            && !unchecked
+            && !hooks_changed_recently(env, agent)
+        {
+            // Only with `--project`: a hook of another project can start a global
+            // script, and skim cannot see that hook. A script that skim cannot
+            // check or remove has no effect, so init gives no note. The
+            // uninstall names it.
             run.add(clean_retired_scripts(flags, env, agent, output).unwrap_or_default());
         }
         if agent == AgentKind::CopilotCli {
@@ -827,9 +834,14 @@ fn clean_retired_scripts(
             }
         }
     }
+    // The project folder can also be a global one: in the home folder, or
+    // through a link. Compare the real paths.
+    let global_scripts: Vec<_> = [env.resolve(agent, false)?, hook_folder(env, agent, false)?]
+        .into_iter()
+        .map(|config| guidance_file_key(&config.join("hooks").join(HOOK_SCRIPT_NAME)))
+        .collect();
     for folder in folders {
-        // Another project can use the global script. A project init leaves it.
-        if !flags.uninstall && flags.project && !folder.project {
+        if !flags.uninstall && global_scripts.contains(&guidance_file_key(&folder.script())) {
             continue;
         }
         let scope = folder.project.then_some(&scope);

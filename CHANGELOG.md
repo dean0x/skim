@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `skim init` now also removes the old skim hook scripts of Cursor and Copilot that no hook file names.
-  After it removes an old hook entry, it keeps the script for one day, because an open session can still start it. A later `skim init` removes the script.
-  Skim keeps a script that you changed, and a script that one of your own hooks for that agent starts. With `--project`, it removes only scripts in the project.
+- `skim init --project` now also removes the old skim hook scripts of Cursor and Copilot in the project, if no hook file names them.
+  After it removes an old hook entry, it keeps the script for one day, because an open session can still start it. A later run removes the script.
+  Skim keeps a script that you changed. The old global scripts go only at `skim init --uninstall`, because a hook in another project can start them.
 - `skim init --uninstall` now ends with exit code 1 if it cannot remove the PATH wrappers or the allow entries that skim added.
 - `skim init --uninstall` now keeps the hook of an agent if it cannot read a settings file that can hold the hook entry.
   It names the file and ends with exit code 1. Before, it removed the hook script and the entry stayed.

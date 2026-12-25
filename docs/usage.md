@@ -18,8 +18,8 @@ For old Cursor and Copilot hook entries, doctor, init and uninstall check the gl
 If doctor finds an old entry, it exits with code 1 and shows the `skim init --agent` command to remove it.
 Doctor does not change the hook files. With `--agent`, init and uninstall check only the named agent.
 Run init or uninstall in each project that has old Copilot hook entries.
-After init removes an old entry, it keeps the script for one day, because an open session can still start it. A later init run removes the script.
-Init cannot see the hook files of other projects. If a hook there starts the global script of skim, copy the script first.
+After `skim init --project` removes an old entry, it keeps the script for one day, because an open session can still start it. A later run removes the script.
+The old global scripts stay until `skim init --uninstall`, because a hook in another project can start them.
 
 The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.

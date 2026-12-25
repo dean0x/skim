@@ -757,27 +757,30 @@ fn make_old(setup: &Setup, file: &str) {
         .expect("old file time");
 }
 
-/// An open session can still start the script after its entry went, so init keeps
-/// it for a day. Then init removes the script and its record.
+/// An open session can still start the script after its entry went, so a project
+/// init keeps it for a day. Then it removes the script and its record.
 #[test]
-fn init_removes_a_script_that_no_hook_file_names() {
+fn a_project_init_removes_a_script_that_no_hook_file_names() {
     for (agent, entry_file, entry, script, record) in [
         (
             "cursor",
-            ".cursor/hooks.json",
+            "proj/.cursor/hooks.json",
             r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#,
-            ".cursor/hooks/skim-rewrite.sh",
-            ".cursor/hooks/skim-cursor.sha256",
+            "proj/.cursor/hooks/skim-rewrite.sh",
+            "proj/.cursor/hooks/skim-cursor.sha256",
         ),
         (
             "copilot",
-            ".copilot/hooks/skim.json",
+            "proj/.github/hooks/skim.json",
             r#"{"hooks":{"preToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#,
-            ".copilot/hooks/skim-rewrite.sh",
-            ".copilot/hooks/skim-copilot.sha256",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
         ),
     ] {
         let setup = Setup::new();
+        for folder in [".cursor", ".copilot", ".github"] {
+            fs::create_dir_all(setup.path(folder)).unwrap();
+        }
         setup.write(entry_file, entry);
         make_old(&setup, entry_file);
         setup.write(script, OLD_SCRIPT);
@@ -788,35 +791,75 @@ fn init_removes_a_script_that_no_hook_file_names() {
             setup.init(&args).success()
         };
 
-        init(&["--dry-run"]).stdout(contains("hook script").not());
-        init(&[]);
+        init(&["--project", "--dry-run"]).stdout(contains("hook script").not());
+        init(&["--project"]);
         assert_eq!(there(), [true, true], "{agent}: the entry went in this run");
-        init(&[]);
+        init(&["--project"]);
         assert_eq!(there(), [true, true], "{agent}: the entry went today");
         make_old(&setup, entry_file);
 
-        init(&["--project"]);
-        assert_eq!(there(), [true, true], "{agent}: a project init");
-        init(&["--dry-run"]).stdout(contains("Would remove the old skim hook script"));
+        init(&[]);
+        assert_eq!(there(), [true, true], "{agent}: a global init");
+        init(&["--project", "--dry-run"]).stdout(contains("Would remove the old skim hook script"));
         assert_eq!(there(), [true, true], "{agent}: a dry run");
-        init(&[])
+        init(&["--project"])
             .stdout(contains("Removed the old skim hook script"))
             .stdout(contains("restart open Copilot sessions").not());
         assert_eq!(there(), [false, false], "{agent}");
-        init(&[]).stdout(contains("old skim hook").not());
+        init(&["--project"]).stdout(contains("old skim hook").not());
     }
 }
 
+/// Skim cannot see the hooks of other projects, so no init removes a global
+/// script. A hook of another project that starts it still works.
+#[cfg(unix)]
 #[test]
-fn a_project_init_removes_a_script_of_the_project() {
-    let setup = Setup::new();
-    let script = "proj/.cursor/hooks/skim-rewrite.sh";
-    setup.write(script, OLD_SCRIPT);
-    setup
-        .init(&["--project", "--agent", "cursor", "--no-guidance"])
-        .success()
-        .stdout(contains("Removed the old skim hook script"));
-    assert!(!setup.path(script).exists());
+fn a_project_hook_that_names_the_global_script_works_after_init() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const WORKS: &str = "#!/usr/bin/env bash\n# skim-hook v3.14.0\necho works\n";
+    for (agent, _, record) in SCRIPT_AND_RECORD {
+        let setup = Setup::new();
+        let script = format!(".{agent}/hooks/skim-rewrite.sh");
+        setup.write(&script, WORKS);
+        setup.write(record, &record_of(WORKS));
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(setup.path(&script), mode).unwrap();
+        let (hook_file, field) = match agent {
+            "cursor" => ("other/.cursor/hooks.json", "command"),
+            _ => ("other/.github/hooks/mine.json", "bash"),
+        };
+        let hook = json!({"hooks": {"preToolUse": [{field: setup.path(&script)}]}});
+        setup.write(hook_file, &hook.to_string());
+
+        // The project folder of `proj` is a link to the global folder.
+        let folder = if agent == "cursor" {
+            ".cursor"
+        } else {
+            ".github"
+        };
+        for linked in [false, true] {
+            if linked {
+                let link = setup.path("proj").join(folder);
+                fs::create_dir_all(&link).unwrap();
+                let hooks = setup.path(&format!(".{agent}/hooks"));
+                std::os::unix::fs::symlink(hooks, link.join("hooks")).unwrap();
+            }
+            for args in [
+                &["--agent", agent][..],
+                &["--agent", agent, "--force"],
+                &["--agent", agent, "--project"],
+            ] {
+                setup.init(args).stdout(contains("hook script").not());
+                let hook = setup.json(hook_file);
+                let command = hook["hooks"]["preToolUse"][0][field].as_str().unwrap();
+                let mode = fs::metadata(command).expect(command).permissions().mode();
+                assert_eq!(mode & 0o777, 0o755, "{args:?} linked={linked}");
+                assert_eq!(fs::read_to_string(command).unwrap(), WORKS, "{args:?}");
+                assert!(setup.path(record).exists(), "{args:?} linked={linked}");
+            }
+        }
+    }
 }
 
 /// The hooks folder of an agent can be a link to the one of Claude Code.
@@ -857,49 +900,49 @@ fn init_keeps_a_script_that_is_in_use_or_changed() {
         (
             "a user hook names it",
             "cursor",
-            ".cursor/hooks/skim-rewrite.sh",
-            ".cursor/hooks/skim-cursor.sha256",
+            "proj/.cursor/hooks/skim-rewrite.sh",
+            "proj/.cursor/hooks/skim-cursor.sha256",
             OLD_SCRIPT,
             Some((
-                ".cursor/hooks.json",
+                "proj/.cursor/hooks.json",
                 r#"{"hooks":{"postToolUse":[{"command":"./hooks/skim-rewrite.sh --x"}]}}"#,
             )),
         ),
         (
             "a user file of Copilot names it",
             "copilot",
-            ".copilot/hooks/skim-rewrite.sh",
-            ".copilot/hooks/skim-copilot.sha256",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
             OLD_SCRIPT,
             Some((
-                ".copilot/hooks/user.json",
+                "proj/.github/hooks/user.json",
                 r#"{"hooks":{"postToolUse":[{"bash":"./hooks/skim-rewrite.sh --x"}]}}"#,
             )),
         ),
         (
             "the settings of Copilot name it",
             "copilot",
-            ".copilot/hooks/skim-rewrite.sh",
-            ".copilot/hooks/skim-copilot.sha256",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
             OLD_SCRIPT,
             Some((
-                ".copilot/config.json",
-                "// mine\n{\"hooks\":{\"postToolUse\":[{\"bash\":\"~/.copilot/hooks/skim-rewrite.sh\"}]}}",
+                "proj/.github/copilot/settings.json",
+                "// mine\n{\"hooks\":{\"postToolUse\":[{\"bash\":\"./.github/hooks/skim-rewrite.sh\"}]}}",
             )),
         ),
         (
             "a hook file does not parse",
             "copilot",
-            ".copilot/hooks/skim-rewrite.sh",
-            ".copilot/hooks/skim-copilot.sha256",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
             OLD_SCRIPT,
-            Some((".copilot/hooks/user.json", "{broken")),
+            Some(("proj/.github/hooks/user.json", "{broken")),
         ),
         (
             "the user changed it",
             "cursor",
-            ".cursor/hooks/skim-rewrite.sh",
-            ".cursor/hooks/skim-cursor.sha256",
+            "proj/.cursor/hooks/skim-rewrite.sh",
+            "proj/.cursor/hooks/skim-cursor.sha256",
             USER,
             None,
         ),
@@ -912,7 +955,7 @@ fn init_keeps_a_script_that_is_in_use_or_changed() {
             make_old(&setup, file);
         }
         for last in [&[][..], &["--force"]] {
-            let args = [&["--agent", agent, "--no-guidance"][..], last].concat();
+            let args = [&["--project", "--agent", agent, "--no-guidance"][..], last].concat();
             setup.init(&args).success().stderr(contains("script").not());
             assert_eq!(setup.read(script), text, "{case} {last:?}");
             assert!(setup.path(record).exists(), "{case} {last:?}");
