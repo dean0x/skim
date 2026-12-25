@@ -1002,6 +1002,8 @@ fn the_concept_name_must_be_visible_at_the_frozen_site() {
             "called: 1 definition\ndef lib.rs:2-4: build_lock, called from other.rs:5",
             true,
         ),
+        ("def lib.rs:2-4: build_lock, called from other.rs:0", false),
+        ("def lib.rs:2-4: build_lock, called from :1", false),
         ("def lib.rs:1-5: build_lock", false),
         ("def lib.rs:2-4: build_lock_other", false),
         ("def other.rs:2-4: build_lock", false),
@@ -1011,6 +1013,18 @@ fn the_concept_name_must_be_visible_at_the_frozen_site() {
             shown,
             "{line}"
         );
+    }
+}
+
+#[test]
+fn the_byte_count_of_a_clipped_line_cannot_show_a_definition_name() {
+    let mut def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
+    for (name, count) in [("byte", 1), ("bytes", 24)] {
+        def.name = name.into();
+        let hidden = format!("lib.rs:3: [{name}] fn …[+{count} {name}]");
+        assert!(!concept_def_shown(hidden.as_bytes(), &def).unwrap());
+        let visible = format!("lib.rs:3: [top] fn {name}() …[+{count} {name}]");
+        assert!(concept_def_shown(visible.as_bytes(), &def).unwrap());
     }
 }
 
@@ -1036,9 +1050,25 @@ fn a_symbol_answer_must_include_the_complete_pinned_lines() {
         ("fn build_lock() {\r\n}", false),
         ("#[inline]\r\nfn build_lock() {\r\n}extra", false),
         ("#[inline]\nfn build_lock() {\n}", false),
+        ("-- header --\n#[inline]\r\nfn build_lock() {\r\n}", true),
+        ("// #[inline]\r\nfn build_lock() {\r\n}", false),
     ] {
         assert_eq!(symbol_contains_source(out, source), complete, "{out:?}");
     }
+}
+
+#[test]
+fn a_partial_line_cannot_mask_a_complete_symbol_block_that_overlaps_it() {
+    let source = "// marker\nfn run() {}\n// marker\n";
+    let partial = "x// marker\nfn run() {}\n";
+    assert!(!symbol_contains_source(
+        &format!("{partial}// marker\n"),
+        source
+    ));
+    assert!(symbol_contains_source(
+        &format!("{partial}{source}"),
+        source
+    ));
 }
 
 #[test]

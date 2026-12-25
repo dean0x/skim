@@ -1396,8 +1396,28 @@ pub fn bytes_through_def_line(stdout: &[u8], path: &str) -> Option<u64> {
     None
 }
 
-/// The printed line must show the name in its snippet, not just its holder
-/// label. A pointer must name this exact range, including both endpoints.
+/// Only source text can show a name. Exclude the holder and the byte count
+/// that `shown_text` in the CLI output module adds to a clipped line.
+fn concept_snippet(text: &str) -> &str {
+    let snippet = text
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("] "))
+        .map_or(text, |(_, snippet)| snippet);
+    let Some((source, marker)) = snippet.rsplit_once("…[+") else {
+        return snippet;
+    };
+    if marker == "1 byte]"
+        || marker
+            .strip_suffix(" bytes]")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 1))
+    {
+        source
+    } else {
+        snippet
+    }
+}
+
+/// A pointer must name this exact range, including both endpoints.
 fn concept_def_shown(stdout: &[u8], def: &ConceptDef) -> anyhow::Result<bool> {
     let path = graph::graph_path_echo(&def.path);
     let line_prefix = format!("{path}:{}: ", def.line);
@@ -1405,24 +1425,20 @@ fn concept_def_shown(stdout: &[u8], def: &ConceptDef) -> anyhow::Result<bool> {
     let word = LineQuery::whole_word(&def.name)?;
     let stdout = std::str::from_utf8(stdout).context("concept stdout is not UTF-8")?;
     Ok(stdout.lines().any(|line| {
-        if let Some(pointer) = line.strip_prefix(&pointer_prefix) {
-            return pointer == def.name
-                || pointer
-                    .split_once(", called from ")
-                    .is_some_and(|(name, caller)| {
-                        name == def.name
-                            && caller.rsplit_once(':').is_some_and(|(path, line)| {
-                                !path.is_empty() && line.parse::<u32>().is_ok_and(|line| line > 0)
-                            })
+        if let Some(suffix) = line
+            .strip_prefix(&pointer_prefix)
+            .and_then(|pointer| pointer.strip_prefix(&def.name))
+        {
+            return suffix.is_empty()
+                || suffix
+                    .strip_prefix(", called from ")
+                    .and_then(|caller| caller.rsplit_once(':'))
+                    .is_some_and(|(path, line)| {
+                        !path.is_empty() && line.parse::<u32>().is_ok_and(|line| line > 0)
                     });
         }
-        line.strip_prefix(&line_prefix).is_some_and(|text| {
-            let snippet = text
-                .strip_prefix('[')
-                .and_then(|text| text.split_once("] "))
-                .map_or(text, |(_, snippet)| snippet);
-            word.matches_line(snippet)
-        })
+        line.strip_prefix(&line_prefix)
+            .is_some_and(|text| word.matches_line(concept_snippet(text)))
     }))
 }
 
@@ -1438,12 +1454,21 @@ fn first_right_rank(ranked: &[&str], first: Option<&[String]>, def: &ConceptDef)
 /// A symbol answer can contain multiple blocks. Compare complete source lines
 /// byte for byte, including the original line ends, not just the name line.
 fn symbol_contains_source(stdout: &str, source: &str) -> bool {
-    stdout.match_indices(source).any(|(start, _)| {
-        let bytes = stdout.as_bytes();
-        (start == 0 || bytes[start - 1] == b'\n')
-            && (source.ends_with('\n')
-                || matches!(bytes.get(start + source.len()), None | Some(b'\n')))
-    })
+    if let Some(rest) = stdout.strip_prefix(source)
+        && (source.ends_with('\n') || rest.is_empty() || rest.starts_with('\n'))
+    {
+        return true;
+    }
+    // Include the boundary in the search. A partial line can overlap a
+    // complete block, which non-overlapping matches of `source` would skip.
+    let mut block = format!("\n{source}");
+    if !source.ends_with('\n') {
+        if stdout.ends_with(&block) {
+            return true;
+        }
+        block.push('\n');
+    }
+    stdout.contains(&block)
 }
 
 /// Bytes of `stdout` up to and including the end of `path`'s block in the
