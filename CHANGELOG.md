@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `skim search --tokens N` sets a token limit on text output. Skim keeps whole groups and counts the results it leaves out.
+- `skim search "elision marker" --def --tokens 1500` shows whole bodies of the best definitions that fit.
+  Use `--def --tokens N` with a bare name or a list of words.
+
+### Changed
+
+- The note on long names in a search with several words now explains its count.
+  It includes long call names that hold a query word and long declaration names with or without a query word.
+
 ## [3.16.0] - 2026-12-25
 
 `skim search` with several quoted words now shows the best definition of each file first.
