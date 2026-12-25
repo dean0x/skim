@@ -68,4 +68,3 @@ SKIM_PASSTHROUGH=1 skim cargo test
 
 - `skim discover` measures possible token savings from stored Read and Bash results. The default report shows command labels, not command text or file paths. Only `--detail files` shows Read paths, and only `--debug` shows session paths, on stderr.
 - `skim learn` detects CLI error-retry patterns and generates correction rules
-

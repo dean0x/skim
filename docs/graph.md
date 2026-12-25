@@ -180,4 +180,3 @@ Read `parse` and `bounds` for coverage counts. Read `counts` for specifier outco
 | `141` | The stdout pipe closed (Unix). |
 
 A closed stderr pipe does not change the exit code. To read a file named `graph`, use `skim ./graph`.
-

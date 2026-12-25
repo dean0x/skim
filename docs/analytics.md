@@ -33,4 +33,3 @@ Use `--disable-analytics` to record nothing for one run.
 | `SKIM_DEPTH` | Set by skim. Do not set it yourself. It counts the skim processes in one chain of starts. When the count is more than 32, skim prints one error line and exits with status 126 |
 
 Skim records analytics in the background. The recorder checks for rows older than 90 days and deletes them at most once per day.
-

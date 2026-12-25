@@ -76,4 +76,3 @@ Median calls counts the search calls in the wrapper log of each run; file reads 
 | Pattern (info) | trial | Serena 2.1.0 | 6/6 | 1.5 | 8,536 |
 
 skim loses in these cells: lookup right answers in the trial (9 against 10 for ast-grep), median calls in lookup (against Semble and Serena), in same name and in pattern (against Serena), lookup tokens in the re-check (against Semble), and pattern tokens (against ast-grep).
-
