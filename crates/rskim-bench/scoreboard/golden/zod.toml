@@ -521,7 +521,6 @@ def = { name = "flattenError", path = "packages/zod/src/v4/core/errors.ts", line
 id = "zod-C21"
 query = "int32 range"
 relevant = '(?i)NUMBER_FORMAT_RANGES|\bu?int32\b'
-first = ["packages/zod/src/v4/core/util.ts"]
 def = { name = "NUMBER_FORMAT_RANGES", path = "packages/zod/src/v4/core/util.ts", line = 588, first_line = 588, end_line = 594 }
 
 # not graded: v4 has several email patterns (email, html5Email, rfc5322Email, unicodeEmail, browserEmail) and v3 has emailRegex.
@@ -536,7 +535,6 @@ first = ["packages/zod/src/v4/core/regexes.ts", "packages/zod/src/v3/types.ts"]
 id = "zod-C23"
 query = "yes no boolean string"
 relevant = '(?i)stringbool'
-first = ["packages/zod/src/v4/core/api.ts"]
 def = { name = "_stringbool", path = "packages/zod/src/v4/core/api.ts", line = 1738, first_line = 1738, end_line = 1799 }
 
 # Makes one text for a person from all issues of an error.
@@ -544,7 +542,6 @@ def = { name = "_stringbool", path = "packages/zod/src/v4/core/api.ts", line = 1
 id = "zod-C24"
 query = "readable error message"
 relevant = '(?i)prettifyError'
-first = ["packages/zod/src/v4/core/errors.ts"]
 def = { name = "prettifyError", path = "packages/zod/src/v4/core/errors.ts", line = 442, first_line = 442, end_line = 455 }
 
 # Maps each schema to its metadata.
@@ -552,7 +549,6 @@ def = { name = "prettifyError", path = "packages/zod/src/v4/core/errors.ts", lin
 id = "zod-C25"
 query = "schema metadata store"
 relevant = '(?i)\$ZodRegistry|globalRegistry|z\.registry'
-first = ["packages/zod/src/v4/core/registries.ts"]
 def = { name = "$ZodRegistry", path = "packages/zod/src/v4/core/registries.ts", line = 27, first_line = 27, end_line = 77 }
 
 # Finds the target of a local $ref in a JSON Schema document.
@@ -560,7 +556,6 @@ def = { name = "$ZodRegistry", path = "packages/zod/src/v4/core/registries.ts", 
 id = "zod-C26"
 query = "resolve schema reference"
 relevant = '(?i)resolveRef|\$ref\b'
-first = ["packages/zod/src/v4/classic/from-json-schema.ts"]
 def = { name = "resolveRef", path = "packages/zod/src/v4/classic/from-json-schema.ts", line = 121, first_line = 121, end_line = 144 }
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------

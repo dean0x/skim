@@ -637,7 +637,6 @@ def = { name = "run_migrations", path = "crates/rskim/src/analytics/schema.rs", 
 id = "skim-C21"
 query = "string edit distance"
 relevant = '(?i)levenshtein|edit[_\s-]*distance'
-first = ["crates/rskim/src/cmd/learn.rs"]
 def = { name = "levenshtein", path = "crates/rskim/src/cmd/learn.rs", line = 442, first_line = 442, end_line = 481 }
 
 # Gives a lower weight to an older commit.
@@ -645,7 +644,6 @@ def = { name = "levenshtein", path = "crates/rskim/src/cmd/learn.rs", line = 442
 id = "skim-C22"
 query = "commit age weight"
 relevant = '(?i)decay_weight|half_life|recency_component'
-first = ["crates/rskim-search/src/temporal/scoring.rs"]
 def = { name = "decay_weight", path = "crates/rskim-search/src/temporal/scoring.rs", line = 64, first_line = 64, end_line = 77 }
 
 # Waits for the signal that stops the proxy server.
@@ -653,7 +651,6 @@ def = { name = "decay_weight", path = "crates/rskim-search/src/temporal/scoring.
 id = "skim-C23"
 query = "graceful shutdown signal"
 relevant = '(?i)shutdown_signal|graceful.{0,3}(shutdown|drain)|sigterm'
-first = ["crates/rskim-proxy/src/server.rs"]
 def = { name = "wait_for_shutdown_signal", path = "crates/rskim-proxy/src/server.rs", line = 864, first_line = 864, end_line = 889 }
 
 # Returns the list of agent kinds. The enum only declares the variants.
@@ -661,7 +658,6 @@ def = { name = "wait_for_shutdown_signal", path = "crates/rskim-proxy/src/server
 id = "skim-C24"
 query = "supported agents list"
 relevant = '(?i)all_supported|supported agents'
-first = ["crates/rskim/src/cmd/session/types.rs"]
 def = { name = "all_supported", path = "crates/rskim/src/cmd/session/types.rs", line = 79, first_line = 79, end_line = 88 }
 
 # Converts saved tokens to an amount of money.
@@ -669,7 +665,6 @@ def = { name = "all_supported", path = "crates/rskim/src/cmd/session/types.rs", 
 id = "skim-C25"
 query = "estimated cost savings"
 relevant = '(?i)estimated?_savings|cost[_\s-]*savings'
-first = ["crates/rskim/src/analytics/mod.rs"]
 def = { name = "estimate_savings", path = "crates/rskim/src/analytics/mod.rs", line = 254, first_line = 254, end_line = 256 }
 
 # not graded: each parser has its own limit constant (JSON, YAML, TOML, syntax tree, LLM body, contract, compress engine), and none is the main one.

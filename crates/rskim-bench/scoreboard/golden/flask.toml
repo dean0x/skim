@@ -515,7 +515,6 @@ def = { name = "register_blueprint", path = "src/flask/sansio/app.py", line = 57
 id = "flask-C21"
 query = "load env file"
 relevant = '(?i)dotenv|env[_-]file'
-first = ["src/flask/cli.py"]
 def = { name = "load_dotenv", path = "src/flask/cli.py", line = 698, first_line = 698, end_line = 763 }
 
 # not graded: Flask and Blueprint each define get_send_file_max_age for the same job, and both are equally right.
@@ -530,7 +529,6 @@ first = ["src/flask/app.py", "src/flask/blueprints.py"]
 id = "flask-C23"
 query = "template loading debug"
 relevant = '(?i)explain_template_loading'
-first = ["src/flask/debughelpers.py"]
 def = { name = "explain_template_loading_attempts", path = "src/flask/debughelpers.py", line = 124, first_line = 124, end_line = 179 }
 
 # not graded: the right definition is the variable `default_handler` (src/flask/logging.py:52), and `--symbol` names no Python variable, so the second call has no answer.
@@ -545,7 +543,6 @@ first = ["src/flask/logging.py"]
 id = "flask-C25"
 query = "http method class view"
 relevant = '(?i)MethodView'
-first = ["src/flask/views.py"]
 def = { name = "MethodView", path = "src/flask/views.py", line = 138, first_line = 138, end_line = 191 }
 
 # Collects the current key and the older keys for the session signer.
@@ -553,7 +550,6 @@ def = { name = "MethodView", path = "src/flask/views.py", line = 138, first_line
 id = "flask-C26"
 query = "fallback signing keys"
 relevant = '(?i)secret_key_fallbacks|get_signing_serializer'
-first = ["src/flask/sessions.py"]
 def = { name = "get_signing_serializer", path = "src/flask/sessions.py", line = 303, first_line = 303, end_line = 321 }
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------

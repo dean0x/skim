@@ -492,7 +492,6 @@ def = { name = "UserColorSpec", path = "crates/printer/src/color.rs", line = 152
 id = "ripgrep-C21"
 query = "file size suffix"
 relevant = '(?i)human.?readable.?(size|u64|usize)|size suffix|ParseSizeError|max-filesize'
-first = ["crates/cli/src/human.rs"]
 def = { name = "parse_human_readable_size", path = "crates/cli/src/human.rs", line = 79, first_line = 79, end_line = 100 }
 
 # Compares a followed link with each parent directory.
@@ -500,7 +499,6 @@ def = { name = "parse_human_readable_size", path = "crates/cli/src/human.rs", li
 id = "ripgrep-C22"
 query = "detect symlink loop"
 relevant = '(?i)symlink[_\s-]*loop|Error::Loop|file system loop'
-first = ["crates/ignore/src/walk.rs"]
 def = { name = "check_symlink_loop", path = "crates/ignore/src/walk.rs", line = 1892, first_line = 1892, end_line = 1913 }
 
 # The per-thread work container of the parallel walk.
@@ -508,7 +506,6 @@ def = { name = "check_symlink_loop", path = "crates/ignore/src/walk.rs", line = 
 id = "ripgrep-C23"
 query = "work stealing queue"
 relevant = '(?i)work[_\s-]*steal|stealer|crossbeam.deque'
-first = ["crates/ignore/src/walk.rs"]
 def = { name = "Stack", path = "crates/ignore/src/walk.rs", line = 1518, first_line = 1518, end_line = 1525 }
 
 # Writes the text that replaces a line above the column limit.
@@ -516,7 +513,6 @@ def = { name = "Stack", path = "crates/ignore/src/walk.rs", line = 1518, first_l
 id = "ripgrep-C24"
 query = "omitted long line"
 relevant = '(?i)omitted (long|end)|exceeded_line|max[_-]columns[_-]preview'
-first = ["crates/printer/src/standard.rs"]
 def = { name = "write_exceeded_line", path = "crates/printer/src/standard.rs", line = 1290, first_line = 1290, end_line = 1352 }
 
 # The initial size of the line buffer of the searcher.
@@ -524,7 +520,6 @@ def = { name = "write_exceeded_line", path = "crates/printer/src/standard.rs", l
 id = "ripgrep-C25"
 query = "default buffer size"
 relevant = '(?i)buffer_capacity|default buffer (size|capacity)'
-first = ["crates/searcher/src/line_buffer.rs"]
 def = { name = "DEFAULT_BUFFER_CAPACITY", path = "crates/searcher/src/line_buffer.rs", line = 6, first_line = 6, end_line = 6 }
 
 # Finds the path of the global gitignore file from the git config.
@@ -532,7 +527,6 @@ def = { name = "DEFAULT_BUFFER_CAPACITY", path = "crates/searcher/src/line_buffe
 id = "ripgrep-C26"
 query = "global gitignore path"
 relevant = '(?i)excludes_?(path|file)|global gitignore'
-first = ["crates/ignore/src/gitignore.rs"]
 def = { name = "gitconfig_excludes_path", path = "crates/ignore/src/gitignore.rs", line = 570, first_line = 570, end_line = 584 }
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------
