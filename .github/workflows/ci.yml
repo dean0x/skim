@@ -15,7 +15,7 @@ jobs:
     name: Test Suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Full history required by the history-dependent tests: the corpus harness
           # and the pinned-SHA JSON-content tests (#508) walk real commit parents,
@@ -83,7 +83,7 @@ jobs:
     name: Security Test Suites
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -109,7 +109,7 @@ jobs:
     name: Lint & Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
@@ -200,7 +200,7 @@ jobs:
     name: Fuzz Smoke (AC15, rskim-llm)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Rust nightly (required for cargo-fuzz / libFuzzer)
         uses: dtolnay/rust-toolchain@nightly
@@ -233,7 +233,7 @@ jobs:
     name: Build Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
@@ -283,7 +283,7 @@ jobs:
     outputs:
       search: ${{ steps.classify.outputs.search }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -358,7 +358,7 @@ jobs:
           echo "::error title=Search Scoreboard::Build Check: $BUILD_RESULT; Detect Search Changes: $CHANGES_RESULT. The scoreboard gates this run's release binary, so it fails rather than skips."
           exit 1
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # Kept outside target/ on purpose: the target/ cache below must never
       # carry a skim binary that a later run could mistake for its own build.
@@ -451,7 +451,7 @@ jobs:
     name: "Proxy Windows Integration (AC17, #303)"
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
