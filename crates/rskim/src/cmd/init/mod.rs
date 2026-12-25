@@ -236,7 +236,7 @@ pub(super) fn command() -> clap::Command {
             clap::Arg::new("project")
                 .long("project")
                 .action(clap::ArgAction::SetTrue)
-                .help("Install to project-level config directory"),
+                .help("Install to project-level config directory. Not in the home folder."),
         )
         .arg(
             clap::Arg::new("agent")

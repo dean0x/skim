@@ -16,7 +16,9 @@ use super::old_entries::{
     clean_retired_hooks, plan_old_crush_hooks, plan_retired_hooks, remove_old_crush_hooks,
     remove_old_policy,
 };
-use super::state::{detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys};
+use super::state::{
+    DetectedState, detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys,
+};
 use super::targets::{agent_names, plan_remove_targets, remove_targets};
 use crate::cmd::display_path;
 use crate::cmd::execution::write_line_to_stderr;
@@ -70,6 +72,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     let det_env = DetectionEnv::from_process();
     if flags.project
         && let Some(agent) = flags.agent
+        && !det_env.project_is_global(agent)
     {
         ProjectHookScope::for_current_folder(agent)?;
     }
@@ -204,56 +207,17 @@ fn plan_agent_removal(
     notes: &mut Vec<String>,
 ) -> Option<String> {
     let name = agent.display_name();
-    let Ok(state) = detect_state(agent, flags.project, det_env) else {
-        return Some(format!("{name}: Check for skim files"));
+    let mut parts = if flags.project && det_env.project_is_global(agent) {
+        notes.extend(global_hook_note(agent, det_env));
+        Vec::new()
+    } else {
+        let Ok(state) = detect_state(agent, flags.project, det_env) else {
+            return Some(format!("{name}: Check for skim files"));
+        };
+        plan_hook_removal(agent, &state)
     };
-    let protocol = protocol_for_agent(agent);
-    let mut parts = Vec::new();
-    if protocol.registers_hook() && state.settings_exists {
-        match read_settings_json(&state.settings_path) {
-            Some(settings)
-                if !skim_event_keys(&settings, protocol.as_ref(), has_skim_hook_entry)
-                    .is_empty() =>
-            {
-                parts.push(format!(
-                    "Remove hook registration in {}",
-                    display_path(&state.settings_path)
-                ));
-            }
-            Some(_) => {}
-            None => parts.push(format!(
-                "Check for hook registration in {}",
-                display_path(&state.settings_path)
-            )),
-        }
-    }
-    let script = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
-    if agent_removes_script(agent) && script.exists() {
-        parts.push(format!("Remove hook script {}", display_path(&script)));
-    }
     if agent == AgentKind::Cursor && flags.project && legacy_cursorrules_holds_block() {
         parts.push("Remove guidance from .cursorrules".to_owned());
-    }
-    let perm_dir = &state.config_dir;
-    if perm_dir
-        .join(crate::cmd::permissions::sidecar::SIDECAR_FILENAME)
-        .exists()
-        && let Some(writer) = permissions_protocol_for_agent(agent)
-    {
-        parts.push(format!(
-            "Remove skim allow entries from {}",
-            display_path(&perm_dir.join(writer.config_filename()))
-        ));
-    }
-    if agent == AgentKind::GeminiCli {
-        match remove_old_gemini_policy(&state.config_dir, PruneMode::Plan) {
-            Ok(Some(path)) => parts.push(format!(
-                "Remove the old skim policy file {}",
-                display_path(&path)
-            )),
-            Err(_) => parts.push("Check for an old skim policy file".to_owned()),
-            Ok(None) => {}
-        }
     }
     if let Ok(scope) = GuidanceScope::for_flag(!flags.project) {
         match guidance_target(agent, &scope, env) {
@@ -283,6 +247,74 @@ fn plan_agent_removal(
     (!parts.is_empty()).then(|| format!("{name}: {}", parts.join("; ")))
 }
 
+/// The parts of an agent that belong to its hook: the registration, the script
+/// and the permission files.
+fn plan_hook_removal(agent: AgentKind, state: &DetectedState) -> Vec<String> {
+    let protocol = protocol_for_agent(agent);
+    let mut parts = Vec::new();
+    if protocol.registers_hook() && state.settings_exists {
+        match read_settings_json(&state.settings_path) {
+            Some(settings)
+                if !skim_event_keys(&settings, protocol.as_ref(), has_skim_hook_entry)
+                    .is_empty() =>
+            {
+                parts.push(format!(
+                    "Remove hook registration in {}",
+                    display_path(&state.settings_path)
+                ));
+            }
+            Some(_) => {}
+            None => parts.push(format!(
+                "Check for hook registration in {}",
+                display_path(&state.settings_path)
+            )),
+        }
+    }
+    let script = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
+    if agent_removes_script(agent) && script.exists() {
+        parts.push(format!("Remove hook script {}", display_path(&script)));
+    }
+    let perm_dir = &state.config_dir;
+    if perm_dir
+        .join(crate::cmd::permissions::sidecar::SIDECAR_FILENAME)
+        .exists()
+        && let Some(writer) = permissions_protocol_for_agent(agent)
+    {
+        parts.push(format!(
+            "Remove skim allow entries from {}",
+            display_path(&perm_dir.join(writer.config_filename()))
+        ));
+    }
+    if agent == AgentKind::GeminiCli {
+        match remove_old_gemini_policy(&state.config_dir, PruneMode::Plan) {
+            Ok(Some(path)) => parts.push(format!(
+                "Remove the old skim policy file {}",
+                display_path(&path)
+            )),
+            Err(_) => parts.push("Check for an old skim policy file".to_owned()),
+            Ok(None) => {}
+        }
+    }
+    parts
+}
+
+/// The note that a project uninstall leaves the global hook of `agent` in place.
+/// Returns `None` when the agent has no hook. A state that cannot be read counts
+/// as a hook.
+fn global_hook_note(agent: AgentKind, det_env: &DetectionEnv) -> Option<String> {
+    if !protocol_for_agent(agent).registers_hook() {
+        return None;
+    }
+    let has_hook = detect_state(agent, false, det_env).map(|state| state.hook_installed);
+    counts_as_set_up(has_hook).then(|| {
+        format!(
+            "  Note: {}: the hook is global, so it stays. To remove it: skim init --uninstall --agent {}",
+            agent.display_name(),
+            agent.cli_name()
+        )
+    })
+}
+
 fn agent_removes_script(agent: AgentKind) -> bool {
     !matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli)
 }
@@ -302,6 +334,8 @@ fn agents_still_using_guidance(
     };
     agents_sharing_file(agent, &scope, env)
         .into_iter()
+        // A global setup does not show that a project setup uses the file.
+        .filter(|&other| !(project && det_env.project_is_global(other)))
         .filter(|&other| {
             let has_hook = protocol_for_agent(other).registers_hook();
             counts_as_set_up(
@@ -331,6 +365,18 @@ fn uninstall_agent(
     // uninstall does not stop half-done once the hook is gone.
     if !flags.project {
         super::install::check_global_target(agent, env)?;
+    } else if det_env.project_is_global(agent) {
+        let note = global_hook_note(agent, det_env);
+        if let Some(note) = &note {
+            println!("{note}");
+        }
+        return uninstall_guidance_without_hook(
+            flags,
+            agent,
+            det_env,
+            env,
+            note.is_some() || other_work,
+        );
     }
     let protocol = protocol_for_agent(agent);
     let config_dir = det_env.resolve(agent, flags.project)?;

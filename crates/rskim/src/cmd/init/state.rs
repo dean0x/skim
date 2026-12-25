@@ -291,7 +291,11 @@ pub(super) fn detect_state(
     // Dual-scope check (B5). The other scope's directory is resolved once and
     // feeds both the dual-scope warning and the foreign PostToolUse scan.
     let other_dir = other_scope_config_dir(agent, project, env)?;
-    let dual_scope_warning = check_dual_scope(agent, project, other_dir.as_deref());
+    let dual_scope_warning = if env.project_is_global(agent) {
+        None
+    } else {
+        check_dual_scope(agent, project, other_dir.as_deref())
+    };
     let scanned_dirs: Vec<&Path> = std::iter::once(config_dir.as_path())
         .chain(other_dir.as_deref())
         .collect();
@@ -566,7 +570,8 @@ fn scan_hooks_matching(
 }
 
 /// Check whether a skim hook is installed in the opposite scope (global vs project)
-/// and return a warning string if so.
+/// and return a warning string if so. The two scopes must be different: see
+/// [`DetectionEnv::project_is_global`].
 pub(super) fn check_dual_scope(
     agent: crate::cmd::session::AgentKind,
     project: bool,

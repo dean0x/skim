@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `skim init --project` now stops with an error and exit code 1 if the project setup is the global setup of an agent.
+  This is so in the home folder, where `./.claude` is `~/.claude`. The error is `the project setup in this folder is the global setup of Claude Code`.
+  A script that runs `skim init --project` in the home folder must run `skim init` instead.
+  Before, the command changed the hook for all projects and did not say so.
+- `skim init --project --uninstall` in the home folder removes only the instructions in that folder, for example `~/CLAUDE.md`.
+  The global hook stays, and skim prints the command that removes it. Before, the command removed the global hook.
+
+### Fixed
+
+- `skim init` in the home folder no longer warns that the hook is also installed in the project. The warning told you to remove your only hook.
+
 ## [3.15.0] - 2026-12-25
 
 **After the upgrade, run `skim init` again.** It updates the hook and the instructions of each agent that it finds, and it asks no questions.

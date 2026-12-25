@@ -37,6 +37,8 @@ In Claude Code auto mode, a supported command can get an output view after it ru
 
 `skim init` sets up each agent it finds without a question.
 Use `--agent <name>` to select one agent. Use `--project` to set up the current project.
+In the home folder, the project folder of most agents is their global folder. There, `skim init --project` stops with an error and changes nothing.
+There, `skim init --project --uninstall` removes only the project instructions and keeps the global hook.
 Each agent gets one result line. It names changes, new files and copies of settings files.
 
 Install does not add allow entries or PATH wrappers by default.
