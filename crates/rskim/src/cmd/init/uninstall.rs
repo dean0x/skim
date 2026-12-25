@@ -219,6 +219,12 @@ fn plan_agent_removal(
         let Ok(state) = detect_state(agent, flags.project, det_env) else {
             return Some(format!("{name}: Check for skim files"));
         };
+        if hides_hook_entry(protocol_for_agent(agent).as_ref(), &state.settings_path) {
+            return Some(format!(
+                "{name}: Keep the hook, because skim cannot read {}",
+                display_path(&state.settings_path)
+            ));
+        }
         plan_hook_removal(agent, &state)
     };
     if agent == AgentKind::Cursor && flags.project && legacy_cursorrules_holds_block() {
@@ -263,6 +269,15 @@ fn plan_agent_removal(
         parts.push("Keep the global hook".to_owned());
     }
     Some(format!("{name}: {}", parts.join("; ")))
+}
+
+/// Whether skim cannot read a settings file that can hold its hook entry.
+fn hides_hook_entry(protocol: &dyn HookProtocol, settings_path: &Path) -> bool {
+    protocol.registers_hook()
+        && read_settings_json(settings_path).is_none()
+        && may_hold_entry(settings_path, |settings| {
+            !skim_event_keys(settings, protocol, has_skim_hook_entry).is_empty()
+        })
 }
 
 /// The parts of an agent that belong to its hook: the registration, the script
@@ -456,12 +471,7 @@ fn uninstall_agent(
 
     // The entry in a settings file that skim cannot read would start a script
     // that is gone. So stop before the first change.
-    if protocol.registers_hook()
-        && read_settings_json(&settings_path).is_none()
-        && may_hold_entry(&settings_path, |settings| {
-            !skim_event_keys(settings, protocol.as_ref(), has_skim_hook_entry).is_empty()
-        })
-    {
+    if hides_hook_entry(protocol.as_ref(), &settings_path) {
         anyhow::bail!(
             "could not read {}, so the hook stays. Correct the file and run the command again.",
             display_path(&settings_path)
@@ -522,6 +532,7 @@ fn uninstall_agent(
         if agent == AgentKind::Cursor && flags.project && legacy_cursorrules_holds_block() {
             println!("  [dry-run] Would remove guidance from .cursorrules");
         }
+        remove_hook_record(agent, &hook_config_dir, true);
         remove_permissions(agent, &config_dir, true);
         return uninstall_guidance_without_hook(flags, agent, det_env, env, true);
     }

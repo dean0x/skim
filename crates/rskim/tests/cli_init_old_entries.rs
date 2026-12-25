@@ -747,8 +747,18 @@ fn uninstall_keeps_a_script_named_by_a_user_hook() {
     }
 }
 
-/// The run that removes the entry keeps the script, because an open session can
-/// still start it. The next run removes the script and its record.
+/// Make a hook file older than the time that init keeps a script.
+fn make_old(setup: &Setup, file: &str) {
+    let two_days = std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(setup.path(file))
+        .and_then(|open| open.set_modified(std::time::SystemTime::now() - two_days))
+        .expect("old file time");
+}
+
+/// An open session can still start the script after its entry went, so init keeps
+/// it for a day. Then init removes the script and its record.
 #[test]
 fn init_removes_a_script_that_no_hook_file_names() {
     for (agent, entry_file, entry, script, record) in [
@@ -766,16 +776,10 @@ fn init_removes_a_script_that_no_hook_file_names() {
             ".copilot/hooks/skim-rewrite.sh",
             ".copilot/hooks/skim-copilot.sha256",
         ),
-        (
-            "crush",
-            ".crush/crush.json",
-            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"/x/skim-rewrite.sh"}]}]}}"#,
-            ".crush/hooks/skim-rewrite.sh",
-            ".crush/hooks/skim-crush.sha256",
-        ),
     ] {
         let setup = Setup::new();
         setup.write(entry_file, entry);
+        make_old(&setup, entry_file);
         setup.write(script, OLD_SCRIPT);
         setup.write(record, &record_of(OLD_SCRIPT));
         let there = || [script, record].map(|file| setup.path(file).exists());
@@ -784,13 +788,64 @@ fn init_removes_a_script_that_no_hook_file_names() {
             setup.init(&args).success()
         };
 
+        init(&["--dry-run"]).stdout(contains("hook script").not());
         init(&[]);
         assert_eq!(there(), [true, true], "{agent}: the entry went in this run");
+        init(&[]);
+        assert_eq!(there(), [true, true], "{agent}: the entry went today");
+        make_old(&setup, entry_file);
+
+        init(&["--project"]);
+        assert_eq!(there(), [true, true], "{agent}: a project init");
         init(&["--dry-run"]).stdout(contains("Would remove the old skim hook script"));
         assert_eq!(there(), [true, true], "{agent}: a dry run");
-        init(&[]).stdout(contains("Removed the old skim hook script"));
+        init(&[])
+            .stdout(contains("Removed the old skim hook script"))
+            .stdout(contains("restart open Copilot sessions").not());
         assert_eq!(there(), [false, false], "{agent}");
         init(&[]).stdout(contains("old skim hook").not());
+    }
+}
+
+#[test]
+fn a_project_init_removes_a_script_of_the_project() {
+    let setup = Setup::new();
+    let script = "proj/.cursor/hooks/skim-rewrite.sh";
+    setup.write(script, OLD_SCRIPT);
+    setup
+        .init(&["--project", "--agent", "cursor", "--no-guidance"])
+        .success()
+        .stdout(contains("Removed the old skim hook script"));
+    assert!(!setup.path(script).exists());
+}
+
+/// The hooks folder of an agent can be a link to the one of Claude Code.
+#[cfg(unix)]
+#[test]
+fn the_live_script_of_claude_code_stays_behind_a_link() {
+    for (agent, folder) in [("cursor", ".cursor"), ("copilot", ".copilot")] {
+        for last in [
+            &[][..],
+            &["--uninstall", "--yes"],
+            &["--uninstall", "--yes", "--force"],
+        ] {
+            let setup = Setup::new();
+            fs::create_dir_all(setup.path(".claude")).unwrap();
+            fs::create_dir_all(setup.path(folder)).unwrap();
+            setup.init(&["--agent", "claude-code"]).success();
+            let hooks = setup.path(".claude/hooks");
+            std::os::unix::fs::symlink(&hooks, setup.path(folder).join("hooks")).unwrap();
+            // A record that an earlier install for this agent left.
+            for has_record in [false, true] {
+                if has_record {
+                    setup.write(&format!(".claude/hooks/skim-{agent}.sha256"), "old\n");
+                }
+                let args = [&["--agent", agent, "--no-guidance"][..], last].concat();
+                setup.init(&args).success();
+                assert!(hooks.join("skim-rewrite.sh").exists(), "{args:?}");
+                assert!(hooks.join("skim-claude-code.sha256").exists(), "{args:?}");
+            }
+        }
     }
 }
 
@@ -822,14 +877,14 @@ fn init_keeps_a_script_that_is_in_use_or_changed() {
             )),
         ),
         (
-            "a Crush hook that works names it",
-            "crush",
-            ".crush/hooks/skim-rewrite.sh",
-            ".crush/hooks/skim-crush.sha256",
+            "the settings of Copilot name it",
+            "copilot",
+            ".copilot/hooks/skim-rewrite.sh",
+            ".copilot/hooks/skim-copilot.sha256",
             OLD_SCRIPT,
             Some((
-                ".crush/crush.json",
-                r#"{"hooks":{"PreToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#,
+                ".copilot/config.json",
+                "// mine\n{\"hooks\":{\"postToolUse\":[{\"bash\":\"~/.copilot/hooks/skim-rewrite.sh\"}]}}",
             )),
         ),
         (
@@ -854,6 +909,7 @@ fn init_keeps_a_script_that_is_in_use_or_changed() {
         setup.write(record, &record_of(OLD_SCRIPT));
         if let Some((file, config)) = other {
             setup.write(file, config);
+            make_old(&setup, file);
         }
         for last in [&[][..], &["--force"]] {
             let args = [&["--agent", agent, "--no-guidance"][..], last].concat();
@@ -893,6 +949,10 @@ fn uninstall_keeps_the_hook_if_it_cannot_read_the_settings() {
     let script = ".claude/hooks/skim-rewrite.sh";
     let broken = format!("{},", setup.read(settings));
     setup.write(settings, &broken);
+    setup
+        .answer(&["--agent", "claude-code", "--uninstall"], "n\n")
+        .stdout(contains("Keep the hook, because skim cannot read"))
+        .stdout(contains("Remove").not());
     for args in [&["--agent", "claude-code"][..], &[]] {
         setup
             .init(&[args, &["--uninstall", "--yes"]].concat())

@@ -5,6 +5,7 @@
 //! one line on stderr and does not stop the caller.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -65,6 +66,20 @@ pub(super) fn may_hold_entry(config: &Path, remove: impl FnOnce(&mut Value) -> b
         .map_or_else(|_| text_names_script(&text), |mut value| remove(&mut value))
 }
 
+/// Whether the text of a file names the script. A file that skim cannot read
+/// counts.
+fn may_hold_text(path: &Path) -> bool {
+    let path = match path.canonicalize() {
+        Ok(path) => path,
+        Err(error) => return !is_missing(&error),
+    };
+    match read_regular_bounded(&path, MAX_SETTINGS_SIZE).and_then(|f| f.into_text()) {
+        Ok((text, _)) => text_names_script(&text),
+        Err(ReadFailure::Missing | ReadFailure::Folder) => false,
+        Err(_) => true,
+    }
+}
+
 fn is_missing(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{NotADirectory, NotFound};
     matches!(error.kind(), NotFound | NotADirectory)
@@ -84,17 +99,10 @@ pub(super) fn is_present(path: &Path) -> bool {
 /// The caller confirms the entire uninstall before it calls this function.
 pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> Cleanup {
     let mut run = Cleanup::default();
-    let configs = crush_configs(flags, env);
-    // The uninstall of the agent removes its script.
-    let mut may_remove_scripts = !flags.uninstall && !configs.is_empty();
-    for (project, config) in configs {
+    for (project, config) in crush_configs(flags, env) {
         match config.and_then(|path| remove_from_config(&path, flags)) {
-            Ok(effect) => {
-                run.changed |= effect.changed;
-                may_remove_scripts &= !effect.changed && !effect.still_named;
-            }
+            Ok(changed) => run.changed |= changed,
             Err(error) => {
-                may_remove_scripts = false;
                 run.incomplete |= crush_config_path(project, env).map_or(true, |path| {
                     may_hold_entry(&path, |settings| {
                         remove_old_entry(settings, &crush_script(&path))
@@ -106,14 +114,6 @@ pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> C
                 ));
             }
         }
-    }
-    if may_remove_scripts {
-        run.add(clean_unused_scripts(
-            flags,
-            env,
-            AgentKind::Crush,
-            &mut RetiredHookOutput::for_cleanup(flags),
-        ));
     }
     run
 }
@@ -178,21 +178,17 @@ fn crush_script(config: &Path) -> PathBuf {
     config.with_file_name("hooks").join(HOOK_SCRIPT_NAME)
 }
 
-fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<HookEffect> {
+fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<bool> {
     let mut settings = load_or_create_settings(config)?;
-    let effect = HookEffect {
-        changed: remove_old_entry(&mut settings, &crush_script(config)),
-        still_named: names_script(&settings),
-    };
-    if !effect.changed {
-        return Ok(effect);
+    if !remove_old_entry(&mut settings, &crush_script(config)) {
+        return Ok(false);
     }
     if flags.dry_run {
         println!(
             "  [dry-run] Would remove the old skim hook entry from {}",
             display_path(config)
         );
-        return Ok(effect);
+        return Ok(true);
     }
     atomic_write_settings(&settings, config)?;
     println!(
@@ -200,7 +196,7 @@ fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<HookEf
         check_mark(true),
         display_path(config)
     );
-    Ok(effect)
+    Ok(true)
 }
 
 /// Take the hook script of skim out of the entries that Crush cannot read, and
@@ -283,14 +279,6 @@ enum RetiredHookOutput<'a> {
 }
 
 impl RetiredHookOutput<'_> {
-    fn for_cleanup(flags: &InitFlags) -> Self {
-        if flags.dry_run {
-            Self::DryRun
-        } else {
-            Self::Apply
-        }
-    }
-
     fn read_only(&self) -> bool {
         !matches!(self, Self::Apply)
     }
@@ -349,7 +337,12 @@ pub(super) fn plan_retired_hooks(
 /// Check both scopes for the named agent, or for both agents if none is named.
 /// This check does not depend on agent detection.
 pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) -> Cleanup {
-    retired_hooks(flags, env, &mut RetiredHookOutput::for_cleanup(flags))
+    let mut output = if flags.dry_run {
+        RetiredHookOutput::DryRun
+    } else {
+        RetiredHookOutput::Apply
+    };
+    retired_hooks(flags, env, &mut output)
 }
 
 fn retired_hooks(
@@ -395,6 +388,7 @@ fn retired_hooks(
                 }
             }
         }
+        let entry_removed = run.changed;
         if still_named {
             // A hook of the user starts the script.
         } else if flags.uninstall {
@@ -410,11 +404,14 @@ fn retired_hooks(
                     incomplete: true,
                 }
             }));
-        } else if !run.changed && !unchecked {
-            run.add(clean_unused_scripts(flags, env, agent, output));
+        } else if !entry_removed && !unchecked && !hooks_changed_recently(env, agent) {
+            // A script that skim cannot check or remove has no effect, so init
+            // gives no note. The uninstall names it.
+            run.add(clean_retired_scripts(flags, env, agent, output).unwrap_or_default());
         }
         if agent == AgentKind::CopilotCli {
-            if run.changed && !output.read_only() {
+            let is_in_use = entry_removed || (flags.uninstall && run.changed);
+            if is_in_use && !output.read_only() {
                 println!("  To finish, restart open Copilot sessions.");
             }
             run.add(clean_old_copilot_permissions(env, output));
@@ -424,21 +421,22 @@ fn retired_hooks(
     total
 }
 
-/// At `skim init`: remove the scripts that no hook file names.
+/// Whether a hook file of `agent` changed in the last day, or skim cannot tell.
 ///
-/// Call it only in a run that removed no hook entry. An agent session that was
-/// open when the entry went can still start the script, so the run that removes
-/// the entry keeps the script, and a later run removes it.
-///
-/// A script that skim cannot check or remove has no effect, so it gets no note.
-/// The uninstall names it.
-fn clean_unused_scripts(
-    flags: &InitFlags,
-    env: &DetectionEnv,
-    agent: AgentKind,
-    output: &mut RetiredHookOutput<'_>,
-) -> Cleanup {
-    clean_retired_scripts(flags, env, agent, output).unwrap_or_default()
+/// An agent session that was open when the hook entry went can still start the
+/// script. So `skim init` keeps the script for a day after the entry went.
+fn hooks_changed_recently(env: &DetectionEnv, agent: AgentKind) -> bool {
+    const SESSION_TIME: Duration = Duration::from_secs(24 * 60 * 60);
+    [true, false].into_iter().any(|project| {
+        retired_hook_files(env, agent, project).map_or(true, |files| {
+            files.iter().any(
+                |(file, _)| match file.metadata().and_then(|m| m.modified()) {
+                    Ok(time) => time.elapsed().map_or(true, |age| age < SESSION_TIME),
+                    Err(error) => !is_missing(&error),
+                },
+            )
+        })
+    })
 }
 
 fn did_not_change_hooks(agent: AgentKind, error: &anyhow::Error) -> String {
@@ -753,18 +751,25 @@ fn script_folders(env: &DetectionEnv, agent: AgentKind) -> anyhow::Result<Vec<Sc
     for project in [true, false] {
         let dir = env.resolve(agent, project)?;
         let config = hook_folder(env, agent, project)?;
-        if config != dir {
-            folders.push(ScriptFolder {
-                config: dir,
-                project,
-                legacy: true,
-            });
-        }
-        folders.push(ScriptFolder {
+        let legacy = (config != dir).then_some(ScriptFolder {
+            config: dir,
+            project,
+            legacy: true,
+        });
+        let current = ScriptFolder {
             config,
             project,
             legacy: false,
-        });
+        };
+        for folder in legacy.into_iter().chain([current]) {
+            // In the home folder, both scopes can have the same folder.
+            if folders
+                .iter()
+                .all(|other: &ScriptFolder| other.config != folder.config)
+            {
+                folders.push(folder);
+            }
+        }
     }
     Ok(folders)
 }
@@ -799,8 +804,13 @@ fn clean_retired_scripts(
     let scope = ProjectHookScope::for_current_folder(agent)?;
     let mut run = Cleanup::default();
     if agent == AgentKind::CopilotCli {
+        let mut checked = Vec::new();
+        for project in [true, false] {
+            let files = retired_hook_files(env, agent, project)?;
+            checked.extend(files.into_iter().map(|(file, _)| file));
+        }
         for folder in &folders {
-            match other_copilot_hooks_name_script(&folder.config, folder.legacy) {
+            match other_copilot_hooks_name_script(&folder.config, folder.legacy, &checked) {
                 Ok(false) => {}
                 Ok(true) => return Ok(run),
                 Err(error) => {
@@ -818,6 +828,10 @@ fn clean_retired_scripts(
         }
     }
     for folder in folders {
+        // Another project can use the global script. A project init leaves it.
+        if !flags.uninstall && flags.project && !folder.project {
+            continue;
+        }
         let scope = folder.project.then_some(&scope);
         let script = folder.script();
         let result = remove_retired_script(
@@ -850,8 +864,18 @@ fn clean_retired_scripts(
     Ok(run)
 }
 
-/// Remove the script of an earlier version. Return `false` if there is none, or
-/// if the file has no record and no skim marker, so it is a file of the user.
+/// Whether the text of a hook script says that skim wrote it for another agent.
+fn is_script_of_other_agent(text: &str, agent: AgentKind) -> bool {
+    text.lines()
+        .take(3)
+        .find_map(|line| line.strip_prefix("# Generated by: skim init --agent "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| name != agent.cli_name())
+}
+
+/// Remove the script of an earlier version. Return `false` if there is none, if
+/// the file has no record and no skim marker, so it is a file of the user, or if
+/// it is the script of another agent (a hooks folder can be a link).
 fn remove_retired_script(
     dry_run: bool,
     force: bool,
@@ -866,13 +890,18 @@ fn remove_retired_script(
         Err(ReadFailure::Missing) => return Ok(false),
         Err(_) => anyhow::bail!("could not read a regular hook script"),
     };
+    let text = input.into_text().ok().map(|(text, _)| text);
+    if text
+        .as_deref()
+        .is_some_and(|text| is_script_of_other_agent(text, agent))
+    {
+        return Ok(false);
+    }
     match classify_script_integrity(config, agent.cli_name(), script) {
         ScriptIntegrity::Verified => {}
         ScriptIntegrity::NoManifest => {
-            let (text, _) = input
-                .into_text()
-                .map_err(|_| anyhow::anyhow!("script is not UTF-8"))?;
             if !text
+                .ok_or_else(|| anyhow::anyhow!("script is not UTF-8"))?
                 .lines()
                 .take(3)
                 .any(|line| line.starts_with("# skim-hook v"))
@@ -915,9 +944,27 @@ fn remove_retired_record(
     Ok(true)
 }
 
-/// Keep the script if a different file in the hooks folder can still call it.
-fn other_copilot_hooks_name_script(config: &Path, legacy_folder: bool) -> anyhow::Result<bool> {
+/// Keep the script if a different file can still call it: a file in the hooks
+/// folder, or a settings file. `checked` are the files that the cleanup changes.
+fn other_copilot_hooks_name_script(
+    config: &Path,
+    legacy_folder: bool,
+    checked: &[PathBuf],
+) -> anyhow::Result<bool> {
     const MAX_HOOK_FILES: usize = 50;
+    const SETTINGS: [&str; 4] = [
+        "settings.json",
+        "config.json",
+        "copilot/settings.json",
+        "copilot/settings.local.json",
+    ];
+    for path in SETTINGS.map(|name| config.join(name)) {
+        // The text, because these files can hold comments.
+        let is_other = !checked.contains(&path);
+        if is_other && may_hold_text(&path) {
+            return Ok(true);
+        }
+    }
     let entries = match std::fs::read_dir(config.join("hooks")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
