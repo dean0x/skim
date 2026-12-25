@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-25
+
+`skim search` with several quoted words now shows the best definition of each file first.
+
+**After the upgrade, run `skim init` again.** It updates the hook and the instructions of each agent that it finds.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old hook with exit code 1.
+
+**Read this before you upgrade:**
+
+- **`skim init --project` in the home folder now stops with an error and exit code 1.** It changes nothing there.
+  In the home folder, the project folder of most agents is their global folder. A script that runs this command there must run `skim init` instead.
+- **The `score` in `skim search --json` has a new scale for a search with several words.** The numbers are much larger than before.
+  A script that compares `score` with a fixed number must change. Use `score` only to compare files in one answer.
+
 ### Changed
 
 - `skim search` with several quoted words shows the best definition of each file first.
