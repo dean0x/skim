@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-12-25
+
+`skim search` can now keep its answer below a token limit, and it can print the best definitions in one call.
+For example, `skim search "elision marker" --def --tokens 1500` prints the whole definitions that fit in 1,500 tokens.
+It also uses fewer threads, and fewer again on a busy machine, because many agents can search at the same time.
+
+**After the upgrade, run `skim init` again.** It updates the hook and the instructions of each agent that it finds.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old hook with exit code 1.
+
+**Read this before you upgrade:**
+
+- **One `skim search`, `skim graph` or `skim discover` can take longer.** Before, each used up to 8 threads. Now each uses 4, and 2 when the machine is busy.
+  Set `RAYON_NUM_THREADS=8` to get the old speed.
+- **`skim init --uninstall` now ends with exit code 1 if it cannot remove the PATH wrappers, the allow entries or a hook.**
+  Before, it could end with exit code 0. A script that needs exit code 0 must handle this.
+
 ### Added
 
 - `skim search --tokens N` sets a token limit on text output. Skim keeps whole groups and counts the results it leaves out.
