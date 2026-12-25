@@ -575,6 +575,6 @@ skim src/ --mode types --no-header
 All modes benefit from caching equally. The cache key includes the mode, so changing modes will cache separately.
 
 ```bash
-skim file.ts --mode structure  # Cached
-skim file.ts --mode signatures # Different cache entry
+skim file.ts --mode structure
+skim file.ts --mode signatures
 ```

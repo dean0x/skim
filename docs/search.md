@@ -2,12 +2,12 @@
 
 `skim search` finds a definition and its calls, or the files that hold a set of words. It reads the files at query time, so the answer always matches the code on disk.
 
-```bash
-skim search launchWorker                  # the definition first, then each call
-skim search launchWorker --def            # the full text of the definition
-skim search "temporal staleness check"    # the files that hold all the words
-skim search -E 'load[A-Z]\w+' -t ts       # a regex, in TypeScript files only
-```
+| Command | Output |
+|---|---|
+| `skim search launchWorker` | The definition first, then each call |
+| `skim search launchWorker --def` | The full text of the definition |
+| `skim search "temporal staleness check"` | The files that hold all the words |
+| `skim search -E 'load[A-Z]\w+' -t ts` | A regex, in TypeScript files only |
 
 In TypeScript, TSX and JavaScript, a function variable inside a block counts as a definition. It must have one name and a direct arrow function, function expression or generator function as its value. A plain local, destructured name, later assignment or wrapped value, such as `useCallback(...)` or a parenthesized function, does not qualify. Use `skim FILE --symbol NAME` to read the definition in one file. Skim prints a block for each match if the file has more than one.
 

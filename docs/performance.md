@@ -62,7 +62,7 @@ See [Caching](./caching.md) for detailed caching internals.
 
 ### Open source codebases
 
-Measured with skim 3.14.0 on an Apple M1 Max, with `skim <folder> --mode <mode> --show-stats --no-cache`. The folders hold source and tests. Tokens are cl100k tokens.
+Measured with skim 3.15.0 on an Apple M1 Max, with `skim <folder> --mode <mode> --show-stats --no-cache`. The folders hold source and tests. Tokens are cl100k tokens.
 
 | Codebase | Folder | Files | Full | Structure | Signatures | Time |
 |---|---|---:|---:|---:|---:|---:|
@@ -128,13 +128,17 @@ ripgrep ran the same 14 tasks on an earlier day, next to an earlier build of ski
 
 **Sequential processing (1 thread):**
 ```bash
-skim 'src/**/*.ts'  # ~800ms for 100 files
+skim 'src/**/*.ts'
 ```
+
+This takes about 800 ms for 100 files.
 
 **Parallel processing (8 threads):**
 ```bash
-skim 'src/**/*.ts' --jobs 8  # ~120ms for 100 files (6.6x faster)
+skim 'src/**/*.ts' --jobs 8
 ```
+
+This takes about 120 ms for 100 files (6.6x faster).
 
 **Scaling efficiency:**
 

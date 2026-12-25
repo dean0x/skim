@@ -38,7 +38,7 @@ Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs 
 | Your agent runs | It reads |
 |---|---|
 | `skim cargo test` | Failures and counts, not a wall of green |
-| `skim git log -5` | 5 commits of this repo: 3,707 tokens become **130** |
+| `skim git log -5` | 5 commits of this repo: 3,707 tokens become **164** |
 
 Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
 

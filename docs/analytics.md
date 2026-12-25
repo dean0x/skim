@@ -2,15 +2,15 @@
 
 Skim records token counts in a local SQLite database. By default, `skim stats` shows the token analytics dashboard with a summary, breakdowns by category, language, mode and command, and cost estimates. By Command merges rows with the same label and shows the top 15 by tokens saved. If more than 10,000 labels match, use `--ledger` or `--format json` instead.
 
-```bash
-skim stats                       # Show the all-time dashboard
-skim stats --since 7d            # Last 7 days
-skim stats --ledger              # Show the all-time net token ledger
-skim stats --detail command      # Show the ledger with up to 25 command rows
-skim stats --format json         # One line with version: 1
-skim stats --verbose             # Show the extended dashboard, then the ledger
-skim stats --clear               # Delete all analytics data
-```
+| Command | Result |
+|---|---|
+| `skim stats` | Show the all-time dashboard |
+| `skim stats --since 7d` | Last 7 days |
+| `skim stats --ledger` | Show the all-time net token ledger |
+| `skim stats --detail command` | Show the ledger with up to 25 command rows |
+| `skim stats --format json` | One line with `version: 1` |
+| `skim stats --verbose` | Show the extended dashboard, then the ledger |
+| `skim stats --clear` | Delete all analytics data |
 
 Do not use `--clear` with `--since`, `--detail`, `--format` or `--ledger`.
 

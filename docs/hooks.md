@@ -2,17 +2,18 @@
 
 `skim init` sets up each agent that it finds. In Claude Code, it installs a hook that adds `skim` to supported commands. In every supported agent, it adds instructions for code reads and code search.
 
-```bash
-skim init                             # set up the agents on this computer
-skim init --agent cursor --project    # set up Cursor in the current repository
-skim init --dry-run                   # show the changes and write nothing
-skim doctor                           # check the installation
-skim init --uninstall                 # remove skim from the agents
-```
+| Command | Result |
+|---|---|
+| `skim init` | Set up the agents on this computer |
+| `skim init --agent cursor --project` | Set up Cursor in the current repository |
+| `skim init --dry-run` | Show the changes and write nothing |
+| `skim doctor` | Check the installation |
+| `skim init --uninstall` | Remove skim from the agents |
 
 ## Command rewriting
 - Only the Claude Code hook changes commands. Cursor, Copilot, Gemini and Crush run commands as typed. For these agents, opt in to PATH wrappers with `skim init --wrappers`.
 - `skim doctor` reports old Cursor and Copilot hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.
+- If skim is missing or cannot start, your commands run as typed.
 - PreToolUse hook rewrites `ls`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
 - `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
 - Hook file rewrites select explicit modes or line limits. The [default character bound](usage.md#default-single-input-limit) does not apply.
@@ -77,7 +78,7 @@ Use `skim init --permissions` at a terminal to add allow entries.
 Use `skim init --wrappers` to install PATH wrappers.
 
 Use `--dry-run` to see the changes without a write.
-`skim init --uninstall` lists the changes and asks once for the whole run.
+`skim init --uninstall` lists the changes, including old Cursor and Copilot files, and asks once for the whole run.
 Use `--yes` to skip that question.
 
 ## Check the installation (`skim doctor`)

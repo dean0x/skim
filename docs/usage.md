@@ -132,14 +132,15 @@ Typed modes, `--max-lines`, `--last-lines`, `--tokens` and `--symbol` do not use
 `--max-lines` and `--last-lines` apply per file. Hook file rewrites select a mode or a line limit.
 
 **Examples:**
-```bash
-skim file.ts                       # Default bound
-skim - --language typescript       # Same bound on stdin
-skim file.ts --max-lines 50         # Explicit line limit
-skim file.ts --symbol parse         # One declaration (files only)
-skim file.ts --mode structure       # Explicit mode; no character bound
-SKIM_PASSTHROUGH=1 skim file.ts      # Raw file bytes
-```
+
+| Command | Output |
+|---|---|
+| `skim file.ts` | Default bound |
+| `skim - --language typescript` | Same bound on stdin |
+| `skim file.ts --max-lines 50` | Explicit line limit |
+| `skim file.ts --symbol parse` | One declaration (files only) |
+| `skim file.ts --mode structure` | Explicit mode; no character bound |
+| `SKIM_PASSTHROUGH=1 skim file.ts` | Raw file bytes |
 
 **Values:**
 - `structure` - Keep structure only (60-80% reduction)
@@ -285,12 +286,13 @@ Print a notice on stderr when skim falls back to raw output. Markers for left-ou
 Print the source lines of a named declaration or Markdown section. Use it when you need part of one file.
 
 **Examples:**
-```bash
-skim src/lib.rs --symbol parse          # the declaration named parse
-skim src/lib.rs --symbol Point::norm    # only norm inside the impl of Point
-skim src/app.ts --symbol Router.run     # only run inside the class Router
-skim src/app.ts --symbol run -n         # lines are numbered from the first line of the declaration
-```
+
+| Command | Output |
+|---|---|
+| `skim src/lib.rs --symbol parse` | The declaration named `parse` |
+| `skim src/lib.rs --symbol Point::norm` | Only `norm` inside the impl of `Point` |
+| `skim src/app.ts --symbol Router.run` | Only `run` inside the class `Router` |
+| `skim src/app.ts --symbol run -n` | Lines are numbered from the first line of the declaration |
 
 **What it prints for declarations:**
 - stdout: the raw source lines of the declaration, from its first line to its last line. Skim does not change them.
@@ -395,13 +397,13 @@ skim file.ts --show-stats
 
 Analyzes git commit history to surface risk hotspots: high-churn files, tightly coupled file pairs, fix-after-touch patterns, bus-factor concentration, and module boundary violations. The output is short and ranked, so an agent can read it before it starts work.
 
-```bash
-skim heatmap [OPTIONS]              # short ranked view
-skim heatmap --detail <SECTION>     # 25 rows of one section
-skim heatmap --insights             # ranked CRITICAL/WARNING findings
-skim heatmap --map [OPTIONS]        # token-bounded repository map
-skim heatmap [OPTIONS] <FILE>...    # one "before you edit" card per file
-```
+| Command | Output |
+|---|---|
+| `skim heatmap [OPTIONS]` | Short ranked view |
+| `skim heatmap --detail <SECTION>` | 25 rows of one section |
+| `skim heatmap --insights` | Ranked CRITICAL/WARNING findings |
+| `skim heatmap --map [OPTIONS]` | Token-bounded repository map |
+| `skim heatmap [OPTIONS] <FILE>...` | One "before you edit" card per file |
 
 #### Default View
 
@@ -564,10 +566,10 @@ Skim refuses an invalid `--exclude` pattern and gives the reason.
 
 `--insights` emits the CRITICAL/WARNING findings, one per line, ranked by severity, then score, then support, then path. Each finding kind has the support minimum of its section (see Noise Rules), so no CRITICAL finding comes from too few commits. The header line and up to two warning lines come first, as in the default view. The view shows 20 findings, then one `N more (raise --top)` line.
 
-```bash
-skim heatmap --insights                  # Top 20 findings
-skim heatmap --insights --top 50 --json  # Top 50 findings as JSON
-```
+| Command | Output |
+|---|---|
+| `skim heatmap --insights` | Top 20 findings |
+| `skim heatmap --insights --top 50 --json` | Top 50 findings as JSON |
 
 #### JSON (version 2)
 
@@ -762,7 +764,7 @@ skim src/ --mode signatures --no-header --show-stats | llm "Document this API"
 3. Let caching work for you (enabled by default)
 
 ```bash
-skim . --jobs 8  # Fast processing with caching
+skim . --jobs 8
 ```
 
 ### For CI/CD
@@ -780,5 +782,5 @@ skim src/ --no-cache --show-stats > build/api-docs.txt
 2. No need to specify language per file
 
 ```bash
-skim src/  # Automatically processes .ts, .py, .rs, etc.
+skim src/
 ```

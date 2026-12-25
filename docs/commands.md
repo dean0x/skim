@@ -8,7 +8,7 @@ skim git log -5
 skim gh pr list
 ```
 
-In Claude Code, the hook adds `skim` for you. See [Hooks and agent setup](hooks.md).
+In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed. See [Hooks and agent setup](hooks.md).
 
 | Family | Commands |
 |---|---|
@@ -42,6 +42,7 @@ SKIM_PASSTHROUGH=1 skim cargo test
 ## Lint Output Compression
 - `skim eslint`, `skim ruff`, `skim mypy`, `skim golangci-lint`, `skim prettier`, `skim rustfmt`, `skim biome`, `skim dprint`, `skim oxlint`, `skim black`, `skim gofmt`
 - Extracts errors and warnings with severity grouping
+- A clean run of `eslint` or `golangci-lint` 1 prints nothing, as the tool itself does. Use the exit code in scripts
 - Three-tier degradation from structured parse to regex fallback to passthrough
 
 ## Package Manager Compression
