@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.15.0] - 2026-12-25
+
+**After the upgrade, run `skim init` again.** It updates the hook and the instructions of each agent that it finds, and it asks no questions.
+Use the same `--agent` and `--project` options as the first time. For a setup in a project, run `skim init --project` in that project.
+Until you do this, an old hook stays, and `skim doctor` reports it with exit code 1.
+
+**What changes for your agent:**
+
+- **Claude Code:** the hook works as before. If skim is missing or cannot start, your commands now run as typed. `grep` and `rg` always run as typed.
+- **Cursor:** commands run as typed, as before. `skim init` removes the old hook entry of skim, because it had no effect.
+- **Copilot:** commands run as typed, as before. `skim init` removes the old hook entry of skim and the allow entries that skim added.
+  Run `skim init --agent copilot` in each project that has an old hook entry. Then restart open Copilot sessions.
+- **Gemini:** commands run as typed, as before. The hook stays, and `skim init` updates it. The old hook script failed if skim was missing. The new one does not.
+- **Crush:** commands run as typed, as before. Skim has no hook in Crush, and `skim init` updates only the instructions.
+- To get shorter output in Cursor, Copilot, Gemini or Crush, type `skim <tool>`, or install the PATH wrappers with `skim init --wrappers`.
+  A wrapper can also shorten output that a program reads through a pipe. Use `SKIM_PASSTHROUGH=1` if the program needs the exact bytes.
+
+**Read this before you upgrade:**
+
+- **`skim init` writes its changes at once.** Before, it asked first at a terminal. To see the changes without a write, use `skim init --dry-run`.
+- **A script that reads the exit code of `skim git` must test for "not 0", not for "equal to 1".** If git fails, skim now ends with the exit code of git, for example 128.
+- **A clean run of `eslint` or `golangci-lint` 1 prints nothing.** A script must not search for the line `eslint OK 0 issues`. Use the exit code.
+
 ### Changed
 
 - `skim init` asks no questions and prints one line per agent. Use `--wrappers` to install PATH wrappers.
