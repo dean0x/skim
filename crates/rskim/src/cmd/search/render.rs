@@ -214,10 +214,7 @@ pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
             stderr: Vec::new(),
         },
         (_, true) => Rendered::default(),
-        (Format::Text, false) => match report.query.view() {
-            View::Labelled => labelled_text(report, answer),
-            View::Words => words_text(report),
-        },
+        (Format::Text, false) => render_text(report, answer),
         (Format::FilesWithMatches, false) => files_with_matches(report),
         (Format::Counts, false) => counts(report),
     };
@@ -1138,11 +1135,38 @@ fn clash_note(
     note
 }
 
-fn labelled_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Rendered {
+fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Rendered {
+    let mut out = Text::default();
+    let stderr = match report.query.view() {
+        View::Labelled => labelled_text(&mut out, report, answer),
+        View::Words => words_text(&mut out, report),
+    };
+    out.line(&total_line(report));
+    Rendered {
+        stdout: out.0,
+        stderr,
+    }
+}
+
+fn total_line(report: &Report<'_>) -> String {
+    let scan = report.scan;
+    let matches = lines_in_files(scan.total_lines(), scan.files.len() as u64);
+    let detail = match report.query.view() {
+        View::Labelled => ", all listed or counted",
+        View::Words if scan.files.len() == 1 => " holds a word",
+        View::Words => " hold a word",
+    };
+    format!("total: {matches}{detail}; {}", searched_clause(scan))
+}
+
+fn labelled_text(
+    out: &mut Text,
+    report: &Report<'_>,
+    answer: Option<&DefinitionAnswer<'_>>,
+) -> Vec<String> {
     let scan = report.scan;
     let layout = &report.layout;
     let ranked = ranked_files(report);
-    let mut out = Text::default();
 
     // The definitions.
     let def_files: Vec<&Ranked> = ranked
@@ -1154,7 +1178,7 @@ fn labelled_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> 
         let file = &scan.files[ranked_file.index];
         for record in &file.defs {
             if let Some(body) = answer.and_then(|answer| answer.body_at(file)) {
-                write_definition_text(&mut out, file, record, &body.text_view);
+                write_definition_text(out, file, record, &body.text_view);
             } else {
                 out.line(&def_line(file, record));
             }
@@ -1191,7 +1215,7 @@ fn labelled_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> 
         &DEFAULT_SECTIONS
     };
     for role in sections {
-        section(&mut out, report, &ranked, *role, def_count >= 2);
+        section(out, report, &ranked, *role, def_count >= 2);
     }
     if !layout.all
         && let Some(line) = other_line(scan)
@@ -1199,23 +1223,14 @@ fn labelled_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> 
         out.line(&line);
     }
 
-    // The notes and the total.
+    // The scan notes.
     let mut shown_roles = vec![Role::Def];
     shown_roles.extend_from_slice(sections);
     let shortfall = labelled_shortfall(&scan.files, &shown_roles);
     for note in notices(report, shortfall, None) {
         out.line(&format!("note: {note}"));
     }
-    out.line(&format!(
-        "total: {}, all listed or counted; {}",
-        lines_in_files(scan.total_lines(), scan.files.len() as u64),
-        searched_clause(scan)
-    ));
-
-    Rendered {
-        stdout: out.0,
-        stderr: markers(report, shortfall),
-    }
+    markers(report, shortfall)
 }
 
 // ============================================================================
@@ -1233,7 +1248,7 @@ fn word_counts(words: &[String], file: &FileScan) -> String {
         .join(" ")
 }
 
-fn words_text(report: &Report<'_>) -> Rendered {
+fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
     let ranked = ranked_files(report);
@@ -1241,7 +1256,6 @@ fn words_text(report: &Report<'_>) -> Rendered {
     let fallback = all < FALLBACK_MIN_FILES;
     let list = candidates(report, &ranked);
     let (page, hidden) = Page::of(&report.layout, View::Words).take(list);
-    let mut out = Text::default();
 
     if fallback {
         let holds = match all {
@@ -1334,21 +1348,7 @@ fn words_text(report: &Report<'_>) -> Rendered {
             out.line(&format!("note: {note}"));
         }
     }
-    let holds = if scan.files.len() == 1 {
-        "holds"
-    } else {
-        "hold"
-    };
-    out.line(&format!(
-        "total: {} {holds} a word; {}",
-        lines_in_files(scan.total_lines(), scan.files.len() as u64),
-        searched_clause(scan)
-    ));
-
-    Rendered {
-        stdout: out.0,
-        stderr: markers(report, shortfall),
-    }
+    markers(report, shortfall)
 }
 
 // ============================================================================
