@@ -30,30 +30,14 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 mod common;
 
-/// The directory the sandbox points `var` at, created so it exists.
-///
-/// Creation is not incidental.  `detect_installed_agents` counts an agent only
-/// when its override "points to an existing directory", so an uncreated path
-/// reads as "that agent is not installed" — the difference between exercising
-/// the fan-out and exercising nothing.  Resolving through the sandbox table
-/// (rather than joining a literal) means the install writes where the sandbox
-/// says it writes, with no second copy of the mapping to drift.
-/// A directory inside the sandbox home that reads as a git project root.
-///
-/// `find_git_root_from_cwd` walks ancestors for a path with a `.git` entry and
-/// returns the first hit, so an empty `.git` directory satisfies it — no git
-/// invocation, and nothing outside the sandbox is reachable.
-///
-/// Copilot needs this: the I-25 pre-check returns before the terminal check when
-/// the cwd is not in a repository, so a Copilot consent test run from the bare
-/// sandbox home would assert "nothing was written" about the git-root skip
-/// instead of about the TTY gate it names.
+/// A project with its own Git root in the sandbox.
 fn git_project_dir(home: &TempDir) -> std::path::PathBuf {
     let project = home.path().join("project");
     std::fs::create_dir_all(project.join(".git")).expect("project .git must be creatable");
     project
 }
 
+/// Create the agent folder so that auto-detection includes it.
 fn agent_config_dir(home: &TempDir, var: &str) -> std::path::PathBuf {
     let relative = common::SANDBOX_REDIRECTED_VARS
         .iter()
@@ -109,15 +93,10 @@ fn test_permissions_non_tty_writes_nothing_claude() {
     }
 }
 
-/// Non-TTY refusal applies for Copilot CLI too.
 #[test]
-fn test_permissions_non_tty_writes_nothing_copilot() {
+fn test_permissions_request_says_skim_writes_nothing_for_copilot() {
     let home = TempDir::new().unwrap();
     let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
-    // Run from a git project (inside the sandbox) so the I-25 git-root
-    // pre-check passes and the invocation actually reaches the consent gate
-    // this test is about. From the bare sandbox home it would return earlier,
-    // and the assertion below would hold for the wrong reason.
     let project = git_project_dir(&home);
 
     common::skim_sandboxed(home.path())
@@ -130,7 +109,10 @@ fn test_permissions_non_tty_writes_nothing_copilot() {
         ])
         .current_dir(&project)
         .assert()
-        .success();
+        .success()
+        .stdout(predicates::str::contains(
+            "skim writes no permissions for Copilot CLI",
+        ));
 
     assert!(
         !cfg.join("skim-permissions.json").exists(),
@@ -140,6 +122,113 @@ fn test_permissions_non_tty_writes_nothing_copilot() {
         !cfg.join("permissions-config.json").exists(),
         "permissions-config.json must NOT be written for Copilot on non-TTY"
     );
+}
+
+#[test]
+fn init_and_uninstall_remove_recorded_copilot_entries_from_all_projects() {
+    use serde_json::json;
+    const OWNED: &str = "Bash(skim df:*)";
+    const USER: &str = "Bash(skim wc:*)";
+    for uninstall in [false, true] {
+        let home = TempDir::new().unwrap();
+        let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+        let file = cfg.join("permissions-config.json");
+        let record = cfg.join("skim-permissions.json");
+        let original = json!({
+            "/first": {"allow": [OWNED, USER], "deny": ["Bash(other:*)"]},
+            "/second": {"allow": [OWNED]},
+            "/third": {"allow": [USER]}
+        })
+        .to_string();
+        std::fs::write(&file, &original).unwrap();
+        write_older_seed_sidecar(&cfg, &[OWNED]);
+        let init = |dry_run: bool| {
+            let mut cmd = common::skim_sandboxed(home.path());
+            cmd.args(["init", "--yes", "--no-wrappers"]);
+            cmd.args(uninstall.then_some("--uninstall"));
+            cmd.args(dry_run.then_some("--dry-run"));
+            cmd.assert().success()
+        };
+        agent_config_dir(&home, "CLAUDE_CONFIG_DIR");
+        init(true).stdout(predicates::str::contains("Would remove entries"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        assert!(record.is_file());
+
+        init(false);
+        let remaining: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            remaining,
+            json!({
+                "/first": {"allow": [USER], "deny": ["Bash(other:*)"]},
+                "/second": {"allow": []},
+                "/third": {"allow": [USER]}
+            })
+        );
+        assert!(!record.exists());
+        let backup = cfg.join("permissions-config.json.bak");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+    }
+}
+
+/// A record that skim cannot use gives a note. `skim init` succeeds, but an
+/// uninstall fails, because the entries can still be there.
+#[test]
+fn a_copilot_record_that_skim_cannot_use_changes_nothing() {
+    const CONFIG: &str = r#"{"/first":{"allow":["Bash(skim df:*)"]}}"#;
+    for record in [
+        "{broken",
+        r#"{"version":2,"tier":"seed","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#,
+        r#"{"version":1,"tier":"mirror","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#,
+    ] {
+        for uninstall in [false, true] {
+            let home = TempDir::new().unwrap();
+            let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+            std::fs::write(cfg.join("permissions-config.json"), CONFIG).unwrap();
+            std::fs::write(cfg.join("skim-permissions.json"), record).unwrap();
+
+            common::skim_sandboxed(home.path())
+                .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+                .args(uninstall.then_some("--uninstall"))
+                .assert()
+                .code(i32::from(uninstall))
+                .stdout(predicates::str::contains("Nothing to uninstall").not())
+                .stderr(predicates::str::contains("could not complete the cleanup"));
+
+            let read = |name: &str| std::fs::read_to_string(cfg.join(name)).unwrap();
+            assert_eq!(read("permissions-config.json"), CONFIG, "{record}");
+            assert_eq!(read("skim-permissions.json"), record);
+            assert!(!cfg.join("permissions-config.json.bak").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copilot_cleanup_keeps_a_valid_link_and_edits_its_target() {
+    const CONFIG: &str = r#"{"/first":{"allow":["Bash(skim df:*)","Bash(mine:*)"]}}"#;
+    let home = TempDir::new().unwrap();
+    let cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let target = home.path().join("my-permissions.json");
+    let link = cfg.join("permissions-config.json");
+    std::fs::write(&target, CONFIG).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    write_older_seed_sidecar(&cfg, &["Bash(skim df:*)"]);
+
+    common::skim_sandboxed(home.path())
+        .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+        .assert()
+        .success();
+
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    let text = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({"/first": {"allow": ["Bash(mine:*)"]}})
+    );
+    assert!(!cfg.join("skim-permissions.json").exists());
+    let backup = std::fs::read_to_string(cfg.join("permissions-config.json.bak")).unwrap();
+    assert_eq!(backup, CONFIG);
 }
 
 // ============================================================================
@@ -447,61 +536,6 @@ fn test_permissions_mirror_empty_proposals_no_prompt_no_write() {
         "must explain why permission setup was refused, got:\n{stdout}"
     );
     assert!(!stdout.contains("Proceed?"), "{stdout}");
-}
-
-// ============================================================================
-// Copilot non-git directory: permissions skip with loud notice (I-25)
-// ============================================================================
-
-/// `skim init --agent copilot --permissions --no-guidance` from a non-git CWD:
-/// must exit 0 (install completes fully), print a skip notice, and write no sidecar.
-///
-/// Pins I-25: the git-root pre-check fires before the terminal check so consent
-/// is never taken for an impossible seed and no partial install state is left
-/// (the hook + settings registration still complete).
-#[test]
-fn test_permissions_copilot_non_git_skip() {
-    let home = TempDir::new().unwrap();
-    let copilot_cfg = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
-    let non_git_dir = TempDir::new().unwrap(); // not inside any git repository
-
-    let out = common::skim_sandboxed(home.path())
-        .args([
-            "init",
-            "--agent",
-            "copilot",
-            "--permissions",
-            "--no-guidance",
-        ])
-        // Chained AFTER the sandbox, so it wins.  Kept explicit because the
-        // non-git cwd is this test's subject, not merely its isolation — the
-        // sandbox home would satisfy the precondition silently.
-        .current_dir(non_git_dir.path())
-        .output()
-        .expect("skim must run");
-
-    assert!(
-        out.status.success(),
-        "install must complete successfully outside a git repo"
-    );
-
-    // No sidecar written.
-    assert!(
-        !copilot_cfg.join("skim-permissions.json").exists(),
-        "skim-permissions.json must NOT be written outside a git repo"
-    );
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    // The skip notice must appear.
-    assert!(
-        stdout.contains("Copilot permissions seeding skipped"),
-        "skip notice must appear when not in a git repo, got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("git repository"),
-        "skip notice must mention git repository, got:\n{stdout}"
-    );
 }
 
 /// In auto-detect mode (`skim init --permissions` without `--agent`), Codex CLI
@@ -841,9 +875,55 @@ fn test_rerun_on_current_install_reports_only_removed_entries() {
     assert_eq!(claude_allow(&cfg), left, "only rg and tree must be removed");
 }
 
+#[cfg(unix)]
+#[test]
+fn copilot_keeps_the_record_if_the_config_link_has_no_separate_file() {
+    for target in ["missing.json", "skim-permissions.json"] {
+        let home = TempDir::new().unwrap();
+        let dir = agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+        write_older_seed_sidecar(&dir, &["Bash(skim df:*)"]);
+        let record = dir.join("skim-permissions.json");
+        let original = std::fs::read(&record).unwrap();
+        let link = dir.join("permissions-config.json");
+        std::os::unix::fs::symlink(dir.join(target), &link).unwrap();
+        common::skim_sandboxed(home.path())
+            .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+            .assert()
+            .success()
+            .stderr(predicates::str::contains("could not complete the cleanup"));
+        assert_eq!(std::fs::read(&record).unwrap(), original);
+        assert!(link.is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn copilot_keeps_the_record_if_the_project_file_is_outside_the_project() {
+    let home = TempDir::new().unwrap();
+    agent_config_dir(&home, "COPILOT_CONFIG_DIR");
+    let project = git_project_dir(&home);
+    let config = project.join(".github");
+    std::fs::create_dir_all(&config).unwrap();
+    let outside = home.path().join("outside.json");
+    let original = r#"{"/first":{"allow":["Bash(skim df:*)"]}}"#;
+    std::fs::write(&outside, original).unwrap();
+    let link = config.join("permissions-config.json");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    write_older_seed_sidecar(&config, &["Bash(skim df:*)"]);
+    common::skim_sandboxed(home.path())
+        .args(["init", "--agent", "copilot", "--no-guidance", "--yes"])
+        .current_dir(&project)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("permissions-config.json"));
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), original);
+    assert!(config.join("skim-permissions.json").is_file());
+    assert!(link.is_symlink());
+}
+
 /// When the removal of the entries that skim no longer seeds cannot read the
 /// config file, the install still completes. One stderr line names the agent
-/// and the file and says that nothing was removed; the file does not change.
+/// and the file. Skim keeps the file and its record.
 #[test]
 fn test_install_completes_when_removal_cannot_read_the_config() {
     let home = TempDir::new().unwrap();
@@ -866,7 +946,7 @@ fn test_install_completes_when_removal_cannot_read_the_config() {
     );
     let notices: Vec<&str> = stderr
         .lines()
-        .filter(|l| l.contains("nothing was removed"))
+        .filter(|l| l.contains("could not complete the cleanup"))
         .collect();
     assert_eq!(notices.len(), 1, "one stderr line, got:\n{stderr}");
     assert!(
@@ -879,6 +959,7 @@ fn test_install_completes_when_removal_cannot_read_the_config() {
         b"{ not json",
         "the file must not change"
     );
+    assert!(cfg.join("skim-permissions.json").is_file());
 }
 
 /// An entry with a control character is shown with that character escaped,

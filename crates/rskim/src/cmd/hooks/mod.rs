@@ -1,38 +1,22 @@
 //! Hook protocol abstraction for multi-agent hook integration.
 //!
-//! Each agent that supports tool interception hooks implements `HookProtocol`.
-//! Agents without hook support use awareness-only installation.
+//! ## Hook entries that init writes
 //!
-//! ## Config lifecycle methods
+//! | Agent | Config file | Event keys | Matcher | Default global folder |
+//! |---|---|---|---|---|
+//! | Claude Code | `settings.json` | `PreToolUse`, `PostToolUse` | `Bash` | `~/.claude` |
+//! | Gemini CLI | `settings.json` | `BeforeTool` | `run_shell_command` | `~/.gemini` |
+//! | Codex CLI | `settings.json` | `PreToolUse` (no reply) | `Bash` | `~/.codex` |
+//! | Cursor, Copilot CLI, Crush | None | None | None | None |
 //!
-//! The trait includes config-lifecycle methods with sane defaults covering the
-//! Claude Code `settings.json` / `hooks.<event>` format. Agents that use a
-//! different on-disk format override the relevant methods:
+//! Only the Claude Code hook changes commands. It can also replace the captured
+//! output of a Bash call after the run. The Gemini hook can set the exact-byte
+//! marker for PATH wrappers but gives no response.
 //!
-//! | Agent       | Config file          | Event keys               | Matcher           | Hook artifacts dir | Response strategy     |
-//! |-------------|----------------------|--------------------------|-------------------|--------------------|-----------------------|
-//! | Claude Code | settings.json        | PreToolUse, PostToolUse  | Bash              | ~/.claude          | hookSpecificOutput    |
-//! | Cursor      | hooks.json           | preToolUse               | Shell             | ~/.config/Cursor   | permission: allow     |
-//! | Gemini CLI  | settings.json        | BeforeTool               | run_shell_command | ~/.gemini          | decision: allow       |
-//! | Copilot CLI | hooks/skim.json      | preToolUse               | bash (detect only)| ~/.copilot         | modifiedArgs (no verb)|
-//! | Crush       | none (no hook entry) | PreToolUse               | Bash              | ~/.crush           | updated_input, no verb|
-//! | Codex CLI   | (none)               | (none)                   | (none)            | (none)             | AwarenessOnly         |
-//!
-//! Only Claude Code registers a second event: `PostToolUse`, where the hook can
-//! replace the captured output of a Bash call that already ran (see
-//! `claude::format_post_response`). Every other agent has the one event key.
-//!
-//! **Copilot CLI** is special: hook artifacts (script, sidecar, `skim.json`) live
-//! under `~/.copilot/hooks/` while the agent's settings/rules remain at `~/.github/`.
-//! `dot_dir_name()` stays `".github"` for the rules-dir and project instructions;
-//! only `hook_config_dir()` redirects to `~/.copilot`.
-//!
-//! **No-verb doctrine**: skim emits a permission verb (`allow`/`deny`) only where the
-//! host protocol forces a decision field. Claude Code and Copilot CLI are in the
-//! no-verb column — they receive `modifiedArgs` or `hookSpecificOutput` only.
-//! One exception: for a command whose output skim must mask, Claude Code gets the
-//! `ask` or `deny` of the user's own rules (`format_decision`). It never gets
-//! `allow`.
+//! The Cursor, Copilot and Crush protocols still describe files from earlier
+//! installs so init and uninstall can remove skim entries and keep user entries.
+//! For Copilot, `hook_config_dir()` locates the old hooks under `~/.copilot`.
+//! The project folder for Copilot remains `.github`.
 
 pub(crate) mod claude;
 mod claude_rules;
@@ -78,46 +62,22 @@ pub(crate) enum Decision<'a> {
     Deny,
 }
 
-/// Result of a hook installation.
-#[derive(Debug)]
-#[allow(dead_code)] // Used in per-agent install() tests
-pub(crate) struct InstallResult {
-    pub(crate) script_path: Option<std::path::PathBuf>,
-    pub(crate) config_patched: bool,
-}
-
-/// Options passed to install/uninstall.
-#[derive(Debug)]
-#[allow(dead_code)] // Used in per-agent install() tests
-pub(crate) struct InstallOpts {
-    pub(crate) version: String,
-    pub(crate) config_dir: std::path::PathBuf,
-    pub(crate) project_scope: bool,
-    pub(crate) dry_run: bool,
-}
-
-/// Options for uninstall.
-#[derive(Debug)]
-#[allow(dead_code)] // Used in per-agent uninstall() tests
-pub(crate) struct UninstallOpts {
-    pub(crate) config_dir: std::path::PathBuf,
-    pub(crate) force: bool,
-}
-
 /// Trait for agent-specific hook protocols.
 ///
 /// Each agent's hook system is different. This trait normalizes:
 /// - Hook event parsing (agent JSON -> HookInput)
 /// - Response formatting (rewritten command -> agent JSON)
-/// - Script generation (binary path -> shell script)
 /// - Config lifecycle (config file name, event key, entry format)
-/// - Installation/uninstallation
 pub(crate) trait HookProtocol {
-    #[allow(dead_code)] // Used in tests only
-    fn agent_kind(&self) -> AgentKind;
-
     fn hook_support(&self) -> HookSupport;
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput>;
+
+    /// Check a call before the tool runs. On refusal, name the field in the log.
+    /// An agent can answer only if its hook can identify the call.
+    fn is_own_call(&self, _json: &serde_json::Value) -> Result<(), &'static str> {
+        Err("agent")
+    }
+
     /// Build the hook response for a rewrite to `rewritten_command`.
     ///
     /// `tool_input` is the agent's original `tool_input` value, when the hook
@@ -125,9 +85,11 @@ pub(crate) trait HookProtocol {
     /// the response copies its other fields from it.
     fn format_response(
         &self,
-        tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value;
+        _tool_input: Option<&serde_json::Value>,
+        _rewritten_command: &str,
+    ) -> Option<serde_json::Value> {
+        None
+    }
 
     /// The user's own ask and deny rules for the shell tool, read from the
     /// files of this host. `cwd` is the folder of the command, `None` when it is
@@ -150,16 +112,6 @@ pub(crate) trait HookProtocol {
     ) -> Option<serde_json::Value> {
         None
     }
-
-    /// Render this agent's hook script in the DEFAULT (strict) install mode.
-    ///
-    /// Test-only, and deliberately not parameterised by [`HookMode`]: the
-    /// production writer is `init::install::create_hook_script`, which calls
-    /// [`generate_hook_script`] with the mode the invocation requested. A second
-    /// mode-carrying entry point would be a second place for `--dev` to be got
-    /// wrong, for a method no production path reaches.
-    #[allow(dead_code)] // Used in tests only
-    fn generate_script(&self, version: &str, binary_path: &str) -> String;
 
     // -------------------------------------------------------------------------
     // Hook artifact location seam
@@ -193,22 +145,10 @@ pub(crate) trait HookProtocol {
         resolved_config_dir.to_path_buf()
     }
 
-    /// Whether hook registration lives in a dedicated file inside the hooks
-    /// directory (`hooks/skim.json`) rather than as an entry in the agent's
-    /// main settings file.
-    ///
-    /// Default: `false` (Claude Code, Gemini CLI, Cursor, Crush — all use
-    /// settings.json / hooks.json / crush.json entries).
-    /// Copilot CLI override: `true` (uses `hook_config_dir/hooks/skim.json`).
-    fn uses_dedicated_hook_file(&self) -> bool {
-        false
-    }
-
     /// Whether `skim init` registers a hook for this agent. When `false`, it sets
     /// up only the instructions and the PATH wrappers.
     ///
-    /// Default: `true`. Crush override: `false`, because Crush stops at an entry
-    /// in the form of [`upsert_hook`](Self::upsert_hook).
+    /// Cursor, Copilot and Crush get no entry. Codex gets an awareness entry.
     fn registers_hook(&self) -> bool {
         true
     }
@@ -219,49 +159,6 @@ pub(crate) trait HookProtocol {
     /// Default: `false`. Claude Code override: `true`.
     fn changes_commands(&self) -> bool {
         false
-    }
-
-    /// Detect whether the skim hook is registered via the dedicated hook-file
-    /// mechanism.
-    ///
-    /// Called only when `uses_dedicated_hook_file()` is `true`.
-    /// Default: always `false` (settings.json agents use `detect_hook` instead).
-    /// Copilot CLI override: `true` when `hooks/skim.json` contains a skim entry.
-    fn detect_hook_registration(&self, _hook_config_dir: &std::path::Path) -> bool {
-        false
-    }
-
-    /// Write the hook registration to its agent-specific location.
-    ///
-    /// For settings.json-based agents: no-op; `patch_settings` in `install.rs`
-    /// handles the write (returns `Ok(false)`).
-    /// Copilot CLI: writes `hooks/skim.json` with the versioned envelope and
-    /// returns `Ok(true)`.
-    fn install_hook_registration(
-        &self,
-        _hook_config_dir: &std::path::Path,
-        _script_path: &str,
-    ) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-
-    /// Remove the hook registration from its agent-specific location.
-    ///
-    /// For settings.json-based agents: no-op, returns `Ok(false)`.
-    /// Copilot CLI: deletes `hooks/skim.json`, returns `Ok(true)` on success.
-    fn remove_hook_registration(&self, _hook_config_dir: &std::path::Path) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-
-    /// Scan for non-skim hooks at the agent-specific hook location.
-    ///
-    /// Default: delegates to `scan_other_hooks(hook_config_dir)` which reads
-    /// the settings.json / hooks.json / crush.json file.
-    /// Copilot CLI override: enumerates `*.json` files in
-    /// `hook_config_dir/hooks/`, returning command strings from any file that
-    /// is not `skim.json`.
-    fn scan_foreign_hooks(&self, hook_config_dir: &std::path::Path) -> Vec<String> {
-        self.scan_other_hooks(hook_config_dir)
     }
 
     // -------------------------------------------------------------------------
@@ -283,8 +180,7 @@ pub(crate) trait HookProtocol {
     /// The primary event key under `hooks`: the one that carries the rewrite
     /// hook, and the one detection and diagnostics read.
     ///
-    /// Default: `"PreToolUse"` (Claude Code, Crush).
-    /// Override: Gemini CLI → `"BeforeTool"`, Cursor → `"preToolUse"`, Copilot CLI → `"preToolUse"`.
+    /// Default: `"PreToolUse"`. Gemini CLI uses `"BeforeTool"`.
     fn hook_event_key(&self) -> &'static str {
         "PreToolUse"
     }
@@ -299,7 +195,7 @@ pub(crate) trait HookProtocol {
 
     /// The tool matcher value used when inserting a hook entry.
     ///
-    /// Default: `"Bash"`. Cursor overrides to `"Shell"`, Copilot CLI overrides to `"bash"`.
+    /// Default: `"Bash"`. Gemini CLI uses `"run_shell_command"`.
     fn tool_matcher(&self) -> &'static str {
         "Bash"
     }
@@ -313,15 +209,13 @@ pub(crate) trait HookProtocol {
 
     /// Build a config entry JSON object for this agent's hook format.
     ///
-    /// Default produces the Claude Code / Gemini / Crush format:
+    /// Claude Code and Gemini CLI use a list of commands:
     /// ```json
     /// {
     ///   "matcher": "Bash",
     ///   "hooks": [{ "type": "command", "command": "<path>", "timeout": 5 }]
     /// }
     /// ```
-    ///
-    /// Agents with different formats (Cursor, Copilot CLI) override this method.
     fn build_config_entry(&self, hook_script_path: &str) -> serde_json::Value {
         serde_json::json!({
             "matcher": self.tool_matcher(),
@@ -333,10 +227,7 @@ pub(crate) trait HookProtocol {
         })
     }
 
-    /// Return `true` if `entry` is a skim hook entry in this agent's config format.
-    ///
-    /// Default checks for `"skim-rewrite"` substring in any nested `command` value
-    /// (Claude Code / Gemini / Copilot / Crush). Cursor overrides this.
+    /// Check for a skim hook in the list of commands.
     fn is_skim_entry(&self, entry: &serde_json::Value) -> bool {
         entry
             .get("hooks")
@@ -355,9 +246,6 @@ pub(crate) trait HookProtocol {
     /// Removes any existing skim entry under each `hooks.<event_key>` of
     /// [`hook_event_keys`](Self::hook_event_keys), then appends the new entry
     /// there. Creates the `hooks` and event-key arrays if absent.
-    ///
-    /// Default implementation handles the Claude Code / Gemini / Copilot /
-    /// Crush array-of-objects format. Cursor overrides this.
     fn upsert_hook(
         &self,
         config: &mut serde_json::Value,
@@ -389,132 +277,6 @@ pub(crate) trait HookProtocol {
 
         Ok(())
     }
-
-    /// Remove all skim hook entries from a parsed config JSON value in place.
-    ///
-    /// Returns `true` if any entries were removed, `false` if none found.
-    #[allow(dead_code)] // Default impl used by Codex (AwarenessOnly); called from test targets only
-    fn remove_skim_entries(&self, config: &mut serde_json::Value) -> bool {
-        let Some(hooks) = config.get_mut("hooks").and_then(|h| h.as_object_mut()) else {
-            return false;
-        };
-
-        let Some(event_arr) = hooks
-            .get_mut(self.hook_event_key())
-            .and_then(|v| v.as_array_mut())
-        else {
-            return false;
-        };
-
-        let before = event_arr.len();
-        event_arr.retain(|e| !self.is_skim_entry(e));
-        event_arr.len() < before
-    }
-
-    /// Detect whether skim is installed in the config at `config_dir`.
-    ///
-    /// Reads `config_dir/<config_filename()>`, parses JSON, and checks for
-    /// a skim entry under `hooks.<hook_event_key()>`.
-    ///
-    /// Returns `true` when the config file exists and contains a skim entry.
-    /// Returns `false` on any I/O or parse error (non-fatal).
-    #[allow(dead_code)] // Called from per-agent test targets only; not reachable from production binary
-    fn detect_hook(&self, config_dir: &std::path::Path) -> bool {
-        use crate::cmd::init::MAX_SETTINGS_SIZE;
-
-        let config_path = config_dir.join(self.config_filename());
-        let meta = match std::fs::metadata(&config_path) {
-            Ok(m) => m,
-            Err(_) => return false,
-        };
-        if meta.len() > MAX_SETTINGS_SIZE {
-            return false;
-        }
-        let contents = match std::fs::read_to_string(&config_path) {
-            Ok(c) => c,
-            Err(_) => return false,
-        };
-        let json: serde_json::Value = match serde_json::from_str(&contents) {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
-
-        json.get("hooks")
-            .and_then(|h| h.get(self.hook_event_key()))
-            .and_then(|v| v.as_array())
-            .is_some_and(|entries| entries.iter().any(|e| self.is_skim_entry(e)))
-    }
-
-    /// Scan `config_dir/<config_filename()>` for non-skim hook entries in the
-    /// same event bucket. Returns the command strings of any such entries.
-    ///
-    /// Used for collision-detection warnings during install.
-    fn scan_other_hooks(&self, config_dir: &std::path::Path) -> Vec<String> {
-        use crate::cmd::init::MAX_SETTINGS_SIZE;
-
-        let config_path = config_dir.join(self.config_filename());
-        let meta = match std::fs::metadata(&config_path) {
-            Ok(m) => m,
-            Err(_) => return Vec::new(),
-        };
-        if meta.len() > MAX_SETTINGS_SIZE {
-            return Vec::new();
-        }
-        let contents = match std::fs::read_to_string(&config_path) {
-            Ok(c) => c,
-            Err(_) => return Vec::new(),
-        };
-        let json: serde_json::Value = match serde_json::from_str(&contents) {
-            Ok(v) => v,
-            Err(_) => return Vec::new(),
-        };
-
-        let entries = match json
-            .get("hooks")
-            .and_then(|h| h.get(self.hook_event_key()))
-            .and_then(|v| v.as_array())
-        {
-            Some(arr) => arr,
-            None => return Vec::new(),
-        };
-
-        let mut other = Vec::new();
-        for entry in entries {
-            if self.is_skim_entry(entry) {
-                continue;
-            }
-            // Claude Code / Gemini / Crush format: nested "hooks" array with "command" field.
-            if let Some(hooks) = entry.get("hooks").and_then(|h| h.as_array()) {
-                for hook in hooks {
-                    if let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) {
-                        other.push(cmd.to_string());
-                    }
-                }
-            // Cursor flat format: top-level "command" field.
-            } else if let Some(cmd) = entry.get("command").and_then(|c| c.as_str()) {
-                other.push(cmd.to_string());
-            // Copilot CLI format: top-level "bash" field.
-            } else if let Some(cmd) = entry.get("bash").and_then(|c| c.as_str()) {
-                other.push(cmd.to_string());
-            }
-        }
-        other
-    }
-
-    /// Default no-op install. Override for agents with real hook installation.
-    #[allow(dead_code)] // Default impl used by Codex (AwarenessOnly); called from test targets only
-    fn install(&self, _opts: &InstallOpts) -> anyhow::Result<InstallResult> {
-        Ok(InstallResult {
-            script_path: None,
-            config_patched: false,
-        })
-    }
-
-    /// Default no-op uninstall. Override for agents with real hook removal.
-    #[allow(dead_code)] // Default impl used by Codex (AwarenessOnly); called from test targets only
-    fn uninstall(&self, _opts: &UninstallOpts) -> anyhow::Result<()> {
-        Ok(())
-    }
 }
 
 /// Shared parser for agents whose hook JSON nests the command under `tool_input.command`.
@@ -541,53 +303,6 @@ pub(crate) fn parse_tool_input_command(json: &serde_json::Value) -> Option<HookI
         command,
         session_id,
     })
-}
-
-/// Upsert a skim hook entry into a versioned config JSON value in place.
-///
-/// Shared by Cursor and Copilot CLI, both of which wrap their event arrays in:
-/// ```json
-/// { "version": 1, "hooks": { "<event_key>": [...] } }
-/// ```
-///
-/// The `protocol` is used to obtain `hook_event_key()`, `is_skim_entry()`, and
-/// `build_config_entry()` so the caller's overrides are respected.
-pub(crate) fn upsert_hook_versioned(
-    config: &mut serde_json::Value,
-    hook_script_path: &str,
-    protocol: &dyn HookProtocol,
-) -> anyhow::Result<()> {
-    let obj = config
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("config root is not an object"))?;
-
-    // Ensure version field is present.
-    obj.entry("version").or_insert(serde_json::json!(1));
-
-    let hooks = obj
-        .entry("hooks")
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| anyhow::anyhow!("config 'hooks' is not an object"))?;
-
-    let event_arr = hooks
-        .entry(protocol.hook_event_key())
-        .or_insert_with(|| serde_json::Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "config 'hooks.{}' is not an array",
-                protocol.hook_event_key()
-            )
-        })?;
-
-    // Remove existing skim entries (idempotent upsert).
-    event_arr.retain(|e| !protocol.is_skim_entry(e));
-
-    // Append new entry.
-    event_arr.push(protocol.build_config_entry(hook_script_path));
-
-    Ok(())
 }
 
 /// Shell-quote `s` using single quotes, escaping embedded single quotes.
@@ -733,8 +448,15 @@ pub(crate) fn honour_dev_declaration(mode: HookMode, integrity: &ScriptIntegrity
 /// Generate a standard hook script for an agent.
 ///
 /// Shared by all RealHook agents. The script pins the absolute, canonicalized
-/// path of the generating binary as the exec target, with a PATH fallback if
-/// the pinned file is later removed.
+/// path of the generating binary as the exec target. If that binary cannot
+/// start, try `skim` on PATH. If neither starts, exit 0 with no answer.
+/// Use `exec` so the hook sees the agent as its parent.
+///
+/// A `skim` on PATH that does not know `--hook` ends with a usage error, and the
+/// agent can read that exit code as "block the command". So the script first
+/// looks for `--hook` in the output of `skim rewrite --help`. The help writes no
+/// log line, and it gets an empty stdin, so the input of the call stays unread.
+/// A pinned binary that starts gets no such check.
 ///
 /// The script exports:
 /// - `SKIM_HOOK_VERSION` — semver of the generating binary (for version-skew checks)
@@ -819,10 +541,14 @@ pub(crate) fn generate_hook_script(
          export SKIM_HOOK_BINARY={quoted}\n\
          export SKIM_HOOK_COMMIT={git_commit}\n\
          {dev_declaration}\
+         shopt -s execfail\n\
          if [ -x \"$SKIM_HOOK_BINARY\" ]; then\n\
-           exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent {agent_cli_name}\n\
+           exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent {agent_cli_name} 2>/dev/null\n\
          fi\n\
-         exec skim rewrite --hook --agent {agent_cli_name}\n"
+         case \"$(skim rewrite --help </dev/null 2>/dev/null)\" in\n\
+         *--hook*) exec skim rewrite --hook --agent {agent_cli_name} 2>/dev/null ;;\n\
+         esac\n\
+         exit 0\n"
     )
 }
 
@@ -1343,13 +1069,17 @@ mod tests {
     }
 
     #[test]
+    fn agents_without_hook_entries_do_not_register_one() {
+        for agent in [AgentKind::Crush, AgentKind::Cursor, AgentKind::CopilotCli] {
+            assert!(!protocol_for_agent(agent).registers_hook(), "{agent:?}");
+        }
+    }
+
+    #[test]
     fn test_hook_event_keys_default_to_the_single_primary_key() {
         for (kind, key) in [
-            (AgentKind::Cursor, "preToolUse"),
             (AgentKind::GeminiCli, "BeforeTool"),
-            (AgentKind::CopilotCli, "preToolUse"),
             (AgentKind::CodexCli, "PreToolUse"),
-            (AgentKind::Crush, "PreToolUse"),
         ] {
             let protocol = protocol_for_agent(kind);
             assert_eq!(protocol.hook_event_keys(), [key], "{kind:?}");
@@ -1361,7 +1091,7 @@ mod tests {
     fn test_default_upsert_hook_writes_only_the_primary_event_key() {
         for (kind, key) in [
             (AgentKind::GeminiCli, "BeforeTool"),
-            (AgentKind::Crush, "PreToolUse"),
+            (AgentKind::CodexCli, "PreToolUse"),
         ] {
             let protocol = protocol_for_agent(kind);
             let mut config = serde_json::json!({});
@@ -1468,282 +1198,5 @@ mod tests {
 
         let entries = config["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(entries.len(), 2, "should preserve non-skim entries");
-    }
-
-    #[test]
-    fn test_default_remove_skim_entries_removes() {
-        let hook = claude::ClaudeCodeHook;
-        let mut config = serde_json::json!({
-            "hooks": {
-                "PreToolUse": [{
-                    "matcher": "Bash",
-                    "hooks": [{"type": "command", "command": "/home/.claude/hooks/skim-rewrite.sh"}]
-                }]
-            }
-        });
-        let removed = hook.remove_skim_entries(&mut config);
-        assert!(removed);
-        let entries = config["hooks"]["PreToolUse"].as_array().unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn test_default_remove_skim_entries_no_match() {
-        let hook = claude::ClaudeCodeHook;
-        let mut config = serde_json::json!({
-            "hooks": {
-                "PreToolUse": [{
-                    "matcher": "Bash",
-                    "hooks": [{"type": "command", "command": "/usr/bin/other-tool"}]
-                }]
-            }
-        });
-        let removed = hook.remove_skim_entries(&mut config);
-        assert!(!removed);
-    }
-
-    #[test]
-    fn test_default_detect_hook_installed() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_dir = dir.path();
-        let config = serde_json::json!({
-            "hooks": {
-                "PreToolUse": [{
-                    "matcher": "Bash",
-                    "hooks": [{"type": "command", "command": config_dir.join("hooks/skim-rewrite.sh").to_str().unwrap()}]
-                }]
-            }
-        });
-        std::fs::write(
-            config_dir.join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-
-        let hook = claude::ClaudeCodeHook;
-        assert!(hook.detect_hook(config_dir));
-    }
-
-    #[test]
-    fn test_default_detect_hook_not_installed() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_dir = dir.path();
-        let config = serde_json::json!({ "theme": "dark" });
-        std::fs::write(
-            config_dir.join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-
-        let hook = claude::ClaudeCodeHook;
-        assert!(!hook.detect_hook(config_dir));
-    }
-
-    #[test]
-    fn test_default_detect_hook_missing_file() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let hook = claude::ClaudeCodeHook;
-        assert!(
-            !hook.detect_hook(dir.path()),
-            "missing config file should return false"
-        );
-    }
-
-    #[test]
-    fn test_default_scan_other_hooks_empty_when_only_skim() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_dir = dir.path();
-        let config = serde_json::json!({
-            "hooks": {
-                "PreToolUse": [{
-                    "matcher": "Bash",
-                    "hooks": [{"type": "command", "command": "/home/.claude/hooks/skim-rewrite.sh"}]
-                }]
-            }
-        });
-        std::fs::write(
-            config_dir.join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-
-        let hook = claude::ClaudeCodeHook;
-        let others = hook.scan_other_hooks(config_dir);
-        assert!(others.is_empty(), "only skim entry should return empty vec");
-    }
-
-    #[test]
-    fn test_default_scan_other_hooks_returns_non_skim() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_dir = dir.path();
-        let config = serde_json::json!({
-            "hooks": {
-                "PreToolUse": [
-                    {
-                        "matcher": "Bash",
-                        "hooks": [{"type": "command", "command": "/home/.claude/hooks/skim-rewrite.sh"}]
-                    },
-                    {
-                        "matcher": "Bash",
-                        "hooks": [{"type": "command", "command": "/usr/bin/other-security-hook"}]
-                    }
-                ]
-            }
-        });
-        std::fs::write(
-            config_dir.join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-
-        let hook = claude::ClaudeCodeHook;
-        let others = hook.scan_other_hooks(config_dir);
-        assert_eq!(others, vec!["/usr/bin/other-security-hook"]);
-    }
-
-    // ========================================================================
-    // upsert_hook_versioned — direct unit tests for the shared DRY helper
-    // ========================================================================
-
-    /// upsert_hook_versioned creates a versioned config from scratch.
-    #[test]
-    fn test_upsert_hook_versioned_creates_from_empty() {
-        let mut config = serde_json::json!({});
-        let hook = cursor::CursorHook;
-        upsert_hook_versioned(&mut config, "/path/to/skim-rewrite.sh", &hook).unwrap();
-
-        assert_eq!(config["version"], 1);
-        let arr = config["hooks"]["preToolUse"].as_array().unwrap();
-        assert_eq!(arr.len(), 1);
-        assert_eq!(arr[0]["command"], "/path/to/skim-rewrite.sh");
-    }
-
-    /// upsert_hook_versioned is idempotent: a second call replaces the existing entry.
-    #[test]
-    fn test_upsert_hook_versioned_idempotent() {
-        let mut config = serde_json::json!({});
-        let hook = cursor::CursorHook;
-        upsert_hook_versioned(&mut config, "/path/to/skim-rewrite.sh", &hook).unwrap();
-        upsert_hook_versioned(&mut config, "/path/to/skim-rewrite.sh", &hook).unwrap();
-
-        let arr = config["hooks"]["preToolUse"].as_array().unwrap();
-        assert_eq!(arr.len(), 1, "idempotent upsert must not duplicate entries");
-    }
-
-    /// upsert_hook_versioned preserves pre-existing non-skim entries.
-    #[test]
-    fn test_upsert_hook_versioned_preserves_other_entries() {
-        let other_entry = serde_json::json!({
-            "command": "/usr/bin/other-hook",
-            "matcher": "Shell",
-            "timeout": 10
-        });
-        let mut config = serde_json::json!({
-            "version": 1,
-            "hooks": { "preToolUse": [other_entry] }
-        });
-        let hook = cursor::CursorHook;
-        upsert_hook_versioned(&mut config, "/path/to/skim-rewrite.sh", &hook).unwrap();
-
-        let arr = config["hooks"]["preToolUse"].as_array().unwrap();
-        assert_eq!(arr.len(), 2, "non-skim entry must be preserved");
-        let commands: Vec<&str> = arr.iter().filter_map(|e| e["command"].as_str()).collect();
-        assert!(commands.contains(&"/usr/bin/other-hook"));
-        assert!(commands.contains(&"/path/to/skim-rewrite.sh"));
-    }
-
-    /// upsert_hook_versioned errors when config root is not an object.
-    #[test]
-    fn test_upsert_hook_versioned_errors_on_non_object_root() {
-        let mut config = serde_json::json!([]);
-        let hook = cursor::CursorHook;
-        let result = upsert_hook_versioned(&mut config, "/path/to/skim-rewrite.sh", &hook);
-        assert!(result.is_err(), "non-object root must return an error");
-    }
-
-    // ========================================================================
-    // scan_other_hooks — Cursor flat "command" and Copilot flat "bash" formats
-    // ========================================================================
-
-    /// Cursor flat format: scan_other_hooks extracts top-level "command" from
-    /// a non-skim entry in hooks.json.
-    #[test]
-    fn test_scan_other_hooks_cursor_flat_command_format() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_dir = dir.path();
-        // Cursor uses hooks.json with a versioned wrapper and flat entries
-        // where each entry has a top-level "command" field.
-        let config = serde_json::json!({
-            "version": 1,
-            "hooks": {
-                "preToolUse": [
-                    {
-                        "command": "/home/user/.cursor/hooks/skim-rewrite.sh",
-                        "matcher": "Shell",
-                        "timeout": 5
-                    },
-                    {
-                        "command": "/usr/bin/other-cursor-hook",
-                        "matcher": "Shell",
-                        "timeout": 10
-                    }
-                ]
-            }
-        });
-        std::fs::write(
-            config_dir.join("hooks.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-
-        let hook = cursor::CursorHook;
-        let others = hook.scan_other_hooks(config_dir);
-        assert_eq!(
-            others,
-            vec!["/usr/bin/other-cursor-hook"],
-            "scan_other_hooks must extract non-skim entries via flat 'command' field"
-        );
-    }
-
-    /// Copilot CLI format: scan_other_hooks extracts top-level "bash" from
-    /// a non-skim entry in settings.json.
-    #[test]
-    fn test_scan_other_hooks_copilot_flat_bash_format() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_dir = dir.path();
-        // Copilot CLI uses settings.json with a versioned wrapper and flat entries
-        // where each entry has a top-level "bash" field instead of "command".
-        let config = serde_json::json!({
-            "version": 1,
-            "hooks": {
-                "preToolUse": [
-                    {
-                        "type": "command",
-                        "bash": "/home/user/.copilot/hooks/skim-rewrite.sh",
-                        "matcher": "bash",
-                        "timeoutSec": 5
-                    },
-                    {
-                        "type": "command",
-                        "bash": "/usr/bin/other-copilot-hook",
-                        "matcher": "bash",
-                        "timeoutSec": 10
-                    }
-                ]
-            }
-        });
-        std::fs::write(
-            config_dir.join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-
-        let hook = copilot::CopilotCliHook;
-        let others = hook.scan_other_hooks(config_dir);
-        assert_eq!(
-            others,
-            vec!["/usr/bin/other-copilot-hook"],
-            "scan_other_hooks must extract non-skim entries via flat 'bash' field"
-        );
     }
 }

@@ -1229,14 +1229,7 @@ fn test_init_malformed_json() {
 // ============================================================================
 
 fn hook_payload(command: &str) -> String {
-    serde_json::json!({
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {
-            "command": command
-        }
-    })
-    .to_string()
+    common::claude_hook_input(command).to_string()
 }
 
 #[test]
@@ -1331,13 +1324,9 @@ fn test_hook_malformed_json_exits_zero() {
 
 #[test]
 fn test_hook_missing_command_field() {
-    let payload = serde_json::json!({
-        "tool_name": "Bash",
-        "tool_input": {
-            "description": "no command field here"
-        }
-    })
-    .to_string();
+    let mut payload = common::claude_hook_input("cargo test");
+    payload["tool_input"] = serde_json::json!({"description": "no command field here"});
+    let payload = payload.to_string();
 
     let sandbox = Sandbox::bare();
     let output = sandbox
@@ -2693,16 +2682,16 @@ fn test_project_hooks_refuse_outside_policy_and_rule_folders_with_retired_entrie
 fn test_project_hooks_replace_owned_final_links() {
     let fixture = ProjectHooks::new();
     let target = fixture.outside.join("user.json");
-    let paths = ["skim-rewrite.sh", "skim-copilot.sha256", "skim.json"]
-        .map(|name| fixture.link(&format!(".github/hooks/{name}"), &target));
+    let paths = ["skim-rewrite.sh", "skim-claude-code.sha256"]
+        .map(|name| fixture.link(&format!(".claude/hooks/{name}"), &target));
 
     fixture.check_outside(|| {
         fixture
-            .init(&["--agent", "copilot", "--yes", "--force"])
+            .init(&["--agent", "claude", "--yes", "--force"])
             .assert()
             .success();
     });
-    for (path, mode) in paths.iter().zip([0o755, 0o600, 0o600]) {
+    for (path, mode) in paths.iter().zip([0o755, 0o600]) {
         let meta = fs::symlink_metadata(path).unwrap();
         assert!(meta.is_file(), "expected a regular file: {path:?}");
         assert_eq!(meta.permissions().mode() & 0o777, mode, "{path:?}");
@@ -2758,10 +2747,10 @@ fn test_project_hooks_refuse_outside_config_links_present_or_dangling() {
 #[test]
 fn test_project_hooks_keep_outside_link_in_config_chain_on_install_and_uninstall() {
     let fixture = ProjectHooks::new();
-    project_init(&fixture.sandbox, &fixture.project, "cursor");
+    fs::create_dir(fixture.project.join(".cursor")).unwrap();
     let name = ".cursor/hooks.json";
     let real = fixture.project.join("hook-config.json");
-    fs::rename(fixture.project.join(name), &real).unwrap();
+    fs::write(&real, "{}").unwrap();
     let intermediate = fixture.outside.join("link.json");
     std::os::unix::fs::symlink(real, &intermediate).unwrap();
     fixture.link(name, &intermediate);
@@ -4135,54 +4124,12 @@ fn test_every_invocation_in_this_file_is_sandboxed() {
     }
 }
 
-/// An installer test file that still contains unsandboxed invocations, with the
-/// exact number measured today.
-///
-/// An explicit, named list rather than a narrowed scan: a scan that quietly
-/// covers one file is how the escape survived in the first place. Each entry is
-/// pinned by [`test_sandbox_exclusions_still_measure_their_documented_count`],
-/// so it cannot outlive the invocations it excuses.
-struct SandboxExclusion {
-    /// File name directly under `crates/rskim/tests`.
-    file: &'static str,
-    /// The needle, spelled exactly as [`ESCAPING_NEEDLES`] assembles it.
-    needle: &'static str,
-    /// Occurrences measured today — a pin, not an upper bound.
-    count: usize,
-    /// What the invocations reach, and why they are not fixed here.
-    reason: &'static str,
-}
-
-const SANDBOX_EXCLUSIONS: &[SandboxExclusion] = &[SandboxExclusion {
-    file: "cli_init_copilot_migrate.rs",
-    needle: concat!("common::", "skim()"),
-    count: 3,
-    reason: "installs and uninstalls Copilot artifacts with only \
-             COPILOT_CONFIG_DIR redirected, so guidance files, wrapper \
-             symlinks and the cache outside that one directory are still \
-             the developer's own",
-}];
-
 /// Guard: every installer test file is sandboxed, not just this one.
 ///
 /// "Installer test file" is [`INSTALLER_TEST_PREFIXES`], which is `cli_init*`
 /// **and** `cli_integrity*` — the test keeps its historical name, but its scope
 /// is whatever that list says.
 ///
-/// The predecessor of this test scanned `include_str!("cli_init.rs")` — its own
-/// source — while its failure message universalised from it ("Build every
-/// invocation with `Sandbox::skim()`"). It was therefore structurally blind to
-/// its siblings, which is where the unsandboxed invocations actually were:
-/// eleven in `cli_init_permissions.rs` and three in
-/// `cli_init_copilot_migrate.rs`, every one an installer pointed at the
-/// developer's real `$HOME`. The eleven are closed — that file is now covered
-/// by this guard with no exclusion — and the three remain in
-/// [`SANDBOX_EXCLUSIONS`].
-///
-/// The scan that replaced it inherited a narrower blindness: it matched on the
-/// name `cli_init`, and `cli_integrity.rs` — an install/tamper/uninstall suite —
-/// is not named that. Its two unsandboxed invocations are closed and the prefix
-/// list now covers the file, again with no exclusion.
 #[test]
 fn test_every_init_test_file_is_sandboxed() {
     let tests_root = tests_root();
@@ -4211,12 +4158,6 @@ fn test_every_init_test_file_is_sandboxed() {
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 
         for (needle, why) in ESCAPING_NEEDLES.iter().copied() {
-            if SANDBOX_EXCLUSIONS
-                .iter()
-                .any(|e| e.file == name && e.needle == needle)
-            {
-                continue; // pinned by the self-retiring guard below
-            }
             let found = body.matches(needle).count();
             assert_eq!(
                 found, 0,
@@ -4229,10 +4170,8 @@ fn test_every_init_test_file_is_sandboxed() {
         }
     }
 
-    // The cwd axis is closed for all of them at once in the shared builder —
-    // including the files excluded above, which is why the exclusions are about
-    // `$HOME` and not about the repository. Assembled from fragments so this
-    // assertion cannot be satisfied by its own text.
+    // Spell the working-folder check in parts so its own text cannot satisfy it.
+
     let shared_path = tests_root.join("common/mod.rs");
     let shared = fs::read_to_string(&shared_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", shared_path.display()));
@@ -4244,39 +4183,6 @@ fn test_every_init_test_file_is_sandboxed() {
          cargo cwd and writes post-commit, post-merge and post-checkout hooks \
          into the skim clone the test binary was built from."
     );
-}
-
-/// Guard: each [`SANDBOX_EXCLUSIONS`] entry still measures exactly its count.
-///
-/// This is what makes the list self-retiring. Sandbox one more invocation and
-/// this test goes red naming the entry to update; sandbox the last one and the
-/// entry must be deleted, at which point
-/// [`test_every_init_test_file_is_sandboxed`] covers the file with no further
-/// edit. The pin also makes a typo impossible to ignore: a misspelled needle
-/// measures zero and fails here, rather than silently excluding nothing.
-#[test]
-fn test_sandbox_exclusions_still_measure_their_documented_count() {
-    let tests_root = tests_root();
-    for excl in SANDBOX_EXCLUSIONS {
-        let (file, needle, count, reason) = (excl.file, excl.needle, excl.count, excl.reason);
-        assert!(
-            ESCAPING_NEEDLES.iter().any(|(n, _)| *n == needle),
-            "the exclusion for {file} names `{needle}`, which is not one of the \
-             needles test_every_init_test_file_is_sandboxed checks — the entry \
-             excludes nothing"
-        );
-        let path = tests_root.join(file);
-        let body = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-        let found = body.matches(needle).count();
-        assert_eq!(
-            found, count,
-            "{file} now contains `{needle}` {found}×, not the {count} pinned in \
-             SANDBOX_EXCLUSIONS ({reason}). If you sandboxed some of them, \
-             update the count; if you sandboxed all of them, DELETE this entry \
-             — test_every_init_test_file_is_sandboxed then covers the file."
-        );
-    }
 }
 
 /// `crates/rskim/tests` — the directory the file-scanning guards walk.
@@ -4296,10 +4202,7 @@ fn tests_root() -> std::path::PathBuf {
 ///
 /// A prefix is still the right shape for the entries themselves: a new
 /// `cli_init_*.rs` or `cli_integrity_*.rs` file is covered the moment it is
-/// added, which is the failure mode these guards exist to prevent. Widening this
-/// list — rather than adding a [`SANDBOX_EXCLUSIONS`] entry — is also the rule
-/// for the next file found outside it: an exclusion records a hole, a prefix
-/// closes one.
+/// added.
 const INSTALLER_TEST_PREFIXES: &[&str] = &["cli_init", "cli_integrity"];
 
 /// The installer integration test files, via the bounded walk.
@@ -4883,8 +4786,7 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains("skim hook has been uninstalled"))
-        .stdout(predicate::str::contains("Cleaned legacy .cursorrules markers").not());
+        .stdout(predicate::str::contains("Nothing to uninstall"));
 
     assert_eq!(snapshot_tree(&project), before);
 }
@@ -4893,10 +4795,8 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
 // The backup is named after the config file
 // ============================================================================
 
-/// Cursor backs up `hooks.json` to `hooks.json.bak`, and an old
-/// `settings.json.bak` stays as it is.
 #[test]
-fn test_init_backs_up_cursor_hooks_json_to_hooks_json_bak() {
+fn test_init_keeps_cursor_files_with_no_skim_hook() {
     let sandbox = Sandbox::bare();
     let cursor = sandbox.config_dir(".cursor");
     fs::write(cursor.join("hooks.json"), "{\"version\":1}\n").unwrap();
@@ -4906,13 +4806,11 @@ fn test_init_backs_up_cursor_hooks_json_to_hooks_json_bak() {
         .init()
         .args(["--yes", "--agent", "cursor"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "hooks.json (copy: hooks.json.bak)",
-        ));
+        .success();
 
+    assert!(!cursor.join("hooks.json.bak").exists());
     assert_eq!(
-        fs::read_to_string(cursor.join("hooks.json.bak")).unwrap(),
+        fs::read_to_string(cursor.join("hooks.json")).unwrap(),
         "{\"version\":1}\n"
     );
     assert_eq!(
@@ -4948,19 +4846,20 @@ fn test_init_backs_up_gemini_settings_json_to_settings_json_bak() {
 #[test]
 fn test_dry_run_names_the_backup_file_of_the_agent() {
     let sandbox = Sandbox::bare();
-    let cursor = sandbox.config_dir(".cursor");
-    fs::write(cursor.join("hooks.json"), "{}\n").unwrap();
+    let gemini = sandbox.config_dir(".gemini");
+    fs::write(gemini.join("settings.json"), "{}\n").unwrap();
 
     sandbox
         .init()
-        .args(["--yes", "--dry-run", "--agent", "cursor"])
+        .args(["--yes", "--dry-run", "--agent", "gemini"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Would back up"))
-        .stdout(predicate::str::contains("hooks.json -> hooks.json.bak"));
+        .stdout(predicate::str::contains(
+            "settings.json -> settings.json.bak",
+        ));
 
-    assert!(!cursor.join("hooks.json.bak").exists());
-    assert!(!cursor.join("settings.json.bak").exists());
+    assert!(!gemini.join("settings.json.bak").exists());
 }
 
 /// A link at the backup name stops the install, and the file that the link
@@ -4969,28 +4868,28 @@ fn test_dry_run_names_the_backup_file_of_the_agent() {
 fn test_a_link_at_the_backup_name_stops_the_install() {
     let sandbox = Sandbox::bare();
     let project = sandbox.project_dir("proj");
-    let cursor = project.join(".cursor");
-    fs::create_dir_all(&cursor).unwrap();
-    fs::write(cursor.join("hooks.json"), "{}\n").unwrap();
+    let gemini = project.join(".gemini");
+    fs::create_dir_all(&gemini).unwrap();
+    fs::write(gemini.join("settings.json"), "{}\n").unwrap();
     let victim = sandbox.home().join("victim.txt");
     fs::write(&victim, "keep me\n").unwrap();
-    std::os::unix::fs::symlink(&victim, cursor.join("hooks.json.bak")).unwrap();
+    std::os::unix::fs::symlink(&victim, gemini.join("settings.json.bak")).unwrap();
 
     sandbox
         .init()
-        .args(["--project", "--yes", "--agent", "cursor"])
+        .args(["--project", "--yes", "--agent", "gemini"])
         .current_dir(&project)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("hooks.json.bak"));
+        .stderr(predicate::str::contains("settings.json.bak"));
 
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me\n");
     assert_eq!(
-        fs::read_to_string(cursor.join("hooks.json")).unwrap(),
+        fs::read_to_string(gemini.join("settings.json")).unwrap(),
         "{}\n"
     );
     assert!(
-        !cursor.join("rules/skim.mdc").exists(),
+        !project.join("GEMINI.md").exists(),
         "a stopped install must not write the guidance file"
     );
 }

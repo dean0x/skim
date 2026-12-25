@@ -5,46 +5,20 @@
 //! Gemini CLI's hook protocol is nearly identical to Claude Code's:
 //! - Config: `.gemini/settings.json`
 //! - Event: `BeforeTool`
-//! - Input: `{ "tool_name": "shell", "tool_input": { "command": "cargo test" } }`
-//! - Response: `{ "decision": "allow", "tool_input": { "command": "skim cargo test" } }`
+//! - Input: `{ "tool_name": "run_shell_command", "tool_input": { "command": "cargo test" } }`
 //!
 use super::{HookInput, HookProtocol, HookSupport};
-use crate::cmd::session::AgentKind;
 
 /// Gemini CLI hook implementation.
 pub(crate) struct GeminiCliHook;
 
 impl HookProtocol for GeminiCliHook {
-    fn agent_kind(&self) -> AgentKind {
-        AgentKind::GeminiCli
-    }
-
     fn hook_support(&self) -> HookSupport {
         HookSupport::RealHook
     }
 
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
-    }
-
-    fn format_response(
-        &self,
-        _tool_input: Option<&serde_json::Value>,
-        rewritten_command: &str,
-    ) -> serde_json::Value {
-        // SECURITY: "decision": "allow" is REQUIRED by Gemini CLI's hook protocol.
-        // This is NOT the same as Claude Code's permissionDecision -- Gemini CLI's
-        // BeforeTool response schema requires an explicit decision field.
-        serde_json::json!({
-            "decision": "allow",
-            "tool_input": {
-                "command": rewritten_command
-            }
-        })
-    }
-
-    fn generate_script(&self, version: &str, binary_path: &str) -> String {
-        super::generate_hook_script(version, "gemini", binary_path, super::HookMode::Strict)
     }
 
     // -------------------------------------------------------------------------
@@ -74,7 +48,6 @@ impl HookProtocol for GeminiCliHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::hooks::{InstallOpts, UninstallOpts};
 
     fn hook() -> GeminiCliHook {
         GeminiCliHook
@@ -83,7 +56,6 @@ mod tests {
     #[test]
     fn test_gemini_hook_is_real() {
         assert_eq!(hook().hook_support(), HookSupport::RealHook);
-        assert_eq!(hook().agent_kind(), AgentKind::GeminiCli);
     }
 
     #[test]
@@ -96,72 +68,6 @@ mod tests {
         });
         let input = hook().parse_input(&json).expect("should parse input");
         assert_eq!(input.command, "cargo test");
-    }
-
-    #[test]
-    fn test_gemini_format_response() {
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(response["decision"], "allow");
-        assert_eq!(response["tool_input"]["command"], "skim cargo test");
-    }
-
-    #[test]
-    fn test_gemini_format_response_has_required_decision_field() {
-        // SECURITY: Gemini CLI's BeforeTool protocol REQUIRES "decision": "allow"
-        // in every response. This is NOT Claude Code's permissionDecision -- it is
-        // a distinct, required field in Gemini CLI's schema.
-        let response = hook().format_response(None, "skim cargo test");
-        assert_eq!(
-            response.get("decision").and_then(|v| v.as_str()),
-            Some("allow"),
-            "Gemini CLI protocol requires 'decision' field set to 'allow'"
-        );
-    }
-
-    #[test]
-    fn test_gemini_format_response_no_permission_decision() {
-        // Gemini must not emit Claude Code's permissionDecision field
-        let response = hook().format_response(None, "skim cargo test");
-        assert!(
-            response.get("permissionDecision").is_none(),
-            "Gemini response must not contain Claude Code's permissionDecision"
-        );
-    }
-
-    #[test]
-    fn test_gemini_generate_script_pinned_binary() {
-        let script = hook().generate_script("1.2.3", "/usr/local/bin/skim");
-        // Pinned exec via variable.
-        assert!(
-            script.contains("exec \"$SKIM_HOOK_BINARY\" rewrite --hook"),
-            "script must exec via $SKIM_HOOK_BINARY directly, got: {script}"
-        );
-        // PATH fallback present.
-        assert!(
-            script.contains("exec skim rewrite --hook"),
-            "script must have PATH fallback, got: {script}"
-        );
-        assert!(
-            script.contains("export SKIM_HOOK_BINARY="),
-            "script must export SKIM_HOOK_BINARY, got: {script}"
-        );
-        assert!(
-            script.contains("export SKIM_HOOK_COMMIT="),
-            "script must export SKIM_HOOK_COMMIT, got: {script}"
-        );
-    }
-
-    #[test]
-    fn test_gemini_generate_script_has_version() {
-        let script = hook().generate_script("0.9.0", "/usr/local/bin/skim");
-        assert!(
-            script.contains("SKIM_HOOK_VERSION=\"0.9.0\""),
-            "script must export SKIM_HOOK_VERSION, got: {script}"
-        );
-        assert!(
-            script.contains("# skim-hook v0.9.0"),
-            "script must contain version comment, got: {script}"
-        );
     }
 
     #[test]
@@ -185,46 +91,6 @@ mod tests {
             }
         });
         assert!(hook().parse_input(&json).is_none());
-    }
-
-    #[test]
-    fn test_gemini_generate_script_has_agent_flag() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(
-            script.contains("--agent gemini"),
-            "script must pass --agent gemini flag, got: {script}"
-        );
-    }
-
-    #[test]
-    fn test_gemini_generate_script_has_shebang() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(
-            script.starts_with("#!/usr/bin/env bash"),
-            "script must start with bash shebang, got: {script}"
-        );
-    }
-
-    #[test]
-    fn test_gemini_install_default() {
-        let opts = InstallOpts {
-            version: "1.0.0".into(),
-            config_dir: "/tmp/.gemini".into(),
-            project_scope: false,
-            dry_run: false,
-        };
-        let result = hook().install(&opts).unwrap();
-        assert!(result.script_path.is_none());
-        assert!(!result.config_patched);
-    }
-
-    #[test]
-    fn test_gemini_uninstall_default() {
-        let opts = UninstallOpts {
-            config_dir: "/tmp/.gemini".into(),
-            force: false,
-        };
-        assert!(hook().uninstall(&opts).is_ok());
     }
 
     // ========================================================================
@@ -283,24 +149,5 @@ mod tests {
             config["hooks"].get("PreToolUse").is_none(),
             "should NOT use PreToolUse"
         );
-    }
-
-    #[test]
-    fn test_gemini_detect_hook_reads_before_tool() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config = serde_json::json!({
-            "hooks": {
-                "BeforeTool": [{
-                    "matcher": "Bash",
-                    "hooks": [{"type": "command", "command": dir.path().join("hooks/skim-rewrite.sh").to_str().unwrap()}]
-                }]
-            }
-        });
-        std::fs::write(
-            dir.path().join("settings.json"),
-            serde_json::to_string_pretty(&config).unwrap(),
-        )
-        .unwrap();
-        assert!(hook().detect_hook(dir.path()));
     }
 }

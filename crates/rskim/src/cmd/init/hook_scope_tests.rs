@@ -7,9 +7,7 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use super::{
-    CURSOR_LEGACY_SETTINGS, HookTarget, PathRefusal, ProjectHookScope, project_hook_targets,
-};
+use super::{HookTarget, PathRefusal, ProjectHookScope, project_hook_targets};
 use crate::cmd::init::DetectionEnv;
 use crate::cmd::session::AgentKind::{
     self, ClaudeCode, CodexCli, CopilotCli, Crush, Cursor, GeminiCli,
@@ -65,7 +63,7 @@ fn copilot_targets_cover_dedicated_hooks_and_permissions() {
             Folder(".github/hooks".into()),
             Owned(".github/hooks/skim-rewrite.sh".into()),
             Owned(".github/hooks/skim-copilot.sha256".into()),
-            Owned(".github/hooks/skim.json".into()),
+            UserFile(".github/hooks/skim.json".into()),
             Owned(".github/skim-permissions.json".into()),
             UserFile(".github/permissions-config.json".into()),
             Owned(".github/permissions-config.json.bak".into()),
@@ -132,7 +130,7 @@ fn an_empty_root_passes_without_any_creation() {
     for &agent in AgentKind::all_supported() {
         let scope = ProjectHookScope::check(agent, root.path()).unwrap();
         let settings = match agent {
-            CopilotCli => None,
+            CopilotCli => Some(canonical.join(".github/hooks/skim.json")),
             Cursor => Some(canonical.join(".cursor/hooks.json")),
             Crush => Some(canonical.join(".crush/crush.json")),
             _ => Some(canonical.join(agent.dot_dir_name()).join("settings.json")),
@@ -406,11 +404,77 @@ fn assert_listed_paths(agent: AgentKind, root: &Path, targets: &[HookTarget]) {
     }
 }
 
+/// Run the uninstall cleanup over the files of an earlier version in `dir`.
+fn exercise_old_entry_cleanup(agent: AgentKind, dir: &Path) {
+    use super::{
+        COPILOT_BACKUP, COPILOT_PERMISSIONS, CURSOR_LEGACY_SETTINGS, HOOK_SCRIPT_NAME,
+        SIDECAR_FILENAME, SKIM_JSON_NAME, manifest_path,
+    };
+    use crate::cmd::init::flags::{InitFlags, PermissionsTier};
+    use crate::cmd::init::old_entries::{Cleanup, clean_retired_hooks};
+
+    let hooks = dir.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let script = hooks.join(HOOK_SCRIPT_NAME);
+    fs::write(&script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n").unwrap();
+    let record = manifest_path(dir, agent.cli_name());
+    let hash = crate::cmd::integrity::compute_file_hash(&script).unwrap();
+    fs::write(&record, format!("sha256:{hash}  {HOOK_SCRIPT_NAME}\n")).unwrap();
+    let (files, field) = if agent == Cursor {
+        let files = [CURSOR_LEGACY_SETTINGS, "hooks.json"].map(|name| dir.join(name));
+        (files.to_vec(), "command")
+    } else {
+        (vec![hooks.join(SKIM_JSON_NAME)], "bash")
+    };
+    for file in &files {
+        let old = serde_json::json!({"hooks": {"preToolUse": [{(field): script}]}});
+        fs::write(file, old.to_string()).unwrap();
+    }
+    let permissions = dir.join(COPILOT_PERMISSIONS);
+    if agent == CopilotCli {
+        fs::write(&permissions, r#"{"/p":{"allow":["Bash(skim df:*)"]}}"#).unwrap();
+        let seed = r#"{"version":1,"tier":"seed","entries":["Bash(skim df:*)"],"source_mirrors":{},"config_hash":""}"#;
+        fs::write(dir.join(SIDECAR_FILENAME), seed).unwrap();
+    }
+
+    let flags = InitFlags {
+        project: true,
+        yes: true,
+        dry_run: false,
+        uninstall: true,
+        force: false,
+        no_guidance: true,
+        dev: false,
+        agent: Some(agent),
+        wrappers: Some(false),
+        permissions: None,
+        permissions_tier: PermissionsTier::Seed,
+    };
+    let done = clean_retired_hooks(&flags, &DetectionEnv::from_process());
+
+    let expected = Cleanup {
+        changed: true,
+        incomplete: false,
+    };
+    assert_eq!(done, expected);
+    assert!(!script.exists());
+    assert!(!record.exists());
+    for file in &files {
+        assert_eq!(fs::read_to_string(file).unwrap().trim(), "{}");
+    }
+    if agent == CopilotCli {
+        let text = fs::read_to_string(&permissions).unwrap();
+        assert!(!text.contains("skim df"), "{text}");
+        assert!(!dir.join(SIDECAR_FILENAME).exists());
+        assert!(dir.join(COPILOT_BACKUP).is_file());
+    }
+}
+
 fn exercise_writers(agent: AgentKind, root: &Path) {
-    use crate::cmd::hooks::{HookSupport, protocol_for_agent};
+    use crate::cmd::hooks::protocol_for_agent;
     use crate::cmd::init::helpers::{HOOK_SCRIPT_NAME, config_backup_name};
     use crate::cmd::init::install::execute_install;
-    use crate::cmd::init::state::{detect_state, read_settings_json};
+    use crate::cmd::init::state::detect_state;
     use crate::cmd::permissions::{
         PermissionsTier, PruneMode, SeedOutcome, permissions_protocol_for_agent,
     };
@@ -418,20 +482,9 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
 
     let dir = root.join(agent.dot_dir_name());
     let hook = protocol_for_agent(agent);
-    if hook.hook_support() == HookSupport::RealHook {
-        let uses_settings = !hook.uses_dedicated_hook_file();
-        if uses_settings {
-            fs::create_dir(&dir).unwrap();
-            fs::write(dir.join(hook.config_filename()), "{}").unwrap();
-        }
-        let legacy = dir.join(CURSOR_LEGACY_SETTINGS);
-        if agent == Cursor {
-            fs::write(
-                &legacy,
-                r#"{"theme":"fixture","hooks":{"PreToolUse":[{"hooks":[{"command":"skim-rewrite.sh"}]}]}}"#,
-            )
-            .unwrap();
-        }
+    if hook.registers_hook() {
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(hook.config_filename()), "{}").unwrap();
 
         let env = DetectionEnv::from_process();
         let state = detect_state(agent, true, &env).unwrap();
@@ -451,15 +504,10 @@ fn exercise_writers(agent: AgentKind, root: &Path) {
 
         assert!(dir.join("hooks").join(HOOK_SCRIPT_NAME).is_file());
         assert!(detect_state(agent, true, &env).unwrap().hook_installed);
-        if uses_settings {
-            assert!(dir.join(config_backup_name(agent)).is_file());
-        }
-        if agent == Cursor {
-            assert_eq!(
-                read_settings_json(&legacy),
-                Some(serde_json::json!({ "theme": "fixture" }))
-            );
-        }
+        assert!(dir.join(config_backup_name(agent)).is_file());
+    }
+    if matches!(agent, Cursor | CopilotCli) {
+        exercise_old_entry_cleanup(agent, &dir);
     }
     let targets = project_hook_targets(agent);
     if let Some(protocol) = permissions_protocol_for_agent(agent) {

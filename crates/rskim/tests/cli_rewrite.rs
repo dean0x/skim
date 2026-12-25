@@ -1290,7 +1290,7 @@ fn skim_with_private_path(
 /// A Claude Code PreToolUse payload for `command`.
 #[cfg(unix)]
 fn hook_payload(command: &str) -> String {
-    serde_json::json!({ "tool_input": { "command": command } }).to_string()
+    common::claude_hook_input(command).to_string()
 }
 
 /// `skim rewrite wc -l file` declines when no `wc` is on `PATH`.
