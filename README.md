@@ -114,7 +114,7 @@ In Hono, the first command goes from `decodeHeader` to `verifyWithJwks` to the J
 
 ## Set up your agents
 
-One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`.
+One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`. In the home folder, the project folder of most agents is their global folder, so `skim init --project` stops with an error there and changes nothing.
 
 **Private by design.** One Rust binary. No account, no telemetry. Run `skim stats` to see how many tokens you have saved.
 
