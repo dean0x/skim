@@ -111,7 +111,7 @@ impl Fake {
                 self.ready_calls.set(self.ready_calls.get() + 1);
                 ready
             },
-            |text| {
+            |text: &str| {
                 assert_eq!(self.ready_calls.get(), 1, "ready before count");
                 self.counted.borrow_mut().push(text.to_owned());
                 text.len()
@@ -162,7 +162,7 @@ fn a_tiny_limit_prints_the_trailer_or_the_shorter_full_view() {
             &r,
             1,
             || true,
-            |text| {
+            |text: &str| {
                 if !cut && text.contains("[skim]") {
                     150
                 } else {
@@ -287,7 +287,7 @@ fn the_list_counts_caps_unparsed_files_and_only_twenty_joined_bodies() {
             fake.ready_calls.set(fake.ready_calls.get() + 1);
             true
         },
-        |text| {
+        |text: &str| {
             assert_eq!(fake.ready_calls.get(), 1);
             fake.counted.borrow_mut().push(text.to_owned());
             text.len().div_ceil(2)
@@ -462,7 +462,7 @@ fn a_retry_reclassifies_a_capped_site_after_its_outer_body_is_dropped() {
         &report(&q, &scan, true),
         200,
         || true,
-        |text| {
+        |text: &str| {
             if text.contains("outer text") && text.contains("use skim FILE --symbol NAME\n") {
                 201
             } else {
@@ -515,7 +515,7 @@ fn joined_retries_stop_at_three_with_exact_counts() {
         &r,
         6,
         || true,
-        |text| {
+        |text: &str| {
             if text.contains("total:") && text.contains("files:") && text.contains("[skim]") {
                 let counts = text
                     .lines()

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use super::render::{self, Rendered, Report, UsualView};
 use super::scan::{BodyOmission, DefinitionSite, ScanOutput};
+use super::token_parts::TokenCount;
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path};
 
 const MAX_COUNTED_BODIES: usize = 20;
@@ -18,14 +19,14 @@ const NO_BODY_NOTE: &str = "skim search: no qualifying definition";
 #[derive(Clone, Copy)]
 enum Measure<'a> {
     Bytes,
-    Tokens(&'a dyn Fn(&str) -> usize),
+    Tokens(&'a dyn TokenCount),
 }
 
 impl Measure<'_> {
     fn cost(self, text: &str) -> usize {
         match self {
             Self::Bytes => text.len(),
-            Self::Tokens(count) => count(text),
+            Self::Tokens(count) => count.trial(text),
         }
     }
 
@@ -38,6 +39,15 @@ impl Measure<'_> {
 
     fn fits(self, text: &str, limit: usize) -> bool {
         self.lower_bound(text.len()) <= limit && self.cost(text) <= limit
+    }
+
+    /// [`Self::fits`] for a text that prints: count the whole text one more time.
+    fn fits_whole(self, text: &str, limit: usize) -> bool {
+        self.fits(text, limit)
+            && match self {
+                Self::Bytes => true,
+                Self::Tokens(count) => count.whole(text) <= limit,
+            }
     }
 }
 
@@ -435,11 +445,23 @@ fn no_body_note(unparsed: u64) -> String {
     format!("{NO_BODY_NOTE} in parsed files; {unparsed} unparsed file{suffix}")
 }
 
+/// The bodies that a fill can try, for a counter that prepares them.
+pub(super) fn body_texts(scan: &ScanOutput, limit: usize) -> Vec<&str> {
+    scan.budget_definitions
+        .sites
+        .iter()
+        .filter_map(|site| site.body.as_ref().ok())
+        .take(MAX_COUNTED_BODIES)
+        .map(|body| body.as_str())
+        .filter(|text| text.len().div_ceil(CL100K_MAX_TOKEN_BYTES) <= limit)
+        .collect()
+}
+
 pub(super) fn render(
     report: &Report<'_>,
     limit: usize,
     is_ready: impl FnOnce() -> bool,
-    counter: impl Fn(&str) -> usize,
+    counter: impl TokenCount,
 ) -> Rendered {
     if report.scan.total_lines() == 0 {
         let mut stderr = vec![render::no_match_line(report.query, report.scan)];
@@ -492,7 +514,7 @@ pub(super) fn render(
         return note(answer);
     }
     let measure = Measure::Tokens(&counter);
-    if measure.fits(&full.stdout, limit) {
+    if measure.fits_whole(&full.stdout, limit) {
         return note(full);
     }
     let (answer, min) = fill(report, &usual, qualified, limit, measure);
@@ -553,7 +575,7 @@ fn fill(
         let choice = bodies.map(|b| b.choice(&kept));
         let retry_view = frame(report, filtered.as_ref().unwrap_or(usual));
         let joined = retry_view.join(choice.as_ref(), prefix, names, false);
-        if measure.fits(&joined.stdout, limit) {
+        if measure.fits_whole(&joined.stdout, limit) {
             return (joined, min);
         }
         if prefix > 0 {
