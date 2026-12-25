@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skim search`, `skim graph` and `skim discover` now use 4 threads, and 2 when the machine is busy. Before, they used up to 8.
   Busy means that the load average of the last minute is at or above the number of CPUs. Windows gives no load average, so skim uses 4 there.
   One search takes longer than before. On a Mac with 10 CPUs and other work, a search for three words in 1,400 files took 0.70 s with 4 threads, 1.17 s with 2 and 0.42 s with 8.
+  `skim discover` has no time limit, so a longer run loses no result. A run on 1 GiB of sessions took about 48 s with up to 8 threads. It was not measured with fewer.
   Set `RAYON_NUM_THREADS=8` to get the old speed. The answer is the same for each number of threads.
 - The note on long names in a search with several words now explains its count.
   It includes long call names that hold a query word and long declaration names with or without a query word.
