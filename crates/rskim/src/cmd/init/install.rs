@@ -318,6 +318,9 @@ fn print_allow_entries(agent: AgentKind, file: &std::path::Path, entries: &[Stri
 
 pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::ExitCode> {
     let det_env = DetectionEnv::from_process();
+    if flags.project {
+        refuse_global_scope(flags, &det_env)?;
+    }
     clean_retired_hooks(flags, &det_env);
     remove_old_crush_hooks(flags, &det_env);
     let mut reports = Vec::new();
@@ -345,6 +348,24 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
         }
         (outcome, wrappers) => wrappers.and(outcome),
     }
+}
+
+/// Stop a project install that would change the global setup of an agent.
+fn refuse_global_scope(flags: &InitFlags, det_env: &DetectionEnv) -> anyhow::Result<()> {
+    let names: Vec<_> = resolve_single_agent(flags)
+        .map_or_else(|| detect_installed_agents(det_env), |agent| vec![agent])
+        .into_iter()
+        .filter(|&agent| det_env.project_is_global(agent))
+        .map(|agent| agent.display_name())
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the project setup in this folder is the global setup of {}\n\
+         skim changed nothing. For the global setup, run `skim init` without --project.",
+        names.join(", ")
+    )
 }
 
 /// Install skim for one agent and add its result to `reports`. A failure adds a

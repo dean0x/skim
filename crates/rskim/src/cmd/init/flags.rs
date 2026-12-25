@@ -1,5 +1,7 @@
 //! Flag parsing for `skim init`.
 
+use super::guidance_path::guidance_file_key;
+use crate::cmd::hooks::protocol_for_agent;
 use crate::cmd::session::{
     AgentKind, RelativeOverride, config_override, require_absolute_override,
 };
@@ -252,6 +254,22 @@ impl DetectionEnv {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
         Ok(agent.config_dir(home))
+    }
+
+    /// Whether the project scope of the current folder is the global scope of
+    /// `agent`: both have the same settings file. This is so in the home folder,
+    /// where `./.claude` is `~/.claude`.
+    ///
+    /// The test follows links, and the file does not have to exist. A folder that
+    /// cannot be resolved gives `false`; the later steps report that error.
+    pub(crate) fn project_is_global(&self, agent: AgentKind) -> bool {
+        let file = protocol_for_agent(agent).config_filename();
+        let key = |project| {
+            self.resolve(agent, project)
+                .ok()
+                .map(|dir| guidance_file_key(&dir.join(file)))
+        };
+        key(true).is_some_and(|project| key(false) == Some(project))
     }
 }
 

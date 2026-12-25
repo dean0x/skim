@@ -5,7 +5,7 @@ description: "Use when changing hook install, pinning, rewrite dispatch, force-r
 category: domain-knowledge
 directories: [crates/rskim/src/cmd/hooks, crates/rskim/src/cmd/init, crates/rskim/src/cmd/doctor, crates/rskim/src/cmd/rewrite, crates/rskim/src/cmd/permissions, crates/rskim/src/cmd/session, crates/rskim/src/cmd/safe_fs.rs, crates/rskim/src/cmd/security.rs, crates/rskim/src/main.rs, crates/rskim/src/runner.rs]
 created: 2026-07-04
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 # Agent Hook Install, Binary Pinning & Handshake (+ Permissions Seeding)
@@ -48,6 +48,7 @@ A typed `skim <tool>` (`dispatch_explicit`) is not an interception surface. A te
 ## Rules
 
 - **KB-INV-14** The three interception surfaces have separate front ends. A guarantee or a test of one surface says nothing about another. State the surface in each claim, and test each surface where the behaviour can differ. See "Three Interception Surfaces".
+- **KB-INV-15** `DetectionEnv::project_is_global` is the one test for "the project scope is the global scope" (the home folder, or a link to the global folder). It compares the settings file of both scopes after links, also before the file exists. If it is true, an install with `--project` stops for the whole run before the first write, an uninstall with `--project` removes only the project instructions (not a link to a global file) and keeps the hook, and the dual-scope warning is off. The clean-up of KB-INV-13 still runs. `skim doctor` then gives the uninstall command as the remedy for a project file (`FileScope::ProjectOfGlobalSetup`). A new step that changes a hook in project scope must go after this test. Tests: `cli_init_home_folder.rs`.
 - **KB-INV-1** `wrapper_flag_zone` in `main.rs` is empty: on the PATH-wrapper surface every argument belongs to the wrapped tool, and `SKIM_PASSTHROUGH=1` / `SKIM_DEBUG=1` are the only wrapper-surface controls. `--via-npx` is explicit-surface only: `dispatch_explicit` alone reads it, at one fixed position after the rewritten tool words, and the wrapper surface never does. `SKIM_DEPTH` is a counter that skim sets on every surface, not a control. Pinned by `test_wrapper_zone_is_empty`, `cli_wrapper_flag_zone.rs` and `test_wrapper_surface_never_reads_the_flag`.
 - **KB-AP-1** Do not give `wrapper_flag_zone` a prefix rule (leading flags, or up to the first positional): a separate-token value of a tool flag also starts with `-` (`grep -e --passthrough f`), so deleting it makes the tool read its pattern from stdin and answer wrongly at exit 0.
 - **KB-INV-2** The rewrite engine's PATH-resolvability check (`target_program_is_unresolvable`) runs only after a rule or a `cat`/`head`/`tail` handler has produced a rewrite; a command nothing rewrites returns `None` without touching the filesystem.
