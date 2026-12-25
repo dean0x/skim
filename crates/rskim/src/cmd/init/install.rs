@@ -350,12 +350,31 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
     }
 }
 
+/// Whether a project install of `agent` here would write its global setup: its
+/// hook, or an instruction file that is also a global one.
+pub(crate) fn project_install_is_global(
+    agent: AgentKind,
+    det_env: &DetectionEnv,
+    env: &InstructionEnv,
+) -> bool {
+    det_env.project_is_global(agent)
+        && (protocol_for_agent(agent).registers_hook()
+            || GuidanceScope::for_flag(false).is_ok_and(|scope| {
+                matches!(
+                    guidance_target(agent, &scope, env),
+                    Ok(Some(target))
+                        if !agents_reading_file(&target.path, &GuidanceScope::Global, env).is_empty()
+                )
+            }))
+}
+
 /// Stop a project install that would change the global setup of an agent.
 fn refuse_global_scope(flags: &InitFlags, det_env: &DetectionEnv) -> anyhow::Result<()> {
+    let env = InstructionEnv::from_process();
     let names: Vec<_> = resolve_single_agent(flags)
         .map_or_else(|| detect_installed_agents(det_env), |agent| vec![agent])
         .into_iter()
-        .filter(|&agent| det_env.project_is_global(agent))
+        .filter(|&agent| project_install_is_global(agent, det_env, &env))
         .map(|agent| agent.display_name())
         .collect();
     if names.is_empty() {
@@ -1043,7 +1062,8 @@ fn patch_settings(state: &DetectedState) -> anyhow::Result<Option<String>> {
 
 // Re-export guidance symbols used by production code in this module.
 pub(super) use super::guidance::{
-    block_is_current, guidance_target, inject_guidance, no_global_file_note, remove_guidance,
+    agents_reading_file, block_is_current, guidance_target, inject_guidance, no_global_file_note,
+    remove_guidance,
 };
 pub(super) use super::guidance_path::{GuidanceScope, check_global_target};
 

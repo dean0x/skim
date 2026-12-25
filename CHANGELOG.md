@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `skim init` now also removes the old skim hook scripts of Cursor, Copilot and Crush that no hook file names.
+  The run that removes an old hook entry keeps its script, because an open session can still start it. The next `skim init` removes the script.
+  Skim keeps a script that you changed, and a script that one of your own hooks starts.
+- `skim init --uninstall` now ends with exit code 1 if it cannot remove the PATH wrappers or the allow entries that skim added.
+- `skim init --uninstall` now keeps the hook of an agent if it cannot read a settings file that can hold the hook entry.
+  It names the file and ends with exit code 1. Before, it removed the hook script and the entry stayed.
+
+### Fixed
+
+- `skim init --project --agent copilot` and `--agent crush` now work in the home folder.
+  These agents get no hook, and their project instructions there are not the global ones.
+- `skim init --uninstall` now removes the record of a hook script that an earlier uninstall left.
+- `skim init --uninstall` no longer prints "Nothing to uninstall" for the other agents after a step failed.
+- A normal Gemini call no longer writes a line in `hook.log`. A wrong `--agent` value and a failed hook now write one.
+
 ## [3.16.0] - 2026-12-25
 
 `skim search` with several quoted words now shows the best definition of each file first.

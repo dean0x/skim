@@ -534,6 +534,7 @@ pub(crate) fn run(
     // Hook mode: run as agent PreToolUse hook (#44)
     if args.iter().any(|a| a == "--hook") {
         let Some(agent) = parse_agent_flag(args) else {
+            crate::cmd::hook_log::log_hook_warning("hook call declined: invalid --agent value");
             return Ok(ExitCode::SUCCESS);
         };
         return Ok(run_hook_mode(agent));

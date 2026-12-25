@@ -339,9 +339,15 @@ pub(super) fn guarded<T>(compute: impl FnOnce() -> T) -> Option<T> {
 
 fn run_before_hook(run: impl FnOnce() -> anyhow::Result<ExitCode>) -> ExitCode {
     install_hook_panic_logger("pre");
-    guarded(run)
-        .and_then(Result::ok)
-        .unwrap_or(ExitCode::SUCCESS)
+    match guarded(run) {
+        Some(Ok(code)) => code,
+        Some(Err(_)) => {
+            // Not the error text: it can contain input text.
+            crate::cmd::hook_log::log_hook_warning("pre hook failed: no answer sent");
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::SUCCESS,
+    }
 }
 
 /// Write a JSON hook response to stdout (locked, with explicit flush).
@@ -741,7 +747,11 @@ fn run_hook_mode_inner(agent_kind: AgentKind) -> anyhow::Result<ExitCode> {
 
     // Keep the wrapper verdict and session even when the hook sends no answer.
     if let Err(field) = protocol.is_own_call(&json) {
-        if let Some(dir) = crate::cmd::resolve_cache_dir() {
+        audit_hook(&command, false, "");
+        // For an agent whose hook never changes a command, this is each call.
+        if protocol.changes_commands()
+            && let Some(dir) = crate::cmd::resolve_cache_dir()
+        {
             warn_once_daily(
                 &dir,
                 // `field` is one of the static names in `is_own_call`, so the
@@ -1053,6 +1063,8 @@ mod tests {
                 .args([
                     "--exact",
                     "cmd::rewrite::hook::tests::before_run_guard_keeps_panics_and_errors_silent",
+                    // Without it, the test harness keeps the stderr of the child.
+                    "--nocapture",
                 ])
                 .env(CHILD_MODE, mode)
                 .env("HOME", sandbox.path())
@@ -1069,7 +1081,8 @@ mod tests {
         }
         let log = std::fs::read_to_string(sandbox.path().join("hook.log")).unwrap();
         assert!(log.contains("pre hook panicked at "));
-        assert!(!log.contains("sample panic message"));
+        assert!(log.contains("pre hook failed"));
+        assert!(!log.contains("sample"), "{log}");
     }
 
     // ========================================================================

@@ -51,7 +51,7 @@ impl Cleanup {
 ///
 /// It only reads, so it follows a link that the cleanup refuses. A file that skim
 /// cannot read counts. A text that does not parse counts if it names the script.
-fn may_hold_entry(config: &Path, remove: impl FnOnce(&mut Value) -> bool) -> bool {
+pub(super) fn may_hold_entry(config: &Path, remove: impl FnOnce(&mut Value) -> bool) -> bool {
     let path = match config.canonicalize() {
         Ok(path) => path,
         Err(error) => return !is_missing(&error),
@@ -72,7 +72,7 @@ fn is_missing(error: &std::io::Error) -> bool {
 
 /// Whether something, also a link to an absent file, is at `path`. A path that
 /// skim cannot inspect counts.
-fn is_present(path: &Path) -> bool {
+pub(super) fn is_present(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if is_missing(&error))
 }
 
@@ -84,10 +84,17 @@ fn is_present(path: &Path) -> bool {
 /// The caller confirms the entire uninstall before it calls this function.
 pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> Cleanup {
     let mut run = Cleanup::default();
-    for (project, config) in crush_configs(flags, env) {
+    let configs = crush_configs(flags, env);
+    // The uninstall of the agent removes its script.
+    let mut may_remove_scripts = !flags.uninstall && !configs.is_empty();
+    for (project, config) in configs {
         match config.and_then(|path| remove_from_config(&path, flags)) {
-            Ok(changed) => run.changed |= changed,
+            Ok(effect) => {
+                run.changed |= effect.changed;
+                may_remove_scripts &= !effect.changed && !effect.still_named;
+            }
             Err(error) => {
+                may_remove_scripts = false;
                 run.incomplete |= crush_config_path(project, env).map_or(true, |path| {
                     may_hold_entry(&path, |settings| {
                         remove_old_entry(settings, &crush_script(&path))
@@ -99,6 +106,14 @@ pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> C
                 ));
             }
         }
+    }
+    if may_remove_scripts {
+        run.add(clean_unused_scripts(
+            flags,
+            env,
+            AgentKind::Crush,
+            &mut RetiredHookOutput::for_cleanup(flags),
+        ));
     }
     run
 }
@@ -163,17 +178,21 @@ fn crush_script(config: &Path) -> PathBuf {
     config.with_file_name("hooks").join(HOOK_SCRIPT_NAME)
 }
 
-fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<bool> {
+fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<HookEffect> {
     let mut settings = load_or_create_settings(config)?;
-    if !remove_old_entry(&mut settings, &crush_script(config)) {
-        return Ok(false);
+    let effect = HookEffect {
+        changed: remove_old_entry(&mut settings, &crush_script(config)),
+        still_named: names_script(&settings),
+    };
+    if !effect.changed {
+        return Ok(effect);
     }
     if flags.dry_run {
         println!(
             "  [dry-run] Would remove the old skim hook entry from {}",
             display_path(config)
         );
-        return Ok(true);
+        return Ok(effect);
     }
     atomic_write_settings(&settings, config)?;
     println!(
@@ -181,7 +200,7 @@ fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<bool> 
         check_mark(true),
         display_path(config)
     );
-    Ok(true)
+    Ok(effect)
 }
 
 /// Take the hook script of skim out of the entries that Crush cannot read, and
@@ -264,6 +283,14 @@ enum RetiredHookOutput<'a> {
 }
 
 impl RetiredHookOutput<'_> {
+    fn for_cleanup(flags: &InitFlags) -> Self {
+        if flags.dry_run {
+            Self::DryRun
+        } else {
+            Self::Apply
+        }
+    }
+
     fn read_only(&self) -> bool {
         !matches!(self, Self::Apply)
     }
@@ -322,12 +349,7 @@ pub(super) fn plan_retired_hooks(
 /// Check both scopes for the named agent, or for both agents if none is named.
 /// This check does not depend on agent detection.
 pub(super) fn clean_retired_hooks(flags: &InitFlags, env: &DetectionEnv) -> Cleanup {
-    let mut output = if flags.dry_run {
-        RetiredHookOutput::DryRun
-    } else {
-        RetiredHookOutput::Apply
-    };
-    retired_hooks(flags, env, &mut output)
+    retired_hooks(flags, env, &mut RetiredHookOutput::for_cleanup(flags))
 }
 
 fn retired_hooks(
@@ -373,7 +395,9 @@ fn retired_hooks(
                 }
             }
         }
-        if flags.uninstall && !still_named {
+        if still_named {
+            // A hook of the user starts the script.
+        } else if flags.uninstall {
             let scripts = if unchecked {
                 keep_retired_scripts(flags, env, agent, output)
             } else {
@@ -386,6 +410,8 @@ fn retired_hooks(
                     incomplete: true,
                 }
             }));
+        } else if !run.changed && !unchecked {
+            run.add(clean_unused_scripts(flags, env, agent, output));
         }
         if agent == AgentKind::CopilotCli {
             if run.changed && !output.read_only() {
@@ -396,6 +422,23 @@ fn retired_hooks(
         total.add(run);
     }
     total
+}
+
+/// At `skim init`: remove the scripts that no hook file names.
+///
+/// Call it only in a run that removed no hook entry. An agent session that was
+/// open when the entry went can still start the script, so the run that removes
+/// the entry keeps the script, and a later run removes it.
+///
+/// A script that skim cannot check or remove has no effect, so it gets no note.
+/// The uninstall names it.
+fn clean_unused_scripts(
+    flags: &InitFlags,
+    env: &DetectionEnv,
+    agent: AgentKind,
+    output: &mut RetiredHookOutput<'_>,
+) -> Cleanup {
+    clean_retired_scripts(flags, env, agent, output).unwrap_or_default()
 }
 
 fn did_not_change_hooks(agent: AgentKind, error: &anyhow::Error) -> String {
@@ -761,7 +804,7 @@ fn clean_retired_scripts(
                 Ok(false) => {}
                 Ok(true) => return Ok(run),
                 Err(error) => {
-                    if folders.iter().any(|f| f.may_hold_script(flags, agent)) {
+                    if flags.uninstall && folders.iter().any(|f| f.may_hold_script(flags, agent)) {
                         run.incomplete = true;
                         output.note(format!(
                             "  Note: kept the Copilot script: {}: {}",
@@ -779,13 +822,17 @@ fn clean_retired_scripts(
         let script = folder.script();
         let result = remove_retired_script(
             output.read_only(),
-            flags.force,
+            // At init, `--force` is about the new hook, not about this script.
+            flags.uninstall && flags.force,
             agent,
             &folder.config,
             &script,
             scope,
         );
         let is_kept = result.is_err();
+        if is_kept && !flags.uninstall {
+            continue;
+        }
         run.incomplete |= is_kept;
         run.changed |= output.hook_change(&script, result, "hook script");
         if is_kept {
@@ -793,6 +840,9 @@ fn clean_retired_scripts(
         }
         // Also without a script: an earlier run can leave only the record.
         let result = remove_retired_record(output.read_only(), agent, &folder.config, scope);
+        if result.is_err() && !flags.uninstall {
+            continue;
+        }
         run.incomplete |= result.is_err();
         let record = crate::cmd::integrity::manifest_path(&folder.config, agent.cli_name());
         run.changed |= output.hook_change(&record, result, "hook record");
@@ -909,10 +959,12 @@ pub(super) fn remove_old_policy(config_dir: &Path, dry_run: bool) {
             check_mark(true),
             path.display()
         ),
-        Err(error) => eprintln!(
-            "  Note: did not remove the old policy file: {}",
-            first_line(&error)
-        ),
+        Err(error) => {
+            let _ = write_line_to_stderr(&format!(
+                "  Note: did not remove the old policy file: {}",
+                first_line(&error)
+            ));
+        }
     }
 }
 

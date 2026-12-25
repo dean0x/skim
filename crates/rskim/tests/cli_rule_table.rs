@@ -143,7 +143,7 @@ impl Rig {
     }
 
     fn hook(&self, words: &[&str]) -> Option<String> {
-        let out = self.before_run("claude-code", &words.join(" "));
+        let out = self.before_run(&words.join(" "));
         if out.stdout.is_empty() {
             return None;
         }
@@ -156,13 +156,12 @@ impl Rig {
         )
     }
 
-    fn before_run(&self, agent: &str, command: &str) -> Output {
+    fn before_run(&self, command: &str) -> Output {
         let input = json!({
             "hook_event_name": "PreToolUse",
             "permission_mode": "default",
-            "tool_name": if agent == "gemini" { "shell" } else { "Bash" },
+            "tool_name": "Bash",
             "tool_input": {"command": command},
-            "command": command,
             "cwd": self.project,
             "session_id": "rule-table",
         });
@@ -171,13 +170,13 @@ impl Rig {
         file.rewind().unwrap();
         let mut cmd = self.command(
             &common::skim_bin(),
-            &["rewrite", "--hook", "--agent", agent],
+            &["rewrite", "--hook", "--agent", "claude-code"],
         );
         cmd.stdin(file);
         let out = common::run_bounded_with_stdin(cmd, common::RUN_TIMEOUT);
         assert!(
             out.status.success() && out.stderr.is_empty(),
-            "{agent} {command}: {out:?}"
+            "{command}: {out:?}"
         );
         out
     }
@@ -922,7 +921,7 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         "eslint --suppress-all .",
         "jest --init",
     ] {
-        if !rig.before_run("claude-code", command).stdout.is_empty() {
+        if !rig.before_run(command).stdout.is_empty() {
             failures.push(format!("FAIL changed {command}"));
         }
     }
@@ -930,7 +929,7 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         for subcommand in ["check", "lint", "format", "ci"] {
             for flag in ["--apply", "--apply-unsafe"] {
                 let command = format!("{launcher}biome {subcommand} {flag} src");
-                if !rig.before_run("claude-code", &command).stdout.is_empty() {
+                if !rig.before_run(&command).stdout.is_empty() {
                     failures.push(format!("FAIL changed {command}"));
                 }
             }
@@ -943,7 +942,7 @@ fn hook_leaves_write_options_and_preserves_aws_reads() {
         "npm audit -- fix",
         "cargo audit -- fix",
     ] {
-        if rig.before_run("claude-code", command).stdout.is_empty() {
+        if rig.before_run(command).stdout.is_empty() {
             failures.push(format!("FAIL did not change {command}"));
         }
     }
@@ -956,7 +955,7 @@ fn assert_hook_choice(as_typed: &[String], changed: &[&str]) {
     for row in rows() {
         rig.install_row(&row);
     }
-    let left_alone = |command: &str| rig.before_run("claude-code", command).stdout.is_empty();
+    let left_alone = |command: &str| rig.before_run(command).stdout.is_empty();
     let failures: Vec<_> = as_typed
         .iter()
         .filter(|command| !left_alone(command))
@@ -1142,27 +1141,26 @@ fn mutating_commands_have_no_before_run_change() {
         })
         .collect::<Vec<_>>();
     let mut failures = Vec::new();
-    for agent in ["claude-code", "cursor", "gemini", "copilot", "crush"] {
-        for command in MUTATING_COMMANDS
-            .iter()
-            .copied()
-            .chain(biome_commands.iter().map(String::as_str))
-        {
-            if !rig.before_run(agent, command).stdout.is_empty() {
-                failures.push(format!("FAIL {agent} changed {command}"));
-            }
+    // Only the Claude Code hook changes a command.
+    for command in MUTATING_COMMANDS
+        .iter()
+        .copied()
+        .chain(biome_commands.iter().map(String::as_str))
+    {
+        if !rig.before_run(command).stdout.is_empty() {
+            failures.push(format!("FAIL changed {command}"));
         }
-        for command in [
-            "black --check src",
-            "eslint .",
-            "aws s3 ls",
-            "gh api route",
-            "gh api route -XGET",
-            "eslint --fix-dry-run src",
-        ] {
-            if rig.before_run(agent, command).stdout.is_empty() != (agent != "claude-code") {
-                failures.push(format!("FAIL {agent} gave the wrong answer for {command}"));
-            }
+    }
+    for command in [
+        "black --check src",
+        "eslint .",
+        "aws s3 ls",
+        "gh api route",
+        "gh api route -XGET",
+        "eslint --fix-dry-run src",
+    ] {
+        if rig.before_run(command).stdout.is_empty() {
+            failures.push(format!("FAIL no change of {command}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

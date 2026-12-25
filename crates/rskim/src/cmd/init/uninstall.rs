@@ -14,8 +14,8 @@ use super::helpers::{
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
 use super::old_entries::{
-    clean_retired_hooks, plan_old_crush_hooks, plan_retired_hooks, remove_old_crush_hooks,
-    remove_old_policy,
+    Cleanup, clean_retired_hooks, is_present, may_hold_entry, plan_old_crush_hooks,
+    plan_retired_hooks, remove_old_crush_hooks, remove_old_policy,
 };
 use super::state::{
     DetectedState, detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys,
@@ -132,7 +132,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     // The old search git hooks belong to the repository, not to an agent.
     super::install::remove_legacy_search_hooks(flags.dry_run);
     cleanup.add(remove_old_crush_hooks(flags, &det_env));
-    let other_work = wrapper_work || cleanup.changed || cleanup.incomplete;
+    let mut other_work = wrapper_work || cleanup.changed || cleanup.incomplete;
     let targets = remove_targets(flags, &env);
     let outcome = match agents.as_slice() {
         [] => {
@@ -152,6 +152,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
                     Ok(result) if result == ExitCode::SUCCESS => {}
                     Ok(result) => {
                         code = ExitCode::FAILURE;
+                        other_work = true;
                         let _ = write_line_to_stderr(&format!(
                             "  ✗ {}: uninstall failed (exit code: {result:?})",
                             agent.display_name()
@@ -159,6 +160,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
                     }
                     Err(error) => {
                         code = ExitCode::FAILURE;
+                        other_work = true;
                         let _ = write_line_to_stderr(&format!(
                             "  ✗ {}: uninstall failed — {error}",
                             agent.display_name()
@@ -188,7 +190,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
                 }
             }
         } else {
-            remove_wrappers();
+            cleanup.incomplete |= !remove_wrappers();
         }
     }
     if cleanup.incomplete {
@@ -289,6 +291,11 @@ fn plan_hook_removal(agent: AgentKind, state: &DetectedState) -> Vec<String> {
     let script = state.hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
     if agent_removes_script(agent) && script.exists() {
         parts.push(format!("Remove hook script {}", display_path(&script)));
+    } else {
+        let record = crate::cmd::integrity::manifest_path(&state.hook_config_dir, agent.cli_name());
+        if agent_removes_script(agent) && is_present(&record) {
+            parts.push(format!("Remove hook record {}", display_path(&record)));
+        }
     }
     let perm_dir = &state.config_dir;
     if perm_dir
@@ -447,20 +454,38 @@ fn uninstall_agent(
         });
     let script_exists = agent_removes_script(agent) && hook_script_path.exists();
 
+    // The entry in a settings file that skim cannot read would start a script
+    // that is gone. So stop before the first change.
+    if protocol.registers_hook()
+        && read_settings_json(&settings_path).is_none()
+        && may_hold_entry(&settings_path, |settings| {
+            !skim_event_keys(settings, protocol.as_ref(), has_skim_hook_entry).is_empty()
+        })
+    {
+        anyhow::bail!(
+            "could not read {}, so the hook stays. Correct the file and run the command again.",
+            display_path(&settings_path)
+        );
+    }
+
     if !registration_exists && !script_exists {
         if !flags.dry_run
             && let Some(scope) = &project_scope
         {
             scope.recheck(agent)?;
         }
-        let has_permissions = remove_permissions(agent, &config_dir, flags.dry_run);
-        return uninstall_guidance_without_hook(
-            flags,
-            agent,
-            det_env,
-            env,
-            has_permissions || other_work,
-        );
+        let mut run = remove_permissions(agent, &config_dir, flags.dry_run);
+        // An earlier uninstall can leave only the record.
+        if agent_removes_script(agent) {
+            run.add(remove_hook_record(agent, &hook_config_dir, flags.dry_run));
+        }
+        let other_work = other_work || run.changed || run.incomplete;
+        let code = uninstall_guidance_without_hook(flags, agent, det_env, env, other_work)?;
+        return Ok(if run.incomplete {
+            std::process::ExitCode::FAILURE
+        } else {
+            code
+        });
     }
 
     // Integrity check (#57): warn if hook script has been modified since install
@@ -472,12 +497,16 @@ fn uninstall_agent(
         )
     {
         if !flags.force {
-            eprintln!("warning: hook script has been modified since installation");
-            eprintln!("hint: use --force to uninstall anyway");
+            let _ = write_line_to_stderr(
+                "warning: hook script has been modified since installation\n\
+                 hint: use --force to uninstall anyway",
+            );
             return Ok(std::process::ExitCode::FAILURE);
         }
         // --force provided: proceed despite tamper, but inform user
-        eprintln!("warning: hook script has been modified (proceeding with --force)");
+        let _ = write_line_to_stderr(
+            "warning: hook script has been modified (proceeding with --force)",
+        );
     }
 
     if flags.dry_run {
@@ -529,16 +558,8 @@ fn uninstall_agent(
     // Clean up hash manifest (#57) — always attempt, even if the script was
     // already absent.  This prevents an orphaned manifest from a previous failed
     // uninstall from persisting and causing false tamper reports on re-install.
-    let record = crate::cmd::integrity::remove_hash_manifest(&hook_config_dir, agent.cli_name());
-    if let Err(error) = &record {
-        let path = crate::cmd::integrity::manifest_path(&hook_config_dir, agent.cli_name());
-        let _ = write_line_to_stderr(&format!(
-            "  Note: did not remove {}: {error}",
-            display_path(&path)
-        ));
-    }
-
-    remove_permissions(agent, &config_dir, false);
+    let mut run = remove_hook_record(agent, &hook_config_dir, false);
+    run.add(remove_permissions(agent, &config_dir, false));
 
     // Remove guidance from instruction file. A file that another set-up agent
     // still reads keeps its block.
@@ -550,35 +571,71 @@ fn uninstall_agent(
     println!("  skim hook has been uninstalled.");
     println!();
 
-    Ok(if record.is_ok() {
-        std::process::ExitCode::SUCCESS
-    } else {
+    Ok(if run.incomplete {
         std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
     })
 }
 
+/// Remove or name the record of the hook script. A failure does not stop the
+/// rest of the uninstall.
+fn remove_hook_record(agent: AgentKind, hook_config_dir: &Path, dry_run: bool) -> Cleanup {
+    use crate::cmd::integrity::{manifest_path, remove_hash_manifest};
+
+    let path = manifest_path(hook_config_dir, agent.cli_name());
+    let mut run = Cleanup::default();
+    if !is_present(&path) {
+        return run;
+    }
+    if dry_run {
+        println!("  [dry-run] Would delete {}", path.display());
+        run.changed = true;
+        return run;
+    }
+    match remove_hash_manifest(hook_config_dir, agent.cli_name()) {
+        Ok(()) => {
+            println!("  {} Deleted: {}", check_mark(true), path.display());
+            run.changed = true;
+        }
+        Err(error) => {
+            let _ = write_line_to_stderr(&format!(
+                "  Note: did not remove {}: {error}",
+                display_path(&path)
+            ));
+            run.incomplete = true;
+        }
+    }
+    run
+}
+
 /// Remove or name the permission files of one agent. A failure does not stop
-/// the rest of the uninstall. Return whether the agent has a seed record.
-fn remove_permissions(agent: AgentKind, config_dir: &Path, dry_run: bool) -> bool {
+/// the rest of the uninstall. An agent with a seed record counts as changed.
+///
+/// An old Gemini policy file that stays is not a failure: Gemini CLI cannot read
+/// its rules, and skim keeps it only if the user changed it.
+fn remove_permissions(agent: AgentKind, config_dir: &Path, dry_run: bool) -> Cleanup {
+    let mut run = Cleanup::default();
     if agent == AgentKind::GeminiCli {
         remove_old_policy(config_dir, dry_run);
     }
     let Some(writer) = permissions_protocol_for_agent(agent) else {
-        return false;
+        return run;
     };
     let dir = config_dir;
     if !dir
         .join(crate::cmd::permissions::sidecar::SIDECAR_FILENAME)
         .exists()
     {
-        return false;
+        return run;
     }
+    run.changed = true;
     if dry_run {
         println!(
             "  [dry-run] Would remove skim allow entries from {}",
             display_path(&dir.join(writer.config_filename()))
         );
-        return true;
+        return run;
     }
     match writer.remove_seeded(dir) {
         Ok(crate::cmd::permissions::RemoveOutcome::Removed { entries_removed }) => println!(
@@ -589,6 +646,7 @@ fn remove_permissions(agent: AgentKind, config_dir: &Path, dry_run: bool) -> boo
         ),
         Ok(crate::cmd::permissions::RemoveOutcome::NothingToRemove) => {}
         Err(error) => {
+            run.incomplete = true;
             let _ = write_line_to_stderr(&format!(
                 "  Notice: could not remove seeded permissions (sidecar issue): {error}"
             ));
@@ -596,11 +654,12 @@ fn remove_permissions(agent: AgentKind, config_dir: &Path, dry_run: bool) -> boo
                 write_line_to_stderr("  hint: permissions entries may need to be removed manually");
         }
     }
-    true
+    run
 }
 
 /// Remove the PATH wrappers. A failure is a note, so it does not stop the caller.
-fn remove_wrappers() {
+/// Return `false` for a failure.
+fn remove_wrappers() -> bool {
     match super::wrappers::uninstall_wrappers(false) {
         Ok(result) if result.removed > 0 => {
             println!(
@@ -618,8 +677,10 @@ fn remove_wrappers() {
         Ok(_) => {} // No wrappers to remove — silently skip
         Err(e) => {
             let _ = write_line_to_stderr(&format!("  Note: could not remove wrappers: {e}"));
+            return false;
         }
     }
+    true
 }
 
 /// Remove or name the guidance. A shared file keeps its block.
