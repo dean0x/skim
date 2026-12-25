@@ -737,13 +737,11 @@ fn a_long_line_is_clipped_at_a_character_boundary_with_the_hidden_byte_count() {
 }
 
 #[test]
-fn the_scan_pool_never_has_more_than_eight_threads() {
+fn the_scan_pool_has_two_threads_without_a_limit_of_the_user() {
     assert_eq!(bounded_threads(0, None), 1);
     assert_eq!(bounded_threads(1, None), 1);
-    assert_eq!(bounded_threads(4, None), 4);
-    assert_eq!(bounded_threads(8, None), 8);
-    assert_eq!(bounded_threads(64, None), MAX_SCAN_THREADS);
-    assert_eq!(MAX_SCAN_THREADS, 8);
+    assert_eq!(bounded_threads(2, None), 2);
+    assert_eq!(bounded_threads(64, None), 2);
 }
 
 #[test]
@@ -754,10 +752,10 @@ fn the_scan_pool_takes_the_smallest_of_the_cap_the_machine_and_the_user_limit() 
         (2, "3", 2),
         (64, "16", 8),
         (0, "3", 1),
-        (4, "0", 4),
-        (4, "", 4),
-        (4, "-1", 4),
-        (4, "two", 4),
+        (8, "0", 2),
+        (8, "", 2),
+        (8, "-1", 2),
+        (8, "two", 2),
     ] {
         assert_eq!(
             bounded_threads(available, Some(limit)),

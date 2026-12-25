@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `skim search` and `skim graph` now use 2 threads by default. Before, they used up to 8, and many searches at once could fill the CPU.
+  One search takes longer, and it uses less CPU time in total. Set `RAYON_NUM_THREADS=8` to get the old speed. The answer is the same.
 - The note on long names in a search with several words now explains its count.
   It includes long call names that hold a query word and long declaration names with or without a query word.
 - `skim init --project` now also removes the old skim hook scripts of Cursor and Copilot in the project, if no hook file names them.
@@ -29,8 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `skim search` and `skim graph` now obey `RAYON_NUM_THREADS`. They use the smallest of 8, the CPU count and this limit.
-  Before, they ignored it. The answer is the same for each thread count.
+- `skim search` and `skim graph` now obey `RAYON_NUM_THREADS`, up to 8 threads and the CPU count. Before, they ignored it.
 - `skim init --project --agent copilot` and `--agent crush` now work in the home folder.
   These agents get no hook, and their project instructions there are not the global ones.
 - `skim init --uninstall` now removes the record of a hook script that an earlier uninstall left.
