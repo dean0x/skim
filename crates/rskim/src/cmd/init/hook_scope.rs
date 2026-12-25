@@ -20,12 +20,16 @@ use super::helpers::{HOOK_SCRIPT_NAME, config_backup_name, resolve_real_settings
 use crate::cmd::hooks::{copilot::SKIM_JSON_NAME, protocol_for_agent};
 use crate::cmd::integrity::manifest_path;
 use crate::cmd::permissions::{
-    GEMINI_POLICY, permissions_protocol_for_agent, sidecar::SIDECAR_FILENAME,
+    GEMINI_POLICY,
+    copilot::{BACKUP_FILENAME as COPILOT_BACKUP, CONFIG_FILENAME as COPILOT_PERMISSIONS},
+    permissions_protocol_for_agent,
+    sidecar::SIDECAR_FILENAME,
 };
 use crate::cmd::session::AgentKind;
 
 pub(super) const CURSOR_LEGACY_SETTINGS: &str = "settings.json";
 
+#[derive(Clone, Copy)]
 pub(super) enum SettingsFile {
     Agent,
     CursorLegacy,
@@ -81,8 +85,8 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
     ];
 
     let hook = protocol_for_agent(agent);
-    if hook.uses_dedicated_hook_file() {
-        targets.push(Owned(hooks.join(SKIM_JSON_NAME)));
+    if agent == AgentKind::CopilotCli {
+        targets.push(UserFile(hooks.join(SKIM_JSON_NAME)));
     } else {
         targets.push(UserFile(dir.join(hook.config_filename())));
         targets.push(Owned(dir.join(config_backup_name(agent))));
@@ -96,24 +100,19 @@ fn project_hook_targets(agent: AgentKind) -> Vec<HookTarget> {
         targets.push(Folder(dir.join("policies")));
         targets.push(Owned(dir.join(GEMINI_POLICY)));
     }
+    if agent == AgentKind::CopilotCli {
+        targets.push(Owned(dir.join(SIDECAR_FILENAME)));
+        targets.push(UserFile(dir.join(COPILOT_PERMISSIONS)));
+        targets.push(Owned(dir.join(COPILOT_BACKUP)));
+    }
     if let Some(permissions) = permissions_protocol_for_agent(agent) {
         targets.push(Owned(dir.join(SIDECAR_FILENAME)));
-        let config = permissions.config_filename();
-        match agent {
-            AgentKind::CopilotCli => {
-                targets.push(UserFile(dir.join(config)));
-                targets.push(Owned(dir.join(format!("{config}.bak"))));
+        if agent == AgentKind::CodexCli {
+            let file = dir.join(permissions.config_filename());
+            if let Some(parent) = file.parent() {
+                targets.push(Folder(parent.to_path_buf()));
             }
-            AgentKind::CodexCli => {
-                let file = dir.join(config);
-                if let Some(parent) = file.parent() {
-                    targets.push(Folder(parent.to_path_buf()));
-                }
-                targets.push(Owned(file));
-            }
-            // Claude uses the same settings file for hooks and permissions.
-            AgentKind::ClaudeCode | AgentKind::Cursor | AgentKind::GeminiCli | AgentKind::Crush => {
-            }
+            targets.push(Owned(file));
         }
     }
     targets
@@ -161,16 +160,20 @@ impl ProjectHookScope {
                 HookTarget::UserFile(_) => {
                     let checked = resolve_project_at_root(relative, &root)?.path;
                     check_config_file(&root.join(relative), relative)?;
-                    if !hook.uses_dedicated_hook_file()
-                        && relative.file_name() == Some(hook.config_filename().as_ref())
-                    {
+                    let hook_config = if agent == AgentKind::CopilotCli {
+                        SKIM_JSON_NAME
+                    } else {
+                        hook.config_filename()
+                    };
+                    if relative.file_name() == Some(hook_config.as_ref()) {
                         settings = Some(checked);
                     } else if agent == AgentKind::Cursor
                         && relative.file_name() == Some(CURSOR_LEGACY_SETTINGS.as_ref())
                     {
                         cursor_legacy = Some(checked);
-                    } else if agent == AgentKind::CopilotCli {
-                        // Copilot's only user file is its permission config.
+                    } else if agent == AgentKind::CopilotCli
+                        && relative.file_name() == Some(COPILOT_PERMISSIONS.as_ref())
+                    {
                         copilot_permissions = Some(checked);
                     }
                 }

@@ -319,7 +319,7 @@ fn test_rewrite_three_segment_output() {
 #[test]
 fn test_rewrite_hook_leaves_cat_of_a_code_file_raw() {
     for command in ["cat src/main.rs", "cat a.ts b.py", "cat a.ts | cat"] {
-        let input = serde_json::json!({ "tool_input": { "command": command } });
+        let input = common::claude_hook_input(command);
         for agent in ["claude-code", "cursor", "gemini", "copilot", "crush"] {
             let output = skim_cmd()
                 .args(["rewrite", "--hook", "--agent", agent])
@@ -337,11 +337,7 @@ fn test_rewrite_hook_leaves_cat_of_a_code_file_raw() {
 
 #[test]
 fn test_rewrite_hook_cargo_test() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let input = common::claude_hook_input("cargo test");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -354,11 +350,7 @@ fn test_rewrite_hook_cargo_test() {
 fn test_rewrite_hook_passthrough_already_rewritten() {
     // Commands starting with "skim " should pass through without modification.
     // Hook mode always exits 0 (passthrough is silent success).
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "skim cargo test"
-        }
-    });
+    let input = common::claude_hook_input("skim cargo test");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -374,11 +366,7 @@ fn test_rewrite_hook_passthrough_no_match() {
     // Use a command that has no rewrite rule (echo is never rewritten).
     // NOTE: bare `ls` now matches the catch-all rule (B.1, v2.5.1), so it is
     // no longer a suitable passthrough example.
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "echo hello"
-        }
-    });
+    let input = common::claude_hook_input("echo hello");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -401,9 +389,11 @@ fn test_rewrite_hook_invalid_json_passthrough() {
 #[test]
 fn test_rewrite_hook_missing_tool_input_passthrough() {
     // JSON without tool_input.command passes through
-    let input = serde_json::json!({
-        "other_field": "value"
-    });
+    let input = {
+        let mut input = common::claude_hook_input("cargo test");
+        input.as_object_mut().unwrap().remove("tool_input");
+        input
+    };
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -414,11 +404,7 @@ fn test_rewrite_hook_missing_tool_input_passthrough() {
 
 #[test]
 fn test_rewrite_hook_compound_cargo_test_and_build() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test && cargo build"
-        }
-    });
+    let input = common::claude_hook_input("cargo test && cargo build");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -446,7 +432,7 @@ fn run_hook_with_input(input: &serde_json::Value) -> std::process::Output {
 
 /// Hook input for `command`, with `permission_mode` set when given.
 fn hook_input_with_mode(command: &str, mode: Option<serde_json::Value>) -> serde_json::Value {
-    let mut input = serde_json::json!({ "tool_input": { "command": command } });
+    let mut input = common::claude_hook_input(command);
     if let Some(mode) = mode {
         input["permission_mode"] = mode;
     }
@@ -546,16 +532,11 @@ fn test_rewrite_hook_missing_permission_mode_rewrites_as_before() {
 /// timeout and the background flag of the call.
 #[test]
 fn test_rewrite_hook_keeps_every_tool_input_field() {
-    let input = serde_json::json!({
-        "tool_name": "Bash",
-        "tool_input": {
-            "command": "cargo test",
-            "description": "Run the tests",
-            "timeout": 600000,
-            "run_in_background": true,
-            "dangerouslyDisableSandbox": false
-        }
-    });
+    let mut input = common::claude_hook_input("cargo test");
+    input["tool_input"]["description"] = "Run the tests".into();
+    input["tool_input"]["timeout"] = 600000.into();
+    input["tool_input"]["run_in_background"] = true.into();
+    input["tool_input"]["dangerouslyDisableSandbox"] = false.into();
     let output = run_hook_with_input(&input);
 
     assert!(output.status.success());
@@ -781,11 +762,7 @@ fn test_rewrite_hook_auto_permission_mode_capture_shape_is_not_rewritten() {
 #[test]
 fn test_rewrite_hook_default_is_claude_code_behavior() {
     // --hook without --agent should default to Claude Code behavior
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let input = common::claude_hook_input("cargo test");
     let output = skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -807,340 +784,127 @@ fn test_rewrite_hook_default_is_claude_code_behavior() {
 
 #[test]
 fn test_rewrite_hook_agent_claude_code_explicit() {
-    // --hook --agent claude-code should produce Claude Code hookSpecificOutput
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "claude-code"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(json["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert!(
-        json["hookSpecificOutput"]["updatedInput"]["command"]
-            .as_str()
-            .unwrap()
-            .contains("skim cargo test")
+    let cwd = TempDir::new().unwrap();
+    let mut input: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/hooks/claude_pre_tool_use.json")).unwrap();
+    input["cwd"] = serde_json::json!(cwd.path());
+    let expected = concat!(
+        r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"skim cargo test","description":"Run cargo test in the project"}}}"#,
+        "\n"
     );
-}
-
-#[test]
-fn test_rewrite_hook_agent_gemini_match() {
-    // Gemini uses same input format as Claude Code (tool_input.command)
-    // but responds with { "decision": "allow", "tool_input": { "command": ... } }
-    let input = serde_json::json!({
-        "tool_name": "shell",
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "gemini"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
-    assert_eq!(
-        json["decision"], "allow",
-        "Gemini response should have decision=allow"
-    );
-    assert!(
-        json["tool_input"]["command"]
-            .as_str()
-            .unwrap()
-            .contains("skim cargo test"),
-        "Gemini response should contain rewritten command"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_gemini_no_match_passthrough() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "echo hello"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "gemini"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.trim().is_empty(),
-        "Gemini no-match should passthrough (empty stdout), got: {stdout}"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_copilot_match() {
-    // Copilot uses modifiedArgs response format (no-verb column: no permissionDecision).
-    // Respected by Copilot CLI >= v1.0.24; older CLIs silently ignore it (inert passthrough).
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "copilot"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
-    // modifiedArgs.command must contain the rewritten command
-    assert!(
-        json["modifiedArgs"]["command"]
-            .as_str()
-            .is_some_and(|c| c.contains("skim cargo test")),
-        "Copilot response must have modifiedArgs.command with the rewritten command; got: {json}"
-    );
-    // No permissionDecision — skim never self-approves for Copilot
-    assert!(
-        json.get("permissionDecision").is_none(),
-        "Copilot response must NOT include permissionDecision (no-verb column)"
-    );
-    // No reason field — modifiedArgs response is terse
-    assert!(
-        json.get("reason").is_none(),
-        "Copilot response must NOT include a reason field"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_copilot_no_match_passthrough() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "echo hello"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "copilot"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.trim().is_empty(),
-        "Copilot no-match should passthrough (empty stdout), got: {stdout}"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_cursor_match() {
-    // Cursor uses { "command": ... } at top level (not nested under tool_input)
-    // and responds with { "permission": "allow", "updated_input": { "command": ... } }
-    let input = serde_json::json!({
-        "command": "cargo test"
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "cursor"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
-    assert_eq!(
-        json["permission"], "allow",
-        "Cursor response should have permission=allow"
-    );
-    assert!(
-        json["updated_input"]["command"]
-            .as_str()
-            .unwrap()
-            .contains("skim cargo test"),
-        "Cursor response should contain rewritten command"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_cursor_no_match_passthrough() {
-    let input = serde_json::json!({
-        "command": "echo hello"
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "cursor"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.trim().is_empty(),
-        "Cursor no-match should passthrough (empty stdout), got: {stdout}"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_codex_awareness_only() {
-    // Codex is AwarenessOnly — always empty stdout, exit 0
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "codex"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.trim().is_empty(),
-        "Codex (AwarenessOnly) should produce empty stdout, got: {stdout}"
-    );
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.is_empty(),
-        "Codex hook mode should produce zero stderr, got: {stderr}"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_crush_real_hook() {
-    // Crush is RealHook — returns an updated_input response
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "crush"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let json: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("Crush hook mode should emit valid JSON");
-    assert_eq!(
-        json["decision"],
-        serde_json::Value::Null,
-        "Crush asks as usual for a command that skim changes"
-    );
-    assert!(
-        json["updated_input"]["command"]
-            .as_str()
-            .unwrap()
-            .contains("skim cargo test"),
-        "Crush response should contain rewritten command"
-    );
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.is_empty(),
-        "Crush hook mode should produce zero stderr, got: {stderr}"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_agent_unknown_passthrough() {
-    // Unknown agent name (not in AgentKind::from_str) should default to
-    // Claude Code behavior since parse_agent_flag returns None.
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
-    let output = skim_cmd()
-        .args(["rewrite", "--hook", "--agent", "unknown-agent"])
-        .write_stdin(serde_json::to_string(&input).unwrap())
-        .output()
-        .unwrap();
-
-    assert!(
-        output.status.success(),
-        "Unknown agent should not crash, exit 0"
-    );
-
-    // Unknown agent falls back to Claude Code -- "cargo test" is rewritable,
-    // so stdout should contain a Claude Code hook response.
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.contains("hookSpecificOutput"),
-        "Unknown agent should fall back to Claude Code response format, got: {stdout}"
-    );
-}
-
-#[test]
-fn test_rewrite_hook_all_agents_zero_stderr() {
-    // Verify ALL hook responses have empty stderr
-    let agents_and_inputs: Vec<(&str, serde_json::Value)> = vec![
-        (
-            "claude-code",
-            serde_json::json!({"tool_input": {"command": "cargo test"}}),
-        ),
-        ("cursor", serde_json::json!({"command": "cargo test"})),
-        (
-            "gemini",
-            serde_json::json!({"tool_input": {"command": "cargo test"}}),
-        ),
-        (
-            "copilot",
-            serde_json::json!({"tool_input": {"command": "cargo test"}}),
-        ),
-        (
-            "codex",
-            serde_json::json!({"tool_input": {"command": "cargo test"}}),
-        ),
-        (
-            "crush",
-            serde_json::json!({"tool_input": {"command": "cargo test"}}),
-        ),
-    ];
-
-    for (agent, input) in agents_and_inputs {
-        let output = skim_cmd()
-            .args(["rewrite", "--hook", "--agent", agent])
-            .write_stdin(serde_json::to_string(&input).unwrap())
-            .output()
-            .unwrap();
-
-        assert!(output.status.success(), "Agent {agent} should exit 0");
-        let stderr = String::from_utf8(output.stderr.clone()).unwrap();
-        assert!(
-            stderr.is_empty(),
-            "Agent {agent} hook mode must produce zero stderr, got: {stderr}"
-        );
+    for agent in [
+        ["--agent", "claude-code"].as_slice(),
+        &["--agent=claude-code"],
+        &[],
+    ] {
+        common::skim_sandboxed(cwd.path())
+            .env("PATH", common::rewrite_stub_path())
+            .args(["rewrite", "--hook"])
+            .args(agent)
+            .write_stdin(input.to_string())
+            .assert()
+            .code(0)
+            .stderr("")
+            .stdout(expected);
     }
 }
 
-// ============================================================================
-// Phase 6: Stderr cleanliness -- hook mode produces ZERO stderr
-// ============================================================================
-// Per-agent zero-stderr coverage is handled by test_rewrite_hook_all_agents_zero_stderr.
+fn assert_hook_silent(agent: &[&str], input: &serde_json::Value) {
+    let home = TempDir::new().unwrap();
+    common::skim_sandboxed(home.path())
+        .env("PATH", common::rewrite_stub_path())
+        .args(["rewrite", "--hook"])
+        .args(agent)
+        .write_stdin(input.to_string())
+        .assert()
+        .code(0)
+        .stdout("")
+        .stderr("");
+}
+
+#[test]
+fn other_agents_get_no_before_run_answer() {
+    use serde_json::json;
+    for (agent, input) in [
+        (
+            "gemini",
+            json!({"hook_event_name": "BeforeTool", "tool_name": "run_shell_command", "tool_input": {"command": "cargo test"}}),
+        ),
+        (
+            "cursor",
+            json!({"hook_event_name": "preToolUse", "cursor_version": "1.0", "command": "cargo test"}),
+        ),
+        (
+            "copilot",
+            json!({"timestamp": 1, "toolName": "bash", "toolArgs": "{\"command\":\"cargo test\"}", "tool_input": {"command": "cargo test"}}),
+        ),
+        (
+            "crush",
+            json!({"hook_event_name": "PreToolUse", "tool_name": "bash", "tool_input": {"command": "cargo test"}}),
+        ),
+        ("codex", common::claude_hook_input("cargo test")),
+    ] {
+        assert_hook_silent(&["--agent", agent], &input);
+        if agent != "codex" {
+            assert_hook_silent(&["--agent", "claude-code"], &input);
+        }
+    }
+    let mut input = common::claude_hook_input("cargo test");
+    input["cursor_version"] = json!("1.0");
+    assert_hook_silent(&[], &input);
+    input.as_object_mut().unwrap().remove("cursor_version");
+    input["timestamp"] = json!(1);
+    assert_hook_silent(&[], &input);
+}
+
+#[test]
+fn invalid_agent_values_get_no_before_run_answer() {
+    let input = common::claude_hook_input("cargo test");
+    for agent in [
+        ["--agent", "unknown-agent"].as_slice(),
+        &["--agent", ""],
+        &["--agent"],
+        &["--agent=unknown-agent"],
+        &["--agent="],
+        &["--agent=gemini"],
+        &["--agent=cursor", "--agent", "claude-code"],
+    ] {
+        assert_hook_silent(agent, &input);
+    }
+}
+
+/// One field must not hide another one for the rest of the day.
+#[test]
+fn a_declined_claude_call_logs_each_field_once_per_day() {
+    let home = TempDir::new().unwrap();
+    let mut no_tool = common::claude_hook_input("cargo test");
+    no_tool.as_object_mut().unwrap().remove("tool_name");
+    let mut cursor = common::claude_hook_input("cargo test");
+    cursor["cursor_version"] = serde_json::json!("1.0");
+    for input in [&cursor, &no_tool, &cursor, &no_tool] {
+        common::skim_sandboxed(home.path())
+            .env("PATH", common::rewrite_stub_path())
+            .args(["rewrite", "--hook"])
+            .write_stdin(input.to_string())
+            .assert()
+            .code(0)
+            .stdout("")
+            .stderr("");
+    }
+    let log = fs::read_to_string(home.path().join(".cache/skim/hook.log")).unwrap();
+    for field in ["cursor_version", "tool_name"] {
+        let count = log.lines().filter(|line| line.contains(field)).count();
+        assert_eq!(count, 1, "{field}");
+    }
+}
+
 // Only the passthrough (no --agent flag) case remains here as unique coverage.
 
 #[test]
 fn test_rewrite_hook_passthrough_zero_stderr() {
     // Non-matching command with no agent flag.
     // Use bare ls (no flags) which has no rewrite rule.
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "ls"
-        }
-    });
+    let input = common::claude_hook_input("ls");
     let output = skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -1164,11 +928,7 @@ fn test_rewrite_hook_passthrough_zero_stderr() {
 /// no hook response — equivalent to a transparent passthrough.
 #[test]
 fn test_passthrough_hook_skips_rewrite() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let input = common::claude_hook_input("cargo test");
     let output = skim_cmd()
         .args(["rewrite", "--hook"])
         .env("SKIM_PASSTHROUGH", "1")
@@ -3137,11 +2897,9 @@ fn test_cargo_c_alias_dispatches_to_check() {
 /// flattening these into one line. The hook must NOT rewrite (empty stdout).
 #[test]
 fn test_hook_multiline_commit_is_never_rewritten() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git commit -m \"$(cat <<'EOF'\nfeat: subject\n\nBody text here.\nEOF\n)\""
-        }
-    });
+    let input = common::claude_hook_input(
+        "git commit -m \"$(cat <<'EOF'\nfeat: subject\n\nBody text here.\nEOF\n)\"",
+    );
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3153,11 +2911,7 @@ fn test_hook_multiline_commit_is_never_rewritten() {
 /// Any embedded newline bails — even without heredoc syntax.
 #[test]
 fn test_hook_newline_in_command_is_never_rewritten() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git commit -m \"line one\nline two\""
-        }
-    });
+    let input = common::claude_hook_input("git commit -m \"line one\nline two\"");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3170,11 +2924,7 @@ fn test_hook_newline_in_command_is_never_rewritten() {
 /// flattened by tokenize+join — the hook must bail.
 #[test]
 fn test_hook_double_space_in_quoted_arg_is_never_rewritten() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git commit -m \"two  spaces preserved\""
-        }
-    });
+    let input = common::claude_hook_input("git commit -m \"two  spaces preserved\"");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3185,11 +2935,7 @@ fn test_hook_double_space_in_quoted_arg_is_never_rewritten() {
 
 #[test]
 fn test_hook_leaves_single_line_commit_as_typed() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git commit -m \"fix: one-line message\""
-        }
-    });
+    let input = common::claude_hook_input("git commit -m \"fix: one-line message\"");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3206,11 +2952,7 @@ fn test_hook_leaves_single_line_commit_as_typed() {
 /// silently change what grep sees.
 #[test]
 fn test_hook_pipe_is_never_rewritten() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git diff | grep TODO"
-        }
-    });
+    let input = common::claude_hook_input("git diff | grep TODO");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3222,11 +2964,7 @@ fn test_hook_pipe_is_never_rewritten() {
 /// Pipe with a rewritable producer (`cargo test | head`) also passes through.
 #[test]
 fn test_hook_pipe_with_rewritable_producer_passes_through() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test | head -50"
-        }
-    });
+    let input = common::claude_hook_input("cargo test | head -50");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3241,11 +2979,7 @@ fn test_hook_pipe_with_rewritable_producer_passes_through() {
 /// raw `git diff` output.  The hook must emit empty stdout (passthrough).
 #[test]
 fn fix_e_git_diff_pipe_grep_passes_through() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git diff | grep \"^+\""
-        }
-    });
+    let input = common::claude_hook_input("git diff | grep \"^+\"");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3257,11 +2991,7 @@ fn fix_e_git_diff_pipe_grep_passes_through() {
 /// Fix E: `git log | grep feat` must pass through — same pipe-source rule.
 #[test]
 fn fix_e_git_log_pipe_grep_passes_through() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git log --oneline | grep feat"
-        }
-    });
+    let input = common::claude_hook_input("git log --oneline | grep feat");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3273,11 +3003,7 @@ fn fix_e_git_log_pipe_grep_passes_through() {
 /// Fix E: `git show HEAD:src/lib.rs | wc -l` must pass through.
 #[test]
 fn fix_e_git_show_pipe_passes_through() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "git show HEAD:src/lib.rs | wc -l"
-        }
-    });
+    let input = common::claude_hook_input("git show HEAD:src/lib.rs | wc -l");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3312,12 +3038,8 @@ fn test_hook_rewritten_cat_with_session_id_executes() {
     )
     .unwrap();
 
-    let input = serde_json::json!({
-        "session_id": "e2e-roundtrip-session",
-        "tool_input": {
-            "command": format!("cat {}", file.display())
-        }
-    });
+    let mut input = common::claude_hook_input(&format!("cat {}", file.display()));
+    input["session_id"] = "e2e-roundtrip-session".into();
     let output = skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3394,9 +3116,7 @@ fn run_hook_rewritten_cat(dir: &std::path::Path, files: &[&str]) -> std::process
 /// Rewrite `command` through the hook in `dir`, then run the rewritten
 /// command in `dir` with its origin tag as an environment variable.
 fn run_hook_rewritten(dir: &std::path::Path, command: &str) -> std::process::Output {
-    let input = serde_json::json!({
-        "tool_input": { "command": command }
-    });
+    let input = common::claude_hook_input(command);
     let output = skim_cmd()
         .current_dir(dir)
         .args(["rewrite", "--hook"])
@@ -3577,11 +3297,7 @@ fn test_hook_head_of_two_whole_files_prints_a_header_per_file_and_one_notice() {
 /// `cat types.d.ts` must rewrite with --mode=structure, which keeps the declarations.
 #[test]
 fn test_hook_cat_declaration_file_uses_structure_mode() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cat src/types.d.ts"
-        }
-    });
+    let input = common::claude_hook_input("cat src/types.d.ts");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3616,11 +3332,7 @@ fn test_declaration_file_rewrite_output_retains_types() {
 /// would reorder it to `>log.txt 2>&1` (both→log). The hook must bail.
 #[test]
 fn test_hook_redirect_reorder_hazard_is_never_rewritten() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo build 2>&1 >log.txt && cargo test"
-        }
-    });
+    let input = common::claude_hook_input("cargo build 2>&1 >log.txt && cargo test");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3635,11 +3347,7 @@ fn test_hook_redirect_reorder_hazard_is_never_rewritten() {
 /// Hook bail contract: `.success()` + `stdout(is_empty())`.
 #[test]
 fn test_hook_stdout_redirect_bails() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test >log.txt 2>&1"
-        }
-    });
+    let input = common::claude_hook_input("cargo test >log.txt 2>&1");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3661,11 +3369,7 @@ fn test_hook_stdout_redirect_bails() {
 /// Hook bail contract: `.success()` + empty stdout (avoids PF-004).
 #[test]
 fn test_hook_redirect_fd2x_bails() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "cmd >&2x"
-        }
-    });
+    let input = common::claude_hook_input("cmd >&2x");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3680,11 +3384,7 @@ fn test_hook_redirect_fd2x_bails() {
 /// Hook bail contract: `.success()` + empty stdout (avoids PF-004).
 #[test]
 fn test_hook_redirect_backslash_desync_bails() {
-    let input = serde_json::json!({
-        "tool_input": {
-            "command": "grep x\\' file > out z\\'z"
-        }
-    });
+    let input = common::claude_hook_input("grep x\\' file > out z\\'z");
     skim_cmd()
         .args(["rewrite", "--hook"])
         .write_stdin(serde_json::to_string(&input).unwrap())
@@ -3791,10 +3491,7 @@ fn cli_rewrite_no_newline_still_rewrites() {
 
 /// Helper: build a JSON hook payload for a cat command in hook mode.
 fn cat_hook_payload(cmd: &str) -> String {
-    serde_json::to_string(&serde_json::json!({
-        "tool_input": { "command": cmd }
-    }))
-    .unwrap()
+    common::claude_hook_input(cmd).to_string()
 }
 
 /// Guard 1a: `cat -A file.d.ts` — `-A` flag bails out (show-all, not content).

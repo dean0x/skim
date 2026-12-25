@@ -70,7 +70,7 @@ fn hook_cmd(cache_dir: &Path, config_dir: &Path) -> assert_cmd::Command {
 /// Build a Claude Code PreToolUse payload, letting `serde_json` own the escaping
 /// so an interior newline is one real byte rather than a two-character escape.
 fn payload(command: &str) -> String {
-    serde_json::json!({ "tool_input": { "command": command } }).to_string()
+    common::claude_hook_input(command).to_string()
 }
 
 /// Every `hook.log` line carrying the decline marker.

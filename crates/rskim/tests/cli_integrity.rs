@@ -247,6 +247,90 @@ fn test_uninstall_clean_script_proceeds() {
 }
 
 // ============================================================================
+// Install again: a damaged record, a linked script
+// ============================================================================
+
+/// Put a damaged record at `record`: a text without a hash, or a link to an
+/// absent file.
+fn damage_record(record: &std::path::Path, as_link: bool) {
+    fs::remove_file(record).unwrap();
+    if as_link {
+        std::os::unix::fs::symlink(record.with_file_name("absent"), record).unwrap();
+    } else {
+        fs::write(record, "incomplete").unwrap();
+    }
+}
+
+#[test]
+fn init_replaces_a_changed_script_if_the_record_is_damaged() {
+    for as_link in [false, true] {
+        let home = TempDir::new().unwrap();
+        let home = home.path();
+        let config = claude_config_dir(home);
+        skim_init_cmd(home).args(["--yes"]).assert().success();
+
+        let script = config.join("hooks/skim-rewrite.sh");
+        let record = config.join("hooks/skim-claude-code.sha256");
+        let (good_script, good_record) = (fs::read(&script).unwrap(), fs::read(&record).unwrap());
+        let changed = [good_script.as_slice(), b"echo changed\n"].concat();
+        fs::write(&script, changed).unwrap();
+        damage_record(&record, as_link);
+
+        skim_init_cmd(home).args(["--yes"]).assert().success();
+
+        assert!(fs::read(&script).unwrap() == good_script, "link={as_link}");
+        assert!(fs::read(&record).unwrap() == good_record, "link={as_link}");
+        assert!(!record.is_symlink());
+    }
+}
+
+#[test]
+fn uninstall_needs_force_if_the_record_is_a_link_to_an_absent_file() {
+    let home = TempDir::new().unwrap();
+    let home = home.path();
+    let config = claude_config_dir(home);
+    skim_init_cmd(home).args(["--yes"]).assert().success();
+    let script = config.join("hooks/skim-rewrite.sh");
+    let record = config.join("hooks/skim-claude-code.sha256");
+    damage_record(&record, true);
+
+    skim_init_cmd(home)
+        .args(["--uninstall", "--yes"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--force"));
+    assert!(script.exists());
+    assert!(record.is_symlink());
+
+    skim_init_cmd(home)
+        .args(["--uninstall", "--yes", "--force"])
+        .assert()
+        .success();
+    assert!(!script.exists());
+    assert!(!record.is_symlink());
+}
+
+#[test]
+fn init_accepts_a_linked_hook_script() {
+    let home = TempDir::new().unwrap();
+    let home = home.path();
+    let config = claude_config_dir(home);
+    skim_init_cmd(home).args(["--yes"]).assert().success();
+
+    let script = config.join("hooks/skim-rewrite.sh");
+    let target = home.join("skim-rewrite.sh");
+    fs::rename(&script, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &script).unwrap();
+
+    skim_init_cmd(home)
+        .args(["--force", "--yes"])
+        .assert()
+        .success();
+
+    assert!(script.is_symlink(), "init must keep a link that is correct");
+}
+
+// ============================================================================
 // Hook mode: tamper warning goes to log, NOT stderr
 // ============================================================================
 
@@ -264,11 +348,7 @@ fn test_hook_mode_tamper_warning_goes_to_log_not_stderr() {
     fs::write(&script_path, "#!/bin/bash\necho 'tampered'\n").unwrap();
 
     // Run hook mode with a simple command
-    let hook_input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let hook_input = common::claude_hook_input("cargo test");
 
     // The sandbox already points SKIM_CACHE_DIR inside the home, so the log is
     // found by asking the table where it went rather than by re-setting the
@@ -344,11 +424,7 @@ fn test_integrity_suppresses_version_mismatch() {
     fs::write(&script_path, "#!/bin/bash\necho 'tampered'\n").unwrap();
 
     // Run hook mode with a MISMATCHED version env
-    let hook_input = serde_json::json!({
-        "tool_input": {
-            "command": "cargo test"
-        }
-    });
+    let hook_input = common::claude_hook_input("cargo test");
 
     // Set a mismatched hook version -- integrity warning should subsume it.
     // `SKIM_HOOK_VERSION` is a REMOVED sandbox var, not a redirected one, so

@@ -232,34 +232,21 @@ pub(super) fn detect_state(
         protocol.hook_config_dir(&config_dir, project, env.override_for(agent).is_some());
 
     let settings_path = config_dir.join(protocol.config_filename());
-    let settings_exists = settings_path.exists();
+    let registers_hook = protocol.registers_hook();
+    let settings_exists = registers_hook && settings_path.exists();
 
-    // Read the hook script once so both version extraction and bare-command detection
-    // can reuse the same contents rather than making two separate fs::read_to_string calls.
-    let hook_script_contents =
-        std::fs::read_to_string(hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME)).ok();
+    // Cleanup and its dry run check entries for agents that no longer register hooks.
+    let hook_script_contents = registers_hook
+        .then(|| std::fs::read_to_string(hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME)).ok())
+        .flatten();
 
     let mut hook_installed = false;
     let mut hook_version = None;
 
-    let parsed_settings = if protocol.uses_dedicated_hook_file() {
-        None
-    } else {
-        read_settings_json(&settings_path)
-    };
-
-    let existing_hooks = if protocol.uses_dedicated_hook_file() {
-        // Copilot-style: detect from hooks/skim.json, not settings.json.
-        hook_installed = protocol.detect_hook_registration(&hook_config_dir);
-        if hook_installed {
-            // Version always comes from the script file (same for all agents).
-            hook_version = hook_script_contents
-                .as_deref()
-                .and_then(parse_version_from_script);
-        }
-        protocol.scan_foreign_hooks(&hook_config_dir)
-    } else {
-        // settings.json-style: existing detection code (behaviorally unchanged).
+    let parsed_settings = registers_hook
+        .then(|| read_settings_json(&settings_path))
+        .flatten();
+    let existing_hooks = {
         if let Some(ref json) = parsed_settings
             && let Some(arr) = json
                 .get("hooks")
@@ -274,14 +261,8 @@ pub(super) fn detect_state(
                         &hook_config_dir,
                         hook_script_contents.as_deref(),
                     );
-                    // Fallback: read version from the same script file used for
-                    // hook_commit and hook_binary_pin, so there is ONE source of
-                    // truth per file. This covers agents (e.g. Cursor) whose
-                    // settings entry format is flat (no nested "hooks" array) and
-                    // is therefore not understood by extract_hook_version_from_entry.
-                    // Also covers the path-containment failure case: a failed
-                    // security check returns None and must not masquerade as a
-                    // version mismatch.
+                    // If the entry gives no version, use the same script as the
+                    // commit and binary pin checks.
                     if hook_version.is_none() {
                         hook_version = hook_script_contents
                             .as_deref()
@@ -337,18 +318,16 @@ pub(super) fn detect_state(
         .map(parse_mode_from_script)
         .unwrap_or(HookMode::Strict);
 
-    // Classify the script against its SHA-256 manifest. Deliberately NOT derived
-    // from `hook_script_contents` above: the verdict must come from an artefact
-    // independent of the bytes under test (PF-016).
-    //
-    // `hook_config_dir` is the same directory `install::create_hook_script` passes
-    // to `write_hash_manifest`, for every agent — including Copilot, whose
-    // `hook_config_dir` redirects to `~/.copilot/` via `HookProtocol::hook_config_dir`.
-    let script_integrity = classify_script_integrity(
-        &hook_config_dir,
-        agent.cli_name(),
-        &hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME),
-    );
+    // Use the separate record only for agents that get a hook.
+    let script_integrity = if registers_hook {
+        classify_script_integrity(
+            &hook_config_dir,
+            agent.cli_name(),
+            &hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME),
+        )
+    } else {
+        ScriptIntegrity::NoManifest
+    };
 
     Ok(DetectedState {
         skim_binary,
@@ -400,7 +379,7 @@ fn hook_script_uses_pinned_binary(config_dir: &Path) -> bool {
 /// intercepting the same tool type.
 ///
 /// `event_key` is the agent-specific hook event key (e.g., `"PreToolUse"`, `"BeforeTool"`).
-/// `tool_matcher` is the agent-specific matcher string (e.g., `"Bash"`, `"Shell"`, `"bash"`).
+/// `tool_matcher` is the agent-specific matcher, such as `"Bash"` or `"run_shell_command"`.
 /// `protocol` is used to determine whether an entry is a skim entry (agent-format-aware).
 /// Accepts `Option<&Value>` so callers can reuse an already-parsed settings file
 /// instead of re-reading from disk.
@@ -573,19 +552,13 @@ fn scan_hooks_matching(
         if protocol.is_skim_entry(entry) {
             continue;
         }
-        // Claude Code / Gemini / Crush format: nested "hooks" array with "command" field.
+        // A registered event holds a list of commands.
         if let Some(hooks) = entry.get("hooks").and_then(|h| h.as_array()) {
             for hook in hooks {
                 if let Some(cmd) = hook.get("command").and_then(|c| c.as_str()) {
                     other_hooks.push(cmd.to_string());
                 }
             }
-        // Cursor flat format: top-level "command" field.
-        } else if let Some(cmd) = entry.get("command").and_then(|c| c.as_str()) {
-            other_hooks.push(cmd.to_string());
-        // Copilot CLI format: top-level "bash" field.
-        } else if let Some(cmd) = entry.get("bash").and_then(|c| c.as_str()) {
-            other_hooks.push(cmd.to_string());
         }
     }
 
@@ -594,18 +567,6 @@ fn scan_hooks_matching(
 
 /// Check whether a skim hook is installed in the opposite scope (global vs project)
 /// and return a warning string if so.
-///
-/// # Copilot CLI
-///
-/// This function reads `<config_dir>/settings.json` for the hook event key, which is
-/// the Claude Code / Gemini / Cursor format. For Copilot CLI, `config_dir` resolves
-/// to `~/.github/` and the event key is `preToolUse`. Since skim v2.11.0, Copilot
-/// hook registration is written to `~/.copilot/hooks/skim.json` (not to
-/// `~/.github/settings.json`), so this function **never fires for Copilot CLI** —
-/// `has_hook` will always be `false` because the settings file skim no longer writes.
-/// This is intentionally conservative: the warning is suppressed rather than
-/// producing a false positive. A Copilot-aware dual-scope check can be added if
-/// needed in a future subtask.
 pub(super) fn check_dual_scope(
     agent: crate::cmd::session::AgentKind,
     project: bool,
@@ -613,6 +574,9 @@ pub(super) fn check_dual_scope(
 ) -> Option<String> {
     let other_dir = other_dir?;
     let protocol = protocol_for_agent(agent);
+    if !protocol.registers_hook() {
+        return None;
+    }
     let other_settings = other_dir.join(protocol.config_filename());
     let has_hook = read_settings_json(&other_settings).is_some_and(|json| {
         !skim_event_keys(&json, protocol.as_ref(), |e| protocol.is_skim_entry(e)).is_empty()
@@ -665,11 +629,7 @@ pub(super) fn read_settings_json(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&contents).ok()
 }
 
-/// Check if a PreToolUse entry contains a skim hook in Claude Code / Gemini / Crush format.
-///
-/// Checks for `"skim-rewrite"` substring in a nested `hooks[].command` value.
-/// This is the Claude Code / Gemini / Crush format. For Cursor and Copilot CLI,
-/// use `protocol.is_skim_entry()` which dispatches to agent-specific logic.
+/// Check for `"skim-rewrite"` in a nested `hooks[].command` value.
 pub(crate) fn has_skim_hook_entry(entry: &serde_json::Value) -> bool {
     entry
         .get("hooks")
@@ -810,7 +770,6 @@ pub(super) fn extract_hook_version_from_entry(
 mod tests {
     use super::*;
     use crate::cmd::hooks::claude::ClaudeCodeHook;
-    use crate::cmd::hooks::copilot::CopilotCliHook;
     use crate::cmd::hooks::cursor::CursorHook;
 
     #[test]
@@ -1085,95 +1044,6 @@ mod tests {
             ["PostToolUse"]
         );
         assert!(keys(serde_json::json!({"PreToolUse": [other]})).is_empty());
-    }
-
-    #[test]
-    fn test_scan_existing_hooks_cursor_format() {
-        // Cursor flat format: non-skim entry uses top-level "command" field
-        let settings = serde_json::json!({
-            "hooks": {
-                "preToolUse": [
-                    {
-                        "matcher": "Shell",
-                        "command": "/home/.cursor/hooks/skim-rewrite.sh"
-                    },
-                    {
-                        "matcher": "Shell",
-                        "command": "/usr/bin/other-cursor-hook"
-                    }
-                ]
-            }
-        });
-
-        let result = scan_existing_hooks(Some(&settings), "preToolUse", "Shell", &CursorHook);
-        assert_eq!(result.len(), 1, "non-skim Cursor entry should be detected");
-        assert_eq!(result[0], "/usr/bin/other-cursor-hook");
-    }
-
-    #[test]
-    fn test_scan_existing_hooks_cursor_skim_entry_excluded() {
-        // Cursor skim entry should be excluded from collision results
-        let settings = serde_json::json!({
-            "hooks": {
-                "preToolUse": [{
-                    "matcher": "Shell",
-                    "command": "/home/.cursor/hooks/skim-rewrite.sh"
-                }]
-            }
-        });
-
-        let result = scan_existing_hooks(Some(&settings), "preToolUse", "Shell", &CursorHook);
-        assert!(result.is_empty(), "Cursor skim entry should be excluded");
-    }
-
-    #[test]
-    fn test_scan_existing_hooks_copilot_format() {
-        // Copilot CLI format: non-skim entry uses top-level "bash" field.
-        //
-        // NOTE: the `/home/.github/hooks/skim-rewrite.sh` path is INTENTIONAL.
-        // `scan_existing_hooks` is called from the settings.json path in `detect_state`,
-        // which is only reached for agents that do NOT use a dedicated hook file. For
-        // Copilot CLI (which uses `hooks/skim.json`), this code path is bypassed.
-        // The `~/.github` literal here preserves the migration-window recognition behavior:
-        // `is_skim_entry` must continue to recognise legacy entries written to settings.json
-        // by older skim versions, so that `migrate_copilot_legacy` can surgically remove them.
-        let settings = serde_json::json!({
-            "hooks": {
-                "preToolUse": [
-                    {
-                        "matcher": "bash",
-                        "bash": "/home/.github/hooks/skim-rewrite.sh"
-                    },
-                    {
-                        "matcher": "bash",
-                        "bash": "/usr/bin/other-copilot-hook"
-                    }
-                ]
-            }
-        });
-
-        let result = scan_existing_hooks(Some(&settings), "preToolUse", "bash", &CopilotCliHook);
-        assert_eq!(result.len(), 1, "non-skim Copilot entry should be detected");
-        assert_eq!(result[0], "/usr/bin/other-copilot-hook");
-    }
-
-    #[test]
-    fn test_scan_existing_hooks_copilot_skim_entry_excluded() {
-        // Copilot skim entry should be excluded from collision results.
-        //
-        // NOTE: `~/.github/hooks/skim-rewrite.sh` path is INTENTIONAL — same
-        // migration-window rationale as `test_scan_existing_hooks_copilot_format` above.
-        let settings = serde_json::json!({
-            "hooks": {
-                "preToolUse": [{
-                    "matcher": "bash",
-                    "bash": "/home/.github/hooks/skim-rewrite.sh"
-                }]
-            }
-        });
-
-        let result = scan_existing_hooks(Some(&settings), "preToolUse", "bash", &CopilotCliHook);
-        assert!(result.is_empty(), "Copilot skim entry should be excluded");
     }
 
     // ---- parse_commit_from_script ----

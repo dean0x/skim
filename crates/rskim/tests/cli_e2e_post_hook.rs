@@ -426,8 +426,17 @@ fn commands_left_as_typed_keep_their_after_run_view() {
             &["--write", "--fix"],
         ),
     ];
+    let before_run = |command: &str| {
+        let mut input = common::claude_hook_input(command);
+        input["permission_mode"] = json!("default");
+        input
+    };
     let pointer = "/hookSpecificOutput/updatedToolOutput";
     for (sample, control_label, prefix, flags) in cases {
+        assert!(
+            bounded_hook_for(&before_run(control_label)).is_some(),
+            "the hook must answer this form of input: {control_label}"
+        );
         let (control, _) = sample();
         let baseline = bounded_hook_for(&control).expect(control_label);
         let mut expected = baseline.pointer(pointer).unwrap().clone();
@@ -438,9 +447,8 @@ fn commands_left_as_typed_keep_their_after_run_view() {
         for flag in *flags {
             let command = format!("{prefix} {flag}");
             let command = command.trim_end();
-            let pre = json!({"hook_event_name": "PreToolUse", "permission_mode": "default", "tool_input": {"command": command}});
             assert!(
-                bounded_hook_for(&pre).is_none(),
+                bounded_hook_for(&before_run(command)).is_none(),
                 "before the run: {command}"
             );
             let after = bounded_hook_for(&call(command, stdout_of(&control)))
@@ -488,6 +496,31 @@ fn output_skim_cannot_shrink_gives_no_output() {
 }
 
 // ---- TP-3: which calls reach the hook ----
+
+#[test]
+fn invalid_agent_values_get_no_after_run_answer() {
+    assert!(post(&baseline()).is_some(), "the baseline compresses");
+    let home = tempfile::tempdir().unwrap();
+    for agent in [
+        ["--agent", "unknown-agent"].as_slice(),
+        &["--agent", ""],
+        &["--agent"],
+        &["--agent=unknown-agent"],
+        &["--agent="],
+        &["--agent=gemini"],
+        &["--agent", "claude-code", "--agent=cursor"],
+    ] {
+        let output = common::skim_sandboxed(home.path())
+            .env("PATH", common::rewrite_stub_path())
+            .args(["rewrite", "--hook"])
+            .args(agent)
+            .write_stdin(baseline().to_string())
+            .output()
+            .unwrap();
+        assert_quiet(&output);
+        assert!(output.stdout.is_empty(), "{agent:?}");
+    }
+}
 
 #[test]
 fn only_a_claude_auto_mode_bash_post_event_gets_output() {
@@ -678,7 +711,7 @@ fn cat_of_a_code_file_stays_raw() {
 #[test]
 fn a_pre_run_input_still_rewrites_and_writes_to_the_cache_dir() {
     let cache = tempfile::tempdir().expect("cache dir");
-    let pre = json!({ "tool_input": { "command": "cargo test" } });
+    let pre = common::claude_hook_input("cargo test");
     let output = run("claude-code", cache.path(), pre.to_string());
     assert_quiet(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("skim cargo test"));
@@ -688,7 +721,11 @@ fn a_pre_run_input_still_rewrites_and_writes_to_the_cache_dir() {
 
 #[test]
 fn a_pre_run_input_over_64_kib_still_passes_through() {
-    let pre = |pad: usize| json!({ "tool_input": { "command": "cargo test", "description": "x".repeat(pad) } });
+    let pre = |pad: usize| {
+        let mut input = common::claude_hook_input("cargo test");
+        input["tool_input"]["description"] = "x".repeat(pad).into();
+        input
+    };
     assert!(!run_quiet(pre(0).to_string()).stdout.is_empty());
     assert!(run_quiet(pre(70_000).to_string()).stdout.is_empty());
 }

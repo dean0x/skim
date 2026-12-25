@@ -639,7 +639,22 @@ fn print_hook_section(
         any_dev_pinned: false,
     };
 
+    let env = crate::cmd::init::DetectionEnv::from_process();
     for &agent in AgentKind::all_supported() {
+        let retired_paths = crate::cmd::init::retired_hook_paths(&env, agent);
+        if !retired_paths.is_empty() {
+            let paths = retired_paths
+                .iter()
+                .map(|path| crate::cmd::display_path(path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let name = agent.cli_name();
+            println!(
+                "  ✗ {name}  old hook entry present in {paths}; run `skim init --agent {name}`"
+            );
+            verdict.drift = true;
+            continue;
+        }
         let facts = match crate::cmd::init::hook_facts(agent) {
             Ok(f) => f,
             Err(e) => {

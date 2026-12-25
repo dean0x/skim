@@ -284,6 +284,15 @@ pub fn skim_sandboxed(home: &std::path::Path) -> assert_cmd::Command {
     skim_sandboxed_with_bin(home, &skim_bin())
 }
 
+/// A Claude Code Bash call before the tool runs. Tests can add optional fields.
+pub fn claude_hook_input(command: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": command },
+    })
+}
+
 /// Return the path to the skim binary built by cargo.
 ///
 /// Use this when you need a `std::process::Command` rather than an

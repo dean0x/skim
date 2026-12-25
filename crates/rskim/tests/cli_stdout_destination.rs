@@ -239,36 +239,32 @@ mod destination {
         /// As [`Sandbox::fire_hook`], with extra env, returning the hook's
         /// stdout (the agent-protocol JSON response, or empty for passthrough).
         fn fire_hook_with(&self, command: &str, extra_env: &[(&str, &str)]) -> String {
+            let payload = crate::common::claude_hook_input(command);
+            self.fire_hook_input("claude-code", &payload, extra_env)
+        }
+
+        fn fire_hook_input(
+            &self,
+            agent: &str,
+            payload: &serde_json::Value,
+            extra_env: &[(&str, &str)],
+        ) -> String {
             use std::io::Write as _;
-            let payload = serde_json::json!({ "tool_input": { "command": command } });
-            let mut cmd = self.base(skim_bin().to_str().unwrap());
-            cmd.args(["rewrite", "--hook", "--agent", "claude-code"]);
+            let stdin = tempfile::tempfile_in(self.home.path()).unwrap();
+            writeln!(&stdin, "{payload}").unwrap();
+            let mut stdin = stdin;
+            std::io::Seek::rewind(&mut stdin).unwrap();
+            let mut cmd = crate::common::skim_sandboxed_std(self.home.path(), &skim_bin());
+            cmd.args(["rewrite", "--hook", "--agent", agent])
+                .env("PATH", crate::common::rewrite_stub_path())
+                .env("SKIM_CACHE_DIR", self.cache())
+                .stdin(stdin);
             for (k, v) in extra_env {
                 cmd.env(k, v);
             }
-            let mut child = cmd
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn hook");
-            let mut stdin = child.stdin.take().expect("hook stdin");
-            // A hook that short-circuits before reading stdin (SKIM_PASSTHROUGH=1,
-            // AwarenessOnly agents) may exit before this write lands, so EPIPE is
-            // an expected outcome here, not a failure; `assert_cmd` discards stdin
-            // write errors for the same reason. The exit status and stdout are
-            // still asserted below.
-            if let Err(e) = stdin.write_all(payload.to_string().as_bytes()) {
-                assert_eq!(
-                    e.kind(),
-                    std::io::ErrorKind::BrokenPipe,
-                    "write hook stdin: {e}"
-                );
-            }
-            // Close stdin before waiting, or a hook that does read it blocks on EOF.
-            drop(stdin);
-            let out = child.wait_with_output().expect("hook must exit");
-            assert!(out.status.success(), "hook must exit 0");
+            let out = crate::common::run_bounded_with_stdin(cmd, crate::common::RUN_TIMEOUT);
+            assert_eq!(out.status.code(), Some(0));
+            assert!(out.stderr.is_empty());
             String::from_utf8_lossy(&out.stdout).into_owned()
         }
 
@@ -931,6 +927,56 @@ mod destination {
             Served::Compressed,
             "a stale marker must not disable compression for the next command"
         );
+    }
+
+    #[test]
+    fn silent_before_run_calls_still_set_and_clear_the_wrapper_marker() {
+        for (agent, event, tool) in [
+            ("gemini", "BeforeTool", "run_shell_command"),
+            ("claude-code", "PreToolUse", "Read"),
+        ] {
+            let sb = Sandbox::new();
+            let wrapper_path = format!("{}:/usr/bin:/bin", sb.wrappers().display());
+            let wrapped = |command| {
+                let mut cmd = sb.wrapped_sh(command);
+                cmd.env("PATH", &wrapper_path);
+                cmd
+            };
+            let tee_file = sb.out("exact.txt");
+            let input = |command| {
+                serde_json::json!({
+                    "hook_event_name": event,
+                    "tool_name": tool,
+                    "session_id": "sample-session",
+                    "tool_input": { "command": command },
+                })
+            };
+            let exact = format!("{CMD} | tee {}", tee_file.display());
+            assert!(sb.fire_hook_input(agent, &input(&exact), &[]).is_empty());
+            assert_eq!(
+                std::fs::read_to_string(
+                    sb.cache()
+                        .join("sessions")
+                        .join(format!("{}.id", std::process::id()))
+                )
+                .unwrap()
+                .trim(),
+                "sample-session"
+            );
+            let out = crate::common::run_bounded(wrapped(&exact));
+            assert!(out.status.success());
+            let mut baseline = sb.bare_sh(CMD);
+            baseline.env("PATH", "/usr/bin:/bin");
+            let raw = crate::common::run_bounded(baseline);
+            assert!(raw.status.success() && !raw.stdout.is_empty());
+            assert_eq!(std::fs::read(&tee_file).unwrap(), raw.stdout);
+
+            let piped = format!("{CMD} | cat");
+            assert!(sb.fire_hook_input(agent, &input(&piped), &[]).is_empty());
+            let out = crate::common::run_bounded(wrapped(&piped));
+            assert!(out.status.success());
+            assert_eq!(classify(&out.stdout), Served::Compressed, "{agent}");
+        }
     }
 
     // ========================================================================

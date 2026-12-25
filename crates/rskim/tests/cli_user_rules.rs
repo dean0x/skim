@@ -44,13 +44,9 @@ impl Rig {
     }
 
     fn hook_in(&self, mode: &str, cwd: &Path, command: &str) -> Option<Value> {
-        let input = json!({
-            "hook_event_name": "PreToolUse",
-            "permission_mode": mode,
-            "tool_name": "Bash",
-            "tool_input": { "command": command },
-            "cwd": cwd,
-        });
+        let mut input = common::claude_hook_input(command);
+        input["permission_mode"] = json!(mode);
+        input["cwd"] = json!(cwd);
         let output = common::skim_sandboxed(self.home.path())
             .args(["rewrite", "--hook", "--agent", "claude-code"])
             .env("PATH", common::rewrite_stub_path())

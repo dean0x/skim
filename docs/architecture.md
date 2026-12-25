@@ -33,6 +33,15 @@ Skim is built with a clean, streaming architecture that prioritizes performance,
 └─────────────────┘
 ```
 
+## Agent hooks and PATH wrappers
+
+Only the Claude Code hook changes shell commands. In Claude Code auto mode, a separate hook can give a shorter view after a command runs.
+The Gemini CLI hook can tell PATH wrappers when to pass exact bytes through a pipe. It does not change the command.
+Skim does not install hooks for Cursor, Copilot or Crush. The Codex entry gives no reply.
+
+With `skim init --wrappers`, a shell can find a skim wrapper on `PATH` instead of the tool. The wrapper reads the tool's arguments as typed.
+See [Command wrapping](usage.md#command-wrapping) for the effect on pipes when no hook runs.
+
 ## Design Principles
 
 ### 1. Streaming-First
