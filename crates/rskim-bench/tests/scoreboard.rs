@@ -1717,11 +1717,14 @@ fn an_unsupported_tokens_flag_gives_no_budget_values() {
 #[test]
 fn an_inconclusive_probe_is_a_harness_error() {
     let h = concept_definition_harness();
-    for (exit, notice, cause) in [
-        (2, "skim search: invalid root\n", "invalid root"),
-        (97, UNSUPPORTED_TOKENS, "unknown flag"),
-        (0, "", "inconclusive probe"),
+    for (exit, stdout, notice, cause) in [
+        (2, "", "skim search: invalid root\n", "invalid root"),
+        (2, "partial answer\n", UNSUPPORTED_TOKENS, "partial answer"),
+        (97, "", UNSUPPORTED_TOKENS, "unknown flag"),
+        (0, "", "", "inconclusive probe"),
+        (0, " \t\n", "", "inconclusive probe"),
     ] {
+        h.write_text("BuildLock", PROBE_FLAGS, stdout);
         h.write_exit_code("BuildLock", PROBE_FLAGS, exit);
         h.write_response("BuildLock", PROBE_FLAGS, "stderr.txt", notice);
 

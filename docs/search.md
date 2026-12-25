@@ -52,7 +52,7 @@ Text output uses LF line ends and escapes control characters and bidirectional t
 
 ## Token limit (`--tokens`)
 
-`--tokens N` without `--def` sets a ceiling on the usual text result. Skim keeps whole output groups, such as a file block or a line with its role heading. It gives exact counts for the results it leaves out. If the usual result fits, it does not change. The limit does not change the exit code.
+`--tokens N` without `--def` sets a ceiling on the usual text result. Skim keeps whole output groups, such as a file block in the word view or a line of call numbers. It gives exact counts for the results it leaves out. If the usual result fits, it does not change. The limit does not change the exit code.
 
 With `--def --tokens N`, skim tries whole definition bodies, best first. For a list of words, skim finds the highest count of query words in any one definition name. Only names with that count qualify, and the count must be at least two. For a bare identifier, the whole name must match the query. Skim stops at this set of definitions, even if space remains. `--limit` does not limit this set. A file with no declarations gives no body.
 

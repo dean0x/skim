@@ -1027,6 +1027,19 @@ fn a_graded_concept_calls_symbol_with_a_relative_path_in_the_corpus() {
     assert!(format!("{err:#}").contains("exit status: 7"));
 }
 
+#[test]
+fn invalid_utf8_after_a_complete_budget_body_is_a_harness_error() {
+    let mut stdout = PINNED_CONCEPT_SOURCE.as_bytes().to_vec();
+    stdout.push(0xff);
+    let answer = TextOutput {
+        stdout,
+        stderr: Vec::new(),
+    };
+
+    let error = measure_def_budget(&answer, PINNED_CONCEPT_SOURCE).unwrap_err();
+    assert_eq!(error.to_string(), "budget stdout is not UTF-8");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_budget_answer_with_one_changed_or_missing_line_is_not_complete() {
