@@ -32,7 +32,7 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | Class | Checks | Rule |
 |---|---|---|
 | **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `refs.call_holder`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
-| **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10`, `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded`, `tokens.def_two_call_median` ([Concept definitions](#concept-definitions)) · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
+| **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10`, `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded`, `tokens.def_two_call_median`, `concept.def_body_complete`, `tokens.def_budget_median` ([Concept definitions](#concept-definitions)) · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
 The harness also reads one JSON object per graph entry. It runs `callers`, `path`, `impact NAME`, `impact PATH` or `cycles`.
@@ -332,17 +332,26 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 
 ### Concept definitions
 
-A concept entry with `def` is graded on its definition. The harness makes two calls: the usual word search, then
-`skim PATH --symbol NAME` for the frozen definition. These rows are RATCHET, exact, per corpus and aggregate:
+For each concept entry with `def`, the harness runs the usual text search and `skim PATH --symbol NAME`.
+If the binary supports `--tokens`, the harness also runs `skim search "QUERY" --def --tokens 1500`.
+These text calls are separate from the full JSON search. These rows are RATCHET, exact, per corpus and aggregate:
 
 | Row | Measures | Better |
 |---|---|---|
 | `concept.first_right_mrr` | the mean reciprocal rank of the first right file in the full list. A right file is in `first`, or is `def.path` if there is no `first`. A file that is not in the list gives 0. | higher |
 | `concept.def_in_answer` | the share of graded entries whose definition shows in the default text answer: its whole name on a line at the frozen place, or a pointer with the exact name, path and range | higher |
 | `concept.def_graded` | the number of graded entries | neutral |
-| `tokens.def_two_call_median` | the median cl100k tokens of the two calls, stdout and stderr together | lower |
+| `tokens.def_two_call_median` | the median cl100k tokens of the usual text search and the symbol read, stdout and stderr together | lower |
+| `concept.def_body_complete` | the share of budget calls whose stdout holds the complete frozen source as exact, consecutive lines | higher |
+| `tokens.def_budget_median` | the median cl100k tokens of the budget call, stdout and stderr together | lower |
 
-If the symbol call fails, or its output does not hold the complete frozen range, the run stops with a harness error (exit 2).
+The harness probes once per skim runner with `skim search NAME --tokens 1500`, without `--def`. It uses a name from a frozen definition.
+Exit 0 with nonblank stdout confirms support. Exit 2 with empty stdout and the `skim search: unknown flag "--tokens"` diagnostic shows no support.
+Without support, the harness skips the budget call and leaves both budget rows absent. Any other probe result is a harness error (exit 2).
+
+A budget call must exit 0 and give UTF-8 on stdout. A missing or changed body is a miss, not a harness error.
+A nonzero exit or invalid UTF-8 on stdout is a harness error (exit 2). A signal, timeout or spawn failure also gives a harness error.
+If the symbol call fails or its output does not hold the complete frozen range, the run stops with a harness error (exit 2).
 `info.concepts` of each corpus in `report.json` has the values per entry.
 
 The entries `C21` and higher come from a separate writer, who did not know the rank rule.
