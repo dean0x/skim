@@ -139,6 +139,119 @@ fn qualified_calls_share_the_bare_name_quota_and_ignore_scope_words() {
 }
 
 #[test]
+fn best_word_declaration_counts_named_code_declarations() {
+    let cases = [
+        (Language::Rust, "rs", "fn fetch_data() {}", "fetch_data"),
+        (Language::Rust, "rs", "struct FetchData;", "FetchData"),
+        (Language::Rust, "rs", "enum FetchData { V }", "FetchData"),
+        (Language::Rust, "rs", "trait FetchData {}", "FetchData"),
+        (
+            Language::Rust,
+            "rs",
+            "const FETCH_DATA: u8 = 0;",
+            "FETCH_DATA",
+        ),
+        (
+            Language::TypeScript,
+            "ts",
+            "type FetchData = string;",
+            "FetchData",
+        ),
+        (
+            Language::JavaScript,
+            "js",
+            "class FetchData {}",
+            "FetchData",
+        ),
+        (Language::Python, "py", "class FetchData: pass", "FetchData"),
+        (
+            Language::Go,
+            "go",
+            "package p\nconst FetchData = 0",
+            "FetchData",
+        ),
+    ];
+    for (lang, ext, source, expected) in cases {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        let best = labels
+            .best_word_declaration(&["fetch", "DATA"], super::MAX_NAME_BYTES)
+            .best
+            .expect(source);
+
+        assert_eq!((best.site.name.as_str(), best.def_words), (expected, 2));
+    }
+}
+
+#[test]
+fn best_word_declaration_excludes_fields_variants_and_modules() {
+    let cases = [
+        (Language::Rust, "rs", "struct S { fetch_data: u8 }"),
+        (Language::Rust, "rs", "enum E { FetchData }"),
+        (Language::Rust, "rs", "mod fetch_data {}"),
+        (Language::TypeScript, "ts", "namespace FetchData {}"),
+        (Language::Ruby, "rb", "module FetchData; end"),
+        (Language::Cpp, "cpp", "namespace FetchData {}"),
+        (Language::CSharp, "cs", "namespace FetchData {}"),
+    ];
+    for (lang, ext, source) in cases {
+        let labels = Labels::new(source, lang, ext).unwrap();
+        assert!(
+            labels
+                .best_word_declaration(&["fetch", "data"], super::MAX_NAME_BYTES)
+                .best
+                .is_none(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn best_word_declaration_counts_case_variants_once_and_needs_two_words() {
+    let labels = Labels::new("struct FetchData;", Language::Rust, "rs").unwrap();
+    for words in [&["fetch"][..], &["fetch", "FETCH"]] {
+        assert!(
+            labels
+                .best_word_declaration(words, super::MAX_NAME_BYTES)
+                .best
+                .is_none()
+        );
+    }
+    let found = labels.best_word_declaration(&["fetch", "FETCH", "data"], super::MAX_NAME_BYTES);
+    assert_eq!(found.best.unwrap().def_words, 2);
+}
+
+#[test]
+fn best_word_declaration_uses_most_words_then_earliest_name_line() {
+    let source = "fn fetch_data() {}\nfn\nfetch_data_lock() {}\nfn data_lock_fetch() {}\n";
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let best = labels
+        .best_word_declaration(&["fetch", "data", "lock"], super::MAX_NAME_BYTES)
+        .best
+        .unwrap();
+    assert_eq!(
+        (
+            best.site.name.as_str(),
+            best.def_words,
+            best.site.first_line,
+            best.site.line,
+            best.site.end_line
+        ),
+        ("fetch_data_lock", 3, 2, 3, 3)
+    );
+}
+
+#[test]
+fn best_word_declaration_counts_overlong_names_before_testing_their_words() {
+    let suffix = "x".repeat(super::MAX_NAME_BYTES + 1);
+    let source =
+        format!("fn fetch_data_lock_{suffix}() {{}}\nstruct {suffix};\nstruct FetchData;\n");
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    let found = labels.best_word_declaration(&["fetch", "data", "lock"], super::MAX_NAME_BYTES);
+    assert_eq!(found.long_names, 2);
+    assert_eq!(found.best.unwrap().site.name, "FetchData");
+}
+
+#[test]
 fn word_declarations_keep_callable_kinds_only() {
     let cases = [
         (

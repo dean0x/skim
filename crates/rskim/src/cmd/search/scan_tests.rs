@@ -1640,6 +1640,72 @@ fn a_file_that_is_deleted_between_the_reads_is_counted_as_changed() {
 // ============================================================================
 
 #[test]
+fn the_word_view_keeps_the_best_declaration_over_earlier_stronger_lines() {
+    let tree = Tree::new();
+    tree.write(
+        "a.rs",
+        "// fetch data lock\n// fetch data lock\nfn fetch_data() {}\n// fetch data lock\n",
+    );
+
+    let query = words(&["fetch", "data", "lock"]);
+    let out = scan(&tree, &query, Limits::default(), 0);
+    let file = file(&out, "a.rs");
+    assert_eq!(
+        file.records.iter().map(|r| r.line).collect::<Vec<_>>(),
+        [1, 3]
+    );
+    assert_eq!(file.lines, 4);
+}
+
+#[test]
+fn the_word_view_needs_a_verified_code_parse_for_its_best_declaration() {
+    let tree = Tree::new();
+    let source = "fn fetch_data() {}\n";
+    tree.write("a.rs", source);
+    tree.write("b.txt", source);
+    let query = words(&["fetch", "data"]);
+
+    let out = scan(&tree, &query, Limits::default(), 0);
+    let best = file(&out, "a.rs").best_declaration.as_ref().unwrap();
+    assert_eq!((best.site.name.as_str(), best.def_words), ("fetch_data", 2));
+    assert!(file(&out, "b.txt").best_declaration.is_none());
+
+    let limits = Limits {
+        parse_files: 0,
+        ..Limits::default()
+    };
+    let out = scan(&tree, &query, limits, 0);
+    assert_eq!(file(&out, "a.rs").unlabelled, Some(Unlabelled::Budget));
+    assert!(file(&out, "a.rs").best_declaration.is_none());
+
+    let config = config(&tree.root, &query, Limits::default(), 0);
+    let counted = count(&config, list_universe(&tree.root).unwrap()).unwrap();
+    tree.write("a.rs", "fn data_fetch() {}\n");
+    let out = counted.label();
+    let changed = file(&out, "a.rs");
+    assert_eq!(changed.unlabelled, Some(Unlabelled::Changed));
+    assert!(changed.best_declaration.is_none());
+}
+
+#[test]
+fn the_word_view_keeps_the_best_exact_definition_within_definition_caps() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn dummy() {}\nfn fetch_data() {}\n");
+    let query = words(&["dummy", "fetch", "data", "fetch_data"]);
+    for (per_file, all) in [(1, 2), (2, 1)] {
+        let limits = Limits {
+            max_def_sites_per_file: per_file,
+            max_def_sites: all,
+            ..Limits::default()
+        };
+        let out = scan(&tree, &query, limits, 0);
+        let file = file(&out, "a.rs");
+        assert_eq!(file.defs.iter().map(|r| r.line).collect::<Vec<_>>(), [2]);
+        assert_eq!(file.roles.get(Role::Def), 2);
+    }
+}
+
+#[test]
 fn the_word_view_keeps_the_lines_with_the_most_distinct_words_then_the_earliest() {
     let tree = Tree::new();
     tree.write(
