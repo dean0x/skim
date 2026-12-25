@@ -628,6 +628,7 @@ fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
             path: &f.path,
             prior: f.prior,
             counts: &f.word_lines,
+            def_words: f.best_declaration.as_ref().map_or(0, |best| best.def_words),
             name_hit: f.name_hit,
         })
         .collect()

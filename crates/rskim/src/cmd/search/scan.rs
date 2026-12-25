@@ -736,6 +736,8 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                     path: path(m),
                     prior: m.prior,
                     counts: &m.word_lines,
+                    // Parse order does not use evidence from phase B.
+                    def_words: 0,
                     name_hit: m.name_hit,
                 })
                 .collect();

@@ -1548,7 +1548,7 @@ fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
 
     let run = repo.search(&["fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(word_headers(&run.stdout), ["src/b.rs", "src/a.rs"]);
+    assert_eq!(word_headers(&run.stdout), ["src/a.rs", "src/b.rs"]);
     let lines: Vec<_> = run
         .lines()
         .into_iter()
@@ -1558,7 +1558,7 @@ fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
     assert!(lines[0].starts_with("src/a.rs:3: ") && lines[0].ends_with("fn fetch_data() {}"));
     assert_eq!(lines[1], "src/a.rs:1: [top] // fetch data");
     let value = json_of(&repo.search(&["fetch data", "--json"]));
-    let file = &value["files"][1];
+    let file = &value["files"][0];
     assert_eq!(
         file["definition"],
         serde_json::json!({"name":"fetch_data", "line":3, "first_line":3, "end_line":3})

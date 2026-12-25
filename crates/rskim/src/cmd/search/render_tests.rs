@@ -2398,6 +2398,73 @@ fn a_json_limit_keeps_the_first_files_and_sets_has_more() {
 }
 
 #[test]
+fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
+    use crate::cmd::search::{args, build_query, scan, universe};
+
+    let dir = tempfile::tempdir().unwrap();
+    for (path, source) in [
+        ("a.rs", "// fetch data\n// fetch data\n"),
+        ("z_fetch.rs", "fn fetch_data() {}\n"),
+        ("partial.rs", "// data\n"),
+    ] {
+        std::fs::write(dir.path().join(path), source).unwrap();
+    }
+    let args::SearchAction::Query(flags) = args::parse_flags(&["fetch data".to_owned()]).unwrap()
+    else {
+        panic!("expected query flags");
+    };
+    let (query, info) = build_query(&flags).unwrap();
+    let config = scan::ScanConfig {
+        root: dir.path(),
+        query: &query,
+        limits: Limits {
+            parse_files: 1,
+            ..Limits::default()
+        },
+        context: 0,
+        def_text: false,
+    };
+    let render_page = |limit, offset| {
+        let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
+            .unwrap()
+            .label();
+        json_of(
+            &info,
+            &scan,
+            Layout {
+                limit,
+                offset,
+                limits: config.limits,
+                ..Layout::default()
+            },
+        )
+    };
+
+    let full = render_page(None, 0);
+    let files = full["files"].as_array().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["z_fetch.rs", "a.rs", "partial.rs"]
+    );
+    assert_eq!(full["parse"]["budget_hit"], true);
+    assert_eq!(files[0]["definition"]["name"], "fetch_data");
+    assert_eq!(files[0]["score"], 56_501.4);
+    assert_eq!(files[1]["labelled"], false);
+    assert_eq!(files[2]["labelled"], false);
+    for (offset, file) in files.iter().enumerate() {
+        let page = render_page(Some(1), offset);
+        assert_eq!(
+            page["files"].as_array().unwrap(),
+            std::slice::from_ref(file)
+        );
+        assert_eq!(page["has_more"], offset + 1 < files.len());
+    }
+}
+
+#[test]
 fn json_counts_the_lines_it_does_not_list() {
     let mut a = call_file("a.rs", FilePrior::Source, &[1, 2]);
     a.lines = 6;

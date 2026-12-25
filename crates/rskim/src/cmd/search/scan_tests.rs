@@ -1764,12 +1764,12 @@ fn the_word_view_stores_two_lines_per_file_in_rank_order_up_to_the_cap() {
 }
 
 #[test]
-fn the_word_view_parses_files_in_list_order_with_the_name_tier() {
+fn the_word_view_parses_with_the_name_tier_but_lists_with_the_definition_tier() {
     use crate::cmd::search::args::{SearchAction, parse_flags};
     use crate::cmd::search::build_query;
 
     let tree = Tree::new();
-    tree.write("a.rs", "// alpha beta\n".repeat(3));
+    tree.write("a.rs", "// alpha beta\n// alpha beta\nfn alpha_beta() {}\n");
     tree.write("z_alpha.rs", "// alpha beta\n");
     tree.write("docs/beta.md", "alpha beta\n".repeat(5));
     tree.write("beta.rs", "// unrelated\n");
@@ -1808,28 +1808,39 @@ fn the_word_view_parses_files_in_list_order_with_the_name_tier() {
     assert_eq!(file(&out, "z_alpha.rs").records.len(), 1);
     assert_eq!(file(&out, "a.rs").records.len(), 1);
     assert!(file(&out, "docs/beta.md").records.is_empty());
-    let output = render(
-        &Report {
-            query: &info,
-            scan: &out,
-            layout: Layout {
-                limits,
-                ..Layout::default()
+    let list_order = |out: &ScanOutput, limits| {
+        let output = render(
+            &Report {
+                query: &info,
+                scan: out,
+                layout: Layout {
+                    limits,
+                    ..Layout::default()
+                },
+                duration_ms: 0,
             },
-            duration_ms: 0,
-        },
-        Format::Json,
+            Format::Json,
+        );
+        let value: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(value["files_with_all_words"], 3);
+        value["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| PathBuf::from(file["path"].as_str().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list_order(&out, limits), parse_order);
+
+    let limits = Limits {
+        parse_files: 2,
+        ..limits
+    };
+    let out = scan(&tree, &query, limits, 0);
+    assert_eq!(
+        list_order(&out, limits),
+        ["a.rs", "z_alpha.rs", "docs/beta.md"].map(PathBuf::from)
     );
-    let value: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
-    let list_order: Vec<_> = value["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|file| PathBuf::from(file["path"].as_str().unwrap()))
-        .collect();
-    assert_eq!(list_order, parse_order);
-    assert_eq!(value["files_with_all_words"], 3);
-    assert_eq!(value["files"][0]["words_matched"], 2);
 }
 
 // ============================================================================

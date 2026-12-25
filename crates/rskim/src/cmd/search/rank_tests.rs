@@ -269,6 +269,7 @@ fn word_input<'a>(path: &'a Path, prior: FilePrior, counts: &'a [u32]) -> WordIn
         path,
         prior,
         counts,
+        def_words: 0,
         name_hit: false,
     }
 }
@@ -304,6 +305,33 @@ fn the_name_tier_never_lifts_a_file_over_a_better_prior_or_more_words() {
     ];
 
     assert_eq!(order(&rank_words(&inputs)), [0, 1, 2, 3]);
+}
+
+#[test]
+fn declaration_words_rank_after_words_and_prior_but_before_name_and_counts() {
+    let inputs = [
+        WordInput {
+            name_hit: true,
+            ..word_input(Path::new("alpha.rs"), FilePrior::Test, &[u32::MAX; 3])
+        },
+        WordInput {
+            def_words: 2,
+            name_hit: true,
+            ..word_input(Path::new("beta.rs"), FilePrior::Test, &[10; 3])
+        },
+        WordInput {
+            def_words: 3,
+            ..word_input(Path::new("z.rs"), FilePrior::Test, &[1; 3])
+        },
+        word_input(Path::new("a.rs"), FilePrior::Source, &[1; 3]),
+        WordInput {
+            def_words: 2,
+            name_hit: true,
+            ..word_input(Path::new("gamma.rs"), FilePrior::Source, &[40, 40, 0])
+        },
+    ];
+
+    assert_eq!(order(&rank_words(&inputs)), [3, 2, 1, 0, 4]);
 }
 
 #[cfg(unix)]
@@ -356,10 +384,15 @@ fn the_word_score_never_increases_down_the_list_and_follows_its_formula() {
         .map(|i| PathBuf::from(format!("f{i:03}")))
         .collect();
     let counts: Vec<[u32; MAX_WORDS]> = (0..200u32)
-        .map(|i| {
-            if i % 7 == 0 {
-                [u32::MAX; MAX_WORDS]
-            } else {
+        .map(|i| match i % 7 {
+            0 => [u32::MAX; MAX_WORDS],
+            1 => [1; MAX_WORDS],
+            2 => {
+                let mut counts = [u32::MAX; MAX_WORDS];
+                counts[MAX_WORDS - 1] = 0;
+                counts
+            }
+            _ => {
                 let mut counts = [0; MAX_WORDS];
                 counts[..3].copy_from_slice(&[i % 4, (i / 4) % 3, 1000 * (i % 2)]);
                 counts
@@ -378,6 +411,7 @@ fn the_word_score_never_increases_down_the_list_and_follows_its_formula() {
         .zip(&counts)
         .enumerate()
         .map(|(i, (path, c))| WordInput {
+            def_words: [0, 2, MAX_WORDS][i % 3],
             name_hit: i % 2 == 1,
             ..word_input(path, priors[(i / 2) % priors.len()], c)
         })
@@ -391,8 +425,9 @@ fn the_word_score_never_increases_down_the_list_and_follows_its_formula() {
     for ranked in &ranked {
         let input = &inputs[ranked.index];
         let sum: f64 = input.counts.iter().map(|&c| f64::from(c).ln_1p()).sum();
-        let expected = 1000.0 * input.words_matched() as f64
-            + 200.0 * f64::from(4 - input.prior.level())
+        let expected = 20_000.0 * input.words_matched() as f64
+            + 4_000.0 * f64::from(4 - input.prior.level())
+            + 200.0 * input.def_words as f64
             + 100.0 * f64::from(input.name_hit)
             + sum.min(99.0);
         assert!((ranked.score - expected).abs() < 1e-9, "{ranked:?}");
@@ -407,7 +442,7 @@ fn a_name_hit_has_a_fixed_word_score() {
     }]);
 
     assert!(
-        (ranked[0].score - 2_702.079_441_541_68).abs() < 1e-9,
+        (ranked[0].score - 52_102.079_441_541_68).abs() < 1e-9,
         "{}",
         ranked[0].score
     );
@@ -433,7 +468,7 @@ fn the_count_part_of_the_word_score_stops_at_the_cap() {
 
     let ranked = rank_words(&[word_input(&path, FilePrior::Source, &counts)]);
 
-    let expected = 1000.0 * MAX_WORDS as f64 + 800.0 + 99.0;
+    let expected = 20_000.0 * MAX_WORDS as f64 + 16_000.0 + 99.0;
     assert!(
         (ranked[0].score - expected).abs() < 1e-9,
         "{}",
