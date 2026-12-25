@@ -71,8 +71,7 @@ impl<'a, F: Fn(&str) -> usize + Sync> PartCounter<'a, F> {
         long.dedup();
         let tokens = &self.count;
         let count = |part: &&str| ((*part).to_owned(), tokens(part));
-        let available = std::thread::available_parallelism().map_or(1, usize::from);
-        let threads = pool_threads(available).min(long.len());
+        let threads = pool_threads().min(long.len());
         if threads > 1
             && let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build()
         {

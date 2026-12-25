@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `skim search` and `skim graph` now obey `RAYON_NUM_THREADS`. They use the smallest of 8, the CPU count and this limit.
+  Before, they ignored it. The answer is the same for each thread count.
 - `skim init --project --agent copilot` and `--agent crush` now work in the home folder.
   These agents get no hook, and their project instructions there are not the global ones.
 - `skim init --uninstall` now removes the record of a hook script that an earlier uninstall left.

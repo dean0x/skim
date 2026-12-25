@@ -144,10 +144,23 @@ impl Default for Limits {
     }
 }
 
-/// The number of threads of the scan pool for a machine with `available`
-/// hardware threads: at least one, at most [`MAX_SCAN_THREADS`].
-pub(in crate::cmd) fn pool_threads(available: usize) -> usize {
-    available.clamp(1, MAX_SCAN_THREADS)
+/// The number of threads of the scan pool: the smallest of
+/// [`MAX_SCAN_THREADS`], the hardware threads and the user's
+/// `RAYON_NUM_THREADS`. The answer of a query does not depend on it.
+pub(in crate::cmd) fn pool_threads() -> usize {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let limit = std::env::var("RAYON_NUM_THREADS").ok();
+    bounded_threads(available, limit.as_deref())
+}
+
+/// At least one thread. A `limit` that is zero or not a number sets no limit,
+/// as in rayon itself.
+fn bounded_threads(available: usize, limit: Option<&str>) -> usize {
+    let limit = limit
+        .and_then(|value| value.parse().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or(usize::MAX);
+    available.min(limit).clamp(1, MAX_SCAN_THREADS)
 }
 
 // ============================================================================
@@ -594,9 +607,8 @@ pub(super) fn count<'a>(
     config: &'a ScanConfig<'a>,
     listing: Listing,
 ) -> Result<Counted<'a>, ScanError> {
-    let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(pool_threads(available))
+        .num_threads(pool_threads())
         .build()
         .map_err(|e| ScanError::Pool(e.to_string()))?;
     let Listing {
@@ -921,6 +933,11 @@ impl Counted<'_> {
             results.append(&mut labelled);
         }
         results
+    }
+
+    /// The number of threads that the pool started.
+    pub(super) fn threads(&self) -> usize {
+        self.pool.current_num_threads()
     }
 
     /// Run phase B: label the matched files and keep the line records.

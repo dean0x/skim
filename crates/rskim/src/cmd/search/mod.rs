@@ -293,7 +293,11 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
 
     let stage = Instant::now();
     let counted = scan::count(&config, listing).map_err(|e| UsageError::new(e.to_string()))?;
-    crate::debug_log!("skim search [debug]: read and match: {:?}", stage.elapsed());
+    crate::debug_log!(
+        "skim search [debug]: read and match: {:?} (pool threads: {})",
+        stage.elapsed(),
+        counted.threads()
+    );
 
     let stage = Instant::now();
     let output = match flags.list {

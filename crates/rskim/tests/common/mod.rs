@@ -180,6 +180,7 @@ pub const SANDBOX_REMOVED_VARS: &[&str] = &[
     "GIT_DIR",                  // heatmap card repo lookup; a host value pins the repo
     "GIT_WORK_TREE",            // heatmap card repo lookup; a host value pins the repo
     "GOFLAGS",                  // `skim go test` reads it for `-cover`; go reads it too
+    "RAYON_NUM_THREADS",        // thread limit of `skim search` and `skim graph`
 ];
 
 /// Env vars deliberately inherited from the host.
