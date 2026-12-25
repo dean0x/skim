@@ -98,6 +98,7 @@ fn lookup_observation(page: serde_json::Value) -> EntryObservation {
     EntryObservation {
         graph: None,
         symbol: None,
+        def_budget: None,
         id: "skim-U01".to_owned(),
         full: ResultPage::from_json(&page).unwrap(),
         sweeps: Vec::new(),
@@ -941,22 +942,34 @@ relevant = 'build_lock'
 def = { name = "build_lock", path = "lib.rs", line = 3, first_line = 2, end_line = 4 }
 "#;
 
-#[cfg(unix)]
-#[test]
-fn a_graded_concept_calls_symbol_with_a_relative_path_in_the_corpus() {
-    use crate::scoreboard::test_support::script_runner;
+const PINNED_CONCEPT_SOURCE: &str = "#[inline]\nfn build_lock() {\n}\n";
 
+#[cfg(unix)]
+fn ranked_concept_repo() -> FixtureRepo {
     let repo = FixtureRepo::new();
-    let body = "#[inline]\nfn build_lock() {\n}\n";
-    repo.write("lib.rs", format!("// build lock\n{body}"));
+    repo.write("lib.rs", format!("// build lock\n{PINNED_CONCEPT_SOURCE}"));
     repo.write("other.rs", "// build lock\n");
     repo.commit_all("init");
-    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
-    let stub = tempfile::tempdir().unwrap();
-    let runner = script_runner(stub.path(), r#"
+    repo
+}
+
+#[cfg(unix)]
+fn ranked_concept_runner(stub: &std::path::Path) -> crate::scoreboard::runner::SkimRunner {
+    crate::scoreboard::test_support::script_runner(stub, r#"
 if [ "${1:-}" = search ]; then
     if [ "$4" = --json ]; then
         printf '%s\n' '{"files":[],"searched_files":2,"left_out":{},"parse":{"unlabelled_files":0},"cost":{"files_read":2,"bytes_read":1,"files_parsed":2,"bytes_parsed":1},"definitions":{"count":0,"at_least":false,"sites":[]}}'
+    elif [ "$4" = --tokens ]; then
+        if [ -f "$3/budget-answer" ]; then
+            printf 'lib.rs:3: fn build_lock() {\n'
+        else
+            printf 'skim search: unknown flag "--tokens"\n' >&2
+            exit 2
+        fi
+    elif [ "$4" = --def ]; then
+        [ "$5" = --tokens ] && [ "$6" = 1500 ] && [ "$8" = 'build lock' ] || exit 9
+        cat "$3/budget-answer"
+        printf 'budget notice\n' >&2
     else
         printf 'def lib.rs:2-4: build_lock\n'
     fi
@@ -966,7 +979,17 @@ if [ "$#" = 0 ]; then exit 0; fi
 [ "$#" = 3 ] && [ "$1" = lib.rs ] && [ "$2" = --symbol ] && [ "$3" = build_lock ] && [ -f lib.rs ] || exit 9
 [ ! -f bad-symbol ] || exit 7
 printf '#[inline]\nfn build_lock() {\n}\n'
-"#).with_timeout_secs(10);
+"#).with_timeout_secs(10)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_graded_concept_calls_symbol_with_a_relative_path_in_the_corpus() {
+    let repo = ranked_concept_repo();
+    let body = PINNED_CONCEPT_SOURCE;
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let stub = tempfile::tempdir().unwrap();
+    let runner = ranked_concept_runner(stub.path());
     let plans = plan(&golden_with(RANKED_CONCEPT)).unwrap();
     let q = &plans[0];
     let mut observed = runner.observe(repo.root(), q).unwrap();
@@ -1002,6 +1025,37 @@ printf '#[inline]\nfn build_lock() {\n}\n'
     repo.write("bad-symbol", "");
     let err = runner.observe(repo.root(), q).unwrap_err();
     assert!(format!("{err:#}").contains("exit status: 7"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_budget_answer_with_one_changed_or_missing_line_is_not_complete() {
+    let repo = ranked_concept_repo();
+    let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
+    let stub = tempfile::tempdir().unwrap();
+    let runner = ranked_concept_runner(stub.path());
+    let plans = plan(&golden_with(RANKED_CONCEPT)).unwrap();
+    let bpe = tiktoken_rs::cl100k_base().unwrap();
+    let count = |answer: &str| bpe.encode_with_special_tokens(answer).len();
+
+    for (answer, complete) in [
+        (PINNED_CONCEPT_SOURCE, true),
+        ("#[cold]\nfn build_lock() {\n}\n", false),
+        ("fn build_lock() {\n}\n", false),
+        ("", false),
+    ] {
+        let stdout = format!("def lib.rs:2-4:\n{answer}");
+        repo.write("budget-answer", &stdout);
+        let observed = runner.observe(repo.root(), &plans[0]).unwrap();
+        let report = evaluate(&text, &plans, &[observed.observation]).unwrap();
+        let sample = serde_json::to_value(&report.samples.concepts[0]).unwrap();
+        let tokens = count(&stdout) + count("budget notice\n");
+        assert_eq!(sample["def_body_complete"], complete, "{answer:?}");
+        assert_eq!(sample["def_budget_tokens"], tokens);
+        let ratchet = ratchet_values(&[&report.samples]);
+        assert_eq!(ratchet["concept.def_body_complete"], f64::from(complete));
+        assert_eq!(ratchet["tokens.def_budget_median"], tokens as f64);
+    }
 }
 
 #[test]
@@ -1285,6 +1339,7 @@ fn evaluate_scores_a_fixture_corpus_end_to_end() {
         EntryObservation {
             graph: None,
             symbol: None,
+            def_budget: None,
             id: "skim-L01".to_string(),
             full: accounted(page(ident_rows, false), 3),
             sweeps: Vec::new(),
@@ -1297,6 +1352,7 @@ fn evaluate_scores_a_fixture_corpus_end_to_end() {
         EntryObservation {
             graph: None,
             symbol: None,
+            def_budget: None,
             id: "skim-C01".to_string(),
             // The ground truth for "lock" is src/c.rs only; skim adds a.rs.
             full: page(rows(&["src/c.rs", "src/a.rs"]), false),
@@ -1380,6 +1436,7 @@ fn evaluate_counts_the_files_and_left_out_reasons_that_differ_from_the_oracle() 
     let observations = vec![EntryObservation {
         graph: None,
         symbol: None,
+        def_budget: None,
         id: "skim-X01".to_string(),
         full,
         sweeps: Vec::new(),
@@ -1414,6 +1471,7 @@ fn evaluate_needs_an_observation_that_states_the_file_accounting() {
     let observations = vec![EntryObservation {
         graph: None,
         symbol: None,
+        def_budget: None,
         id: "skim-X01".to_string(),
         full: page(rows(&["a.rs"]), false),
         sweeps: Vec::new(),
@@ -1731,6 +1789,7 @@ fn split_evaluation(entry: ClashEntry, occurrences: Vec<Occurrence>) -> CorpusEv
     let observation = EntryObservation {
         graph: None,
         symbol: None,
+        def_budget: None,
         id: entry.id,
         full: ResultPage {
             occurrences,
@@ -2483,6 +2542,8 @@ fn concept_sample(id: &str) -> ConceptSample {
         first_right_rank: None,
         def_in_answer: None,
         def_two_call_tokens: None,
+        def_budget_tokens: None,
+        def_body_complete: None,
         rg_text_bytes: 300,
         rgw_text_bytes: 200,
     }
@@ -2689,6 +2750,7 @@ fn evaluate_judges_refs_clash_stakes_and_tracked_recall_entries_against_their_fr
             .map(|q| EntryObservation {
                 graph: None,
                 symbol: None,
+                def_budget: None,
                 id: q.id.clone(),
                 full: page_for(&q.id, tracked).expect("a page is frozen for every planned entry"),
                 sweeps: Vec::new(),
@@ -2865,6 +2927,7 @@ fn evaluate_judges_each_stakes_expectation_with_its_own_comparison() {
             .map(|q| EntryObservation {
                 graph: None,
                 symbol: None,
+                def_budget: None,
                 id: q.id.clone(),
                 full: accounted(page.clone(), 3),
                 sweeps: Vec::new(),

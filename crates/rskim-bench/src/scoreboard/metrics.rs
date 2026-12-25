@@ -48,7 +48,7 @@ use crate::scoreboard::oracle::{
     LexicalQuery, LineQuery, baseline_alphabetical, baseline_occurrence_count, ground_truth,
     line_truth, simulate_rg_fixed, simulate_rg_word,
 };
-use crate::scoreboard::runner::{EntryObservation, Sweep};
+use crate::scoreboard::runner::{EntryObservation, Sweep, TextOutput};
 use crate::scoreboard::types::{
     CheckId, CheckOutcome, Cost, EntryKind, HolderRef, ResultPage, ResultRow, Role,
 };
@@ -1592,6 +1592,12 @@ pub struct ConceptSample {
     /// cl100k tokens of the search and symbol answers, with both streams.
     #[serde(default)]
     pub def_two_call_tokens: Option<u64>,
+    /// cl100k tokens of the budget answer, with both streams.
+    #[serde(default)]
+    pub def_budget_tokens: Option<u64>,
+    /// Whether the budget answer contains the full pinned source.
+    #[serde(default)]
+    pub def_body_complete: Option<bool>,
     pub rg_text_bytes: u64,
     pub rgw_text_bytes: u64,
 }
@@ -1796,6 +1802,18 @@ pub const RATCHET_METRICS: &[MetricDef] = &[
     def(
         "tokens.def_two_call_median",
         Direction::LowerBetter,
+        Tolerance::Exact,
+        "ratchet",
+    ),
+    def(
+        "tokens.def_budget_median",
+        Direction::LowerBetter,
+        Tolerance::Exact,
+        "ratchet",
+    ),
+    def(
+        "concept.def_body_complete",
+        Direction::HigherBetter,
         Tolerance::Exact,
         "ratchet",
     ),
@@ -2226,6 +2244,17 @@ fn put_concept_values(out: &mut BTreeMap<String, f64>, concepts: &[&ConceptSampl
         .filter_map(|c| c.def_two_call_tokens)
         .collect();
     put(out, "tokens.def_two_call_median", percentile(&costs, 0.5));
+    let budget_costs: Vec<_> = graded.iter().filter_map(|c| c.def_budget_tokens).collect();
+    put(
+        out,
+        "tokens.def_budget_median",
+        percentile(&budget_costs, 0.5),
+    );
+    put(
+        out,
+        "concept.def_body_complete",
+        fraction(graded.iter().filter_map(|c| c.def_body_complete)),
+    );
 }
 
 /// `bytes.text_*` / `bytes.rg_text_*`: text-mode output size over every
@@ -2678,10 +2707,7 @@ fn measure_ident(
 }
 
 /// cl100k counts each stream as its own text, as in the rivals measurements.
-fn two_call_tokens(
-    search: &crate::scoreboard::runner::TextOutput,
-    symbol: &crate::scoreboard::runner::TextOutput,
-) -> anyhow::Result<u64> {
+fn call_tokens(answer: &TextOutput) -> anyhow::Result<u64> {
     static BPE: LazyLock<anyhow::Result<tiktoken_rs::CoreBPE>> =
         LazyLock::new(tiktoken_rs::cl100k_base);
     let bpe = BPE
@@ -2692,11 +2718,19 @@ fn two_call_tokens(
             .len()
     };
     Ok(u64::try_from(
-        count(&search.stdout)
-            + count(&search.stderr)
-            + count(&symbol.stdout)
-            + count(&symbol.stderr),
+        count(&answer.stdout) + count(&answer.stderr),
     )?)
+}
+
+fn two_call_tokens(search: &TextOutput, symbol: &TextOutput) -> anyhow::Result<u64> {
+    Ok(call_tokens(search)? + call_tokens(symbol)?)
+}
+
+/// Compare the pinned bytes without any normalization. If the answer changes
+/// CRLF to LF or escapes source characters, that body does not count as complete.
+fn measure_def_budget(answer: &TextOutput, source: &str) -> anyhow::Result<(u64, bool)> {
+    let stdout = std::str::from_utf8(&answer.stdout).context("budget stdout is not UTF-8")?;
+    Ok((call_tokens(answer)?, symbol_contains_source(stdout, source)))
 }
 
 fn measure_concept(
@@ -2718,29 +2752,34 @@ fn measure_concept(
     let first_relevant = ranked.iter().copied().find(|p| is_relevant(p));
     let rg = simulate_rg_fixed(text.files(), query);
     let rgw = simulate_rg_word(text.files(), query)?;
-    let (first_right_rank, def_in_answer, def_two_call_tokens) = if let Some(def) = q.concept_def()
-    {
-        let measure = || {
-            let search = obs.text.as_ref().context("no concept search answer")?;
-            let symbol = obs.symbol.as_ref().context("no concept --symbol answer")?;
-            let source = def.site().source(text)?;
-            anyhow::ensure!(
-                symbol_contains_source(std::str::from_utf8(&symbol.stdout)?, source),
-                "--symbol answer lacks the complete pinned range {}:{}-{}",
-                def.path,
-                def.first_line,
-                def.end_line
-            );
-            Ok::<_, anyhow::Error>((
-                first_right_rank(&ranked, q.first_files(), def),
-                Some(concept_def_shown(&stdout, def)?),
-                Some(two_call_tokens(search, symbol)?),
-            ))
+    let (first_right_rank, def_in_answer, def_two_call_tokens, budget) =
+        if let Some(def) = q.concept_def() {
+            let measure = || {
+                let search = obs.text.as_ref().context("no concept search answer")?;
+                let symbol = obs.symbol.as_ref().context("no concept --symbol answer")?;
+                let source = def.site().source(text)?;
+                anyhow::ensure!(
+                    symbol_contains_source(std::str::from_utf8(&symbol.stdout)?, source),
+                    "--symbol answer lacks the complete pinned range {}:{}-{}",
+                    def.path,
+                    def.first_line,
+                    def.end_line
+                );
+                Ok::<_, anyhow::Error>((
+                    first_right_rank(&ranked, q.first_files(), def),
+                    Some(concept_def_shown(&stdout, def)?),
+                    Some(two_call_tokens(search, symbol)?),
+                    obs.def_budget
+                        .as_ref()
+                        .map(|answer| measure_def_budget(answer, source))
+                        .transpose()?,
+                ))
+            };
+            measure().with_context(|| q.id.clone())?
+        } else {
+            (None, None, None, None)
         };
-        measure().with_context(|| q.id.clone())?
-    } else {
-        (None, None, None)
-    };
+    let (def_budget_tokens, def_body_complete) = budget.unzip();
     Ok(ConceptSample {
         id: q.id.clone(),
         p5: round4(precision_at_k(&ranked, 5, is_relevant)),
@@ -2754,6 +2793,8 @@ fn measure_concept(
         first_right_rank,
         def_in_answer,
         def_two_call_tokens,
+        def_budget_tokens,
+        def_body_complete,
         rg_text_bytes: u64::try_from(rg.total_bytes())?,
         rgw_text_bytes: u64::try_from(rgw.total_bytes())?,
     })
