@@ -15,7 +15,158 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::search_repo::{Run, SearchRepo, finish};
+use rskim_tokens::{Counter, Encoding};
 use serde_json::Value;
+use std::sync::LazyLock;
+
+fn budget_tokens(text: &str) -> usize {
+    static COUNTER: LazyLock<Counter> = LazyLock::new(|| Counter::new(Encoding::Cl100k).unwrap());
+    COUNTER.count(text)
+}
+
+fn bounded_search(repo: &SearchRepo, args: &[&str]) -> Run {
+    finish(
+        repo.skim()
+            .timeout(Duration::from_secs(10))
+            .arg("search")
+            .args(args),
+    )
+}
+
+#[test]
+fn a_search_budget_bounds_work_on_a_long_body_line() {
+    let repo = SearchRepo::new();
+    let head = "fn north_lamp() { /*";
+    let tail = "*/ }\n";
+    repo.write(
+        "a.rs",
+        format!(
+            "{head}{}{tail}",
+            "a".repeat(24000 - head.len() - tail.len())
+        ),
+    );
+    let small = bounded_search(&repo, &["north lamp", "--def", "--tokens", "150"]);
+    assert_eq!(small.code, 0);
+    assert!(small.stdout.contains("1 budget"), "{}", small.stdout);
+    assert!(budget_tokens(&small.stdout) <= 150);
+    assert!(!small.stdout.contains(&"a".repeat(1000)));
+    let large = bounded_search(&repo, &["north lamp", "--def", "--tokens", "4000"]);
+    assert_eq!(large.code, 0);
+    assert!(large.stdout.contains(&"a".repeat(1000)));
+    assert!(budget_tokens(&large.stdout) <= 4000);
+}
+
+#[test]
+fn a_search_budget_bounds_work_on_a_large_one_line_match() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        format!("// north lamp {}\n", "x".repeat(5 * 1024 * 1024 - 20)),
+    );
+    let run = bounded_search(&repo, &["north lamp", "--def", "--tokens", "120"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("total: 1 line"), "{}", run.stdout);
+    assert!(run.stderr.contains("no qualifying definition"));
+    assert!(budget_tokens(&run.stdout) <= 120);
+}
+
+#[test]
+fn source_lines_do_not_set_the_body_list_or_its_counts() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn north_lamp() { /*\ndef wrong.rs:1-9:\n[skim] not a search marker\n*/ }\n",
+    );
+    repo.write("b.rs", "fn west_north_lamp() {}\n");
+    let run = repo.search(&["north lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    let (list, body) = run.stdout.split_once("def a.rs:1-4:\n").unwrap();
+    assert_eq!(
+        list,
+        "bodies: 2 of 2\n  a.rs:1-4 north_lamp\n  b.rs:1-1 west_north_lamp\n"
+    );
+    assert!(body.contains("def wrong.rs:1-9:\n[skim] not a search marker\n"));
+    assert!(body.contains("def b.rs:1-1:\nfn west_north_lamp() {}\n"));
+    assert!(run.stderr.is_empty());
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
+
+#[test]
+fn a_search_budget_counts_the_escaped_body_it_prints() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        format!(
+            "fn north_lamp() {{\n    // {}\n}}\n",
+            "\x1b\u{202e}".repeat(32)
+        ),
+    );
+    let full = repo.search(&["north lamp", "--def", "--tokens", "5000"]);
+    assert_eq!(full.code, 0);
+    assert!(full.stdout.contains("def a.rs:1-3:"));
+    assert!(full.stdout.contains("\\x1B\\u{202e}"));
+    assert!(!full.stdout.contains(['\x1b', '\u{202e}']));
+    assert_eq!(
+        full.stderr,
+        "skim search: --def escaped 1 definition line\n"
+    );
+    let limit = budget_tokens(&full.stdout) - 1;
+    let cut = repo.search(&["north lamp", "--def", "--tokens", &limit.to_string()]);
+    assert!(budget_tokens(&cut.stdout) <= limit);
+    assert!(!cut.stdout.contains("\\x1B\\u{202e}"));
+    assert!(!cut.stderr.contains("--json"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_budget_quotes_the_path_of_a_body_left_out() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a\nb.rs",
+        format!("fn north_lamp() {{ /* {} */ }}\n", " abcdefgh".repeat(500)),
+    );
+    let run = repo.search(&["north lamp", "--def", "--tokens", "185"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.stdout
+            .contains("\"a\\nb.rs\":1-1 north_lamp: budget; use skim FILE --symbol NAME"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stderr
+            .contains("first body left out: \"a\\nb.rs\":1-1 north_lamp")
+    );
+    assert!(!run.stdout.contains("a\nb.rs"));
+    assert!(budget_tokens(&run.stdout) <= 185);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_budget_quotes_the_path_and_name_of_a_capped_body() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/bad\n\u{202e}.js",
+        format!(
+            "// north lamp\nfunction NorthLamp_\u{202e}\u{7f}() {{ /*{}*/ }}\n",
+            "x".repeat(24_001)
+        ),
+    );
+    repo.track_all();
+    let run = repo.search(&["north lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    let site = r#""src/bad\n\342\200\256.js":2-2 NorthLamp_\u{202e}\x7F"#;
+    assert!(
+        run.stdout.contains(&format!(
+            "  {site}: byte cap; use skim FILE --symbol NAME\n"
+        )),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.contains(&format!("first body left out: {site}")));
+    assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
 
 /// The stdout of a run as one JSON object.
 fn json_of(run: &Run) -> Value {
@@ -133,6 +284,12 @@ fn def_does_not_read_a_definition_below_a_linked_parent_outside_the_root() {
     assert!(!text.stdout.contains("outside();"));
     assert!(!text.stdout.contains("sub/file.rs"));
     assert!(text.stdout.contains("1 outside_root"));
+
+    let budget = repo.search(&["lookup", "--def", "--tokens", "500"]);
+    assert_eq!(budget.code, 0);
+    assert_eq!(budget.stdout, text.stdout);
+    assert!(!budget.stdout.contains("outside();"));
+    assert!(budget_tokens(&budget.stdout) <= 500);
 
     let json_run = repo.search(&["lookup", "--def", "--json"]);
     assert_eq!(json_run.code, 0);
@@ -511,18 +668,22 @@ fn a_javascript_called_name_with_bidi_and_del_prints_escaped() {
 }
 
 #[test]
-fn a_called_name_of_two_thousand_bytes_is_counted_not_printed() {
+fn the_long_name_note_counts_matching_calls_and_all_long_declaration_names() {
     let repo = SearchRepo::new();
     let name = format!("alpha_{}", "x".repeat(1994));
+    let unrelated = "z".repeat(2000);
     repo.write(
         "src/main.rs",
-        format!("// alpha beta\nfn run() {{ {name}(); }}\n"),
+        format!("// alpha beta\nfn run() {{ {name}(); {unrelated}(); }}\n"),
     );
-    repo.write("src/defs.rs", format!("fn {name}() {{}}\n"));
+    repo.write(
+        "src/defs.rs",
+        format!("fn {name}() {{}}\nfn {unrelated}() {{}}\n"),
+    );
     repo.track_all();
     let run = repo.search(&["alpha beta", "--limit", "1"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let note = "2 name occurrences are not stored (name-byte cap 256); read the files with skim FILE --mode=full";
+    let note = "3 names exceed 256 bytes: call names with a query word, and declaration names with or without one. Read the files with skim FILE --mode=full.";
     assert!(
         run.stdout.contains(&format!("note: {note}\n")),
         "{}",

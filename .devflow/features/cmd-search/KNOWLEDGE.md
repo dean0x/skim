@@ -117,7 +117,9 @@ of stdout closed the pipe (`pipe_closed_exit`).
 | `classifier.rs`, `field.rs`, `fields/` | The syntactic field of a byte range: comment, string, code (a name or a body, kept so that the innermost range wins). The role rules read only the comment and string fields. Markdown and data formats have their own classifiers. |
 | `roles.rs` | `Role`, `Labels`, `classify_line`, `Unlabelled`: the role of each hit. |
 | `rank.rs` | `FilePrior`, `rank_labelled`, `rank_words`: the rank order of both views. |
-| `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. Pure: it reads no file and writes no stream. |
+| `render.rs` | `render`: the text views, `-l`, `-c` and the JSON envelope. `usual_view` gives the same text as groups. Pure: it reads no file and writes no stream. |
+| `budget.rs` | `render` for `--tokens N`: selects whole groups and bodies. Pure: the counter and the readiness test are arguments. |
+| `token_parts.rs` | `TokenCount`, `PartCounter`: counts each long line once for the fill. |
 | `gitdir.rs` | `RootRules`, `RootWords`, `resolve_scan_root`, `walk_up`, `find_repository`, `lookup_repository`, `resolve_git_dir`, `resolve_repo_toplevel`, `resolve_common_dir`. |
 | `hooks.rs` | Removal of the search git hooks that skim 2.x wrote. |
 | `legacy_cache.rs` | Removal of the index data that skim 2.x cached. |
@@ -151,7 +153,7 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 
 `-i`, `-S` (smart case), `-w`, `-F`, `-E`, `-g GLOB`, `-t TYPE` (repeat both; a leading `!` leaves files out; at most
 `MAX_FILTERS` = 64 together), `-l`, `-c`, `-C N` (0 to `MAX_CONTEXT` = 100), `--all`, `--full`, `--def`, `--json`,
-`--limit N` (at most `MAX_LIMIT` = 1,000,000), `--offset N`, `--root DIR`, `-n` (accepted, does nothing). Short boolean flags join
+`--limit N` (at most `MAX_LIMIT` = 1,000,000), `--tokens N` (1 to `MAX_TOKENS` = 10,000,000), `--offset N`, `--root DIR`, `-n` (accepted, does nothing). Short boolean flags join
 (`-iwF`).
 
 - A pattern with ASCII whitespace and no `-F` or `-E` is a list of words: split on whitespace, drop empty parts, keep the
@@ -159,12 +161,15 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 - `is_bare_identifier` (`^[\p{XID_Start}_$][\p{XID_Continue}$]*$`) selects the labelled view without `--all`.
   `-E` and `-F` turn this off. Every other single pattern gives the labelled view with `--all`.
 - `-l` and `-c` list every file in path order and ignore `--limit` and `--offset`. The summary goes to stderr.
-  They refuse each other, a list of words, `-C`, `--all`, `--full`, `--def` and `--json`. The word view also refuses
+  They refuse each other, a list of words, `-C`, `--all`, `--full`, `--def`, `--tokens` and `--json`. The word view also refuses
   `-C`, `--all` and `--full`.
-- `--def` requires the original pattern to be a bare identifier. It refuses the word view, `-l`, `-c`, `-E`, `-F`,
+- `--def` needs a bare identifier, or a list of words with `--tokens N`. It refuses `-l`, `-c`, `-E`, `-F`,
   and an explicit `--offset` (even `0`). These refusals exit 2 with a stderr message. Stdout is empty unless
   `--json` is present, in which case stdout has one `{"error":"…"}` line.
-- `--def` uses the normal search scope. The body can come from a tracked hidden file or a tracked file that holds secrets.
+- `--tokens` refuses `-l`, `-c`, `-C`, `--full`, `--offset` and `--json`. `--def --tokens` also refuses `--all`.
+  `suggest.rs` adds `--tokens 1500` (`DEFAULT_DEF_TOKENS`) to `--def` with a list of words. For `-l` or `-c` with one
+  pattern it drops the budget; with a list of words it drops `-l` or `-c`.
+- `--def` uses the normal search scope, with and without `--tokens`. A body can come from a tracked hidden file or a tracked file that holds secrets.
 - `REMOVED_FLAGS` holds the 15 flags that exit 2 with the replacement named: `--ast`, `--hot`, `--cold`, `--risky`,
   `--blast-radius`, `--weights`, `--phrase`, `--near`, `--build`, `--rebuild`, `--update`, `--stats`, `--install-hooks`,
   `--remove-hooks`, `--lang`. `-j` has its own message. The message quotes the flag name from the table, never the
@@ -192,7 +197,7 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
    A notice on stderr names an implicit repository root when it differs from the current folder. The current folder `/` needs `--root /`.
 3. `search`: `build_query` (compile the matcher, under the regex size limits), `PathFilter::new`, `universe::list_universe`,
    `listing.retain(filter)`, `scan::count` (phase A), then `label()` for the lines view or `into_counts()` for `-l` and
-   `-c`, then `render::render`. Per-stage timings go through `crate::debug_log!`.
+   `-c`, then `budget::render` with `--tokens`, else `render::render`. Per-stage timings go through `crate::debug_log!`.
 4. `emit`: the notes on stderr first, then stdout, so a harness that shows only the start of a large output still shows the notes. A note that cannot be written stops the notes, not the result. A closed pipe at any write gives exit 141.
 
 ## The Universe (`universe.rs`)
@@ -252,7 +257,8 @@ stored-line cap, the per-file definition cap and the definition cap over all fil
 fired. The per-file cap has its own remedy, `read the file with skim FILE --mode=signatures`, because `-c`, `-l` and a
 narrower pattern do not show the cut definitions of one file.
 
-`--def` sets `ScanConfig.def_text`. Phase B records the declaration count for the query in `FileScan.def_declarations`.
+`ScanConfig.definition_mode` selects the body store in one place: `Ordinary`, `Unique` (`--def`) or `Budgeted`
+(`--def --tokens N`). In `Unique` mode, phase B records the declaration count for the query in `FileScan.def_declarations`.
 It sets `FileScan.def_body` only for one declaration, one `def` role line and one stored site with a source range.
 The `--def` note counts declarations across the scan. Normal search counts definition-role lines.
 `DefBody` keeps the exact prefix (line ends intact), the hidden line count,
@@ -264,6 +270,14 @@ its definition record.
 Then apply the byte cap on whole lines to each view separately. In text, `escape_text` escapes control characters and
 bidi controls, and each line ends in LF. The byte cap counts these escaped lines and their LF ends, not the marker.
 If the first line alone exceeds the byte cap for a view, that view has no body lines.
+
+**Budgeted bodies.** `file_budget_definitions` finds the highest word count in a file, keeps only the names with that
+count, sorts them by line, and then applies `MAX_WORD_DEFS_PER_FILE`. A bare identifier needs an equal whole name.
+`FileBodyStore` keeps only whole escaped bodies from the verified text. A body above the two caps, or past 24,000 stored
+bytes in its file, stays as a site with a `BodyOmission`. Definitions that start on one line share the stored bytes.
+`merge_budget_definitions` finds the highest count over all files, sorts by file prior, file rank and line, and only then
+applies `MAX_WORD_DEFS`. Keep this order: a cut before the comparison lets a weaker definition replace a better one.
+Each site that is not stored is in exactly one count: `weaker_sites`, `file_site_cap` or `global_site_cap`.
 
 **Best declaration.** For a word query, phase B stores `FileScan.best_declaration` from the verified parse, with no extra read.
 `collect_lines` keeps the record of its name line within the existing stored-line quota, if that line matches.
@@ -407,7 +421,7 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   `definitions` (`count`, `at_least`, `sites`), `files` (`path`, `rank`, `score`, `prior`, `labelled`, `words_matched`,
   `words_total`, `line_count`, `roles`, `occurrences`), `searched_files`, `left_out` (the seven keys), `parse`, `cost`,
   `notices` and `duration_ms`. An error is `{"error": "…"}`.
-- With `--def`, `definition_answer` checks the whole scan, not the displayed page. It needs exactly one `def`,
+- With `--def` and no `--tokens`, `definition_answer` checks the whole scan, not the displayed page. It needs exactly one `def`,
   no parse budget hit, no unlabelled matched files, and a stored body for the site. If a check fails, the usual view
   and exit code stay the same. One extra stderr note starts `skim search: --def prints no definition text:`.
   Its reason gives the applicable counts or the absent body. A zero-hit query still prints its usual no-match note.
@@ -416,6 +430,21 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   If any printed lines needed escapes, a stderr note counts them and says `use --json for exact text`.
 - JSON adds `text` only to the selected site in `definitions.sites`. It keeps the original line ends, including CRLF.
   If the body is cut, `text_lines_hidden` gives the exact omitted line count. Without `--def`, output stays byte-identical.
+- With `--tokens N`, `budget::render` first joins the full answer. If it has at most N bytes, it prints and no tokenizer
+  starts. If cl100k is not ready, N is a byte limit, a body prints only as part of the full answer, and a stderr note says so.
+- `fill` tries at most `MAX_COUNTED_BODIES` = 20 stored bodies in store order. A body that does not fit is left out and the
+  next one is tried. Then it adds names of left-out bodies (at most `MAX_OMISSION_NAMES` = 20), then a prefix of the usual groups.
+  A list of words with a printed body gets no usual group, only `N matching lines not shown`. N is `total_lines()` minus the
+  distinct (path, line) pairs of `DefinitionSite.match_lines` in the printed bodies. The scan fills that field only for a word query and a stored body.
+- The final joined text is counted again. If it is above N, `fill` drops the last group or body, at most
+  `MAX_DROP_RETRIES` = 3 times. If nothing fits, `fill_or_full` prints the marker and `total:`, or the full answer if it is not larger.
+  Both can exceed a small N.
+- `Frame::marker` never adds left-out bodies to match lines: the `def` line of such a body can be in the usual view. The unit is `results` or
+  `match lines` for cut lines, else `bodies`, else `output groups`. `Omissions::remedy` names a larger N only if the usual view or the budget cut something.
+- A cut labelled answer ends with `not all listed or counted (N summary lines cut)`. Only an uncut one may say `all listed or counted`.
+- `Omissions` gives each left-out body one `Reason`. `Inside` (a body in a printed body) is not a loss, so the marker does not count it.
+  `N weaker` and `N unparsed files` are separate from the total. One body with nothing left out has no `bodies:` line.
+- The notice on stderr is unconditional and comes before stdout. N limits stdout only.
 - Call assignments show only when the total definition count is at least two. Normal and `-C` call lines add `(def N)`.
   The compact layout separates assigned and other line numbers. An assigned JSON occurrence alone gets `def_line`; its role stays `call`.
   With no assignment, the clash note stays unchanged. Otherwise it adds `; call lines assigned to the one definition in their file: A; call lines not split by definition: U`.
@@ -502,6 +531,11 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 
 - `cargo test -p rskim` spawns nested cargo runs; scope with `--bins` or `--test cli_search`.
 - The help text pins its policy wording in `args_tests.rs`. Change both together.
+- `token_parts.rs` adds the counts of the parts of a text. The sum is exact only because `parts` cuts at a newline with no
+  blank line after it. A different cut rule gives wrong counts with no error. `the_sum_of_every_part_equals_the_count_of_the_whole_text`
+  guards it. `fits_whole` also counts each answer that prints as one text.
+- A text of more than 128 × N bytes (`CL100K_MAX_TOKEN_BYTES`) is never counted: `lower_bound` rules it out. The tokenizer needs quadratic
+  time for one long unbroken run.
 - `REMOVED_FLAGS` and the legacy artifact list are data that tests pin (`cli_search_legacy.rs`, `legacy_cache_tests.rs`).
   Removing a row is a behaviour change.
 - The gate for this module is the search scoreboard. A change to a view, a role rule, a bound, the universe or an exit
@@ -517,13 +551,14 @@ plain repositories resolve the way git does). `resolve_repo_toplevel` is the sof
 
 - `crates/rskim/src/cmd/search/mod.rs`: dispatch and `emit`.
 - `crates/rskim/src/cmd/search/gitdir.rs`: `resolve_scan_root`, root notices and repository lookup.
-- `crates/rskim/src/cmd/search/args.rs`: flags, `--def` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
+- `crates/rskim/src/cmd/search/budget.rs`, `token_parts.rs`: the `--tokens` fill and its counter.
+- `crates/rskim/src/cmd/search/args.rs`: flags, `--def` and `--tokens` refusals, `REMOVED_FLAGS`, `SEARCH_HELP_TEXT`.
 - `crates/rskim/src/cmd/search/suggest.rs`: the corrected command of a usage error.
 - `crates/rskim/src/cmd/search/universe.rs`: the file set, `Containment`, `LeftOut`, policy A.
 - `crates/rskim/src/cmd/safe_fs.rs`: the contained read and the atomic write, shared with init guidance.
 - `crates/rskim/src/cmd/init/helpers.rs`: the `skim init` guidance text on when to use `skim search` or `rg` (the search
   section). It is not search code.
-- `crates/rskim/src/cmd/search/scan.rs`: phase A and phase B, `Limits`, and both bounded views of `DefBody`.
+- `crates/rskim/src/cmd/search/scan.rs`: phase A and phase B, `Limits`, both bounded views of `DefBody`, and the `BudgetDefinitions` store.
 - `crates/rskim/src/cmd/search/roles.rs`, `classifier.rs`: roles and fields.
 - `crates/rskim/src/cmd/search/rank.rs`, `render.rs`: order and output, with the `definition_answer` gate in `render.rs`.
 - `crates/rskim/src/cmd/search/hooks.rs`, `legacy_cache.rs`: old data removal.

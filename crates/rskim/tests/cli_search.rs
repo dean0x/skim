@@ -15,7 +15,285 @@ use std::process::Stdio;
 #[cfg(unix)]
 use common::printed_command::{printed_command, run_in_shells};
 use common::search_repo::{Run, SearchRepo, finish};
+use rskim_tokens::{Counter, Encoding};
 use serde_json::Value;
+use std::sync::LazyLock;
+
+fn budget_tokens(text: &str) -> usize {
+    static COUNTER: LazyLock<Counter> = LazyLock::new(|| Counter::new(Encoding::Cl100k).unwrap());
+    COUNTER.count(text)
+}
+
+#[test]
+fn a_search_budget_that_fits_keeps_both_streams() {
+    let repo = launch_repo();
+    for query in ["launch_worker", "launch worker"] {
+        let plain = repo.search(&[query]);
+        assert_eq!(plain.code, 0);
+        assert!(plain.stdout.contains("total:"));
+        for n in [plain.stdout.len(), budget_tokens(&plain.stdout)] {
+            let run = repo.search(&[query, "--tokens", &n.to_string()]);
+            assert_eq!(run.code, 0);
+            assert_eq!(run.stdout, plain.stdout);
+            assert_eq!(run.stderr, plain.stderr);
+        }
+    }
+    let unique = repo.search(&["launch_worker", "--def"]);
+    let budget = repo.search(&["launch_worker", "--def", "--tokens", "5000"]);
+    assert!(unique.stdout.contains("def src/workers/launch.rs:1-5:\n"));
+    assert_eq!(budget.stdout, unique.stdout);
+    assert_eq!(budget.stderr, unique.stderr);
+}
+
+#[test]
+fn a_search_budget_does_not_change_match_status() {
+    let repo = launch_repo();
+    let hit = repo.search(&["launch_worker", "--tokens", "1"]);
+    assert_eq!(hit.code, 0);
+    assert!(hit.stdout.contains("total:"));
+    assert!(!hit.stdout.contains("src/workers/launch.rs"));
+    let miss = repo.search(&["no_such_worker", "--tokens", "1"]);
+    assert_eq!(miss.code, 1);
+    assert!(miss.stdout.is_empty());
+}
+
+#[test]
+fn a_search_budget_can_print_two_bodies_and_keep_call_marks() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn find_lamp() { let amber = 1; }\nfn work() { find_lamp(); }\n",
+    );
+    repo.write(
+        "b.rs",
+        "\nfn find_lamp() { let green = 2; }\nfn work() { find_lamp(); }\n",
+    );
+    let run = repo.search(&["find_lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    let (list, rest) = run.stdout.split_once("def a.rs:1-1:\n").unwrap();
+    assert!(list.contains("2 of 2"), "{list}");
+    assert!(list.contains("b.rs:2-2"), "{list}");
+    assert!(rest.contains("def b.rs:2-2:\nfn find_lamp() { let green = 2; }"));
+    assert!(rest.contains("a.rs:2: [work] (def 1)"), "{rest}");
+    assert!(rest.contains("b.rs:3: [work] (def 2)"), "{rest}");
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
+
+#[test]
+fn a_search_budget_with_no_qualifying_body_keeps_the_usual_view() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn lamp() {} // north\n");
+    let plain = repo.search(&["north lamp", "--tokens", "500"]);
+    let run = repo.search(&["north lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(run.stdout, plain.stdout);
+    assert_eq!(run.stderr.lines().count(), plain.stderr.lines().count() + 1);
+    assert!(run.stderr.contains("no qualifying definition"));
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
+
+#[test]
+fn a_word_search_with_a_body_counts_usual_lines_without_showing_them() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn north_lamp() { let amber = 1; }\n");
+    repo.write("b.rs", "// north lamp on the ridge\n");
+    let plain = repo.search(&["north lamp", "--tokens", "1000"]);
+    let body = repo.search(&["north lamp", "--def", "--tokens", "1000"]);
+    assert!(plain.stdout.contains("north lamp on the ridge"));
+    assert!(
+        body.stdout
+            .contains("def a.rs:1-1:\nfn north_lamp() { let amber = 1; }")
+    );
+    assert!(
+        body.stdout.contains("1 matching line not shown"),
+        "{}",
+        body.stdout
+    );
+    assert!(body.stdout.contains("same search without --def"));
+    assert!(!body.stdout.contains("files:") && !body.stdout.contains("called:"));
+    assert!(!body.stdout.contains("on the ridge") && !body.stdout.contains("[skim]"));
+    assert!(body.stderr.is_empty(), "{}", body.stderr);
+}
+
+#[test]
+fn a_word_body_needs_no_usual_line_note_when_all_matches_are_inside() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn north_lamp() {\n    // north lamp\n}\n");
+    let run = repo.search(&["north lamp", "--def", "--tokens", "1000"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("def a.rs:1-3:\nfn north_lamp()"));
+    assert!(!run.stdout.contains("not shown"), "{}", run.stdout);
+}
+
+#[test]
+fn a_word_body_counts_every_matching_line_of_every_file_outside_it() {
+    let repo = SearchRepo::new();
+    let note = "    // a red fox runs\n";
+    let callers: String = (0..20)
+        .map(|i| format!("fn go_{i}() {{ red_fox(); }}\n"))
+        .collect();
+    repo.write(
+        "a.rs",
+        format!("fn red_fox() {{\n{}}}\n{callers}", note.repeat(3)),
+    );
+    for i in 0..5 {
+        repo.write(&format!("b{i}.rs"), "// the red fox sleeps\n");
+    }
+    let run = repo.search(&["red fox", "--def", "--tokens", "1500", "--limit", "1"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("def a.rs:1-5:\nfn red_fox() {"));
+    assert!(
+        run.stdout
+            .contains("\n25 matching lines not shown; use the same search without --def\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_line_that_two_printed_bodies_share_counts_one_time() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn red_fox_a() {\n} fn red_fox_b() {\n}\n// red fox\n",
+    );
+    let run = repo.search(&["red fox", "--def", "--tokens", "1500"]);
+    assert!(run.stdout.contains("def a.rs:1-2:\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("def a.rs:2-3:\n"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("\n1 matching line not shown; use the same search without --def\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_cut_labelled_answer_counts_the_summary_lines_that_it_drops() {
+    let repo = SearchRepo::new();
+    let callers: String = (0..6)
+        .map(|i| format!("fn go_{i}() {{ zed_fn(); }}\n"))
+        .collect();
+    repo.write(
+        "a.rs",
+        format!(
+            "use crate::zed_fn;\npub fn zed_fn() {{}}\n{callers}{}",
+            "// zed_fn\n".repeat(30)
+        ),
+    );
+    let plain = repo.search(&["zed_fn"]);
+    assert!(
+        plain
+            .stdout
+            .contains("lines in 1 file, all listed or counted; ")
+    );
+    let is_summary = |line: &&str| !line.contains("a.rs:") && !line.starts_with("total:");
+    let all = plain.stdout.lines().filter(is_summary).count();
+    let mut cuts = 0;
+    for n in [1, 80, 95, 110, 125] {
+        let run = repo.search(&["zed_fn", "--tokens", &n.to_string()]);
+        if run.stdout == plain.stdout {
+            continue;
+        }
+        let shown = run
+            .stdout
+            .lines()
+            .filter(is_summary)
+            .filter(|line| !line.starts_with("[skim]"))
+            .count();
+        let cut = match all - shown {
+            0 => String::new(),
+            1 => " (1 summary line cut)".to_owned(),
+            k => format!(" ({k} summary lines cut)"),
+        };
+        cuts += usize::from(!cut.is_empty());
+        let total = format!("total: 38 lines in 1 file, not all listed or counted{cut}; ");
+        assert!(run.stdout.contains(&total), "{n}: {total}\n{}", run.stdout);
+        assert!(n == 1 || budget_tokens(&run.stdout) <= n, "{}", run.stdout);
+    }
+    assert!(cuts > 0);
+}
+
+#[test]
+fn a_small_budget_prints_the_whole_answer_when_the_cut_one_is_not_smaller() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn small_red_box() {}\n");
+    let whole = repo.search(&["small_red_box", "--def", "--tokens", "500"]);
+    assert!(
+        whole
+            .stdout
+            .contains("def a.rs:1-1:\nfn small_red_box() {}")
+    );
+    for n in ["1", "35"] {
+        let run = repo.search(&["small_red_box", "--def", "--tokens", n]);
+        assert_eq!(run.stdout, whole.stdout, "{n}");
+        assert_eq!(run.stderr, whole.stderr, "{n}");
+    }
+}
+
+#[test]
+fn a_body_left_out_does_not_add_to_the_match_lines() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        format!("fn huge_thing() {{\n{}}}\n", "    step();\n".repeat(300)),
+    );
+    let run = repo.search(&["huge_thing", "--def", "--tokens", "1000000"]);
+    assert!(run.stdout.contains("bodies: 0 of 1; 1 line cap\n"));
+    let marker = "[skim] bodies elided beyond 0 of 1 — use skim FILE --symbol NAME";
+    assert!(
+        run.stdout
+            .contains(&format!("\n{marker}\ntotal: 1 line in 1 file, all listed")),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.starts_with(&format!("skim search: {marker};")));
+}
+
+#[test]
+fn bodies_past_the_count_limit_are_named_with_a_remedy_that_helps() {
+    let repo = SearchRepo::new();
+    let source: String = (1..=25)
+        .map(|i| format!("fn alpha_beta_{i:02}() {{}}\n"))
+        .collect();
+    repo.write("a.rs", &source);
+    let run = repo.search(&["alpha beta", "--def", "--tokens", "100000"]);
+    assert!(run.stdout.starts_with("bodies: 20 of 25; 5 body limit\n"));
+    for i in 21..=25 {
+        let name =
+            format!("  a.rs:{i}-{i} alpha_beta_{i}: body limit; use skim FILE --symbol NAME\n");
+        assert!(run.stdout.contains(&name), "{name}{}", run.stdout);
+    }
+    let marker = "[skim] bodies elided beyond 20 of 25 — use skim FILE --symbol NAME";
+    assert!(
+        run.stdout.contains(&format!("{marker}\n")),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stderr,
+        format!("skim search: {marker}; first body left out: a.rs:21-21 alpha_beta_21\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_budget_cut_notice_precedes_stdout() {
+    let repo = launch_repo();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut command = repo.std_search_command(&["launch_worker", "--tokens", "1"]);
+    command
+        .stdout(Stdio::from(writer.try_clone().unwrap()))
+        .stderr(Stdio::from(writer));
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let mut merged = String::new();
+    reader.read_to_string(&mut merged).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(merged.starts_with("skim search: [skim]"), "{merged}");
+    assert!(merged.contains("\n[skim]"), "{merged}");
+    assert!(merged.contains("\ntotal:"), "{merged}");
+}
 
 // ============================================================================
 // Fixtures and helpers
@@ -205,7 +483,6 @@ fn def_rejects_incompatible_cli_flags_and_patterns_in_both_formats() {
             &["lookup", "--offset", "0"],
             "--def cannot be combined with --offset",
         ),
-        (&["two words"], "--def does not apply to the word view"),
         (&["a.b"], "--def requires a bare identifier"),
     ];
     for (args, message) in cases {
@@ -220,6 +497,86 @@ fn def_rejects_incompatible_cli_flags_and_patterns_in_both_formats() {
         let run = repo.search(&args);
         assert_eq!(run.code, 2, "{args:?}");
         assert_eq!(json_of(&run), serde_json::json!({ "error": message }));
+    }
+}
+
+#[test]
+fn token_limits_accept_both_forms_and_include_both_bounds() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "fn glaze_pot() {}\n");
+    for args in [
+        &["--tokens", "1", "glaze_pot"][..],
+        &["glaze_pot", "--tokens=10000000"],
+    ] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 0, "{args:?}: {run:?}");
+        assert!(!run.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn bad_token_limits_exit_2_with_no_output() {
+    let repo = SearchRepo::new();
+    for value in ["10000001", "0", "", "porcelain"] {
+        let args = ["glaze_pot", "--tokens", value];
+        let run = repo.search(&args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert_eq!(
+            run.stderr,
+            format!(
+                "skim search: --tokens needs a whole number from 1 to 10000000, got {value:?}\n"
+            ),
+        );
+    }
+}
+
+#[test]
+fn token_limit_conflicts_exit_2_without_a_corrected_command() {
+    let repo = SearchRepo::new();
+    for (extra, message) in [
+        (&["-C", "0"][..], "--tokens cannot be combined with -C"),
+        (&["--full"][..], "--tokens cannot be combined with --full"),
+        (
+            &["--offset=0"][..],
+            "--tokens cannot be combined with --offset",
+        ),
+        (
+            &["--def", "--all"][..],
+            "--def with --tokens cannot be combined with --all",
+        ),
+        (
+            &["-l", "--offset=0"][..],
+            "--tokens cannot be combined with -l",
+        ),
+        (&["-c", "--full"][..], "--tokens cannot be combined with -c"),
+    ] {
+        let mut args = vec!["glaze_pot", "--tokens=450"];
+        args.extend_from_slice(extra);
+        let run = repo.search(&args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert_eq!(run.stderr, format!("skim search: {message}\n"), "{args:?}");
+    }
+}
+
+#[test]
+fn json_format_for_token_limit_errors_is_one_object() {
+    let repo = SearchRepo::new();
+    for (args, message) in [
+        (
+            &["glaze_pot", "--tokens=450", "--json"][..],
+            "--tokens cannot be combined with --json",
+        ),
+        (
+            &["glaze pot", "--def", "--json"][..],
+            "--def with a list of words needs --tokens",
+        ),
+    ] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(json_of(&run), serde_json::json!({"error": message}));
+        assert_eq!(run.stderr, format!("skim search: {message}\n"));
     }
 }
 
@@ -2078,7 +2435,7 @@ fn a_corrected_word_query_or_budget_flag_says_what_changed() {
             "test/poll.ts",
         ),
         (
-            &["tmuxHandler", "-g", "*.test.ts", "--tokens", "450"],
+            &["tmuxHandler", "-g", "*.test.ts", "--max-lines", "450"],
             "; --limit N lists fewer files; run: skim search tmuxHandler -g '*.test.ts'\n",
             "test/server.test.ts",
         ),
@@ -2089,6 +2446,48 @@ fn a_corrected_word_query_or_budget_flag_says_what_changed() {
         assert_eq!(run.code, 0, "{command}: {run:?}");
         assert!(run.stdout.contains(file), "{command}: {}", run.stdout);
         assert!(!run.stdout.contains("docs/"), "{command}: {}", run.stdout);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_word_definition_query_adds_the_default_budget_to_the_corrected_command() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "fn glaze_pot() {}\n");
+    let (command, run) = corrected(&repo, repo.root(), &["--def", "--", "glaze pot"]);
+    assert_eq!(command, "skim search --def --tokens 1500 -- 'glaze pot'");
+    assert_eq!(run.code, 0, "{command}: {run:?}");
+    assert!(run.stdout.contains("src/lib.rs"), "{command}: {run:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_list_flag_and_a_budget_keep_the_view_that_fits_the_pattern() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "fn glaze_pot() {}\n");
+    for (args, want, stdout) in [
+        (
+            &["glaze_pot", "-l", "--tokens", "450"][..],
+            "skim search glaze_pot -l",
+            "src/lib.rs\n",
+        ),
+        (
+            &["glaze_pot", "-c", "--tokens=450"][..],
+            "skim search glaze_pot -c",
+            "src/lib.rs:1\n",
+        ),
+    ] {
+        let (command, run) = corrected(&repo, repo.root(), args);
+        assert_eq!(command, want);
+        assert_eq!(run.code, 0, "{command}: {run:?}");
+        assert_eq!(run.stdout, stdout, "{command}");
+    }
+    for flag in ["-l", "-c"] {
+        let args = ["glaze pot", flag, "--tokens=450"];
+        let (command, run) = corrected(&repo, repo.root(), &args);
+        assert_eq!(command, "skim search 'glaze pot' --tokens=450");
+        assert_eq!(run.code, 0, "{command}: {run:?}");
+        assert!(run.stdout.contains("src/lib.rs"), "{command}: {run:?}");
     }
 }
 

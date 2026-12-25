@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::cmd::search::rank::FilePrior;
 use crate::cmd::search::roles::{BestDeclaration, Holder, RoleCounts};
-use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, ParseStats};
+use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, DefinitionMode, ParseStats};
 use crate::cmd::search::universe::LeftOutCounts;
 
 // ============================================================================
@@ -76,6 +76,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
 fn scan_of(mut files: Vec<FileScan>) -> ScanOutput {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     ScanOutput {
+        budget_definitions: Default::default(),
         files,
         searched_files: 364,
         left_out: LeftOutCounts::default(),
@@ -129,6 +130,51 @@ fn text(query: &QueryInfo, scan: &ScanOutput) -> String {
 
 fn lines(output: &str) -> Vec<&str> {
     output.lines().collect()
+}
+
+#[test]
+fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
+    let q = pattern("north_lamp");
+    let records = std::iter::once(definition(1, 1, 10, "north_lamp", "fn north_lamp() {"))
+        .chain((2..=35).map(|line| Record {
+            call_def: Some(1),
+            ..record(line, Role::Call, None, "north_lamp();")
+        }))
+        .collect();
+    let a = file("a.rs", FilePrior::Source, records);
+    let b = file(
+        "b.rs",
+        FilePrior::Source,
+        vec![definition(1, 1, 1, "north_lamp", "fn north_lamp() {}")],
+    );
+    let scan = scan_of(vec![a, b]);
+    let report = Report {
+        query: &q,
+        scan: &scan,
+        layout: Layout::default(),
+        duration_ms: 0,
+    };
+    let printed = DefinitionSite {
+        path: "a.rs".into(),
+        name: "north_lamp".into(),
+        first_line: 1,
+        last_line: 10,
+        word_count: 1,
+        body: Ok(super::super::scan::WholeDefText::fixture(
+            "fn north_lamp() {}\n",
+        )),
+        match_lines: Vec::new(),
+    };
+    let view = usual_view(&report, &[&printed]);
+    assert!(!view.text().contains("def a.rs:1-10:"));
+    assert!(view.text().contains("calls: 34 lines in 1 file"));
+    assert!(
+        view.text().contains("a.rs (def 1): 11,12,13"),
+        "{}",
+        view.text()
+    );
+    assert_eq!(view.records(view.len()), 26);
+    assert!(total_line(&report, None).contains("36 lines in 2 files, all listed or counted"));
 }
 
 fn call_file(path: &str, prior: FilePrior, numbers: &[u32]) -> FileScan {
@@ -190,7 +236,7 @@ fn scan_definition(source: &str) -> ScanOutput {
         query: &query,
         limits: Limits::default(),
         context: 0,
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
     };
     scan::count(&config, universe::list_universe(dir.path()).unwrap())
         .unwrap()
@@ -1955,7 +2001,7 @@ fn the_name_link_caps_print_a_note_with_exact_counts_in_text_and_json() {
     let notes = [
         "5 called names are not stored (per-file called-name cap 32); narrow the pattern or read the source files with skim FILE --mode=full",
         "9 callable definitions are not stored (per-file word-definition cap 64, word-definition cap 5000); narrow the pattern or read the files with skim FILE --mode=signatures",
-        "6 name occurrences are not stored (name-byte cap 256); read the files with skim FILE --mode=full",
+        "6 names exceed 256 bytes: call names with a query word, and declaration names with or without one. Read the files with skim FILE --mode=full.",
     ];
     let output = render_with(&query, &scan, called_layout(), Format::Text).stdout;
     let json = json_of(&query, &scan, called_layout());
@@ -2445,7 +2491,7 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
             ..Limits::default()
         },
         context: 0,
-        def_text: false,
+        definition_mode: DefinitionMode::Ordinary,
     };
     let render_page = |limit, offset| {
         let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())

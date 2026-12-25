@@ -27,6 +27,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use anyhow::Context;
@@ -47,6 +48,9 @@ pub const FULL_LIST_LIMIT: u32 = 1_000_000;
 
 /// How much of skim's stdout / stderr an error message quotes.
 const EXCERPT_CHARS: usize = 600;
+
+/// Fixed token budget for the concept cost and completeness rows.
+const CONCEPT_TOKEN_BUDGET: u32 = 1500;
 
 /// Variables removed from the skim environment: real-session state
 /// (`skim_sandboxed_with_bin`) plus debug output, analytics and session
@@ -253,6 +257,8 @@ pub struct EntryObservation {
     pub text: Option<TextOutput>,
     /// The `--symbol` answer for a concept with a frozen definition.
     pub symbol: Option<TextOutput>,
+    /// The budget answer for a graded concept, if the binary supports it.
+    pub def_budget: Option<TextOutput>,
     /// The complete graph page (`[[graph]]` only).
     pub graph: Option<GraphObservation>,
 }
@@ -290,6 +296,7 @@ pub struct SkimRunner {
     bin: PathBuf,
     sandbox: SkimSandbox,
     timeout_secs: u64,
+    token_support: Arc<OnceLock<anyhow::Result<bool>>>,
 }
 
 impl SkimRunner {
@@ -299,6 +306,7 @@ impl SkimRunner {
             bin: bin.into(),
             sandbox,
             timeout_secs: SKIM_TIMEOUT_SECS,
+            token_support: Arc::default(),
         }
     }
 
@@ -470,11 +478,54 @@ impl SkimRunner {
         ))
     }
 
+    /// Use a name that the oracle found at the frozen site. Probe with no
+    /// `--def` so a failure of the combined flags cannot mean no support.
+    fn probe_tokens(&self, root: &Path, name: &str) -> anyhow::Result<bool> {
+        let flags = ["--tokens".into(), CONCEPT_TOKEN_BUDGET.to_string()];
+        let call = self.text_call(root, name, &flags)?;
+        let unsupported = call.exit_code == 2
+            && call.output.stdout.is_empty()
+            && call
+                .output
+                .stderr
+                .strip_prefix(b"skim search: unknown flag \"--tokens\"")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b";") || rest == b"\n");
+        if unsupported {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            call.exit_code == 0 && call.output.stdout.iter().any(|b| !b.is_ascii_whitespace()),
+            "{}: inconclusive probe (exit code {}); stdout: {:?}; stderr: {:?}",
+            text_label(name, &flags),
+            call.exit_code,
+            excerpt(&call.output.stdout),
+            excerpt(&call.output.stderr)
+        );
+        Ok(true)
+    }
+
+    fn budget_call(&self, root: &Path, query: &str) -> anyhow::Result<TextCall> {
+        let flags = [
+            "--def".into(),
+            "--tokens".into(),
+            CONCEPT_TOKEN_BUDGET.to_string(),
+        ];
+        let call = self.text_call(root, query, &flags)?;
+        anyhow::ensure!(
+            call.exit_code == 0,
+            "{}: exit code {}; stderr: {:?}",
+            text_label(query, &flags),
+            call.exit_code,
+            excerpt(&call.output.stderr)
+        );
+        Ok(call)
+    }
+
     /// Run every call entry `q` needs: the full list; for `[[pagination]]`,
     /// one sweep per limit; for `[[prefix]]`, one limited list per limit; for
     /// `[[ident]]` / `[[concept]]`, one text-mode run and, for a concept with
-    /// `def`, one symbol read; for `[[stakes]]`, the one call its flags and
-    /// expectation name (`SkimRunner::observe_stakes`).
+    /// `def`, one symbol read and one budget call if supported. For
+    /// `[[stakes]]`, run the call its flags and expectation name.
     ///
     /// # Errors
     ///
@@ -516,14 +567,22 @@ impl SkimRunner {
             None
         };
 
-        let symbol = q
-            .concept_def()
-            .map(|def| {
-                let (symbol, t) = self.symbol(root, def)?;
-                timings.push(t);
-                Ok::<_, anyhow::Error>(symbol)
-            })
-            .transpose()?;
+        let (mut symbol, mut def_budget) = (None, None);
+        if let Some(def) = q.concept_def() {
+            let supported = self
+                .token_support
+                .get_or_init(|| self.probe_tokens(root, &def.name))
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            let (answer, t) = self.symbol(root, def)?;
+            timings.push(t);
+            symbol = Some(answer);
+            if *supported {
+                let call = self.budget_call(root, &q.query)?;
+                timings.push(call.timing);
+                def_budget = Some(call.output);
+            }
+        }
         Ok(Observed {
             observation: EntryObservation {
                 id: q.id.clone(),
@@ -532,6 +591,7 @@ impl SkimRunner {
                 limited,
                 text,
                 symbol,
+                def_budget,
                 graph: None,
             },
             timings,

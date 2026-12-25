@@ -20,6 +20,9 @@ pub(super) const MAX_CONTEXT: usize = 100;
 /// Largest `--limit` value.
 pub(in crate::cmd) const MAX_LIMIT: usize = 1_000_000;
 
+/// Largest `--tokens` value.
+const MAX_TOKENS: u64 = 10_000_000;
+
 /// Most `-g` and `-t` values together.
 pub(super) const MAX_FILTERS: usize = 64;
 
@@ -144,6 +147,7 @@ pub(super) struct QueryFlags {
     pub(super) def: bool,
     pub(super) json: bool,
     pub(super) limit: Option<usize>,
+    pub(super) tokens: Option<usize>,
     pub(super) offset: usize,
     pub(super) root: Option<PathBuf>,
 }
@@ -175,6 +179,7 @@ pub(super) enum ValueFlag {
     Type,
     Context,
     Limit,
+    Tokens,
     Offset,
     Root,
 }
@@ -186,6 +191,7 @@ impl ValueFlag {
             "type" => Some(ValueFlag::Type),
             "context" => Some(ValueFlag::Context),
             "limit" => Some(ValueFlag::Limit),
+            "tokens" => Some(ValueFlag::Tokens),
             "offset" => Some(ValueFlag::Offset),
             "root" => Some(ValueFlag::Root),
             _ => None,
@@ -208,6 +214,7 @@ impl ValueFlag {
             ValueFlag::Type => "-t",
             ValueFlag::Context => "-C",
             ValueFlag::Limit => "--limit",
+            ValueFlag::Tokens => "--tokens",
             ValueFlag::Offset => "--offset",
             ValueFlag::Root => "--root",
         }
@@ -282,6 +289,7 @@ struct Draft {
     json: bool,
     context: Option<usize>,
     limit: Option<usize>,
+    tokens: Option<usize>,
     offset: Option<usize>,
     root: Option<PathBuf>,
     globs: Vec<String>,
@@ -522,6 +530,9 @@ impl Draft {
                     MAX_LIMIT as u64,
                 )?));
             }
+            ValueFlag::Tokens => {
+                self.tokens = Some(to_usize(parse_number(flag.name(), value, 1, MAX_TOKENS)?));
+            }
             ValueFlag::Offset => {
                 self.offset = Some(to_usize(parse_number(
                     "--offset",
@@ -542,8 +553,8 @@ impl Draft {
 
     /// Check the conflicts and build the action.
     ///
-    /// Definition text needs a bare name in the labelled view. An explicit
-    /// offset can hide the answer, so refuse it even when its value is zero.
+    /// Definition text needs a bare name or a list of words with a budget.
+    /// An explicit offset can hide the answer, so refuse it even at zero.
     fn finish(self) -> Result<SearchAction, UsageError> {
         let Some(pattern) = self.pattern.as_deref() else {
             return Err(UsageError::new(
@@ -561,6 +572,9 @@ impl Draft {
             (_, true) => ListMode::Counts,
             _ => ListMode::Lines,
         };
+        if self.tokens.is_some() {
+            self.check_token_flags()?;
+        }
         if self.def {
             let with = [
                 ("-l", self.files),
@@ -592,8 +606,9 @@ impl Draft {
         let shape = query_shape(pattern, self.fixed || self.regex)?;
         if self.def {
             match &shape {
+                QueryShape::Words(_) if self.tokens.is_some() => {}
                 QueryShape::Words(_) => {
-                    return Err(UsageError::new("--def does not apply to the word view"));
+                    return Err(UsageError::new("--def with a list of words needs --tokens"));
                 }
                 QueryShape::Pattern {
                     text,
@@ -645,9 +660,33 @@ impl Draft {
             def: self.def,
             json: self.json,
             limit: self.limit,
+            tokens: self.tokens,
             offset: self.offset.unwrap_or(0),
             root: self.root,
         })))
+    }
+
+    /// Refuse flags that choose a different output when a budget is present.
+    fn check_token_flags(&self) -> Result<(), UsageError> {
+        let with = [
+            ("-l", self.files),
+            ("-c", self.count),
+            ("-C", self.context.is_some()),
+            ("--full", self.full),
+            ("--offset", self.offset.is_some()),
+            ("--json", self.json),
+        ];
+        if let Some((other, _)) = with.iter().find(|(_, set)| *set) {
+            return Err(UsageError::new(format!(
+                "--tokens cannot be combined with {other}"
+            )));
+        }
+        if self.def && self.all {
+            return Err(UsageError::new(
+                "--def with --tokens cannot be combined with --all",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -783,8 +822,8 @@ Which files:
   Every tracked text file is searched, and so is every untracked file that the
   ignore files allow. Tracked files are searched also when they are hidden or
   may hold secrets (.env, key files): use -g '!NAME' to leave them out.
-  Tracked secret files are searched. --def prints whole definition bodies
-  within its line and byte limits.
+  Tracked secret files are searched. --def and --def --tokens N can print
+  definition bodies from them, within the line and byte limits.
   A later release can change this default. One function and one constant in
   the source set it.
   A file that is binary, not UTF-8, above 5 MiB, unreadable, missing, a link,
@@ -804,6 +843,13 @@ Output:
   --def                   Print the body of one definition for a bare identifier
                           If the definitions are in different files, use -g FILE.
                           If one file has several, use skim FILE --symbol NAME.
+                          For a list of words, --def needs --tokens N.
+                          --def --tokens N prints the whole source of the best definitions.
+                          It never cuts a body. It counts the bodies it leaves out.
+  --tokens N              Set a limit of N cl100k tokens (1 to 10000000).
+                          This is an estimate. Other tokenizers count differently.
+                          Cannot be used with -l, -c, -C, --full, --offset or --json.
+                          With --def and --tokens, --all is not allowed.
   --json                  Print one JSON object on one line
   --limit N               List the first N files in rank order (1 to 1000000)
   --offset N              Skip the first N files

@@ -177,6 +177,7 @@ else
 fi
 if [ -f "$f" ]; then
   cat "$f"
+  if [ -f "$dir/stderr.txt" ]; then cat "$dir/stderr.txt" >&2; fi
   if [ -f "$dir/exit_code" ]; then exit "$(cat "$dir/exit_code")"; fi
   exit 0
 fi
@@ -1656,15 +1657,128 @@ fn concept_with_first(id: &str, first: &str) -> String {
 const CONCEPT_SEARCH_ANSWER: &str =
     "src/lock.rs  build 1/1 lock 1/1\ndef src/lock.rs:1-2: BuildLock\n";
 const CONCEPT_SYMBOL_ANSWER: &str = "/// Holds the build lock.\npub struct BuildLock;\n";
+const PROBE_FLAGS: &[&str] = &["--tokens", "1500"];
+const CONCEPT_BUDGET_FLAGS: &[&str] = &["--def", "--tokens", "1500"];
+const UNSUPPORTED_TOKENS: &str =
+    "skim search: unknown flag \"--tokens\"; skim search --help lists the flags\n";
+
+fn graded_concept(id: &str) -> String {
+    let concept = concept_with_first(id, "src/lock.rs");
+    format!(
+        "{concept}def = {{ name = \"BuildLock\", path = \"src/lock.rs\", line = 2, first_line = 1, end_line = 2 }}\n"
+    )
+}
 
 fn concept_definition_harness() -> Harness {
     let h = Harness::new();
-    let concept = concept_with_first("fixture-C02", "src/lock.rs");
-    h.write_golden_with(DEF_LINE, &format!(
-        "{concept}def = {{ name = \"BuildLock\", path = \"src/lock.rs\", line = 2, first_line = 1, end_line = 2 }}\n"
-    ));
+    h.write_golden_with(DEF_LINE, &graded_concept("fixture-C02"));
     h.write_text(CONCEPT.1, &[], CONCEPT_SEARCH_ANSWER);
+    h.write_text("BuildLock", PROBE_FLAGS, "");
+    h.write_exit_code("BuildLock", PROBE_FLAGS, 2);
+    h.write_response("BuildLock", PROBE_FLAGS, "stderr.txt", UNSUPPORTED_TOKENS);
+    fs::write(h.stub_dir.path().join("symbol.txt"), CONCEPT_SYMBOL_ANSWER).unwrap();
     h
+}
+
+#[test]
+fn an_unsupported_tokens_flag_gives_no_budget_values() {
+    let h = concept_definition_harness();
+    h.write_golden_with(
+        DEF_LINE,
+        &(graded_concept("fixture-C02") + &graded_concept("fixture-C03")),
+    );
+
+    assert_exit(&h.run(), 0);
+
+    let calls: Vec<_> = h
+        .argv()
+        .into_iter()
+        .filter(|s| s.contains("--tokens"))
+        .collect();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].ends_with("--tokens 1500 -- BuildLock"));
+    let report = h.report();
+    for ratchet in [
+        &report["corpora"][0]["ratchet"],
+        &report["aggregate"]["ratchet"],
+    ] {
+        assert!(ratchet.get("tokens.def_budget_median").is_none());
+        assert!(ratchet.get("concept.def_body_complete").is_none());
+    }
+    let samples = report["corpora"][0]["info"]["concepts"].as_array().unwrap();
+    for id in ["fixture-C02", "fixture-C03"] {
+        let sample = samples.iter().find(|sample| sample["id"] == id).unwrap();
+        assert!(sample["def_two_call_tokens"].is_number());
+        assert!(sample["def_budget_tokens"].is_null());
+        assert!(sample["def_body_complete"].is_null());
+    }
+}
+
+#[test]
+fn an_inconclusive_probe_is_a_harness_error() {
+    let h = concept_definition_harness();
+    for (exit, stdout, notice, cause) in [
+        (2, "", "skim search: invalid root\n", "invalid root"),
+        (2, "partial answer\n", UNSUPPORTED_TOKENS, "partial answer"),
+        (97, "", UNSUPPORTED_TOKENS, "unknown flag"),
+        (0, "", "", "inconclusive probe"),
+        (0, " \t\n", "", "inconclusive probe"),
+    ] {
+        h.write_text("BuildLock", PROBE_FLAGS, stdout);
+        h.write_exit_code("BuildLock", PROBE_FLAGS, exit);
+        h.write_response("BuildLock", PROBE_FLAGS, "stderr.txt", notice);
+
+        let bad = h.run();
+
+        assert_exit(&bad, 2);
+        let error = stderr(&bad);
+        assert!(
+            error.contains("--tokens 1500") && error.contains(&format!("exit code {exit}")),
+            "{error}"
+        );
+        assert!(error.contains(cause), "{error}");
+        assert!(!h.report_path().exists());
+    }
+}
+
+#[test]
+fn a_bad_budget_or_symbol_exit_after_support_is_a_harness_error() {
+    let h = concept_definition_harness();
+    h.write_text(
+        "BuildLock",
+        PROBE_FLAGS,
+        "src/lock.rs:2: pub struct BuildLock;\n",
+    );
+    h.write_exit_code("BuildLock", PROBE_FLAGS, 0);
+    h.write_response("BuildLock", PROBE_FLAGS, "stderr.txt", "");
+    h.write_text(CONCEPT.1, CONCEPT_BUDGET_FLAGS, "");
+    h.write_response(
+        CONCEPT.1,
+        CONCEPT_BUDGET_FLAGS,
+        "stderr.txt",
+        UNSUPPORTED_TOKENS,
+    );
+    h.write_exit_code(CONCEPT.1, CONCEPT_BUDGET_FLAGS, 2);
+
+    let bad = h.run();
+    assert_exit(&bad, 2);
+    let error = stderr(&bad);
+    assert!(
+        error.contains("--def --tokens 1500") && error.contains("exit code 2"),
+        "{error}"
+    );
+    assert!(!h.report_path().exists());
+
+    h.write_exit_code(CONCEPT.1, CONCEPT_BUDGET_FLAGS, 0);
+    fs::write(h.stub_dir.path().join("symbol_exit"), "2\n").unwrap();
+    let bad = h.run();
+    assert_exit(&bad, 2);
+    let error = stderr(&bad);
+    assert!(
+        error.contains("--symbol") && error.contains("exit status: 2"),
+        "{error}"
+    );
+    assert!(!h.report_path().exists());
 }
 
 #[test]

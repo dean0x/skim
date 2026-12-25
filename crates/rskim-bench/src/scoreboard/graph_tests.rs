@@ -331,17 +331,13 @@ fn graph_hard_checks_fail_on_bad_calls_and_counts() {
     .unwrap();
     let plan = plan(&golden).unwrap();
     let search = EntryObservation {
-        graph: None,
-        symbol: None,
         id: "skim-X01".into(),
         full: super::types::ResultPage {
             searched_files: Some(1),
             left_out: Some(Default::default()),
             ..Default::default()
         },
-        sweeps: Vec::new(),
-        limited: Vec::new(),
-        text: None,
+        ..EntryObservation::default()
     };
 
     for (key, replacement, exit, expected) in [

@@ -16,6 +16,7 @@ fn the_split_command_line_prints_as_typed() {
         &["-il", "-g", "*.rs", "-g!x", "--type=rust", "x"],
         &["-iC", "3", "--root", "dir", "--", "-x"],
         &["-", "-n"],
+        &["--tokens", "x", "name"],
     ] {
         let line = CommandLine::read(&strings(args)).expect("known flags");
         assert_eq!(line.argv(), strings(args), "{args:?}");
@@ -42,7 +43,7 @@ fn an_unknown_flag_or_a_doubtful_value_gives_no_split() {
         &["--bogus", "x"][..],
         &["-z", "x"],
         &["-lz", "x"],
-        &["--tokens", "x"],
+        &["--max-lines", "x"],
         &["--mode", "x"],
         &["x", "-n", "20"],
     ] {

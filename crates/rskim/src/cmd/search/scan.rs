@@ -36,17 +36,20 @@
 //! Each cap that cuts lines is recorded where it cuts, in [`CapsHit`]. The
 //! output names the caps from that record and does not infer them from sums.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rayon::prelude::*;
-use rskim_core::Language;
+use rskim_core::{Declaration, Language};
 
 use super::matcher::{Matcher, name_holds_word};
 use super::rank::{
-    FilePrior, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior, rank_words,
+    FilePrior, LabelledInput, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior,
+    rank_labelled, rank_words,
 };
 use super::roles::{
     BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
@@ -171,6 +174,14 @@ pub(super) struct ScanQuery {
     pub(super) identifier: bool,
 }
 
+/// Which definition bodies a scan keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DefinitionMode {
+    Ordinary,
+    Unique,
+    Budgeted,
+}
+
 /// What a scan needs besides the universe.
 pub(super) struct ScanConfig<'a> {
     pub(super) root: &'a Path,
@@ -178,8 +189,8 @@ pub(super) struct ScanConfig<'a> {
     pub(super) limits: Limits,
     /// Context lines kept above and below each stored record (`-C`).
     pub(super) context: usize,
-    /// Keep the body of a single definition (`--def`).
-    pub(super) def_text: bool,
+    /// Select the body store for this query.
+    pub(super) definition_mode: DefinitionMode,
 }
 
 /// Why a scan cannot run.
@@ -407,9 +418,64 @@ impl CapsHit {
     }
 }
 
+/// Why a retained site has no whole body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyOmission {
+    TooManyLines,
+    TooManyBytes,
+    FileCap,
+}
+
+/// A whole escaped view. Sites that start on the same line can share its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WholeDefText {
+    text: Arc<str>,
+    end: usize,
+    pub(super) lines_escaped: usize,
+}
+
+impl WholeDefText {
+    #[cfg(test)]
+    pub(super) fn fixture(text: &str) -> Self {
+        Self {
+            text: Arc::from(text),
+            end: text.len(),
+            lines_escaped: 0,
+        }
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.text[..self.end]
+    }
+}
+
+/// One retained definition and its body or omission reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DefinitionSite {
+    pub(super) path: PathBuf,
+    pub(super) name: String,
+    pub(super) first_line: u32,
+    pub(super) last_line: u32,
+    pub(super) word_count: usize,
+    pub(super) body: Result<WholeDefText, BodyOmission>,
+    /// The 1-based matching lines in the range of a stored body, in order. Empty
+    /// for a query that is not a list of words.
+    pub(super) match_lines: Vec<u32>,
+}
+
+/// Budget sites in final order. `ScanOutput::parse` counts files without labels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct BudgetDefinitions {
+    pub(super) sites: Vec<DefinitionSite>,
+    pub(super) weaker_sites: usize,
+    pub(super) file_site_cap: usize,
+    pub(super) global_site_cap: usize,
+}
+
 /// The result of a scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ScanOutput {
+    pub(super) budget_definitions: BudgetDefinitions,
     /// The matched files, in path order.
     pub(super) files: Vec<FileScan>,
     /// Files read and admitted.
@@ -806,6 +872,7 @@ impl Counted<'_> {
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         ScanOutput {
+            budget_definitions: BudgetDefinitions::default(),
             files,
             searched_files: self.searched_files,
             left_out: self.left_out,
@@ -881,7 +948,11 @@ impl Counted<'_> {
         let mut defs_kept = 0usize;
         let mut word_defs_kept = 0usize;
         let mut files = Vec::with_capacity(results.len());
+        let mut definitions = Vec::new();
         for mut result in results {
+            if let Some(sites) = result.budget_definitions.take() {
+                definitions.push((files.len(), sites));
+            }
             // The results are in parse order, so the cap is the same on every run.
             let room = self.config.limits.max_def_sites.saturating_sub(defs_kept);
             if result.file.defs.len() > room {
@@ -927,8 +998,10 @@ impl Counted<'_> {
             context_hidden += result.context_hidden;
             files.push(result.file);
         }
+        let budget_definitions = merge_budget_definitions(&files, definitions, self.config);
         files.sort_by(|a, b| a.path.cmp(&b.path));
         ScanOutput {
+            budget_definitions,
             files,
             searched_files: self.searched_files,
             left_out: self.left_out,
@@ -968,6 +1041,7 @@ fn file_scan(
 
 struct Labelled {
     file: FileScan,
+    budget_definitions: Option<FileDefinitions>,
     parsed_bytes: Option<usize>,
     /// The caps that cut lines of this file.
     caps: CapsHit,
@@ -1049,25 +1123,243 @@ fn phase_b_file(
         defs: config.limits.max_def_sites_per_file,
     };
     let mut caps = collect_lines(&text, &labelling, config.query, select, quota, &mut file);
-    if config.def_text
+    if config.definition_mode == DefinitionMode::Unique
         && let (QueryPlan::Pattern(matcher), Labelling::Labelled(labels)) =
             (&config.query.plan, &labelling)
     {
-        file.def_declarations = labels
-            .declaration_count(|name| matcher.matches(name).any(|range| range == (0..name.len())));
+        file.def_declarations = labels.declaration_count(|name| whole_name_match(matcher, name));
         file.def_body = definition_body(&text, &file, config.limits);
     }
+    let budget_definitions = match (config.definition_mode, &labelling) {
+        (DefinitionMode::Budgeted, Labelling::Labelled(labels)) => {
+            file_budget_definitions(&text, labels, &file.path, config)
+        }
+        _ => None,
+    };
     caps.called_names = file.links.called_dropped > 0;
     caps.file_word_defs = file.links.defs_dropped > 0;
     caps.name_bytes = file.links.long_names > 0;
     let text = (config.context > 0 && !file.records.is_empty()).then_some(text);
     Labelled {
         file,
+        budget_definitions,
         parsed_bytes,
         caps,
         text,
         context_hidden: 0,
     }
+}
+
+fn whole_name_match(matcher: &Matcher, name: &str) -> bool {
+    matcher.matches(name).any(|range| range == (0..name.len()))
+}
+
+/// One file's best score and sites, including counts when the site cap is zero.
+struct FileDefinitions {
+    word_count: usize,
+    weaker_sites: usize,
+    site_cap: usize,
+    sites: Vec<DefinitionSite>,
+}
+
+fn file_budget_definitions(
+    text: &str,
+    labels: &Labels,
+    path: &Path,
+    config: &ScanConfig<'_>,
+) -> Option<FileDefinitions> {
+    let limits = config.limits;
+    let mut candidates: Vec<_> = match &config.query.plan {
+        QueryPlan::Words(_) => labels
+            .word_declaration_matches(&config.query.words, limits.max_name_bytes)
+            .flatten()
+            .collect(),
+        QueryPlan::Pattern(matcher) => labels
+            .matching_declarations(|name| whole_name_match(matcher, name))
+            .map(|decl| (decl, 1))
+            .collect(),
+    };
+    let word_count = candidates.iter().map(|&(_, count)| count).max()?;
+    let all_sites = candidates.len();
+    candidates.retain(|&(_, count)| count == word_count);
+    let weaker_sites = all_sites - candidates.len();
+    // Put the longest range first for sites that start on the same line.
+    // Each shorter view is a prefix, so the file stores those bytes only once.
+    candidates.sort_by_key(|&(decl, _)| {
+        (
+            decl.first_row,
+            Reverse(decl.last_row),
+            decl.name_bytes.start,
+        )
+    });
+    let site_cap = candidates
+        .len()
+        .saturating_sub(limits.max_word_defs_per_file);
+    candidates.truncate(limits.max_word_defs_per_file);
+    let mut bodies = FileBodyStore::new(text, limits);
+    let sites = candidates
+        .into_iter()
+        .map(|(decl, word_count)| {
+            let body = bodies.keep(decl);
+            let match_lines = match &config.query.plan {
+                QueryPlan::Words(words) if body.is_ok() => bodies.word_lines(decl, words),
+                _ => Vec::new(),
+            };
+            DefinitionSite {
+                path: path.to_path_buf(),
+                name: decl.name.clone(),
+                first_line: decl.first_row as u32 + 1,
+                last_line: decl.last_row as u32 + 1,
+                word_count,
+                body,
+                match_lines,
+            }
+        })
+        .collect();
+    Some(FileDefinitions {
+        word_count,
+        weaker_sites,
+        site_cap,
+        sites,
+    })
+}
+
+/// Slice full lines from one verified buffer. Charge each stored allocation once.
+struct FileBodyStore<'a> {
+    text: &'a str,
+    starts: Vec<usize>,
+    limits: Limits,
+    bytes_left: usize,
+    previous: Option<(usize, Arc<str>)>,
+}
+
+impl<'a> FileBodyStore<'a> {
+    fn new(text: &'a str, limits: Limits) -> Self {
+        let starts = numbered_lines(text)
+            .map(|(_, start, _)| start)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        Self {
+            text,
+            starts,
+            limits,
+            bytes_left: limits.def_text_max_bytes,
+            previous: None,
+        }
+    }
+
+    /// The whole lines of a declaration.
+    fn source(&self, decl: &Declaration) -> &'a str {
+        &self.text[self.starts[decl.first_row]..self.starts[decl.last_row + 1]]
+    }
+
+    /// The matching lines of a declaration, by the rule of [`match_file`].
+    fn word_lines(&self, decl: &Declaration, words: &[Matcher]) -> Vec<u32> {
+        numbered_lines(self.source(decl))
+            .filter(|(_, _, line)| words.iter().any(|word| word.is_match(line)))
+            .map(|(number, _, _)| decl.first_row as u32 + number)
+            .collect()
+    }
+
+    fn keep(&mut self, decl: &Declaration) -> Result<WholeDefText, BodyOmission> {
+        // Rows come from the parse of these same bytes. The last offset is a sentinel.
+        assert!(decl.first_row <= decl.last_row && decl.last_row < self.starts.len() - 1);
+        let lines = decl.last_row - decl.first_row + 1;
+        if lines > self.limits.def_text_max_lines {
+            return Err(BodyOmission::TooManyLines);
+        }
+        let source = self.source(decl);
+        let view = definition_text_view(source, lines, lines, self.limits.def_text_max_bytes);
+        if view.lines_hidden > 0 {
+            return Err(BodyOmission::TooManyBytes);
+        }
+        let end = view.text.len();
+        let text = if let Some((_, previous)) = self
+            .previous
+            .as_ref()
+            .filter(|(row, _)| *row == decl.first_row)
+        {
+            debug_assert!(previous.starts_with(&view.text));
+            Arc::clone(previous)
+        } else {
+            self.bytes_left = self
+                .bytes_left
+                .checked_sub(end)
+                .ok_or(BodyOmission::FileCap)?;
+            let text = Arc::<str>::from(view.text);
+            self.previous = Some((decl.first_row, Arc::clone(&text)));
+            text
+        };
+        Ok(WholeDefText {
+            text,
+            end,
+            lines_escaped: view.lines_escaped,
+        })
+    }
+}
+
+fn merge_budget_definitions(
+    files: &[FileScan],
+    mut definitions: Vec<(usize, FileDefinitions)>,
+    config: &ScanConfig<'_>,
+) -> BudgetDefinitions {
+    let mut store = BudgetDefinitions::default();
+    let Some(best) = definitions.iter().map(|(_, file)| file.word_count).max() else {
+        return store;
+    };
+    definitions.retain(|(_, file)| {
+        store.weaker_sites += file.weaker_sites;
+        if file.word_count < best {
+            // A weak file's sites have one reason, also past its local site cap.
+            store.weaker_sites += file.sites.len() + file.site_cap;
+            false
+        } else {
+            store.file_site_cap += file.site_cap;
+            true
+        }
+    });
+
+    // Use the rank of the complete view, before page selection. File prior
+    // comes first for bodies, even when a word view ranks a non-source file higher.
+    let ranked = match config.query.plan {
+        QueryPlan::Words(_) => rank_words(
+            &files
+                .iter()
+                .map(|file| WordInput {
+                    path: &file.path,
+                    prior: file.prior,
+                    counts: &file.word_lines,
+                    def_words: file
+                        .best_declaration
+                        .as_ref()
+                        .map_or(0, |best| best.def_words),
+                    name_hit: file.name_hit,
+                })
+                .collect::<Vec<_>>(),
+        ),
+        QueryPlan::Pattern(_) => rank_labelled(
+            &files
+                .iter()
+                .map(|file| LabelledInput {
+                    path: &file.path,
+                    prior: file.prior,
+                    lines: file.lines,
+                    best: file.roles.best().unwrap_or(Role::Unlabelled),
+                })
+                .collect::<Vec<_>>(),
+        ),
+    };
+    let mut ranks = vec![0; files.len()];
+    for (rank, file) in ranked.into_iter().enumerate() {
+        ranks[file.index] = rank;
+    }
+    definitions.sort_by_key(|&(index, _)| (files[index].prior, ranks[index]));
+    for (_, file) in definitions {
+        let room = config.limits.max_word_defs - store.sites.len();
+        store.global_site_cap += file.sites.len().saturating_sub(room);
+        store.sites.extend(file.sites.into_iter().take(room));
+    }
+    store
 }
 
 /// Keep at most one body per parsed file, from the same bytes as its labels.
@@ -1196,6 +1488,7 @@ fn changed(candidate: &Candidate, m: &Matched) -> Labelled {
     }
     Labelled {
         file: file_scan(candidate, m, Some(Unlabelled::Changed), roles),
+        budget_definitions: None,
         parsed_bytes: None,
         caps: CapsHit::default(),
         text: None,

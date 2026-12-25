@@ -16,6 +16,7 @@
 //! - `roles` — the role of each match: definition, call, import, ...
 //! - `rank` — the file prior and the rank order of both views
 //! - `render` — the text, JSON, `-l` and `-c` output
+//! - `token_parts` — the token count of joined texts that share long lines
 //! - `gitdir` — project-root discovery and git directory lookup
 //! - `hooks` — the removal of the search git hooks that older versions wrote
 //! - `legacy_cache` — the removal of the index data that older versions cached
@@ -24,6 +25,7 @@
 //! and `skim --clear-cache` remove old data, and `skim doctor` reports it.
 
 pub(in crate::cmd) mod args;
+mod budget;
 mod classifier;
 mod field;
 mod fields;
@@ -40,6 +42,7 @@ pub(in crate::cmd) mod roles;
 mod run_tests;
 pub(in crate::cmd) mod scan;
 mod suggest;
+mod token_parts;
 pub(in crate::cmd) mod universe;
 
 use std::path::Path;
@@ -49,7 +52,8 @@ use std::time::Instant;
 use args::{ListMode, QueryFlags, QueryShape, SearchAction, UsageError};
 use matcher::{CaseMode, Matcher, MatcherSpec, PatternKind};
 use render::{Format, Layout, MatchMode, QueryInfo, Rendered, Report};
-use scan::{Limits, QueryPlan, ScanConfig, ScanQuery};
+use scan::{DefinitionMode, Limits, QueryPlan, ScanConfig, ScanQuery};
+use token_parts::PartCounter;
 
 use crate::cmd::execution::{
     StdoutStatus, pipe_closed_exit, write_line_to_stderr, write_line_to_stdout, write_to_stdout,
@@ -280,7 +284,11 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         query: &query,
         limits,
         context: flags.context,
-        def_text: flags.def,
+        definition_mode: match (flags.def, flags.tokens) {
+            (false, _) => DefinitionMode::Ordinary,
+            (true, None) => DefinitionMode::Unique,
+            (true, Some(_)) => DefinitionMode::Budgeted,
+        },
     };
 
     let stage = Instant::now();
@@ -322,7 +330,15 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     };
     let stage = Instant::now();
-    let rendered = render::render(&report, format_of(flags));
+    let rendered = match flags.tokens {
+        Some(limit) => {
+            let counter = PartCounter::new(budget::body_texts(&output, limit), |text: &str| {
+                crate::tokens::count_tokens(text).unwrap_or(text.len())
+            });
+            budget::render(&report, limit, crate::tokens::cl100k_is_ready, counter)
+        }
+        None => render::render(&report, format_of(flags)),
+    };
     crate::debug_log!(
         "skim search [debug]: rank and render: {:?}",
         stage.elapsed()
