@@ -439,6 +439,28 @@ fn a_word_query_with_a_tracked_name_that_is_not_utf8_exits_0_and_marks_the_path_
 }
 
 #[test]
+fn a_word_definition_pointer_quotes_the_path_and_escapes_the_name() {
+    let repo = SearchRepo::new();
+    let path = "src/bad\n\u{202e}.js";
+    let name = "AlphaBeta_\u{202e}\u{7f}";
+    repo.write(path, format!("// alpha beta\nfunction {name}() {{}}\n"));
+    repo.track_all();
+
+    let run = repo.search(&["alpha beta"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.lines()
+            .contains(&r#"def "src/bad\n\342\200\256.js":2-2: AlphaBeta_\u{202e}\x7F"#),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
+    let value = json_of(&repo.search(&["alpha beta", "--json"]));
+    assert_eq!(value["files"][0]["path"], path);
+    assert_eq!(value["files"][0]["definition"]["name"], name);
+}
+
+#[test]
 fn a_called_name_with_bidi_and_del_prints_escaped() {
     let repo = SearchRepo::new();
     let name = "alpha_\u{202e}\u{7f}";

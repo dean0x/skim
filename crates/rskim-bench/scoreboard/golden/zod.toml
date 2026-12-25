@@ -186,11 +186,13 @@ origin = "generated"
 
 # --- concepts (relevance declared up front) -------------------------------------------
 
+# not graded: v3 and v4 each have an error map type, and v3 also has the default map and the set and get functions; none is the only right one.
 [[concept]]
 id = "zod-C01"
 query = "error map"
 relevant = '(?i)error[_\s-]*map'
 
+# not graded: v3 and v4 each have a full implementation.
 [[concept]]
 id = "zod-C02"
 query = "discriminated union"
@@ -200,17 +202,21 @@ relevant = '(?i)discriminated[_\s-]*union'
 id = "zod-C03"
 query = "template literal"
 relevant = '(?i)template[_\s-]*literal'
+def = { name = "$ZodTemplateLiteral", path = "packages/zod/src/v4/core/schemas.ts", line = 4288, first_line = 4288, end_line = 4344 }
 
+# not graded: the words fit the config field `customError`, the issue type with code "custom" and the custom check; none is the main one.
 [[concept]]
 id = "zod-C04"
 query = "custom error"
 relevant = '(?i)custom[_\s-]*error|code:\s*["\x27]custom["\x27]'
 
+# not graded: the schema `$ZodStringFormat`, the check `$ZodCheckStringFormat` and the factory `stringFormat` are equally right.
 [[concept]]
 id = "zod-C05"
 query = "string format"
 relevant = '(?i)string[_\s-]*format'
 
+# not graded: v3 has a class and v4 has a type for the same concept, and both also have a brand type.
 [[concept]]
 id = "zod-C06"
 query = "branded type"
@@ -493,6 +499,7 @@ chains = [
 
 # Plain-word queries with the files that hold the answer. The relevance regex was
 # written from the source before any skim run.
+# not graded: the converter to JSON Schema, the converter from it and the type `JSONSchema` are equally right. The last two are not in a file of the `first` list.
 [[concept]]
 id = "zod-C07"
 query = "json schema"
@@ -507,6 +514,49 @@ id = "zod-C08"
 query = "flatten error"
 relevant = '(?i)flatten[_\s-]*error'
 first = ["packages/zod/src/v4/core/errors.ts"]
+def = { name = "flattenError", path = "packages/zod/src/v4/core/errors.ts", line = 265, first_line = 265, end_line = 277 }
+
+# The minimum and maximum of each number format.
+[[concept]]
+id = "zod-C21"
+query = "int32 range"
+relevant = '(?i)NUMBER_FORMAT_RANGES|\bu?int32\b'
+def = { name = "NUMBER_FORMAT_RANGES", path = "packages/zod/src/v4/core/util.ts", line = 588, first_line = 588, end_line = 594 }
+
+# not graded: v4 has several email patterns (email, html5Email, rfc5322Email, unicodeEmail, browserEmail) and v3 has emailRegex.
+[[concept]]
+id = "zod-C22"
+query = "email address pattern"
+relevant = '(?i)(html5|rfc5322|unicode|idn|browser)Email|regexes\.email|emailRegex|email: RegExp'
+first = ["packages/zod/src/v4/core/regexes.ts", "packages/zod/src/v3/types.ts"]
+
+# Holds the word lists and the conversion. The classic and mini functions only call it.
+[[concept]]
+id = "zod-C23"
+query = "yes no boolean string"
+relevant = '(?i)stringbool'
+def = { name = "_stringbool", path = "packages/zod/src/v4/core/api.ts", line = 1738, first_line = 1738, end_line = 1799 }
+
+# Makes one text for a person from all issues of an error.
+[[concept]]
+id = "zod-C24"
+query = "readable error message"
+relevant = '(?i)prettifyError'
+def = { name = "prettifyError", path = "packages/zod/src/v4/core/errors.ts", line = 442, first_line = 442, end_line = 455 }
+
+# Maps each schema to its metadata.
+[[concept]]
+id = "zod-C25"
+query = "schema metadata store"
+relevant = '(?i)\$ZodRegistry|globalRegistry|z\.registry'
+def = { name = "$ZodRegistry", path = "packages/zod/src/v4/core/registries.ts", line = 27, first_line = 27, end_line = 77 }
+
+# Finds the target of a local $ref in a JSON Schema document.
+[[concept]]
+id = "zod-C26"
+query = "resolve schema reference"
+relevant = '(?i)resolveRef|\$ref\b'
+def = { name = "resolveRef", path = "packages/zod/src/v4/classic/from-json-schema.ts", line = 121, first_line = 121, end_line = 144 }
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------
 # No answer is frozen here. Each entry names a query, its flags and what is compared with

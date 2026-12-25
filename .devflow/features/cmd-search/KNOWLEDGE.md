@@ -21,8 +21,8 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-22
-version: 14
+updated: 2026-12-25
+version: 15
 ---
 
 # Search CLI (skim search subcommand, the scan engine)
@@ -49,7 +49,7 @@ version: 14
   any file is read, and requires it to stay inside the canonical root. It then reads the file by that canonical parent
   plus the file name, through `safe_fs::read_regular_bounded` (see `KB-INV-10`). Only the last part of the path is opened
   with no link followed (`O_NOFOLLOW`) and no block on a FIFO. The parent folders are checked before the open, not at the
-  open: a folder that another process replaces with a link after the check is followed (the README names this limit).
+  open: a folder that another process replaces with a link after the check is followed (`docs/search.md` names this limit).
   The opened handle is checked before a byte is read.
 - **KB-INV-7** `output::quote_path` C-quotes file names with control characters or bidi format controls
   (U+202A to U+202E, U+2066 to U+2069). It also quotes names that start with a quote, so no name looks like the quoted
@@ -93,7 +93,8 @@ index to build and nothing is cached or written. Two views answer two kinds of q
   clash note when a name has two or more definitions, then the calls with the function that holds each one, then the
   other roles as counts (`--all` lists them, `--full` prints long sections whole).
 - **Word view** (a quoted argument with several words): `files: N hold all M words; K listed`, then per file one line with
-  the word counts and the best lines. Files that hold all words come first. If fewer than `FALLBACK_MIN_FILES` (3) files
+  the word counts and the best lines. The best declaration of the file (a name with two or more query words) prints first,
+  as its line or as a `def PATH:FIRST-LAST: NAME` pointer. Files that hold all words come first. If fewer than `FALLBACK_MIN_FILES` (3) files
   hold all words, files with fewer words follow. A `called: N definitions that the listed files call hold a query word (by name)` block lists callable definitions.
   Each definition name must hold a query word. These are name links, not resolved calls. Definitions in listed files are skipped.
 
@@ -211,7 +212,7 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   NUL probe and the UTF-8 check on the bytes itself.
 - **Policy A.** `SENSITIVE_PATH_POLICY = SensitivePolicy::List` and `sensitive_admission` admit every path. To leave
   hidden or secret-bearing tracked files out, add a variant, change the constant and the match in the function, and
-  update the help text, README, CHANGELOG and the scoreboard text universe together. `-g '!NAME'` leaves one file out
+  update the help text, `docs/search.md`, CHANGELOG and the scoreboard text universe together. `-g '!NAME'` leaves one file out
   today.
 - **Opening the repository.** `own_index_options` lets gix read the configuration of the repository only, and nothing
   from the environment except the home folder. Its overrides fix the index path, switch replace refs off and remove the
@@ -264,6 +265,10 @@ Then apply the byte cap on whole lines to each view separately. In text, `escape
 bidi controls, and each line ends in LF. The byte cap counts these escaped lines and their LF ends, not the marker.
 If the first line alone exceeds the byte cap for a view, that view has no body lines.
 
+**Best declaration.** For a word query, phase B stores `FileScan.best_declaration` from the verified parse, with no extra read.
+`collect_lines` keeps the record of its name line within the existing stored-line quota, if that line matches.
+A changed, unparsed or non-code file has none. The scorer skips a name above `MAX_NAME_BYTES` before the word test and counts it.
+
 Word-view name links use only files phase B already parsed. They add no file read or parse.
 `MAX_CALLED_NAMES_PER_FILE` = 32 bounds distinct called names per file; each keeps its first call line.
 `MAX_WORD_DEFS_PER_FILE` = 64 and `MAX_WORD_DEFS` = 5,000 bound callable definitions per file and across files in parse order.
@@ -311,6 +316,12 @@ Separators, lower-to-upper case, acronym ends and letter/digit boundaries split 
 `called_names` collects any `is_callee` shape. `word_declarations` keeps only callable declarations that hold bytes and whose name holds a query word.
 Callable kinds include Rust functions and signatures; TS/JS functions, generators, methods and function-valued variable declarations;
 Python functions; Go functions and methods; and function or method kinds in other languages. A function variable inside a block is not a link target and uses no link quota. Fields, variants and type aliases do not count.
+These rules are for the links only. The best declaration has its own scorer, `Labels::best_word_declaration`:
+it reads the complete declaration list and counts the distinct query words (case ignored) in each name.
+Below two words, a name does not count. Most words win, then the earliest name line, then the byte column.
+It leaves out fields, enum variants, modules and namespaces, but it takes types and top-level constants.
+A kind that the shared declaration rule does not list gives no best declaration: C and C++ functions, Python variables and Go type aliases.
+
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
 A file with no content match is not parsed. A file left unparsed by a bound cannot supply a definition.
 
@@ -371,11 +382,14 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 ## Rank (`rank.rs`)
 
 - **Labelled view** key: best-role tier ascending, file prior ascending, matched lines descending, path ascending.
-- **Word view** key: words matched descending, file prior ascending, file-stem word match descending,
+- **Word view** key: words matched descending, file prior ascending, `def_words` descending, file-stem word match descending,
   the sum of `ln(1 + count)` over the words descending, path ascending. `name_holds_word` tests the stem without regard to case.
-  The score is `1000*w + 200*(4-p) + 100*h + min(sum,99)`; `word_rank` makes the key and score together.
+  `def_words` (`d`) is the count of query words in the name of the best declaration, or 0.
+  The score is `20000*w + 4000*(4-p) + 200*d + 100*h + min(sum,99)`; `word_rank` makes the key and score together.
+  No part can reach the step of the part above it. Keep words matched first: `candidates` takes a prefix of the list.
   The candidate set, word counts and fallback do not change; a file-name match alone cannot admit a file.
-  Phase B parses in the same rank order. Non-UTF-8 stems use `to_string_lossy`.
+  Phase B parses in the same key order with `def_words` = 0, because no file is parsed yet. So the parse order does not
+  depend on the page. Non-UTF-8 stems use `to_string_lossy`.
   The default is `WORD_VIEW_DEFAULT_LIMIT` = 10 files, `WORD_VIEW_BEST_LINES` = 2 lines each.
 - `file_prior` gives the first rule that fits: generated markers (the first `GENERATED_PROBE_LINES` lines or file names),
   changelog names, docs folders and extensions, test folders or names, then source.
@@ -406,6 +420,11 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   The compact layout separates assigned and other line numbers. An assigned JSON occurrence alone gets `def_line`; its role stays `call`.
   With no assignment, the clash note stays unchanged. Otherwise it adds `; call lines assigned to the one definition in their file: A; call lines not split by definition: U`.
   These are exact call-line counts, not counts of individual calls.
+- `best_word_lines` puts the name line of the best declaration first, then the other best line. The limit stays two matched lines.
+  `word_definition_is_shown` tests the full name at its byte column. If it is not visible (no stored line, or a clipped line),
+  text prints `def PATH:FIRST-LAST: NAME` just below the file header, with `quote_path` and `escape_text`.
+  A pointer is not a matched line: it does not change `line_count`, `occurrences`, the shortfall or the totals.
+- A word-view file with a best declaration has the JSON key `definition` (`name`, `line`, `first_line`, `end_line`).
 - Word-view `called_definitions` rows hold `name`, `path`, `line`, `first_line`, `end_line` and `caller: {path, line}`.
   Paths can also have `path_lossy`. Text and JSON show the same set once each, apart from definitions in listed files.
   No row joins `files[]`, and `occurrences` do not change. Names use `escape_text`, text paths use `quote_path`, and JSON paths use `insert_path`.

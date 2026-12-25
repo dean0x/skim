@@ -11,7 +11,7 @@
 //!   one section per role in tier order, an `other:` line for the roles the
 //!   default view only counts, notes, and the `total:` line.
 //! - The **word view** (several plain words): a `files:` line, then per file
-//!   one line with the word counts and the best lines.
+//!   the word counts and the best matched lines, with the best declaration first.
 //!
 //! # Escapes
 //!
@@ -45,7 +45,7 @@ use super::rank::{
     FALLBACK_MIN_FILES, FilePrior, LabelledInput, Ranked, WORD_VIEW_BEST_LINES,
     WORD_VIEW_DEFAULT_LIMIT, WordInput, files_with_all_words, rank_labelled, rank_words,
 };
-use super::roles::{Role, Unlabelled, WordDeclaration};
+use super::roles::{BestDeclaration, Role, Unlabelled, WordDeclaration};
 use super::scan::{CapsHit, DefBody, DefText, FileScan, Limits, Record, ScanOutput};
 use super::universe::LeftOut;
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path, shown_text};
@@ -628,6 +628,7 @@ fn word_inputs(files: &[FileScan]) -> Vec<WordInput<'_>> {
             path: &f.path,
             prior: f.prior,
             counts: &f.word_lines,
+            def_words: f.best_declaration.as_ref().map_or(0, |best| best.def_words),
             name_hit: f.name_hit,
         })
         .collect()
@@ -675,14 +676,32 @@ fn candidates<'r>(report: &Report<'_>, ranked: &'r [Ranked]) -> &'r [Ranked] {
     }
 }
 
-/// The lines the word view lists for a file: the lines with the most distinct
-/// words, the earliest first, at most [`WORD_VIEW_BEST_LINES`], in line order.
+/// List the declaration line first when it matches. Fill the remaining slots
+/// with the lines that hold the most words, in source order as before.
 fn best_word_lines(file: &FileScan) -> Vec<&Record> {
+    let pinned = file.best_declaration.as_ref().map(|best| best.site.line);
     let mut lines: Vec<&Record> = file.defs.iter().chain(&file.records).collect();
-    lines.sort_by_key(|r| (std::cmp::Reverse(r.distinct_words), r.line));
+    lines.sort_by_key(|r| {
+        (
+            pinned != Some(r.line),
+            std::cmp::Reverse(r.distinct_words),
+            r.line,
+        )
+    });
     lines.truncate(WORD_VIEW_BEST_LINES);
-    lines.sort_by_key(|r| r.line);
+    lines.sort_by_key(|r| (pinned != Some(r.line), r.line));
     lines
+}
+
+/// Only the complete name at its declaration site counts as shown. The same
+/// text elsewhere on a clipped line does not replace a pointer.
+fn word_definition_is_shown(best: &BestDeclaration, record: &Record) -> bool {
+    let name = &best.site.name;
+    record.line == best.site.line
+        && record
+            .text
+            .get(best.name_column..best.name_column + name.len())
+            == Some(name.as_str())
 }
 
 /// A name-only pointer from the first listed caller to an already parsed site.
@@ -1259,6 +1278,19 @@ fn words_text(report: &Report<'_>) -> Rendered {
             word_counts(&report.query.words, file)
         ));
         let best = best_word_lines(file);
+        if let Some(definition) = &file.best_declaration
+            && best
+                .first()
+                .is_none_or(|r| !word_definition_is_shown(definition, r))
+        {
+            let site = &definition.site;
+            out.line(&format!(
+                "def {path}:{}-{}: {}",
+                site.first_line,
+                site.end_line,
+                escape_text(&site.name)
+            ));
+        }
         shortfall.add(
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
             best.len() as u64,
@@ -1420,6 +1452,18 @@ fn file_json(
     map.insert("words_total".to_owned(), json!(total));
     if view == View::Words {
         map.insert("word_counts".to_owned(), json!(file.word_lines));
+        if let Some(best) = &file.best_declaration {
+            let site = &best.site;
+            map.insert(
+                "definition".to_owned(),
+                json!({
+                    "name": site.name,
+                    "line": site.line,
+                    "first_line": site.first_line,
+                    "end_line": site.end_line,
+                }),
+            );
+        }
     }
     map.insert("line_count".to_owned(), json!(file.lines));
     map.insert("roles".to_owned(), roles_json(file));

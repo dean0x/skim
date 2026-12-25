@@ -29,6 +29,7 @@
 //! golden file.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use regex::Regex;
@@ -39,13 +40,13 @@ use serde::{Deserialize, Serialize};
 use crate::scoreboard::MAX_PAGES;
 use crate::scoreboard::fmt::{round4, sample};
 use crate::scoreboard::golden::{
-    CallDef, ClashEntry, ClashSplit, DefSite, GoldenFile, LookupEntry, RefsEntry, SiteRole,
-    StakesEntry, StakesExpect, StakesRun,
+    CallDef, ClashEntry, ClashSplit, ConceptDef, DefSite, GoldenFile, LookupEntry, RefsEntry,
+    SiteRole, StakesEntry, StakesExpect, StakesRun,
 };
 use crate::scoreboard::graph::{self, GraphEntry, GraphSample};
 use crate::scoreboard::oracle::{
-    LexicalQuery, baseline_alphabetical, baseline_occurrence_count, ground_truth, line_truth,
-    simulate_rg_fixed, simulate_rg_word,
+    LexicalQuery, LineQuery, baseline_alphabetical, baseline_occurrence_count, ground_truth,
+    line_truth, simulate_rg_fixed, simulate_rg_word,
 };
 use crate::scoreboard::runner::{EntryObservation, Sweep};
 use crate::scoreboard::types::{
@@ -67,6 +68,7 @@ pub enum Target {
     Relevance {
         relevant: Regex,
         first: Option<Vec<String>>,
+        def: Option<ConceptDef>,
     },
     /// `[[lexical]]` / `[[pagination]]` / `[[prefix]]`, and the entries
     /// with frozen answers (`[[refs]]`, `[[clash]]`, `[[stakes]]`, `[[lookup]]`).
@@ -174,6 +176,13 @@ impl PlannedQuery {
             Target::Relevance {
                 first: Some(first), ..
             } => Some(first),
+            _ => None,
+        }
+    }
+
+    pub(super) fn concept_def(&self) -> Option<&ConceptDef> {
+        match &self.target {
+            Target::Relevance { def, .. } => def.as_ref(),
             _ => None,
         }
     }
@@ -297,6 +306,7 @@ pub fn plan(golden: &GoldenFile) -> anyhow::Result<Vec<PlannedQuery>> {
             target: Target::Relevance {
                 relevant: e.relevance()?,
                 first: e.first.clone(),
+                def: e.def.clone(),
             },
         });
     }
@@ -1386,18 +1396,97 @@ pub fn bytes_through_def_line(stdout: &[u8], path: &str) -> Option<u64> {
     None
 }
 
+/// Only source text can show a name. Exclude the holder and the byte count
+/// that `shown_text` in the CLI output module adds to a clipped line.
+fn concept_snippet(text: &str) -> &str {
+    let snippet = text
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("] "))
+        .map_or(text, |(_, snippet)| snippet);
+    let Some((source, marker)) = snippet.rsplit_once("…[+") else {
+        return snippet;
+    };
+    if marker == "1 byte]"
+        || marker
+            .strip_suffix(" bytes]")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 1))
+    {
+        source
+    } else {
+        snippet
+    }
+}
+
+/// A pointer must name this exact range, including both endpoints.
+fn concept_def_shown(stdout: &[u8], def: &ConceptDef) -> anyhow::Result<bool> {
+    let path = graph::graph_path_echo(&def.path);
+    let line_prefix = format!("{path}:{}: ", def.line);
+    let pointer_prefix = format!("def {path}:{}-{}: ", def.first_line, def.end_line);
+    let word = LineQuery::whole_word(&def.name)?;
+    let stdout = std::str::from_utf8(stdout).context("concept stdout is not UTF-8")?;
+    Ok(stdout.lines().any(|line| {
+        if let Some(suffix) = line
+            .strip_prefix(&pointer_prefix)
+            .and_then(|pointer| pointer.strip_prefix(&def.name))
+        {
+            return suffix.is_empty()
+                || suffix
+                    .strip_prefix(", called from ")
+                    .and_then(|caller| caller.rsplit_once(':'))
+                    .is_some_and(|(path, line)| {
+                        !path.is_empty() && line.parse::<u32>().is_ok_and(|line| line > 0)
+                    });
+        }
+        line.strip_prefix(&line_prefix)
+            .is_some_and(|text| word.matches_line(concept_snippet(text)))
+    }))
+}
+
+fn first_right_rank(ranked: &[&str], first: Option<&[String]>, def: &ConceptDef) -> Option<u64> {
+    ranked
+        .iter()
+        .position(|&path| {
+            first.map_or_else(|| path == def.path, |files| files.iter().any(|p| p == path))
+        })
+        .map(|index| index as u64 + 1)
+}
+
+/// A symbol answer can contain multiple blocks. Compare complete source lines
+/// byte for byte, including the original line ends, not just the name line.
+fn symbol_contains_source(stdout: &str, source: &str) -> bool {
+    if let Some(rest) = stdout.strip_prefix(source)
+        && (source.ends_with('\n') || rest.is_empty() || rest.starts_with('\n'))
+    {
+        return true;
+    }
+    // Include the boundary in the search. A partial line can overlap a
+    // complete block, which non-overlapping matches of `source` would skip.
+    let mut block = format!("\n{source}");
+    if !source.ends_with('\n') {
+        if stdout.ends_with(&block) {
+            return true;
+        }
+        block.push('\n');
+    }
+    stdout.contains(&block)
+}
+
 /// Bytes of `stdout` up to and including the end of `path`'s block in the
 /// word view, or `None` if `path` has no block.
 ///
 /// The block starts at the header line `<path>  <word counts>`. Its matching
-/// lines are `<path>:<line>: …`. It ends at the first line that does not
-/// start with `path` (followed by `:` or two spaces, so `a.rs` does not
-/// claim the lines of `a.rs.orig`).
+/// lines are `<path>:<line>: …` or `def <path>:<first>-<last>: <name>`.
+/// The block ends at the first line that does not belong to this path.
 pub fn bytes_through_file_block(stdout: &[u8], path: &str) -> Option<u64> {
-    let starts_block = |line: &[u8]| line.starts_with(format!("{path}  ").as_bytes());
+    let path = graph::graph_path_echo(path);
+    let header = format!("{path}  ");
+    let record = format!("{path}:");
+    let pointer = format!("def {path}:");
+    let starts_block = |line: &[u8]| line.starts_with(header.as_bytes());
     let continues_block = |line: &[u8]| {
-        line.strip_prefix(path.as_bytes())
-            .is_some_and(|rest| rest.starts_with(b":") || rest.starts_with(b"  "))
+        starts_block(line)
+            || line.starts_with(record.as_bytes())
+            || line.starts_with(pointer.as_bytes())
     };
     let mut offset = 0usize;
     let mut in_block = false;
@@ -1494,6 +1583,15 @@ pub struct ConceptSample {
     /// the word view (`None` = no relevant file shown on page 1).
     #[serde(default)]
     pub first_relevant_bytes: Option<u64>,
+    /// 1-based full-list rank of the first right file. Absent on a miss.
+    #[serde(default)]
+    pub first_right_rank: Option<u64>,
+    /// Whether default search output shows the frozen definition. Absent if ungraded.
+    #[serde(default)]
+    pub def_in_answer: Option<bool>,
+    /// cl100k tokens of the search and symbol answers, with both streams.
+    #[serde(default)]
+    pub def_two_call_tokens: Option<u64>,
     pub rg_text_bytes: u64,
     pub rgw_text_bytes: u64,
 }
@@ -1676,6 +1774,30 @@ pub const RATCHET_METRICS: &[MetricDef] = &[
         Tolerance::Exact,
         "> occurrence-count sort (#556)",
         "concept.p10.baseline_count",
+    ),
+    def(
+        "concept.first_right_mrr",
+        Direction::HigherBetter,
+        Tolerance::Exact,
+        "ratchet",
+    ),
+    def(
+        "concept.def_in_answer",
+        Direction::HigherBetter,
+        Tolerance::Exact,
+        "ratchet",
+    ),
+    def(
+        "concept.def_graded",
+        Direction::Neutral,
+        Tolerance::Exact,
+        "graded queries",
+    ),
+    def(
+        "tokens.def_two_call_median",
+        Direction::LowerBetter,
+        Tolerance::Exact,
+        "ratchet",
     ),
     reference("concept.p5.baseline_alpha", Tolerance::Exact),
     reference("concept.p10.baseline_alpha", Tolerance::Exact),
@@ -2077,6 +2199,33 @@ fn put_concept_values(out: &mut BTreeMap<String, f64>, concepts: &[&ConceptSampl
         "concept.p10.baseline_count",
         mean(concepts.iter().map(|c| c.p10_baseline_count)),
     );
+    let graded: Vec<_> = concepts
+        .iter()
+        .copied()
+        .filter(|c| c.def_in_answer.is_some())
+        .collect();
+    if !graded.is_empty() {
+        put(out, "concept.def_graded", Some(graded.len() as f64));
+    }
+    put(
+        out,
+        "concept.first_right_mrr",
+        mean(
+            graded
+                .iter()
+                .map(|c| c.first_right_rank.map_or(0.0, |rank| 1.0 / rank as f64)),
+        ),
+    );
+    put(
+        out,
+        "concept.def_in_answer",
+        fraction(graded.iter().filter_map(|c| c.def_in_answer)),
+    );
+    let costs: Vec<_> = graded
+        .iter()
+        .filter_map(|c| c.def_two_call_tokens)
+        .collect();
+    put(out, "tokens.def_two_call_median", percentile(&costs, 0.5));
 }
 
 /// `bytes.text_*` / `bytes.rg_text_*`: text-mode output size over every
@@ -2528,6 +2677,28 @@ fn measure_ident(
     })
 }
 
+/// cl100k counts each stream as its own text, as in the rivals measurements.
+fn two_call_tokens(
+    search: &crate::scoreboard::runner::TextOutput,
+    symbol: &crate::scoreboard::runner::TextOutput,
+) -> anyhow::Result<u64> {
+    static BPE: LazyLock<anyhow::Result<tiktoken_rs::CoreBPE>> =
+        LazyLock::new(tiktoken_rs::cl100k_base);
+    let bpe = BPE
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("initializing cl100k_base: {e}"))?;
+    let count = |bytes: &[u8]| {
+        bpe.encode_with_special_tokens(&String::from_utf8_lossy(bytes))
+            .len()
+    };
+    Ok(u64::try_from(
+        count(&search.stdout)
+            + count(&search.stderr)
+            + count(&symbol.stdout)
+            + count(&symbol.stderr),
+    )?)
+}
+
 fn measure_concept(
     q: &PlannedQuery,
     relevant: &Regex,
@@ -2547,6 +2718,29 @@ fn measure_concept(
     let first_relevant = ranked.iter().copied().find(|p| is_relevant(p));
     let rg = simulate_rg_fixed(text.files(), query);
     let rgw = simulate_rg_word(text.files(), query)?;
+    let (first_right_rank, def_in_answer, def_two_call_tokens) = if let Some(def) = q.concept_def()
+    {
+        let measure = || {
+            let search = obs.text.as_ref().context("no concept search answer")?;
+            let symbol = obs.symbol.as_ref().context("no concept --symbol answer")?;
+            let source = def.site().source(text)?;
+            anyhow::ensure!(
+                symbol_contains_source(std::str::from_utf8(&symbol.stdout)?, source),
+                "--symbol answer lacks the complete pinned range {}:{}-{}",
+                def.path,
+                def.first_line,
+                def.end_line
+            );
+            Ok::<_, anyhow::Error>((
+                first_right_rank(&ranked, q.first_files(), def),
+                Some(concept_def_shown(&stdout, def)?),
+                Some(two_call_tokens(search, symbol)?),
+            ))
+        };
+        measure().with_context(|| q.id.clone())?
+    } else {
+        (None, None, None)
+    };
     Ok(ConceptSample {
         id: q.id.clone(),
         p5: round4(precision_at_k(&ranked, 5, is_relevant)),
@@ -2557,6 +2751,9 @@ fn measure_concept(
         p10_baseline_count: round4(precision_at_k(&count, 10, is_relevant)),
         text_bytes,
         first_relevant_bytes: first_relevant.and_then(|p| bytes_through_file_block(&stdout, p)),
+        first_right_rank,
+        def_in_answer,
+        def_two_call_tokens,
         rg_text_bytes: u64::try_from(rg.total_bytes())?,
         rgw_text_bytes: u64::try_from(rgw.total_bytes())?,
     })

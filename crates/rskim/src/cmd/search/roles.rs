@@ -38,6 +38,7 @@ use tree_sitter::{Node, Tree, TreeCursor};
 
 use super::classifier::{classify_data_format, classify_tree};
 use super::field::SearchField;
+use super::matcher::name_holds_word;
 use super::scan::MAX_NAME_BYTES;
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
@@ -252,13 +253,28 @@ pub(super) struct CalledName {
     pub(super) line: u32,
 }
 
-/// A callable declaration whose name holds a query word.
+/// A declaration whose name holds a query word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WordDeclaration {
     pub(super) name: String,
     pub(super) line: u32,
     pub(super) first_line: u32,
     pub(super) end_line: u32,
+}
+
+/// The best declaration in a file. Its score is at least two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BestDeclaration {
+    pub(super) site: WordDeclaration,
+    pub(super) def_words: usize,
+    /// Zero-based byte offset of the name on its line.
+    pub(super) name_column: usize,
+}
+
+#[derive(Default)]
+pub(super) struct BestDeclarationScan {
+    pub(super) best: Option<BestDeclaration>,
+    pub(super) long_names: u64,
 }
 
 /// Kept name evidence and exact counts at the cuts.
@@ -701,6 +717,74 @@ impl Labels {
             }
         }
         result
+    }
+
+    /// Score the complete declaration list from the search parse. Use the
+    /// name token's line, not the start of the declaration, to break ties.
+    pub(super) fn best_word_declaration(
+        &self,
+        words: &[impl AsRef<str>],
+        max_name_bytes: usize,
+    ) -> BestDeclarationScan {
+        let Parts::Code { tree, decls, .. } = &self.parts else {
+            return BestDeclarationScan::default();
+        };
+        let mut distinct: Vec<&str> = Vec::new();
+        for word in words.iter().map(AsRef::as_ref) {
+            if !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(word)) {
+                distinct.push(word);
+            }
+        }
+
+        let mut best: Option<(&Declaration, usize, tree_sitter::Point)> = None;
+        let mut long_names = 0;
+        for decl in decls {
+            // Use the same declaration list as the roles, but do not promote
+            // fields, variants or module names above other matching lines.
+            if matches!(
+                decl.kind,
+                "field_declaration"
+                    | "enum_variant"
+                    | "mod_item"
+                    | "module"
+                    | "module_declaration"
+                    | "namespace_definition"
+                    | "namespace_declaration"
+            ) {
+                continue;
+            }
+            if decl.name.len() > max_name_bytes {
+                long_names += 1;
+                continue;
+            }
+            let count = distinct
+                .iter()
+                .filter(|word| name_holds_word(&decl.name, word))
+                .count();
+            if count < 2 || best.is_some_and(|(_, score, _)| score > count) {
+                continue;
+            }
+            let Some(node) = node_at(tree, decl.name_bytes.start) else {
+                continue;
+            };
+            let point = node.start_position();
+            if best.is_none_or(|(_, score, earlier)| count > score || point < earlier) {
+                best = Some((decl, count, point));
+            }
+        }
+        BestDeclarationScan {
+            best: best.map(|(decl, def_words, point)| BestDeclaration {
+                site: WordDeclaration {
+                    name: decl.name.clone(),
+                    line: row_to_line(point.row),
+                    first_line: row_to_line(decl.first_row),
+                    end_line: row_to_line(decl.last_row),
+                },
+                def_words,
+                name_column: point.column,
+            }),
+            long_names,
+        }
     }
 
     /// Read callable declarations that can hold bytes from the complete scan.

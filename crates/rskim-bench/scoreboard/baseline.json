@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "golden_sha256": "61756510fee1c177ddbf436c0fec9b8f7796b54760113e26409038f2bbadb320",
+  "golden_sha256": "493fde4eeaa413e85fb5477cf49a9a5f788b198bb42ca6b0303f772cfbbedb3a",
   "corpora": {
     "flask": {
       "commit": "7374c85ddefc3f4b177a698ab9f0cbb6a5c0b392",
-      "golden_sha256": "06f14a770f9f64d8a4710790df58a563ea5315ba9756b3a9ee09b91e01e7300f",
+      "golden_sha256": "0436bb65e65eacbecc02dc2a980ac7df5fa77e96183b2bdf2087ac09980bfca0",
       "hard": {
         "flask-C01": {
           "lexical.precision": "pass",
@@ -58,6 +58,50 @@
         },
         "flask-C08": {
           "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "flask-C21": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "flask-C22": {
+          "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "flask-C23": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "flask-C24": {
+          "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "flask-C25": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "flask-C26": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
           "lexical.silent_fn": "pass",
@@ -643,21 +687,24 @@
         "bytes.first_correct_median": 70.0,
         "bytes.first_correct_misses": 0.0,
         "bytes.rg_first_correct_median": 351.0,
-        "bytes.rg_text_median": 951.0,
-        "bytes.rg_text_p90": 7886.0,
-        "bytes.text_median": 810.0,
-        "bytes.text_p90": 2817.0,
-        "concept.p10": 0.6625,
-        "concept.p10.baseline_alpha": 0.6625,
-        "concept.p10.baseline_count": 0.8,
-        "concept.p5": 0.7,
-        "concept.p5.baseline_alpha": 0.725,
-        "concept.p5.baseline_count": 0.925,
-        "cost.bytes_parsed_median": 166616.0,
+        "bytes.rg_text_median": 669.0,
+        "bytes.rg_text_p90": 6308.0,
+        "bytes.text_median": 1035.0,
+        "bytes.text_p90": 2900.0,
+        "concept.def_graded": 6.0,
+        "concept.def_in_answer": 0.5,
+        "concept.first_right_mrr": 1.0,
+        "concept.p10": 0.6304,
+        "concept.p10.baseline_alpha": 0.6089,
+        "concept.p10.baseline_count": 0.7375,
+        "concept.p5": 0.6714,
+        "concept.p5.baseline_alpha": 0.6571,
+        "concept.p5.baseline_count": 0.8286,
+        "cost.bytes_parsed_median": 182729.0,
         "cost.bytes_read_median": 1459139.0,
         "cost.cycles_bytes_parsed": 589687.0,
         "cost.cycles_files_parsed": 83.0,
-        "cost.files_parsed_median": 6.0,
+        "cost.files_parsed_median": 10.0,
         "cost.graph_bytes_parsed": 589852.0,
         "cost.graph_files_parsed": 84.0,
         "cost.impact_bytes_parsed": 589852.0,
@@ -681,13 +728,14 @@
         "ident.mrr.baseline_count": 0.4986,
         "refs.call_precision": 1.0,
         "roles.precision.python": 1.0,
+        "tokens.def_two_call_median": 1085.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       }
     },
     "ripgrep": {
       "commit": "4519153e5e461527f4bca45b042fff45c4ec6fb9",
-      "golden_sha256": "772aea7e129a8022ee8dab2d05df2a34873b3c6016298f04ea22529879b40787",
+      "golden_sha256": "60f6b3a9c89bc9bf3e7b3b4d943910a499b0386d9483d5454102f4b95819b80f",
       "hard": {
         "ripgrep-C01": {
           "lexical.precision": "pass",
@@ -748,6 +796,48 @@
         },
         "ripgrep-C09": {
           "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "ripgrep-C21": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "ripgrep-C22": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "ripgrep-C23": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "ripgrep-C24": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "ripgrep-C25": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "ripgrep-C26": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
           "lexical.silent_fn": "pass",
@@ -1301,22 +1391,25 @@
         "bytes.first_correct_median": 72.0,
         "bytes.first_correct_misses": 0.0,
         "bytes.rg_first_correct_median": 622.0,
-        "bytes.rg_text_median": 1765.0,
+        "bytes.rg_text_median": 1439.0,
         "bytes.rg_text_p90": 16252.0,
-        "bytes.text_median": 1250.0,
-        "bytes.text_p90": 3210.0,
+        "bytes.text_median": 1640.0,
+        "bytes.text_p90": 3850.0,
         "clash.split_assigned": 4.0,
-        "concept.p10": 0.9037,
-        "concept.p10.baseline_alpha": 0.8148,
-        "concept.p10.baseline_count": 0.9481,
-        "concept.p5": 0.9778,
-        "concept.p5.baseline_alpha": 0.7778,
-        "concept.p5.baseline_count": 0.9778,
-        "cost.bytes_parsed_median": 356857.0,
+        "concept.def_graded": 10.0,
+        "concept.def_in_answer": 0.5,
+        "concept.first_right_mrr": 0.775,
+        "concept.p10": 0.8222,
+        "concept.p10.baseline_alpha": 0.7556,
+        "concept.p10.baseline_count": 0.8489,
+        "concept.p5": 0.88,
+        "concept.p5.baseline_alpha": 0.7467,
+        "concept.p5.baseline_count": 0.9067,
+        "cost.bytes_parsed_median": 494210.0,
         "cost.bytes_read_median": 3110670.0,
         "cost.cycles_bytes_parsed": 0.0,
         "cost.cycles_files_parsed": 0.0,
-        "cost.files_parsed_median": 9.0,
+        "cost.files_parsed_median": 11.0,
         "cost.graph_bytes_parsed": 1769140.0,
         "cost.graph_files_parsed": 103.0,
         "cost.impact_bytes_parsed": 1769140.0,
@@ -1338,13 +1431,14 @@
         "ident.mrr.baseline_count": 0.6801,
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.7027,
+        "tokens.def_two_call_median": 978.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       }
     },
     "skim": {
       "commit": "b8a0a79463382347820f1c2572bde37b68e87c76",
-      "golden_sha256": "b3cc5a87a1fe5bc608577c5b4d6cfd157b1eb1fc5509169d11593bca75d286ca",
+      "golden_sha256": "f190a8afea1f807c45610fef8e1edd89d0dca9cc9a154d4affe2fc9be604a996",
       "hard": {
         "skim-C01": {
           "lexical.precision": "pass",
@@ -1404,6 +1498,49 @@
           "results.unique_paths": "pass"
         },
         "skim-C09": {
+          "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "skim-C21": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "skim-C22": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "skim-C23": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "skim-C24": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "skim-C25": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "skim-C26": {
           "concept.first_right_top5": "pass",
           "lexical.precision": "pass",
           "lexical.recall": "pass",
@@ -2041,21 +2178,24 @@
         "bytes.first_correct_median": 112.0,
         "bytes.first_correct_misses": 0.0,
         "bytes.rg_first_correct_median": 674.0,
-        "bytes.rg_text_median": 2179.0,
-        "bytes.rg_text_p90": 21854.0,
-        "bytes.text_median": 1430.0,
-        "bytes.text_p90": 4064.0,
-        "concept.p10": 0.6938,
-        "concept.p10.baseline_alpha": 0.6716,
-        "concept.p10.baseline_count": 0.7827,
-        "concept.p5": 0.7778,
-        "concept.p5.baseline_alpha": 0.6444,
-        "concept.p5.baseline_count": 0.8222,
-        "cost.bytes_parsed_median": 929183.0,
+        "bytes.rg_text_median": 1692.0,
+        "bytes.rg_text_p90": 20251.0,
+        "bytes.text_median": 1509.0,
+        "bytes.text_p90": 4029.0,
+        "concept.def_graded": 9.0,
+        "concept.def_in_answer": 0.3333,
+        "concept.first_right_mrr": 0.6519,
+        "concept.p10": 0.673,
+        "concept.p10.baseline_alpha": 0.6463,
+        "concept.p10.baseline_count": 0.733,
+        "concept.p5": 0.7767,
+        "concept.p5.baseline_alpha": 0.6167,
+        "concept.p5.baseline_count": 0.7767,
+        "cost.bytes_parsed_median": 963902.0,
         "cost.bytes_read_median": 17446132.0,
         "cost.cycles_bytes_parsed": 45274.0,
         "cost.cycles_files_parsed": 19.0,
-        "cost.files_parsed_median": 15.0,
+        "cost.files_parsed_median": 17.0,
         "cost.graph_bytes_parsed": 13558087.0,
         "cost.graph_files_parsed": 630.0,
         "cost.impact_bytes_parsed": 13558087.0,
@@ -2078,13 +2218,14 @@
         "ident.mrr.baseline_count": 0.7472,
         "refs.call_precision": 1.0,
         "roles.precision.rust": 0.9683,
+        "tokens.def_two_call_median": 1207.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       }
     },
     "zod": {
       "commit": "bbc68f990c7e6a5e3f506c56fb04bd0279b9c9b5",
-      "golden_sha256": "53996af76cac604c1e7a20c14e7522da582c4206b0983b02ca4100e10ed6d779",
+      "golden_sha256": "b54966e9e559aa83fdff57d16169b11920213b5080826196aa74f9bb0f324514",
       "hard": {
         "zod-C01": {
           "lexical.precision": "pass",
@@ -2138,6 +2279,49 @@
         },
         "zod-C08": {
           "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-C21": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-C22": {
+          "concept.first_right_top5": "pass",
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-C23": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-C24": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-C25": {
+          "lexical.precision": "pass",
+          "lexical.recall": "pass",
+          "lexical.silent_fn": "pass",
+          "order.score_monotone": "pass",
+          "results.unique_paths": "pass"
+        },
+        "zod-C26": {
           "lexical.precision": "pass",
           "lexical.recall": "pass",
           "lexical.silent_fn": "pass",
@@ -2717,22 +2901,25 @@
         "bytes.first_correct_median": 126.0,
         "bytes.first_correct_misses": 0.0,
         "bytes.rg_first_correct_median": 1027.0,
-        "bytes.rg_text_median": 2016.0,
+        "bytes.rg_text_median": 1582.0,
         "bytes.rg_text_p90": 26252.0,
-        "bytes.text_median": 1213.0,
-        "bytes.text_p90": 3529.0,
+        "bytes.text_median": 1519.0,
+        "bytes.text_p90": 3851.0,
         "clash.split_assigned": 9.0,
-        "concept.p10": 0.8,
-        "concept.p10.baseline_alpha": 0.5875,
-        "concept.p10.baseline_count": 0.825,
-        "concept.p5": 0.85,
-        "concept.p5.baseline_alpha": 0.55,
-        "concept.p5.baseline_count": 0.85,
-        "cost.bytes_parsed_median": 524037.0,
+        "concept.def_graded": 7.0,
+        "concept.def_in_answer": 0.0,
+        "concept.first_right_mrr": 0.7143,
+        "concept.p10": 0.6796,
+        "concept.p10.baseline_alpha": 0.5439,
+        "concept.p10.baseline_count": 0.6867,
+        "concept.p5": 0.7286,
+        "concept.p5.baseline_alpha": 0.5429,
+        "concept.p5.baseline_count": 0.7714,
+        "cost.bytes_parsed_median": 696055.0,
         "cost.bytes_read_median": 4511149.0,
         "cost.cycles_bytes_parsed": 2419343.0,
         "cost.cycles_files_parsed": 409.0,
-        "cost.files_parsed_median": 17.0,
+        "cost.files_parsed_median": 21.0,
         "cost.graph_bytes_parsed": 2419582.0,
         "cost.graph_files_parsed": 410.0,
         "cost.impact_bytes_parsed": 2419582.0,
@@ -2757,6 +2944,7 @@
         "ident.mrr.baseline_count": 0.735,
         "refs.call_precision": 1.0,
         "roles.precision.typescript": 1.0,
+        "tokens.def_two_call_median": 1212.0,
         "universe.delta": 0.0,
         "universe.skipped_by_reason_mismatch": 0.0
       }
@@ -2766,22 +2954,25 @@
     "bytes.first_correct_median": 89.0,
     "bytes.first_correct_misses": 0.0,
     "bytes.rg_first_correct_median": 594.0,
-    "bytes.rg_text_median": 1696.0,
-    "bytes.rg_text_p90": 17802.0,
-    "bytes.text_median": 1198.0,
-    "bytes.text_p90": 3534.0,
+    "bytes.rg_text_median": 1284.0,
+    "bytes.rg_text_p90": 16146.0,
+    "bytes.text_median": 1504.0,
+    "bytes.text_p90": 3790.0,
     "clash.split_assigned": 13.0,
-    "concept.p10": 0.767,
-    "concept.p10.baseline_alpha": 0.6876,
-    "concept.p10.baseline_count": 0.8405,
-    "concept.p5": 0.8294,
-    "concept.p5.baseline_alpha": 0.6765,
-    "concept.p5.baseline_count": 0.8941,
-    "cost.bytes_parsed_median": 396084.0,
+    "concept.def_graded": 32.0,
+    "concept.def_in_answer": 0.3438,
+    "concept.first_right_mrr": 0.7693,
+    "concept.p10": 0.7029,
+    "concept.p10.baseline_alpha": 0.6408,
+    "concept.p10.baseline_count": 0.7529,
+    "concept.p5": 0.7664,
+    "concept.p5.baseline_alpha": 0.6422,
+    "concept.p5.baseline_count": 0.8216,
+    "cost.bytes_parsed_median": 470610.0,
     "cost.bytes_read_median": 3110670.0,
     "cost.cycles_bytes_parsed": 45274.0,
     "cost.cycles_files_parsed": 19.0,
-    "cost.files_parsed_median": 11.0,
+    "cost.files_parsed_median": 15.0,
     "cost.graph_bytes_parsed": 1769140.0,
     "cost.graph_files_parsed": 103.0,
     "cost.impact_bytes_parsed": 1769140.0,
@@ -2813,6 +3004,7 @@
     "roles.precision.python": 1.0,
     "roles.precision.rust": 0.87,
     "roles.precision.typescript": 1.0,
+    "tokens.def_two_call_median": 1180.0,
     "universe.delta": 0.0,
     "universe.skipped_by_reason_mismatch": 0.0
   },
@@ -3586,6 +3778,40 @@
         "ripgrep/bytes.text_p90: 2786 -> 3210",
         "flask/bytes.text_p90: 2607 -> 2817",
         "zod/bytes.text_p90: 2921 -> 3529"
+      ]
+    },
+    {
+      "reason": "the entry set changed, the skim binary did not: 24 new [[concept]] queries move the pooled rows concept.p5, concept.p10, bytes.text_median, bytes.text_p90, cost.files_parsed_median and cost.bytes_parsed_median",
+      "regressions": [
+        "skim/bytes.text_median: 1430 -> 1509",
+        "skim/concept.p10: 0.6938 -> 0.673",
+        "skim/concept.p5: 0.7778 -> 0.7633",
+        "skim/cost.bytes_parsed_median: 929183 -> 963902",
+        "skim/cost.files_parsed_median: 15 -> 17",
+        "ripgrep/bytes.text_median: 1250 -> 1640",
+        "ripgrep/bytes.text_p90: 3210 -> 3740",
+        "ripgrep/concept.p10: 0.9037 -> 0.8222",
+        "ripgrep/concept.p5: 0.9778 -> 0.88",
+        "ripgrep/cost.bytes_parsed_median: 356857 -> 494210",
+        "ripgrep/cost.files_parsed_median: 9 -> 11",
+        "flask/bytes.text_median: 810 -> 1035",
+        "flask/concept.p10: 0.6625 -> 0.6304",
+        "flask/concept.p5: 0.7 -> 0.6714",
+        "flask/cost.bytes_parsed_median: 166616 -> 182729",
+        "flask/cost.files_parsed_median: 6 -> 10",
+        "zod/bytes.text_median: 1213 -> 1519",
+        "zod/concept.p10: 0.8 -> 0.6796",
+        "zod/concept.p5: 0.85 -> 0.7286",
+        "zod/cost.bytes_parsed_median: 524037 -> 696055",
+        "zod/cost.files_parsed_median: 17 -> 21"
+      ]
+    },
+    {
+      "reason": "the word view shows the best definition of each file first (#667): a pointer is one extra line and a definition line can be longer, so three size rows rise a little (ripgrep and flask tokens.def_two_call_median, zod bytes.text_p90)",
+      "regressions": [
+        "ripgrep/tokens.def_two_call_median: 977 -> 978",
+        "flask/tokens.def_two_call_median: 1076 -> 1085",
+        "zod/bytes.text_p90: 3536 -> 3851"
       ]
     }
   ]

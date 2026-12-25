@@ -128,7 +128,7 @@ Freeze whole-word site sets with `git grep -nw` at the pin and a hand read of ea
 the sets against the oracle, so a missing or an extra site cannot move the target. The oracle reads `-w` as `rg -w`
 does; `git grep -w` takes each byte from 0x80 up as a non-word character, so a site that git froze next to a mark or a
 connector character fails integrity and is settled by hand. Each corpus holds 3+ `[[refs]]`
-(ids `<corpus>-R<nn>`), at least one `[[clash]]` (`-D<nn>`), 2 concept entries with `first`, and 17 `[[stakes]]` (`-Q01` a zero-hit query with `exit = 1`; `-Q02` a match with `exit = 0`; `-Q03` the
+(ids `<corpus>-R<nn>`), at least one `[[clash]]` (`-D<nn>`), 2 or more concept entries with `first`, and 17 `[[stakes]]` (`-Q01` a zero-hit query with `exit = 1`; `-Q02` a match with `exit = 0`; `-Q03` the
 conflicting flags `-F -E` with `exit = 2`; `-Q04`..`-Q17` flag cases that expect `files`, `lines` or `counts`, built
 from `-i`, `-S`, `-w`, `-F`, `-E`, `-g`, `-t`, `-l`, `-c` and `-C`). The set of stakes ids is the same on every corpus.
 Zod's `zod-D02` freezes three definitions for a block-local name and grades the call marks. `zod-U11` freezes the exact source range of a function variable inside a block. The role oracle and the TypeScript rival rule test the direct function value without an engine dependency.
@@ -154,6 +154,11 @@ Zod's `zod-D02` freezes three definitions for a block-local name and grades the 
 | role oracle, cost counters | `roles.precision.<lang>`, `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET (no value until the output states the data; an absent row fails nothing and is not blessed) |
 | `rg -nw` simulation | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO |
 
+- **Concept definition** (`golden.rs`): An optional `def` holds `name`, `path`, `line`, `first_line` and `end_line`.
+  Freeze it from the pinned source. The lookup rules for the text universe, range, caps and whole name also apply.
+  If `first` exists, it must include `def.path`. If no single definition is right, omit `def` and add a TOML comment.
+  The entries `C21` and higher come from a separate writer who did not know the rank rule but searched for names first.
+  They are not fully blind: use them to compare two versions, not to state a success rate.
 - **Lookup data** (`golden.rs`): each `[[lookup]]` has `id`, `query`, `def {path, line, first_line, end_line}` and
   `origin` (`seed`, `curated` or `generated`). The curated entries use names with one definition.
   Freeze the definition range by hand at the pin. The path is relative to the repository. Line numbers start at 1;
@@ -364,6 +369,8 @@ The scan engine reads the files on every call, so a run has no build step, no st
 - `observe` makes: the full list (`FULL_LIST_LIMIT`); for `[[pagination]]` one sweep per limit (at most `MAX_PAGES` =
   64 pages); for `[[prefix]]` one limited list per limit; for `[[ident]]` and `[[concept]]` one text-mode run; for
   `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
+- A concept with `def` also runs `skim PATH --symbol NAME` from the clone. The path is relative to the clone.
+  A bad exit or incomplete pinned source gives a harness error. No symbol call runs for an ungraded concept.
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
 - `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and both impact modes use the frozen depth and a full-list limit.
@@ -373,7 +380,12 @@ The scan engine reads the files on every call, so a run has no build step, no st
   The checks compare the boolean with the frozen value. Missing graph data cannot pass on the placeholder search page.
 - Byte metrics come from the text-mode run at the default limit and count **stdout + stderr** (`text_bytes`).
   `bytes_through_def_line` runs to the `def <path>:` line (ident); `bytes_through_file_block` runs to the end of the
-  first relevant file's block (concept).
+  first relevant file's block (concept), with inline `def` pointers in the block.
+- For concepts with `def`, the full list gives first-right rank. Use `first` if present, else `def.path`.
+  Default text stdout gives definition visibility. Require the whole name in the snippet at the frozen path and line,
+  or a pointer with the exact name, path and range. Sum cl100k tokens across stdout and stderr of both calls.
+  The RATCHET rows are `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded` and
+  `tokens.def_two_call_median`. A rank miss contributes zero to MRR. Ungraded concepts contribute to none of these rows.
 
 ### Subprocess timeouts kill the whole process group (`clone.rs`)
 

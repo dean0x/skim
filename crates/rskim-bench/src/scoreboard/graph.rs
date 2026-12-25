@@ -604,7 +604,7 @@ fn is_root_relative_file(path: &str) -> bool {
 
 /// Match the UTF-8 path spelling in the graph JSON contract.
 /// See `quote_path` in the CLI's output module.
-fn graph_path_echo(path: &str) -> Cow<'_, str> {
+pub(super) fn graph_path_echo(path: &str) -> Cow<'_, str> {
     let hidden =
         |c: char| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     if !path.starts_with('"') && !path.chars().any(hidden) {

@@ -5,9 +5,9 @@
 //! - The **labelled view** (one pattern): key (best-role tier ascending, prior
 //!   ascending, matched lines descending, path ascending).
 //! - The **word view** (several plain words): key (words matched descending,
-//!   prior ascending, file stem holds a query word first, sum of `ln(1 + count)`
-//!   over the words descending, path ascending). The prior stays above the
-//!   name tier.
+//!   prior ascending, best declaration word count descending, file stem holds
+//!   a query word first, sum of `ln(1 + count)` over the words descending, path
+//!   ascending). Keep words matched first: the candidate filter takes a prefix.
 //!
 //! One function per view computes the key and the score together, so the score
 //! never increases down the ranked list.
@@ -235,6 +235,8 @@ pub(super) struct WordInput<'a> {
     pub(super) prior: FilePrior,
     /// Matching lines of each word, in word order.
     pub(super) counts: &'a [u32],
+    /// Distinct query words in the best declaration name. Zero if none qualifies.
+    pub(super) def_words: usize,
     /// The file stem holds a query word as a whole name token.
     pub(super) name_hit: bool,
 }
@@ -255,23 +257,35 @@ impl WordInput<'_> {
     }
 }
 
+type WordKey = (Reverse<usize>, u32, Reverse<usize>, Reverse<bool>);
+
 /// The key and the score of one file of the word view, from one place.
-/// The name tier precedes hit counts but stays below the prior and word count.
-/// `score = 1000 * words + 200 * (4 - prior) + 100 * name_hit + min(sum, 99)`
-/// with `sum = sum over the words of ln(1 + count)`.
-fn word_rank(input: &WordInput<'_>) -> ((Reverse<usize>, u32, Reverse<bool>), f64, f64) {
+/// `score = 20000*w + 4000*(4-p) + 200*d + 100*h + min(sum, 99)`,
+/// with matched words `w`, prior `p`, declaration words `d` and name hit `h`.
+/// Only the score caps `sum`, the sum over the words of `ln(1 + count)`.
+/// Lower keys add at most 3399 below the prior and 19399 below matched words.
+fn word_rank(input: &WordInput<'_>) -> (WordKey, f64, f64) {
     debug_assert!(
         input.counts.len() <= MAX_WORDS,
         "a word query has at most {MAX_WORDS} words"
     );
     let words = input.words_matched();
     let prior = input.prior.level();
+    let def_words = input.def_words;
+    debug_assert!(def_words == 0 || (2..=input.counts.len()).contains(&def_words));
     let sum: f64 = input.counts.iter().map(|&c| f64::from(c).ln_1p()).sum();
-    let score = 1000.0 * words as f64
-        + 200.0 * f64::from(4 - prior)
+    let score = 20_000.0 * words as f64
+        + 4_000.0 * f64::from(4 - prior)
+        + 200.0 * def_words as f64
         + 100.0 * f64::from(input.name_hit)
         + sum.min(WORD_SCORE_CAP);
-    ((Reverse(words), prior, Reverse(input.name_hit)), sum, score)
+    let key = (
+        Reverse(words),
+        prior,
+        Reverse(def_words),
+        Reverse(input.name_hit),
+    );
+    (key, sum, score)
 }
 
 /// Rank files of the word view, best first.

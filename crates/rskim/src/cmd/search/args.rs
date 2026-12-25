@@ -747,9 +747,15 @@ The PATTERN is a literal. It gives one of two views.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.
   Several words in     The word view. The files that hold all the words come
-  one argument         first, ranked by file kind, then a file-name word, then count.
+  one argument         first, ranked by
+                       file kind, then a definition name with two or more of the words,
+                       then a file-name word, then count.
                        If fewer than 3 files hold all words, files with fewer words follow.
                        The name test ignores case and matches whole tokens.
+                       Each file shows its best such definition first. If no listed line
+                       shows the name, a pointer does: def PATH:FIRST-LAST: NAME
+                       Fields, enum variants, modules, C and C++ functions, Python variables
+                       and Go type aliases do not count.
                        The called-definitions block lists, by name, callable definitions
                        that listed source files call when the name holds a query word.
                        It uses only files already parsed and skips definitions in listed files.

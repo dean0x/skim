@@ -328,12 +328,12 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 
 {search_when}
 - One identifier: definition range, then calls with their function. Other roles: counts (`--all` lists them).
-- Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, file-name word, count.
+- Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, definition name, file name, count.
 - `-E 'regex'`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`: as in `rg`. Default: literal, case sensitive.
-- Roles use syntax, not types. With several definitions, calls that fit the one definition in their file show `(def N)`.
+- Roles use syntax, not types. With several definitions, calls that fit the one in their file show `(def N)`.
 - `skim FILE --symbol NAME`: raw source lines of one declaration.
 - Exit codes: 0 a line matched, 1 no match, 2 an error.
-- `-g '!NAME'` omits a file.
+- `-g '!NAME'` omits files.
 {graph_when}
 
 ### Heatmap — Git History Risk Analysis
@@ -905,7 +905,7 @@ mod tests {
         for (name, content) in all_renders() {
             let text = search_section(&content).join("\n");
             let missing: Vec<_> = [
-                "file kind, file-name word, count",
+                "file kind, definition name, file name, count",
                 "(def N)",
                 "Quoted words: all-word files first; no `-C`/`--all`/`--full`.",
             ]

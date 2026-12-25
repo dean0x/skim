@@ -1537,6 +1537,82 @@ fn each_definition_site_resolves_through_symbol_to_the_same_line_range() {
 // ============================================================================
 
 #[test]
+fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/a.rs",
+        "// fetch data\n// fetch data again\nfn fetch_data() {}\n",
+    );
+    repo.write("src/b.rs", "// fetch data\n".repeat(4));
+    repo.track_all();
+
+    let run = repo.search(&["fetch data"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(word_headers(&run.stdout), ["src/a.rs", "src/b.rs"]);
+    let lines: Vec<_> = run
+        .lines()
+        .into_iter()
+        .filter(|line| line.starts_with("src/a.rs:"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{}", run.stdout);
+    assert!(lines[0].starts_with("src/a.rs:3: ") && lines[0].ends_with("fn fetch_data() {}"));
+    assert_eq!(lines[1], "src/a.rs:1: [top] // fetch data");
+    let value = json_of(&repo.search(&["fetch data", "--json"]));
+    let file = &value["files"][0];
+    assert_eq!(
+        file["definition"],
+        serde_json::json!({"name":"fetch_data", "line":3, "first_line":3, "end_line":3})
+    );
+    assert_eq!(file["occurrences"][0]["line"], 3);
+    assert_eq!(file["occurrences"][1]["line"], 1);
+}
+
+#[test]
+fn a_word_query_points_to_a_declaration_without_a_matching_name_line() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/a.rs",
+        "// fetch data\nstruct FetchData {\n    field: u8,\n}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["fetch data"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("src/a.rs  fetch=1 data=1\ndef src/a.rs:2-4: FetchData\nsrc/a.rs:1: [top] // fetch data\n"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("total: 1 line in 1 file holds a word;"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_word_query_points_to_a_declaration_if_its_name_is_clipped() {
+    let repo = SearchRepo::new();
+    // The spell-alike comment fits. The name of the declaration does not.
+    repo.write(
+        "src/a.rs",
+        format!("fn /* fetch_data */ {}fetch_data() {{}}\n", " ".repeat(320)),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["fetch data"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("\ndef src/a.rs:1-1: fetch_data\nsrc/a.rs:1: "),
+        "{}",
+        run.stdout
+    );
+    let value = json_of(&repo.search(&["fetch data", "--json"]));
+    let file = &value["files"][0];
+    assert_eq!(file["line_count"], 1);
+    assert_eq!(file["occurrences_elided"], 0);
+    let occurrence = &file["occurrences"].as_array().unwrap()[0];
+    assert!(occurrence["text_truncated_bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
 fn a_word_query_lists_the_files_that_hold_all_the_words_by_prior_then_count() {
     let repo = SearchRepo::new();
     repo.write("src/a.rs", "// alpha beta gamma\n");

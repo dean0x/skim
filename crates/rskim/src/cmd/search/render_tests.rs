@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::cmd::search::rank::FilePrior;
-use crate::cmd::search::roles::{Holder, RoleCounts};
+use crate::cmd::search::roles::{BestDeclaration, Holder, RoleCounts};
 use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, ParseStats};
 use crate::cmd::search::universe::LeftOutCounts;
 
@@ -64,6 +64,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
         call_shape_counts: Default::default(),
         links: Default::default(),
+        best_declaration: None,
         defs,
         def_declarations: 0,
         def_body: None,
@@ -1553,6 +1554,76 @@ fn best(line: u32, role: Role, holder: Option<&str>, text: &str, distinct: u32) 
 }
 
 #[test]
+fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
+    let mut file = word_file(
+        "src/a.rs",
+        FilePrior::Source,
+        &[3, 2],
+        3,
+        vec![best(1, Role::Comment, None, "// fetch data", 2)],
+    );
+    file.best_declaration = Some(BestDeclaration {
+        site: WordDeclaration {
+            name: "FetchData".to_owned(),
+            line: 5,
+            first_line: 4,
+            end_line: 7,
+        },
+        def_words: 2,
+        name_column: 7,
+    });
+    let scan = scan_of(vec![file]);
+    let query = words(&["fetch", "data"]);
+
+    let output = text(&query, &scan);
+    assert!(
+        output.contains("\ndef src/a.rs:4-7: FetchData\nsrc/a.rs:1: [top] // fetch data\n"),
+        "{output}"
+    );
+    assert!(
+        output.contains("note: 1 line in 1 file is counted, not listed"),
+        "{output}"
+    );
+    let value = json_of(&query, &scan, Layout::default());
+    assert_eq!(value["total_lines"], 3);
+    let file = &value["files"][0];
+    assert_eq!(
+        file["definition"],
+        json!({"name":"FetchData", "line":5, "first_line":4, "end_line":7})
+    );
+    assert_eq!(file["line_count"], 3);
+    assert_eq!(file["occurrences"].as_array().unwrap().len(), 1);
+    assert_eq!(file["occurrences_elided"], 2);
+    assert_eq!(
+        value["notices"],
+        json!(["1 line in 1 file is counted, not listed"])
+    );
+}
+
+#[test]
+fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
+    let reference = best(2, Role::Ref, None, "return FetchData; // fetch data", 2);
+    for records in [vec![], vec![reference]] {
+        let mut file = word_file("a.rs", FilePrior::Source, &[1, 1], 1, records);
+        file.best_declaration = Some(BestDeclaration {
+            site: WordDeclaration {
+                name: "FetchData".to_owned(),
+                line: 1,
+                first_line: 1,
+                end_line: 2,
+            },
+            def_words: 2,
+            name_column: 7,
+        });
+        let scan = scan_of(vec![file]);
+
+        let output = text(&words(&["fetch", "data"]), &scan);
+
+        assert!(output.contains("\ndef a.rs:1-2: FetchData\n"), "{output}");
+    }
+}
+
+#[test]
 fn the_word_view_lists_the_best_lines_of_each_file_that_holds_all_words() {
     let scan = scan_of(vec![
         word_file(
@@ -2347,6 +2418,73 @@ fn a_json_limit_keeps_the_first_files_and_sets_has_more() {
     assert_eq!(last["files"][0]["path"], all_paths[2]);
     assert_eq!(last["files"][0]["rank"], 3);
     assert_eq!(last["has_more"], false);
+}
+
+#[test]
+fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
+    use crate::cmd::search::{args, build_query, scan, universe};
+
+    let dir = tempfile::tempdir().unwrap();
+    for (path, source) in [
+        ("a.rs", "// fetch data\n// fetch data\n"),
+        ("z_fetch.rs", "fn fetch_data() {}\n"),
+        ("partial.rs", "// data\n"),
+    ] {
+        std::fs::write(dir.path().join(path), source).unwrap();
+    }
+    let args::SearchAction::Query(flags) = args::parse_flags(&["fetch data".to_owned()]).unwrap()
+    else {
+        panic!("expected query flags");
+    };
+    let (query, info) = build_query(&flags).unwrap();
+    let config = scan::ScanConfig {
+        root: dir.path(),
+        query: &query,
+        limits: Limits {
+            parse_files: 1,
+            ..Limits::default()
+        },
+        context: 0,
+        def_text: false,
+    };
+    let render_page = |limit, offset| {
+        let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
+            .unwrap()
+            .label();
+        json_of(
+            &info,
+            &scan,
+            Layout {
+                limit,
+                offset,
+                limits: config.limits,
+                ..Layout::default()
+            },
+        )
+    };
+
+    let full = render_page(None, 0);
+    let files = full["files"].as_array().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["z_fetch.rs", "a.rs", "partial.rs"]
+    );
+    assert_eq!(full["parse"]["budget_hit"], true);
+    assert_eq!(files[0]["definition"]["name"], "fetch_data");
+    assert_eq!(files[0]["score"], 56_501.4);
+    assert_eq!(files[1]["labelled"], false);
+    assert_eq!(files[2]["labelled"], false);
+    for (offset, file) in files.iter().enumerate() {
+        let page = render_page(Some(1), offset);
+        assert_eq!(
+            page["files"].as_array().unwrap(),
+            std::slice::from_ref(file)
+        );
+        assert_eq!(page["has_more"], offset + 1 < files.len());
+    }
 }
 
 #[test]

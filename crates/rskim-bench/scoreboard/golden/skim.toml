@@ -221,7 +221,9 @@ origin = "generated"
 id = "skim-C01"
 query = "build lock"
 relevant = '(?i)build[_\s-]*lock'
+def = { name = "acquire", path = "crates/rskim/src/cmd/search/build_lock.rs", line = 43, first_line = 43, end_line = 50 }
 
+# not graded: two definitions fit. `check_temporal_staleness` has the exact words but is compiled only for tests; `temporal_db_is_stale` does the check in production.
 [[concept]]
 id = "skim-C02"
 query = "temporal staleness check"
@@ -231,17 +233,21 @@ relevant = '(?i)temporal[\w\s-]{0,30}stale|stale[\w\s-]{0,30}temporal'
 id = "skim-C03"
 query = "elision marker"
 relevant = '(?i)elision[_\s-]*marker'
+def = { name = "elision_marker", path = "crates/rskim/src/output/mod.rs", line = 570, first_line = 570, end_line = 578 }
 
+# not graded: the marker has a writer and a reader that are equally right (`set_force_raw`, `read_force_raw`), and no definition has the full name.
 [[concept]]
 id = "skim-C04"
 query = "force raw marker"
 relevant = '(?i)force[_\s-]*raw'
 
+# not graded: separate redactors exist for env values, git URLs and proxy headers; none is the main one.
 [[concept]]
 id = "skim-C05"
 query = "credential redaction"
 relevant = '(?i)redact'
 
+# not graded: three separate places fit: two detectors (heatmap and search) and one function that makes a shallow clone.
 [[concept]]
 id = "skim-C06"
 query = "shallow clone"
@@ -251,6 +257,7 @@ relevant = '(?i)shallow[_\s-]*(clone|repo|checkout|history)|is_shallow|unshallow
 id = "skim-C07"
 query = "token budget cascade"
 relevant = '(?i)(token|budget)[\w\s-]{0,40}cascade|cascade[\w\s-]{0,40}(token|budget)'
+def = { name = "cascade_for_token_budget", path = "crates/rskim/src/cascade.rs", line = 179, first_line = 179, end_line = 284 }
 
 # --- lexical edge cases ---------------------------------------------------------------
 
@@ -603,6 +610,7 @@ chains = [
 # Plain-word queries with the files that hold the answer (meaning-1 and meaning-2
 # of the same query set, each file checked at b8a0a79). The relevance regex was
 # written from the source before any skim run.
+# not graded: the rule and the fallback are in different definitions: `decide` makes the decision, `apply` (guardrail) serves the raw text, `savings_decision` is the entry for command handlers.
 [[concept]]
 id = "skim-C08"
 query = "compressed output raw fallback"
@@ -622,6 +630,49 @@ first = [
     "crates/rskim/src/analytics/schema.rs",
     "crates/rskim/src/analytics/mod.rs",
 ]
+def = { name = "run_migrations", path = "crates/rskim/src/analytics/schema.rs", line = 6, first_line = 6, end_line = 53 }
+
+# Computes the edit distance of two strings.
+[[concept]]
+id = "skim-C21"
+query = "string edit distance"
+relevant = '(?i)levenshtein|edit[_\s-]*distance'
+def = { name = "levenshtein", path = "crates/rskim/src/cmd/learn.rs", line = 442, first_line = 442, end_line = 481 }
+
+# Gives a lower weight to an older commit.
+[[concept]]
+id = "skim-C22"
+query = "commit age weight"
+relevant = '(?i)decay_weight|half_life|recency_component'
+def = { name = "decay_weight", path = "crates/rskim-search/src/temporal/scoring.rs", line = 64, first_line = 64, end_line = 77 }
+
+# Waits for the signal that stops the proxy server.
+[[concept]]
+id = "skim-C23"
+query = "graceful shutdown signal"
+relevant = '(?i)shutdown_signal|graceful.{0,3}(shutdown|drain)|sigterm'
+def = { name = "wait_for_shutdown_signal", path = "crates/rskim-proxy/src/server.rs", line = 864, first_line = 864, end_line = 889 }
+
+# Returns the list of agent kinds. The enum only declares the variants.
+[[concept]]
+id = "skim-C24"
+query = "supported agents list"
+relevant = '(?i)all_supported|supported agents'
+def = { name = "all_supported", path = "crates/rskim/src/cmd/session/types.rs", line = 79, first_line = 79, end_line = 88 }
+
+# Converts saved tokens to an amount of money.
+[[concept]]
+id = "skim-C25"
+query = "estimated cost savings"
+relevant = '(?i)estimated?_savings|cost[_\s-]*savings'
+def = { name = "estimate_savings", path = "crates/rskim/src/analytics/mod.rs", line = 254, first_line = 254, end_line = 256 }
+
+# not graded: each parser has its own limit constant (JSON, YAML, TOML, syntax tree, LLM body, contract, compress engine), and none is the main one.
+[[concept]]
+id = "skim-C26"
+query = "nesting depth limit"
+relevant = '(?i)MAX_\w*DEPTH|nesting depth'
+first = ["crates/rskim-core/src/transform/json.rs", "crates/rskim-core/src/transform/yaml.rs", "crates/rskim-core/src/transform/toml.rs", "crates/rskim-core/src/transform/minimal.rs", "crates/rskim-llm/src/lib.rs", "crates/rskim-contract/src/request.rs", "crates/rskim-compress/src/engines/json.rs"]
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------
 # No answer is frozen here. Each entry names a query, its flags and what is compared with

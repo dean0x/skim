@@ -49,9 +49,9 @@ use super::rank::{
     FilePrior, WORD_VIEW_BEST_LINES, WordInput, file_name_hit, file_prior, rank_words,
 };
 use super::roles::{
-    CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts, SingleDef,
-    Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword, is_partial,
-    scope_holds,
+    BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
+    SingleDef, Unlabelled, WordDeclaration, declaration_keywords, has_declaration_keyword,
+    is_partial, scope_holds,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
@@ -307,6 +307,8 @@ pub(super) struct FileScan {
     /// Call lines per shape mask, including lines outside the stored quota.
     pub(super) call_shape_counts: [u32; CallShapeMask::COUNT],
     pub(super) links: NameLinks,
+    /// Word-view declaration from the verified phase-B parse, if it scores at least two.
+    pub(super) best_declaration: Option<BestDeclaration>,
     /// Definition lines, up to [`Limits::max_def_sites_per_file`].
     pub(super) defs: Vec<Record>,
     /// Matching declarations in the verified parse, only counted for `--def`.
@@ -734,6 +736,8 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                     path: path(m),
                     prior: m.prior,
                     counts: &m.word_lines,
+                    // Parse order does not use evidence from phase B.
+                    def_words: 0,
                     name_hit: m.name_hit,
                 })
                 .collect();
@@ -882,6 +886,15 @@ impl Counted<'_> {
             let room = self.config.limits.max_def_sites.saturating_sub(defs_kept);
             if result.file.defs.len() > room {
                 caps.all_defs = true;
+                if room > 0
+                    && let Some(best) = &result.file.best_declaration
+                    && let Some(index) = result.file.defs[room..]
+                        .iter()
+                        .position(|r| r.line == best.site.line)
+                {
+                    // Keep the best exact match in the prefix, within the same cap.
+                    result.file.defs.swap(room - 1, room + index);
+                }
                 result.file.defs.truncate(room);
                 // Both features require one stored definition. The cut
                 // removes that definition after the per-file check.
@@ -944,6 +957,7 @@ fn file_scan(
         assigned_calls: 0,
         call_shape_counts: [0; CallShapeMask::COUNT],
         links: NameLinks::default(),
+        best_declaration: None,
         defs: Vec::new(),
         def_declarations: 0,
         def_body: None,
@@ -1013,6 +1027,19 @@ fn phase_b_file(
     };
 
     let mut file = file_scan(candidate, m, unlabelled, RoleCounts::default());
+    if let (QueryPlan::Words(_), Labelling::Labelled(labels)) = (&config.query.plan, &labelling) {
+        let scored =
+            labels.best_word_declaration(&config.query.words, config.limits.max_name_bytes);
+        file.best_declaration = scored.best;
+        file.links = name_links(
+            &text,
+            labels,
+            config.query,
+            file.prior,
+            config.limits,
+            scored.long_names,
+        );
+    }
     let select = match config.query.plan {
         QueryPlan::Pattern(_) => Select::First,
         QueryPlan::Words(_) => Select::BestWords,
@@ -1030,12 +1057,9 @@ fn phase_b_file(
             .declaration_count(|name| matcher.matches(name).any(|range| range == (0..name.len())));
         file.def_body = definition_body(&text, &file, config.limits);
     }
-    if let (QueryPlan::Words(_), Labelling::Labelled(labels)) = (&config.query.plan, &labelling) {
-        file.links = name_links(&text, labels, config.query, file.prior, config.limits);
-        caps.called_names = file.links.called_dropped > 0;
-        caps.file_word_defs = file.links.defs_dropped > 0;
-        caps.name_bytes = file.links.long_names > 0;
-    }
+    caps.called_names = file.links.called_dropped > 0;
+    caps.file_word_defs = file.links.defs_dropped > 0;
+    caps.name_bytes = file.links.long_names > 0;
     let text = (config.context > 0 && !file.records.is_empty()).then_some(text);
     Labelled {
         file,
@@ -1129,6 +1153,7 @@ fn name_links(
     query: &ScanQuery,
     prior: FilePrior,
     limits: Limits,
+    long_declarations: u64,
 ) -> NameLinks {
     let test = |name: &str| query.words.iter().any(|word| name_holds_word(name, word));
     let called = if prior == FilePrior::Source {
@@ -1150,12 +1175,15 @@ fn name_links(
             bytes: limits.max_name_bytes,
         },
     );
+    // The scorer already counts overlong callable declarations. Count each
+    // declaration once, separately from occurrences at call sites.
+    debug_assert!(long_declarations >= defs.long_names);
     NameLinks {
         called: called.kept,
         defs: defs.kept,
         called_dropped: called.dropped,
         defs_dropped: defs.dropped,
-        long_names: called.long_names + defs.long_names,
+        long_names: called.long_names + long_declarations,
     }
 }
 
@@ -1199,6 +1227,7 @@ fn collect_lines(
     let mut caps = CapsHit::default();
     let mut other_lines = 0usize;
     let mut scoped_defs = Vec::new();
+    let pinned_line = file.best_declaration.as_ref().map(|best| best.site.line);
     let target = match (&query.plan, query.identifier, labelling) {
         (QueryPlan::Pattern(matcher), true, Labelling::Labelled(labels)) => {
             labels.single_callable_def(|name| matcher.matches(name).any(|r| r == (0..name.len())))
@@ -1241,13 +1270,18 @@ fn collect_lines(
             *count += 1;
         }
         let is_def = hit.role == Role::Def;
+        let pinned = pinned_line == Some(number);
         other_lines += usize::from(!is_def);
         if is_def && file.defs.len() == quota.defs {
             caps.file_defs = true;
-            if hit.def_scoped {
-                continue;
-            }
-            let Some(index) = scoped_defs.pop() else {
+            let replacement = if pinned && quota.defs > 0 {
+                Some(scoped_defs.pop().unwrap_or(quota.defs - 1))
+            } else if !hit.def_scoped {
+                scoped_defs.pop()
+            } else {
+                None
+            };
+            let Some(index) = replacement else {
                 continue;
             };
             file.defs.remove(index);
@@ -1258,7 +1292,10 @@ fn collect_lines(
                 Select::BestWords => {
                     quota.records > 0
                         && (file.records.len() < quota.records
-                            || file.records.iter().any(|r| r.distinct_words < distinct))
+                            || file.records.iter().any(|r| {
+                                word_line_key(r.line, r.distinct_words, pinned_line)
+                                    < word_line_key(number, distinct, pinned_line)
+                            }))
                 }
             };
         if !room {
@@ -1278,12 +1315,12 @@ fn collect_lines(
             distinct_words: distinct,
         };
         if is_def {
-            if hit.def_scoped {
+            if hit.def_scoped && !pinned {
                 scoped_defs.push(file.defs.len());
             }
             file.defs.push(record);
         } else if select == Select::BestWords {
-            keep_best_words(&mut file.records, record, quota.records);
+            keep_best_words(&mut file.records, record, quota.records, pinned_line);
         } else {
             file.records.push(record);
         }
@@ -1370,15 +1407,23 @@ fn assigned_call_line(
     (mask.0 != 0).then_some(mask)
 }
 
-/// Keep `record` among the best `quota` records of the word view: most distinct
-/// words first, earliest line on a tie. A full list drops its worst record: the
-/// fewest words, then the latest line.
-fn keep_best_words(records: &mut Vec<Record>, record: Record, quota: usize) {
+/// Prefer the declaration line, then most distinct words, then earliest line.
+fn word_line_key(
+    line: u32,
+    words: u32,
+    pinned: Option<u32>,
+) -> (bool, u32, std::cmp::Reverse<u32>) {
+    (pinned == Some(line), words, std::cmp::Reverse(line))
+}
+
+/// Keep `record` within the quota. The room check admits only a record that
+/// can replace the worst one if the list is full.
+fn keep_best_words(records: &mut Vec<Record>, record: Record, quota: usize, pinned: Option<u32>) {
     if records.len() >= quota {
         let worst = records
             .iter()
             .enumerate()
-            .min_by_key(|(_, r)| (r.distinct_words, std::cmp::Reverse(r.line)))
+            .min_by_key(|(_, r)| word_line_key(r.line, r.distinct_words, pinned))
             .map(|(i, _)| i);
         if let Some(i) = worst {
             records.remove(i);

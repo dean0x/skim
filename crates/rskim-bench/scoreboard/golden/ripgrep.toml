@@ -170,6 +170,7 @@ origin = "generated"
 
 # --- concepts (relevance declared up front) -------------------------------------------
 
+# not graded: three types have the exact name `BinaryDetection`: the public wrapper, the inner enum with the variants, and the pair that the command line uses.
 [[concept]]
 id = "ripgrep-C01"
 query = "binary detection"
@@ -179,7 +180,9 @@ relevant = '(?i)binary[_\s-]*detection'
 id = "ripgrep-C02"
 query = "line terminator"
 relevant = '(?i)line[_\s-]*terminator'
+def = { name = "LineTerminator", path = "crates/matcher/src/lib.rs", line = 195, first_line = 195, end_line = 195 }
 
+# not graded: the strategy type, the function that opens the map and the searcher option are equally right.
 [[concept]]
 id = "ripgrep-C03"
 query = "memory map"
@@ -189,17 +192,21 @@ relevant = '(?i)mmap|memory[_\s-]*map'
 id = "ripgrep-C04"
 query = "hyperlink format"
 relevant = '(?i)hyperlink[_\s-]*format'
+def = { name = "HyperlinkFormat", path = "crates/printer/src/hyperlink/mod.rs", line = 71, first_line = 71, end_line = 74 }
 
+# not graded: the search strategy, the searcher option and the choice between strategies are equally right.
 [[concept]]
 id = "ripgrep-C05"
 query = "multiline search"
 relevant = '(?i)multi[_\s-]*line'
 
+# not graded: the concept is split into before and after, and into option, search and output types; none is the main one.
 [[concept]]
 id = "ripgrep-C06"
 query = "context lines"
 relevant = '(?i)(before|after)[_\s-]*context|context[_\s-]*lines?'
 
+# not graded: the matcher of a directory tree, the matcher of one ignore file and the match functions are equally right.
 [[concept]]
 id = "ripgrep-C07"
 query = "ignore rules"
@@ -471,12 +478,56 @@ id = "ripgrep-C08"
 query = "decompression reader"
 relevant = '(?i)decompress'
 first = ["crates/cli/src/decompress.rs"]
+def = { name = "DecompressionReader", path = "crates/cli/src/decompress.rs", line = 332, first_line = 332, end_line = 334 }
 
 [[concept]]
 id = "ripgrep-C09"
 query = "color specification"
 relevant = '(?i)color[_\s-]*specs?'
 first = ["crates/printer/src/color.rs"]
+def = { name = "UserColorSpec", path = "crates/printer/src/color.rs", line = 152, first_line = 152, end_line = 155 }
+
+# Parses a size such as 10M into bytes. The flag helpers only call it.
+[[concept]]
+id = "ripgrep-C21"
+query = "file size suffix"
+relevant = '(?i)human.?readable.?(size|u64|usize)|size suffix|ParseSizeError|max-filesize'
+def = { name = "parse_human_readable_size", path = "crates/cli/src/human.rs", line = 79, first_line = 79, end_line = 100 }
+
+# Compares a followed link with each parent directory.
+[[concept]]
+id = "ripgrep-C22"
+query = "detect symlink loop"
+relevant = '(?i)symlink[_\s-]*loop|Error::Loop|file system loop'
+def = { name = "check_symlink_loop", path = "crates/ignore/src/walk.rs", line = 1892, first_line = 1892, end_line = 1913 }
+
+# The per-thread work container of the parallel walk.
+[[concept]]
+id = "ripgrep-C23"
+query = "work stealing queue"
+relevant = '(?i)work[_\s-]*steal|stealer|crossbeam.deque'
+def = { name = "Stack", path = "crates/ignore/src/walk.rs", line = 1518, first_line = 1518, end_line = 1525 }
+
+# Writes the text that replaces a line above the column limit.
+[[concept]]
+id = "ripgrep-C24"
+query = "omitted long line"
+relevant = '(?i)omitted (long|end)|exceeded_line|max[_-]columns[_-]preview'
+def = { name = "write_exceeded_line", path = "crates/printer/src/standard.rs", line = 1290, first_line = 1290, end_line = 1352 }
+
+# The initial size of the line buffer of the searcher.
+[[concept]]
+id = "ripgrep-C25"
+query = "default buffer size"
+relevant = '(?i)buffer_capacity|default buffer (size|capacity)'
+def = { name = "DEFAULT_BUFFER_CAPACITY", path = "crates/searcher/src/line_buffer.rs", line = 6, first_line = 6, end_line = 6 }
+
+# Finds the path of the global gitignore file from the git config.
+[[concept]]
+id = "ripgrep-C26"
+query = "global gitignore path"
+relevant = '(?i)excludes_?(path|file)|global gitignore'
+def = { name = "gitconfig_excludes_path", path = "crates/ignore/src/gitignore.rs", line = 570, first_line = 570, end_line = 584 }
 
 # --- stakes: a plain-text search judged against the regex oracle ------------------------
 # No answer is frozen here. Each entry names a query, its flags and what is compared with
