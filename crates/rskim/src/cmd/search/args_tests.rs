@@ -185,7 +185,7 @@ fn the_help_text_states_the_token_limit_and_its_effect_on_definitions() {
     for line in [
         "For a list of words, --def needs --tokens N.",
         "--def --tokens N prints the whole source of the best definitions.",
-        "It never cuts a definition. It names the ones it leaves out.",
+        "It never cuts a body. It counts the bodies it leaves out.",
         "Set a limit of N cl100k tokens (1 to 10000000).",
         "This is an estimate. Other tokenizers count differently.",
         "Cannot be used with -l, -c, -C, --full, --offset or --json.",
