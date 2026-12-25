@@ -22,7 +22,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::thread;
 
 use rayon::prelude::*;
 use rskim_core::Language;
@@ -35,6 +34,7 @@ use crate::analytics::{
     AnalyticsStore, LedgerTotals, ReadOnlySqlite, SnapshotRead, analytics_db_path,
     is_safe_session_id, open_report_db, read_snapshot,
 };
+use crate::cmd::search::scan::pool_threads;
 use crate::cmd::session::scan::{
     self, DISCOVER_MAX_SESSION_BYTES, ScanFile, SessionList, SessionSource,
 };
@@ -62,7 +62,6 @@ pub(super) const MAX_SESSION_FILES_PER_RUN: usize = 10_000;
 /// One run on 2,169,627,997 bytes in 130 files took 99.23 s with 256,458,752
 /// bytes peak RSS. That is above the 60 s design limit, so the default is 1 GiB.
 pub(super) const DISCOVER_MAX_RUN_BYTES: u64 = 1024 * 1024 * 1024;
-pub(super) const DISCOVER_MAX_THREADS: usize = 8;
 const MAX_CLAUDE_WAVE_BYTES: u64 = 96 * 1024 * 1024;
 pub(super) const MAX_PAIRS_PER_RUN: usize = 2_000_000;
 pub(super) const MAX_LABELS_PER_RUN: usize = 4_096;
@@ -275,8 +274,7 @@ pub(super) fn analyze(
         );
         run.report.counts.files_skipped += skipped;
         run.report.counts.files_left_out += left_out;
-        let available = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let pool = thread_pool(available).ok();
+        let pool = thread_pool(pool_threads()).ok();
         run_units(
             units,
             &readers,
@@ -306,10 +304,8 @@ pub(super) fn guard_pass<T>(pass: impl FnOnce() -> T) -> Result<T, PassPanicked>
     report.map_err(|_| PassPanicked)
 }
 
-fn thread_pool(available: usize) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(available.clamp(1, DISCOVER_MAX_THREADS))
-        .build()
+fn thread_pool(threads: usize) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
+    rayon::ThreadPoolBuilder::new().num_threads(threads).build()
 }
 
 type ParseText = fn(&str, &str) -> anyhow::Result<Vec<ToolInvocation>>;
@@ -1570,18 +1566,6 @@ mod tests {
             );
         }
         assert_eq!(memo.len(), 4096);
-    }
-
-    #[test]
-    fn pool_threads_are_at_most_eight() {
-        for (available, expected) in [(0, 1), (3, 3), (32, 8)] {
-            assert_eq!(
-                thread_pool(available)
-                    .unwrap()
-                    .install(rayon::current_num_threads),
-                expected
-            );
-        }
     }
 
     fn record(family: ScanFamily, id: Option<u64>, raw: u32, flags: u8) -> PairRecord {

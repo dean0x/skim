@@ -989,11 +989,20 @@ fn a_thread_limit_of_the_user_bounds_the_pool_and_keeps_the_answer() {
     };
 
     let available = std::thread::available_parallelism().map_or(1, usize::from);
-    for (limit, most) in [(None, 2), (Some("1"), 1), (Some("4"), 4), (Some("64"), 8)] {
+    // Without a limit, the load of the test machine selects 4 or 2 threads.
+    for (limit, allowed) in [
+        (None, &[4, 2][..]),
+        (Some("1"), &[1][..]),
+        (Some("2"), &[2][..]),
+        (Some("4"), &[4][..]),
+        (Some("64"), &[8][..]),
+    ] {
         let debug = run(limit, true, &["red_fox"]);
-        let threads = format!("(pool threads: {})", available.min(most));
         assert!(
-            debug.stderr.contains(&threads),
+            allowed.iter().any(|&most| {
+                let threads = format!("(pool threads: {})", available.min(most));
+                debug.stderr.contains(&threads)
+            }),
             "{limit:?}: {}",
             debug.stderr
         );
@@ -1009,7 +1018,7 @@ fn a_thread_limit_of_the_user_bounds_the_pool_and_keeps_the_answer() {
     ] {
         let plain = run(None, false, args);
         assert_eq!(plain.code, 0, "{args:?}: {}", plain.stderr);
-        for limit in ["1", "4"] {
+        for limit in ["1", "2", "4"] {
             let limited = run(Some(limit), false, args);
             assert_eq!(limited.stdout, plain.stdout, "{args:?}, limit {limit}");
             assert_eq!(limited.stderr, plain.stderr, "{args:?}, limit {limit}");
