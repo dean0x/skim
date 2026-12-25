@@ -9,7 +9,7 @@
 
 The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent the function signatures in **24,280 tokens**. That is **29 times smaller**.
 
-And the answers stay right. In our agent trials, agents with Skim gave **39 of 42 right answers**. No tool scored higher, and Skim used **44% fewer tokens than ripgrep**.
+And the answers stay right. In our agent trials, agents with Skim gave **39 of 42 right answers**. No tool scored higher.
 
 Skim reads code the way a senior engineer does: the structure first, then the one function that matters. It also gives your agent code search, call graphs, git risk analysis and command output without the noise.
 
@@ -21,15 +21,15 @@ The package is `rskim`, the command is `skim`. For Claude Code, Codex, Cursor, G
 
 ## Top accuracy. The fewest tokens.
 
-| Your agent searches with | Right answers | Tokens per run (average) |
-|---|---|---|
-| **Skim** | **39 of 42** | **3,030** |
-| ripgrep | 39 of 42 | 5,420 |
-| ast-grep | 34 of 42 | 10,667 |
-| Serena | 33 of 42 | 5,522 |
-| Semble | 14 of 42 | 19,915 |
+| Your agent searches with | Right answers | Tokens per run (average) | Tokens per run (median) |
+|---|---|---|---|
+| **Skim** | **39 of 42** | **3,030** | **2,997** |
+| ripgrep | 39 of 42 | 5,420 | 3,257 |
+| ast-grep | 34 of 42 | 10,667 | 8,447 |
+| Serena | 33 of 42 | 5,522 | 5,113 |
+| Semble | 14 of 42 | 19,915 | 19,033 |
 
-ast-grep, Serena and Semble cost you twice: more tokens, and fewer right answers. ast-grep took 2 times the tokens of plain ripgrep. Semble took 3.7 times.
+ast-grep, Serena and Semble cost you twice: more tokens, and fewer right answers. On average, ast-grep took 2 times the tokens of plain ripgrep. Semble took 3.7 times.
 
 Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs each, every answer scored against a fixed answer key. [Method and versions](https://github.com/dean0x/skim/blob/main/docs/performance.md)
 
