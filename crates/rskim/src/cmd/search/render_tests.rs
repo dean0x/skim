@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::cmd::search::rank::FilePrior;
-use crate::cmd::search::roles::{Holder, RoleCounts};
+use crate::cmd::search::roles::{BestDeclaration, Holder, RoleCounts};
 use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, ParseStats};
 use crate::cmd::search::universe::LeftOutCounts;
 
@@ -1551,6 +1551,53 @@ fn best(line: u32, role: Role, holder: Option<&str>, text: &str, distinct: u32) 
         distinct_words: distinct,
         ..record(line, role, holder, text)
     }
+}
+
+#[test]
+fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
+    let mut file = word_file(
+        "src/a.rs",
+        FilePrior::Source,
+        &[3, 2],
+        3,
+        vec![best(1, Role::Comment, None, "// fetch data", 2)],
+    );
+    file.best_declaration = Some(BestDeclaration {
+        site: WordDeclaration {
+            name: "FetchData".to_owned(),
+            line: 5,
+            first_line: 4,
+            end_line: 7,
+        },
+        def_words: 2,
+        name_column: 7,
+    });
+    let scan = scan_of(vec![file]);
+    let query = words(&["fetch", "data"]);
+
+    let output = text(&query, &scan);
+    assert!(
+        output.contains("\ndef src/a.rs:4-7: FetchData\nsrc/a.rs:1: [top] // fetch data\n"),
+        "{output}"
+    );
+    assert!(
+        output.contains("note: 1 line in 1 file is counted, not listed"),
+        "{output}"
+    );
+    let value = json_of(&query, &scan, Layout::default());
+    assert_eq!(value["total_lines"], 3);
+    let file = &value["files"][0];
+    assert_eq!(
+        file["definition"],
+        json!({"name":"FetchData", "line":5, "first_line":4, "end_line":7})
+    );
+    assert_eq!(file["line_count"], 3);
+    assert_eq!(file["occurrences"].as_array().unwrap().len(), 1);
+    assert_eq!(file["occurrences_elided"], 2);
+    assert_eq!(
+        value["notices"],
+        json!(["1 line in 1 file is counted, not listed"])
+    );
 }
 
 #[test]
