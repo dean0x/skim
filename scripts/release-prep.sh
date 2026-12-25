@@ -14,8 +14,8 @@
 #   3. Checks that every version-bearing line holds the current version
 #      (before the long pre-flight run, and before any edit)
 #   4. Runs pre-flight checks (fmt, clippy, tests)
-#   5. Bumps the package version of every published crate, every versioned
-#      internal dependency, and the README status line
+#   5. Bumps the package version of every published crate and every versioned
+#      internal dependency
 #   6. Checks that no old version string is left, then runs cargo check to
 #      update Cargo.lock
 #   7. Prints summary with manual steps remaining
@@ -49,8 +49,6 @@ PUBLISHED_MANIFESTS=(
 # A versioned internal dependency, in the one form the bump edits:
 #   rskim-<name> = { version = "X.Y.Z", path = "..." ... }
 INTERNAL_DEP_RE='^rskim-[a-z-]+ = \{ *version = "'
-
-README_STATUS_RE='\*\*Current\*\*: v[0-9][0-9A-Za-z.-]* — Stable'
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 1: Validate input
@@ -161,14 +159,6 @@ if [ -n "$BAD_PINS" ]; then
 fi
 echo -e "${GREEN}✓${RESET} internal dependency pins at $OLD_VERSION"
 
-README="README.md"
-README_HITS=$(grep -c "$README_STATUS_RE" "$README" || true)
-if [ "$README_HITS" != "1" ]; then
-  echo -e "${RED}✗${RESET} README.md — expected 1 '**Current**: vX.Y.Z — Stable' line, found $README_HITS"
-  exit 1
-fi
-echo -e "${GREEN}✓${RESET} README.md status line found"
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 4: Pre-flight checks
 # ─────────────────────────────────────────────────────────────────────────────
@@ -221,9 +211,6 @@ for manifest in "${TRACKED_MANIFESTS[@]}"; do
   fi
 done
 
-sed -i '' "s/${README_STATUS_RE}/**Current**: v${NEW_VERSION} — Stable/" "$README"
-echo -e "${GREEN}✓${RESET} README.md — status line"
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 6: Post-bump check and Cargo.lock update
 # ─────────────────────────────────────────────────────────────────────────────
@@ -246,11 +233,7 @@ for manifest in "${PUBLISHED_MANIFESTS[@]}"; do
     exit 1
   fi
 done
-if [ "$(grep -c "\*\*Current\*\*: v${NEW_RE} — Stable" "$README" || true)" != "1" ]; then
-  echo -e "${RED}✗${RESET} README.md — status line is not v$NEW_VERSION after the bump"
-  exit 1
-fi
-echo -e "${GREEN}✓${RESET} ${#PUBLISHED_MANIFESTS[@]} published crates and README.md at $NEW_VERSION"
+echo -e "${GREEN}✓${RESET} ${#PUBLISHED_MANIFESTS[@]} published crates at $NEW_VERSION"
 
 echo ""
 echo "── Updating Cargo.lock ──"
@@ -274,7 +257,6 @@ for manifest in "${PUBLISHED_MANIFESTS[@]}"; do
   echo "  • $manifest — package version + internal dependency versions"
 done
 echo "  • Cargo.lock — propagated by cargo check"
-echo "  • README.md — status line"
 echo ""
 echo -e "${YELLOW}Manual steps remaining:${RESET}"
 echo "  1. Write CHANGELOG.md entry for [${NEW_VERSION}]"

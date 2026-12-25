@@ -1232,7 +1232,7 @@ fn failed_gated_push_to_a_closed_port_never_relays_user_info() {
 //   exit=1                                    (0 B on stdout)
 //
 // against `c2b4378`, which served a 2 500 B JSON envelope at exit 0 with the
-// class-1 marker on stderr.  `README.md`'s "All subcommands support `--json`
+// class-1 marker on stderr.  `docs/commands.md`'s "All subcommands support `--json`
 // for machine-readable output" was false for every
 // (contract flag × compressed subcommand) pair.
 //
@@ -1246,7 +1246,7 @@ fn failed_gated_push_to_a_closed_port_never_relays_user_info() {
 /// `status`/`log` are the two the gate *introduced* the defect on (`c2b4378`
 /// served JSON for both); `diff` is the one it inherited, because
 /// `diff/mod.rs`'s own pre-hoist gate had the identical bug.  All three are
-/// listed because `README.md:98` states the contract for all of them.
+/// listed because `docs/commands.md` states the contract for all of them.
 /// The second element is a top-level key the subcommand's envelope must carry.
 /// Asserting a *named* key rather than "parses as JSON" is what keeps this
 /// non-vacuous: `status`/`log` are keyed `operation`, `git diff`'s modelled

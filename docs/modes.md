@@ -15,13 +15,13 @@ Skim offers six transformation modes, each with different levels of aggressivene
 
 † **Measured (2026-12-23).** The files are 2,468 tracked code files in five projects, mostly TypeScript and Rust. The values are the saving over all tokens (cl100k), with the notice line included: 2.0% for pseudo and 1.7% for minimal. The median file saves 0%. For 60% of the files the pseudo view is not smaller, so skim shows the raw file. The saving depends on the language and on the comments between functions. No CI gate defends these values. A file whose only comments are its module header saves 0% in minimal mode; `tests/fixtures/sql/simple.sql` is such a file.
 
-‡ **Measured basis: 60.3%.** Structure mode is measured at 60.3% on a production TypeScript codebase (README's reduction tables). The range on the row above is stated wide enough to contain it. No CI gate defends the range either way: the only reduction ratio any test asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
+‡ **Measured basis: 60.3%.** Structure mode is measured at 60.3% on a production TypeScript codebase ([Performance](performance.md#production-typescript-codebase)). The range on the row above is stated wide enough to contain it. No CI gate defends the range either way: the only reduction ratio any test asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
 
 ## Structure Mode (Default)
 
 ### Overview
 
-**Token reduction: 60-80%** — the only measured figure is 60.3%, on the production TypeScript codebase in README's reduction tables, and the range is stated wide enough to contain it. No CI gate defends the range: the only reduction ratio any test asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
+**Token reduction: 60-80%** — the only measured figure is 60.3%, on the [production TypeScript codebase](performance.md#production-typescript-codebase), and the range is stated wide enough to contain it. No CI gate defends the range: the only reduction ratio any test asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
 
 Default reads start with structure. An explicit `--mode structure` keeps that mode without the default character bound.
 
@@ -482,8 +482,8 @@ Need structure + signatures? → Use Structure mode (default)
 
 | Language   | Status | Extensions         | Notes                    |
 |------------|--------|--------------------|--------------------------|
-| TypeScript | ✅     | `.ts`, `.tsx`      | Excellent grammar        |
-| JavaScript | ✅     | `.js`, `.jsx`      | Full ES2024 support      |
+| TypeScript | ✅     | `.ts`, `.tsx`, `.mts`, `.cts` | Excellent grammar |
+| JavaScript | ✅     | `.js`, `.jsx`, `.cjs`, `.mjs` | Full ES2024 support |
 | Python     | ✅     | `.py`, `.pyi`      | Complete coverage        |
 | Rust       | ✅     | `.rs`              | Up-to-date grammar       |
 | Go         | ✅     | `.go`              | Stable                   |
@@ -575,6 +575,6 @@ skim src/ --mode types --no-header
 All modes benefit from caching equally. The cache key includes the mode, so changing modes will cache separately.
 
 ```bash
-skim file.ts --mode structure  # Cached
-skim file.ts --mode signatures # Different cache entry
+skim file.ts --mode structure
+skim file.ts --mode signatures
 ```

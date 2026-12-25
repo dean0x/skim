@@ -10,7 +10,7 @@ authors = ["Skim Contributors"]
 license = "MIT"
 description = "The most intelligent context optimization engine for coding agents. Code-aware AST parsing, command rewriting, output compression."
 repository = "https://github.com/dean0x/skim"
-readme = "README.md"
+readme = "../../README.md"
 
 [[bin]]
 name = "skim"

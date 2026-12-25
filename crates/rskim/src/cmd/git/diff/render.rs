@@ -1414,7 +1414,7 @@ fn render_node_with_hunks(
 /// invocation of a view ADR-003 already records at 2-5x raw on large diffs,
 /// and the same budget is why [`write_hunk_boundary`] withholds its `@@` line
 /// on single-hunk files.  The reader-facing legend belongs in the docs —
-/// `README.md`'s `skim git diff` bullet and the file-wrapper-fidelity
+/// the `skim git diff` bullet of `docs/commands.md` and the file-wrapper-fidelity
 /// knowledge file — not in the output.
 ///
 /// Out-of-range line numbers are ignored rather than panicking: node spans come
@@ -1585,7 +1585,7 @@ fn record_patch_emission(
 /// (it needs 76 B against a measured margin of 68 B or less — `TWO_COLUMN_BYTES`
 /// in `tests/cli_git_diff_budget.rs`, ADR-003), so the convention is documented
 /// rather than displayed, in `print_diff_help`'s `LINE NUMBERS` block and in the
-/// README's `skim git diff` entry.  [`write_hunk_boundary`] withholds `@@` on a
+/// `skim git diff` entry of `docs/commands.md`.  [`write_hunk_boundary`] withholds `@@` on a
 /// single-hunk file, which drops the last in-band hint that two spaces exist —
 /// so the convention is least discoverable exactly where it is most needed, and
 /// the docs say so.

@@ -49,8 +49,8 @@ function add(a: number, b: number): number {
 ## Transformation Modes
 
 Reduction figures below are targets, not gates. Structure mode's only measured
-value is 60.3%, on the production TypeScript codebase in the repository
-README's reduction tables, and the range is stated wide enough to contain it.
+value is 60.3%, on the production TypeScript codebase in the repository's
+`docs/performance.md`, and the range is stated wide enough to contain it.
 No CI gate defends any of these ranges — the only reduction ratio the test
 suite asserts is `> 0.30`, on the JSON and YAML structure-mode fixtures.
 
