@@ -132,10 +132,19 @@ lto = true
 codegen-units = 1
 strip = true
 
+# Dependencies get light optimisation in dev and test builds. The tests start
+# the debug `skim` thousands of times, and it spends much of its time in crates
+# such as the tokenizer and the parsers. The full test run takes about half
+# the time. Cargo compiles these crates only once, so later builds cost no more.
+# The CI cache key does not include this file: after a change here, each CI run
+# compiles the dependencies again until `Cargo.lock` changes.
+[profile.dev.package."*"]
+opt-level = 1
+
 # The role oracle (rskim-oracle) runs the tree-sitter runtime over corpus
 # files when `scoreboard golden-gen` runs, and the scoreboard is built in
 # this profile, so the runtime (its C core included: `cc` follows the
-# package's opt-level) is optimised here too. The grammar crates stay at
-# the default.
+# package's opt-level) is fully optimised here. The grammar crates stay at
+# level 1.
 [profile.dev.package.tree-sitter]
 opt-level = 3

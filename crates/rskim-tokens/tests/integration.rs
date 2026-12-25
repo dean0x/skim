@@ -724,7 +724,7 @@ fn ac12_100kb_latency_under_25ms() {
     assert!(count > 0, "must count tokens in 100KB input");
 
     // Per AC12 (ADR-003): the 25ms bound is the CI ceiling for release builds.
-    // Debug builds are 5-10x slower due to unoptimised regex/BPE code.
+    // Debug builds are slower: the regex/BPE crates get only `opt-level = 1`.
     // The hard gate applies to `--release` builds in CI; debug builds use a
     // generous 2000ms sentinel to catch catastrophic regressions only.
     #[cfg(debug_assertions)]
