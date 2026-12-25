@@ -32,7 +32,7 @@ text universe), or the answer is frozen in the golden file from a hand read.
 | Class | Checks | Rule |
 |---|---|---|
 | **HARD** (per query) | `lexical.recall`, `lexical.precision` (skim's full list = the oracle's files that hold every word of the query) · `lexical.silent_fn` (a ground-truth file is missing) · `pagination.complete` / `.disjoint` / `.ordered` / `.has_more_honest` · `order.prefix_consistent` · `order.score_monotone` · `results.unique_paths` (no path twice in one list: the full list, a `--limit` list, or one page) · the frozen-answer checks `refs.recall`, `refs.calls_recall`, `refs.call_holder`, `clash.defs_complete`, `clash.def_count`, `clash.calls_recall`, `clash.split_right`, `lexical.recall_tracked`, `universe.accounted`, `ident.def_first`, `concept.first_right_top5`, `stakes.lines`, `stakes.files`, `stakes.counts`, `stakes.exit`, `lookup.def_text` ([Frozen answers](#frozen-answers-refs-clash-stakes-and-the-text-universe)) | Tolerance 0. A failure passes only if it is ledgered (XFAIL). |
-| **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10` · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
+| **RATCHET** (per corpus + aggregate) | `universe.delta`, `universe.skipped_by_reason_mismatch` · `coverage.tracked_text` · `ident.def_top1`, `ident.mrr`, `ident.anchor_eq_def`, `ident.def_line_in_snippet` · `concept.p5`, `concept.p10`, `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded`, `tokens.def_two_call_median` ([Concept definitions](#concept-definitions)) · `bytes.text_median`, `bytes.text_p90`, `bytes.first_correct_median`, `bytes.first_correct_misses` · the baseline columns (`*.baseline_alpha`, `*.baseline_count`, `bytes.rg_*`) · `refs.call_precision`, `clash.split_assigned`, `roles.precision.<lang>` (`rust`, `python`, `typescript`, `tsx`, `javascript`, `go`) and the three cost counters `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` (a row the search output cannot state has no value: it is absent, fails nothing and is not blessed) | A change in **either direction** fails with "bless required". Tolerance is 0 after rounding to 4 dp, except the byte medians and p90s at ±3%. |
 | **INFO** (never gated) | Latency: p50/p95 of the golden entries' own skim calls (wall time, and `duration_ms` from the envelope) · the "beats baseline" column · the `rg -nw` reference rows `bytes.rgw_text_median` and `bytes.rgw_first_correct_median`, and `bytes.first_relevant_median`, in `info.reference` of each corpus in `report.json`: they are never gated and not in `baseline.json` | none |
 
 The harness also reads one JSON object per graph entry. It runs `callers`, `path`, `impact NAME`, `impact PATH` or `cycles`.
@@ -213,6 +213,8 @@ origin = "seed"               # seed | generated | curated
 id = "skim-C20"
 query = "hook watchdog"
 relevant = '(?i)hook[_\s-]*watchdog'
+# optional: the one right definition, read by hand at the pin
+# def = { name = "HookWatchdog", path = "crates/rskim/src/watchdog.rs", line = 12, first_line = 11, end_line = 20 }
 
 [[lexical]]    # recall/precision edge case: every word of `query` must occur as a case-sensitive substring
 id = "skim-X09"
@@ -259,7 +261,7 @@ Adding any entry changes the golden hash, so the next `check` says "bless requir
 
 ## Frozen answers: refs, clash, stakes and the text universe
 
-Three golden tables and one concept field freeze the answers a plain-word search must give (#540). Each frozen set
+Three golden tables and two concept fields freeze the answers a plain-word search must give (#540). Each frozen set
 comes from `git grep -nw` at the pin plus a hand read of every line, never from skim's output. Each corpus holds 3
 `[[refs]]` entries, 1 `[[clash]]` entry for a name with two definitions, 2 concept entries with `first`, and
 17 `[[stakes]]` entries (the same subjects in each corpus). Zod holds a second clash entry, `zod-D02`, with three definitions.
@@ -280,6 +282,7 @@ a change to the oracle.
 | `[[clash]]` | `id`, `query`, `defs [{path, line}]` (2 or more), `calls [{path, line, def}]`, `split`, `origin`. A name with two or more definitions. `def` of a call is an index into `defs` or `"unassigned"`. | At least 2 `defs` and at least 1 call; each call index is in range; every def and call line holds the name as a whole word; `split` is `"none"` or `"exact"`. With `"exact"`, every call must have a definition index. With `"none"`, calls can be `"unassigned"`. |
 | `[[stakes]]` | `id`, `query`, `flags` (rg-style, from a closed list), `expect` (`lines`, `files`, `counts` or `exit`) and `exit` for `expect = "exit"`. A plain-text query judged against the regex oracle. | `exit` is present exactly when `expect = "exit"`, and it is `0`, `1` or `2`. `1` needs no matching line in the text universe, `0` needs one, and `2` needs a query or flag set that the oracle rejects. A `lines`, `files` or `counts` entry needs at least one matching line, because an empty oracle answer passes any output. |
 | `[[concept]]` `first` | An optional list of paths: the files that hold the answer to a plain-word question. A concept entry without `first` still loads. | Each path is a file of the text universe at the pin. |
+| `[[concept]]` `def` | An optional `{name, path, line, first_line, end_line}`: the one right definition for the question. An entry without `def` is not graded, and a TOML comment gives the reason. | The path, range and size rules of `[[lookup]]` apply. The name line contains `name` as a case-sensitive whole word. If `first` exists, it contains `def.path`. |
 | `[[lookup]]` | `id`, `query` (a bare identifier), `def {path, line, first_line, end_line}`, `origin` (`seed`, `generated` or `curated`). `line` is the name line. The range is inclusive and line numbers start at 1. | The ID matches `<corpus>-Uxx` and is unique across all tables. The path belongs to the pinned text universe, and `1 <= first_line <= line <= end_line` fits in the file. The name line contains the case-sensitive query as a whole word. The range has at most 200 lines and 24,000 UTF-8 bytes, with line ends. Missing or unknown fields fail the load. |
 
 ```toml
@@ -326,6 +329,25 @@ a bare multi-word query as a list of words, which the line oracle cannot judge.
 | `roles.precision.<lang>` | RATCHET | role oracle (`rskim-oracle`) | of the `def`, `call` and `import` labels that the full lists of the `[[refs]]` and `[[clash]]` queries put on files of the language, the share whose line the role oracle lists for the same role and name (4 dp, pooled over the corpora). A label on a file outside the oracle universe counts as not confirmed. A language with no label has no value: at this commit `tsx`, `javascript` and `go` have none, because the four corpora give no labelled site in them |
 | `cost.files_parsed_median`, `cost.bytes_parsed_median`, `cost.bytes_read_median` | RATCHET | search calls that state their cost, except `[[lookup]]` | the median of each work counter (lower is better); no value while the output states no cost |
 | `bytes.rgw_text_median`, `bytes.rgw_first_correct_median` | INFO | `[[ident]]`, `[[concept]]` | output bytes of the `rg -nw` simulation (the search an agent types for a bare identifier): in total, and through the definition line. Recorded in `info.reference` of `report.json`, never gated |
+
+### Concept definitions
+
+A concept entry with `def` is graded on its definition. The harness makes two calls: the usual word search, then
+`skim PATH --symbol NAME` for the frozen definition. These rows are RATCHET, exact, per corpus and aggregate:
+
+| Row | Measures | Better |
+|---|---|---|
+| `concept.first_right_mrr` | the mean reciprocal rank of the first right file in the full list. A right file is in `first`, or is `def.path` if there is no `first`. A file that is not in the list gives 0. | higher |
+| `concept.def_in_answer` | the share of graded entries whose definition shows in the default text answer: its whole name on a line at the frozen place, or a pointer with the exact name, path and range | higher |
+| `concept.def_graded` | the number of graded entries | neutral |
+| `tokens.def_two_call_median` | the median cl100k tokens of the two calls, stdout and stderr together | lower |
+
+If the symbol call fails, or its output does not hold the complete frozen range, the run stops with a harness error (exit 2).
+`info.concepts` of each corpus in `report.json` has the values per entry.
+
+The entries `C21` and higher come from a separate writer, who did not know the rank rule.
+But the writer searched for names in the source first, so these questions are not fully blind.
+Read their values as a comparison of two skim versions, not as the success rate of real questions.
 
 **Call holders.** `refs.call_holder` grades frozen call lines that search labels `call` in the oracle's six languages.
 For each reported holder, the name and inclusive line range must match at least one oracle call's holder.

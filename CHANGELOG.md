@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `skim search` with several quoted words shows the best definition of each file first.
+  A definition counts if its name holds two or more of the words. For example, `skim search "elision marker"` shows the function `elision_marker` before a comment.
+  If no listed line shows the full name, skim prints a pointer: `def PATH:FIRST-LAST: NAME`.
+- Files with such a definition come higher in the list. The order is now: words matched, file kind, words in one definition name, file name, count.
+  Fields, enum variants and modules do not count. A file that skim does not parse gets no higher place.
+- With `--json`, a file in this view has a new key `definition` (`name`, `line`, `first_line`, `end_line`) if it has such a definition.
+  The `score` of this view has a new scale. Use it only to compare files in one answer.
+- A search for one name, and each search with `-E`, `-F`, `-l` or `-c`, gives the same output as before.
+
 ## [3.15.0] - 2026-12-25
 
 **After the upgrade, run `skim init` again.** It updates the hook and the instructions of each agent that it finds, and it asks no questions.
