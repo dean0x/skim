@@ -331,9 +331,9 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 - Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, definition name, file name, count.
 - `--tokens N` limits text. `--def --tokens N` shows the best bodies whole.
 - As in `rg`: `-E`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`. Default: case-sensitive literal.
-- Roles use syntax, not types. Calls that fit the sole local definition show `(def N)` in a clash.
+- Roles use syntax, not types. With several definitions, calls that fit the one in their file show `(def N)`.
 - `skim FILE --symbol NAME`: raw declaration text.
-- Exit codes: 0 a line matched, 1 no match, 2 an error.
+- Exit codes: 0 match, 1 no match, 2 error.
 - `-g '!NAME'` omits files.
 {graph_when}
 

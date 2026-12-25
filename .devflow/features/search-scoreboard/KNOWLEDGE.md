@@ -44,7 +44,7 @@ oracles that share no code with skim's search code, and compares ranking with na
 dog-food campaign as the standing gate. Manual dog-food remains only where the scoreboard is blind:
 
 - the text layout of the labelled view, the word view, graph results and notices. Lookup and graph runs check JSON and the exit code.
-  Lookup runs do not measure tokens per call or compare `--def` with search plus `--symbol`;
+  Lookup runs do not measure tokens per call. Graded concepts do, for the `--def --tokens 1500` call and for search plus `--symbol`;
 - role precision outside the frozen names (`refs.call_precision` covers the `[[refs]]` names only; `roles.precision.*`
   covers the `[[refs]]` and `[[clash]]` names only);
 - call assignment outside the frozen `[[clash]]` entries (`clash.split_right` checks assigned calls; `clash.split_assigned` counts assigned frozen calls);
@@ -371,6 +371,10 @@ The scan engine reads the files on every call, so a run has no build step, no st
   `[[stakes]]` the one call its flags name. `[[lookup]]` adds `--def` to the full JSON call and makes no text call.
 - A concept with `def` also runs `skim PATH --symbol NAME` from the clone. The path is relative to the clone.
   A bad exit or incomplete pinned source gives a harness error. No symbol call runs for an ungraded concept.
+- `probe_tokens` asks once per runner if the binary supports `--tokens`: `search NAME --tokens 1500` with a frozen name.
+  Only exit 2, empty stdout and the unknown-flag message mean no support. Then both budget rows are absent.
+  With support, each graded concept makes one more call, `search QUERY --def --tokens 1500`. A nonzero exit is a harness
+  error; a missing body is a value. 1500 is part of the measure: a change makes the old and new rows not comparable.
 - A lookup plan uses `Target::None`. `evaluate` runs its HARD check and skips it before sample collection.
   It adds no sample to any existing metric row, including the cost and role rows.
 - `graph_args` and `observe_graph` request one JSON result per graph entry. Callers and both impact modes use the frozen depth and a full-list limit.
@@ -385,7 +389,8 @@ The scan engine reads the files on every call, so a run has no build step, no st
   Default text stdout gives definition visibility. Require the whole name in the snippet at the frozen path and line,
   or a pointer with the exact name, path and range. Sum cl100k tokens across stdout and stderr of both calls.
   The RATCHET rows are `concept.first_right_mrr`, `concept.def_in_answer`, `concept.def_graded` and
-  `tokens.def_two_call_median`. A rank miss contributes zero to MRR. Ungraded concepts contribute to none of these rows.
+  `tokens.def_two_call_median`, plus `concept.def_body_complete` and `tokens.def_budget_median` from the budget call.
+  A body is complete only if stdout holds the exact frozen lines in sequence. A rank miss contributes zero to MRR. Ungraded concepts contribute to none of these rows.
 
 ### Subprocess timeouts kill the whole process group (`clone.rs`)
 

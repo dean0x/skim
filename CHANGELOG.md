@@ -10,8 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `skim search --tokens N` sets a token limit on text output. Skim keeps whole groups and counts the results it leaves out.
+  N counts cl100k tokens on stdout. Other tokenizers count differently, so N is an estimate for other models.
+  Without `--tokens`, a search gives the same output as before, apart from the note below.
 - `skim search "elision marker" --def --tokens 1500` shows whole bodies of the best definitions that fit.
-  Use `--def --tokens N` with a bare name or a list of words.
+  Use `--def --tokens N` with a bare name or a list of words. Skim never cuts a body. It counts the bodies it leaves out and gives the reason.
+  `--def` with a list of words needs `--tokens N`. Without it, the error prints the command to run.
 
 ### Changed
 
