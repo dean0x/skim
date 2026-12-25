@@ -34,6 +34,9 @@ pub(crate) enum FileScope {
     Global,
     /// In the project folder, the current folder of the command.
     Project,
+    /// In a project folder where the agent has only its global setup, such as the
+    /// home folder. `skim init --project` writes no file there.
+    ProjectOfGlobalSetup,
 }
 
 /// Who reads a guidance file.

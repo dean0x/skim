@@ -583,7 +583,9 @@ pub(super) fn print_help() {
     println!();
     println!("Options:");
     println!("  --global            Install to user-level config directory (default)");
-    println!("  --project           Install to project-level config directory");
+    println!(
+        "  --project           Install to project-level config directory (most agents: not in the home folder)"
+    );
     println!("  --agent <name>      Set up one agent only (default: each agent that skim finds)");
     println!("                      Supported: claude-code, cursor, gemini, copilot, codex, crush");
     println!("  --yes, -y           Skip the one uninstall question. Install asks no questions.");
