@@ -1094,8 +1094,6 @@ fn add_origin(repo: &std::path::Path, url: &str) {
 /// whether or not skim scrubs anything.
 #[cfg(unix)]
 fn add_rejecting_origin(repo: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let parent = repo.parent().expect("fixture repo has a parent dir");
     let remote = parent.join("remote.git");
     git_in(
@@ -1105,15 +1103,13 @@ fn add_rejecting_origin(repo: &std::path::Path) {
     let hooks = remote.join("hooks");
     std::fs::create_dir_all(&hooks).expect("create hooks dir");
     let hook = hooks.join("pre-receive");
-    std::fs::write(
+    common::write_executable(
         &hook,
         format!(
             "#!/bin/sh\necho \"denied: see https://user:{USERINFO_MARKER}@127.0.0.1:1/x.git\" >&2\nexit 1\n"
-        ),
-    )
-    .expect("write pre-receive hook");
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
-        .expect("make the hook executable");
+        )
+        .as_bytes(),
+    );
     add_origin(repo, remote.to_str().unwrap());
 }
 

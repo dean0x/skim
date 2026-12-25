@@ -14,7 +14,6 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use tempfile::TempDir;
 mod common;
 
@@ -1883,13 +1882,10 @@ fn write_fake_gh(bin_dir: &std::path::Path) -> std::path::PathBuf {
     //
     // `write_fake_gh_minimal` below is the companion at the original minimal
     // size, and asserts the guard's real verdict there (raw, on both branches).
-    fs::write(
+    common::write_executable(
         &gh_path,
-        "#!/bin/sh\nprintf '%s' '{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test PR: add feature\",\"body\":\"__FAKE_GH_SENTINEL__ Feature: structured output. Tasks: API design, tests, implementation, review. Acceptance: all tests pass, no regressions.\",\"labels\":[{\"name\":\"enhancement\"},{\"name\":\"needs-review\"}],\"assignees\":[{\"login\":\"octocat\"}],\"comments\":[{\"author\":{\"login\":\"reviewer\"},\"body\":\"LGTM, just fix the nits\"}]}'\n",
-    )
-    .unwrap();
-    let perms = std::fs::Permissions::from_mode(0o755);
-    fs::set_permissions(&gh_path, perms).unwrap();
+        b"#!/bin/sh\nprintf '%s' '{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test PR: add feature\",\"body\":\"__FAKE_GH_SENTINEL__ Feature: structured output. Tasks: API design, tests, implementation, review. Acceptance: all tests pass, no regressions.\",\"labels\":[{\"name\":\"enhancement\"},{\"name\":\"needs-review\"}],\"assignees\":[{\"login\":\"octocat\"}],\"comments\":[{\"author\":{\"login\":\"reviewer\"},\"body\":\"LGTM, just fix the nits\"}]}'\n",
+    );
     gh_path
 }
 
@@ -1902,12 +1898,10 @@ fn write_fake_gh(bin_dir: &std::path::Path) -> std::path::PathBuf {
 #[cfg(unix)]
 fn write_fake_gh_minimal(bin_dir: &std::path::Path) -> std::path::PathBuf {
     let gh_path = bin_dir.join("gh");
-    fs::write(
+    common::write_executable(
         &gh_path,
-        "#!/bin/sh\nprintf '%s' '{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test\",\"body\":\"__FAKE_GH_SENTINEL__\",\"labels\":[],\"assignees\":[],\"comments\":[]}'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&gh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        b"#!/bin/sh\nprintf '%s' '{\"number\":93,\"state\":\"OPEN\",\"title\":\"Test\",\"body\":\"__FAKE_GH_SENTINEL__\",\"labels\":[],\"assignees\":[],\"comments\":[]}'\n",
+    );
     gh_path
 }
 

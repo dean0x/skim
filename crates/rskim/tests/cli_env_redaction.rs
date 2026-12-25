@@ -37,7 +37,6 @@ mod common;
 #[cfg(unix)]
 mod env_redaction {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
 
@@ -66,9 +65,7 @@ mod env_redaction {
         let out_path = dir.join(format!("{name}.out"));
         fs::write(&out_path, stdout_content).unwrap();
         let script = format!("#!/bin/sh\ncat '{}'\n", out_path.display());
-        let script_path = dir.join(name);
-        fs::write(&script_path, script).unwrap();
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        super::common::write_stub_script(dir, name, &script);
     }
 
     /// Return a base `Command` for the skim binary with the wrapper surface's
@@ -554,13 +551,11 @@ mod env_redaction {
         let stub_dir = tempfile::tempdir().unwrap();
         let out_path = stub_dir.path().join("printenv.out");
         fs::write(&out_path, "fake-exit-value-xyz\n").unwrap();
-        let script_path = stub_dir.path().join("printenv");
-        fs::write(
-            &script_path,
-            format!("#!/bin/sh\ncat '{}'\nexit 1\n", out_path.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        super::common::write_stub_script(
+            stub_dir.path(),
+            "printenv",
+            &format!("#!/bin/sh\ncat '{}'\nexit 1\n", out_path.display()),
+        );
         let path = format!(
             "{}:{}",
             stub_dir.path().display(),
