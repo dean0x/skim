@@ -440,13 +440,13 @@ fn blob_without_final_newline_uses_the_bytes_from_git_cat_file() {
 #[cfg(unix)]
 #[test]
 fn failed_git_show_keeps_stdout_bytes() {
-    use std::os::unix::fs::PermissionsExt;
-
     // A missing blob yields no stdout. Stub Git to exercise non-empty failure output.
     let dir = tempfile::tempdir().unwrap();
-    let git = dir.path().join("git");
-    std::fs::write(&git, "#!/bin/sh\nprintf '\\377\\000x'\nexit 1\n").unwrap();
-    std::fs::set_permissions(git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "git",
+        "#!/bin/sh\nprintf '\\377\\000x'\nexit 1\n",
+    );
     let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
     let out = skim_git(dir.path(), &["show", "HEAD:fixture.ts"])
         .env("PATH", path)

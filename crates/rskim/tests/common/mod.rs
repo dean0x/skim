@@ -326,19 +326,52 @@ pub fn skim_with_analytics(db: &std::path::Path) -> assert_cmd::Command {
 // Stub tools on a prepended PATH
 // ============================================================================
 
+/// Write `contents` to `path` as an executable file.
+///
+/// A `sh` child writes the file, so this process never holds a write
+/// descriptor on it.  On Linux, a program cannot start while a process holds it
+/// open for writing: `execve(2)` fails with ETXTBSY ("Text file busy").  With
+/// `fs::write`, a child that another test thread forks at that moment keeps a
+/// copy of the descriptor until it calls `exec`.  The start can also fail inside
+/// the skim under test, where a test cannot try again.
+///
+/// The contents go through one argument, so they hold no NUL byte.
+#[cfg(unix)]
+pub fn write_executable(path: &std::path::Path, contents: &[u8]) {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '%s' \"$2\" > \"$1\"", "sh"])
+        .arg(path)
+        .arg(std::ffi::OsStr::from_bytes(contents))
+        .status()
+        .expect("start sh to write the program");
+    assert!(status.success(), "sh could not write {}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Copy the skim binary to `path`.  A `cp` child writes the copy, for the
+/// reason that [`write_executable`] gives.
+#[cfg(unix)]
+pub fn copy_skim_bin(path: &std::path::Path) {
+    let status = std::process::Command::new("/bin/cp")
+        .arg(skim_bin())
+        .arg(path)
+        .status()
+        .expect("start cp to copy the skim binary");
+    assert!(status.success(), "cp could not write {}", path.display());
+}
+
 /// Write `script` to `dir/name` and make it executable.
 ///
 /// The caller owns the whole script body, which is what tests that need timing
 /// control (`sleep`) or loops require.  Prefer [`make_stub`] /
 /// [`make_stub_bytes`] for the common fixed-output case.
 ///
-/// Unix-only: the executable bit requires `std::os::unix::fs::PermissionsExt`.
+/// Unix-only, as [`write_executable`] is.
 #[cfg(unix)]
 pub fn write_stub_script(dir: &std::path::Path, name: &str, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let script_path = dir.join(name);
-    std::fs::write(&script_path, script).unwrap();
-    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&dir.join(name), script.as_bytes());
 }
 
 /// Create a stub tool script that prints fixed stdout/stderr and exits `code`.

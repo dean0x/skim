@@ -109,7 +109,7 @@ mod wrapper_path_loop {
         }
 
         fn copy_skim(&self, dir: &Path, name: &str) {
-            std::fs::copy(common::skim_bin(), dir.join(name)).expect("copy skim into the rig");
+            common::copy_skim_bin(&dir.join(name));
         }
 
         /// The real tool: a stub `git` in `real()` that calls `zzother`, and the

@@ -509,7 +509,7 @@ fn test_doctor_path_copy_wins_with_advisory() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let winner = dir.join("skim");
-    std::fs::copy(common::skim_bin(), &winner).unwrap();
+    common::copy_skim_bin(&winner);
 
     let output = common::skim_sandboxed(&dir)
         .arg("doctor")

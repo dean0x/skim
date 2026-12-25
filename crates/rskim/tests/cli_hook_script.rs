@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 use std::io::{Seek as _, Write as _};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use tempfile::TempDir;
@@ -55,11 +55,6 @@ impl HookScript {
     }
 }
 
-fn make_executable(path: &Path, contents: &[u8]) {
-    fs::write(path, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-}
-
 #[test]
 fn the_script_exits_quietly_without_a_usable_binary() {
     let hook = HookScript::install();
@@ -67,7 +62,7 @@ fn the_script_exits_quietly_without_a_usable_binary() {
     let not_executable = hook.home.path().join("not-executable");
     fs::write(&not_executable, b"#!/bin/bash\n").unwrap();
     let cannot_start = hook.home.path().join("cannot-start");
-    make_executable(&cannot_start, b"#!/no-such-hook-interpreter\n");
+    common::write_executable(&cannot_start, b"#!/no-such-hook-interpreter\n");
 
     for pin in [
         None,
@@ -81,7 +76,7 @@ fn the_script_exits_quietly_without_a_usable_binary() {
         assert!(output.stderr.is_empty(), "{pin:?}");
     }
 
-    make_executable(&hook.path.join("skim"), b"#!/no-such-hook-interpreter\n");
+    common::write_executable(&hook.path.join("skim"), b"#!/no-such-hook-interpreter\n");
     let output = hook.run(Some(&cannot_start));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stdout.is_empty());
@@ -92,9 +87,9 @@ fn the_script_exits_quietly_without_a_usable_binary() {
 fn the_script_uses_a_good_path_binary_when_the_pin_cannot_start() {
     let hook = HookScript::install();
     symlink(common::skim_bin(), hook.path.join("skim")).unwrap();
-    make_executable(&hook.path.join("cargo"), b"#!/bin/bash\nexit 1\n");
+    common::write_executable(&hook.path.join("cargo"), b"#!/bin/bash\nexit 1\n");
     let cannot_start = hook.home.path().join("cannot-start");
-    make_executable(&cannot_start, b"#!/no-such-hook-interpreter\n");
+    common::write_executable(&cannot_start, b"#!/no-such-hook-interpreter\n");
 
     let missing = hook.home.path().join("missing");
     let not_executable = hook.home.path().join("not-executable");
@@ -126,7 +121,7 @@ fn the_script_does_not_use_a_path_binary_without_hook_support() {
         "#!/bin/bash\necho 'usage: skim FILE'\necho 'bad flag' >&2\nexit 2\n",
         "#!/bin/bash\necho 'usage: skim FILE'\n[ \"$2\" = --help ] || exit 2\n",
     ] {
-        make_executable(&hook.path.join("skim"), old.as_bytes());
+        common::write_executable(&hook.path.join("skim"), old.as_bytes());
         let output = hook.run(Some(&missing));
         assert_eq!(output.status.code(), Some(0), "{old}: {output:?}");
         assert!(output.stdout.is_empty(), "{old}");
@@ -139,7 +134,7 @@ fn the_script_does_not_use_a_path_binary_without_hook_support() {
 #[test]
 fn the_check_of_the_path_binary_does_not_change_the_call() {
     let hook = HookScript::install();
-    make_executable(
+    common::write_executable(
         &hook.path.join("skim"),
         b"#!/bin/bash\nif [ \"$2\" = --help ]; then\n\
           while read -r _; do :; done\necho ' --hook'\nexit\nfi\n\
@@ -162,7 +157,7 @@ fn the_check_of_the_path_binary_writes_no_log_line() {
         hook.home.path().join("checked").display(),
         common::skim_bin().display()
     );
-    make_executable(&hook.path.join("skim"), stub.as_bytes());
+    common::write_executable(&hook.path.join("skim"), stub.as_bytes());
     let output = hook.run(Some(&hook.home.path().join("missing")));
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(hook.home.path().join("checked").exists());
@@ -174,9 +169,9 @@ fn a_pinned_binary_that_starts_needs_no_check_of_the_path_binary() {
     let hook = HookScript::install();
     let called = hook.home.path().join("called");
     let stub = format!("#!/bin/bash\n: >'{}'\n", called.display());
-    make_executable(&hook.path.join("skim"), stub.as_bytes());
+    common::write_executable(&hook.path.join("skim"), stub.as_bytes());
     let pin = hook.home.path().join("pin");
-    make_executable(&pin, b"#!/bin/bash\necho pinned\n");
+    common::write_executable(&pin, b"#!/bin/bash\necho pinned\n");
     let output = hook.run(Some(&pin));
     assert_eq!(output.stdout, b"pinned\n");
     assert!(!called.exists());

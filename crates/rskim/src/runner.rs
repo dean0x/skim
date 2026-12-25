@@ -1588,15 +1588,13 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_node_fallback_local_bin_found() {
-        use std::os::unix::fs::PermissionsExt;
-
-        // Create a temp directory simulating a project with ./node_modules/.bin/fake-tool
+        // Create a temp directory simulating a project with ./node_modules/.bin/fake-tool.
+        // It is a link to `sh`, not a new file: on Linux, a file that this process
+        // has just written can be busy, and then it does not start.
         let tmp = tempfile::tempdir().expect("failed to create tempdir");
         let bin_dir = tmp.path().join("node_modules").join(".bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
-        let script = bin_dir.join("fake-tool");
-        std::fs::write(&script, b"#!/bin/sh\necho 'from-local-bin'\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", bin_dir.join("fake-tool")).unwrap();
 
         // `set_current_dir` is process-wide. `#[serial]` ensures no other test
         // runs concurrently in this process while cwd is modified. The original
@@ -1607,7 +1605,7 @@ mod tests {
             let runner = CommandRunner::new();
             // `fake-tool` is not in PATH, but ./node_modules/.bin/fake-tool exists
             runner
-                .run_with_node_fallback("fake-tool", &[], &[])
+                .run_with_node_fallback("fake-tool", &["-c", "echo from-local-bin"], &[])
                 .unwrap()
         });
         std::env::set_current_dir(&original_dir).unwrap();
