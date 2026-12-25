@@ -136,6 +136,8 @@ strip = true
 # the debug `skim` thousands of times, and it spends much of its time in crates
 # such as the tokenizer and the parsers. The full test run takes about half
 # the time. Cargo compiles these crates only once, so later builds cost no more.
+# The CI cache key does not include this file: after a change here, each CI run
+# compiles the dependencies again until `Cargo.lock` changes.
 [profile.dev.package."*"]
 opt-level = 1
 

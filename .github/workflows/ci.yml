@@ -32,7 +32,7 @@ jobs:
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/nextest' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -116,7 +116,7 @@ jobs:
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/nextest' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         run: cargo fmt -- --check
@@ -238,7 +238,7 @@ jobs:
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/nextest' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release binary
         run: cargo build --release -p rskim
@@ -376,7 +376,7 @@ jobs:
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/nextest' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Full-history pinned clones (~115 MB). actions/cache saves only when the
       # job succeeds, so a clone cut off mid-way (which the harness refuses to
@@ -456,7 +456,7 @@ jobs:
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/nextest' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # AC17: build rskim-proxy only (scoped per PF-010 — no --workspace in agents).
       # The `testing` feature is required for integration tests (run_server_async helper).
