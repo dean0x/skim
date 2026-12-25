@@ -125,7 +125,11 @@ fn the_help_text_states_the_called_definitions_the_name_rank_and_the_call_assign
     let missing: Vec<_> = [
         "called-definitions block lists, by name",
         "only files already parsed",
-        "file kind, then a file-name word, then count",
+        "file kind, then a definition name with two or more of the words",
+        "then a file-name word, then count",
+        "Each file shows its best such definition first",
+        "def PATH:FIRST-LAST: NAME",
+        "Fields, enum variants and modules do not count",
         "The name test ignores case and matches whole tokens",
         "(def N)",
         "N is the definition's name line",
