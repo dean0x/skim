@@ -949,13 +949,14 @@ fn a_graded_concept_calls_symbol_with_a_relative_path_in_the_corpus() {
     let repo = FixtureRepo::new();
     let body = "#[inline]\nfn build_lock() {\n}\n";
     repo.write("lib.rs", format!("// build lock\n{body}"));
+    repo.write("other.rs", "// build lock\n");
     repo.commit_all("init");
     let text = text_universe(repo.root(), &GitIsolation::new(repo.home())).unwrap();
     let stub = tempfile::tempdir().unwrap();
     let runner = script_runner(stub.path(), r#"
 if [ "${1:-}" = search ]; then
     if [ "$4" = --json ]; then
-        printf '%s\n' '{"files":[],"searched_files":1,"left_out":{},"parse":{"unlabelled_files":0},"cost":{"files_read":1,"bytes_read":1,"files_parsed":1,"bytes_parsed":1},"definitions":{"count":0,"at_least":false,"sites":[]}}'
+        printf '%s\n' '{"files":[],"searched_files":2,"left_out":{},"parse":{"unlabelled_files":0},"cost":{"files_read":2,"bytes_read":1,"files_parsed":2,"bytes_parsed":1},"definitions":{"count":0,"at_least":false,"sites":[]}}'
     else
         printf 'def lib.rs:2-4: build_lock\n'
     fi
@@ -974,11 +975,26 @@ printf '#[inline]\nfn build_lock() {\n}\n'
         observed.observation.symbol.as_ref().unwrap().stdout,
         body.as_bytes()
     );
-    let report = evaluate(&text, &plans, std::slice::from_ref(&observed.observation)).unwrap();
+    observed.observation.full.rows = rows(&["other.rs", "lib.rs"]);
+    let observation = std::slice::from_ref(&observed.observation);
+    let report = evaluate(&text, &plans, observation).unwrap();
     let sample = &report.samples.concepts[0];
-    assert_eq!(sample.first_right_rank, None);
+    assert_eq!(sample.first_right_rank, Some(2));
     assert_eq!(sample.def_in_answer, Some(true));
-    assert!(sample.def_two_call_tokens.unwrap() > 0);
+    let bpe = tiktoken_rs::cl100k_base().unwrap();
+    let [search_tokens, symbol_tokens] = ["def lib.rs:2-4: build_lock\n", body]
+        .map(|answer| u64::try_from(bpe.encode_with_special_tokens(answer).len()).unwrap());
+    assert_ne!(search_tokens, symbol_tokens);
+    assert_eq!(
+        sample.def_two_call_tokens,
+        Some(search_tokens + symbol_tokens)
+    );
+
+    let listed = golden_with(&format!(
+        "{RANKED_CONCEPT}first = [\"other.rs\", \"lib.rs\"]\n"
+    ));
+    let report = evaluate(&text, &plan(&listed).unwrap(), observation).unwrap();
+    assert_eq!(report.samples.concepts[0].first_right_rank, Some(1));
 
     observed.observation.symbol.as_mut().unwrap().stdout = b"fn build_lock() {\n}\n".to_vec();
     let err = evaluate(&text, &plans, &[observed.observation]).unwrap_err();

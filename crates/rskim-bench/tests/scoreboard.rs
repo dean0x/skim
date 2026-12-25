@@ -1653,18 +1653,41 @@ fn concept_with_first(id: &str, first: &str) -> String {
     )
 }
 
+const CONCEPT_SEARCH_ANSWER: &str =
+    "src/lock.rs  build 1/1 lock 1/1\ndef src/lock.rs:1-2: BuildLock\n";
+const CONCEPT_SYMBOL_ANSWER: &str = "/// Holds the build lock.\npub struct BuildLock;\n";
+
 fn concept_definition_harness() -> Harness {
     let h = Harness::new();
     let concept = concept_with_first("fixture-C02", "src/lock.rs");
     h.write_golden_with(DEF_LINE, &format!(
         "{concept}def = {{ name = \"BuildLock\", path = \"src/lock.rs\", line = 2, first_line = 1, end_line = 2 }}\n"
     ));
-    h.write_text(
-        CONCEPT.1,
-        &[],
-        "src/lock.rs  build 1/1 lock 1/1\ndef src/lock.rs:1-2: BuildLock\n",
-    );
+    h.write_text(CONCEPT.1, &[], CONCEPT_SEARCH_ANSWER);
     h
+}
+
+#[test]
+fn a_complete_symbol_answer_records_the_concept_definition_measures() {
+    let h = concept_definition_harness();
+    fs::write(h.stub_dir.path().join("symbol.txt"), CONCEPT_SYMBOL_ANSWER).unwrap();
+
+    assert_exit(&h.run(), 0);
+
+    let report = h.report();
+    let sample = report["corpora"][0]["info"]["concepts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sample| sample["id"] == "fixture-C02")
+        .unwrap();
+    assert_eq!(sample["first_right_rank"], 2);
+    assert_eq!(sample["def_in_answer"], true);
+    let bpe = tiktoken_rs::cl100k_base().unwrap();
+    let count = |answer| bpe.encode_with_special_tokens(answer).len();
+    let tokens =
+        count(CONCEPT_SEARCH_ANSWER) + count(CONCEPT_SYMBOL_ANSWER) + count("symbol notice\n");
+    assert_eq!(sample["def_two_call_tokens"], tokens);
 }
 
 #[test]
@@ -1680,11 +1703,7 @@ fn a_bad_symbol_exit_or_incomplete_symbol_answer_is_a_harness_error() {
     );
     assert!(!h.report_path().exists());
 
-    fs::write(
-        &stdout,
-        "/// Holds the build lock.\npub struct BuildLock;\n",
-    )
-    .unwrap();
+    fs::write(&stdout, CONCEPT_SYMBOL_ANSWER).unwrap();
     fs::write(h.stub_dir.path().join("symbol_exit"), "7\n").unwrap();
     let bad = h.run();
     assert_exit(&bad, 2);
