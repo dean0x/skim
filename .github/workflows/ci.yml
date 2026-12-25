@@ -102,6 +102,9 @@ jobs:
       - name: Run proxy absence check tests
         run: bash scripts/ci/test-check-proxy-absent.sh
 
+      - name: Run release text tests
+        run: bash scripts/ci/test-release-notes.sh
+
   lint:
     name: Lint & Format
     runs-on: ubuntu-latest

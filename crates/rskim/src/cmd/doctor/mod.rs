@@ -794,24 +794,29 @@ fn print_guidance_section() {
     let env = crate::cmd::session::InstructionEnv::from_process();
     let root = std::env::current_dir().ok();
     let mut facts = crate::cmd::init::guidance_report(&env, root.as_deref());
-    mark_global_setups(&mut facts, &crate::cmd::init::DetectionEnv::from_process());
+    mark_global_setups(
+        &mut facts,
+        &crate::cmd::init::DetectionEnv::from_process(),
+        &env,
+    );
     for line in guidance_lines(&facts, env!("CARGO_PKG_VERSION"), root.is_some()) {
         println!("{line}");
     }
 }
 
-/// Mark each project file whose first agent has only its global setup here, so
+/// Mark each project file whose first agent takes no project install here, so
 /// that the remedy is a command that works in this folder.
 fn mark_global_setups(
     facts: &mut [crate::cmd::init::GuidanceFact],
     det_env: &crate::cmd::init::DetectionEnv,
+    env: &crate::cmd::session::InstructionEnv,
 ) {
-    use crate::cmd::init::{FileScope, Reader};
+    use crate::cmd::init::{FileScope, Reader, project_install_is_global};
 
     for fact in facts {
         if let (FileScope::Project, Some(&Reader::Agent(agent))) =
             (fact.scope, fact.readers.first())
-            && det_env.project_is_global(agent)
+            && project_install_is_global(agent, det_env, env)
         {
             fact.scope = FileScope::ProjectOfGlobalSetup;
         }

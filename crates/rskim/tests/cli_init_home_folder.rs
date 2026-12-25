@@ -301,6 +301,85 @@ fn an_agent_with_two_different_folders_installs_when_the_user_names_it() {
     assert!(rules.exists());
 }
 
+/// Copilot and Crush get no hook. Their project setup in the home folder is one
+/// instruction file, and it is not a global one.
+#[test]
+fn an_agent_without_a_hook_installs_in_the_home_folder() {
+    for (agent, folder, global, project) in [
+        (
+            "copilot",
+            ".github",
+            ".copilot/copilot-instructions.md",
+            ".github/copilot-instructions.md",
+        ),
+        ("crush", ".crush", ".crush/AGENTS.md", "AGENTS.md"),
+    ] {
+        let home = Home::new();
+        fs::create_dir_all(home.path.join(folder)).expect("agent folder");
+        let skim = |args: &[&str]| {
+            common::skim_sandboxed(&home.path)
+                .env_remove("COPILOT_CONFIG_DIR")
+                .args(["init", "--project", "--agent", agent])
+                .args(args)
+                .current_dir(&home.path)
+                .output()
+                .expect("skim must start")
+        };
+        let before = home.files();
+
+        let dry_run = skim(&["--dry-run"]);
+        assert!(dry_run.status.success(), "{agent}: {dry_run:?}");
+        assert!(home.files() == before, "{agent}: a dry run changed a file");
+
+        let output = skim(&[]);
+        assert!(output.status.success(), "{agent}: {output:?}");
+        let text = fs::read_to_string(home.path.join(project)).expect("instructions");
+        assert!(text.contains(BLOCK), "{agent}: {text}");
+        assert!(!home.path.join(global).exists(), "{agent}");
+
+        if agent == "copilot" {
+            // The remedy for an old block is the command that worked here.
+            let old = text.replace(env!("CARGO_PKG_VERSION"), "3.0.0");
+            fs::write(home.path.join(project), old).expect("stale");
+            let doctor = common::skim_sandboxed(&home.path)
+                .env_remove("COPILOT_CONFIG_DIR")
+                .arg("doctor")
+                .output()
+                .expect("skim must start");
+            let report = String::from_utf8_lossy(&doctor.stdout);
+            assert!(
+                report.contains("`skim init --project --agent copilot"),
+                "{report}"
+            );
+        }
+
+        let output = skim(&["--uninstall", "--yes"]);
+        assert!(output.status.success(), "{agent}: {output:?}");
+        assert!(home.files() == before, "{agent}: the uninstall left a file");
+    }
+}
+
+/// With this folder, the project file of Copilot is its global file.
+#[test]
+fn a_project_install_stops_when_its_instruction_file_is_global() {
+    let home = Home::new();
+    let folder = home.path.join(".github");
+    fs::create_dir_all(&folder).expect("agent folder");
+    let output = common::skim_sandboxed(&home.path)
+        .env("COPILOT_CONFIG_DIR", &folder)
+        .args(["init", "--project", "--agent", "copilot"])
+        .current_dir(&home.path)
+        .output()
+        .expect("skim must start");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr.contains("the global setup of Copilot CLI"),
+        "{stderr}"
+    );
+    assert!(!folder.join("copilot-instructions.md").exists());
+}
+
 #[test]
 fn a_project_uninstall_in_the_home_folder_removes_only_the_project_instructions() {
     let home = Home::new();
