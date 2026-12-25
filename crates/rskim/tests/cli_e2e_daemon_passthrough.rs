@@ -82,12 +82,7 @@ fn test_vitest_run_is_finite_and_compressed() {
 #[serial]
 fn test_hook_mode_indefinite_command_not_rewritten() {
     // Construct a minimal Claude Code hook payload for `npm run dev`.
-    let payload = serde_json::json!({
-        "tool_name": "Bash",
-        "tool_input": {
-            "command": "npm run dev"
-        }
-    });
+    let payload = common::claude_hook_input("npm run dev");
     let payload_str = serde_json::to_string(&payload).unwrap();
 
     skim_cmd()
@@ -115,12 +110,7 @@ fn test_hook_mode_indefinite_command_not_rewritten() {
 #[test]
 #[serial]
 fn test_hook_mode_jest_watch_not_rewritten() {
-    let payload = serde_json::json!({
-        "tool_name": "Bash",
-        "tool_input": {
-            "command": "jest --watch"
-        }
-    });
+    let payload = common::claude_hook_input("jest --watch");
     let payload_str = serde_json::to_string(&payload).unwrap();
 
     skim_cmd()
@@ -151,12 +141,7 @@ fn test_hook_mode_jest_watch_not_rewritten() {
 #[test]
 #[serial]
 fn test_hook_mode_jest_ci_is_rewritten() {
-    let payload = serde_json::json!({
-        "tool_name": "Bash",
-        "tool_input": {
-            "command": "jest --ci"
-        }
-    });
+    let payload = common::claude_hook_input("jest --ci");
     let payload_str = serde_json::to_string(&payload).unwrap();
 
     skim_cmd()

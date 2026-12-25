@@ -57,7 +57,7 @@ A typed `skim <tool>` (`dispatch_explicit`) is not an interception surface. A te
 - **KB-AP-4** Do not print another tool's hook command raw: init and doctor go through `ForeignPostHook::describe` (`sanitize_for_display`: 64-character cut, non-ASCII to `?`), or a settings file can write control bytes to the terminal.
 - **KB-AP-5** Do not measure the after-run size gate in bytes (`len()`): `MAX_STDOUT_CHARS` is a character limit (`chars().count()`), pinned by `the_char_limit_counts_characters_not_bytes`; and do not turn analytics off in the post-hook E2E harness, or its empty-cache-dir check cannot see `analytics.db`.
 - **KB-INV-4** Guidance path policy (`guidance_path.rs`): a global path must be absolute and a relative config-folder variable is refused by name (a stop, before init or uninstall writes anything); in project scope the file and its folders stay inside the project root, a `..` step is refused, and a link at the file name is followed only when it ends inside the root at a regular file. Any other refusal is one `Note:` line, exit code unchanged.
-- **KB-INV-9** Project hook scope (`hook_scope.rs`): `project_hook_targets` lists the paths that install, permission updates and uninstall can change for each agent. If a check refuses a path, skim stops work for that agent and exits with code 1. Each existing hook folder must resolve to a folder inside the current project folder. At a file that skim owns, the writer replaces the link itself. Each existing user config must be a regular file or one link to a regular file inside the project. Hook settings edits and permission prunes use the checked config path. A Copilot permission update can replace the config link itself. Skim checks folders before the open, not at the open. If a folder changes to a link after the check, the open follows it.
+- **KB-INV-9** `project_hook_targets` in `hook_scope.rs` lists the project paths for hook setup, permission updates and cleanup. Each existing hook folder must resolve inside the project. If skim writes a file it owns, it replaces a link at that path. A user config must be a regular file or one link to a regular file inside the project. Hook edits and permission removals use the checked config path. This includes old Cursor settings, Copilot hook settings and the Copilot permission file. A refused path stops work on the project files that need that check. The old entry cleanup reports the refusal and continues with other scopes. Skim checks folders before it opens a file, not at the open.
 - **KB-INV-5** One predicate, `block_status` in `guidance_block.rs`, decides whether a guidance block is current: the install gate (`is_guidance_current`), the writer, the remover and doctor all call it. Current means byte-equal to what this binary writes for that file; the version in the `<!-- skim-start vX.Y.Z -->` marker is compared as a whole string.
 - **KB-INV-6** Every guidance file (agent file or guidance-only target) is written by `inject_into`, removed by `remove_from` and read by `read_instruction_text`; do not add a second writer, remover or reader.
 - **KB-INV-7** Files skim does not own are read and written through `cmd/safe_fs.rs`: reads open with `O_NOFOLLOW` and `O_NONBLOCK`, check the open handle (regular file, size bound) and decode strict UTF-8; `write_atomic` uses a random exclusive temp name in the target folder, sets the mode on the open handle, syncs, then renames, and a new file is mode 0600. Settings writes use it with mode 0600. Config backups use a synced temp file and a rename. Pinned by the `write_atomic_*` and `read_regular_bounded_*` tests in `safe_fs.rs` and the backup tests in `helpers.rs`.
@@ -69,17 +69,21 @@ A typed `skim <tool>` (`dispatch_explicit`) is not an interception surface. A te
 - **KB-INV-10** A PATH winner at a different path is advisory only if its bytes, version and known commit match the running binary. If skim cannot prove the match, the winner is drift. This check is separate from the advisory hook path pin.
 - **KB-INV-11** `discover` uses `safe_fs` for session transcript files. It checks the parent folder against the provider root, then checks the open file for its type and size. It reads only regular files within the byte limit. It counts files it skips. The Cursor database uses the read-only SQLite helper.
 - **KB-INV-12** The user's own rules (`user_rules.rs`, `claude_rules.rs`, `path_rules.rs`): the PreToolUse hook checks the typed command, never the changed one. The match can be wider than the host's match, never narrower, and unread or unknown rules count as a match. A match gives no response; only a masking tool gets `format_decision`. `PATH_COMMANDS` is closed, and each new rule-table row needs a decision in `every_changed_command_has_a_path_decision`. Tests set `SKIM_TEST_MANAGED_DIR`, or the rules of the machine decide the result.
-- **KB-INV-13** `old_entries.rs` removes what earlier versions wrote and the agent cannot read: the Crush hook entry (the project file and the home file, on each init and uninstall for Crush or for no named agent) and the Gemini policy file (only when its hash matches the sidecar). An entry with its own `command`, a changed file and a file that does not parse stay. `HookProtocol::registers_hook` is false for Crush; before you set it to true, write the entry in the form that Crush reads.
+- **KB-INV-13** `old_entries.rs` removes old Cursor, Copilot and Crush hook entries for the named agent, or for all when no agent is named. It checks the current project and global scopes, even if it finds no agent. Init cleans old entries without a question. Uninstall lists old hook files, removable scripts and their records, and recorded allow entries before it asks once. An empty answer cancels the run. Doctor uses the same Cursor and Copilot hook file check in dry-run mode. It reports drift only for files that cleanup would change. Cleanup keeps user entries and files it cannot read. An uninstall whose cleanup is not complete runs its other steps, never says "Nothing to uninstall", and ends with exit code 1. A dry run gives the same code. Not complete (`Cleanup::incomplete`): a script that does not match its record without `--force`, a failed write or delete, a refused or unreadable file that can still hold an old entry, or a script that stays because skim could not read each hook file. A script that a user hook names, user entries, and a file that does not name the script are not failures. Init gives the note and keeps its exit code. The script and its record are two steps with one line each, and the next run removes a record that stayed alone. For Crush, a hook entry with its own `command` stays. Uninstall can also remove unused skim scripts. Copilot cleanup removes only recorded allow entries and keeps the record if the config update fails. Gemini policy cleanup removes only a file whose hash matches its record.
 
 ## Overview
 
-This feature area covers how skim installs itself as a PreToolUse hook into AI agent runtimes (Claude Code, Cursor, Gemini CLI, Copilot CLI), as awareness-only files into Codex CLI, and as instructions only into Crush. In current agent versions only the Claude Code hook changes commands. The central problem it solves is the **wrong-clone hazard**: multiple skim clones on different branches can report identical semver strings. Without binary pinning, the installed hook might silently exec the wrong clone.
+`skim init` installs the before-run and after-run hooks for Claude Code. It also installs the Gemini CLI `BeforeTool` hook for the exact-byte marker. See [the hook table](../../../crates/rskim/src/cmd/hooks/mod.rs) for the config files and events.
 
-The solution is a pinned-binary hook script format (F6 / PR #421) embedding the canonicalized absolute path plus a git short SHA. A SHA-256 manifest sidecar enables tamper detection independent of the script's own content.
+A hook script pins the absolute path and short commit ID of the binary that wrote it. This lets it select the correct clone even when two clones have the same version. `skim doctor` checks the script against its separate SHA-256 record.
+
+If the pinned binary cannot start, the script tries `skim` on `PATH`. If neither can start, the script exits quietly and the command can run. This does not cover a missing script or a binary that stops after it starts.
 
 Beside the hook, `skim init` writes a guidance block (a marked section of an instruction file) for each agent, and a guidance-only file for five agents that have no hook skim can install (Kiro, Roo Code, Cline, Augment, Windsurf). See "Agent Guidance Files" below.
 
-**Post-run surface (Claude Code only).** The same script and `skim rewrite --hook` argv also serve the `PostToolUse` event. `hook.rs` `route_stdin` routes on `hook_event_name`: a `PostToolUse` input goes to `post_hook.rs` `run_post_hook`, every other input keeps the Pre path unchanged. The post path is pure: it spawns no process, reads no file, writes no analytics row, no force-raw marker and no sidecar, and skips the drift/integrity block. It replaces `tool_response.stdout` for an allow-listed, successful, auto-mode Bash call and returns no permission decision. `skim init` installs both event keys (`hook_event_keys()`); `missing_hook_events` in the detected state makes a Pre-only install fall off the fast path, and `skim doctor` notes the gap without drift.
+**Hook answers.** The before-run hook answers only a Claude Code Bash call that passes `is_own_call`. It checks the call after it sets the wrapper and session data. `run_before_hook` returns success with no answer on a panic or error.
+
+**Post-run surface (Claude Code only).** The same script and argv serve `PostToolUse`. `route_stdin` sends that event to `run_post_hook`. Claude Code `PostToolUseFailure` and `Stop` give no answer. The post path starts no process and reads no file. It writes no log, marker or analytics row. It replaces `tool_response.stdout` for a supported, successful Bash call in auto mode. It gives no permission decision. If the installed `PostToolUse` entry is absent, init adds it and doctor prints a note.
 
 **After-run size gate.** `output/mod.rs` owns `MAX_STDOUT_CHARS` (29,000) and `within_output_limit`. `post_hook.rs` passes `stdout.chars().count()` to that predicate. It accepts only counts strictly below the limit. The unit is Unicode scalar values, not bytes. Multi-byte text below the character limit can still compress above the byte limit. `the_char_limit_counts_characters_not_bytes` and the boundary test beside it pin this.
 
@@ -180,20 +184,15 @@ Two independent surfaces detect that skim's output will reach a file and must se
 
 **Sidecar key is `{ppid}.{tool}.raw`.** PPID alone is not a command identity: every command an agent runs shares that PID, so a PPID-only key made one command's verdict decide unrelated concurrent, background, and nested-sub-agent wrapper invocations. The tool component comes from `command_heads`; a shape that defeats head extraction falls back to the wildcard `{ppid}.raw`.
 
-**Five early returns in `run_hook_mode` exit before `set_force_raw`:**
-1. `SKIM_PASSTHROUGH=1` — returns `ExitCode::SUCCESS` immediately.
-2. `AwarenessOnly` agents (Codex) — no hook mechanism, returns immediately.
-3. stdin read error — returns `ExitCode::SUCCESS` (passthrough).
-4. JSON parse error — returns `ExitCode::SUCCESS` (passthrough).
-5. Missing/unparseable command field — returns `ExitCode::SUCCESS` (passthrough).
+**Exits before `set_force_raw`.** The hook leaves the marker as it is in passthrough mode, for awareness-only agents, or if it cannot read the command. The after-run route and Claude Code `PostToolUseFailure` and `Stop` events also leave it as it is.
 
 A marker left by a previously processed command (that the hook fired for) lives until the next successfully processed command calls `set_force_raw` (which clears as well as sets), or until the 300 s reap (`FORCE_RAW_MAX_AGE`). **A stale or missing marker can cost bytes, not merely compression.** Measured: 304 bytes served instead of 6803 into `| tee f` after a same-tool `git status` clear (#514), and the same loss occurs when no hook fires at all. The append-only/monotone-OR redesign is an open owner decision (see #514 comment).
 
 **Sidecar reaping:** markers are reaped on a 300 s clock (`FORCE_RAW_MAX_AGE`). Previously `sessions/` was unbounded because cleanup only ran from `write_session_id`, which never fires when no session id is supplied.
 
-**Other exits that skip the write:** a `PostToolUse` input, another Claude Code event, and the 5 s watchdog (`HOOK_TIMEOUT_SECS`), which can stop the process before the write.
+The 5 s watchdog (`HOOK_TIMEOUT_SECS`) can stop the process before the write.
 
-**Keep the `set_force_raw` call before each return that follows the command extraction.** The call also clears the marker. A return above it leaves the marker of an earlier command, and the next command gets the wrong answer.
+**Keep `set_force_raw` before `is_own_call`.** The Gemini hook can supply the marker without an answer. The call also clears a marker from an earlier command.
 
 **fd 1 wins where it can see.** The wrapper compresses only when fd 1 is a terminal or a FIFO. Each other sink (a file, `/dev/null`, a socket) gets raw bytes. The text scan fills one gap only: the far end of a pipe.
 
@@ -259,6 +258,16 @@ This caused four argv0-surface tests to fail while their hook-surface twins pass
 
 On macOS, `/tmp → /private/tmp`. On Homebrew installs, the binary sits behind a cellar symlink. CI always passes (no symlinks in the test binary path) — the failure is machine-dependent.
 
+### The Hook Script and Its PATH Fallback
+
+`generate_hook_script()` starts the pinned binary with `exec`. If that binary cannot start, the script looks for `--hook` in the output of `skim rewrite --help`, and only then starts the `skim` on `PATH`. In all other cases it exits 0 with no output.
+
+- A `skim` without `rewrite --hook` (1.0.0 and older) ends with a usage error. Claude Code reads exit code 2 as "block the command", so the script must never pass it on.
+- Use the help for this check, not a hook call with an empty input: a hook call can write to `hook.log`. Each release with the hook (2.0.0 and later) names `--hook` in that help. Keep the text there.
+- The check gets `/dev/null` as its input, so the input of the real call stays unread. It runs only on the fallback path.
+- Keep `exec` for the real call: the exact-byte marker reads the parent process.
+- A change of the script text needs no new field. Init compares the version and the commit, not the text, so each release writes the script and its record again. A build of the same version and commit, or a dev-pinned hook of the same version, needs `skim init --force`.
+
 ### Currency Predicates and Fast Path
 
 **`hook_is_current()`**: version matches && pinned format && commit matches. Does NOT check path — that is `pin_is_current()`'s job.
@@ -285,13 +294,14 @@ A rebuild at a new commit makes the commit pin stale at once. `--dev` waives the
 - `honour_dev_declaration` is the only gate for the marker. It requires `ScriptIntegrity::Verified`. "Not tampered" is not enough: a script without a manifest does not get the waiver.
 - Dev mode is a property of the command, not a stored state. A plain `skim init` changes the hook back and prints `dev-pinned -> pinned`. Do not add an `--undev` flag.
 - `--dev --force` writes the pin again. Without `--force`, a current dev install takes the fast path.
-- `--dev` applies to each detected agent. All hooks pin the same binary, so one strict hook keeps doctor at exit 1.
+- In auto-detect mode, `--dev` applies only to agents for which init writes a hook. An older strict hook can still report a commit mismatch.
 - Do not put `mode_matches` into `hook_is_current`. Doctor calls `hook_is_current` and has no request to match, so each dev install would show as stale.
 
 ### Doctor Verdict
 
-- Exit 1: a version or commit mismatch, an unpinned hook, a tampered or unreadable script, a wrapper link to another skim binary, a binary behind HEAD, or a PATH winner without proof (KB-INV-10).
+- Exit 1: a version or commit mismatch, an unpinned hook, a tampered or unreadable script, a wrapper link to another skim binary, a binary behind HEAD, or a PATH winner without proof (KB-INV-10). Old Cursor and Copilot hook entries also cause exit 1.
 - Notes only, exit code unchanged: a hook path mismatch, a missing manifest, a missing `PostToolUse` entry, foreign hooks, guidance, and old search hooks or index data of skim 2.x.
+- Doctor reports hook state for each agent. For old Cursor or Copilot hook entries, it gives one line per agent with the paths and the `skim init --agent` command. A retired script without an entry does not cause drift. Doctor skips old hook settings files that it cannot read or parse.
 - Doctor has no `--dev` flag. It reads what the installed hooks declare.
 - One dev-pinned hook changes the behind-HEAD count from drift to a note for the whole run. The count still prints.
 - Each line that a valid dev declaration can reach holds the text `dev-pinned`, also the lines that exit 1 (version mismatch, unpinned). Keep it there: `skim doctor | grep dev-pinned` is a CI check.
@@ -304,6 +314,7 @@ A rebuild at a new commit makes the commit pin stale at once. `--dev` waives the
 
 `hook_status_line()` control flow by integrity state:
 - `Tampered` → drift (`✗`), early-returns (suppresses drift at hook-exec time for ClaudeCode)
+  A damaged record is also `Tampered`, never `NoManifest`. This includes a link to an absent file. For each of them, `init` writes the script and the record again, and uninstall needs `--force`.
 - `Unreadable` → drift (`✗`), early-returns (does NOT suppress drift detection — maps to `false` in `check_hook_integrity`, so drift still runs)
 - `NoManifest` → advisory note appended, **falls through** to pin/currency checks (pre-manifest hooks still report stale)
 - `Verified` → falls through to pin/currency checks
@@ -332,9 +343,10 @@ The `proxy` subcommand is compiled out of default builds (default builds never l
 
 `hook.rs::warn_once_daily(cache_dir, kind, agent_name, msg)` is the shared rate-limiter behind every non-tamper hook.log warning. It writes/reads a stamp file `.hook-{kind}-warned-{agent_name}` in `cache_dir` via `should_warn_today`, which compares the stamp's contents against `today_date_string()` — a **UTC calendar-day** boundary, not a sliding 24 h window, so two warnings 23 h59m apart can both fire if they straddle midnight UTC, and two warnings 23 h59m apart on the same UTC day cannot. The key is the triple `(cache_dir, kind, agent_name)` — **never the command or any other invocation detail** — so all instances of the same `kind` for the same agent collapse to at most one `hook.log` line per UTC day, regardless of how many times the underlying condition recurs.
 
-**`kind` is the discriminator that keeps unrelated warnings from suppressing each other.** Five values exist today, each with its own stamp file:
-- `"version"`, `"binary"`, `"commit"`, `"unpinned"` — the four `DriftKind` variants (`log_drift_warnings`), one stamp per kind per agent
-- `"declined-multiline"` (`DECLINED_MULTILINE_KIND`, added by F12, commit `9a73593`) — see below
+**`kind` keeps unrelated warnings separate.** Each kind has its own stamp file:
+- `"version"`, `"binary"`, `"commit"`, `"unpinned"` — the `DriftKind` variants in `log_drift_warnings`
+- `"declined-multiline"` — a command with an interior newline
+- `"identity-{field}"` — a before-run call that does not pass `is_own_call`. `field` is one of its static names, so one expected decline (`cursor_version`) does not hide a different one that day
 
 **F12 — the interior-newline rewrite bail now signals through this mechanism.** Before F12, `run_hook_mode`'s `command_needs_passthrough(&command)` bail (Fix C, shared with the `build-parsers` feature knowledge) emitted nothing at all: 0 B stdout, 0 B stderr, exit 0, empty cache dir — a declined rewrite was indistinguishable from "nothing to rewrite." `log_declined_multiline(agent_name)` now calls `warn_once_daily(cache_dir, DECLINED_MULTILINE_KIND, agent_name, msg)` whenever the bail specifically fires because `command.trim_end().contains('\n')` (an interior newline, not merely a trailing one — `trim_end()` mirrors `command_needs_passthrough`'s own trim exactly, so `"cargo test\n"` alone does not trigger it). The stderr-notice rule classifies this as **class 2** (no loss: the original command still runs unmodified, byte-faithfully, so nothing is lost) — the write is unconditional (not gated behind `SKIM_DEBUG`) because that stderr taxonomy does not apply here at all: hook mode forbids stderr at any gating, so `hook.log` is the only permitted sink regardless of class.
 
@@ -344,7 +356,7 @@ The `proxy` subcommand is compiled out of default builds (default builds never l
 
 ### Permissions Seeding Subsystem
 
-`PermissionsProtocol` works with each agent's format. The seed list is `READ_ONLY_SUBCOMMANDS ∩ wrapper_targets()`.
+`PermissionsProtocol` has writers for Claude Code and Codex only. Name Codex with `--agent codex` to add its allow entries. The seed list is `READ_ONLY_SUBCOMMANDS ∩ wrapper_targets()`.
 `resolve_permissions_consent` requires `--permissions` and a terminal on stdin. `--yes` does not bypass this check.
 Skim lists the entries before it writes them. It warns for the blanket tier and for Codex. Codex does not accept the blanket tier.
 The Claude Code record names only the entries skim adds and prior seed entries that still belong to skim.
@@ -362,7 +374,7 @@ An uninstall also deletes a Claude Code or Codex record that matches nothing. If
 
 **Guidance-only agents (`targets.rs`).** The `TARGETS` table holds name, `root` (shows the agent is installed), rules `dir` and file `skim.md`, plus optional frontmatter (Kiro `inclusion: always`, Windsurf `trigger: always_on` under `.devin`). Paths come from the home folder only; no variable moves them. A target runs only for auto-detect `skim init` and `skim init --uninstall`: not under `--agent`, `--project` or `--no-guidance`. They run before the "no agents found" early returns, so a user with only one of them still gets the file. A failed write or removal prints a line, counts in `TargetsRun.failed`, and makes the exit code FAILURE; the next target still runs. A policy refusal is a note, not a failure.
 
-**Hookless uninstall.** When no hook registration or script exists for an agent in the scope, `uninstall_agent` goes to `uninstall_guidance_without_hook`: the same target policy and remover, and a shared file keeps its block (`KB-AP-7`). It also checks for skim allow entries. Without a block or other work it prints "skim hook not found. Nothing to uninstall." A hook uninstall calls `remove_guidance` with the agents that still use the file; "still set up" is read from each agent's hook state, and a state that cannot be read counts as set up.
+**Hookless uninstall.** When no hook registration or script exists for an agent in the scope, `uninstall_agent` goes to `uninstall_guidance_without_hook`: the same target policy and remover, and a shared file keeps its block (`KB-AP-7`). It also checks for skim allow entries. Without a block, other work or an incomplete cleanup it prints "skim hook not found. Nothing to uninstall." A hook uninstall calls `remove_guidance` with the agents that still use the file; "still set up" is read from each agent's hook state, and a state that cannot be read counts as set up.
 
 **Doctor report (`KB-INV-8`).** `guidance_report` visits the global file of each agent, then each installed target, then the project file of each agent (when the current folder is readable). It keys files by the canonical path of the deepest existing ancestor, so two agents or two config folders that name one file give one fact with several readers. States: `Current`, `Stale`, `Changed`, `Broken`, `NotChecked(reason)` (leaves the project, not regular, too large, not UTF-8, unreadable, relative variable, relative home). The remedy names the scope and the first agent reader (`skim init --agent X`, or `--project --agent X` in the folder); a guidance-only reader has plain `skim init`.
 
@@ -396,7 +408,7 @@ run_uninstall(): list the work and ask once, then remove the files; --yes and --
 
 **KB-AP-6 — printing a guidance path raw.** A path comes from the file system, and a name can hold escape bytes. `display_path` filters each part, so `test_project_guidance_path_display_filters_install_messages` and its uninstall, prompt, shared-note and global-target siblings in `cli_init.rs` pin every message. `PathRefusal`'s `Display` uses it too. A new message that names a guidance path needs the same call.
 
-**KB-AP-7 — removing a block that another agent reads.** The remover would take the guidance from the other agent. Sharing is decided on the resolved path (`guidance_file_key`), not on the file name, and the agent list is built from hook state; Crush has no entry, so its `.crush` folder counts. Pinned by `test_codex_uninstall_without_hook_keeps_guidance_while_crush_is_set_up`.
+**KB-AP-7 — removing a block that another agent reads.** The remover would take the guidance from the other agent. Sharing is decided on the resolved path (`guidance_file_key`), not on the file name, and the agent list is built from hook state; Crush has no entry, so its `.crush` folder counts. Pinned by `test_uninstall_of_codex_keeps_the_agents_md_block_while_crush_is_set_up`.
 
 **KB-AP-8 — a target row that can hide the user's own file.** A file the agent reads ahead of its other instruction files could shadow what the user wrote, so each row names a file that only skim owns (`skim.md`, in a rules folder). Skim creates the rules folder inside `root`, never `root`: no `root`, no write. `test_a_guidance_only_file_without_skim_markers_is_left_alone` pins that an owned file without markers is not filled in.
 
@@ -484,7 +496,7 @@ run_uninstall(): list the work and ask once, then remove the files; --yes and --
 - `crates/rskim/src/cmd/dispatch.rs` — `dispatch_for_wrapper()` (thin tag → `Surface::Wrapper`); `dispatch_explicit()` (explicit surface entry → `Surface::Explicit`); private `dispatch_inner(surface, …)` (shared core; D3/D4/D5 wrapper gates live here behind `if surface == Surface::Wrapper`); `redaction_is_mandatory()`; `Surface` enum; `passthrough_strips_json()`; B1 `SKIM_PASSTHROUGH` convergence gate; `MULTI_LEVEL_DISPATCHERS`, `HANDLER_CONSUMED_TOKENS`
 - `crates/rskim/src/cmd/rewrite/compound.rs` — `command_needs_exact_bytes()` (single extension point; predicates: `is_capture_shape`, `stdout_redirected_to_file`, `pipe_consumer_needs_exact_bytes`); `is_bare_cat_pipeline()` (`| cat` exception); `BYTE_EXACT_PIPE_CONSUMERS` (denylist); `try_rewrite_compound()` (pipe guard: `has_pipe_operator && !is_bare_cat_pipeline`); `rejoin_segments()`; `set_force_raw()`, `read_force_raw()`
 - `crates/rskim/src/cmd/rewrite/mod.rs` — `skip_flags_for_tool()` and `SKIP_FLAGS_WITHOUT_RULE` (D4 source); `require_flags_for_tool()` (D5 required-flags check); `interactive_tool_for()` (D5 outer gate: "would this tool open a readline session?"); `arg_matches_flag()`; `args_before_separator()`; `classify_command()`
-- `crates/rskim/src/cmd/rewrite/hook.rs` — `run_hook_mode()`; `hook_cwd` / `local_bin_probe` / `hook_rewrite` (the PreToolUse hook alone probes `node_modules/.bin`; the `skim rewrite` CLI and `discover` do not); five early returns before `set_force_raw`; `check_hook_integrity()` (ClaudeCode-only); `warn_once_daily`/`should_warn_today` (shared rate-limiter, `.hook-{kind}-warned-{agent}` stamp, UTC calendar day); `DriftKind` (`version`/`binary`/`commit`/`unpinned`); `log_declined_multiline`/`DECLINED_MULTILINE_KIND` (F12 — interior-newline rewrite bail signal, stderr-notice class 2)
+- `crates/rskim/src/cmd/rewrite/hook.rs` — `run_hook_mode`, `run_before_hook`, `route_stdin`, the before-run answer check and wrapper marker. The Claude Code hook probes `node_modules/.bin` through `hook_cwd`, `local_bin_probe` and `hook_rewrite`. The explicit `skim rewrite` command and `discover` do not. See `warn_once_daily` for hook log notes.
 - `crates/rskim/src/cmd/discover/measure.rs` — `discover` does not call `program_resolves` directly. Only `try_rewrite`, via `classify_command` or `served_view`, checks `PATH` for known rule heads or handler names.
 - `crates/rskim/src/cmd/session_sidecar.rs` — `set_force_raw`/`read_force_raw`; `{ppid}.{tool}.raw` key; wildcard `{ppid}.raw`; `FORCE_RAW_MAX_AGE` (300 s)
 - `crates/rskim/src/main.rs` — `wrapper_flag_zone` (empty) and `skim_flag_zone`; `plan_wrapper_path` / `demote_self_dirs` (wrapper-surface PATH order and the self-check; the scan stops at the first other executable `<tool>`), `enter_skim_level` (`SKIM_DEPTH`, `SKIM_WRAPPER_PARENT`, exit 126), `find_refusal_line` (the exact refusal line that the latch reads); `dispatch_for_wrapper` call site; `dispatch_explicit` call site; `stdout_should_serve_raw()` (`isatty(1)`, not `is_char_device()`); `force_raw_requested()`
@@ -494,6 +506,8 @@ run_uninstall(): list the work and ask once, then remove the files; --yes and --
 - `crates/rskim/src/cmd/init/install.rs` — `run_install_single()` (fast path; relative guidance path check first); `run_install_auto_detect()` (guidance-only targets before the early returns); `execute_install()`; `is_guidance_current()`; `create_hook_script()`; `atomic_write_executable()` (atomic write with mode `0755`); `patch_settings()`; `maybe_install_wrappers()`
 - `crates/rskim/src/cmd/init/install_report.rs` — one result line per agent, undo command and optional flags.
 - `crates/rskim/src/cmd/init/uninstall.rs` — `run_uninstall()` (one list and one confirmation before changes); `uninstall_agent()`; `uninstall_guidance_without_hook()` (hookless path); `agents_still_using_guidance()`, `counts_as_set_up()` (fail toward keeping)
+- `crates/rskim/src/cmd/init/old_entries.rs` — `plan_retired_hooks`, `clean_retired_hooks`, `remove_old_crush_hooks` and `remove_old_policy`; `Cleanup` (what a pass did, and whether it is complete); see KB-INV-13.
+- `crates/rskim/src/cmd/permissions/copilot.rs` — `remove_old_copilot_permissions` for recorded allow entries.
 - `crates/rskim/src/cmd/init/guidance.rs` — `GuidanceTarget`, `guidance_target()`, `TargetRefusal` (`Stop` / `Skip`); `inject_into()` (the one writer), `remove_from()` (the one remover), `read_instruction_text()`; `hooks_for_file()`, `agents_sharing_file()`, `kept_shared_note()`; `atomic_write_stripped()`; `MAX_INSTRUCTION_FILE_SIZE`
 - `crates/rskim/src/cmd/init/guidance_path.rs` — `GuidanceScope`, `resolve_guidance_path()`, `require_absolute_global()`, `check_global_target()`, `guidance_file_key()`; typed refusals `GlobalPathRefusal`, `PathRefusal`
 - `crates/rskim/src/cmd/init/guidance_block.rs` — `GuidanceFormat`, `block_status()` / `BlockStatus`, `Marker`, `find_skim_section()`, `splice()`, `strip_section()`, `skim_shaped()`; pure text
@@ -516,7 +530,7 @@ run_uninstall(): list the work and ask once, then remove the files; --yes and --
 - `crates/rskim/tests/cli_npx_local_bin.rs` — `skim <tool> --via-npx` handler paths (argv, exit 127 when the bin is gone, raw npm failure) and the PreToolUse probe for the ten npx rules; stub `npx`, private `PATH`
 - `crates/rskim/tests/cli_wrapper_argv0.rs` — D5 tests with fake psql/mysql on PATH; env controls
 - `crates/rskim/tests/cli_doctor.rs` — `hermetic_path()`; separate tests for an advisory hook pin mismatch, an advisory PATH copy and PATH drift with the same version and commit; guidance tests such as `test_doctor_guidance_notes_change_neither_the_exit_code_nor_any_other_section`.
-- `crates/rskim/tests/cli_init.rs` — guidance path-display, hookless uninstall (`test_codex_uninstall_without_hook_keeps_guidance_while_crush_is_set_up`), shared project link and guidance-only agent tests (`test_init_skips_the_guidance_only_agents_under_agent_project_and_no_guidance`)
+- `crates/rskim/tests/cli_init.rs` — guidance path-display, hookless uninstall (`test_uninstall_of_codex_keeps_the_agents_md_block_while_crush_is_set_up`), shared project link and guidance-only agent tests (`test_init_skips_the_guidance_only_agents_under_agent_project_and_no_guidance`)
 - `crates/rskim/tests/cli_init_guidance_env.rs` — relative config-folder variable stops install and uninstall before any write; empty variable counts as unset
 
 ## Related

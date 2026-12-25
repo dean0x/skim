@@ -12,9 +12,8 @@
 //! (cat, head, tail) where simple prefix matching is insufficient.
 //!
 //! **Hook mode** (`--hook`): Runs as an agent PreToolUse hook via `HookProtocol`.
-//! Reads JSON from stdin, extracts the command field (agent-specific), rewrites if
-//! matched, and emits agent-specific hook-protocol JSON. Each agent's
-//! `format_response()` controls the response shape — see `hooks/` module.
+//! Reads JSON from stdin and extracts the command. Only a Claude Code Bash
+//! call can get a reply with a changed command.
 //! Claude Code's PostToolUse event goes to `post_hook` instead.
 //!
 //! **Tri-state classification** (`classify_command`, AD-RW-2): Exposes a richer
@@ -534,8 +533,10 @@ pub(crate) fn run(
 
     // Hook mode: run as agent PreToolUse hook (#44)
     if args.iter().any(|a| a == "--hook") {
-        let agent = parse_agent_flag(args);
-        return run_hook_mode(agent);
+        let Some(agent) = parse_agent_flag(args) else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        return Ok(run_hook_mode(agent));
     }
 
     let suggest_mode = args.first().is_some_and(|a| a == "--suggest");

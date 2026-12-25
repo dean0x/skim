@@ -16,7 +16,6 @@
 use super::claude_rules::RulePlaces;
 use super::user_rules::UserRules;
 use super::{Decision, HookInput, HookProtocol, HookSupport};
-use crate::cmd::session::AgentKind;
 
 /// The Claude Code event that fires after a tool call has run and succeeded.
 pub(crate) const POST_TOOL_USE_EVENT: &str = "PostToolUse";
@@ -113,10 +112,6 @@ pub(crate) fn format_post_response(
 pub(crate) struct ClaudeCodeHook;
 
 impl HookProtocol for ClaudeCodeHook {
-    fn agent_kind(&self) -> AgentKind {
-        AgentKind::ClaudeCode
-    }
-
     fn hook_support(&self) -> HookSupport {
         HookSupport::RealHook
     }
@@ -127,6 +122,34 @@ impl HookProtocol for ClaudeCodeHook {
 
     fn parse_input(&self, json: &serde_json::Value) -> Option<HookInput> {
         super::parse_tool_input_command(json)
+    }
+
+    /// Use call fields, not environment variables, to tell Bash calls apart.
+    /// Old Claude Code calls can omit `permission_mode`. Keep these when they
+    /// have no `timestamp`. A Cursor field always identifies a different call.
+    fn is_own_call(&self, json: &serde_json::Value) -> Result<(), &'static str> {
+        if json
+            .get("hook_event_name")
+            .and_then(serde_json::Value::as_str)
+            != Some("PreToolUse")
+        {
+            return Err("hook_event_name");
+        }
+        if json.get("tool_name").and_then(serde_json::Value::as_str) != Some(BASH_TOOL_NAME) {
+            return Err("tool_name");
+        }
+        if json.get("cursor_version").is_some() {
+            return Err("cursor_version");
+        }
+        if json
+            .get("permission_mode")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+            && json.get("timestamp").is_some()
+        {
+            return Err("permission_mode");
+        }
+        Ok(())
     }
 
     /// `PreToolUse` carries the rewrite; `PostToolUse` carries the output
@@ -140,7 +163,7 @@ impl HookProtocol for ClaudeCodeHook {
         &self,
         tool_input: Option<&serde_json::Value>,
         rewritten_command: &str,
-    ) -> serde_json::Value {
+    ) -> Option<serde_json::Value> {
         // Claude Code replaces the whole tool input with `updatedInput`, so keep
         // every field of the original input and change only `command` (#586).
         let updated_input = match tool_input {
@@ -151,12 +174,12 @@ impl HookProtocol for ClaudeCodeHook {
             }
             _ => serde_json::json!({ "command": rewritten_command }),
         };
-        serde_json::json!({
+        Some(serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "updatedInput": updated_input
             }
-        })
+        }))
     }
 
     fn user_rules(&self, cwd: Option<&std::path::Path>) -> UserRules {
@@ -170,7 +193,7 @@ impl HookProtocol for ClaudeCodeHook {
     ) -> Option<serde_json::Value> {
         let (mut response, verb, reason) = match decision {
             Decision::Ask { rewritten_command } => (
-                self.format_response(tool_input, rewritten_command),
+                self.format_response(tool_input, rewritten_command)?,
                 "ask",
                 "Your permission rules ask before this command runs.",
             ),
@@ -185,10 +208,6 @@ impl HookProtocol for ClaudeCodeHook {
         output.insert("permissionDecisionReason".to_string(), reason.into());
         Some(response)
     }
-
-    fn generate_script(&self, version: &str, binary_path: &str) -> String {
-        super::generate_hook_script(version, "claude-code", binary_path, super::HookMode::Strict)
-    }
 }
 
 // ============================================================================
@@ -198,15 +217,53 @@ impl HookProtocol for ClaudeCodeHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::hooks::{InstallOpts, UninstallOpts};
 
     fn hook() -> ClaudeCodeHook {
         ClaudeCodeHook
     }
 
     #[test]
-    fn test_claude_agent_kind() {
-        assert_eq!(hook().agent_kind(), AgentKind::ClaudeCode);
+    fn before_run_identity_matches_claude_code_bash_calls() {
+        use serde_json::{Value, json};
+        let modern: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/hooks/claude_pre_tool_use.json"
+        ))
+        .unwrap();
+        let mut legacy = modern.clone();
+        legacy.as_object_mut().unwrap().remove("permission_mode");
+        assert_eq!(hook().is_own_call(&modern), Ok(()));
+        assert_eq!(hook().is_own_call(&legacy), Ok(()));
+
+        for (field, wrong) in [
+            ("hook_event_name", json!("BeforeTool")),
+            ("tool_name", json!("Read")),
+        ] {
+            let mut input = modern.clone();
+            input.as_object_mut().unwrap().remove(field);
+            assert_eq!(hook().is_own_call(&input), Err(field));
+            input[field] = wrong;
+            assert_eq!(hook().is_own_call(&input), Err(field));
+        }
+
+        let mut cursor = modern.clone();
+        cursor["cursor_version"] = json!(null);
+        assert_eq!(hook().is_own_call(&cursor), Err("cursor_version"));
+        let mut copilot = legacy;
+        copilot["timestamp"] = json!(null);
+        assert_eq!(hook().is_own_call(&copilot), Err("permission_mode"));
+        copilot["permission_mode"] = json!(1);
+        assert_eq!(hook().is_own_call(&copilot), Err("permission_mode"));
+        copilot["permission_mode"] = json!("default");
+        assert_eq!(hook().is_own_call(&copilot), Ok(()));
+
+        for input in [
+            json!({"hook_event_name": "PreToolUse", "tool_name": "bash"}),
+            json!({"hook_event_name": "BeforeTool", "tool_name": "run_shell_command"}),
+            json!({"hook_event_name": "preToolUse", "cursor_version": "1.0"}),
+            json!({"timestamp": 1, "toolName": "bash"}),
+        ] {
+            assert!(hook().is_own_call(&input).is_err());
+        }
     }
 
     #[test]
@@ -244,7 +301,7 @@ mod tests {
 
     #[test]
     fn test_claude_format_response() {
-        let response = hook().format_response(None, "skim cargo test");
+        let response = hook().format_response(None, "skim cargo test").unwrap();
         let output = response.get("hookSpecificOutput").unwrap();
         assert_eq!(output["hookEventName"], "PreToolUse");
         assert_eq!(output["updatedInput"]["command"], "skim cargo test");
@@ -259,7 +316,9 @@ mod tests {
             "run_in_background": true,
             "dangerouslyDisableSandbox": false
         });
-        let response = hook().format_response(Some(&tool_input), "skim cargo test");
+        let response = hook()
+            .format_response(Some(&tool_input), "skim cargo test")
+            .unwrap();
 
         let mut expected = tool_input.clone();
         expected["command"] = serde_json::json!("skim cargo test");
@@ -269,7 +328,9 @@ mod tests {
     #[test]
     fn test_claude_format_response_without_an_input_object_sends_the_command_only() {
         for tool_input in [None, Some(serde_json::json!("cargo test"))] {
-            let response = hook().format_response(tool_input.as_ref(), "skim cargo test");
+            let response = hook()
+                .format_response(tool_input.as_ref(), "skim cargo test")
+                .unwrap();
             assert_eq!(
                 response["hookSpecificOutput"]["updatedInput"],
                 serde_json::json!({ "command": "skim cargo test" })
@@ -285,7 +346,7 @@ mod tests {
             "dangerouslyDisableSandbox": true
         });
         for input in [None, Some(&tool_input)] {
-            let response = hook().format_response(input, "skim cargo test");
+            let response = hook().format_response(input, "skim cargo test").unwrap();
             // SECURITY: Must never set permissionDecision, at the top level or
             // under hookSpecificOutput, also when the input fields are copied.
             assert!(response.get("permissionDecision").is_none());
@@ -325,47 +386,6 @@ mod tests {
         assert_eq!(output["permissionDecision"], "deny");
         assert_eq!(output["hookEventName"], "PreToolUse");
         assert!(output.get("updatedInput").is_none());
-    }
-
-    #[test]
-    fn test_claude_generate_script_pinned_binary() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(script.contains("#!/usr/bin/env bash"));
-        assert!(script.contains("# skim-hook v1.0.0"));
-        assert!(script.contains("SKIM_HOOK_VERSION=\"1.0.0\""));
-        assert!(script.contains("export SKIM_HOOK_BINARY="));
-        assert!(script.contains("export SKIM_HOOK_COMMIT="));
-        assert!(script.contains("exec \"$SKIM_HOOK_BINARY\" rewrite --hook --agent claude-code"));
-        // PATH fallback must still be present.
-        assert!(script.contains("exec skim rewrite --hook --agent claude-code"));
-    }
-
-    #[test]
-    fn test_claude_generate_script_init_comment() {
-        let script = hook().generate_script("1.0.0", "/usr/local/bin/skim");
-        assert!(script.contains("skim init --agent claude-code"));
-    }
-
-    #[test]
-    fn test_claude_install_default() {
-        let opts = InstallOpts {
-            version: "1.0.0".into(),
-            config_dir: "/tmp/.claude".into(),
-            project_scope: false,
-            dry_run: false,
-        };
-        let result = hook().install(&opts).unwrap();
-        assert!(result.script_path.is_none());
-        assert!(!result.config_patched);
-    }
-
-    #[test]
-    fn test_claude_uninstall_default() {
-        let opts = UninstallOpts {
-            config_dir: "/tmp/.claude".into(),
-            force: false,
-        };
-        assert!(hook().uninstall(&opts).is_ok());
     }
 
     // ------------------------------------------------------------------------
