@@ -1955,7 +1955,7 @@ fn the_name_link_caps_print_a_note_with_exact_counts_in_text_and_json() {
     let notes = [
         "5 called names are not stored (per-file called-name cap 32); narrow the pattern or read the source files with skim FILE --mode=full",
         "9 callable definitions are not stored (per-file word-definition cap 64, word-definition cap 5000); narrow the pattern or read the files with skim FILE --mode=signatures",
-        "6 name occurrences are not stored (name-byte cap 256); read the files with skim FILE --mode=full",
+        "6 names exceed 256 bytes: call names with a query word, and declaration names with or without one. Read the files with skim FILE --mode=full.",
     ];
     let output = render_with(&query, &scan, called_layout(), Format::Text).stdout;
     let json = json_of(&query, &scan, called_layout());

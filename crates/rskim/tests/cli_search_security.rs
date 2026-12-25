@@ -511,18 +511,22 @@ fn a_javascript_called_name_with_bidi_and_del_prints_escaped() {
 }
 
 #[test]
-fn a_called_name_of_two_thousand_bytes_is_counted_not_printed() {
+fn the_long_name_note_counts_matching_calls_and_all_long_declaration_names() {
     let repo = SearchRepo::new();
     let name = format!("alpha_{}", "x".repeat(1994));
+    let unrelated = "z".repeat(2000);
     repo.write(
         "src/main.rs",
-        format!("// alpha beta\nfn run() {{ {name}(); }}\n"),
+        format!("// alpha beta\nfn run() {{ {name}(); {unrelated}(); }}\n"),
     );
-    repo.write("src/defs.rs", format!("fn {name}() {{}}\n"));
+    repo.write(
+        "src/defs.rs",
+        format!("fn {name}() {{}}\nfn {unrelated}() {{}}\n"),
+    );
     repo.track_all();
     let run = repo.search(&["alpha beta", "--limit", "1"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let note = "2 name occurrences are not stored (name-byte cap 256); read the files with skim FILE --mode=full";
+    let note = "3 names exceed 256 bytes: call names with a query word, and declaration names with or without one. Read the files with skim FILE --mode=full.";
     assert!(
         run.stdout.contains(&format!("note: {note}\n")),
         "{}",

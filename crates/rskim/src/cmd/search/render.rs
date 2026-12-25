@@ -534,8 +534,8 @@ fn name_link_notices(report: &Report<'_>, called: &CalledDefinitions<'_>, notes:
     if scan.caps.name_bytes {
         let dropped: u64 = scan.files.iter().map(|f| f.links.long_names).sum();
         notes.push(format!(
-            "{dropped} name occurrences are not stored (name-byte cap {}); \
-             read the files with skim FILE --mode=full",
+            "{dropped} names exceed {} bytes: call names with a query word, and declaration \
+             names with or without one. Read the files with skim FILE --mode=full.",
             limits.max_name_bytes
         ));
     }
