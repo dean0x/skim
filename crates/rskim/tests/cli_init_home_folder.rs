@@ -346,6 +346,95 @@ fn a_project_uninstall_in_the_home_folder_removes_only_the_project_instructions(
     assert!(!again.contains("hook not found"), "{again}");
 }
 
+#[test]
+fn the_uninstall_question_says_that_the_hook_stays() {
+    let home = Home::new();
+    home.init(&[]);
+    home.add_project_instructions();
+    let before = home.files();
+    let args = ["--project", "--uninstall"];
+    let ran = run(&home.path, &home.path, &args, "n\n");
+    let question = ran.stdout.split("Proceed?").next().expect("list");
+    for agent in HOOK_AGENTS {
+        let line = format!(
+            "{}: Remove guidance from {}; Keep the global hook",
+            agent.name, agent.project_file
+        );
+        assert!(question.contains(&line), "{}", ran.stdout);
+    }
+    assert!(home.files() == before, "the answer no changed a file");
+}
+
+#[test]
+fn a_project_uninstall_keeps_a_global_file_that_the_project_file_links_to() {
+    let home = Home::new();
+    home.init(&[]);
+    for agent in HOOK_AGENTS {
+        symlink(agent.global_file, home.path.join(agent.project_file)).expect("link");
+    }
+    let before = home.files();
+    for last in ["--dry-run", "--yes"] {
+        let stdout = home.init(&["--project", "--uninstall", last]);
+        for agent in HOOK_AGENTS {
+            let note = format!("kept guidance in {}", agent.global_file);
+            assert!(stdout.contains(&note), "{last}: {stdout}");
+        }
+        assert!(!stdout.contains("emove guidance"), "{last}: {stdout}");
+        assert!(home.files() == before, "{last} changed the global setup");
+    }
+}
+
+#[test]
+fn a_project_uninstall_names_a_global_hook_that_is_damaged() {
+    let home = Home::new();
+    home.init(&[]);
+    let settings = home.path.join(".claude/settings.json");
+    for damaged in ["{}", "{ not JSON"] {
+        fs::write(&settings, damaged).expect("settings");
+        let args = ["--project", "--uninstall", "--yes", "--agent", "claude"];
+        let stdout = home.init(&args);
+        assert!(stdout.contains("the hook is global"), "{damaged}: {stdout}");
+        assert_eq!(fs::read_to_string(&settings).expect("settings"), damaged);
+    }
+}
+
+/// The command that `skim doctor` names must work in the home folder.
+#[test]
+fn doctor_names_a_command_that_removes_old_project_instructions() {
+    let home = Home::new();
+    home.init(&[]);
+    home.add_project_instructions();
+    for agent in HOOK_AGENTS {
+        let file = home.path.join(agent.project_file);
+        let text = fs::read_to_string(&file).expect("instructions");
+        let current = format!("{BLOCK} v{}", env!("CARGO_PKG_VERSION"));
+        assert!(text.contains(&current), "{text}");
+        fs::write(&file, text.replace(&current, &format!("{BLOCK} v3.0.0"))).expect("stale");
+    }
+    let doctor = || {
+        let output = common::skim_sandboxed(&home.path)
+            .arg("doctor")
+            .output()
+            .expect("skim must start");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let report = doctor();
+    assert!(!report.contains("skim init --project --agent"), "{report}");
+    let commands: Vec<Vec<&str>> = report
+        .split('`')
+        .filter_map(|text| text.strip_prefix("skim init --project --uninstall"))
+        .map(|rest| rest.split_whitespace().collect())
+        .collect();
+    assert_eq!(commands.len(), HOOK_AGENTS.len(), "{report}");
+    for agent in commands {
+        let args = [&["--project", "--uninstall", "--yes"][..], &agent].concat();
+        home.init(&args);
+    }
+    let report = doctor();
+    assert!(!report.contains("stale"), "{report}");
+}
+
 /// Codex and Crush read one `AGENTS.md`. The global hook of Codex does not show
 /// that a project setup still uses the file.
 #[test]

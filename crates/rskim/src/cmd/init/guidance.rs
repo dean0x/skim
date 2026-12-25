@@ -148,7 +148,11 @@ fn hooks_for_file(path: &Path, scope: &GuidanceScope, env: &InstructionEnv) -> G
 ///
 /// The test is on the resolved path, so a link and the file it names count as
 /// one file. An agent whose path the policy refuses reads no file here.
-fn agents_reading_file(path: &Path, scope: &GuidanceScope, env: &InstructionEnv) -> Vec<AgentKind> {
+pub(super) fn agents_reading_file(
+    path: &Path,
+    scope: &GuidanceScope,
+    env: &InstructionEnv,
+) -> Vec<AgentKind> {
     let key = guidance_file_key(path);
     AgentKind::all_supported()
         .iter()

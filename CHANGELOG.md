@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, the command changed the hook for all projects and did not say so.
 - `skim init --project --uninstall` in the home folder removes only the instructions in that folder, for example `~/CLAUDE.md`.
   The global hook stays, and skim prints the command that removes it. Before, the command removed the global hook.
+  In the home folder, `skim doctor` now names this command for old project instructions.
 
 ### Fixed
 

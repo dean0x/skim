@@ -793,9 +793,28 @@ fn print_guidance_section() {
     println!("Guidance  (notes only; they never change the exit code)");
     let env = crate::cmd::session::InstructionEnv::from_process();
     let root = std::env::current_dir().ok();
-    let facts = crate::cmd::init::guidance_report(&env, root.as_deref());
+    let mut facts = crate::cmd::init::guidance_report(&env, root.as_deref());
+    mark_global_setups(&mut facts, &crate::cmd::init::DetectionEnv::from_process());
     for line in guidance_lines(&facts, env!("CARGO_PKG_VERSION"), root.is_some()) {
         println!("{line}");
+    }
+}
+
+/// Mark each project file whose first agent has only its global setup here, so
+/// that the remedy is a command that works in this folder.
+fn mark_global_setups(
+    facts: &mut [crate::cmd::init::GuidanceFact],
+    det_env: &crate::cmd::init::DetectionEnv,
+) {
+    use crate::cmd::init::{FileScope, Reader};
+
+    for fact in facts {
+        if let (FileScope::Project, Some(&Reader::Agent(agent))) =
+            (fact.scope, fact.readers.first())
+            && det_env.project_is_global(agent)
+        {
+            fact.scope = FileScope::ProjectOfGlobalSetup;
+        }
     }
 }
 
@@ -830,7 +849,7 @@ fn guidance_lines(
 
 /// The line for one guidance file.
 fn guidance_line(fact: &crate::cmd::init::GuidanceFact, version: &str) -> String {
-    use crate::cmd::init::{GuidanceState, Marker};
+    use crate::cmd::init::{FileScope, GuidanceState, Marker};
 
     let readers = fact
         .readers
@@ -840,6 +859,10 @@ fn guidance_line(fact: &crate::cmd::init::GuidanceFact, version: &str) -> String
         .join(", ");
     let path = crate::cmd::display_path(&fact.shown);
     let remedy = guidance_remedy(fact);
+    let verb = match fact.scope {
+        FileScope::ProjectOfGlobalSetup => "remove",
+        FileScope::Global | FileScope::Project => "replace",
+    };
     let (glyph, detail) = match &fact.state {
         GuidanceState::Current => ("✓", format!("current (v{version})")),
         GuidanceState::Stale {
@@ -864,7 +887,7 @@ fn guidance_line(fact: &crate::cmd::init::GuidanceFact, version: &str) -> String
             "⚠",
             format!(
                 "changed (v{version} marker, text differs from what this skim writes) \
-                 — {remedy} to replace it; review the diff before a commit"
+                 — {remedy} to {verb} it; review the diff before a commit"
             ),
         ),
         GuidanceState::Broken => (
@@ -878,7 +901,8 @@ fn guidance_line(fact: &crate::cmd::init::GuidanceFact, version: &str) -> String
     format!("  {glyph} {readers}  {path}  {detail}")
 }
 
-/// The command that refreshes the file of `fact`, as a clause.
+/// The command that refreshes the file of `fact`, as a clause. For a project file
+/// where the agent has only its global setup, the command removes the block.
 ///
 /// It names the scope and, for an agent, `--agent`, so the command does not write
 /// the hooks of every agent. A file read by several agents names the first. A
@@ -895,6 +919,9 @@ fn guidance_remedy(fact: &crate::cmd::init::GuidanceFact) -> String {
         (Some(agent), FileScope::Global) => format!("run `skim init --agent {agent}`"),
         (Some(agent), FileScope::Project) => {
             format!("run `skim init --project --agent {agent}` in this folder")
+        }
+        (Some(agent), FileScope::ProjectOfGlobalSetup) => {
+            format!("run `skim init --project --uninstall --agent {agent}` in this folder")
         }
     }
 }
@@ -2742,6 +2769,23 @@ mod tests {
             "  ⚠ gemini  /home/u/.gemini/GEMINI.md  changed (v3.0.1 marker, text differs \
              from what this skim writes) — run `skim init --agent gemini` to replace it; \
              review the diff before a commit"
+        );
+    }
+
+    #[test]
+    fn test_guidance_lines_remove_a_project_file_where_the_agent_has_only_its_global_setup() {
+        let line = line_of(fact(
+            vec![claude()],
+            FileScope::ProjectOfGlobalSetup,
+            "CLAUDE.md",
+            GuidanceState::Changed,
+        ));
+
+        assert_eq!(
+            line,
+            "  ⚠ claude-code  CLAUDE.md  changed (v3.0.1 marker, text differs from what this \
+             skim writes) — run `skim init --project --uninstall --agent claude-code` in this \
+             folder to remove it; review the diff before a commit"
         );
     }
 

@@ -262,7 +262,7 @@ impl DetectionEnv {
     ///
     /// The test follows links, and the file does not have to exist. A folder that
     /// cannot be resolved gives `false`; the later steps report that error.
-    pub(super) fn project_is_global(&self, agent: AgentKind) -> bool {
+    pub(crate) fn project_is_global(&self, agent: AgentKind) -> bool {
         let file = protocol_for_agent(agent).config_filename();
         let key = |project| {
             self.resolve(agent, project)

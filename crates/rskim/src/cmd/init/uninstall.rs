@@ -4,8 +4,9 @@ use std::path::Path;
 
 use super::flags::{DetectionEnv, InitFlags, detect_installed_agents};
 use super::guidance::{
-    TargetRefusal, agents_sharing_file, clean_legacy_cursorrules, guidance_target, holds_block,
-    kept_shared_note, legacy_cursorrules_holds_block, remove_from,
+    GuidanceTarget, TargetRefusal, agents_reading_file, agents_sharing_file,
+    clean_legacy_cursorrules, guidance_target, holds_block, kept_shared_note,
+    legacy_cursorrules_holds_block, remove_from,
 };
 use super::guidance_path::GuidanceScope;
 use super::helpers::{
@@ -207,8 +208,10 @@ fn plan_agent_removal(
     notes: &mut Vec<String>,
 ) -> Option<String> {
     let name = agent.display_name();
+    let hook_note = (flags.project && det_env.project_is_global(agent))
+        .then(|| global_hook_note(agent, det_env))
+        .flatten();
     let mut parts = if flags.project && det_env.project_is_global(agent) {
-        notes.extend(global_hook_note(agent, det_env));
         Vec::new()
     } else {
         let Ok(state) = detect_state(agent, flags.project, det_env) else {
@@ -221,6 +224,12 @@ fn plan_agent_removal(
     }
     if let Ok(scope) = GuidanceScope::for_flag(!flags.project) {
         match guidance_target(agent, &scope, env) {
+            Ok(Some(target))
+                if holds_block(&target)
+                    && is_kept_global_file(flags, agent, &target, det_env, env) =>
+            {
+                notes.push(kept_global_note(&target));
+            }
             Ok(Some(target)) if holds_block(&target) => {
                 // Without `--agent`, the other agents go too, and the last one
                 // removes the block of a shared file.
@@ -244,7 +253,14 @@ fn plan_agent_removal(
             Err(TargetRefusal::Stop(_)) => parts.push("Check the guidance path".to_owned()),
         }
     }
-    (!parts.is_empty()).then(|| format!("{name}: {}", parts.join("; ")))
+    if parts.is_empty() {
+        notes.extend(hook_note);
+        return None;
+    }
+    if hook_note.is_some() {
+        parts.push("Keep the global hook".to_owned());
+    }
+    Some(format!("{name}: {}", parts.join("; ")))
 }
 
 /// The parts of an agent that belong to its hook: the registration, the script
@@ -299,13 +315,21 @@ fn plan_hook_removal(agent: AgentKind, state: &DetectedState) -> Vec<String> {
 }
 
 /// The note that a project uninstall leaves the global hook of `agent` in place.
-/// Returns `None` when the agent has no hook. A state that cannot be read counts
-/// as a hook.
+/// Returns `None` when the agent has no hook. A part of a hook counts, and so
+/// does a state or a settings file that cannot be read.
 fn global_hook_note(agent: AgentKind, det_env: &DetectionEnv) -> Option<String> {
     if !protocol_for_agent(agent).registers_hook() {
         return None;
     }
-    let has_hook = detect_state(agent, false, det_env).map(|state| state.hook_installed);
+    let has_hook = detect_state(agent, false, det_env).map(|state| {
+        state.hook_installed
+            || state
+                .hook_config_dir
+                .join("hooks")
+                .join(HOOK_SCRIPT_NAME)
+                .exists()
+            || (state.settings_exists && read_settings_json(&state.settings_path).is_none())
+    });
     counts_as_set_up(has_hook).then(|| {
         format!(
             "  Note: {}: the hook is global, so it stays. To remove it: skim init --uninstall --agent {}",
@@ -313,6 +337,27 @@ fn global_hook_note(agent: AgentKind, det_env: &DetectionEnv) -> Option<String> 
             agent.cli_name()
         )
     })
+}
+
+/// Whether a project uninstall must keep `target`: the project setup is the
+/// global one, and the file of the project is a link to a global file.
+fn is_kept_global_file(
+    flags: &InitFlags,
+    agent: AgentKind,
+    target: &GuidanceTarget,
+    det_env: &DetectionEnv,
+    env: &InstructionEnv,
+) -> bool {
+    flags.project
+        && det_env.project_is_global(agent)
+        && !agents_reading_file(&target.path, &GuidanceScope::Global, env).is_empty()
+}
+
+fn kept_global_note(target: &GuidanceTarget) -> String {
+    format!(
+        "  Note: kept guidance in {}; it is a global file",
+        display_path(&target.shown)
+    )
 }
 
 fn agent_removes_script(agent: AgentKind) -> bool {
@@ -612,6 +657,12 @@ fn uninstall_guidance_without_hook(
         if !other_work && !legacy_rules {
             println!("  skim hook not found. Nothing to uninstall.");
         }
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    if let Some(target) = &target
+        && is_kept_global_file(flags, agent, target, det_env, env)
+    {
+        println!("{}", kept_global_note(target));
         return Ok(std::process::ExitCode::SUCCESS);
     }
     let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
