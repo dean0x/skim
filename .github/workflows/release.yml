@@ -95,8 +95,21 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-features -- -D warnings
 
-      - name: Run tests
-        run: cargo test --all-features
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+
+      # The same runner as the `test` job of ci.yml, so both runs find the same
+      # kind of fault. Configuration: .config/nextest.toml.
+      - name: Run cargo tests
+        run: cargo nextest run --all-features --no-fail-fast
+
+      # nextest runs no doc tests. `!cancelled()`: a failed test does not hide a
+      # failed doc test.
+      - name: Run cargo doc tests
+        if: ${{ !cancelled() }}
+        run: cargo test --doc --all-features --no-fail-fast
 
       - name: "Default-features lint (proxy gated off — #352)"
         run: cargo clippy -p rskim --all-targets -- -D warnings
