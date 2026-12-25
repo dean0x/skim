@@ -105,7 +105,7 @@ fn a_word_search_with_a_body_counts_usual_lines_without_showing_them() {
             .contains("def a.rs:1-1:\nfn north_lamp() { let amber = 1; }")
     );
     assert!(
-        body.stdout.contains("2 usual lines not shown"),
+        body.stdout.contains("1 usual line not shown"),
         "{}",
         body.stdout
     );
@@ -113,6 +113,16 @@ fn a_word_search_with_a_body_counts_usual_lines_without_showing_them() {
     assert!(!body.stdout.contains("files:") && !body.stdout.contains("called:"));
     assert!(!body.stdout.contains("on the ridge") && !body.stdout.contains("[skim]"));
     assert!(body.stderr.is_empty(), "{}", body.stderr);
+}
+
+#[test]
+fn a_word_body_needs_no_usual_line_note_when_all_matches_are_inside() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn north_lamp() {\n    // north lamp\n}\n");
+    let run = repo.search(&["north lamp", "--def", "--tokens", "1000"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("def a.rs:1-3:\nfn north_lamp()"));
+    assert!(!run.stdout.contains("not shown"), "{}", run.stdout);
 }
 
 #[cfg(unix)]

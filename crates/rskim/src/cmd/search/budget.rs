@@ -7,11 +7,12 @@ use super::scan::{BodyOmission, DefinitionSite, ScanOutput};
 use crate::output::{elision_marker_with_remedy, escape_text, quote_path};
 
 const MAX_COUNTED_BODIES: usize = 20;
+const MAX_OMISSION_NAMES: usize = 20;
 const MAX_DROP_RETRIES: usize = 3;
 /// The longest byte sequence in the cl100k vocabulary is 128 bytes.
 /// This lower bound rules out large views without passing them to the counter.
 const CL100K_MAX_TOKEN_BYTES: usize = 128;
-const TOKENIZER_NOTE: &str = "skim search: cl100k unavailable; limit is in bytes; no bodies";
+const TOKENIZER_NOTE: &str = "skim search: cl100k unavailable; limit is in bytes";
 const NO_BODY_NOTE: &str = "skim search: no qualifying definition";
 
 #[derive(Clone, Copy)]
@@ -95,16 +96,18 @@ impl Omissions {
     }
 }
 
-struct Candidate<'a> {
-    site: &'a DefinitionSite,
-    place: String,
-    name: String,
+struct Site<'a> {
+    source: &'a DefinitionSite,
+    body: Result<Body, Reason>,
+}
+
+struct Body {
     text: String,
     escaped: usize,
 }
 
 struct Bodies<'a> {
-    candidates: Vec<Candidate<'a>>,
+    sites: Vec<Site<'a>>,
     fixed: Omissions,
     weaker: usize,
     unparsed: u64,
@@ -114,7 +117,7 @@ impl<'a> Bodies<'a> {
     fn new(scan: &'a ScanOutput) -> Self {
         let store = &scan.budget_definitions;
         let mut result = Self {
-            candidates: Vec::new(),
+            sites: Vec::with_capacity(store.sites.len()),
             fixed: Omissions::default(),
             weaker: store.weaker_sites,
             unparsed: scan.parse.unlabelled_files,
@@ -123,46 +126,40 @@ impl<'a> Bodies<'a> {
         result
             .fixed
             .add(Reason::GlobalSiteCap, store.global_site_cap);
-        for site in &store.sites {
-            match &site.body {
-                Err(reason) => result.fixed.add(
-                    match reason {
-                        BodyOmission::TooManyLines => Reason::LineCap,
-                        BodyOmission::TooManyBytes => Reason::ByteCap,
-                        BodyOmission::FileCap => Reason::FileCap,
-                    },
-                    1,
-                ),
-                Ok(_) if result.candidates.len() == MAX_COUNTED_BODIES => {
-                    result.fixed.add(Reason::BodyLimit, 1);
-                }
+        let mut count = 0;
+        for source in &store.sites {
+            let body = match &source.body {
+                Err(BodyOmission::TooManyLines) => Err(Reason::LineCap),
+                Err(BodyOmission::TooManyBytes) => Err(Reason::ByteCap),
+                Err(BodyOmission::FileCap) => Err(Reason::FileCap),
+                Ok(_) if count == MAX_COUNTED_BODIES => Err(Reason::BodyLimit),
                 Ok(body) => {
-                    let place = format!(
-                        "{}:{}-{}",
-                        quote_path(&site.path),
-                        site.first_line,
-                        site.last_line
-                    );
-                    result.candidates.push(Candidate {
-                        site,
-                        name: escape_text(&site.name).into_owned(),
-                        text: format!("def {place}:\n{}", body.as_str()),
-                        place,
+                    count += 1;
+                    Ok(Body {
+                        text: format!("def {}:\n{}", place(source), body.as_str()),
                         escaped: body.lines_escaped,
-                    });
+                    })
                 }
-            }
+            };
+            result.sites.push(Site { source, body });
         }
         result
     }
 
-    fn empty(&self) -> bool {
-        self.candidates.is_empty() && self.fixed.total() == 0
+    fn qualifying_count(&self) -> usize {
+        self.sites.len() + self.fixed.total()
+    }
+
+    fn available(&self) -> impl Iterator<Item = usize> {
+        self.sites
+            .iter()
+            .enumerate()
+            .filter_map(|(index, site)| site.body.is_ok().then_some(index))
     }
 
     fn full(&self) -> Vec<usize> {
         let mut kept = Vec::new();
-        for index in 0..self.candidates.len() {
+        for index in self.available() {
             if !self.covered(index, &kept) {
                 kept.push(index);
             }
@@ -171,36 +168,45 @@ impl<'a> Bodies<'a> {
     }
 
     fn covered(&self, index: usize, kept: &[usize]) -> bool {
-        let inner = self.candidates[index].site;
-        kept.iter()
-            .take_while(|&&outer| outer < index)
-            .any(|&outer| {
-                let outer = self.candidates[outer].site;
-                outer.path == inner.path
-                    && outer.first_line <= inner.first_line
-                    && inner.last_line <= outer.last_line
-            })
+        let inner = self.sites[index].source;
+        kept.iter().any(|&outer| {
+            let outer = self.sites[outer].source;
+            outer.path == inner.path
+                && outer.first_line <= inner.first_line
+                && inner.last_line <= outer.last_line
+        })
     }
 
     fn choice<'b>(&'b self, kept: &'b [usize]) -> BodyChoice<'b, 'a> {
         let mut omitted = self.fixed;
-        let mut budget = Vec::new();
-        for (index, body) in self.candidates.iter().enumerate() {
+        let mut named = Vec::new();
+        for (index, site) in self.sites.iter().enumerate() {
             if kept.contains(&index) {
                 continue;
             }
-            if self.covered(index, kept) {
-                omitted.add(Reason::Inside, 1);
+            let reason = if self.covered(index, kept) {
+                Reason::Inside
             } else {
-                omitted.add(Reason::Budget, 1);
-                budget.push(body);
+                site.body.as_ref().err().copied().unwrap_or(Reason::Budget)
+            };
+            omitted.add(reason, 1);
+            if named.len() < MAX_OMISSION_NAMES
+                && matches!(
+                    reason,
+                    Reason::Budget | Reason::LineCap | Reason::ByteCap | Reason::FileCap
+                )
+            {
+                named.push(NamedOmission {
+                    site: site.source,
+                    reason,
+                });
             }
         }
         BodyChoice {
             bodies: self,
             kept,
             omitted,
-            budget,
+            named,
         }
     }
 }
@@ -209,7 +215,7 @@ struct BodyChoice<'b, 'a> {
     bodies: &'b Bodies<'a>,
     kept: &'b [usize],
     omitted: Omissions,
-    budget: Vec<&'b Candidate<'a>>,
+    named: Vec<NamedOmission<'a>>,
 }
 
 impl BodyChoice<'_, '_> {
@@ -232,24 +238,23 @@ impl BodyChoice<'_, '_> {
                 let _ = write!(text, "; {unparsed} unparsed files");
             }
             text.push('\n');
-            for &index in self.kept {
-                let body = &self.bodies.candidates[index];
-                let _ = writeln!(text, "  {} {}", body.place, body.name);
+            for site in self.selected_sites() {
+                let _ = writeln!(text, "  {}", identity(site));
             }
-            for body in self.budget.iter().take(names) {
-                text.push_str(&omitted_name(body));
+            for omission in self.named.iter().take(names) {
+                text.push_str(&omission.line());
             }
         }
-        for &index in self.kept {
-            text.push_str(&self.bodies.candidates[index].text);
+        for body in self.printed() {
+            text.push_str(&body.text);
         }
     }
 
     fn reserve_names(&self, measure: Measure<'_>, room: &mut usize) -> usize {
-        self.budget
+        self.named
             .iter()
-            .take_while(|body| {
-                let name = omitted_name(body);
+            .take_while(|omission| {
+                let name = omission.line();
                 if measure.lower_bound(name.len()) > *room {
                     return false;
                 }
@@ -263,27 +268,59 @@ impl BodyChoice<'_, '_> {
             .count()
     }
 
-    fn escaped(&self) -> usize {
+    fn selected_sites(&self) -> impl Iterator<Item = &DefinitionSite> {
+        self.kept.iter().map(|&i| self.bodies.sites[i].source)
+    }
+
+    fn sites(&self) -> Vec<&DefinitionSite> {
+        self.selected_sites().collect()
+    }
+
+    fn printed(&self) -> impl Iterator<Item = &Body> {
         self.kept
             .iter()
-            .map(|&i| self.bodies.candidates[i].escaped)
-            .sum()
+            .filter_map(|&i| self.bodies.sites[i].body.as_ref().ok())
+    }
+
+    fn escaped(&self) -> usize {
+        self.printed().map(|body| body.escaped).sum()
     }
 }
 
-fn omitted_name(body: &Candidate<'_>) -> String {
+fn place(site: &DefinitionSite) -> String {
     format!(
-        "  {} {}: budget; use skim FILE --symbol NAME\n",
-        body.place, body.name
+        "{}:{}-{}",
+        quote_path(&site.path),
+        site.first_line,
+        site.last_line
     )
+}
+
+fn identity(site: &DefinitionSite) -> String {
+    format!("{} {}", place(site), escape_text(&site.name))
+}
+
+struct NamedOmission<'a> {
+    site: &'a DefinitionSite,
+    reason: Reason,
+}
+
+impl NamedOmission<'_> {
+    fn line(&self) -> String {
+        format!(
+            "  {}: {}; use skim FILE --symbol NAME\n",
+            identity(self.site),
+            self.reason.label()
+        )
+    }
 }
 
 struct Frame<'a> {
     total: String,
     word: bool,
-    limit: usize,
     /// This view supplies both the usual groups and the count for a word body answer.
     usual: &'a UsualView,
+    scan: &'a ScanOutput,
 }
 
 impl Frame<'_> {
@@ -316,11 +353,11 @@ impl Frame<'_> {
             return None;
         };
         let remedy = if lost > 0 {
-            "use a larger --tokens N or skim FILE --symbol NAME".to_owned()
+            "use a larger --tokens N or skim FILE --symbol NAME"
         } else {
-            format!("use --tokens {} or larger", self.limit.saturating_mul(2))
+            "use a larger --tokens N"
         };
-        elision_marker_with_remedy(shown, total, unit, &remedy)
+        elision_marker_with_remedy(shown, total, unit, remedy)
     }
 
     fn join(
@@ -331,7 +368,12 @@ impl Frame<'_> {
         trailer_only: bool,
     ) -> Rendered {
         let mut stdout = String::new();
-        let mut stderr = self.usual.stderr.clone();
+        let word_body = bodies.filter(|b| self.word_body(b));
+        let mut stderr = if word_body.is_some() {
+            Vec::new()
+        } else {
+            self.usual.stderr.clone()
+        };
         if !trailer_only {
             if let Some(bodies) = bodies {
                 bodies.write(&mut stdout, names);
@@ -343,25 +385,23 @@ impl Frame<'_> {
                     ));
                 }
             }
-            if bodies.is_some_and(|b| self.word_body(b)) {
-                let count = self.usual.records(self.usual.len());
-                let noun = if count == 1 { "line" } else { "lines" };
-                let _ = writeln!(
-                    stdout,
-                    "{count} usual {noun} not shown; use the same search without --def"
-                );
+            if let Some(bodies) = word_body {
+                let count = self.usual.word_records_outside(self.scan, &bodies.sites());
+                if count > 0 {
+                    let noun = if count == 1 { "line" } else { "lines" };
+                    let _ = writeln!(
+                        stdout,
+                        "{count} usual {noun} not shown; use the same search without --def"
+                    );
+                }
             } else {
                 self.usual.write_prefix(&mut stdout, prefix);
             }
         }
         if let Some(marker) = self.marker(bodies, prefix) {
             let mut notice = format!("skim search: {marker}");
-            if let Some(first) = bodies.and_then(|b| b.budget.first()) {
-                let _ = write!(
-                    notice,
-                    "; first body left out: {} {}",
-                    first.place, first.name
-                );
+            if let Some(first) = bodies.and_then(|b| b.named.first()) {
+                let _ = write!(notice, "; first body left out: {}", identity(first.site));
             }
             stderr.insert(0, notice);
             let _ = writeln!(stdout, "{marker}");
@@ -375,21 +415,24 @@ fn usual_for(report: &Report<'_>, bodies: &BodyChoice<'_, '_>) -> Option<UsualVi
     if render::word_view(report) || bodies.kept.is_empty() {
         return None;
     }
-    let sites: Vec<_> = bodies
-        .kept
-        .iter()
-        .map(|&i| bodies.bodies.candidates[i].site)
-        .collect();
-    Some(render::usual_view(report, &sites))
+    Some(render::usual_view(report, &bodies.sites()))
 }
 
-fn frame<'a>(report: &Report<'_>, usual: &'a UsualView, limit: usize) -> Frame<'a> {
+fn frame<'a>(report: &Report<'a>, usual: &'a UsualView) -> Frame<'a> {
     Frame {
         total: format!("{}\n", render::total_line(report)),
         word: render::word_view(report),
         usual,
-        limit,
+        scan: report.scan,
     }
+}
+
+fn no_body_note(unparsed: u64) -> String {
+    if unparsed == 0 {
+        return NO_BODY_NOTE.to_owned();
+    }
+    let suffix = if unparsed == 1 { "" } else { "s" };
+    format!("{NO_BODY_NOTE} in parsed files; {unparsed} unparsed file{suffix}")
 }
 
 pub(super) fn render(
@@ -401,7 +444,7 @@ pub(super) fn render(
     if report.scan.total_lines() == 0 {
         let mut stderr = vec![render::no_match_line(report.query, report.scan)];
         if report.layout.def {
-            stderr.push(NO_BODY_NOTE.to_owned());
+            stderr.push(no_body_note(report.scan.parse.unlabelled_files));
         }
         return Rendered {
             stdout: String::new(),
@@ -410,17 +453,23 @@ pub(super) fn render(
     }
     let usual = render::usual_view(report, &[]);
     let bodies = report.layout.def.then(|| Bodies::new(report.scan));
-    let qualified = bodies.as_ref().filter(|b| !b.empty());
+    let qualified = bodies.as_ref().filter(|b| b.qualifying_count() > 0);
     let full_indices = qualified.map_or_else(Vec::new, Bodies::full);
     let full_bodies = qualified.map(|b| b.choice(&full_indices));
     let filtered = full_bodies.as_ref().and_then(|b| usual_for(report, b));
     let full_view = filtered.as_ref().unwrap_or(&usual);
-    let full =
-        frame(report, full_view, limit).join(full_bodies.as_ref(), full_view.len(), 0, false);
+    let full = frame(report, full_view).join(
+        full_bodies.as_ref(),
+        full_view.len(),
+        MAX_OMISSION_NAMES,
+        false,
+    );
     let no_body = report.layout.def && qualified.is_none();
     let note = |mut answer: Rendered| {
         if no_body {
-            answer.stderr.push(NO_BODY_NOTE.to_owned());
+            answer
+                .stderr
+                .push(no_body_note(report.scan.parse.unlabelled_files));
         }
         answer
     };
@@ -432,7 +481,14 @@ pub(super) fn render(
         if !report.layout.def && full.stdout.len() <= answer.stdout.len() {
             answer = full;
         }
-        answer.stderr.push(TOKENIZER_NOTE.to_owned());
+        let tokenizer_note = if let Some(bodies) = &bodies {
+            let count = bodies.qualifying_count();
+            let suffix = if count == 1 { "" } else { "s" };
+            format!("{TOKENIZER_NOTE}; {count} qualifying definition{suffix} not shown")
+        } else {
+            TOKENIZER_NOTE.to_owned()
+        };
+        answer.stderr.push(tokenizer_note);
         return note(answer);
     }
     let measure = Measure::Tokens(&counter);
@@ -455,10 +511,10 @@ fn fill(
     limit: usize,
     measure: Measure<'_>,
 ) -> (Rendered, Rendered) {
-    let base = frame(report, usual, limit);
+    let base = frame(report, usual);
     let mut kept = Vec::new();
     if let Some(bodies) = bodies {
-        for index in 0..bodies.candidates.len() {
+        for index in bodies.available() {
             if bodies.covered(index, &kept) {
                 continue;
             }
@@ -471,7 +527,7 @@ fn fill(
     }
     let choice = bodies.map(|b| b.choice(&kept));
     let mut filtered = choice.as_ref().and_then(|b| usual_for(report, b));
-    let view = frame(report, filtered.as_ref().unwrap_or(usual), limit);
+    let view = frame(report, filtered.as_ref().unwrap_or(usual));
     let mut remaining =
         limit.saturating_sub(measure.cost(&view.join(choice.as_ref(), 0, 0, false).stdout));
     let mut names = choice
@@ -495,7 +551,7 @@ fn fill(
     let min = base.join(none.as_ref(), 0, 0, true);
     for _ in 0..=MAX_DROP_RETRIES {
         let choice = bodies.map(|b| b.choice(&kept));
-        let retry_view = frame(report, filtered.as_ref().unwrap_or(usual), limit);
+        let retry_view = frame(report, filtered.as_ref().unwrap_or(usual));
         let joined = retry_view.join(choice.as_ref(), prefix, names, false);
         if measure.fits(&joined.stdout, limit) {
             return (joined, min);
@@ -505,7 +561,7 @@ fn fill(
         } else if kept.pop().is_some() {
             let choice = bodies.map(|b| b.choice(&kept));
             filtered = choice.as_ref().and_then(|b| usual_for(report, b));
-            let retry_view = frame(report, filtered.as_ref().unwrap_or(usual), limit);
+            let retry_view = frame(report, filtered.as_ref().unwrap_or(usual));
             let mut room = limit.saturating_sub(
                 measure.cost(&retry_view.join(choice.as_ref(), 0, 0, false).stdout),
             );

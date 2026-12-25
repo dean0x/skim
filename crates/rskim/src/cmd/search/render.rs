@@ -611,7 +611,7 @@ fn markers(report: &Report<'_>, shortfall: Shortfall) -> Vec<String> {
 struct Group {
     end: usize,
     ranges: Vec<RangeInclusive<u32>>,
-    word_file: bool,
+    word_file: Option<usize>,
 }
 
 #[derive(Default)]
@@ -633,17 +633,17 @@ impl Text {
 
     fn line(&mut self, line: &str) {
         self.push_line(line);
-        self.end_group(false, std::iter::empty());
+        self.end_group(None, std::iter::empty());
     }
 
     fn match_line(&mut self, line: &str, ranges: impl IntoIterator<Item = RangeInclusive<u32>>) {
         self.push_line(line);
-        self.end_group(false, ranges);
+        self.end_group(None, ranges);
     }
 
     fn end_group(
         &mut self,
-        word_file: bool,
+        word_file: Option<usize>,
         ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
     ) {
         if let Some(groups) = &mut self.1 {
@@ -703,6 +703,27 @@ impl UsualView {
             .sum()
     }
 
+    pub(super) fn word_records_outside(
+        &self,
+        scan: &ScanOutput,
+        sites: &[&DefinitionSite],
+    ) -> usize {
+        self.groups
+            .items
+            .iter()
+            .filter_map(|group| {
+                let file = &scan.files[group.word_file?];
+                Some(
+                    group
+                        .ranges
+                        .iter()
+                        .filter(|range| !in_body(sites, file, *range.start()))
+                        .count(),
+                )
+            })
+            .sum()
+    }
+
     pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) {
         if prefix == self.len() {
             out.push_str(&self.text);
@@ -710,7 +731,7 @@ impl UsualView {
         }
         let listed = self.groups.items[..prefix]
             .iter()
-            .filter(|g| g.word_file)
+            .filter(|g| g.word_file.is_some())
             .count();
         for (index, part) in self.parts().take(prefix).enumerate() {
             if let Some((head, heading)) = self.groups.word_head
@@ -1493,7 +1514,10 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
         for record in &best {
             out.push_line(&match_line(&path, record, false));
         }
-        out.end_group(true, best.iter().map(|r| r.line..=r.line));
+        out.end_group(
+            Some(ranked_file.index),
+            best.iter().map(|r| r.line..=r.line),
+        );
     }
     if hidden > 0 {
         let verb = if hidden == 1 { "holds" } else { "hold" };
@@ -1521,7 +1545,7 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
                 pointer.caller_line
             ));
         }
-        out.end_group(false, std::iter::empty());
+        out.end_group(None, std::iter::empty());
     }
     for note in notices(report, shortfall, Some(&called)) {
         // Display cuts keep the `not listed:` grammar in text and in JSON notes.

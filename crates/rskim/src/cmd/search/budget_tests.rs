@@ -322,19 +322,168 @@ fn an_unavailable_tokenizer_uses_bytes_and_no_body() {
     let q = query(false);
     let mut scan = scan(&["north_lamp"; 35]);
     let long = format!("{}\n", "long body".repeat(100));
-    scan.budget_definitions.sites = vec![site("src.rs", 1, 2, &long)];
+    let mut capped = site("capped.rs", 1, 1, "unused\n");
+    capped.body = Err(BodyOmission::FileCap);
+    scan.budget_definitions.sites = vec![site("src.rs", 1, 2, &long), capped];
+    scan.budget_definitions.global_site_cap = 2;
+    scan.budget_definitions.weaker_sites = 3;
     let fake = Fake::default();
     let output = fake.run(&report(&q, &scan, true), 185, false);
     assert!(output.stdout.len() <= 185);
     assert!(!output.stdout.contains("long body") && !output.stdout.contains("def src.rs:1-2"));
-    assert!(
-        output
-            .stderr
-            .iter()
-            .any(|note| note.contains("cl100k unavailable"))
+    assert_eq!(
+        output.stderr.last().unwrap(),
+        "skim search: cl100k unavailable; limit is in bytes; 4 qualifying definitions not shown"
     );
     assert_eq!(fake.ready_calls.get(), 1);
     assert!(fake.counted.borrow().is_empty());
+}
+
+#[test]
+fn a_word_body_omits_usual_scan_markers() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    scan.files[0].lines = 2;
+    scan.caps.stored_lines = true;
+    scan.budget_definitions.sites = vec![site("src.rs", 1, 2, "body text\n")];
+    let plain = Fake::default().run(&report(&q, &scan, false), 600, true);
+    let body = Fake::default().run(&report(&q, &scan, true), 600, true);
+    assert!(plain.stderr[0].contains("elided beyond 1 of 2"));
+    assert!(body.stdout.contains("def src.rs:1-2:\nbody text"));
+    assert!(body.stderr.is_empty(), "{:?}", body.stderr);
+}
+
+#[test]
+fn a_cut_uses_a_fixed_token_remedy() {
+    let q = query(false);
+    let scan = scan(&["north_lamp"; 35]);
+    let output = Fake::default().run(&report(&q, &scan, false), 1, true);
+    assert!(output.stdout.starts_with("[skim]"));
+    for text in [&output.stdout, &output.stderr[0]] {
+        assert!(text.contains("use a larger --tokens N"), "{text}");
+        assert!(!text.contains("--tokens 2"), "{text}");
+    }
+}
+
+#[test]
+fn a_missing_tokenizer_does_not_mention_bodies_in_the_usual_view() {
+    let q = query(false);
+    let scan = scan(&["north_lamp"; 35]);
+    let output = Fake::default().run(&report(&q, &scan, false), 100, false);
+    assert_eq!(
+        output.stderr.last().unwrap(),
+        "skim search: cl100k unavailable; limit is in bytes"
+    );
+}
+
+#[test]
+fn a_definition_miss_with_unparsed_files_states_what_was_parsed() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    scan.parse.unlabelled_files = 3;
+    scan.parse.by_reason.insert(Unlabelled::Budget, 3);
+    let output = Fake::default().run(&report(&q, &scan, true), 1000, true);
+    assert_eq!(
+        output.stderr.last().unwrap(),
+        "skim search: no qualifying definition in parsed files; 3 unparsed files"
+    );
+}
+
+#[test]
+fn covered_capped_sites_do_not_count_as_losses() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    let sites = &mut scan.budget_definitions.sites;
+    sites.push(site("src.rs", 1, 30, "outer text\n"));
+    sites.extend((2..=21).map(|line| site("src.rs", line, line, "inner text\n")));
+    for (line, reason) in [
+        BodyOmission::TooManyLines,
+        BodyOmission::TooManyBytes,
+        BodyOmission::FileCap,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut inner = site("src.rs", line as u32 + 22, 30, "unused\n");
+        inner.body = Err(reason);
+        sites.push(inner);
+    }
+    let output = Fake::default().run(&report(&q, &scan, true), 800, true);
+    assert!(
+        output
+            .stdout
+            .starts_with("bodies: 1 of 24; 23 inside a printed body\n"),
+        "{}",
+        output.stdout
+    );
+    assert!(!output.stdout.contains("[skim]"));
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
+fn only_twenty_names_print_and_keep_the_final_site_order() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    scan.budget_definitions.sites = (1..=22)
+        .map(|line| {
+            let mut capped = site("src.rs", line, line, "unused\n");
+            capped.body = Err(BodyOmission::TooManyLines);
+            capped
+        })
+        .collect();
+    let output = Fake::default().run(&report(&q, &scan, true), 3000, true);
+    let names: Vec<_> = output
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("  src.rs:"))
+        .collect();
+    assert_eq!(names.len(), 20);
+    for (index, name) in names.iter().enumerate() {
+        let line = index + 1;
+        assert_eq!(
+            *name,
+            format!("  src.rs:{line}-{line} north_lamp: line cap; use skim FILE --symbol NAME")
+        );
+    }
+    assert!(output.stdout.starts_with("bodies: 0 of 22; 22 line cap\n"));
+    assert!(output.stderr[0].contains("first body left out: src.rs:1-1 north_lamp"));
+}
+
+#[test]
+fn a_retry_reclassifies_a_capped_site_after_its_outer_body_is_dropped() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    let mut inner = site("src.rs", 2, 2, "unused\n");
+    inner.body = Err(BodyOmission::FileCap);
+    let mut last = site("z.rs", 1, 1, "unused\n");
+    last.body = Err(BodyOmission::TooManyBytes);
+    scan.budget_definitions.sites = vec![site("src.rs", 1, 3, "outer text\n"), inner, last];
+    let output = render(
+        &report(&q, &scan, true),
+        200,
+        || true,
+        |text| {
+            if text.contains("outer text") && text.contains("use skim FILE --symbol NAME\n") {
+                201
+            } else {
+                text.len().div_ceil(2)
+            }
+        },
+    );
+    assert!(
+        output
+            .stdout
+            .starts_with("bodies: 0 of 3; 1 byte cap; 1 file cap; 1 budget\n"),
+        "{}",
+        output.stdout
+    );
+    assert!(
+        output
+            .stdout
+            .contains("  src.rs:2-2 north_lamp: file cap; use skim FILE --symbol NAME\n")
+    );
+    assert!(!output.stdout.contains("inside a printed body"));
+    assert!(output.stderr[0].contains("first body left out: src.rs:1-3 north_lamp"));
 }
 
 #[test]
