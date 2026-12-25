@@ -437,13 +437,19 @@ impl SkimRunner {
     /// Read the frozen concept name as an agent would, with a relative path
     /// so any path in the response does not include the clone's location.
     fn symbol(&self, root: &Path, def: &ConceptDef) -> anyhow::Result<(TextOutput, Timing)> {
-        let path = if def.path.starts_with('-') {
+        // A bare file name can also be a skim command. Keep both arguments
+        // literal even if a path or a Markdown section starts with a dash.
+        let path = if def.path.starts_with('-') || !def.path.contains(['/', '.']) {
             OsString::from(format!("./{}", def.path))
         } else {
             OsString::from(&def.path)
         };
         let label = format!("skim {:?} --symbol {:?}", def.path, def.name);
-        let args = [path, OsString::from("--symbol"), OsString::from(&def.name)];
+        let args = if def.name.starts_with('-') {
+            vec![path, format!("--symbol={}", def.name).into()]
+        } else {
+            vec![path, "--symbol".into(), OsString::from(&def.name)]
+        };
         let (out, wall_ms) = self.exec_at(&args, &label, Some(root))?;
         ensure_not_signalled(&out, &label)?;
         anyhow::ensure!(
@@ -466,8 +472,9 @@ impl SkimRunner {
 
     /// Run every call entry `q` needs: the full list; for `[[pagination]]`,
     /// one sweep per limit; for `[[prefix]]`, one limited list per limit; for
-    /// `[[ident]]` / `[[concept]]`, one text-mode run; for `[[stakes]]`, the
-    /// one call its flags and expectation name (`SkimRunner::observe_stakes`).
+    /// `[[ident]]` / `[[concept]]`, one text-mode run and, for a concept with
+    /// `def`, one symbol read; for `[[stakes]]`, the one call its flags and
+    /// expectation name (`SkimRunner::observe_stakes`).
     ///
     /// # Errors
     ///
@@ -621,7 +628,16 @@ impl SkimRunner {
         label: &str,
         cwd: Option<&Path>,
     ) -> anyhow::Result<(Output, f64)> {
-        let mut cmd = Command::new(&self.bin);
+        // Resolve an explicit relative binary path before the child switches
+        // folders. A file in the corpus must not replace the selected binary.
+        let mut cmd = if cwd.is_some()
+            && self.bin.is_relative()
+            && self.bin.components().count() > 1
+        {
+            Command::new(std::path::absolute(&self.bin).context("resolve the skim binary path")?)
+        } else {
+            Command::new(&self.bin)
+        };
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
@@ -733,6 +749,31 @@ mod tests {
             )),
             ["search", "--root", "/c", "-l", "-g", "!a", "--", "x"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbol_keeps_the_chosen_binary_and_passes_literal_paths_and_names() {
+        let cwd = std::env::current_dir().unwrap();
+        let stub = tempfile::tempdir_in(&cwd).unwrap();
+        let corpus = tempfile::tempdir().unwrap();
+        let mut runner = script_runner(stub.path(), r#"printf '%s\n' "$@""#);
+        runner.bin = runner.bin.strip_prefix(&cwd).unwrap().to_owned();
+        for (path, name, args) in [
+            ("search", "Lock", "./search\n--symbol\nLock\n"),
+            ("-a.rs", "Lock", "./-a.rs\n--symbol\nLock\n"),
+            ("a.md", "--help", "a.md\n--symbol=--help\n"),
+        ] {
+            let def = ConceptDef {
+                name: name.into(),
+                path: path.into(),
+                line: 1,
+                first_line: 1,
+                end_line: 1,
+            };
+            let (out, _) = runner.symbol(corpus.path(), &def).unwrap();
+            assert_eq!(out.stdout, args.as_bytes());
+        }
     }
 
     #[test]
