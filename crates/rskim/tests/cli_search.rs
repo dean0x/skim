@@ -15,7 +15,124 @@ use std::process::Stdio;
 #[cfg(unix)]
 use common::printed_command::{printed_command, run_in_shells};
 use common::search_repo::{Run, SearchRepo, finish};
+use rskim_tokens::{Counter, Encoding};
 use serde_json::Value;
+use std::sync::LazyLock;
+
+fn budget_tokens(text: &str) -> usize {
+    static COUNTER: LazyLock<Counter> = LazyLock::new(|| Counter::new(Encoding::Cl100k).unwrap());
+    COUNTER.count(text)
+}
+
+#[test]
+fn a_search_budget_that_fits_keeps_both_streams() {
+    let repo = launch_repo();
+    for query in ["launch_worker", "launch worker"] {
+        let plain = repo.search(&[query]);
+        assert_eq!(plain.code, 0);
+        assert!(plain.stdout.contains("total:"));
+        for n in [plain.stdout.len(), budget_tokens(&plain.stdout)] {
+            let run = repo.search(&[query, "--tokens", &n.to_string()]);
+            assert_eq!(run.code, 0);
+            assert_eq!(run.stdout, plain.stdout);
+            assert_eq!(run.stderr, plain.stderr);
+        }
+    }
+    let unique = repo.search(&["launch_worker", "--def"]);
+    let budget = repo.search(&["launch_worker", "--def", "--tokens", "5000"]);
+    assert!(unique.stdout.contains("def src/workers/launch.rs:1-5:\n"));
+    assert_eq!(budget.stdout, unique.stdout);
+    assert_eq!(budget.stderr, unique.stderr);
+}
+
+#[test]
+fn a_search_budget_does_not_change_match_status() {
+    let repo = launch_repo();
+    let hit = repo.search(&["launch_worker", "--tokens", "1"]);
+    assert_eq!(hit.code, 0);
+    assert!(hit.stdout.contains("total:"));
+    assert!(!hit.stdout.contains("src/workers/launch.rs"));
+    let miss = repo.search(&["no_such_worker", "--tokens", "1"]);
+    assert_eq!(miss.code, 1);
+    assert!(miss.stdout.is_empty());
+}
+
+#[test]
+fn a_search_budget_can_print_two_bodies_and_keep_call_marks() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn find_lamp() { let amber = 1; }\nfn work() { find_lamp(); }\n",
+    );
+    repo.write(
+        "b.rs",
+        "\nfn find_lamp() { let green = 2; }\nfn work() { find_lamp(); }\n",
+    );
+    let run = repo.search(&["find_lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    let (list, rest) = run.stdout.split_once("def a.rs:1-1:\n").unwrap();
+    assert!(list.contains("2 of 2"), "{list}");
+    assert!(list.contains("b.rs:2-2"), "{list}");
+    assert!(rest.contains("def b.rs:2-2:\nfn find_lamp() { let green = 2; }"));
+    assert!(rest.contains("a.rs:2: [work] (def 1)"), "{rest}");
+    assert!(rest.contains("b.rs:3: [work] (def 2)"), "{rest}");
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
+
+#[test]
+fn a_search_budget_with_no_qualifying_body_keeps_the_usual_view() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn lamp() {} // north\n");
+    let plain = repo.search(&["north lamp", "--tokens", "500"]);
+    let run = repo.search(&["north lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(run.stdout, plain.stdout);
+    assert_eq!(run.stderr.lines().count(), plain.stderr.lines().count() + 1);
+    assert!(run.stderr.contains("no qualifying definition"));
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
+
+#[test]
+fn a_word_search_with_a_body_counts_usual_lines_without_showing_them() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn north_lamp() { let amber = 1; }\n");
+    repo.write("b.rs", "// north lamp on the ridge\n");
+    let plain = repo.search(&["north lamp", "--tokens", "1000"]);
+    let body = repo.search(&["north lamp", "--def", "--tokens", "1000"]);
+    assert!(plain.stdout.contains("north lamp on the ridge"));
+    assert!(
+        body.stdout
+            .contains("def a.rs:1-1:\nfn north_lamp() { let amber = 1; }")
+    );
+    assert!(
+        body.stdout.contains("2 usual lines not shown"),
+        "{}",
+        body.stdout
+    );
+    assert!(body.stdout.contains("same search without --def"));
+    assert!(!body.stdout.contains("files:") && !body.stdout.contains("called:"));
+    assert!(!body.stdout.contains("on the ridge") && !body.stdout.contains("[skim]"));
+    assert!(body.stderr.is_empty(), "{}", body.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_search_budget_cut_notice_precedes_stdout() {
+    let repo = launch_repo();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut command = repo.std_search_command(&["launch_worker", "--tokens", "1"]);
+    command
+        .stdout(Stdio::from(writer.try_clone().unwrap()))
+        .stderr(Stdio::from(writer));
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let mut merged = String::new();
+    reader.read_to_string(&mut merged).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(merged.starts_with("skim search: [skim]"), "{merged}");
+    assert!(merged.contains("\n[skim]"), "{merged}");
+    assert!(merged.contains("\ntotal:"), "{merged}");
+}
 
 // ============================================================================
 // Fixtures and helpers

@@ -2228,6 +2228,33 @@ fn budgeted_sites_bound_whole_bodies_by_lines_and_escaped_bytes() {
 }
 
 #[test]
+fn budgeted_sites_reject_bodies_one_line_or_byte_above_the_default_caps() {
+    let tree = Tree::new();
+    let tall = format!("fn pack_item_a() {{\n{}}}\n", "    one();\n".repeat(199));
+    let head = "fn pack_item_b() { /*";
+    let tail = "*/ }\n";
+    let wide = format!(
+        "{head}{}{tail}",
+        "w".repeat(24_001 - head.len() - tail.len())
+    );
+    tree.write("a.rs", &tall);
+    tree.write("b.rs", &wide);
+    let out = budgeted_scan(&tree, &words(&["pack", "item"]), Limits::default());
+    assert_eq!(out.budget_definitions.sites.len(), 2);
+    for (path, reason) in [
+        ("a.rs", BodyOmission::TooManyLines),
+        ("b.rs", BodyOmission::TooManyBytes),
+    ] {
+        assert!(
+            out.budget_definitions
+                .sites
+                .iter()
+                .any(|site| site.path == Path::new(path) && site.body == Err(reason))
+        );
+    }
+}
+
+#[test]
 fn budgeted_sites_use_verified_text_and_count_changed_and_unparsed_files_apart() {
     let tree = Tree::new();
     let original = "fn submit() { one(); }\n";
