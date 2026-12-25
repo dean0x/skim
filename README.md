@@ -7,7 +7,7 @@
 
 **Cut the tokens. Keep the answer.**
 
-The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent the function signatures in **24,280 tokens**. That is **29 times smaller**, in 0.17 seconds.
+The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent the function signatures in **24,280 tokens**. That is **29 times smaller**.
 
 And the answers stay right. In our agent trials, agents with Skim gave **39 of 42 right answers**. No tool scored higher, and Skim used **44% fewer tokens than ripgrep**.
 
@@ -48,10 +48,10 @@ In Claude Code, your agent types `cargo test`, and Skim does the rest. Every oth
 
 Your agent sees the whole architecture before it opens a single file:
 
-| Codebase | Everything | Outline (`--mode structure`) | Signatures (`--mode signatures`) | Time |
-|---|---|---|---|---|
-| Hono 5.0.5, 269 files | 707,623 | 137,713 (**5x smaller**) | 24,280 (**29x smaller**) | 0.17 s |
-| Zod 4.6.7, 332 files | 866,181 | 219,603 (**4x smaller**) | 36,900 (**23x smaller**) | 0.18 s |
+| Codebase | Everything | Outline (`--mode structure`) | Signatures (`--mode signatures`) |
+|---|---|---|---|
+| Hono 5.0.5, 269 files | 707,623 | 137,713 (**5x smaller**) | 24,280 (**29x smaller**) |
+| Zod 4.6.7, 332 files | 866,181 | 219,603 (**4x smaller**) | 36,900 (**23x smaller**) |
 
 Here is one file of Hono, 310 lines long:
 

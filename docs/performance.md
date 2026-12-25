@@ -62,13 +62,13 @@ See [Caching](./caching.md) for detailed caching internals.
 
 ### Open source codebases
 
-Measured with skim 3.15.0 on an Apple M1 Max, with `skim <folder> --mode <mode> --show-stats --no-cache`. The folders hold source and tests. Tokens are cl100k tokens.
+Measured with skim 3.15.0, with `skim <folder> --mode <mode> --show-stats --no-cache`. The folders hold source and tests. Tokens are cl100k tokens.
 
-| Codebase | Folder | Files | Full | Structure | Signatures | Time |
-|---|---|---:|---:|---:|---:|---:|
-| [Hono](https://github.com/honojs/hono) 5.0.5 | `src` | 269 | 707,623 | 137,713 (80.5% less) | 24,280 (96.6% less) | 0.17 s |
-| [Zod](https://github.com/colinhacks/zod) 4.6.7 | `packages/zod/src` | 332 | 866,181 | 219,603 (74.6% less) | 36,900 (95.7% less) | 0.18 s |
-| [FastAPI](https://github.com/fastapi/fastapi) 0.168.4 | `fastapi` | 54 | 177,519 | 114,907 (35.3% less) | 91,724 (48.3% less) | |
+| Codebase | Folder | Files | Full | Structure | Signatures |
+|---|---|---:|---:|---:|---:|
+| [Hono](https://github.com/honojs/hono) 5.0.5 | `src` | 269 | 707,623 | 137,713 (80.5% less) | 24,280 (96.6% less) |
+| [Zod](https://github.com/colinhacks/zod) 4.6.7 | `packages/zod/src` | 332 | 866,181 | 219,603 (74.6% less) | 36,900 (95.7% less) |
+| [FastAPI](https://github.com/fastapi/fastapi) 0.168.4 | `fastapi` | 54 | 177,519 | 114,907 (35.3% less) | 91,724 (48.3% less) |
 
 The saving depends on the code. FastAPI keeps long documentation inside its function signatures, so its signatures are large.
 
