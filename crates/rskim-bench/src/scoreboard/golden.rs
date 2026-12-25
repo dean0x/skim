@@ -840,7 +840,8 @@ impl Violations {
 /// concept regexes compile; a lexical `lang` is a type the oracle copies and
 /// the oracle accepts the query; pagination and prefix `limits` are non-empty
 /// and positive; a concept's `first` list is non-empty with distinct,
-/// non-blank paths; a `[[refs]]` or `[[clash]]` query is a bare identifier; a
+/// non-blank paths. A concept `def` has a name and a path. If `first` exists,
+/// it must include that path. A `[[refs]]` or `[[clash]]` query is a bare identifier; a
 /// `[[refs]]` entry has distinct sites that include its `def` and at least
 /// one call site; a `[[clash]]` has 2 or more distinct defs, one or more
 /// distinct calls, every call `def` index in range, and an index on every
@@ -854,8 +855,10 @@ impl Violations {
 /// entry names an existing id whose kind its check applies to.
 ///
 /// With the universe: every `[[ident]]` `def.path` is in it and its `def.line`
-/// holds the query as a whole word; every concept `first` path is in it; every
-/// pagination entry's ground truth fits [`pagination_bound`] and holds at
+/// holds the query as a whole word. Each concept `first` path is in it.
+/// Lookup and concept definitions must fit the source and size limits. Each
+/// name must occur as a whole word on its name line. Every pagination entry's
+/// ground truth fits [`pagination_bound`] and holds at
 /// least [`PAGINATION_MIN_FILES`] files; every `zero-hit` entry's ground truth
 /// is empty; every `[[refs]]` site set equals the whole-word line set of its
 /// query, and its `def` line is one of them; every `[[clash]]` def and call

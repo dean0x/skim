@@ -485,10 +485,17 @@ fn concept_with_def(def: &str, first: &str) -> anyhow::Result<GoldenFile> {
 fn a_concept_loads_a_frozen_definition_and_refuses_unknown_fields() {
     let def =
         r#"def = { name = "build_lock", path = "lib.rs", line = 2, first_line = 1, end_line = 3 }"#;
-    assert!(concept_with_def(def, "").is_ok());
-    assert!(concept_with_def("# No single right definition.", "").is_ok());
+    let entry = concept_with_def(def, "").unwrap();
+    assert_eq!(entry.concepts[0].def.as_ref().unwrap().name, "build_lock");
+    let ungraded = concept_with_def("# No single right definition.", "").unwrap();
+    assert!(ungraded.concepts[0].def.is_none());
     let typo = def.replace("end_line = 3", "end_line = 3, extra = 3");
     assert!(concept_with_def(&typo, "").is_err());
+    for (value, field) in [("build_lock", "name"), ("lib.rs", "path")] {
+        let blank = concept_with_def(&def.replace(value, " "), "").unwrap();
+        let errors = check_integrity(&blank, &ctx(&[]));
+        assert!(message_of(&errors, "skim-C1").contains(&format!("def.{field} is blank")));
+    }
 }
 
 #[test]
