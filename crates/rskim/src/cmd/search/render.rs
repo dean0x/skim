@@ -1230,7 +1230,7 @@ fn section(
             for record in records() {
                 out.match_line(
                     &match_line(&path, record, assignments),
-                    [record.line..=record.line],
+                    std::iter::once(record.line..=record.line),
                 );
             }
         }
@@ -1365,7 +1365,7 @@ fn labelled_text(
                 write_definition_text(out, file, record, &body.text_view);
             } else {
                 let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
-                out.match_line(&def_line(file, record), [first..=last]);
+                out.match_line(&def_line(file, record), std::iter::once(first..=last));
             }
         }
     }
