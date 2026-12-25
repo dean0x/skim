@@ -205,7 +205,6 @@ fn def_rejects_incompatible_cli_flags_and_patterns_in_both_formats() {
             &["lookup", "--offset", "0"],
             "--def cannot be combined with --offset",
         ),
-        (&["two words"], "--def does not apply to the word view"),
         (&["a.b"], "--def requires a bare identifier"),
     ];
     for (args, message) in cases {
@@ -220,6 +219,86 @@ fn def_rejects_incompatible_cli_flags_and_patterns_in_both_formats() {
         let run = repo.search(&args);
         assert_eq!(run.code, 2, "{args:?}");
         assert_eq!(json_of(&run), serde_json::json!({ "error": message }));
+    }
+}
+
+#[test]
+fn token_limits_accept_both_forms_and_include_both_bounds() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "fn glaze_pot() {}\n");
+    for args in [
+        &["--tokens", "1", "glaze_pot"][..],
+        &["glaze_pot", "--tokens=10000000"],
+    ] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 0, "{args:?}: {run:?}");
+        assert!(!run.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn bad_token_limits_exit_2_with_no_output() {
+    let repo = SearchRepo::new();
+    for value in ["10000001", "0", "", "porcelain"] {
+        let args = ["glaze_pot", "--tokens", value];
+        let run = repo.search(&args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert_eq!(
+            run.stderr,
+            format!(
+                "skim search: --tokens needs a whole number from 1 to 10000000, got {value:?}\n"
+            ),
+        );
+    }
+}
+
+#[test]
+fn token_limit_conflicts_exit_2_without_a_corrected_command() {
+    let repo = SearchRepo::new();
+    for (extra, message) in [
+        (&["-C", "0"][..], "--tokens cannot be combined with -C"),
+        (&["--full"][..], "--tokens cannot be combined with --full"),
+        (
+            &["--offset=0"][..],
+            "--tokens cannot be combined with --offset",
+        ),
+        (
+            &["--def", "--all"][..],
+            "--def with --tokens cannot be combined with --all",
+        ),
+        (
+            &["-l", "--offset=0"][..],
+            "--tokens cannot be combined with -l",
+        ),
+        (&["-c", "--full"][..], "--tokens cannot be combined with -c"),
+    ] {
+        let mut args = vec!["glaze_pot", "--tokens=450"];
+        args.extend_from_slice(extra);
+        let run = repo.search(&args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(run.stdout, "", "{args:?}");
+        assert_eq!(run.stderr, format!("skim search: {message}\n"), "{args:?}");
+    }
+}
+
+#[test]
+fn json_format_for_token_limit_errors_is_one_object() {
+    let repo = SearchRepo::new();
+    for (args, message) in [
+        (
+            &["glaze_pot", "--tokens=450", "--json"][..],
+            "--tokens cannot be combined with --json",
+        ),
+        (
+            &["glaze pot", "--def", "--json"][..],
+            "--def with a list of words needs --tokens",
+        ),
+    ] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(json_of(&run), serde_json::json!({"error": message}));
+        assert_eq!(run.stderr, format!("skim search: {message}\n"));
     }
 }
 
@@ -2078,7 +2157,7 @@ fn a_corrected_word_query_or_budget_flag_says_what_changed() {
             "test/poll.ts",
         ),
         (
-            &["tmuxHandler", "-g", "*.test.ts", "--tokens", "450"],
+            &["tmuxHandler", "-g", "*.test.ts", "--max-lines", "450"],
             "; --limit N lists fewer files; run: skim search tmuxHandler -g '*.test.ts'\n",
             "test/server.test.ts",
         ),
@@ -2089,6 +2168,48 @@ fn a_corrected_word_query_or_budget_flag_says_what_changed() {
         assert_eq!(run.code, 0, "{command}: {run:?}");
         assert!(run.stdout.contains(file), "{command}: {}", run.stdout);
         assert!(!run.stdout.contains("docs/"), "{command}: {}", run.stdout);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_word_definition_query_adds_the_default_budget_to_the_corrected_command() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "fn glaze_pot() {}\n");
+    let (command, run) = corrected(&repo, repo.root(), &["--def", "--", "glaze pot"]);
+    assert_eq!(command, "skim search --def --tokens 1500 -- 'glaze pot'");
+    assert_eq!(run.code, 0, "{command}: {run:?}");
+    assert!(run.stdout.contains("src/lib.rs"), "{command}: {run:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_list_flag_and_a_budget_keep_the_view_that_fits_the_pattern() {
+    let repo = SearchRepo::new();
+    repo.write("src/lib.rs", "fn glaze_pot() {}\n");
+    for (args, want, stdout) in [
+        (
+            &["glaze_pot", "-l", "--tokens", "450"][..],
+            "skim search glaze_pot -l",
+            "src/lib.rs\n",
+        ),
+        (
+            &["glaze_pot", "-c", "--tokens=450"][..],
+            "skim search glaze_pot -c",
+            "src/lib.rs:1\n",
+        ),
+    ] {
+        let (command, run) = corrected(&repo, repo.root(), args);
+        assert_eq!(command, want);
+        assert_eq!(run.code, 0, "{command}: {run:?}");
+        assert_eq!(run.stdout, stdout, "{command}");
+    }
+    for flag in ["-l", "-c"] {
+        let args = ["glaze pot", flag, "--tokens=450"];
+        let (command, run) = corrected(&repo, repo.root(), &args);
+        assert_eq!(command, "skim search 'glaze pot' --tokens=450");
+        assert_eq!(run.code, 0, "{command}: {run:?}");
+        assert!(run.stdout.contains("src/lib.rs"), "{command}: {run:?}");
     }
 }
 

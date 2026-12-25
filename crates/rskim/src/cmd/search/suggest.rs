@@ -4,8 +4,9 @@
 //! mistakes in this list:
 //! - a path after the pattern (the `rg PATTERN PATH` form);
 //! - `-l` or `-c` with a list of words;
-//! - `-l` or `-c` with `--all`, `--full` or `-C`;
-//! - a flag of `skim FILE`, for example `--tokens`.
+//! - `-l` or `-c` with `--all`, `--full`, `-C` or `--tokens`;
+//! - `--def` with a list of words and no `--tokens`;
+//! - a flag of `skim FILE`, for example `--max-lines`.
 //!
 //! A wrong command is worse than no command. So skim parses the corrected
 //! arguments again, compiles the pattern and the filters, and checks that a
@@ -36,6 +37,7 @@ fn correction_in(args: &[String], cwd: &Path, rules: &RootRules) -> Option<Strin
     let mut line = CommandLine::read(args)?;
     let mut parts = Vec::new();
     parts.extend(line.drop_view_flags());
+    line.add_def_word_budget();
     parts.extend(line.fix_list_flags()?);
     line.place_paths(cwd, rules)?;
 
@@ -103,10 +105,15 @@ impl Part {
     }
 }
 
+/// The budget in a corrected `--def` query with a list of words.
+const DEFAULT_DEF_TOKENS: usize = 1500;
+const TOKENS: Kind = Kind::Value(ValueFlag::Tokens);
+const FILES: Kind = Kind::Switch(SwitchFlag::Files);
+const COUNT: Kind = Kind::Switch(SwitchFlag::Count);
+
 /// The flags of `skim FILE` that a search has no use for, with the kind of the
 /// value of each.
-const VIEW_FLAGS: [(&str, ViewValue); 5] = [
-    ("--tokens", ViewValue::Number),
+const VIEW_FLAGS: [(&str, ViewValue); 4] = [
     ("--max-lines", ViewValue::Number),
     ("--last-lines", ViewValue::Number),
     ("--mode", ViewValue::Mode),
@@ -188,9 +195,17 @@ impl CommandLine {
 
     /// The arguments without the extra positional ones.
     fn argv(&self) -> Vec<String> {
+        self.argv_without(&[])
+    }
+
+    /// The arguments without the extra positional ones or the given flags.
+    fn argv_without(&self, kinds: &[Kind]) -> Vec<String> {
         let mut argv: Vec<String> = Vec::with_capacity(self.parts.len() * 2);
         let mut open_group = None;
-        for part in self.parts.iter().filter(|p| p.kind != Kind::Extra) {
+        for part in &self.parts {
+            if part.kind == Kind::Extra || kinds.contains(&part.kind) {
+                continue;
+            }
             match (part.group, argv.last_mut()) {
                 (Some(_), Some(last)) if part.group == open_group => last.push_str(&part.text),
                 (Some(_), _) => argv.push(format!("-{}", part.text)),
@@ -218,27 +233,62 @@ impl CommandLine {
         budget.then_some("--limit N lists fewer files")
     }
 
-    /// Make `-l` or `-c` fit the query. For a list of words, drop the flag:
-    /// the word view names the files that hold the words, and `-F` would ask
-    /// for the exact text instead. For one pattern, drop the flags that only
-    /// change how lines print. The outer `None` is for `-l` with `-c`: skim
-    /// cannot know which of the two the user wants.
+    fn shape(&self) -> Option<QueryShape> {
+        let explicit =
+            self.has(Kind::Switch(SwitchFlag::Fixed)) || self.has(Kind::Switch(SwitchFlag::Regex));
+        let pattern = self.parts.iter().find(|p| p.kind == Kind::Pattern)?;
+        query_shape(&pattern.text, explicit).ok()
+    }
+
+    /// Add the budget before the pattern or its end-of-flags marker.
+    fn add_def_word_budget(&mut self) {
+        if !self.has(Kind::Switch(SwitchFlag::Def))
+            || self.has(TOKENS)
+            || self.has(FILES)
+            || self.has(COUNT)
+            || !matches!(self.shape(), Some(QueryShape::Words(_)))
+        {
+            return;
+        }
+        if let Some(at) = self
+            .parts
+            .iter()
+            .position(|p| matches!(p.kind, Kind::End | Kind::Pattern))
+        {
+            self.parts.insert(
+                at,
+                Part {
+                    kind: TOKENS,
+                    text: "--tokens".to_owned(),
+                    value: Some(DEFAULT_DEF_TOKENS.to_string()),
+                    group: None,
+                },
+            );
+        }
+    }
+
+    /// Make `-l` or `-c` fit the query. For a list of words, drop the list flag:
+    /// the word view ranks the files that hold the words. For one pattern,
+    /// drop the flags that only change how lines print. The outer `None`
+    /// means the list flag is not the only problem with a budget query, or
+    /// skim cannot choose between `-l` and `-c`.
     fn fix_list_flags(&mut self) -> Option<Option<&'static str>> {
-        const FILES: Kind = Kind::Switch(SwitchFlag::Files);
-        const COUNT: Kind = Kind::Switch(SwitchFlag::Count);
         match (self.has(FILES), self.has(COUNT)) {
             (true, true) => return None,
             (false, false) => return Some(None),
             _ => {}
         }
-        let explicit =
-            self.has(Kind::Switch(SwitchFlag::Fixed)) || self.has(Kind::Switch(SwitchFlag::Regex));
-        let pattern = self.parts.iter().find(|p| p.kind == Kind::Pattern)?;
-        if let Ok(QueryShape::Words(_)) = query_shape(&pattern.text, explicit) {
+        if matches!(self.shape()?, QueryShape::Words(_)) {
             self.drop_kinds(&[FILES, COUNT]);
             return Some(Some(
                 "without -l and -c, the word view ranks the files that hold the words",
             ));
+        }
+        if self.has(TOKENS) {
+            // Do not hide a bad value or another conflict by removing the budget.
+            parsed_query(&self.argv_without(&[FILES, COUNT]))?;
+            self.drop_kinds(&[TOKENS]);
+            return Some(None);
         }
         self.drop_kinds(&[
             Kind::Switch(SwitchFlag::All),

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::*;
 
 /// Every flag the query form accepts, in the spelling the help text shows.
-const KNOWN_FLAGS: [&str; 31] = [
+const KNOWN_FLAGS: [&str; 32] = [
     "-i",
     "--ignore-case",
     "-S",
@@ -35,6 +35,7 @@ const KNOWN_FLAGS: [&str; 31] = [
     "--def",
     "--json",
     "--limit",
+    "--tokens",
     "--offset",
     "--root",
     "-h",
@@ -94,7 +95,7 @@ fn help_flags_print_help() {
 
 #[test]
 fn help_is_not_taken_as_a_flag_value() {
-    for flag in ["--limit", "--root", "-g", "-t", "-C"] {
+    for flag in ["--limit", "--tokens", "--root", "-g", "-t", "-C"] {
         let message = error(&[flag, "--help"]);
         assert!(message.contains("needs a value"), "{flag}: {message}");
     }
@@ -175,8 +176,26 @@ fn the_help_text_states_the_rule_for_hidden_and_secret_files() {
     }));
     assert!(
         SEARCH_HELP_TEXT
-            .contains("Tracked secret files are searched. --def prints whole definition bodies")
+            .contains("Tracked secret files are searched. --def and --def --tokens N can print")
     );
+}
+
+#[test]
+fn the_help_text_states_the_token_limit_and_its_effect_on_definitions() {
+    for line in [
+        "For a list of words, --def needs --tokens N.",
+        "--def --tokens N prints the whole source of the best definitions.",
+        "It never cuts a definition. It names the ones it leaves out.",
+        "Set a limit of N cl100k tokens (1 to 10000000).",
+        "This is an estimate. Other tokenizers count differently.",
+        "Cannot be used with -l, -c, -C, --full, --offset or --json.",
+        "With --def and --tokens, --all is not allowed.",
+    ] {
+        assert!(
+            SEARCH_HELP_TEXT.lines().any(|text| text.ends_with(line)),
+            "{line}"
+        );
+    }
 }
 
 #[test]
@@ -533,13 +552,35 @@ fn def_rejects_flags_that_hide_or_disable_definitions() {
 #[test]
 fn def_requires_a_bare_identifier() {
     for (pattern, expected) in [
-        ("two words", "--def does not apply to the word view"),
+        ("two words", "--def with a list of words needs --tokens"),
         ("a.b", "--def requires a bare identifier"),
         (" name ", "--def requires a bare identifier"),
     ] {
         assert_eq!(error(&[pattern, "--def"]), expected);
         assert_eq!(error(&[pattern, "--def", "--json"]), expected);
     }
+}
+
+#[test]
+fn a_token_limit_does_not_change_the_pattern_rules() {
+    for flag in ["-E", "-F"] {
+        assert_eq!(
+            error(&["glaze pot", "--def", "--tokens=450", flag]),
+            format!("--def cannot be combined with {flag}"),
+        );
+        assert_eq!(
+            pattern_of(&query(&[flag, "glaze pot", "--tokens=450"])),
+            ("glaze pot", false)
+        );
+    }
+    assert_eq!(
+        error(&["glaze.pot", "--def", "--tokens=450"]),
+        "--def requires a bare identifier",
+    );
+    let flags = query(&["glaze_pot", "--all", "--tokens=450"]);
+    assert!(flags.all);
+    assert_eq!(flags.tokens, Some(450));
+    assert_eq!(query(&["glaze_pot"]).tokens, None);
 }
 
 #[test]
@@ -1015,7 +1056,9 @@ fn every_listed_flag_is_accepted_by_the_parser() {
         let parsed = match flag {
             "-h" | "--help" => parse_flags(&args(&[flag])),
             "-g" | "--glob" | "-t" | "--type" | "--root" => parse_flags(&args(&[flag, "v", "x"])),
-            "-C" | "--context" | "--limit" | "--offset" => parse_flags(&args(&[flag, "1", "x"])),
+            "-C" | "--context" | "--limit" | "--offset" | "--tokens" => {
+                parse_flags(&args(&[flag, "1", "x"]))
+            }
             // `-c` and `-l` conflict with other output flags; the flag alone is enough.
             _ => parse_flags(&args(&[flag, "x"])),
         };
