@@ -37,7 +37,6 @@ mod common;
 #[cfg(unix)]
 mod both_surfaces {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt as _;
 
     /// Per-binary cache sandbox (PF-017) — see the identical note in
@@ -72,9 +71,7 @@ mod both_surfaces {
         let out_path = dir.path().join(format!("{name}.out"));
         fs::write(&out_path, stdout).unwrap();
         let script = format!("#!/bin/sh\ncat '{}'\nexit {code}\n", out_path.display());
-        let script_path = dir.path().join(name);
-        fs::write(&script_path, script).unwrap();
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        super::common::write_stub_script(dir.path(), name, &script);
         dir
     }
 
