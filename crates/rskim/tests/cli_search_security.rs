@@ -141,6 +141,33 @@ fn a_search_budget_quotes_the_path_of_a_body_left_out() {
     assert!(budget_tokens(&run.stdout) <= 185);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_search_budget_quotes_the_path_and_name_of_a_capped_body() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/bad\n\u{202e}.js",
+        format!(
+            "// north lamp\nfunction NorthLamp_\u{202e}\u{7f}() {{ /*{}*/ }}\n",
+            "x".repeat(24_001)
+        ),
+    );
+    repo.track_all();
+    let run = repo.search(&["north lamp", "--def", "--tokens", "500"]);
+    assert_eq!(run.code, 0);
+    let site = r#""src/bad\n\342\200\256.js":2-2 NorthLamp_\u{202e}\x7F"#;
+    assert!(
+        run.stdout.contains(&format!(
+            "  {site}: byte cap; use skim FILE --symbol NAME\n"
+        )),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.contains(&format!("first body left out: {site}")));
+    assert!(!run.stdout.contains(['\u{202e}', '\u{7f}']));
+    assert!(budget_tokens(&run.stdout) <= 500);
+}
+
 /// The stdout of a run as one JSON object.
 fn json_of(run: &Run) -> Value {
     assert_eq!(run.stdout.lines().count(), 1, "one line: {}", run.stdout);
