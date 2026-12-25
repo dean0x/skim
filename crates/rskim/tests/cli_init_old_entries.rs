@@ -383,7 +383,7 @@ fn init_writes_no_cursor_or_copilot_hook() {
 }
 
 #[test]
-fn copilot_script_stays_at_init_and_goes_at_uninstall() {
+fn copilot_script_stays_in_the_run_that_removes_its_entry() {
     let setup = Setup::new();
     let script = ".copilot/hooks/skim-rewrite.sh";
     setup.write(script, "#!/usr/bin/env bash\n# skim-hook v3.14.0\n");
@@ -745,6 +745,303 @@ fn uninstall_keeps_a_script_named_by_a_user_hook() {
             .success();
         assert!(setup.path(script).exists(), "{file} still names the script");
     }
+}
+
+/// Make a hook file older than the time that init keeps a script.
+fn make_old(setup: &Setup, file: &str) {
+    let two_days = std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(setup.path(file))
+        .and_then(|open| open.set_modified(std::time::SystemTime::now() - two_days))
+        .expect("old file time");
+}
+
+/// An open session can still start the script after its entry went, so a project
+/// init keeps it for a day. Then it removes the script and its record.
+#[test]
+fn a_project_init_removes_a_script_that_no_hook_file_names() {
+    for (agent, entry_file, entry, script, record) in [
+        (
+            "cursor",
+            "proj/.cursor/hooks.json",
+            r#"{"hooks":{"preToolUse":[{"command":"./hooks/skim-rewrite.sh"}]}}"#,
+            "proj/.cursor/hooks/skim-rewrite.sh",
+            "proj/.cursor/hooks/skim-cursor.sha256",
+        ),
+        (
+            "copilot",
+            "proj/.github/hooks/skim.json",
+            r#"{"hooks":{"preToolUse":[{"bash":"./hooks/skim-rewrite.sh"}]}}"#,
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
+        ),
+    ] {
+        let setup = Setup::new();
+        for folder in [".cursor", ".copilot", ".github"] {
+            fs::create_dir_all(setup.path(folder)).unwrap();
+        }
+        setup.write(entry_file, entry);
+        make_old(&setup, entry_file);
+        setup.write(script, OLD_SCRIPT);
+        setup.write(record, &record_of(OLD_SCRIPT));
+        let there = || [script, record].map(|file| setup.path(file).exists());
+        let init = |args: &[&str]| {
+            let args = [&["--agent", agent, "--no-guidance"][..], args].concat();
+            setup.init(&args).success()
+        };
+
+        init(&["--project", "--dry-run"]).stdout(contains("hook script").not());
+        init(&["--project"]);
+        assert_eq!(there(), [true, true], "{agent}: the entry went in this run");
+        init(&["--project"]);
+        assert_eq!(there(), [true, true], "{agent}: the entry went today");
+        make_old(&setup, entry_file);
+
+        init(&[]);
+        assert_eq!(there(), [true, true], "{agent}: a global init");
+        init(&["--project", "--dry-run"]).stdout(contains("Would remove the old skim hook script"));
+        assert_eq!(there(), [true, true], "{agent}: a dry run");
+        init(&["--project"])
+            .stdout(contains("Removed the old skim hook script"))
+            .stdout(contains("restart open Copilot sessions").not());
+        assert_eq!(there(), [false, false], "{agent}");
+        init(&["--project"]).stdout(contains("old skim hook").not());
+    }
+}
+
+/// Skim cannot see the hooks of other projects, so no init removes a global
+/// script. A hook of another project that starts it still works.
+#[cfg(unix)]
+#[test]
+fn a_project_hook_that_names_the_global_script_works_after_init() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const WORKS: &str = "#!/usr/bin/env bash\n# skim-hook v3.14.0\necho works\n";
+    for (agent, _, record) in SCRIPT_AND_RECORD {
+        let setup = Setup::new();
+        let script = format!(".{agent}/hooks/skim-rewrite.sh");
+        setup.write(&script, WORKS);
+        setup.write(record, &record_of(WORKS));
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(setup.path(&script), mode).unwrap();
+        let (hook_file, field) = match agent {
+            "cursor" => ("other/.cursor/hooks.json", "command"),
+            _ => ("other/.github/hooks/mine.json", "bash"),
+        };
+        let hook = json!({"hooks": {"preToolUse": [{field: setup.path(&script)}]}});
+        setup.write(hook_file, &hook.to_string());
+
+        // The project folder of `proj` is a link to the global folder.
+        let folder = if agent == "cursor" {
+            ".cursor"
+        } else {
+            ".github"
+        };
+        for linked in [false, true] {
+            if linked {
+                let link = setup.path("proj").join(folder);
+                fs::create_dir_all(&link).unwrap();
+                let hooks = setup.path(&format!(".{agent}/hooks"));
+                std::os::unix::fs::symlink(hooks, link.join("hooks")).unwrap();
+            }
+            for args in [
+                &["--agent", agent][..],
+                &["--agent", agent, "--force"],
+                &["--agent", agent, "--project"],
+            ] {
+                setup.init(args).stdout(contains("hook script").not());
+                let hook = setup.json(hook_file);
+                let command = hook["hooks"]["preToolUse"][0][field].as_str().unwrap();
+                let mode = fs::metadata(command).expect(command).permissions().mode();
+                assert_eq!(mode & 0o777, 0o755, "{args:?} linked={linked}");
+                assert_eq!(fs::read_to_string(command).unwrap(), WORKS, "{args:?}");
+                assert!(setup.path(record).exists(), "{args:?} linked={linked}");
+            }
+        }
+    }
+}
+
+/// The hooks folder of an agent can be a link to the one of Claude Code.
+#[cfg(unix)]
+#[test]
+fn the_live_script_of_claude_code_stays_behind_a_link() {
+    for (agent, folder) in [("cursor", ".cursor"), ("copilot", ".copilot")] {
+        for last in [
+            &[][..],
+            &["--uninstall", "--yes"],
+            &["--uninstall", "--yes", "--force"],
+        ] {
+            let setup = Setup::new();
+            fs::create_dir_all(setup.path(".claude")).unwrap();
+            fs::create_dir_all(setup.path(folder)).unwrap();
+            setup.init(&["--agent", "claude-code"]).success();
+            let hooks = setup.path(".claude/hooks");
+            std::os::unix::fs::symlink(&hooks, setup.path(folder).join("hooks")).unwrap();
+            // A record that an earlier install for this agent left.
+            for has_record in [false, true] {
+                if has_record {
+                    setup.write(&format!(".claude/hooks/skim-{agent}.sha256"), "old\n");
+                }
+                let args = [&["--agent", agent, "--no-guidance"][..], last].concat();
+                setup.init(&args).success();
+                assert!(hooks.join("skim-rewrite.sh").exists(), "{args:?}");
+                assert!(hooks.join("skim-claude-code.sha256").exists(), "{args:?}");
+            }
+        }
+    }
+}
+
+/// Init keeps each script that the user can still need, and gives no note.
+#[test]
+fn init_keeps_a_script_that_is_in_use_or_changed() {
+    const USER: &str = "#!/bin/sh\necho mine\n";
+    for (case, agent, script, record, text, other) in [
+        (
+            "a user hook names it",
+            "cursor",
+            "proj/.cursor/hooks/skim-rewrite.sh",
+            "proj/.cursor/hooks/skim-cursor.sha256",
+            OLD_SCRIPT,
+            Some((
+                "proj/.cursor/hooks.json",
+                r#"{"hooks":{"postToolUse":[{"command":"./hooks/skim-rewrite.sh --x"}]}}"#,
+            )),
+        ),
+        (
+            "a user file of Copilot names it",
+            "copilot",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
+            OLD_SCRIPT,
+            Some((
+                "proj/.github/hooks/user.json",
+                r#"{"hooks":{"postToolUse":[{"bash":"./hooks/skim-rewrite.sh --x"}]}}"#,
+            )),
+        ),
+        (
+            "the settings of Copilot name it",
+            "copilot",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
+            OLD_SCRIPT,
+            Some((
+                "proj/.github/copilot/settings.json",
+                "// mine\n{\"hooks\":{\"postToolUse\":[{\"bash\":\"./.github/hooks/skim-rewrite.sh\"}]}}",
+            )),
+        ),
+        (
+            "a hook file does not parse",
+            "copilot",
+            "proj/.github/hooks/skim-rewrite.sh",
+            "proj/.github/hooks/skim-copilot.sha256",
+            OLD_SCRIPT,
+            Some(("proj/.github/hooks/user.json", "{broken")),
+        ),
+        (
+            "the user changed it",
+            "cursor",
+            "proj/.cursor/hooks/skim-rewrite.sh",
+            "proj/.cursor/hooks/skim-cursor.sha256",
+            USER,
+            None,
+        ),
+    ] {
+        let setup = Setup::new();
+        setup.write(script, text);
+        setup.write(record, &record_of(OLD_SCRIPT));
+        if let Some((file, config)) = other {
+            setup.write(file, config);
+            make_old(&setup, file);
+        }
+        for last in [&[][..], &["--force"]] {
+            let args = [&["--project", "--agent", agent, "--no-guidance"][..], last].concat();
+            setup.init(&args).success().stderr(contains("script").not());
+            assert_eq!(setup.read(script), text, "{case} {last:?}");
+            assert!(setup.path(record).exists(), "{case} {last:?}");
+        }
+    }
+}
+
+/// An uninstall that could remove only the script leaves its record.
+#[test]
+fn uninstall_removes_a_record_that_stayed_alone() {
+    let setup = Setup::new();
+    let record = ".claude/hooks/skim-claude-code.sha256";
+    setup.write(record, "left\n");
+    let agent = ["--uninstall", "--agent", "claude-code"];
+    setup
+        .answer(&agent, "n\n")
+        .stdout(contains("Remove hook record").and(contains("Nothing to uninstall").not()));
+    assert!(setup.path(record).exists());
+    setup
+        .init(&[&agent[..], &["--yes"]].concat())
+        .success()
+        .stdout(contains("skim-claude-code.sha256"))
+        .stdout(contains("Nothing to uninstall").not());
+    assert!(!setup.path(record).exists());
+}
+
+/// The entry in a settings file that skim cannot read still starts the script.
+#[test]
+fn uninstall_keeps_the_hook_if_it_cannot_read_the_settings() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.path(".claude")).unwrap();
+    setup.init(&["--agent", "claude-code"]).success();
+    let settings = ".claude/settings.json";
+    let script = ".claude/hooks/skim-rewrite.sh";
+    let broken = format!("{},", setup.read(settings));
+    setup.write(settings, &broken);
+    setup
+        .answer(&["--agent", "claude-code", "--uninstall"], "n\n")
+        .stdout(contains("Keep the hook, because skim cannot read"))
+        .stdout(contains("Remove").not());
+    for args in [&["--agent", "claude-code"][..], &[]] {
+        setup
+            .init(&[args, &["--uninstall", "--yes"]].concat())
+            .code(1)
+            .stdout(contains("uninstalled").not())
+            .stdout(contains("Nothing to uninstall").not())
+            .stderr(contains("could not read").and(contains("settings.json")));
+        assert_eq!(setup.read(settings), broken, "{args:?}");
+        assert!(setup.path(script).exists(), "{args:?}");
+    }
+
+    // A file that does not name the script does not stop the uninstall.
+    setup.write(settings, "{broken");
+    setup
+        .init(&["--agent", "claude-code", "--uninstall", "--yes"])
+        .success();
+    assert!(!setup.path(script).exists());
+}
+
+/// A part that skim cannot remove gives exit code 1.
+#[cfg(unix)]
+#[test]
+fn uninstall_fails_if_the_wrappers_or_the_allow_entries_stay() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let setup = Setup::new();
+    fs::create_dir_all(setup.path(".claude")).unwrap();
+    setup
+        .init(&["--agent", "claude-code", "--wrappers"])
+        .success();
+    let wrappers = setup.path(".skim/bin");
+    let set_mode = |mode| fs::set_permissions(&wrappers, fs::Permissions::from_mode(mode));
+    set_mode(0o500).unwrap();
+    let result = setup.init(&["--uninstall", "--yes", "--agent", "claude-code"]);
+    set_mode(0o700).unwrap();
+    result.code(1).stderr(contains("could not remove wrappers"));
+
+    let setup = Setup::new();
+    fs::create_dir_all(setup.path(".claude")).unwrap();
+    setup.init(&["--agent", "claude-code"]).success();
+    setup.write(".claude/skim-permissions.json", "{broken");
+    setup
+        .init(&["--uninstall", "--yes", "--agent", "claude-code"])
+        .code(1)
+        .stderr(contains("could not remove seeded permissions"));
+    assert!(!setup.path(".claude/hooks/skim-rewrite.sh").exists());
 }
 
 const SCRIPT_AND_RECORD: [(&str, &str, &str); 2] = [

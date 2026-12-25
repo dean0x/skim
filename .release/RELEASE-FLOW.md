@@ -35,6 +35,7 @@ Single workspace with seven published crates. All carry the same version. Publis
 Format: keep-a-changelog
 Unreleased section: `## [Unreleased]`
 Release section: `## [{version}] - {YYYY-MM-DD}`
+Top part: the text between the release section heading and its first `###` heading. `release.yml` puts it at the start of the GitHub release text (`scripts/ci/release-notes.sh`). Name there each change that can surprise a user, and each step after the upgrade. A version without a release section stops the release before the first publish.
 
 ## Build & Test
 
@@ -85,7 +86,7 @@ Automated by `release-prep.sh`:
 
 1. `cargo install rskim` — shows new version
 2. `npx rskim --version` — shows new version
-3. GitHub Release page — 7 binary assets attached
+3. GitHub Release page — 7 binary assets attached, and the text starts with the top part of the changelog
 4. `brew update && brew trust --formula dean0x/tap/skim && brew info dean0x/tap/skim` — formula updated (PF-001). Homebrew 7 loads the formula only after the trust step. An older Homebrew has no `brew trust` command, so omit it there.
 
 ## Post-release Cleanup

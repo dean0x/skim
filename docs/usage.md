@@ -18,6 +18,8 @@ For old Cursor and Copilot hook entries, doctor, init and uninstall check the gl
 If doctor finds an old entry, it exits with code 1 and shows the `skim init --agent` command to remove it.
 Doctor does not change the hook files. With `--agent`, init and uninstall check only the named agent.
 Run init or uninstall in each project that has old Copilot hook entries.
+After `skim init --project` removes an old entry, it keeps the script for one day, because an open session can still start it. A later run removes the script.
+The old global scripts stay until `skim init --uninstall`, because a hook in another project can start them.
 
 The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
@@ -38,6 +40,7 @@ In Claude Code auto mode, a supported command can get an output view after it ru
 `skim init` sets up each agent it finds without a question.
 Use `--agent <name>` to select one agent. Use `--project` to set up the current project.
 In the home folder, the project folder of most agents is their global folder. There, `skim init --project` stops with an error and changes nothing.
+An agent without a hook, such as Copilot, works there if you name it: `skim init --project --agent copilot`.
 There, `skim init --project --uninstall` removes only the project instructions and keeps the global hook.
 As in each folder, it also removes old hook entries for Cursor, Copilot and Crush that have no effect.
 Each agent gets one result line. It names changes, new files and copies of settings files.

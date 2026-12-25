@@ -59,6 +59,11 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: bash scripts/ci/check-release-credentials.sh homebrew
 
+      # The release text needs this section. Here a missing one stops the
+      # release before the first publish.
+      - name: Check the changelog section
+        run: bash scripts/ci/release-notes.sh "${GITHUB_REF#refs/tags/v}"
+
   test:
     name: Run Test Suite
     runs-on: ubuntu-latest
@@ -76,23 +81,13 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Cache cargo registry
-        uses: actions/cache@v5
+      # Reads the cache that the `test` job of ci.yml saves on main: rust-cache
+      # puts the job name in the key, so keep the two names equal. A tag saves
+      # nothing, because no other run can read the cache of a tag.
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo index
-        uses: actions/cache@v5
-        with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache cargo build
-        uses: actions/cache@v5
-        with:
-          path: target
-          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          save-if: false
 
       - name: Check formatting
         run: cargo fmt -- --check
@@ -124,6 +119,9 @@ jobs:
 
       - name: Run proxy absence check tests
         run: bash scripts/ci/test-check-proxy-absent.sh
+
+      - name: Run release text tests
+        run: bash scripts/ci/test-release-notes.sh
 
   build:
     name: Build ${{ matrix.target }}
@@ -350,11 +348,20 @@ jobs:
         with:
           path: artifacts
 
+      - name: Read the top part of the changelog
+        id: notes
+        run: |
+          top=$(bash scripts/ci/release-notes.sh "${GITHUB_REF#refs/tags/v}")
+          delimiter="notes-$(openssl rand -hex 16)"
+          printf 'top<<%s\n%s\n%s\n' "$delimiter" "$top" "$delimiter" >> "$GITHUB_OUTPUT"
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/**/*
           body: |
+            ${{ steps.notes.outputs.top }}
+
             ## Installation
 
             ### Via Cargo

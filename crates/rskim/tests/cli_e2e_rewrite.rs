@@ -319,19 +319,7 @@ fn test_rewrite_three_segment_output() {
 #[test]
 fn test_rewrite_hook_leaves_cat_of_a_code_file_raw() {
     for command in ["cat src/main.rs", "cat a.ts b.py", "cat a.ts | cat"] {
-        let input = common::claude_hook_input(command);
-        for agent in ["claude-code", "cursor", "gemini", "copilot", "crush"] {
-            let output = skim_cmd()
-                .args(["rewrite", "--hook", "--agent", agent])
-                .write_stdin(input.to_string())
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{agent}: {command}");
-            assert!(
-                !String::from_utf8_lossy(&output.stdout).contains("skim"),
-                "{agent}: {command}: {output:?}"
-            );
-        }
+        assert_hook_silent(&[], &common::claude_hook_input(command));
     }
 }
 
@@ -871,6 +859,31 @@ fn invalid_agent_values_get_no_before_run_answer() {
     ] {
         assert_hook_silent(agent, &input);
     }
+}
+
+/// The log names a call that got no answer for a wrong `--agent` value. A normal
+/// call of an agent whose hook changes no command is not a fault.
+#[test]
+fn the_hook_log_names_a_wrong_agent_value_but_no_normal_gemini_call() {
+    let log_of = |agent: &str, input: &serde_json::Value| {
+        let home = TempDir::new().unwrap();
+        common::skim_sandboxed(home.path())
+            .args(["rewrite", "--hook", "--agent", agent])
+            .write_stdin(input.to_string())
+            .assert()
+            .code(0)
+            .stdout("")
+            .stderr("");
+        fs::read_to_string(home.path().join(".cache/skim/hook.log")).unwrap_or_default()
+    };
+    let claude = common::claude_hook_input("cargo test");
+    assert!(log_of("unknown-agent", &claude).contains("invalid --agent value"));
+    let gemini = serde_json::json!({
+        "hook_event_name": "BeforeTool",
+        "tool_name": "run_shell_command",
+        "tool_input": {"command": "cargo test"},
+    });
+    assert_eq!(log_of("gemini", &gemini), "");
 }
 
 /// One field must not hide another one for the rest of the day.
