@@ -1601,6 +1601,29 @@ fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
 }
 
 #[test]
+fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
+    let reference = best(2, Role::Ref, None, "return FetchData; // fetch data", 2);
+    for records in [vec![], vec![reference]] {
+        let mut file = word_file("a.rs", FilePrior::Source, &[1, 1], 1, records);
+        file.best_declaration = Some(BestDeclaration {
+            site: WordDeclaration {
+                name: "FetchData".to_owned(),
+                line: 1,
+                first_line: 1,
+                end_line: 2,
+            },
+            def_words: 2,
+            name_column: 7,
+        });
+        let scan = scan_of(vec![file]);
+
+        let output = text(&words(&["fetch", "data"]), &scan);
+
+        assert!(output.contains("\ndef a.rs:1-2: FetchData\n"), "{output}");
+    }
+}
+
+#[test]
 fn the_word_view_lists_the_best_lines_of_each_file_that_holds_all_words() {
     let scan = scan_of(vec![
         word_file(

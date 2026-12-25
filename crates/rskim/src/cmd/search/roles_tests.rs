@@ -183,7 +183,7 @@ fn best_word_declaration_counts_named_code_declarations() {
 }
 
 #[test]
-fn best_word_declaration_excludes_fields_variants_and_modules() {
+fn best_word_declaration_skips_excluded_kinds() {
     let cases = [
         (Language::Rust, "rs", "struct S { fetch_data: u8 }"),
         (Language::Rust, "rs", "enum E { FetchData }"),
@@ -192,6 +192,10 @@ fn best_word_declaration_excludes_fields_variants_and_modules() {
         (Language::Ruby, "rb", "module FetchData; end"),
         (Language::Cpp, "cpp", "namespace FetchData {}"),
         (Language::CSharp, "cs", "namespace FetchData {}"),
+        (Language::C, "c", "int fetch_data(void) { return 0; }"),
+        (Language::Cpp, "cpp", "int fetch_data() { return 0; }"),
+        (Language::Python, "py", "fetch_data = 1"),
+        (Language::Go, "go", "package p\ntype FetchData = int"),
     ];
     for (lang, ext, source) in cases {
         let labels = Labels::new(source, lang, ext).unwrap();
@@ -238,6 +242,24 @@ fn best_word_declaration_uses_most_words_then_earliest_name_line() {
         ),
         ("fetch_data_lock", 3, 2, 3, 3)
     );
+}
+
+#[test]
+fn best_word_declaration_uses_name_order_when_node_order_differs() {
+    let source = "@wrap(() => { function fetchData() {} })\nclass DataFetch {}";
+    let labels = Labels::new(source, Language::TypeScript, "ts").unwrap();
+    let Parts::Code { decls, .. } = &labels.parts else {
+        panic!("expected code declarations");
+    };
+    let names: Vec<_> = decls.iter().map(|decl| decl.name.as_str()).collect();
+    assert_eq!(names, ["DataFetch", "fetchData"]);
+
+    let best = labels
+        .best_word_declaration(&["fetch", "data"], super::MAX_NAME_BYTES)
+        .best
+        .unwrap();
+
+    assert_eq!((best.site.name.as_str(), best.site.line), ("fetchData", 1));
 }
 
 #[test]

@@ -308,6 +308,21 @@ fn a_name_above_the_name_cap_is_counted_and_not_stored() {
 }
 
 #[test]
+fn an_overlong_type_name_without_query_words_counts_toward_the_name_cap() {
+    let tree = Tree::new();
+    tree.write("a.rs", "// lock data\nstruct VeryLongType;\n");
+    let limits = Limits {
+        max_name_bytes: 8,
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &words(&["lock", "data"]), limits, 0);
+
+    assert_eq!(file(&out, "a.rs").links.long_names, 1);
+    assert!(out.caps.name_bytes);
+}
+
+#[test]
 fn the_name_links_add_no_parse_and_no_read() {
     let tree = Tree::new();
     tree.write("a.ts", "function lockRun() {}\nlockRun();\n");
@@ -1703,6 +1718,65 @@ fn the_word_view_keeps_the_best_exact_definition_within_definition_caps() {
         assert_eq!(file.defs.iter().map(|r| r.line).collect::<Vec<_>>(), [2]);
         assert_eq!(file.roles.get(Role::Def), 2);
     }
+}
+
+#[test]
+fn the_word_view_keeps_no_definition_sites_after_the_global_cap() {
+    let tree = Tree::new();
+    for path in ["a.rs", "b.rs"] {
+        tree.write(path, "fn fetch_data() {}\n");
+    }
+    let limits = Limits {
+        max_def_sites: 1,
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &words(&["fetch", "data", "fetch_data"]), limits, 0);
+
+    assert_eq!(file(&out, "a.rs").defs.len(), 1);
+    assert!(file(&out, "b.rs").defs.is_empty());
+    assert!(file(&out, "b.rs").best_declaration.is_some());
+    assert!(out.caps.all_defs);
+}
+
+#[test]
+fn a_pinned_definition_replaces_a_scoped_definition_before_a_file_level_one() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() { const dummy = () => 1; }\nfunction other() {}\nfunction fetchData() {}\n",
+    );
+    let query = words(&["dummy", "other", "fetch", "data", "fetchData"]);
+    let limits = Limits {
+        max_def_sites_per_file: 2,
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &query, limits, 0);
+
+    let file = file(&out, "a.ts");
+    assert_eq!(file.roles.get(Role::Def), 3);
+    assert_eq!(file.defs.iter().map(|r| r.line).collect::<Vec<_>>(), [2, 3]);
+}
+
+#[test]
+fn a_pinned_scoped_definition_stays_when_a_file_level_definition_follows() {
+    let tree = Tree::new();
+    tree.write(
+        "a.ts",
+        "function run() { const fetchData = () => 1; }\nfunction dummy() {}\n",
+    );
+    let query = words(&["dummy", "fetch", "data", "fetchData"]);
+    let limits = Limits {
+        max_def_sites_per_file: 1,
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &query, limits, 0);
+
+    let file = file(&out, "a.ts");
+    assert_eq!(file.roles.get(Role::Def), 2);
+    assert_eq!(file.defs.iter().map(|r| r.line).collect::<Vec<_>>(), [1]);
 }
 
 #[test]
