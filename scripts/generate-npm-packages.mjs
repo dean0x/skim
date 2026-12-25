@@ -135,7 +135,7 @@ function main() {
   updatePackageVersion(path.join(npmDir, 'rskim'), version);
 
   // Copy README to main package
-  const readmeSrc = path.join(ROOT, 'crates', 'rskim', 'README.md');
+  const readmeSrc = path.join(ROOT, 'README.md');
   const readmeDest = path.join(npmDir, 'rskim', 'README.md');
   if (fs.existsSync(readmeSrc)) {
     fs.copyFileSync(readmeSrc, readmeDest);

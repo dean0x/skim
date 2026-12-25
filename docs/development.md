@@ -63,6 +63,10 @@ cargo test --all-features -- --nocapture
 cargo test test_typescript_structure
 ```
 
+CI runs `cargo nextest run --all-features` and `cargo test --doc`, because nextest runs no doc tests.
+nextest runs each test in its own process, so `#[serial]` has no effect between two tests there.
+If a test must run alone, add an override to `.config/nextest.toml`.
+
 **Test count:** 2,226 tests covering:
 - Language parsing (TypeScript, JavaScript, Python, Rust, Go, Java, C, C++, C#, Ruby, SQL, Kotlin, Swift, Markdown, JSON, YAML, TOML)
 - Transformation modes (structure, signatures, types, full)
@@ -327,7 +331,7 @@ fn test_kotlin_structure() {
 
 **7. Update documentation:**
 
-- [ ] Add language to supported languages table in README
+- [ ] Add language to the table in `docs/modes.md` and to the list in the README
 - [ ] Add example to `docs/examples.md`
 - [ ] Update `docs/modes.md` with language-specific notes
 
@@ -374,8 +378,7 @@ skim/
 │   └── rskim/                   # CLI binary (I/O layer)
 │       ├── src/
 │       │   └── main.rs          # CLI, file I/O, caching, multi-file
-│       ├── Cargo.toml
-│       └── README.md
+│       └── Cargo.toml
 │
 ├── tests/
 │   ├── cli_basic.rs             # Single-file CLI tests
@@ -674,7 +677,7 @@ git push origin feature/my-new-feature
 **For maintainers only.** The full steps are in [`.release/RELEASE-FLOW.md`](../.release/RELEASE-FLOW.md).
 
 1. Create the branch `release/vX.Y.Z`.
-2. Run `./scripts/release-prep.sh X.Y.Z`. It does the checks and sets the version in each crate and in the README. It stops before any edit if one version is different.
+2. Run `./scripts/release-prep.sh X.Y.Z`. It does the checks and sets the version in each crate. It stops before any edit if one version is different.
 3. Write the entry in `CHANGELOG.md`.
 4. Open a pull request and merge it.
 5. Push the tag `vX.Y.Z`. The tag starts `.github/workflows/release.yml`, which publishes to GitHub, crates.io, npm and Homebrew.

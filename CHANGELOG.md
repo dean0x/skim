@@ -17,6 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `--json`, a file in this view has a new key `definition` (`name`, `line`, `first_line`, `end_line`) if it has such a definition.
   The `score` of this view has a new scale. Use it only to compare files in one answer.
 - A search for one name, and each search with `-E`, `-F`, `-l` or `-c`, gives the same output as before.
+- `skim init --project` now stops with an error and exit code 1 if the project setup is the global setup of an agent.
+  This is so in the home folder, where `./.claude` is `~/.claude`. The error is `the project setup in this folder is the global setup of Claude Code`.
+  A script that runs `skim init --project` in the home folder must run `skim init` instead.
+  Before, the command changed the hook for all projects and did not say so.
+- `skim init --project --uninstall` in the home folder removes only the instructions in that folder, for example `~/CLAUDE.md`.
+  The global hook stays, and skim prints the command that removes it. Before, the command removed the global hook.
+  In the home folder, `skim doctor` now names this command for old project instructions.
+
+### Fixed
+
+- `skim init` in the home folder no longer warns that the hook is also installed in the project. The warning told you to remove your only hook.
 
 ## [3.15.0] - 2026-12-25
 

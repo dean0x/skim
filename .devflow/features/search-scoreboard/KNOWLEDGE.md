@@ -496,7 +496,7 @@ scoreboard:
 
 A job skipped by `if:` reports **success**, fine only outside the search paths. Build Check uploads its release `skim`
 as `skim-release` (downloaded to `$RUNNER_TEMP`, never the cached `target/`); the scoreboard build cache prefix is
-`cargo-build-scoreboard-`; the corpora cache is saved only by a successful job; `report.json` + `report.md` go to the
+`v0-rust-scoreboard-` (only main saves it); the corpora cache is saved only by a successful job; `report.json` + `report.md` go to the
 `scoreboard-report` artifact (30 days), which is what you bless from. Timeout 25 minutes.
 
 ## Operating the Gate

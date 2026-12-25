@@ -1,0 +1,14 @@
+# nextest configuration for the skim workspace. The "Test Suite" job of
+# .github/workflows/ci.yml uses it, and so does a local `cargo nextest run`.
+#
+# nextest runs each test in its own process. That gives each test its own
+# environment variables and statics, so a `#[serial]` that protects only those
+# needs nothing here. `#[serial]` has no effect between two processes: a test
+# that needs the machine for itself must have an override below.
+
+# These tests stop the `skim` that they start after 10 seconds, so they must not
+# share the CPU with the rest of the suite. `num-test-threads` takes every slot:
+# each one runs alone.
+[[profile.default.overrides]]
+filter = 'package(rskim) & binary(cli_e2e_daemon_passthrough)'
+threads-required = "num-test-threads"

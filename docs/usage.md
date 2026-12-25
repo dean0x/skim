@@ -37,6 +37,9 @@ In Claude Code auto mode, a supported command can get an output view after it ru
 
 `skim init` sets up each agent it finds without a question.
 Use `--agent <name>` to select one agent. Use `--project` to set up the current project.
+In the home folder, the project folder of most agents is their global folder. There, `skim init --project` stops with an error and changes nothing.
+There, `skim init --project --uninstall` removes only the project instructions and keeps the global hook.
+As in each folder, it also removes old hook entries for Cursor, Copilot and Crush that have no effect.
 Each agent gets one result line. It names changes, new files and copies of settings files.
 
 Install does not add allow entries or PATH wrappers by default.
@@ -62,6 +65,27 @@ Use `--dry-run` with install or uninstall to see the changes without a write or 
 - **Glob pattern**: `skim 'src/**/*.ts'` (processes matching files)
 - **Several arguments**: `skim b.ts 'src/*.ts' a.ts` prints the files in command-line order, each after a `// path` header. A glob or a directory is sorted by path inside its own argument. A direct `skim` list compares resolved path text and keeps the first match. `z.ts` and `./z.ts` count as two paths. A glob such as `'*.ts'` adds `./`, so `skim z.ts '*.ts'` can print the same file twice. Rewritten `cat`, `head`, and `tail` commands keep repeated operands, as the original commands do. `SKIM_PASSTHROUGH=1` uses the same order.
 - **Stdin**: `skim -` (`--language` recommended; else skim tries a shebang, then raw text within the default bound)
+
+### Paths and stdin
+
+Skim reads an existing path literally, even if its name contains glob characters such as `[` or `*`.
+If no literal path exists, skim can expand the pattern.
+This rule also applies to file lists, `--symbol` and passthrough reads.
+If a glob has no matches with ignore rules on, skim checks again with the rules off.
+Skim suggests `--no-ignore` if this check finds a match.
+If the check reaches its 10,000-entry limit before it checks all entries, skim reports the limit and suggests `--no-ignore`.
+
+For wrapped tools, `--help` and `-h` after `--` belong to the tool.
+A help flag that skim supports can show skim help before `--`.
+
+On Unix, skim can wait up to 300 ms for data on stdin:
+
+- An open socket: each command that can read stdin.
+- An open pipe: only `npm ls`/`list`/`outdated`, `yarn outdated`, `pnpm outdated`, `pip list`, `ls` and `tree`. For other commands that can read stdin, skim waits until the pipe closes.
+
+If no data or EOF arrives in time, skim runs the tool once with stdin set to null and prints one notice on stderr.
+If data or EOF arrives in time, skim reads stdin as usual.
+On Windows and other non-Unix systems, the read can still block.
 
 ## Options
 
@@ -111,14 +135,15 @@ Typed modes, `--max-lines`, `--last-lines`, `--tokens` and `--symbol` do not use
 `--max-lines` and `--last-lines` apply per file. Hook file rewrites select a mode or a line limit.
 
 **Examples:**
-```bash
-skim file.ts                       # Default bound
-skim - --language typescript       # Same bound on stdin
-skim file.ts --max-lines 50         # Explicit line limit
-skim file.ts --symbol parse         # One declaration (files only)
-skim file.ts --mode structure       # Explicit mode; no character bound
-SKIM_PASSTHROUGH=1 skim file.ts      # Raw file bytes
-```
+
+| Command | Output |
+|---|---|
+| `skim file.ts` | Default bound |
+| `skim - --language typescript` | Same bound on stdin |
+| `skim file.ts --max-lines 50` | Explicit line limit |
+| `skim file.ts --symbol parse` | One declaration (files only) |
+| `skim file.ts --mode structure` | Explicit mode; no character bound |
+| `SKIM_PASSTHROUGH=1 skim file.ts` | Raw file bytes |
 
 **Values:**
 - `structure` - Keep structure only (60-80% reduction)
@@ -129,7 +154,7 @@ SKIM_PASSTHROUGH=1 skim file.ts      # Raw file bytes
 - `pseudo` - Strip syntactic noise, keep logic flow (2.0% reduction)
 
 Structure mode's only measured figure is 60.3%, on the production TypeScript
-codebase in the repository README's reduction tables; the range is stated wide
+codebase in [Performance](performance.md#production-typescript-codebase); the range is stated wide
 enough to contain it. The `minimal` and `pseudo`
 figures are the saving over all tokens of 2,468 code files; the median file
 saves 0% ([details](modes.md#mode-comparison)).
@@ -151,9 +176,11 @@ See [Transformation Modes](./modes.md) for detailed information.
 
 Override language detection (recommended for stdin; skim also checks a shebang)
 
-**Values:** `typescript`, `javascript`, `python`, `rust`, `go`, `java`, `c`, `cpp`, `csharp`, `ruby`, `sql`, `kotlin`, `swift`, `markdown`, `json`, `yaml`, `toml`
+**Values:** `typescript`, `javascript`, `python`, `rust`, `go`, `java`, `c`, `cpp`, `csharp`, `ruby`, `sql`, `kotlin`, `swift`, `bash`, `markdown`, `json`, `yaml`, `toml`
 
 **Auto-detection:** Language is automatically detected from file extensions by default
+
+**File name for stdin:** `skim - --filename=main.rs < main.rs` detects the language from the name.
 
 **Use when:**
 - Stdin without a shebang
@@ -197,6 +224,64 @@ Don't print file path headers for multi-file output
 skim src/ --no-header
 ```
 
+### Line numbers and line limits
+
+```
+-n, --line-numbers
+--max-lines <N>
+--last-lines <N>
+```
+
+- `-n` puts the source line number in front of each line, with a tab after it.
+- `--max-lines N` prints at most N lines from the start, and `--last-lines N` prints at most N lines from the end. If skim leaves lines out, one of the N lines is the marker.
+- With `N=1`, skim prints one content line and the marker.
+
+### Whole-run token budget
+
+With `--tokens N`, one budget covers the whole output of a run, not each file.
+This applies to an explicit list of files, a glob and a directory.
+The budget counts stdout, including headers, source line numbers and markers, but not stderr.
+
+```bash
+skim src/ --tokens 1000
+skim 'src/**/*.ts' --tokens 1000
+skim first.ts second.ts --tokens 1000
+```
+
+The mode order is **full → minimal → pseudo → structure → signatures → types**.
+Skim starts at `--mode` if set, else structure.
+When skim steps down to signatures and types also fits, it serves the view that keeps more declarations. A typed `--mode=signatures` is not changed.
+If the run is too large, skim tries smaller views, then cuts whole lines with exact counts.
+It can omit trailing files and count them on the last stdout line.
+With `--last-lines`, a cut keeps the end of each file, and skim omits trailing files first.
+A changed run gets one stderr notice.
+
+For a tiny multi-file budget, only the omitted-files line prints.
+That line can exceed N; this is the minimum output floor.
+Use a larger `--tokens` value or fewer files for more content.
+`SKIM_PASSTHROUGH=1` gives the full output for an explicit list of files, a glob or a directory.
+
+### Raw output
+
+```
+--passthrough
+```
+
+Run the real tool with the arguments as typed, or print the raw file. `SKIM_PASSTHROUGH=1` does the same.
+
+- `env` and `printenv` keep their credential redaction.
+- `cargo test`, `cargo nextest`, `cargo audit`, `dotnet`, `go` and `swift` without more arguments first read stdin when it is a pipe, a file or `/dev/null`. If stdin has text, skim prints that text and does not start the tool. If stdin is empty, skim starts the command that you typed and prints its raw output.
+- The build tools (`cargo build`, `check`, `clippy` and `fmt`, `make`, `gradle`, `mvn`, `tsc`) always start the tool.
+- `skim -` and `skim log` copy the stdin bytes unchanged, also if the input is not valid UTF-8.
+
+### Debug notices
+
+```
+--debug
+```
+
+Print a notice on stderr when skim falls back to raw output. Markers for left-out content always print.
+
 ### Symbol Read
 
 ```
@@ -206,12 +291,13 @@ skim src/ --no-header
 Print the source lines of a named declaration or Markdown section. Use it when you need part of one file.
 
 **Examples:**
-```bash
-skim src/lib.rs --symbol parse          # the declaration named parse
-skim src/lib.rs --symbol Point::norm    # only norm inside the impl of Point
-skim src/app.ts --symbol Router.run     # only run inside the class Router
-skim src/app.ts --symbol run -n         # lines are numbered from the first line of the declaration
-```
+
+| Command | Output |
+|---|---|
+| `skim src/lib.rs --symbol parse` | The declaration named `parse` |
+| `skim src/lib.rs --symbol Point::norm` | Only `norm` inside the impl of `Point` |
+| `skim src/app.ts --symbol Router.run` | Only `run` inside the class `Router` |
+| `skim src/app.ts --symbol run -n` | Lines are numbered from the first line of the declaration |
 
 **What it prints for declarations:**
 - stdout: the raw source lines of the declaration, from its first line to its last line. Skim does not change them.
@@ -316,13 +402,13 @@ skim file.ts --show-stats
 
 Analyzes git commit history to surface risk hotspots: high-churn files, tightly coupled file pairs, fix-after-touch patterns, bus-factor concentration, and module boundary violations. The output is short and ranked, so an agent can read it before it starts work.
 
-```bash
-skim heatmap [OPTIONS]              # short ranked view
-skim heatmap --detail <SECTION>     # 25 rows of one section
-skim heatmap --insights             # ranked CRITICAL/WARNING findings
-skim heatmap --map [OPTIONS]        # token-bounded repository map
-skim heatmap [OPTIONS] <FILE>...    # one "before you edit" card per file
-```
+| Command | Output |
+|---|---|
+| `skim heatmap [OPTIONS]` | Short ranked view |
+| `skim heatmap --detail <SECTION>` | 25 rows of one section |
+| `skim heatmap --insights` | Ranked CRITICAL/WARNING findings |
+| `skim heatmap --map [OPTIONS]` | Token-bounded repository map |
+| `skim heatmap [OPTIONS] <FILE>...` | One "before you edit" card per file |
 
 #### Default View
 
@@ -485,10 +571,10 @@ Skim refuses an invalid `--exclude` pattern and gives the reason.
 
 `--insights` emits the CRITICAL/WARNING findings, one per line, ranked by severity, then score, then support, then path. Each finding kind has the support minimum of its section (see Noise Rules), so no CRITICAL finding comes from too few commits. The header line and up to two warning lines come first, as in the default view. The view shows 20 findings, then one `N more (raise --top)` line.
 
-```bash
-skim heatmap --insights                  # Top 20 findings
-skim heatmap --insights --top 50 --json  # Top 50 findings as JSON
-```
+| Command | Output |
+|---|---|
+| `skim heatmap --insights` | Top 20 findings |
+| `skim heatmap --insights --top 50 --json` | Top 50 findings as JSON |
 
 #### JSON (version 2)
 
@@ -683,7 +769,7 @@ skim src/ --mode signatures --no-header --show-stats | llm "Document this API"
 3. Let caching work for you (enabled by default)
 
 ```bash
-skim . --jobs 8  # Fast processing with caching
+skim . --jobs 8
 ```
 
 ### For CI/CD
@@ -701,5 +787,5 @@ skim src/ --no-cache --show-stats > build/api-docs.txt
 2. No need to specify language per file
 
 ```bash
-skim src/  # Automatically processes .ts, .py, .rs, etc.
+skim src/
 ```

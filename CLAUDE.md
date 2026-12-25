@@ -89,6 +89,7 @@ They share the output handlers, but not the code before them. A test of one does
 - `common::skim()` does not move the cache or the database. A test of `stats --clear` or `--clear-cache` must set its own paths, or it deletes real data.
 - A new environment variable that the binary reads goes into one of the sandbox tables in that file. A test fails if it is missing.
 - Do not export `SKIM_PASSTHROUGH` for a test run. It makes compression tests fail.
+- CI runs the tests with nextest: each test is its own process, and `#[serial]` has no effect between two tests. A test that must run alone needs an override in `.config/nextest.toml`.
 - Fixtures are in `tests/fixtures/<language>/`.
 - Targets: parse and transform below 50 ms for 1,000 lines, start below 10 ms. Run `cargo bench` for a change in the hot path (`rskim-core`).
 

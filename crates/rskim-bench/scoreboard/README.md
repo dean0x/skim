@@ -438,7 +438,7 @@ Two jobs in `.github/workflows/ci.yml` run the gate: `changes` (**Detect Search 
   scoreboard job still runs, and its first step fails it. A failed build can never turn a search PR's gate into a
   green skip.
 - **Caches.** The corpora are cached under a key on `corpora.toml`'s hash, and are saved only by a successful run.
-  The scoreboard's cargo build has its own key prefix (`cargo-build-scoreboard-`).
+  The scoreboard's cargo build has its own key prefix (`v0-rust-scoreboard-`), and only main saves it.
 - **Output.** `report.md` goes to the job's step summary. `report.json` + `report.md` are uploaded as the
   `scoreboard-report` artifact (kept 30 days).
 - **Timeout:** 25 minutes.

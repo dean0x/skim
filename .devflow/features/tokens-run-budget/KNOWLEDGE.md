@@ -183,4 +183,4 @@ For token runs, the remedies are a larger `--tokens`, fewer files and `SKIM_PASS
 ## Related
 
 - Feature knowledge: `default-view-bound` (the single-input character limit; shares the rung walk and the notice line builder), `file-wrapper-fidelity` (the single-file compact marker and its stderr channel), `analytics` (unmeasured batch rows).
-- Source: `README.md`, `crates/rskim/README.md`, `CHANGELOG.md` (state that one budget covers the whole output of a run).
+- Source: `docs/usage.md`, `CHANGELOG.md` (state that one budget covers the whole output of a run).

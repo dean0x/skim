@@ -60,6 +60,18 @@ See [Caching](./caching.md) for detailed caching internals.
 
 ## Real-World Token Reduction
 
+### Open source codebases
+
+Measured with skim 3.15.0, with `skim <folder> --mode <mode> --show-stats --no-cache`. The folders hold source and tests. Tokens are cl100k tokens.
+
+| Codebase | Folder | Files | Full | Structure | Signatures |
+|---|---|---:|---:|---:|---:|
+| [Hono](https://github.com/honojs/hono) 5.0.5 | `src` | 269 | 707,623 | 137,713 (80.5% less) | 24,280 (96.6% less) |
+| [Zod](https://github.com/colinhacks/zod) 4.6.7 | `packages/zod/src` | 332 | 866,181 | 219,603 (74.6% less) | 36,900 (95.7% less) |
+| [FastAPI](https://github.com/fastapi/fastapi) 0.168.4 | `fastapi` | 54 | 177,519 | 114,907 (35.3% less) | 91,724 (48.3% less) |
+
+The saving depends on the code. FastAPI keeps long documentation inside its function signatures, so its signatures are large.
+
 ### Production TypeScript Codebase
 
 **Project stats:**
@@ -94,19 +106,39 @@ See [Caching](./caching.md) for detailed caching internals.
 2. **API documentation:** Extract all signatures → 88% smaller, fits in single prompt
 3. **Type analysis:** Focus on types → 91% smaller, analyze complex type hierarchies
 
+## Agent trial
+
+Each run gave one question to a Claude Sonnet agent with one search tool and a file read tool. There were 14 tasks on one Rust and two TypeScript repositories: 4 lookup, 8 multi-site and 2 same-name tasks. Each task ran 3 times for each tool. A scorer compared each answer with a fixed answer key.
+
+| Tool | Version | Days (2026) | Right answers | Mean tokens per run |
+|---|---|---|---:|---:|
+| skim | pre-release of 3.0.0 | 14 to 17 November | 39 of 42 | 3,030 |
+| ripgrep | | 13 November | 39 of 42 | 5,420 |
+| ast-grep | 0.51.2 | 14 to 17 November | 34 of 42 | 10,667 |
+| Serena | 2.1.0 | 14 to 17 November | 33 of 42 | 5,522 |
+| Semble | 0.7.3 | 14 to 17 November | 14 of 42 | 19,915 |
+
+ripgrep ran the same 14 tasks on an earlier day, next to the same build of skim. On that day, skim had 40 of 42 right answers and 3,049 tokens. The tokens are the size of the last model turn above the fixed prompt, so they are a lower bound of the real cost.
+
+[Search](search.md#agent-trial) has the medians for each class of task.
+
 ## Multi-File Performance
 
 ### Parallel Processing
 
 **Sequential processing (1 thread):**
 ```bash
-skim 'src/**/*.ts'  # ~800ms for 100 files
+skim 'src/**/*.ts'
 ```
+
+This takes about 800 ms for 100 files.
 
 **Parallel processing (8 threads):**
 ```bash
-skim 'src/**/*.ts' --jobs 8  # ~120ms for 100 files (6.6x faster)
+skim 'src/**/*.ts' --jobs 8
 ```
+
+This takes about 120 ms for 100 files (6.6x faster).
 
 **Scaling efficiency:**
 

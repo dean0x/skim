@@ -49,7 +49,7 @@ version: 15
   any file is read, and requires it to stay inside the canonical root. It then reads the file by that canonical parent
   plus the file name, through `safe_fs::read_regular_bounded` (see `KB-INV-10`). Only the last part of the path is opened
   with no link followed (`O_NOFOLLOW`) and no block on a FIFO. The parent folders are checked before the open, not at the
-  open: a folder that another process replaces with a link after the check is followed (the README names this limit).
+  open: a folder that another process replaces with a link after the check is followed (`docs/search.md` names this limit).
   The opened handle is checked before a byte is read.
 - **KB-INV-7** `output::quote_path` C-quotes file names with control characters or bidi format controls
   (U+202A to U+202E, U+2066 to U+2069). It also quotes names that start with a quote, so no name looks like the quoted
@@ -212,7 +212,7 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
   NUL probe and the UTF-8 check on the bytes itself.
 - **Policy A.** `SENSITIVE_PATH_POLICY = SensitivePolicy::List` and `sensitive_admission` admit every path. To leave
   hidden or secret-bearing tracked files out, add a variant, change the constant and the match in the function, and
-  update the help text, README, CHANGELOG and the scoreboard text universe together. `-g '!NAME'` leaves one file out
+  update the help text, `docs/search.md`, CHANGELOG and the scoreboard text universe together. `-g '!NAME'` leaves one file out
   today.
 - **Opening the repository.** `own_index_options` lets gix read the configuration of the repository only, and nothing
   from the environment except the home folder. Its overrides fix the index path, switch replace refs off and remove the

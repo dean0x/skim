@@ -157,7 +157,7 @@ fn test_my_feature() {
 ### 4. Update Documentation
 
 - Add/update doc comments for public APIs
-- Update README.md if adding user-facing features
+- Update the page in `docs/` for a user-facing feature
 - Update CHANGELOG.md under `[Unreleased]`
 - Add examples if introducing new functionality
 
@@ -285,9 +285,9 @@ fn test_parser_newlang() {
 
 ### 7. Update Documentation
 
-- Add to language table in README.md
+- Add to the language table in `docs/modes.md` and to the list in README.md
 - Update CHANGELOG.md
-- Add examples in README if syntax differs significantly
+- Add examples in `docs/examples.md` if the syntax differs significantly
 
 **Total time: ~30 minutes** for straightforward languages.
 
