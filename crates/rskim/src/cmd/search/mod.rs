@@ -49,7 +49,7 @@ use std::time::Instant;
 use args::{ListMode, QueryFlags, QueryShape, SearchAction, UsageError};
 use matcher::{CaseMode, Matcher, MatcherSpec, PatternKind};
 use render::{Format, Layout, MatchMode, QueryInfo, Rendered, Report};
-use scan::{Limits, QueryPlan, ScanConfig, ScanQuery};
+use scan::{DefinitionMode, Limits, QueryPlan, ScanConfig, ScanQuery};
 
 use crate::cmd::execution::{
     StdoutStatus, pipe_closed_exit, write_line_to_stderr, write_line_to_stdout, write_to_stdout,
@@ -280,7 +280,11 @@ fn search(flags: &QueryFlags, root: &Path, started: Instant) -> Result<Outcome, 
         query: &query,
         limits,
         context: flags.context,
-        def_text: flags.def,
+        definition_mode: match (flags.def, flags.tokens) {
+            (false, _) => DefinitionMode::Ordinary,
+            (true, None) => DefinitionMode::Unique,
+            (true, Some(_)) => DefinitionMode::Budgeted,
+        },
     };
 
     let stage = Instant::now();

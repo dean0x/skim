@@ -132,8 +132,7 @@ pub(super) enum ListMode {
 }
 
 /// The flags of one query.
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct QueryFlags {
     pub(super) shape: QueryShape,
     pub(super) case: CaseMode,
@@ -148,18 +147,13 @@ pub(super) struct QueryFlags {
     pub(super) def: bool,
     pub(super) json: bool,
     pub(super) limit: Option<usize>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "The budget renderer will read this field")
-    )]
     pub(super) tokens: Option<usize>,
     pub(super) offset: usize,
     pub(super) root: Option<PathBuf>,
 }
 
 /// What the command line asks for.
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SearchAction {
     /// Print the help text.
     Help,

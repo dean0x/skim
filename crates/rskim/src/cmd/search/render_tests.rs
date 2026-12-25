@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::cmd::search::rank::FilePrior;
 use crate::cmd::search::roles::{BestDeclaration, Holder, RoleCounts};
-use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, ParseStats};
+use crate::cmd::search::scan::{CapsHit, ContextLine, Cost, DefinitionMode, ParseStats};
 use crate::cmd::search::universe::LeftOutCounts;
 
 // ============================================================================
@@ -76,6 +76,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
 fn scan_of(mut files: Vec<FileScan>) -> ScanOutput {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     ScanOutput {
+        budget_definitions: Default::default(),
         files,
         searched_files: 364,
         left_out: LeftOutCounts::default(),
@@ -190,7 +191,7 @@ fn scan_definition(source: &str) -> ScanOutput {
         query: &query,
         limits: Limits::default(),
         context: 0,
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
     };
     scan::count(&config, universe::list_universe(dir.path()).unwrap())
         .unwrap()
@@ -2445,7 +2446,7 @@ fn word_pages_match_the_full_list_when_only_one_file_can_parse() {
             ..Limits::default()
         },
         context: 0,
-        def_text: false,
+        definition_mode: DefinitionMode::Ordinary,
     };
     let render_page = |limit, offset| {
         let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())

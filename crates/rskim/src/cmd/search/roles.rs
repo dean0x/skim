@@ -719,16 +719,24 @@ impl Labels {
         result
     }
 
-    /// Score the complete declaration list from the search parse. Use the
-    /// name token's line, not the start of the declaration, to break ties.
-    pub(super) fn best_word_declaration(
+    /// Declarations from the search parse. Text and graph labels have no sites here.
+    pub(super) fn matching_declarations(
         &self,
-        words: &[impl AsRef<str>],
-        max_name_bytes: usize,
-    ) -> BestDeclarationScan {
-        let Parts::Code { tree, decls, .. } = &self.parts else {
-            return BestDeclarationScan::default();
+        is_name: impl Fn(&str) -> bool,
+    ) -> impl Iterator<Item = &Declaration> {
+        let decls = match &self.parts {
+            Parts::Code { decls, .. } => decls.as_slice(),
+            Parts::Text | Parts::Fields(_) | Parts::Graph { .. } => &[],
         };
+        decls.iter().filter(move |decl| is_name(&decl.name))
+    }
+
+    /// Scores for all eligible names. `None` is a name above the byte cap.
+    pub(super) fn word_declaration_matches<'a>(
+        &'a self,
+        words: &'a [impl AsRef<str>],
+        max_name_bytes: usize,
+    ) -> impl Iterator<Item = Option<(&'a Declaration, usize)>> {
         let mut distinct: Vec<&str> = Vec::new();
         for word in words.iter().map(AsRef::as_ref) {
             if !distinct.iter().any(|seen| seen.eq_ignore_ascii_case(word)) {
@@ -736,32 +744,51 @@ impl Labels {
             }
         }
 
+        self.matching_declarations(|_| true)
+            .filter_map(move |decl| {
+                // Use the same declaration list as the roles, but do not promote
+                // fields, variants or module names above other matching lines.
+                if matches!(
+                    decl.kind,
+                    "field_declaration"
+                        | "enum_variant"
+                        | "mod_item"
+                        | "module"
+                        | "module_declaration"
+                        | "namespace_definition"
+                        | "namespace_declaration"
+                ) {
+                    return None;
+                }
+                if decl.name.len() > max_name_bytes {
+                    return Some(None);
+                }
+                let count = distinct
+                    .iter()
+                    .filter(|word| name_holds_word(&decl.name, word))
+                    .count();
+                (count >= 2).then_some(Some((decl, count)))
+            })
+    }
+
+    /// Score the complete declaration list from the search parse. Use the
+    /// name token's line, not the start of the declaration, to break ties.
+    pub(super) fn best_word_declaration(
+        &self,
+        words: &[impl AsRef<str>],
+        max_name_bytes: usize,
+    ) -> BestDeclarationScan {
+        let Parts::Code { tree, .. } = &self.parts else {
+            return BestDeclarationScan::default();
+        };
         let mut best: Option<(&Declaration, usize, tree_sitter::Point)> = None;
         let mut long_names = 0;
-        for decl in decls {
-            // Use the same declaration list as the roles, but do not promote
-            // fields, variants or module names above other matching lines.
-            if matches!(
-                decl.kind,
-                "field_declaration"
-                    | "enum_variant"
-                    | "mod_item"
-                    | "module"
-                    | "module_declaration"
-                    | "namespace_definition"
-                    | "namespace_declaration"
-            ) {
-                continue;
-            }
-            if decl.name.len() > max_name_bytes {
+        for item in self.word_declaration_matches(words, max_name_bytes) {
+            let Some((decl, count)) = item else {
                 long_names += 1;
                 continue;
-            }
-            let count = distinct
-                .iter()
-                .filter(|word| name_holds_word(&decl.name, word))
-                .count();
-            if count < 2 || best.is_some_and(|(_, score, _)| score > count) {
+            };
+            if best.is_some_and(|(_, score, _)| score > count) {
                 continue;
             }
             let Some(node) = node_at(tree, decl.name_bytes.start) else {
@@ -869,12 +896,7 @@ impl Labels {
 
     /// Count declarations from the verified parse, even if they share a line.
     pub(super) fn declaration_count(&self, is_name: impl Fn(&str) -> bool) -> u64 {
-        match &self.parts {
-            Parts::Code { decls, .. } => {
-                decls.iter().filter(|decl| is_name(&decl.name)).count() as u64
-            }
-            Parts::Text | Parts::Fields(_) | Parts::Graph { .. } => 0,
-        }
+        self.matching_declarations(is_name).count() as u64
     }
 
     /// Require one declaration, not just one callable declaration or def line.

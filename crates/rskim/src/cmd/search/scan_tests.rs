@@ -73,7 +73,7 @@ fn config<'a>(
         query,
         limits,
         context,
-        def_text: false,
+        definition_mode: DefinitionMode::Ordinary,
     }
 }
 
@@ -1378,7 +1378,7 @@ fn definition_text_keeps_the_exact_inclusive_lines() {
     tree.write("a.rs", format!("// before\r\n{definition}"));
     let query = pattern("needle", true);
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, Limits::default(), 0)
     };
 
@@ -1393,7 +1393,7 @@ fn definition_text_reserves_a_marker_line_only_when_the_line_cap_cuts() {
     let tree = Tree::new();
     let query = pattern("needle", true);
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, Limits::default(), 0)
     };
 
@@ -1422,7 +1422,7 @@ fn definition_text_keeps_the_exact_byte_cap_but_drops_a_line_one_byte_over() {
     };
     let query = pattern("needle", true);
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, limits, 0)
     };
 
@@ -1446,7 +1446,7 @@ fn definition_text_keeps_no_partial_line_when_the_first_line_exceeds_the_byte_ca
     tree.write("a.rs", &source);
     let query = pattern("needle", true);
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, Limits::default(), 0)
     };
 
@@ -1468,7 +1468,7 @@ fn definition_text_requires_one_exact_role_and_one_retained_site() {
         ..Limits::default()
     };
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, limits, 0)
     };
 
@@ -1490,7 +1490,7 @@ fn definition_text_rejects_two_declarations_on_one_line() {
     tree.write("probe.js", "class A { view() {} } class B { view() {} }\n");
     let query = pattern("view", true);
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, Limits::default(), 0)
     };
 
@@ -1509,7 +1509,7 @@ fn definition_text_ignores_longer_declaration_names() {
     tree.write("a.rs", "fn lookup() {}\nfn lookup_extra() {}\n");
     let query = pattern("lookup", true);
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, Limits::default(), 0)
     };
 
@@ -1563,7 +1563,7 @@ fn definition_text_uses_the_verified_read_and_refuses_changed_files() {
     let query = pattern("needle", true);
     let limits = Limits::default();
     let config = ScanConfig {
-        def_text: true,
+        definition_mode: DefinitionMode::Unique,
         ..config(&tree.root, &query, limits, 0)
     };
     let counted = count_definition(&tree, &config);
@@ -1997,4 +1997,272 @@ fn a_stored_line_is_clipped_and_keeps_the_hidden_byte_count() {
     let record = &file(&out, "a.txt").records[0];
     assert_eq!(record.text.len(), LINE_WIDTH_CAP);
     assert_eq!(record.truncated_bytes, 1007 - 300);
+}
+
+// ============================================================================
+// Budgeted definition bodies
+// ============================================================================
+
+fn budgeted_scan(tree: &Tree, query: &ScanQuery, limits: Limits) -> ScanOutput {
+    let config = ScanConfig {
+        definition_mode: DefinitionMode::Budgeted,
+        ..config(&tree.root, query, limits, 0)
+    };
+    count_definition(tree, &config).label()
+}
+
+#[test]
+fn budgeted_sites_find_the_highest_score_before_either_site_cap() {
+    let tree = Tree::new();
+    tree.write(
+        "a.rs",
+        format!(
+            "{}fn pack_item_a() {{}}\nfn pack_item_b() {{}}\n",
+            "// pack item now\n".repeat(8)
+        ),
+    );
+    tree.write(
+        "z.rs",
+        "fn pack_item_c() {}\nfn pack_item_d() {}\nfn pack_item_now_e() {}\nfn pack_item_now_f() {}\n",
+    );
+    let query = words(&["pack", "item", "now", "PACK"]);
+    let limits = Limits {
+        max_word_defs_per_file: 1,
+        max_word_defs: 1,
+        ..Limits::default()
+    };
+
+    let out = budgeted_scan(&tree, &query, limits);
+    assert_eq!(out.budget_definitions.sites.len(), 1);
+    let [site] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected one site");
+    };
+    assert_eq!(
+        (&*site.name, site.first_line, site.word_count),
+        ("pack_item_now_e", 3, 3)
+    );
+    assert_eq!(out.budget_definitions.weaker_sites, 4);
+    assert_eq!(out.budget_definitions.file_site_cap, 1);
+    assert_eq!(out.budget_definitions.global_site_cap, 0);
+}
+
+#[test]
+fn budgeted_sites_apply_the_global_cap_after_prior_and_file_rank() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn collect_item_a() {}\n");
+    tree.write(
+        "collect.rs",
+        "fn collect_item_b() {}\nfn collect_item_c() {}\n",
+    );
+    tree.write("tests/late.rs", "fn collect_item_d() {}\n// now\n");
+    let limits = Limits {
+        max_word_defs: 2,
+        ..Limits::default()
+    };
+
+    let out = budgeted_scan(&tree, &words(&["collect", "item", "now"]), limits);
+    let kept: Vec<_> = out
+        .budget_definitions
+        .sites
+        .iter()
+        .map(|site| (site.path.as_path(), site.first_line))
+        .collect();
+    assert_eq!(
+        kept,
+        [(Path::new("collect.rs"), 1), (Path::new("collect.rs"), 2)]
+    );
+    assert_eq!(out.budget_definitions.global_site_cap, 2);
+    assert_eq!(out.budget_definitions.weaker_sites, 0);
+}
+
+#[test]
+fn budgeted_sites_keep_equal_class_method_and_struct_declarations() {
+    let tree = Tree::new();
+    tree.write("a.ts", "class PackItem {\n  pack_item() {}\n}\n");
+    tree.write("b.rs", "struct pack_item;\n");
+
+    let out = budgeted_scan(&tree, &words(&["pack", "item"]), Limits::default());
+    let kept: Vec<_> = out
+        .budget_definitions
+        .sites
+        .iter()
+        .map(|site| {
+            (
+                &*site.name,
+                site.first_line,
+                site.last_line,
+                site.word_count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("PackItem", 1, 3, 2),
+            ("pack_item", 2, 2, 2),
+            ("pack_item", 1, 1, 2)
+        ]
+    );
+}
+
+#[test]
+fn budgeted_sites_match_the_whole_identifier_with_the_query_case_rule() {
+    let tree = Tree::new();
+    tree.write("a.rs", "fn Attach() {}\nfn attach() {}\nfn reattach() {}\n");
+    let query = ScanQuery {
+        plan: QueryPlan::Pattern(Box::new(
+            Matcher::new(MatcherSpec {
+                pattern: "attach",
+                kind: PatternKind::Literal,
+                case: CaseMode::Insensitive,
+                word: false,
+            })
+            .unwrap(),
+        )),
+        ..pattern("attach", true)
+    };
+
+    let out = budgeted_scan(&tree, &query, Limits::default());
+    let kept: Vec<_> = out
+        .budget_definitions
+        .sites
+        .iter()
+        .map(|site| &*site.name)
+        .collect();
+    assert_eq!(kept, ["Attach", "attach"]);
+    assert!(file(&out, "a.rs").def_body.is_none());
+}
+
+#[test]
+fn budgeted_sites_share_text_when_two_declarations_start_on_one_line() {
+    let tree = Tree::new();
+    let source = "class PackItem { packItem() {\n  step();\n} }\n";
+    // The closing braces have the same line. Both sites use that whole line.
+    tree.write("a.ts", source);
+    let limits = Limits {
+        def_text_max_bytes: source.len(),
+        ..Limits::default()
+    };
+
+    let out = budgeted_scan(&tree, &words(&["pack", "item"]), limits);
+    let [class, method] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected a class and a method");
+    };
+    assert_eq!((&*class.name, &*method.name), ("PackItem", "packItem"));
+    assert_eq!(class.body.as_ref().unwrap().as_str(), source);
+    assert_eq!(method.body.as_ref().map(WholeDefText::as_str), Ok(source));
+
+    let source = "class PackItem { packItem() {}\n}\n";
+    tree.write("a.ts", source);
+    let limits = Limits {
+        def_text_max_bytes: source.len(),
+        ..limits
+    };
+    let out = budgeted_scan(&tree, &words(&["pack", "item"]), limits);
+    let [class, method] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected a class and a method");
+    };
+    assert_eq!(class.body.as_ref().unwrap().as_str(), source);
+    assert_eq!(
+        method.body.as_ref().unwrap().as_str(),
+        "class PackItem { packItem() {}\n"
+    );
+}
+
+#[test]
+fn budgeted_sites_skip_a_body_that_does_not_fit_and_try_the_next() {
+    let tree = Tree::new();
+    let first = "fn pack_item_a() {}\n";
+    let last = "fn pack_item_c() {}\n";
+    tree.write(
+        "a.rs",
+        format!("{first}fn pack_item_b() {{ step(); }}\n{last}"),
+    );
+    let limits = Limits {
+        def_text_max_bytes: first.len() + last.len(),
+        ..Limits::default()
+    };
+
+    let out = budgeted_scan(&tree, &words(&["pack", "item"]), limits);
+    let [a, b, c] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected three sites");
+    };
+    assert_eq!(a.body.as_ref().unwrap().as_str(), first);
+    assert_eq!(b.body, Err(BodyOmission::FileCap));
+    assert_eq!(c.body.as_ref().unwrap().as_str(), last);
+}
+
+#[test]
+fn budgeted_sites_bound_whole_bodies_by_lines_and_escaped_bytes() {
+    let tree = Tree::new();
+    let escaped = "fn pack_item_b() { /* \\x1B */ }\n";
+    tree.write(
+        "a.rs",
+        "fn pack_item_a() {\n  step();\n}\nfn pack_item_b() { /* \x1b */ }\r\n",
+    );
+    let limits = Limits {
+        def_text_max_lines: 2,
+        def_text_max_bytes: escaped.len(),
+        ..Limits::default()
+    };
+    let query = words(&["pack", "item"]);
+
+    let out = budgeted_scan(&tree, &query, limits);
+    let [a, b] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected two sites");
+    };
+    assert_eq!(a.body, Err(BodyOmission::TooManyLines));
+    let body = b.body.as_ref().unwrap();
+    assert_eq!(body.as_str(), escaped);
+    assert_eq!(body.lines_escaped, 1);
+
+    let smaller = Limits {
+        def_text_max_bytes: escaped.len() - 1,
+        ..limits
+    };
+    let out = budgeted_scan(&tree, &query, smaller);
+    assert_eq!(
+        out.budget_definitions.sites[1].body,
+        Err(BodyOmission::TooManyBytes)
+    );
+}
+
+#[test]
+fn budgeted_sites_use_verified_text_and_count_changed_and_unparsed_files_apart() {
+    let tree = Tree::new();
+    let original = "fn submit() { one(); }\n";
+    let replacement = "fn submit() { two(); }\n";
+    for path in ["a.rs", "b.rs", "c.rs"] {
+        tree.write(path, original);
+    }
+    let query = pattern("submit", true);
+    let config = ScanConfig {
+        definition_mode: DefinitionMode::Budgeted,
+        ..config(
+            &tree.root,
+            &query,
+            Limits {
+                parse_files: 2,
+                ..Limits::default()
+            },
+            0,
+        )
+    };
+    let counted = count_definition(&tree, &config);
+    tree.write("a.rs", replacement);
+    let out = counted.label_with_read(|containment, candidate| {
+        let read = containment.read(candidate);
+        if candidate.rel == Path::new("b.rs") {
+            tree.write("b.rs", replacement);
+        }
+        read
+    });
+    assert_eq!(out.budget_definitions.sites.len(), 1);
+    let [site] = out.budget_definitions.sites.as_slice() else {
+        panic!("expected one verified site");
+    };
+    assert_eq!(site.path, Path::new("b.rs"));
+    assert_eq!(site.body.as_ref().unwrap().as_str(), original);
+    assert_eq!(out.parse.by_reason[&Unlabelled::Changed], 1);
+    assert_eq!(out.parse.by_reason[&Unlabelled::Budget], 1);
 }
