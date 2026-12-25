@@ -59,8 +59,15 @@ use super::roles::{
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
 use crate::output::escape_text;
 
-/// Most threads of the scan pool.
+/// Most threads of the scan pool, also for a larger limit of the user.
 pub(in crate::cmd) const MAX_SCAN_THREADS: usize = 8;
+
+/// Threads of the scan pool without a limit of the user.
+const DEFAULT_SCAN_THREADS: usize = 4;
+
+/// Threads of the scan pool without a limit of the user on a busy machine. Many
+/// agents can search at the same time, and each search then takes a smaller part.
+const BUSY_SCAN_THREADS: usize = 2;
 
 /// Most line records kept over the whole result.
 pub(super) const MAX_STORED_LINES: usize = 10_000;
@@ -144,10 +151,43 @@ impl Default for Limits {
     }
 }
 
-/// The number of threads of the scan pool for a machine with `available`
-/// hardware threads: at least one, at most [`MAX_SCAN_THREADS`].
-pub(in crate::cmd) fn pool_threads(available: usize) -> usize {
-    available.clamp(1, MAX_SCAN_THREADS)
+/// The number of threads of the scan pool: the smallest of
+/// [`MAX_SCAN_THREADS`], the hardware threads and the user's
+/// `RAYON_NUM_THREADS`. If the user sets none, the load of the machine selects
+/// [`DEFAULT_SCAN_THREADS`] or [`BUSY_SCAN_THREADS`].
+/// The answer of a query does not depend on it.
+pub(in crate::cmd) fn pool_threads() -> usize {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let limit = std::env::var("RAYON_NUM_THREADS").ok();
+    bounded_threads(available, load_average(), limit.as_deref())
+}
+
+/// At least one thread. A `limit` that is zero or not a number counts as not
+/// set, as in rayon itself. The machine is busy if `load` is at or above the
+/// hardware threads. No `load` means not busy.
+fn bounded_threads(available: usize, load: Option<f64>, limit: Option<&str>) -> usize {
+    let limit = limit
+        .and_then(|value| value.parse().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or(match load {
+            Some(load) if load >= available as f64 => BUSY_SCAN_THREADS,
+            _ => DEFAULT_SCAN_THREADS,
+        });
+    available.min(limit).clamp(1, MAX_SCAN_THREADS)
+}
+
+/// The load average of the last minute, if the system gives one.
+#[cfg(unix)]
+fn load_average() -> Option<f64> {
+    let mut load = [0.0];
+    // SAFETY: `load` has room for the one value that the call can write.
+    let written = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
+    (written == 1).then_some(load[0])
+}
+
+#[cfg(not(unix))]
+fn load_average() -> Option<f64> {
+    None
 }
 
 // ============================================================================
@@ -594,9 +634,8 @@ pub(super) fn count<'a>(
     config: &'a ScanConfig<'a>,
     listing: Listing,
 ) -> Result<Counted<'a>, ScanError> {
-    let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(pool_threads(available))
+        .num_threads(pool_threads())
         .build()
         .map_err(|e| ScanError::Pool(e.to_string()))?;
     let Listing {
@@ -921,6 +960,11 @@ impl Counted<'_> {
             results.append(&mut labelled);
         }
         results
+    }
+
+    /// The number of threads that the pool started.
+    pub(super) fn threads(&self) -> usize {
+        self.pool.current_num_threads()
     }
 
     /// Run phase B: label the matched files and keep the line records.

@@ -737,13 +737,54 @@ fn a_long_line_is_clipped_at_a_character_boundary_with_the_hidden_byte_count() {
 }
 
 #[test]
-fn the_scan_pool_never_has_more_than_eight_threads() {
-    assert_eq!(pool_threads(0), 1);
-    assert_eq!(pool_threads(1), 1);
-    assert_eq!(pool_threads(4), 4);
-    assert_eq!(pool_threads(8), 8);
-    assert_eq!(pool_threads(64), MAX_SCAN_THREADS);
-    assert_eq!(MAX_SCAN_THREADS, 8);
+fn the_scan_pool_has_four_threads_and_two_on_a_busy_machine() {
+    for (available, load, expected) in [
+        (10, None, 4),
+        (10, Some(0.0), 4),
+        (10, Some(9.99), 4),
+        (10, Some(10.0), 2),
+        (10, Some(49.0), 2),
+        (10, Some(f64::NAN), 4),
+        (3, Some(1.0), 3),
+        (3, Some(3.0), 2),
+        (1, Some(0.0), 1),
+        (1, Some(8.0), 1),
+        (0, None, 1),
+    ] {
+        assert_eq!(
+            bounded_threads(available, load, None),
+            expected,
+            "{available} hardware threads, load {load:?}"
+        );
+    }
+}
+
+#[test]
+fn the_scan_pool_takes_the_smallest_of_the_cap_the_machine_and_the_user_limit() {
+    for (available, limit, expected) in [
+        (10, "1", 1),
+        (10, "3", 3),
+        (2, "3", 2),
+        (64, "16", 8),
+        (0, "3", 1),
+        (10, "8", 8),
+    ] {
+        for load in [None, Some(0.0), Some(99.0)] {
+            assert_eq!(
+                bounded_threads(available, load, Some(limit)),
+                expected,
+                "{available} hardware threads, load {load:?}, limit {limit:?}"
+            );
+        }
+    }
+    for not_set in ["0", "", "-1", "two"] {
+        assert_eq!(bounded_threads(10, None, Some(not_set)), 4, "{not_set:?}");
+        assert_eq!(
+            bounded_threads(10, Some(10.0), Some(not_set)),
+            2,
+            "{not_set:?}"
+        );
+    }
 }
 
 // ============================================================================

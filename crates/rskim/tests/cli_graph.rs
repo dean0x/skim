@@ -4,8 +4,40 @@ mod common;
 
 use std::fs;
 
-use common::search_repo::SearchRepo;
+use common::search_repo::{SearchRepo, finish};
 use serde_json::{Value, json};
+
+#[test]
+fn a_thread_limit_of_the_user_bounds_the_pool_and_keeps_the_answer() {
+    let repo = SearchRepo::new();
+    repo.write("target.rs", "pub fn target() {}\n");
+    for i in 0..20 {
+        repo.write(
+            &format!("m{i}.rs"),
+            format!("pub fn caller_{i}() {{ target(); }}\n"),
+        );
+    }
+    let run = |limit: Option<&str>, debug: bool| {
+        let mut cmd = repo.skim();
+        if let Some(limit) = limit {
+            cmd.env("RAYON_NUM_THREADS", limit);
+        }
+        if debug {
+            cmd.env("SKIM_DEBUG", "1");
+        }
+        finish(cmd.args(["graph", "callers", "target"]))
+    };
+    let debug = run(Some("1"), true).stderr;
+    assert!(
+        debug.contains("skim graph [debug]: pool threads: 1\n"),
+        "{debug}"
+    );
+    let (plain, limited) = (run(None, false), run(Some("1"), false));
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert_eq!(limited.code, 0, "{}", limited.stderr);
+    assert_eq!(limited.stdout, plain.stdout);
+    assert_eq!(limited.stderr, plain.stderr);
+}
 
 #[test]
 fn walk_reports_match_the_bytes_from_before_the_report_split() {

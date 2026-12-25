@@ -120,11 +120,11 @@ fn execute(
     root: Option<&std::path::Path>,
 ) -> Result<ExitCode, UsageError> {
     let start = Instant::now();
-    let available = std::thread::available_parallelism().map_or(1, usize::from);
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(pool_threads(available))
+        .num_threads(pool_threads())
         .build()
         .map_err(|error| UsageError::new(format!("cannot start the scan pool: {error}")))?;
+    debug_line(|| format!("pool threads: {}", pool.current_num_threads()));
     let timer = debug_times();
     let source = read::GraphSource::open(root, &pool)?;
     debug_stage("root and universe", timer.map(|start| start.elapsed()));

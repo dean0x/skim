@@ -231,7 +231,12 @@ reader) and `cli_search_legacy.rs` (every removed flag exits 2 with nothing on s
 
 ## Scan (`scan.rs`)
 
-One rayon pool of at most `MAX_SCAN_THREADS` = 8 threads. Two phases run one after the other.
+One rayon pool. `pool_threads` takes the smallest of `MAX_SCAN_THREADS` = 8, the hardware threads and the
+`RAYON_NUM_THREADS` of the user. Without that variable, the limit is `DEFAULT_SCAN_THREADS` = 4, or `BUSY_SCAN_THREADS`
+= 2 if the load average of the last minute is at or above the hardware threads. With no load average (Windows, an
+error), it is 4. Zero or a value that is not a number counts as not set. `skim graph`, `skim discover` and the token
+count of `--tokens` use the same function. The answer is the same for each thread count.
+With `SKIM_DEBUG=1`, search and graph print `pool threads: N`. Two phases run one after the other.
 
 - **Phase A (`count`)** reads every admitted file once. It counts the matching lines exactly (per word for a word
   query), notes whether a matching line holds a declaration keyword before the match, takes the file prior and a digest of

@@ -967,6 +967,66 @@ fn debug_lines_print_only_with_skim_debug_and_carry_the_debug_prefix() {
     assert!(!plain.stderr.contains("[debug]"), "{}", plain.stderr);
 }
 
+#[test]
+fn a_thread_limit_of_the_user_bounds_the_pool_and_keeps_the_answer() {
+    let repo = SearchRepo::new();
+    for i in 0..40 {
+        repo.write(
+            &format!("src/m{i}.rs"),
+            format!("// red fox {i}\nfn red_fox_{i}() {{\n    red_fox();\n}}\n"),
+        );
+    }
+    repo.write("src/lib.rs", "pub fn red_fox() {\n    // red fox\n}\n");
+    let run = |limit: Option<&str>, debug: bool, args: &[&str]| {
+        let mut cmd = repo.skim();
+        if let Some(limit) = limit {
+            cmd.env("RAYON_NUM_THREADS", limit);
+        }
+        if debug {
+            cmd.env("SKIM_DEBUG", "1");
+        }
+        finish(cmd.arg("search").args(args))
+    };
+
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    // Without a limit, the load of the test machine selects 4 or 2 threads.
+    for (limit, allowed) in [
+        (None, &[4, 2][..]),
+        (Some("1"), &[1][..]),
+        (Some("2"), &[2][..]),
+        (Some("4"), &[4][..]),
+        (Some("64"), &[8][..]),
+    ] {
+        let debug = run(limit, true, &["red_fox"]);
+        assert!(
+            allowed.iter().any(|&most| {
+                let threads = format!("(pool threads: {})", available.min(most));
+                debug.stderr.contains(&threads)
+            }),
+            "{limit:?}: {}",
+            debug.stderr
+        );
+    }
+    for args in [
+        &["red_fox"][..],
+        &["red_fox", "-C", "2"],
+        &["red_fox", "--all", "--full"],
+        &["red fox"],
+        &["red fox", "--tokens", "300"],
+        &["red fox", "--def", "--tokens", "300"],
+        &["red_fox", "-c"],
+    ] {
+        let plain = run(None, false, args);
+        assert_eq!(plain.code, 0, "{args:?}: {}", plain.stderr);
+        for limit in ["1", "2", "4"] {
+            let limited = run(Some(limit), false, args);
+            assert_eq!(limited.stdout, plain.stdout, "{args:?}, limit {limit}");
+            assert_eq!(limited.stderr, plain.stderr, "{args:?}, limit {limit}");
+            assert_eq!(limited.code, plain.code, "{args:?}, limit {limit}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_listed_is_counted_as_unreadable() {

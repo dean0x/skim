@@ -153,6 +153,51 @@ fn usual_groups_keep_a_prefix_with_exact_counts() {
 }
 
 #[test]
+fn a_cut_word_view_keeps_each_file_block_whole() {
+    const PATHS: [&str; 3] = ["a.rs", "b.rs", "c.rs"];
+    let q = query(true);
+    let mut scan = scan(&[]);
+    scan.files = PATHS
+        .map(|path| {
+            let lines = ["// north lamp one", "// north lamp two"];
+            let mut file = self::scan(&lines).files.remove(0);
+            file.path = path.into();
+            file
+        })
+        .into();
+    let report = report(&q, &scan, false);
+    let block = |text: &str, path: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.starts_with(path))
+            .map(str::to_owned)
+            .collect()
+    };
+    let whole = Fake::default().run(&report, usize::MAX, true).stdout;
+    let blocks = PATHS.map(|path| block(&whole, path));
+    assert!(blocks.iter().all(|block| block.len() == 3), "{whole}");
+
+    let mut kept_counts = std::collections::BTreeSet::new();
+    for limit in 1..whole.len() {
+        let cut = Fake::default().run(&report, limit, true).stdout;
+        let shown = PATHS.map(|path| block(&cut, path));
+        let kept = shown.iter().take_while(|block| !block.is_empty()).count();
+        assert_eq!(shown[..kept], blocks[..kept], "limit {limit}:\n{cut}");
+        assert!(
+            shown[kept..].iter().all(Vec::is_empty),
+            "limit {limit}:\n{cut}"
+        );
+        if kept > 0 {
+            assert!(cut.contains(&format!("; {kept} listed\n")), "{cut}");
+        }
+        kept_counts.insert(kept);
+    }
+    assert!(
+        kept_counts.is_superset(&[0, 1, 2].into()),
+        "{kept_counts:?}"
+    );
+}
+
+#[test]
 fn a_tiny_limit_prints_the_trailer_or_the_shorter_full_view() {
     let q = query(false);
     let short = scan(&["z"]);
