@@ -287,7 +287,7 @@ Skim shows code and prose **structure**: signatures, types, headings and definit
 If your next step requires the actual content (editing, understanding logic,
 debugging), go straight to Read — don't skim first.
 
-Use skim to find definitions, survey directories or find spec sections.
+Use skim for definitions, folders or spec sections.
 
 ### Anti-pattern: skim then Read the same file
 
@@ -327,11 +327,12 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 ### Search and read
 
 {search_when}
-- One identifier: definition range, then calls with their function. Other roles: counts (`--all` lists them).
+- One name: definition range, calls with holders, then role counts (`--all` lists them).
 - Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, definition name, file name, count.
-- `-E 'regex'`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`: as in `rg`. Default: literal, case sensitive.
-- Roles use syntax, not types. With several definitions, calls that fit the one in their file show `(def N)`.
-- `skim FILE --symbol NAME`: raw source lines of one declaration.
+- `--tokens N` limits text. `--def --tokens N` shows the best bodies whole.
+- As in `rg`: `-E`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`. Default: case-sensitive literal.
+- Roles use syntax, not types. Calls that fit the sole local definition show `(def N)` in a clash.
+- `skim FILE --symbol NAME`: raw declaration text.
 - Exit codes: 0 a line matched, 1 no match, 2 an error.
 - `-g '!NAME'` omits files.
 {graph_when}
@@ -389,7 +390,7 @@ pub(super) const MAX_SEARCH_SECTION_LINES: usize = 25;
 
 /// What the "Search and read" section of every render must mention.
 #[cfg(test)]
-pub(super) const SEARCH_SECTION_NEEDLES: [&str; 8] = [
+pub(super) const SEARCH_SECTION_NEEDLES: [&str; 9] = [
     "skim search",
     "definition",
     "calls",
@@ -398,6 +399,7 @@ pub(super) const SEARCH_SECTION_NEEDLES: [&str; 8] = [
     "Exit codes: 0",
     "tracked hidden files such as `.env`",
     "-g '!NAME'",
+    "`--tokens N` limits text. `--def --tokens N` shows the best bodies whole.",
 ];
 
 // ============================================================================
