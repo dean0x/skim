@@ -610,8 +610,9 @@ fn markers(report: &Report<'_>, shortfall: Shortfall) -> Vec<String> {
 /// not the number of display lines (a packed call line can hold many records).
 struct Group {
     end: usize,
+    /// Empty for a summary line, such as a heading, `other:` or a note.
     ranges: Vec<RangeInclusive<u32>>,
-    word_file: Option<usize>,
+    word_file: bool,
 }
 
 #[derive(Default)]
@@ -633,17 +634,17 @@ impl Text {
 
     fn line(&mut self, line: &str) {
         self.push_line(line);
-        self.end_group(None, std::iter::empty());
+        self.end_group(false, std::iter::empty());
     }
 
     fn match_line(&mut self, line: &str, ranges: impl IntoIterator<Item = RangeInclusive<u32>>) {
         self.push_line(line);
-        self.end_group(None, ranges);
+        self.end_group(false, ranges);
     }
 
     fn end_group(
         &mut self,
-        word_file: Option<usize>,
+        word_file: bool,
         ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
     ) {
         if let Some(groups) = &mut self.1 {
@@ -703,25 +704,10 @@ impl UsualView {
             .sum()
     }
 
-    pub(super) fn word_records_outside(
-        &self,
-        scan: &ScanOutput,
-        sites: &[&DefinitionSite],
-    ) -> usize {
-        self.groups
-            .items
-            .iter()
-            .filter_map(|group| {
-                let file = &scan.files[group.word_file?];
-                Some(
-                    group
-                        .ranges
-                        .iter()
-                        .filter(|range| !in_body(sites, file, *range.start()))
-                        .count(),
-                )
-            })
-            .sum()
+    /// The summary lines that a cut to `prefix` groups drops. `None` for no cut.
+    pub(super) fn summary_lines_cut(&self, prefix: usize) -> Option<usize> {
+        let dropped = &self.groups.items[prefix..];
+        (!dropped.is_empty()).then(|| dropped.iter().filter(|g| g.ranges.is_empty()).count())
     }
 
     pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) {
@@ -731,7 +717,7 @@ impl UsualView {
         }
         let listed = self.groups.items[..prefix]
             .iter()
-            .filter(|g| g.word_file.is_some())
+            .filter(|g| g.word_file)
             .count();
         for (index, part) in self.parts().take(prefix).enumerate() {
             if let Some((head, heading)) = self.groups.word_head
@@ -1304,7 +1290,7 @@ fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Re
         View::Labelled => labelled_text(&mut out, report, answer, &[]),
         View::Words => words_text(&mut out, report),
     };
-    out.line(&total_line(report));
+    out.line(&total_line(report, None));
     Rendered {
         stdout: out.0,
         stderr,
@@ -1328,13 +1314,23 @@ pub(super) fn word_view(report: &Report<'_>) -> bool {
     report.query.view() == View::Words
 }
 
-pub(super) fn total_line(report: &Report<'_>) -> String {
+/// The last line of a text answer. `cut` is the [`UsualView::summary_lines_cut`]
+/// of the usual view. The word view does not say that it lists every line, so a
+/// cut does not change its text.
+pub(super) fn total_line(report: &Report<'_>, cut: Option<usize>) -> String {
     let scan = report.scan;
     let matches = lines_in_files(scan.total_lines(), scan.files.len() as u64);
     let detail = match report.query.view() {
-        View::Labelled => ", all listed or counted",
-        View::Words if scan.files.len() == 1 => " holds a word",
-        View::Words => " hold a word",
+        View::Labelled => match cut {
+            None => ", all listed or counted".to_owned(),
+            Some(0) => ", not all listed or counted".to_owned(),
+            Some(count) => format!(
+                ", not all listed or counted ({} cut)",
+                plural(count as u64, "summary line")
+            ),
+        },
+        View::Words if scan.files.len() == 1 => " holds a word".to_owned(),
+        View::Words => " hold a word".to_owned(),
     };
     format!("total: {matches}{detail}; {}", searched_clause(scan))
 }
@@ -1514,10 +1510,7 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
         for record in &best {
             out.push_line(&match_line(&path, record, false));
         }
-        out.end_group(
-            Some(ranked_file.index),
-            best.iter().map(|r| r.line..=r.line),
-        );
+        out.end_group(true, best.iter().map(|r| r.line..=r.line));
     }
     if hidden > 0 {
         let verb = if hidden == 1 { "holds" } else { "hold" };
@@ -1545,7 +1538,7 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
                 pointer.caller_line
             ));
         }
-        out.end_group(None, std::iter::empty());
+        out.end_group(false, std::iter::empty());
     }
     for note in notices(report, shortfall, Some(&called)) {
         // Display cuts keep the `not listed:` grammar in text and in JSON notes.

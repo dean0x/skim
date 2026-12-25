@@ -105,7 +105,7 @@ fn a_word_search_with_a_body_counts_usual_lines_without_showing_them() {
             .contains("def a.rs:1-1:\nfn north_lamp() { let amber = 1; }")
     );
     assert!(
-        body.stdout.contains("1 usual line not shown"),
+        body.stdout.contains("1 matching line not shown"),
         "{}",
         body.stdout
     );
@@ -123,6 +123,157 @@ fn a_word_body_needs_no_usual_line_note_when_all_matches_are_inside() {
     assert_eq!(run.code, 0);
     assert!(run.stdout.contains("def a.rs:1-3:\nfn north_lamp()"));
     assert!(!run.stdout.contains("not shown"), "{}", run.stdout);
+}
+
+#[test]
+fn a_word_body_counts_every_matching_line_of_every_file_outside_it() {
+    let repo = SearchRepo::new();
+    let note = "    // a red fox runs\n";
+    let callers: String = (0..20)
+        .map(|i| format!("fn go_{i}() {{ red_fox(); }}\n"))
+        .collect();
+    repo.write(
+        "a.rs",
+        format!("fn red_fox() {{\n{}}}\n{callers}", note.repeat(3)),
+    );
+    for i in 0..5 {
+        repo.write(&format!("b{i}.rs"), "// the red fox sleeps\n");
+    }
+    let run = repo.search(&["red fox", "--def", "--tokens", "1500", "--limit", "1"]);
+    assert_eq!(run.code, 0);
+    assert!(run.stdout.contains("def a.rs:1-5:\nfn red_fox() {"));
+    assert!(
+        run.stdout
+            .contains("\n25 matching lines not shown; use the same search without --def\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_line_that_two_printed_bodies_share_counts_one_time() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "fn red_fox_a() {\n} fn red_fox_b() {\n}\n// red fox\n",
+    );
+    let run = repo.search(&["red fox", "--def", "--tokens", "1500"]);
+    assert!(run.stdout.contains("def a.rs:1-2:\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("def a.rs:2-3:\n"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("\n1 matching line not shown; use the same search without --def\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_cut_labelled_answer_counts_the_summary_lines_that_it_drops() {
+    let repo = SearchRepo::new();
+    let callers: String = (0..6)
+        .map(|i| format!("fn go_{i}() {{ zed_fn(); }}\n"))
+        .collect();
+    repo.write(
+        "a.rs",
+        format!(
+            "use crate::zed_fn;\npub fn zed_fn() {{}}\n{callers}{}",
+            "// zed_fn\n".repeat(30)
+        ),
+    );
+    let plain = repo.search(&["zed_fn"]);
+    assert!(
+        plain
+            .stdout
+            .contains("lines in 1 file, all listed or counted; ")
+    );
+    let is_summary = |line: &&str| !line.contains("a.rs:") && !line.starts_with("total:");
+    let all = plain.stdout.lines().filter(is_summary).count();
+    let mut cuts = 0;
+    for n in [1, 80, 95, 110, 125] {
+        let run = repo.search(&["zed_fn", "--tokens", &n.to_string()]);
+        if run.stdout == plain.stdout {
+            continue;
+        }
+        let shown = run
+            .stdout
+            .lines()
+            .filter(is_summary)
+            .filter(|line| !line.starts_with("[skim]"))
+            .count();
+        let cut = match all - shown {
+            0 => String::new(),
+            1 => " (1 summary line cut)".to_owned(),
+            k => format!(" ({k} summary lines cut)"),
+        };
+        cuts += usize::from(!cut.is_empty());
+        let total = format!("total: 38 lines in 1 file, not all listed or counted{cut}; ");
+        assert!(run.stdout.contains(&total), "{n}: {total}\n{}", run.stdout);
+        assert!(n == 1 || budget_tokens(&run.stdout) <= n, "{}", run.stdout);
+    }
+    assert!(cuts > 0);
+}
+
+#[test]
+fn a_small_budget_prints_the_whole_answer_when_the_cut_one_is_not_smaller() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "fn small_red_box() {}\n");
+    let whole = repo.search(&["small_red_box", "--def", "--tokens", "500"]);
+    assert!(
+        whole
+            .stdout
+            .contains("def a.rs:1-1:\nfn small_red_box() {}")
+    );
+    for n in ["1", "35"] {
+        let run = repo.search(&["small_red_box", "--def", "--tokens", n]);
+        assert_eq!(run.stdout, whole.stdout, "{n}");
+        assert_eq!(run.stderr, whole.stderr, "{n}");
+    }
+}
+
+#[test]
+fn a_body_left_out_does_not_add_to_the_match_lines() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        format!("fn huge_thing() {{\n{}}}\n", "    step();\n".repeat(300)),
+    );
+    let run = repo.search(&["huge_thing", "--def", "--tokens", "1000000"]);
+    assert!(run.stdout.contains("bodies: 0 of 1; 1 line cap\n"));
+    let marker = "[skim] bodies elided beyond 0 of 1 — use skim FILE --symbol NAME";
+    assert!(
+        run.stdout
+            .contains(&format!("\n{marker}\ntotal: 1 line in 1 file, all listed")),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.starts_with(&format!("skim search: {marker};")));
+}
+
+#[test]
+fn bodies_past_the_count_limit_are_named_with_a_remedy_that_helps() {
+    let repo = SearchRepo::new();
+    let source: String = (1..=25)
+        .map(|i| format!("fn alpha_beta_{i:02}() {{}}\n"))
+        .collect();
+    repo.write("a.rs", &source);
+    let run = repo.search(&["alpha beta", "--def", "--tokens", "100000"]);
+    assert!(run.stdout.starts_with("bodies: 20 of 25; 5 body limit\n"));
+    for i in 21..=25 {
+        let name =
+            format!("  a.rs:{i}-{i} alpha_beta_{i}: body limit; use skim FILE --symbol NAME\n");
+        assert!(run.stdout.contains(&name), "{name}{}", run.stdout);
+    }
+    let marker = "[skim] bodies elided beyond 20 of 25 — use skim FILE --symbol NAME";
+    assert!(
+        run.stdout.contains(&format!("{marker}\n")),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stderr,
+        format!("skim search: {marker}; first body left out: a.rs:21-21 alpha_beta_21\n")
+    );
 }
 
 #[cfg(unix)]

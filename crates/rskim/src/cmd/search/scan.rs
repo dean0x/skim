@@ -458,6 +458,9 @@ pub(super) struct DefinitionSite {
     pub(super) last_line: u32,
     pub(super) word_count: usize,
     pub(super) body: Result<WholeDefText, BodyOmission>,
+    /// The 1-based matching lines in the range of a stored body, in order. Empty
+    /// for a query that is not a list of words.
+    pub(super) match_lines: Vec<u32>,
 }
 
 /// Budget sites in final order. `ScanOutput::parse` counts files without labels.
@@ -1196,13 +1199,21 @@ fn file_budget_definitions(
     let mut bodies = FileBodyStore::new(text, limits);
     let sites = candidates
         .into_iter()
-        .map(|(decl, word_count)| DefinitionSite {
-            path: path.to_path_buf(),
-            name: decl.name.clone(),
-            first_line: decl.first_row as u32 + 1,
-            last_line: decl.last_row as u32 + 1,
-            word_count,
-            body: bodies.keep(decl),
+        .map(|(decl, word_count)| {
+            let body = bodies.keep(decl);
+            let match_lines = match &config.query.plan {
+                QueryPlan::Words(words) if body.is_ok() => bodies.word_lines(decl, words),
+                _ => Vec::new(),
+            };
+            DefinitionSite {
+                path: path.to_path_buf(),
+                name: decl.name.clone(),
+                first_line: decl.first_row as u32 + 1,
+                last_line: decl.last_row as u32 + 1,
+                word_count,
+                body,
+                match_lines,
+            }
         })
         .collect();
     Some(FileDefinitions {
@@ -1237,6 +1248,19 @@ impl<'a> FileBodyStore<'a> {
         }
     }
 
+    /// The whole lines of a declaration.
+    fn source(&self, decl: &Declaration) -> &'a str {
+        &self.text[self.starts[decl.first_row]..self.starts[decl.last_row + 1]]
+    }
+
+    /// The matching lines of a declaration, by the rule of [`match_file`].
+    fn word_lines(&self, decl: &Declaration, words: &[Matcher]) -> Vec<u32> {
+        numbered_lines(self.source(decl))
+            .filter(|(_, _, line)| words.iter().any(|word| word.is_match(line)))
+            .map(|(number, _, _)| decl.first_row as u32 + number)
+            .collect()
+    }
+
     fn keep(&mut self, decl: &Declaration) -> Result<WholeDefText, BodyOmission> {
         // Rows come from the parse of these same bytes. The last offset is a sentinel.
         assert!(decl.first_row <= decl.last_row && decl.last_row < self.starts.len() - 1);
@@ -1244,7 +1268,7 @@ impl<'a> FileBodyStore<'a> {
         if lines > self.limits.def_text_max_lines {
             return Err(BodyOmission::TooManyLines);
         }
-        let source = &self.text[self.starts[decl.first_row]..self.starts[decl.last_row + 1]];
+        let source = self.source(decl);
         let view = definition_text_view(source, lines, lines, self.limits.def_text_max_bytes);
         if view.lines_hidden > 0 {
             return Err(BodyOmission::TooManyBytes);

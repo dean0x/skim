@@ -163,6 +163,7 @@ fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
         body: Ok(super::super::scan::WholeDefText::fixture(
             "fn north_lamp() {}\n",
         )),
+        match_lines: Vec::new(),
     };
     let view = usual_view(&report, &[&printed]);
     assert!(!view.text().contains("def a.rs:1-10:"));
@@ -173,7 +174,7 @@ fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
         view.text()
     );
     assert_eq!(view.records(view.len()), 26);
-    assert!(total_line(&report).contains("36 lines in 2 files, all listed or counted"));
+    assert!(total_line(&report, None).contains("36 lines in 2 files, all listed or counted"));
 }
 
 fn call_file(path: &str, prior: FilePrior, numbers: &[u32]) -> FileScan {

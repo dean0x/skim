@@ -2193,6 +2193,35 @@ fn budgeted_sites_skip_a_body_that_does_not_fit_and_try_the_next() {
 }
 
 #[test]
+fn budgeted_sites_keep_the_matching_lines_of_each_stored_body() {
+    let tree = Tree::new();
+    tree.write(
+        "a.rs",
+        "// pack\nfn pack_item_a() {\n  step(); // PACK\n  // item\n} fn pack_item_b() {\n  step();\n}\n",
+    );
+    tree.write("b.rs", "fn pack_item_c() {\n  a();\n  b();\n  c();\n}\n");
+    let limits = Limits {
+        def_text_max_lines: 4,
+        ..Limits::default()
+    };
+    let lines = |query: &ScanQuery| -> Vec<Vec<u32>> {
+        budgeted_scan(&tree, query, limits)
+            .budget_definitions
+            .sites
+            .into_iter()
+            .map(|site| site.match_lines)
+            .collect()
+    };
+
+    // `pack_item_c` has no stored body, so its range has no lines to compare.
+    assert_eq!(
+        lines(&words(&["pack", "item"])),
+        [vec![2, 4, 5], vec![5], vec![]]
+    );
+    assert_eq!(lines(&pattern("pack_item_a", true)), [Vec::<u32>::new()]);
+}
+
+#[test]
 fn budgeted_sites_bound_whole_bodies_by_lines_and_escaped_bytes() {
     let tree = Tree::new();
     let escaped = "fn pack_item_b() { /* \\x1B */ }\n";

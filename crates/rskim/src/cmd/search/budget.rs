@@ -1,6 +1,8 @@
 //! Select whole groups and definition bodies under a search token limit.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use super::render::{self, Rendered, Report, UsualView};
 use super::scan::{BodyOmission, DefinitionSite, ScanOutput};
@@ -102,7 +104,33 @@ impl Omissions {
     }
 
     fn cut(self) -> usize {
-        self.total() - self.0[Reason::Inside as usize]
+        self.total() - self.count(Reason::Inside)
+    }
+
+    fn count(self, reason: Reason) -> usize {
+        self.0[reason as usize]
+    }
+
+    /// What helps to read the rest. A larger N does not help against a fixed cap,
+    /// and a site past a site cap has no name to read.
+    fn remedy(self, usual_cut: bool) -> &'static str {
+        const READABLE: [Reason; 4] = [
+            Reason::LineCap,
+            Reason::ByteCap,
+            Reason::FileCap,
+            Reason::BodyLimit,
+        ];
+        if usual_cut || self.count(Reason::Budget) > 0 {
+            if self.cut() > 0 {
+                "use a larger --tokens N or skim FILE --symbol NAME"
+            } else {
+                "use a larger --tokens N"
+            }
+        } else if READABLE.into_iter().any(|reason| self.count(reason) > 0) {
+            "use skim FILE --symbol NAME"
+        } else {
+            "narrow the query or use -g GLOB"
+        }
     }
 }
 
@@ -203,7 +231,11 @@ impl<'a> Bodies<'a> {
             if named.len() < MAX_OMISSION_NAMES
                 && matches!(
                     reason,
-                    Reason::Budget | Reason::LineCap | Reason::ByteCap | Reason::FileCap
+                    Reason::Budget
+                        | Reason::LineCap
+                        | Reason::ByteCap
+                        | Reason::FileCap
+                        | Reason::BodyLimit
                 )
             {
                 named.push(NamedOmission {
@@ -236,7 +268,7 @@ impl BodyChoice<'_, '_> {
         if shown > 1 || omitted > 0 || (shown > 0 && unparsed > 0) {
             let _ = write!(text, "bodies: {shown} of {}", shown + omitted);
             for reason in Reason::ALL {
-                let count = self.omitted.0[reason as usize];
+                let count = self.omitted.count(reason);
                 if count > 0 {
                     let _ = write!(text, "; {count} {}", reason.label());
                 }
@@ -292,6 +324,20 @@ impl BodyChoice<'_, '_> {
             .filter_map(|&i| self.bodies.sites[i].body.as_ref().ok())
     }
 
+    /// The matching lines of all files that no printed body shows. Two bodies can
+    /// share a line, so each line counts one time.
+    fn matches_outside(&self, scan: &ScanOutput) -> u64 {
+        let inside: HashSet<(&Path, u32)> = self
+            .selected_sites()
+            .flat_map(|site| {
+                site.match_lines
+                    .iter()
+                    .map(|&line| (site.path.as_path(), line))
+            })
+            .collect();
+        scan.total_lines().saturating_sub(inside.len() as u64)
+    }
+
     fn escaped(&self) -> usize {
         self.printed().map(|body| body.escaped).sum()
     }
@@ -326,48 +372,36 @@ impl NamedOmission<'_> {
 }
 
 struct Frame<'a> {
-    total: String,
-    word: bool,
-    /// This view supplies both the usual groups and the count for a word body answer.
+    report: &'a Report<'a>,
     usual: &'a UsualView,
-    scan: &'a ScanOutput,
 }
 
 impl Frame<'_> {
     fn word_body(&self, bodies: &BodyChoice<'_, '_>) -> bool {
-        self.word && !bodies.kept.is_empty()
+        render::word_view(self.report) && !bodies.kept.is_empty()
     }
 
     fn marker(&self, bodies: Option<&BodyChoice<'_, '_>>, prefix: usize) -> Option<String> {
-        let omit_usual = bodies.is_some_and(|b| self.word_body(b));
-        let (shown, total) = if omit_usual {
-            (0, 0)
-        } else {
-            (
-                self.usual.records(prefix),
-                self.usual.records(self.usual.len()),
-            )
-        };
+        let groups = self.usual.len();
+        let usual_cut = prefix < groups && !bodies.is_some_and(|b| self.word_body(b));
+        let shown = self.usual.records(prefix);
+        let total = self.usual.records(groups);
         let kept = bodies.map_or(0, |b| b.kept.len());
-        let lost = bodies.map_or(0, |b| b.omitted.cut());
-        let (shown, total, unit) = if total > shown || lost > 0 {
-            let unit = if bodies.is_some() {
-                "results"
-            } else {
-                "match lines"
-            };
-            (shown + kept, total + kept + lost, unit)
-        } else if !omit_usual && prefix < self.usual.len() {
-            (prefix, self.usual.len(), "output groups")
+        let omitted = bodies.map_or_else(Omissions::default, |b| b.omitted);
+        let lost = omitted.cut();
+        // A body left out can have its `def` line in the usual view, so a sum of
+        // match lines and lost bodies counts one definition two times.
+        let (shown, total, unit) = if usual_cut && shown < total {
+            let unit = if kept > 0 { "results" } else { "match lines" };
+            (shown + kept, total + kept, unit)
+        } else if lost > 0 {
+            (kept, kept + lost, "bodies")
+        } else if usual_cut {
+            (prefix, groups, "output groups")
         } else {
             return None;
         };
-        let remedy = if lost > 0 {
-            "use a larger --tokens N or skim FILE --symbol NAME"
-        } else {
-            "use a larger --tokens N"
-        };
-        elision_marker_with_remedy(shown, total, unit, remedy)
+        elision_marker_with_remedy(shown, total, unit, omitted.remedy(usual_cut))
     }
 
     fn join(
@@ -396,12 +430,12 @@ impl Frame<'_> {
                 }
             }
             if let Some(bodies) = word_body {
-                let count = self.usual.word_records_outside(self.scan, &bodies.sites());
+                let count = bodies.matches_outside(self.report.scan);
                 if count > 0 {
                     let noun = if count == 1 { "line" } else { "lines" };
                     let _ = writeln!(
                         stdout,
-                        "{count} usual {noun} not shown; use the same search without --def"
+                        "{count} matching {noun} not shown; use the same search without --def"
                     );
                 }
             } else {
@@ -416,7 +450,8 @@ impl Frame<'_> {
             stderr.insert(0, notice);
             let _ = writeln!(stdout, "{marker}");
         }
-        stdout.push_str(&self.total);
+        let cut = self.usual.summary_lines_cut(prefix);
+        let _ = writeln!(stdout, "{}", render::total_line(self.report, cut));
         Rendered { stdout, stderr }
     }
 }
@@ -426,15 +461,6 @@ fn usual_for(report: &Report<'_>, bodies: &BodyChoice<'_, '_>) -> Option<UsualVi
         return None;
     }
     Some(render::usual_view(report, &bodies.sites()))
-}
-
-fn frame<'a>(report: &Report<'a>, usual: &'a UsualView) -> Frame<'a> {
-    Frame {
-        total: format!("{}\n", render::total_line(report)),
-        word: render::word_view(report),
-        usual,
-        scan: report.scan,
-    }
 }
 
 fn no_body_note(unparsed: u64) -> String {
@@ -480,7 +506,11 @@ pub(super) fn render(
     let full_bodies = qualified.map(|b| b.choice(&full_indices));
     let filtered = full_bodies.as_ref().and_then(|b| usual_for(report, b));
     let full_view = filtered.as_ref().unwrap_or(&usual);
-    let full = frame(report, full_view).join(
+    let full = Frame {
+        report,
+        usual: full_view,
+    }
+    .join(
         full_bodies.as_ref(),
         full_view.len(),
         MAX_OMISSION_NAMES,
@@ -499,11 +529,8 @@ pub(super) fn render(
         return note(full);
     }
     if !is_ready() {
-        let (mut answer, _) = fill(report, &usual, None, limit, Measure::Bytes);
-        if !report.layout.def && full.stdout.len() <= answer.stdout.len() {
-            answer = full;
-        }
-        let tokenizer_note = if let Some(bodies) = &bodies {
+        let (mut answer, whole) = fill_or_full(report, &usual, None, limit, Measure::Bytes, full);
+        let tokenizer_note = if let Some(bodies) = bodies.as_ref().filter(|_| !whole) {
             let count = bodies.qualifying_count();
             let suffix = if count == 1 { "" } else { "s" };
             format!("{TOKENIZER_NOTE}; {count} qualifying definition{suffix} not shown")
@@ -517,23 +544,42 @@ pub(super) fn render(
     if measure.fits_whole(&full.stdout, limit) {
         return note(full);
     }
-    let (answer, min) = fill(report, &usual, qualified, limit, measure);
-    if !report.layout.def && measure.fits(&full.stdout, measure.cost(&min.stdout)) {
-        return full;
+    note(fill_or_full(report, &usual, qualified, limit, measure, full).0)
+}
+
+/// The filled answer. If nothing fits, the marker and total line, or the `full`
+/// answer if that is not larger. The flag tells whether the full answer prints.
+fn fill_or_full(
+    report: &Report<'_>,
+    usual: &UsualView,
+    bodies: Option<&Bodies<'_>>,
+    limit: usize,
+    measure: Measure<'_>,
+    full: Rendered,
+) -> (Rendered, bool) {
+    if let Some(answer) = fill(report, usual, bodies, limit, measure) {
+        return (answer, false);
     }
-    note(answer)
+    let none = bodies.map(|b| b.choice(&[]));
+    let min = Frame { report, usual }.join(none.as_ref(), 0, 0, true);
+    if measure.fits(&full.stdout, measure.cost(&min.stdout)) {
+        (full, true)
+    } else {
+        (min, false)
+    }
 }
 
 /// Reserve the frame first. A failed body does not end the walk. Usual groups
 /// keep a prefix, and the final joined count handles merges at group boundaries.
+/// `None` if no trial fits.
 fn fill(
     report: &Report<'_>,
     usual: &UsualView,
     bodies: Option<&Bodies<'_>>,
     limit: usize,
     measure: Measure<'_>,
-) -> (Rendered, Rendered) {
-    let base = frame(report, usual);
+) -> Option<Rendered> {
+    let base = Frame { report, usual };
     let mut kept = Vec::new();
     if let Some(bodies) = bodies {
         for index in bodies.available() {
@@ -549,7 +595,10 @@ fn fill(
     }
     let choice = bodies.map(|b| b.choice(&kept));
     let mut filtered = choice.as_ref().and_then(|b| usual_for(report, b));
-    let view = frame(report, filtered.as_ref().unwrap_or(usual));
+    let view = Frame {
+        report,
+        usual: filtered.as_ref().unwrap_or(usual),
+    };
     let mut remaining =
         limit.saturating_sub(measure.cost(&view.join(choice.as_ref(), 0, 0, false).stdout));
     let mut names = choice
@@ -569,21 +618,25 @@ fn fill(
             prefix += 1;
         }
     }
-    let none = bodies.map(|b| b.choice(&[]));
-    let min = base.join(none.as_ref(), 0, 0, true);
     for _ in 0..=MAX_DROP_RETRIES {
         let choice = bodies.map(|b| b.choice(&kept));
-        let retry_view = frame(report, filtered.as_ref().unwrap_or(usual));
+        let retry_view = Frame {
+            report,
+            usual: filtered.as_ref().unwrap_or(usual),
+        };
         let joined = retry_view.join(choice.as_ref(), prefix, names, false);
         if measure.fits_whole(&joined.stdout, limit) {
-            return (joined, min);
+            return Some(joined);
         }
         if prefix > 0 {
             prefix -= 1;
         } else if kept.pop().is_some() {
             let choice = bodies.map(|b| b.choice(&kept));
             filtered = choice.as_ref().and_then(|b| usual_for(report, b));
-            let retry_view = frame(report, filtered.as_ref().unwrap_or(usual));
+            let retry_view = Frame {
+                report,
+                usual: filtered.as_ref().unwrap_or(usual),
+            };
             let mut room = limit.saturating_sub(
                 measure.cost(&retry_view.join(choice.as_ref(), 0, 0, false).stdout),
             );
@@ -594,7 +647,7 @@ fn fill(
             break;
         }
     }
-    (min.clone(), min)
+    None
 }
 
 #[cfg(test)]

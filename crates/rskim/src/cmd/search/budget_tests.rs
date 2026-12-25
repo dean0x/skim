@@ -16,6 +16,7 @@ fn site(path: &str, first: u32, last: u32, text: &str) -> DefinitionSite {
         last_line: last,
         word_count: 2,
         body: Ok(WholeDefText::fixture(text)),
+        match_lines: Vec::new(),
     }
 }
 
@@ -296,7 +297,12 @@ fn the_list_counts_caps_unparsed_files_and_only_twenty_joined_bodies() {
     assert!(!fake.counted.borrow().is_empty());
     assert!(output.stdout.contains("bodies: 20 of 29; 1 line cap; 1 byte cap; 1 file cap; 2 per-file site cap; 3 global site cap; 1 body limit; 4 unparsed files"), "{}", output.stdout);
     assert_eq!(output.stdout.matches("keep this body").count(), 20);
-    assert!(!output.stdout.contains("body20.rs"));
+    assert!(!output.stdout.contains("def body20.rs"));
+    assert!(
+        output
+            .stdout
+            .contains("\n  body20.rs:1-1 north_lamp: body limit; use skim FILE --symbol NAME\n")
+    );
     assert!(
         fake.counted.borrow().iter().all(
             |text| !text.contains("body number twenty-one") && !text.contains("count me never")
@@ -337,6 +343,124 @@ fn an_unavailable_tokenizer_uses_bytes_and_no_body() {
     );
     assert_eq!(fake.ready_calls.get(), 1);
     assert!(fake.counted.borrow().is_empty());
+}
+
+#[test]
+fn a_missing_tokenizer_prints_the_whole_answer_when_the_cut_one_is_not_smaller() {
+    let q = query(false);
+    let mut scan = scan(&["north_lamp"]);
+    scan.budget_definitions.sites = vec![site("src.rs", 1, 1, "real body\n")];
+    let output = Fake::default().run(&report(&q, &scan, true), 1, false);
+    assert!(output.stdout.starts_with("def src.rs:1-1:\nreal body\n"));
+    assert!(!output.stdout.contains("[skim]"), "{}", output.stdout);
+    assert_eq!(
+        output.stderr,
+        ["skim search: cl100k unavailable; limit is in bytes"]
+    );
+}
+
+#[test]
+fn an_answer_that_fits_wins_over_a_whole_answer_that_does_not() {
+    let q = query(false);
+    let long = "x".repeat(200);
+    let mut scan = scan(&["north_lamp", &long]);
+    scan.budget_definitions.sites = vec![site("z.rs", 1, 1, "real body\n")];
+    let r = report(&q, &scan, true);
+    let limit = 340;
+    let output = render(
+        &r,
+        limit,
+        || true,
+        // Make the marker and total alone cost more than the whole answer.
+        |text: &str| {
+            if text.starts_with("[skim]") {
+                5000
+            } else {
+                text.len()
+            }
+        },
+    );
+    assert!(output.stdout.len() <= limit, "{}", output.stdout);
+    assert!(output.stdout.contains("real body\n") && output.stdout.contains("[skim]"));
+}
+
+#[test]
+fn cut_match_lines_count_printed_bodies_but_not_bodies_left_out() {
+    let q = query(false);
+    let mut scan = scan(&["north_lamp", &"x".repeat(600), "north_lamp"]);
+    let huge = "y".repeat(900);
+    scan.budget_definitions.sites = vec![site("z.rs", 1, 1, &huge)];
+    let none = Fake::default().run(&report(&q, &scan, true), 420, true);
+    assert!(
+        none.stdout.contains(
+            "[skim] match lines elided beyond 1 of 3 — \
+             use a larger --tokens N or skim FILE --symbol NAME\n"
+        ),
+        "{}",
+        none.stdout
+    );
+    scan.budget_definitions
+        .sites
+        .push(site("y.rs", 1, 1, "real body\n"));
+    let one = Fake::default().run(&report(&q, &scan, true), 520, true);
+    assert!(
+        one.stdout.contains(
+            "[skim] results elided beyond 2 of 4 — \
+             use a larger --tokens N or skim FILE --symbol NAME\n"
+        ),
+        "{}",
+        one.stdout
+    );
+}
+
+#[test]
+fn bodies_left_out_by_site_caps_alone_need_a_narrower_query() {
+    for words in [false, true] {
+        let q = query(words);
+        let mut scan = scan(&["north lamp"]);
+        scan.budget_definitions.sites = vec![site("z.rs", 1, 1, "real body\n")];
+        scan.budget_definitions.file_site_cap = 2;
+        scan.budget_definitions.global_site_cap = 1;
+        let output = Fake::default().run(&report(&q, &scan, true), 5000, true);
+        let marker = "[skim] bodies elided beyond 1 of 4 — narrow the query or use -g GLOB";
+        assert!(
+            output.stdout.contains(&format!("{marker}\n")),
+            "{}",
+            output.stdout
+        );
+        assert_eq!(output.stderr, [format!("skim search: {marker}")]);
+    }
+}
+
+#[test]
+fn a_cut_of_summary_lines_alone_counts_output_groups() {
+    let q = query(false);
+    let mut scan = scan(&["north_lamp"]);
+    scan.files[0].roles.add(Role::Comment);
+    scan.files[0].lines += 1;
+    let r = report(&q, &scan, false);
+    let output = render(
+        &r,
+        150,
+        || true,
+        |text: &str| {
+            if text.contains("other:") {
+                151
+            } else {
+                text.len() / 4
+            }
+        },
+    );
+    let groups = render::usual_view(&r, &[]).len();
+    assert!(
+        output.stdout.contains(&format!(
+            "[skim] output groups elided beyond {} of {groups} — use a larger --tokens N\n\
+             total: 2 lines in 1 file, not all listed or counted (1 summary line cut); ",
+            groups - 1
+        )),
+        "{}",
+        output.stdout
+    );
 }
 
 #[test]
