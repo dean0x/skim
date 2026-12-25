@@ -431,13 +431,17 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 - JSON adds `text` only to the selected site in `definitions.sites`. It keeps the original line ends, including CRLF.
   If the body is cut, `text_lines_hidden` gives the exact omitted line count. Without `--def`, output stays byte-identical.
 - With `--tokens N`, `budget::render` first joins the full answer. If it has at most N bytes, it prints and no tokenizer
-  starts. If cl100k is not ready, no body prints, N is a byte limit and a stderr note says so.
+  starts. If cl100k is not ready, N is a byte limit, a body prints only as part of the full answer, and a stderr note says so.
 - `fill` tries at most `MAX_COUNTED_BODIES` = 20 stored bodies in store order. A body that does not fit is left out and the
   next one is tried. Then it adds names of left-out bodies (at most `MAX_OMISSION_NAMES` = 20), then a prefix of the usual groups.
-  A list of words with a printed body gets no usual group, only `N usual lines not shown`.
+  A list of words with a printed body gets no usual group, only `N matching lines not shown`. N is `total_lines()` minus the
+  distinct (path, line) pairs of `DefinitionSite.match_lines` in the printed bodies. The scan fills that field only for a word query and a stored body.
 - The final joined text is counted again. If it is above N, `fill` drops the last group or body, at most
-  `MAX_DROP_RETRIES` = 3 times, and then prints only the marker and `total:`. These two lines can exceed a small N.
-  Without `--def`, the full answer prints if it is not larger than these two lines.
+  `MAX_DROP_RETRIES` = 3 times. If nothing fits, `fill_or_full` prints the marker and `total:`, or the full answer if it is not larger.
+  Both can exceed a small N.
+- `Frame::marker` never adds left-out bodies to match lines: the `def` line of such a body can be in the usual view. The unit is `results` or
+  `match lines` for cut lines, else `bodies`, else `output groups`. `Omissions::remedy` names a larger N only if the usual view or the budget cut something.
+- A cut labelled answer ends with `not all listed or counted (N summary lines cut)`. Only an uncut one may say `all listed or counted`.
 - `Omissions` gives each left-out body one `Reason`. `Inside` (a body in a printed body) is not a loss, so the marker does not count it.
   `N weaker` and `N unparsed files` are separate from the total. One body with nothing left out has no `bodies:` line.
 - The notice on stderr is unconditional and comes before stdout. N limits stdout only.
