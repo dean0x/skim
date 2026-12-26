@@ -40,7 +40,7 @@ Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs 
 
 Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
 
-In Claude Code, your agent types `cargo test`, and Skim does the rest. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
+In Claude Code, your agent types `cargo test`, and Skim does the rest. In auto mode, a failed run stays whole, so your agent sees every line of the failure. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
 
 ## See a whole codebase at once
 
@@ -69,13 +69,13 @@ export const decodeHeader = (token: string): TokenHeader =>
 [skim] 2,465 tokens → 267 tokens (89.2% reduction)
 ```
 
-Every function, every parameter, every return type. Then your agent opens the one it needs, in full:
+Every named function, every parameter, every return type. Then your agent opens the one it needs, in full:
 
 ```bash
 skim src/utils/jwt/jwt.ts --symbol decodeHeader
 ```
 
-Or set a budget. Give Skim 2,000 tokens, and it picks the richest view that fits:
+Or set a budget. Give Skim 2,000 tokens, and it goes from the outline down to the richest view that fits:
 
 ```bash
 skim src/utils/jwt/ --tokens 2000
@@ -112,7 +112,7 @@ In Hono, the first command goes from `decodeHeader` to `verifyWithJwks` to the J
 
 ## Set up your agents
 
-One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`. In the home folder, the project folder of most agents is their global folder, so `skim init --project` stops with an error there and changes nothing.
+One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`.
 
 **Private by design.** One Rust binary. No account, no telemetry. Run `skim stats` to see how many tokens you have saved.
 
