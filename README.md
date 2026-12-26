@@ -1,17 +1,15 @@
-# Skim: the most advanced context optimizer for coding agents
+# Skim: by far the most advanced context optimization engine
 
 [![CI](https://github.com/dean0x/skim/actions/workflows/ci.yml/badge.svg)](https://github.com/dean0x/skim/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/rskim.svg)](https://www.npmjs.com/package/rskim)
 [![Crates.io](https://img.shields.io/crates/v/rskim.svg)](https://crates.io/crates/rskim)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/dean0x/skim/blob/main/LICENSE)
 
-**Cut the tokens. Keep the answer.**
+**Your agent reads less and gets the answer just as right.**
 
-The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent the function signatures in **24,280 tokens**. That is **29 times smaller**.
+Every file your agent opens and every log it scrolls through eats the context you need for the real work. Skim gives you that room back, across code, docs, search, git history and command output.
 
-And the answers stay right. In our agent trials, agents with Skim gave **39 of 42 right answers**. No tool scored higher.
-
-Skim reads code the way a senior engineer does: the structure first, then the one function that matters. It also gives your agent code search, call graphs, git risk analysis and command output without the noise.
+The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim shows your agent the function signatures in **24,280**. And in our agent trials, no tool gave more right answers.
 
 ```bash
 npm install -g rskim && skim init
