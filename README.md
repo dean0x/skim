@@ -1,17 +1,15 @@
-# Skim: the most advanced context optimizer for coding agents
+# Skim: by far the most advanced context optimization engine
 
 [![CI](https://github.com/dean0x/skim/actions/workflows/ci.yml/badge.svg)](https://github.com/dean0x/skim/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/rskim.svg)](https://www.npmjs.com/package/rskim)
 [![Crates.io](https://img.shields.io/crates/v/rskim.svg)](https://crates.io/crates/rskim)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/dean0x/skim/blob/main/LICENSE)
 
-**Cut the tokens. Keep the answer.**
+**Your agent reads less and gets the answer just as right.**
 
-The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim gives your agent the function signatures in **24,280 tokens**. That is **29 times smaller**.
+Every file your agent opens and every log it scrolls through eats the context you need for the real work. Skim gives you that room back, across code, docs, search, git history and command output.
 
-And the answers stay right. In our agent trials, agents with Skim gave **39 of 42 right answers**. No tool scored higher.
-
-Skim reads code the way a senior engineer does: the structure first, then the one function that matters. It also gives your agent code search, call graphs, git risk analysis and command output without the noise.
+The source and tests of [Hono](https://github.com/honojs/hono) are 707,623 tokens. Skim shows your agent the function signatures in **24,280**. And in our agent trials, no tool gave more right answers.
 
 ```bash
 npm install -g rskim && skim init
@@ -42,7 +40,7 @@ Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs 
 
 Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
 
-In Claude Code, your agent types `cargo test`, and Skim does the rest. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
+In Claude Code, your agent types `cargo test`, and Skim does the rest. In auto mode, a failed run stays whole, so your agent sees every line of the failure. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
 
 ## See a whole codebase at once
 
@@ -71,13 +69,13 @@ export const decodeHeader = (token: string): TokenHeader =>
 [skim] 2,465 tokens → 267 tokens (89.2% reduction)
 ```
 
-Every function, every parameter, every return type. Then your agent opens the one it needs, in full:
+Every named function, every parameter, every return type. Then your agent opens the one it needs, in full:
 
 ```bash
 skim src/utils/jwt/jwt.ts --symbol decodeHeader
 ```
 
-Or set a budget. Give Skim 2,000 tokens, and it picks the richest view that fits:
+Or set a budget. Give Skim 2,000 tokens, and it goes from the outline down to the richest view that fits:
 
 ```bash
 skim src/utils/jwt/ --tokens 2000
@@ -114,7 +112,7 @@ In Hono, the first command goes from `decodeHeader` to `verifyWithJwks` to the J
 
 ## Set up your agents
 
-One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`. In the home folder, the project folder of most agents is their global folder, so `skim init --project` stops with an error there and changes nothing.
+One command, no questions. `skim init` finds your agents and teaches them to read structure without the bodies and to search by definition: Claude Code, Codex, Gemini, Copilot, Crush, Kiro, Roo Code, Cline, Augment and Windsurf. In a Cursor project, run `skim init --agent cursor --project`.
 
 **Private by design.** One Rust binary. No account, no telemetry. Run `skim stats` to see how many tokens you have saved.
 
