@@ -139,6 +139,190 @@ fn qualified_calls_share_the_bare_name_quota_and_ignore_scope_words() {
 }
 
 #[test]
+fn comment_evidence_uses_pinned_tree_shapes() {
+    assert_rust_comment_tree();
+    assert_python_docstring_tree();
+    assert_typescript_comment_tree();
+    assert_go_comment_tree();
+}
+
+fn comment_tree_declaration<'a>(labels: &'a Labels, name: &str) -> tree_sitter::Node<'a> {
+    let Parts::Code { tree, decls, .. } = &labels.parts else {
+        panic!("expected code declarations");
+    };
+    assert!(!tree.root_node().has_error(), "fixture for {name}");
+    let decl = decls.iter().find(|decl| decl.name == name).expect(name);
+    super::declaration_node(decl, tree).expect(name)
+}
+
+fn assert_rust_comment_tree() {
+    let source = "//! inner line
+/*! inner block */
+/** outer block */
+/// first
+/// second
+#[cfg(
+    test
+)]
+fn sample() {}
+";
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let function = comment_tree_declaration(&labels, "sample");
+    assert_eq!(function.kind(), "function_item");
+
+    let root = function.parent().unwrap();
+    let mut cursor = root.walk();
+    let mut siblings = root.named_children(&mut cursor);
+    // A doc line includes its LF. A doc block ends after its close marker.
+    for (kind, field, end) in [
+        ("line_comment", "inner", (1, 0)),
+        ("block_comment", "inner", (1, 18)),
+        ("block_comment", "outer", (2, 18)),
+        ("line_comment", "outer", (4, 0)),
+        ("line_comment", "outer", (5, 0)),
+    ] {
+        let comment = siblings.next().unwrap();
+        assert_eq!(comment.kind(), kind);
+        let marker = if field == "inner" {
+            "inner_doc_comment_marker"
+        } else {
+            "outer_doc_comment_marker"
+        };
+        assert_eq!(comment.child_by_field_name(field).unwrap().kind(), marker);
+        assert_eq!(
+            comment.child_by_field_name("doc").unwrap().kind(),
+            "doc_comment"
+        );
+        let point = comment.end_position();
+        assert_eq!((point.row, point.column), end, "{comment:?}");
+    }
+    let attribute = siblings.next().unwrap();
+    assert_eq!(attribute.kind(), "attribute_item");
+    assert_eq!(
+        (attribute.start_position().row, attribute.end_position().row),
+        (5, 7)
+    );
+    assert_eq!(siblings.next(), Some(function));
+}
+
+fn python_expression_value(statement: tree_sitter::Node<'_>) -> tree_sitter::Node<'_> {
+    assert_eq!(statement.kind(), "expression_statement");
+    statement.named_child(0).unwrap()
+}
+
+fn assert_python_docstring_tree() {
+    let source = r#"@trace
+def sample():
+    # before docstring
+    "docstring"
+    f"literal"
+    f"hello {name}"
+    b"bytes"
+    "joined" "string"
+
+class Example:
+    "docstring"
+"#;
+    let labels = Labels::new(source, Language::Python, "py").unwrap();
+    let function = comment_tree_declaration(&labels, "sample");
+    let class = comment_tree_declaration(&labels, "Example");
+    let wrapper = function.parent().unwrap();
+    assert_eq!(wrapper.kind(), "decorated_definition");
+    assert_eq!(wrapper.named_child(0).unwrap().kind(), "decorator");
+    assert_eq!(wrapper.child_by_field_name("definition"), Some(function));
+
+    for (node, kind) in [
+        (function, "function_definition"),
+        (class, "class_definition"),
+    ] {
+        assert_eq!(node.kind(), kind);
+        let body = node.child_by_field_name("body").unwrap();
+        assert_eq!(body.kind(), "block");
+        let first = body
+            .named_children(&mut body.walk())
+            .find(|node| node.kind() != "comment")
+            .unwrap();
+        assert_eq!(python_expression_value(first).kind(), "string");
+    }
+
+    let body = function.child_by_field_name("body").unwrap();
+    assert_eq!(body.prev_named_sibling().unwrap().kind(), "comment");
+    let mut cursor = body.walk();
+    let mut statements = body.named_children(&mut cursor).skip(1);
+    for (prefix, has_interpolation) in [("f\"", false), ("f\"", true), ("b\"", false)] {
+        let string = python_expression_value(statements.next().unwrap());
+        assert_eq!(string.kind(), "string");
+        let start = string.named_child(0).unwrap();
+        assert_eq!(start.kind(), "string_start");
+        assert_eq!(&source[start.byte_range()], prefix);
+        assert_eq!(
+            string
+                .named_children(&mut string.walk())
+                .any(|node| node.kind() == "interpolation"),
+            has_interpolation
+        );
+    }
+    let joined = python_expression_value(statements.next().unwrap());
+    assert_eq!(joined.kind(), "concatenated_string");
+    assert_eq!(joined.named_child_count(), 2);
+    assert!(
+        joined
+            .named_children(&mut joined.walk())
+            .all(|node| node.kind() == "string")
+    );
+}
+
+fn assert_typescript_comment_tree() {
+    let source = "class Example {
+    // method docs
+    @trace
+    run() {}
+}
+/* export docs */
+export const
+    sample = () => {};
+";
+    let labels = Labels::new(source, Language::TypeScript, "ts").unwrap();
+    let method = comment_tree_declaration(&labels, "run");
+    assert_eq!(method.kind(), "method_definition");
+    let decorator = method.prev_named_sibling().unwrap();
+    assert_eq!(decorator.kind(), "decorator");
+    let class_body = method.parent().unwrap();
+    assert_eq!(class_body.kind(), "class_body");
+    assert_eq!(class_body.child_by_field_name("decorator"), Some(decorator));
+    assert_eq!(decorator.prev_named_sibling().unwrap().kind(), "comment");
+
+    let variable = comment_tree_declaration(&labels, "sample");
+    assert_eq!(variable.kind(), "variable_declarator");
+    let lexical = variable.parent().unwrap();
+    assert_eq!(lexical.kind(), "lexical_declaration");
+    assert_eq!(lexical.field_name_for_named_child(0), None);
+    let export = lexical.parent().unwrap();
+    assert_eq!(export.kind(), "export_statement");
+    assert_eq!(export.child_by_field_name("declaration"), Some(lexical));
+    assert_eq!(export.prev_named_sibling().unwrap().kind(), "comment");
+    assert_eq!(
+        (export.start_position().row, variable.start_position().row),
+        (6, 7)
+    );
+}
+
+fn assert_go_comment_tree() {
+    let source = "package p\n// type docs\ntype\nSample struct{}\n";
+    let labels = Labels::new(source, Language::Go, "go").unwrap();
+    let spec = comment_tree_declaration(&labels, "Sample");
+    assert_eq!(spec.kind(), "type_spec");
+    let declaration = spec.parent().unwrap();
+    assert_eq!(declaration.kind(), "type_declaration");
+    assert_eq!(declaration.field_name_for_named_child(0), None);
+    assert_eq!(declaration.prev_named_sibling().unwrap().kind(), "comment");
+    assert_eq!(
+        (declaration.start_position().row, spec.start_position().row),
+        (2, 3)
+    );
+}
+
+#[test]
 fn best_word_declaration_counts_named_code_declarations() {
     let cases = [
         (Language::Rust, "rs", "fn fetch_data() {}", "fetch_data"),
