@@ -68,8 +68,6 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         // Infrastructure tools. These forms have no place for a failure.
         // `docker build 6 steps (BuildKit)`, `docker ps 5 containers`
         r"docker (?:build \d+ steps|ps \d+ containers).*",
-        // `terraform plan no changes`, `terraform apply +2 ~1 -0`
-        r"terraform (?:plan|apply) (?:no changes|\+\d+ ~\d+ -\d+)",
         // `aws Buckets 3 items`, `gh list 3 items`, `kubectl get 5 Pods`
         r"(?:aws|gh|kubectl) \w+ \d+ \w+",
         // `curl response array with 3 elements`, `wget download 200 OK`
@@ -1398,7 +1396,7 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
 }
 
 #[test]
-fn a_terraform_plan_with_changes_keeps_its_summary() {
+fn a_terraform_plan_with_changes_keeps_its_text_and_code() {
     let dir = TempDir::new().unwrap();
     let plan = Text::File("infra/terraform_plan_text.txt").read();
     common::make_stub(dir.path(), "terraform", &plan, "", 2);
@@ -1407,8 +1405,7 @@ fn a_terraform_plan_with_changes_keeps_its_summary() {
         .env("PATH", common::stub_path(dir.path()));
     let output = common::run_bounded(cmd);
     assert_eq!(output.status.code(), Some(2));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("terraform plan +"), "{stdout}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), plan);
 }
 
 /// One run of skim over a fake tool: (exit code, stdout, stderr).

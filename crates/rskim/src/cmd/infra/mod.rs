@@ -240,6 +240,33 @@ pub(crate) fn passthrough_parse(output: &CommandOutput) -> ParseResult<InfraResu
     ParseResult::Passthrough(combined.into_owned())
 }
 
+/// `text` without the lines that `is_known_noise` names, and the line that counts
+/// them. `None` if no line goes.
+///
+/// `is_known_noise` gets each line in order, without its line end. It must match a
+/// whole known form. Each line that stays is byte for byte.
+pub(crate) fn without_known_lines(
+    program: &str,
+    what: &str,
+    text: &str,
+    mut is_known_noise: impl FnMut(&str) -> bool,
+) -> Option<(String, String)> {
+    let mut left_out = 0usize;
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|line| {
+            let noise = is_known_noise(line.trim_end_matches(['\n', '\r']));
+            left_out += usize::from(noise);
+            !noise
+        })
+        .collect();
+    (left_out > 0).then(|| {
+        let marker =
+            format!("[skim] {program}: {left_out} {what} left out. SKIM_PASSTHROUGH=1 shows them");
+        (marker, kept)
+    })
+}
+
 /// Inject `--format json` into args unless a format flag is already present.
 ///
 /// Shared by parsers that support `--format json` (docker ps, docker images).

@@ -296,6 +296,12 @@ Uses `runner.run_stdout_degrade_through()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ce
 
 **Pseudo mode on Rust is token-neutral, so the `Transformed` branch is unreachable at the CLI for that language.** `rskim-core`'s Rust `PseudoRules` has empty `strip_kinds`/`strip_keywords`; the declaration-terminator/array-length `;` removal is its only content-affecting lever, and that removal was measured token-neutral (205 semicolons removed, 1129 → 1129 BPE tokens, 0.0%, because the tokenizer folds `;` into an adjacent token). Since `guardrail::apply_to_stderr` keeps the transformed side only when strictly smaller in *both* bytes and tokens, its `Keep` branch is unreachable for Rust input at any size that has been measured — `skim git show HEAD:foo.rs --mode=pseudo` on a Rust file resolves to the raw blob via the guardrail, and silently (no class-1 marker fires, because `served_transformed` is false). This is a property of the transform, not of `show.rs` specifically — it applies to any caller of `rskim_core::transform(_, Language::Rust, Mode::Pseudo)`, including the plain file-read path in `process.rs`.
 
+## Cloud, network and database views
+
+These handlers build a view as text (`ParseResult<String>`), so each line that stays is byte for byte. They do not add a flag to the typed command.
+- **`terraform plan` / `apply`** (`cmd/infra/terraform.rs`): the view leaves out whole progress lines (`Refreshing state...`, `Reading...`, `Still ... elapsed]`) and the legend of the action symbols, behind a line that counts them. From `Outputs:` or `Changes to Outputs:` on, no line goes: an output value can have lines that are not indented. Each other line stays, `-json` output too. Never add `-json`: it skips the approval prompt.
+
+
 ## Error Handling
 
 Unexpected exit codes forward raw before ANSI stripping. Signal kill (`exit_code: None`) is always `UnexpectedFailure` with an unconditional stderr notice (loss-bearing; class-1). No-loss fallback banners are debug-gated (ADR-011 class-2).
