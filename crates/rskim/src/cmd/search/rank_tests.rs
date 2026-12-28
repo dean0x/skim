@@ -502,6 +502,38 @@ fn the_word_tail_keeps_five_and_breaks_count_ties_by_path() {
 }
 
 #[test]
+fn the_word_tail_breaks_equal_log_means_by_path() {
+    let mut wrong = Vec::new();
+    for (left, right) in [([9, 5], [1, 29]), ([5, 9], [29, 1])] {
+        for (a, b) in [(left, right), (right, left)] {
+            let mut inputs = [word_input(Path::new("head.rs"), FilePrior::Source, &[100, 100]); 7];
+            inputs[5] = word_input(Path::new("a.rs"), FilePrior::Source, &a);
+            inputs[6] = word_input(Path::new("b.rs"), FilePrior::Source, &b);
+
+            let view = rank_word_view(&inputs);
+            if order(&view[5..]) != [5, 6] {
+                wrong.push((a, b));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "equal means must sort by path: {wrong:?}");
+}
+
+#[test]
+fn the_word_tail_scores_use_the_stable_key() {
+    let mut inputs = [word_input(Path::new("head.rs"), FilePrior::Source, &[100, 100]); 7];
+    inputs[5] = word_input(Path::new("a.rs"), FilePrior::Source, &[9, 5]);
+    inputs[6] = word_input(Path::new("b.rs"), FilePrior::Source, &[1, 29]);
+
+    let view = rank_word_view(&inputs);
+    let expected = 39_900.0_f64 + 2.047_172_281;
+    assert_eq!(
+        [view[5].score.to_bits(), view[6].score.to_bits()],
+        [expected.to_bits(); 2]
+    );
+}
+
+#[test]
 fn the_word_tail_subtracts_the_changelog_penalty_from_the_mean() {
     let mut inputs = [word_input(Path::new("head.rs"), FilePrior::Source, &[100, 100]); 8];
     inputs[5] = word_input(Path::new("lower.rs"), FilePrior::Source, &[2, 2]);
@@ -590,16 +622,21 @@ fn the_word_tail_scores_stay_between_the_head_and_partial_files() {
 }
 
 #[test]
-fn the_word_tail_uses_the_key_when_two_scores_round_to_the_same_value() {
+fn the_word_tail_uses_the_key_when_displayed_scores_are_equal() {
     let high = [u32::MAX; MAX_WORDS];
     let mut almost_high = high;
-    almost_high[0] -= 1;
+    almost_high[0] -= 100;
     let mut inputs = [word_input(Path::new("head.rs"), FilePrior::Source, &[1; MAX_WORDS]); 7];
     inputs[5] = word_input(Path::new("a.rs"), FilePrior::Generated, &almost_high);
     inputs[6] = word_input(Path::new("b.rs"), FilePrior::Generated, &high);
 
     let view = rank_word_view(&inputs);
     assert_eq!(order(&view[5..]), [6, 5]);
-    assert_eq!(view[5].score.to_bits(), view[6].score.to_bits());
+    assert!(view[5].score > view[6].score);
+    // The JSON view displays one decimal place.
+    assert_eq!(
+        format!("{:.1}", view[5].score),
+        format!("{:.1}", view[6].score)
+    );
     assert!(view[5].score < 20_000.0 * MAX_WORDS as f64);
 }

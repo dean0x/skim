@@ -8,7 +8,8 @@
 //!   matched descending, prior ascending, best declaration word count descending,
 //!   file stem holds a query word first, sum of `ln(1 + count)` over the words
 //!   descending, then path ascending. From place six, files that hold all the
-//!   words use the mean log count minus a file penalty, then path ascending.
+//!   words use the mean log count minus a file penalty, rounded to nine places,
+//!   then path ascending.
 //!   Keep all such files in one prefix for the candidate filter. The parse plan
 //!   always uses the base rank, without declaration evidence.
 //!
@@ -57,6 +58,9 @@ const WORD_VIEW_HEAD: usize = 5;
 
 /// Enough to put the highest tail key below the lowest full base score.
 const WORD_TAIL_SCORE_OFFSET: f64 = 100.0;
+
+/// Scale for the nine decimal places of a tail key.
+const WORD_TAIL_KEY_SCALE: f64 = 1_000_000_000.0;
 
 const CHANGELOG_TAIL_PENALTY: f64 = 0.2;
 const GENERATED_TAIL_PENALTY: f64 = 1.0;
@@ -323,7 +327,8 @@ pub(super) fn rank_words(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
 
 /// Rank the word view. Keep the first five files and all partial files in base
 /// order. Sort the rest of the full-match prefix by mean log count minus its
-/// file penalty. A generated changelog has the generated prior only.
+/// file penalty, to nine decimal places. A generated changelog has the
+/// generated prior only.
 ///
 /// A positive `u32` count puts the tail key between `ln(2) - 1` and `ln(2^32)`.
 /// Subtract 100 from the full base step to keep tail scores below the first
@@ -357,13 +362,15 @@ pub(super) fn rank_word_view(inputs: &[WordInput<'_>]) -> Vec<Ranked> {
                 FilePrior::Generated => GENERATED_TAIL_PENALTY,
                 FilePrior::Source | FilePrior::Test | FilePrior::Docs => 0.0,
             };
-            let key = sum / words as f64 - penalty;
-            let score = WORD_SCORE_STEP * words as f64 - WORD_TAIL_SCORE_OFFSET + key;
+            // Equal means can differ in the last bits of the sum. An integer
+            // key also makes negative and positive zero the same key.
+            let key = ((sum / words as f64 - penalty) * WORD_TAIL_KEY_SCALE).round() as i64;
+            let score = WORD_SCORE_STEP * words as f64 - WORD_TAIL_SCORE_OFFSET
+                + key as f64 / WORD_TAIL_KEY_SCALE;
             (key, input.path, Ranked { score, ..*rank })
         })
         .collect();
-    // The score can round distinct keys to the same value.
-    keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     for (rank, (_, _, reranked)) in tail.iter_mut().zip(keyed) {
         *rank = reranked;
     }
