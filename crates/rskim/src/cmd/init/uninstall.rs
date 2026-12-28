@@ -754,7 +754,11 @@ fn uninstall_guidance_without_hook(
     };
     if target.is_none() {
         if !other_work && !legacy_rules {
-            println!("  skim hook not found. Nothing to uninstall.");
+            if agent == AgentKind::CodexCli {
+                println!("  Codex CLI: no skim guidance or allow entries to remove.");
+            } else {
+                println!("  skim hook not found. Nothing to uninstall.");
+            }
         }
         return Ok(std::process::ExitCode::SUCCESS);
     }

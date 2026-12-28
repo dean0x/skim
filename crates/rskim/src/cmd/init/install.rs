@@ -357,7 +357,8 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
 /// hook, or an instruction file that is also a global one.
 pub(crate) fn project_install_is_global(agent: AgentKind, env: &DetectionEnv) -> bool {
     env.project_is_global(agent)
-        && (protocol_for_agent(agent).registers_hook()
+        && (agent == AgentKind::CodexCli
+            || protocol_for_agent(agent).registers_hook()
             || GuidanceScope::for_flag(false).is_ok_and(|scope| {
                 matches!(
                     guidance_target(agent, &scope, env),

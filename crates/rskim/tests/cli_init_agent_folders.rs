@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 mod common;
@@ -257,12 +258,17 @@ fn retired_codex_hook_in_the_default_folder_is_removed_after_a_move() {
         fs::create_dir_all(&custom).unwrap();
         let script = codex.join("hooks/skim-rewrite.sh");
         fs::create_dir_all(script.parent().unwrap()).unwrap();
-        fs::write(&script, "#!/bin/sh\n# skim-hook v3.0.0\n").unwrap();
+        let contents = "#!/bin/sh\n# skim-hook v3.0.0\n";
+        fs::write(&script, contents).unwrap();
+        let record = codex.join("hooks/skim-codex.sha256");
+        let hash = Sha256::digest(contents);
+        fs::write(&record, format!("sha256:{hash:x}  skim-rewrite.sh\n")).unwrap();
         let settings = codex.join("settings.json");
         let user_hook = serde_json::json!({"command": "user-hook", "type": "command"});
         fs::write(&settings, serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [user_hook.clone(), {"command": script, "type": "command"}]}]}, "keep": true}).to_string()).unwrap();
         let run = |args: &[&str]| {
             common::skim_sandboxed(home.path())
+                .env("PATH", common::hermetic_path())
                 .env("CODEX_HOME", &custom)
                 .args(args)
                 .assert()
@@ -277,6 +283,7 @@ fn retired_codex_hook_in_the_default_folder_is_removed_after_a_move() {
         };
         run(&args).success();
         assert!(!script.exists());
+        assert!(!record.exists());
         let remaining: serde_json::Value =
             serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
         assert_eq!(

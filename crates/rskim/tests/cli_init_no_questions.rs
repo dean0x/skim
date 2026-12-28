@@ -456,8 +456,7 @@ fn uninstall_asks_one_question_for_the_whole_run() {
     assert!(stdout.contains("Cancelled."), "{stdout}");
     let (list, _) = stdout.split_once("Proceed?").expect("question");
     for (_, name) in AGENTS {
-        // A global Cursor install adds no files. The list does not name it.
-        assert_eq!(list.contains(name), *name != "Cursor", "{name}: {list}");
+        assert!(list.contains(name), "{name}: {list}");
     }
     assert!(
         setup.files() == before,
