@@ -1,5 +1,5 @@
-//! Word evidence from one verified tree. The cursor respects syntax boundaries;
-//! sibling groups never cross into a statement or consume a wrapper's children.
+//! Word evidence from one verified tree. A group passes through transparent
+//! nodes and syntax wrappers. Other code ends the group.
 
 use std::ops::Range;
 
@@ -117,6 +117,7 @@ struct Comments {
 #[derive(Default)]
 struct Frame {
     pending: Option<usize>,
+    first_child: Option<(usize, usize)>,
     wrapper: Option<(Wrapper, usize)>,
 }
 
@@ -133,6 +134,12 @@ impl Comments {
         let mut frame = Frame::default();
         let mut attached = None;
         if let Some(parent) = self.frames.last_mut() {
+            // A wrapper at the same byte does not put code before its first child.
+            let inherited = parent
+                .first_child
+                .take()
+                .filter(|&(start, _)| start == node.start_byte())
+                .map(|(_, id)| id);
             if is_comment_kind(kind) {
                 let start = node.start_position();
                 let first_on_row =
@@ -145,6 +152,7 @@ impl Comments {
                 if first_on_row && !inner {
                     let id = previous
                         .filter(|&id| self.groups[id].touches(start.row))
+                        .or(inherited)
                         .unwrap_or_else(|| {
                             self.groups.push(Group::default());
                             self.groups.len() - 1
@@ -152,31 +160,30 @@ impl Comments {
                     self.groups[id].append(node, source);
                     parent.pending = Some(id);
                 }
-            } else if parent.pending.is_none() && parent.wrapper.is_none() {
-                // Only a group at this level can pass to this node.
-            } else if transparent(kind, lang) {
-                if let Some(id) = parent
+            } else if !node.is_missing() {
+                let touching = parent
                     .pending
                     .take()
                     .filter(|&id| self.groups[id].touches(node.start_position().row))
-                {
-                    self.groups[id].last_row = last_row(node);
-                    parent.pending = Some(id);
-                }
-            } else if !node.is_missing() {
-                attached = parent
-                    .pending
-                    .take()
-                    .filter(|&id| self.groups[id].touches(node.start_position().row));
-                if let Some((wrapper, id)) = parent.wrapper {
-                    if wrapper == Wrapper::GoDecl && kind == "(" {
-                        // A comment above a grouped declaration does not touch its members.
-                        parent.wrapper = None;
-                    } else if wrapper.accepts(kind) {
-                        attached = Some(id);
+                    .or(inherited);
+                if transparent(kind, lang) {
+                    if let Some(id) = touching {
+                        self.groups[id].continue_through(node);
                     }
+                    parent.pending = touching;
+                } else {
+                    attached = touching;
+                    if let Some((wrapper, id)) = parent.wrapper {
+                        if wrapper == Wrapper::GoDecl && kind == "(" {
+                            // A comment above a grouped declaration does not touch its members.
+                            parent.wrapper = None;
+                        } else if wrapper.accepts(kind) {
+                            attached = Some(id);
+                        }
+                    }
+                    frame.first_child = attached.map(|id| (node.start_byte(), id));
+                    frame.wrapper = Wrapper::of(kind, lang).zip(attached);
                 }
-                frame.wrapper = Wrapper::of(kind, lang).zip(attached);
             }
         }
         self.frames.push(frame);
@@ -186,7 +193,7 @@ impl Comments {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wrapper {
-    Export,
+    Declaration,
     Binding,
     GoDecl,
 }
@@ -194,7 +201,8 @@ enum Wrapper {
 impl Wrapper {
     fn of(kind: &str, lang: Language) -> Option<Self> {
         match (lang, kind) {
-            (Language::TypeScript | Language::JavaScript, "export_statement") => Some(Self::Export),
+            (Language::TypeScript | Language::JavaScript, "export_statement")
+            | (Language::TypeScript, "ambient_declaration") => Some(Self::Declaration),
             (
                 Language::TypeScript | Language::JavaScript,
                 "lexical_declaration" | "variable_declaration",
@@ -208,9 +216,10 @@ impl Wrapper {
 
     fn accepts(self, kind: &str) -> bool {
         match self {
-            Self::Export => matches!(
+            Self::Declaration => matches!(
                 kind,
-                "lexical_declaration"
+                "ambient_declaration"
+                    | "lexical_declaration"
                     | "variable_declaration"
                     | "function_declaration"
                     | "function_signature"
@@ -254,16 +263,23 @@ struct Group {
     spans: Vec<Range<usize>>,
     rows: usize,
     last_row: usize,
+    after_transparent: bool,
     cached: Option<u16>,
 }
 
 impl Group {
     fn touches(&self, next: usize) -> bool {
-        self.last_row + 1 == next
+        self.last_row + 1 == next || (self.after_transparent && next == self.last_row)
+    }
+
+    fn continue_through(&mut self, node: Node<'_>) {
+        self.last_row = last_row(node);
+        self.after_transparent = true;
     }
 
     fn append(&mut self, node: Node<'_>, source: &str) {
         self.last_row = last_row(node);
+        self.after_transparent = false;
         if self.rows < MAX_COMMENT_LINES {
             self.rows += self.last_row - node.start_position().row + 1;
             let mut range = node.byte_range();
