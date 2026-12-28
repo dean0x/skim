@@ -77,15 +77,34 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         ProjectHookScope::for_current_folder(agent)?;
     }
     let env = &det_env;
-    let agents = flags
-        .agent
-        .map_or_else(|| detect_installed_agents(&det_env), |agent| vec![agent]);
+    // A folder in the home does not show what a project holds. So an uninstall of
+    // a project looks at each agent, and takes those with work or a note there.
+    let every_agent = flags.project && flags.agent.is_none();
+    let looked_at = match flags.agent {
+        Some(agent) => vec![agent],
+        None if every_agent => AgentKind::all_supported().to_vec(),
+        None => detect_installed_agents(&det_env),
+    };
     // The later steps print these notes too, but an empty plan ends here.
     let mut notes = Vec::new();
-    let mut plan: Vec<_> = agents
-        .iter()
-        .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, env, &mut notes))
-        .collect();
+    let mut plan = Vec::new();
+    let mut found = Vec::new();
+    for &agent in &looked_at {
+        let known_notes = notes.len();
+        let part = plan_agent_removal(flags, agent, &det_env, env, &mut notes);
+        if part.is_some() || notes.len() > known_notes {
+            found.push(agent);
+        }
+        plan.extend(part);
+    }
+    // An agent with no part of its own must not say "Nothing to uninstall" when
+    // another one has a part, for example when two agents share AGENTS.md.
+    let has_project_work = every_agent && !plan.is_empty();
+    let agents = match (every_agent, found.is_empty()) {
+        (false, _) => looked_at,
+        (true, false) => found,
+        (true, true) => detect_installed_agents(&det_env),
+    };
     // The wrappers serve each agent. A named agent without skim takes none away.
     // An agent that gets no hook can have only the wrappers.
     let takes_wrappers = flags
@@ -149,9 +168,10 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
             }
             Ok(ExitCode::SUCCESS)
         }
-        &[agent] => uninstall_agent(flags, agent, &det_env, env, other_work),
+        &[agent] => uninstall_agent(flags, agent, &det_env, env, other_work || has_project_work),
         _ => {
             let mut code = ExitCode::SUCCESS;
+            other_work |= has_project_work;
             for agent in agents {
                 match uninstall_agent(flags, agent, &det_env, env, other_work) {
                     Ok(result) if result == ExitCode::SUCCESS => {}
@@ -238,8 +258,7 @@ fn plan_agent_removal(
     if let Ok(scope) = GuidanceScope::for_flag(!flags.project) {
         match guidance_target(agent, &scope, env) {
             Ok(Some(target))
-                if holds_block(&target)
-                    && is_kept_global_file(flags, agent, &target, det_env, env) =>
+                if holds_block(&target) && is_kept_global_file(flags, &target, env) =>
             {
                 notes.push(kept_global_note(&target));
             }
@@ -360,18 +379,10 @@ fn global_hook_note(agent: AgentKind, det_env: &DetectionEnv) -> Option<String> 
     })
 }
 
-/// Whether a project uninstall must keep `target`: the project setup is the
-/// global one, and the file of the project is a link to a global file.
-fn is_kept_global_file(
-    flags: &InitFlags,
-    agent: AgentKind,
-    target: &GuidanceTarget,
-    det_env: &DetectionEnv,
-    env: &DetectionEnv,
-) -> bool {
-    flags.project
-        && det_env.project_is_global(agent)
-        && !agents_reading_file(&target.path, &GuidanceScope::Global, env).is_empty()
+/// Whether a project uninstall must keep `target`, because it is a global file.
+/// The project file of one agent can be a link to the global file of another one.
+fn is_kept_global_file(flags: &InitFlags, target: &GuidanceTarget, env: &DetectionEnv) -> bool {
+    flags.project && !agents_reading_file(&target.path, &GuidanceScope::Global, env).is_empty()
 }
 
 fn kept_global_note(target: &GuidanceTarget) -> String {
@@ -736,7 +747,7 @@ fn uninstall_guidance_without_hook(
         return Ok(std::process::ExitCode::SUCCESS);
     }
     if let Some(target) = &target
-        && is_kept_global_file(flags, agent, target, det_env, env)
+        && is_kept_global_file(flags, target, env)
     {
         println!("{}", kept_global_note(target));
         return Ok(std::process::ExitCode::SUCCESS);

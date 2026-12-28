@@ -658,7 +658,7 @@ fn print_hook_section(
         if agent == AgentKind::CodexCli && env.is_installed(agent).unwrap_or(false) {
             let guide = if !crate::cmd::init::has_global_guide(agent, &env) {
                 "no guide in AGENTS.md; run `skim init --agent codex`"
-            } else if crate::cmd::init::codex_override_note(&env).is_some() {
+            } else if crate::cmd::init::codex_override_note(false, &env).is_some() {
                 "Codex does not read the guide, because AGENTS.override.md is not empty"
             } else {
                 "works through the guide in AGENTS.md; no hook"
@@ -812,7 +812,7 @@ fn print_guidance_section() {
             crate::cmd::display_path(&path)
         );
     }
-    if let Some(note) = crate::cmd::init::codex_override_note(&env) {
+    if let Some(note) = crate::cmd::init::codex_override_note(false, &env) {
         println!("{note}");
     }
     for line in guidance_lines(&facts, env!("CARGO_PKG_VERSION"), root.is_some()) {
