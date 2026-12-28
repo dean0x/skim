@@ -245,3 +245,127 @@ fn a_flaky_count_of_a_passed_nextest_run_stays() {
     assert!(both(&run).contains("(1 flaky)"), "{}", both(&run));
     assert_raw(&run, "", &report);
 }
+
+// ============================================================================
+// vitest, jest, npm test
+// ============================================================================
+
+/// The text of a vitest run, with `extra` above its totals.
+fn vitest_text(extra: &str) -> String {
+    let files: String = (1..=8)
+        .map(|n| format!(" ✓ src/case_{n}.test.ts (3 tests) 5ms\n"))
+        .collect();
+    format!(
+        "\n RUN  v4.1.12 /w/demo\n\n{files}{extra}\n Test Files  8 passed (8)\n      \
+         Tests  23 passed | 1 skipped (24)\n   Start at  08:48:44\n   Duration  104ms \
+         (transform 11ms, setup 0ms, tests 2ms)\n\n"
+    )
+}
+
+/// The text of a jest run, which jest writes to stderr, with `extra` above its totals.
+fn jest_text(extra: &str) -> String {
+    let files: String = (1..=8)
+        .map(|n| format!("PASS src/case_{n}.test.js\n"))
+        .collect();
+    format!(
+        "{files}{extra}\nTest Suites: 8 passed, 8 total\nTests:       24 passed, 24 total\n\
+         Snapshots:   0 total\nTime:        1.234 s, estimated 2 s\nRan all test suites.\n"
+    )
+}
+
+#[test]
+fn a_passed_vitest_run_is_one_line() {
+    let run = skim_with_stub("vitest", &vitest_text(""), "", &["vitest", "run"]);
+
+    assert_view(&run, "pass: 23 fail: 0 skip: 1\n");
+}
+
+#[test]
+fn a_skipped_vitest_line_stays_in_the_view() {
+    let text = vitest_text(&format!(" ↓ src/net.test.ts > {CAUSE}\n"));
+
+    let run = skim_with_stub("vitest", &text, "", &["vitest", "run"]);
+
+    assert_view(
+        &run,
+        &format!("pass: 23 fail: 0 skip: 1\n SKIP: src/net.test.ts > {CAUSE}\n"),
+    );
+}
+
+#[test]
+fn a_printed_text_of_a_passed_vitest_run_stays() {
+    let text = vitest_text(&format!("stdout | src/a.test.ts > adds\n{CAUSE}\n\n"));
+
+    let run = skim_with_stub("vitest", &text, "", &["vitest", "run"]);
+
+    assert_raw(&run, &text, "");
+}
+
+#[test]
+fn a_passed_jest_run_is_one_line() {
+    let run = skim_with_stub("jest", "", &jest_text(""), &["jest"]);
+
+    assert_view(&run, "pass: 24 fail: 0 skip: 0\n");
+}
+
+#[test]
+fn the_describe_lines_of_a_verbose_jest_run_are_known() {
+    let tests: String = (1..=8)
+        .map(|n| format!("      ✓ case {n} (2 ms)\n"))
+        .collect();
+    let verbose = format!("  math\n    with numbers\n{tests}");
+
+    let run = skim_with_stub("jest", "", &jest_text(&verbose), &["jest"]);
+
+    assert_view(&run, "pass: 24 fail: 0 skip: 0\n");
+}
+
+#[test]
+fn a_console_log_of_a_passed_jest_run_stays() {
+    let log = format!("  console.log\n    {CAUSE}\n\n      at Object.log (src/a.test.js:3:11)\n");
+    let text = jest_text(&log);
+
+    let run = skim_with_stub("jest", "", &text, &["jest"]);
+
+    assert_raw(&run, "", &text);
+}
+
+/// A folder with a `package.json` whose test script is `script`, and a stub `npm`.
+fn npm_test(script: &str, stdout: &str, stderr: &str) -> Output {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(
+        dir.path().join("package.json"),
+        serde_json::json!({ "scripts": { "test": script } }).to_string(),
+    )
+    .expect("package.json");
+    common::make_stub(dir.path(), "npm", stdout, stderr, 0);
+    common::skim_sandboxed_std(dir.path(), &common::skim_bin())
+        .args(["npm", "test"])
+        .current_dir(dir.path())
+        .env("PATH", common::stub_path(dir.path()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("skim must start")
+}
+
+const NPM_HEADER: &str = "\n> demo@1.0.0 test\n> vitest run\n\n";
+
+#[test]
+fn a_passed_npm_test_is_one_line() {
+    let stdout = format!("{NPM_HEADER}{}", vitest_text(""));
+    let run = npm_test("vitest run", &stdout, "");
+    assert_view(&run, "pass: 23 fail: 0 skip: 1\n");
+
+    // jest writes its report to stderr. The view holds it.
+    let run = npm_test("jest", NPM_HEADER, &jest_text(""));
+    assert_view(&run, "pass: 24 fail: 0 skip: 0\n");
+}
+
+#[test]
+fn the_text_of_a_second_command_of_a_passed_npm_script_stays() {
+    let stdout = format!("{NPM_HEADER}{}{CAUSE}\n", vitest_text(""));
+
+    let run = npm_test("vitest run && node report.js", &stdout, "");
+
+    assert_raw(&run, &stdout, "");
+}

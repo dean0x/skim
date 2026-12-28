@@ -64,6 +64,10 @@ static RE_DOTNET_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
+/// A compiler warning. A run that passed has no failure context that shows it.
+static RE_DOTNET_WARNING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r": warning [A-Z]+\d*: ").expect("valid regex"));
+
 /// The start of a project: `Test run for /a/P1.dll (.NETCoreApp,Version=v8.0)`.
 static RE_DOTNET_PROJECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Test run for (.+) \(").expect("valid regex"));
@@ -105,7 +109,6 @@ pub(crate) fn run(
         install_hint: "Install .NET SDK from https://dotnet.microsoft.com/download",
         node_fallback: false,
         env_overrides: &[("DOTNET_CLI_UI_LANGUAGE", "en-US")],
-        report_to_file: None,
     };
 
     run_test_runner(
@@ -274,7 +277,9 @@ fn parse(raw: &str, trx: &[String]) -> ParseResult<TestResult> {
             // `TreatNoTestsAsError` fails a run for a project without a test.
             let complete = without_test == 0
                 && has_each_failure(&files.summary, &files.entries)
-                && text_adds_no_cause(&cleaned);
+                && text_adds_no_cause(&cleaned)
+                && (files.summary.fail > 0
+                    || files.summary.skip == 0 && !RE_DOTNET_WARNING.is_match(&cleaned));
             ParseResult::Full(files.complete_if(complete))
         }
         (Some(files), None) if trx.len() >= projects => ParseResult::Full(files),

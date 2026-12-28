@@ -29,7 +29,7 @@ use crate::runner::CommandOutput;
 
 use super::shared::{
     TestKind, context_shows_the_rest, failure_context_body, has_each_failure, piped_text_failed,
-    scrape_failures,
+    scrape_failures, skip_lines,
 };
 
 // Static regex patterns compiled once via LazyLock (avoids per-call compilation).
@@ -161,7 +161,12 @@ pub(crate) fn run(
                 .then(|| passed_view(output, source, args, is_nextest))
                 .flatten();
             let shown = match passed {
-                Some(view) => ParseResult::Full(view),
+                // nextest has no other form than text. For libtest, text is tier 2.
+                Some(view) if is_nextest => ParseResult::Full(view),
+                Some(view) => {
+                    let note = "cargo test: no libtest JSON events found, using regex";
+                    ParseResult::Degraded(view, vec![note.to_string()])
+                }
                 None => {
                     // The text of the tool keeps each stream on its own side.
                     let parsed = match parsed {
@@ -265,8 +270,8 @@ fn passed_view(
 /// The count line of a libtest binary that passed.
 static RE_LIBTEST_OK_RESULT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; \d+ measured; ",
-        r"(\d+) filtered out; finished in [\d.]+s$",
+        r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; \d+ measured",
+        r"(?:; (\d+) filtered out)?(?:; finished in [\d.]+s)?$",
     ))
     .expect("valid regex")
 });
@@ -294,10 +299,10 @@ fn passed_libtest(text: &str, piped: bool, quiet: bool) -> Option<TestResult> {
     let mut entries = Vec::new();
     for line in text.lines().map(str::trim_end) {
         if let Some(counts) = RE_LIBTEST_OK_RESULT.captures(line) {
-            let count = |at: usize| counts[at].parse::<usize>().ok();
+            let count = |at: usize| counts.get(at)?.as_str().parse::<usize>().ok();
             pass += count(1)?;
             skip += count(2)?;
-            filtered += count(3)?;
+            filtered += count(3).unwrap_or(0);
             binaries += 1;
         } else if let Some(ignored) = RE_LIBTEST_IGNORED.captures(line) {
             entries.push(TestEntry {
@@ -327,18 +332,6 @@ fn passed_libtest(text: &str, piped: bool, quiet: bool) -> Option<TestResult> {
         lines.push(format!(" filtered out: {filtered}"));
     }
     Some(TestResult::new(summary, entries).with_lines(&lines.join("\n")))
-}
-
-/// One line for each test that did not run.
-fn skip_lines(entries: &[TestEntry]) -> Vec<String> {
-    entries
-        .iter()
-        .filter(|entry| entry.outcome == TestOutcome::Skip)
-        .map(|entry| match &entry.detail {
-            Some(reason) => format!(" SKIP: {}, {reason}", entry.name),
-            None => format!(" SKIP: {}", entry.name),
-        })
-        .collect()
 }
 
 /// The last line of a nextest run that passed. A slow, flaky or leaky test adds a

@@ -14,16 +14,15 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::cmd::user_has_flag;
+use crate::cmd::execution::is_npm_header;
 use crate::output::ParseResult;
 use crate::output::canonical::{ReportsFailure, TestEntry, TestOutcome, TestResult, TestSummary};
 
-use super::report_file::ReportToFile;
 use super::shared::{
     ArgPreparation, JsonReports, TestKind, TestRunnerConfig, context_shows_the_rest,
     has_each_failure, json_reports, result_of_reports, run_test_runner, scrape_failures,
+    skip_lines,
 };
-use super::vitest_reporter::text_reporter;
 
 // ============================================================================
 // Public entry point
@@ -45,18 +44,6 @@ pub(crate) fn run(
         install_hint: &format!("Install {program} locally (npm install -D {program}) or globally"),
         node_fallback: true,
         env_overrides: &[],
-        report_to_file: (program == "vitest" && !chooses_a_report(args)).then_some(ReportToFile {
-            // Not `--outputFile.json`: an `outputFile` of the config that is one path
-            // wins over that form, and the report then replaces, for example, `junit.xml`.
-            flags: |args, path| {
-                vec![
-                    format!("--reporter={}", text_reporter(args)),
-                    "--reporter=json".to_string(),
-                    format!("--outputFile={path}"),
-                ]
-            },
-            parse: parse_report_file,
-        }),
     };
 
     run_test_runner(
@@ -64,32 +51,13 @@ pub(crate) fn run(
         args,
         show_stats,
         rec,
+        // The typed command: skim adds no reporter and no flag.
         ArgPreparation {
-            // Passthrough: no subcommand to prepend, no flags to inject.
             passthrough: |a: &[String]| a.to_vec(),
-            // Normal: jest prints its JSON report. The flags of vitest are above.
-            normal: |a: &[String]| {
-                let mut final_args = a.to_vec();
-                if program == "jest" && !user_has_flag(a, &["--json"]) {
-                    final_args.push("--json".to_string());
-                }
-                final_args
-            },
+            normal: |a: &[String]| a.to_vec(),
         },
-        parse_with_context,
+        parse_run,
     )
-}
-
-/// Whether the user chose a reporter or an output file of vitest. `--outputFile`
-/// also has a form for one reporter: `--outputFile.json=x`.
-fn chooses_a_report(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        let name = arg.split(['=', '.']).next().unwrap_or(arg);
-        matches!(
-            name,
-            "--reporter" | "--reporters" | "--outputFile" | "--output-file"
-        )
-    })
 }
 
 // ============================================================================
@@ -106,14 +74,139 @@ static RE_NO_CAUSE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 
-/// [`parse`] for a run that shows the failure context below the summary.
-fn parse_with_context(raw: &str) -> ParseResult<TestResult> {
+/// [`parse`] for the test runners: a run that passed is proven line by line, and a
+/// failed run by the failure context that shows below its summary.
+pub(crate) fn parse_run(raw: &str) -> ParseResult<TestResult> {
+    if let Some(result) = passed_text(raw) {
+        let note = "vitest: JSON parse failed, using regex";
+        return ParseResult::Degraded(result, vec![note.to_string()]);
+    }
     parse(raw).map(|result| {
         let proof = result.is_complete()
-            || has_each_failure(&result.summary, &result.entries)
+            || result.reports_failure()
+                && has_each_failure(&result.summary, &result.entries)
                 && context_shows_the_rest(raw, |line| RE_NO_CAUSE.is_match(line));
         result.complete_if(proof)
     })
+}
+
+// ============================================================================
+// Runs that passed
+// ============================================================================
+
+/// The count line of the tests of a vitest run that passed.
+static RE_VITEST_COUNTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*Tests  ((?:\d+ (?:passed|skipped|todo))(?: \| \d+ (?:skipped|todo))*)(?: \(\d+\)|(?: \| 0 failed)? \| \d+ total)$",
+    )
+    .expect("valid regex")
+});
+
+/// The count line of the tests of a jest run that passed.
+static RE_JEST_COUNTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^Tests:\s+((?:\d+ (?:skipped|todo|passed), )*)\d+ total$").expect("valid regex")
+});
+
+/// The other lines of a vitest or jest run that passed: the header, a passed test or
+/// file, and the totals.
+static RE_PASSED_PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\s*RUN\s+v\d\S*(?: .*)?|",
+        r"\s*[✓√] .+|",
+        r"\s*PASS\s+\S.*|",
+        r"\s*Test Files\s+\d+ (?:passed|skipped)(?: \| \d+ skipped)? \(\d+\)|",
+        r"\s*Start at\s+\d\d:\d\d:\d\d|",
+        r"\s*Duration\s+[\d.]+m?s(?: \(.*\))?|",
+        r"\s*Type Errors\s+no errors|",
+        r"Test Suites:\s+(?:\d+ skipped, )?\d+ passed, (?:\d+ of )?\d+ total|",
+        r"Snapshots:\s+(?:\d+ passed, )?\d+ total|",
+        r"Time:\s+[\d.]+ ?m?s(?:, estimated [\d.]+ ?m?s)?|",
+        r"Ran all test suites(?: (?:matching|related to) .*)?\.)$",
+    ))
+    .expect("valid regex")
+});
+
+/// A test that did not run, in the text of vitest or jest.
+static RE_NOT_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*[↓□○✎] (.+)$").expect("valid regex"));
+
+/// The view of a text report of vitest or jest, only if each of its lines has the form
+/// of a run that passed. A printed text, an obsolete snapshot, a coverage table and a
+/// warning have other forms, so such a run stays as it is.
+///
+/// A verbose run of jest has a line for each `describe` above its tests. Such a line
+/// counts only if a deeper test line follows it.
+pub(crate) fn passed_text(raw: &str) -> Option<TestResult> {
+    let cleaned = crate::output::strip_ansi_cow(raw);
+    let (mut pass, mut skip, mut runs) = (0, 0, 0);
+    let mut not_run = Vec::new();
+    // The indent of the last `describe` line that still waits for its test.
+    let mut heading: Option<usize> = None;
+    let lines = without_npm_header(&cleaned).lines().map(str::trim_end);
+    for line in lines.filter(|line| !line.is_empty()) {
+        let indent = line.len() - line.trim_start().len();
+        let counts = RE_VITEST_COUNTS
+            .captures(line)
+            .or_else(|| RE_JEST_COUNTS.captures(line));
+        let test_line = if let Some(counts) = counts {
+            for count in counts[1].split([',', '|']) {
+                let mut words = count.split_whitespace();
+                let (Some(number), Some(word)) = (words.next(), words.next()) else {
+                    continue;
+                };
+                let number: usize = number.parse().ok()?;
+                match word {
+                    "passed" => pass += number,
+                    _ => skip += number,
+                }
+            }
+            runs += 1;
+            false
+        } else if let Some(entry) = RE_NOT_RUN.captures(line) {
+            not_run.push(TestEntry {
+                name: entry[1].to_string(),
+                outcome: TestOutcome::Skip,
+                detail: None,
+            });
+            true
+        } else if RE_PASSED_PROGRESS.is_match(line) {
+            line.trim_start().starts_with(['✓', '√'])
+        } else if indent > heading.unwrap_or(0) && !line.trim_start().starts_with("console.") {
+            heading = Some(indent);
+            continue;
+        } else {
+            return None;
+        };
+        if let Some(above) = heading.take()
+            && !(test_line && indent > above)
+        {
+            return None;
+        }
+    }
+    if runs == 0 || heading.is_some() {
+        return None;
+    }
+    let summary = TestSummary {
+        pass,
+        fail: 0,
+        skip,
+        duration_ms: None,
+    };
+    let lines = skip_lines(&not_run).join("\n");
+    Some(
+        TestResult::new(summary, not_run)
+            .with_lines(&lines)
+            .complete_if(true),
+    )
+}
+
+/// `text` without the lines that npm prints before a script starts.
+pub(crate) fn without_npm_header(text: &str) -> &str {
+    let mut lines = text.trim_start().splitn(3, '\n');
+    match (lines.next(), lines.next(), lines.next()) {
+        (Some(script), Some(command), Some(rest)) if is_npm_header(script, command) => rest,
+        _ => text,
+    }
 }
 
 /// Whether the piped text of a vitest or jest run shows a failure.
@@ -193,15 +286,6 @@ where
 {
     let value: Option<T> = serde::Deserialize::deserialize(field)?;
     Ok(value.unwrap_or_default())
-}
-
-/// The result of the report that vitest wrote to a file.
-///
-/// Never complete. The report has no difference of a `toEqual`, no error of a
-/// `beforeAll` in a `describe`, no error outside a test and no coverage limit. Only
-/// the text of vitest has them.
-fn parse_report_file(text: &str) -> Option<TestResult> {
-    try_parse_json(text).map(|result| result.complete_if(false))
 }
 
 /// Add up the JSON reports of the run: a workspace prints one for each package.
@@ -644,18 +728,5 @@ Duration: 1.5s";
             "expected Passthrough, got {}",
             result.tier_name()
         );
-    }
-
-    // ========================================================================
-    // Flag injection tests
-    // ========================================================================
-
-    /// A coverage reporter does not choose the reporter of the tests.
-    #[test]
-    fn test_flag_injection_needed_without_a_reporter_of_the_tests() {
-        for args in [&["--run", "math"][..], &["--coverage.reporter=text"]] {
-            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-            assert!(!chooses_a_report(&args), "{args:?}");
-        }
     }
 }
