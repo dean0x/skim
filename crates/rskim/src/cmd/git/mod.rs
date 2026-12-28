@@ -31,7 +31,7 @@ use crate::cmd::execution as exec;
 use crate::cmd::{OutputFormat, user_has_flag};
 use crate::output::canonical::GitResult;
 use crate::output::fidelity::Completeness;
-use crate::runner::CommandRunner;
+use crate::runner::{CommandOutput, CommandRunner};
 
 // ============================================================================
 // Public entry point
@@ -184,7 +184,7 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
     // Record formats git documents as stable for scripts.  `user_has_flag`'s
     // `=` rule makes `--porcelain` cover `--porcelain=v1` and `=v2` too.
     "--porcelain",
-    // Long form of `-z`; `cmd/git/status.rs` already classes it with `-z`.
+    // Long form of `-z`.
     "--null",
     // Fixed-column and tab-framed summaries.  A renderer that reflows these
     // columns changes the field boundaries a caller splits on.
@@ -235,19 +235,15 @@ const MACHINE_CONTRACT_FLAGS: &[&str] = &[
 /// appear **anywhere inside** a single-dash cluster.
 ///
 /// Cluster-aware on purpose.  `git status -sz` is a real invocation (measured:
-/// raw 13 B) whose `-z` an exact-token match would miss, and
-/// `cmd/git/status.rs`'s `CONFLICTING_SHORT_OPTS` scan is already cluster-aware
-/// — so an exact-token gate here would be *weaker* than what already ships,
-/// i.e. a regression introduced by the fix rather than a pre-existing gap.
+/// raw 13 B) whose `-z` an exact-token match would miss.
 ///
 /// `z` is the only member.  The set's other single-dash flag, `-q`, is matched
 /// as an exact token in [`MACHINE_CONTRACT_FLAGS`] instead, because git users
 /// bundle `-z` (`git status -sz`) and do not bundle `-q`; listing `q` here as
 /// well would only widen the false-positive surface with no case to serve.
 ///
-/// `-s` (`--short`) is deliberately **absent** — short format is a human-facing
-/// rendering that `cmd/git/status.rs` translates faithfully, and adding it here
-/// would turn `skim git status -sb` into raw passthrough.
+/// `-s` (`--short`) is deliberately **absent**: it is a human-facing format, so
+/// each handler decides what to do with it.
 const CONTRACT_SHORT_OPTS: &[char] = &['z'];
 
 /// Whether `args` carry a flag that makes this invocation's output a machine
@@ -829,6 +825,78 @@ pub(super) fn run_passthrough(
     Ok(ExitCode::from(
         crate::cmd::execution::exit_code_from_status(exit_code),
     ))
+}
+
+/// Forward both streams of a git run that failed, and give git's exit code.
+///
+/// URL user-info comes out first: git can put an auth token in a remote URL in
+/// an error message (PF-024). The run is recorded, so the DB shows failed runs.
+pub(super) fn forward_failure(
+    output: CommandOutput,
+    label: String,
+    show_stats: bool,
+    rec: crate::analytics::RecordingContext<'_>,
+) -> anyhow::Result<ExitCode> {
+    let scrubbed_stderr = shared::scrub_lines(&output.stderr);
+    if !scrubbed_stderr.is_empty()
+        && exec::write_line_to_stderr(&scrubbed_stderr)? == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(exec::pipe_closed_exit());
+    }
+    let scrubbed_stdout = shared::scrub_lines(&output.stdout);
+    if !scrubbed_stdout.is_empty()
+        && exec::write_line_to_stdout(&scrubbed_stdout)? == exec::StdoutStatus::PipeClosed
+    {
+        return Ok(exec::pipe_closed_exit());
+    }
+    finalize_git_output_passthrough(
+        scrubbed_stdout,
+        label,
+        show_stats,
+        rec.with_tier("passthrough"),
+        output.duration,
+    );
+    Ok(ExitCode::from(exec::exit_code_from_status(output.exit_code)))
+}
+
+/// Write the stderr of a git run that passed, next to the view of its stdout.
+///
+/// The bytes are git's own; only URL user-info comes out.
+pub(super) fn forward_stderr(stderr: &str) -> anyhow::Result<exec::StdoutStatus> {
+    if stderr.is_empty() {
+        return Ok(exec::StdoutStatus::Written);
+    }
+    let scrubbed = scrubbed_if_changed(stderr);
+    exec::write_to_stderr(scrubbed.as_deref().unwrap_or(stderr))
+}
+
+/// A result that holds each line of `text`, for a `--json` envelope of a run
+/// that has no short view.
+pub(super) fn every_line(operation: &str, text: &str) -> GitResult {
+    let clean = crate::output::strip_ansi(text);
+    let lines: Vec<String> = clean
+        .lines()
+        .map(|line| shared::scrub_credential_url(line).into_owned())
+        .collect();
+    let summary = format!("{} lines, as git printed them", lines.len());
+    GitResult::new(operation.to_string(), summary, lines).with_tier("full")
+}
+
+/// Write the `--json` envelope of `result`, and return its text.
+pub(super) fn emit_git_json(
+    result: &GitResult,
+    completeness: Completeness,
+) -> anyhow::Result<(String, exec::StdoutStatus)> {
+    let json = serde_json::to_string_pretty(result)
+        .map_err(|e| anyhow::anyhow!("failed to serialize result: {e}"))?;
+    let status = exec::emit_json_envelope(
+        &json,
+        completeness,
+        "git",
+        None,
+        exec::LineTermination::Newline,
+    )?;
+    Ok((json, status))
 }
 
 /// Options for [`run_parsed_command`] that bundle infrequently-varied flags.
@@ -1485,10 +1553,7 @@ mod tests {
 
     /// `-z` is matched inside a bundled short cluster, not only as a lone token.
     ///
-    /// `git status -sz` is a real invocation.  `status.rs`'s own
-    /// `CONFLICTING_SHORT_OPTS` scan is already cluster-aware, so an
-    /// exact-token gate here would be *weaker* than the shipped behaviour — a
-    /// regression introduced by this fix rather than a pre-existing gap.
+    /// `git status -sz` is a real invocation that an exact-token gate misses.
     #[test]
     fn contract_shorts_are_matched_inside_a_cluster() {
         for cluster in ["-z", "-sz", "-zs", "-uz", "-bz"] {
@@ -1501,10 +1566,9 @@ mod tests {
 
     /// `-s` / `--short` / `--long` are NOT contracts and must not be gated.
     ///
-    /// Short format is a human-facing rendering that `status.rs` translates
-    /// faithfully; gating it would turn `skim git status -sb` — which has its
-    /// own pinned test — into raw passthrough.  `--oneline` is excluded for the
-    /// same reason: `log.rs` answers it by injecting an equivalent `--format`.
+    /// Short format is a human-facing format, so the status handler decides.
+    /// `--oneline` is excluded too: `log.rs` answers it by injecting an
+    /// equivalent `--format`.
     #[test]
     fn non_contract_flags_are_not_gated() {
         for args in [
