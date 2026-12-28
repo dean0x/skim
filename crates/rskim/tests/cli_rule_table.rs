@@ -200,7 +200,7 @@ impl Rig {
 /// Output flags may change the representation, not the requested operation.
 fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
     match command {
-        ["aws", ..] | ["mypy", ..] => &[&["--output", "json"]],
+        ["mypy", ..] => &[&["--output", "json"]],
         ["biome", ..] => &[&["--reporter=json"]],
         ["cargo", "build" | "check" | "clippy", ..] => &[&["--message-format=json"]],
         ["cypress", ..] | ["swiftlint", ..] => &[&["--reporter", "json"]],

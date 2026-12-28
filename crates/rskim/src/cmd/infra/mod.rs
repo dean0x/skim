@@ -267,6 +267,35 @@ pub(crate) fn without_known_lines(
     })
 }
 
+/// The largest document that [`compact_json`] takes. It bounds the memory for the
+/// answer of a service.
+const MAX_COMPACT_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// `text` without the whitespace between its JSON tokens, if the whole text is one
+/// object or array. Each token stays byte for byte: no number, key order or
+/// repeated key changes. `None` for each other text.
+pub(crate) fn compact_json(text: &str) -> Option<String> {
+    let document = text.trim_matches([' ', '\t', '\r', '\n']);
+    if !document.starts_with(['{', '[']) || document.len() > MAX_COMPACT_JSON_BYTES {
+        return None;
+    }
+    serde_json::from_str::<serde::de::IgnoredAny>(document).ok()?;
+    let mut compact = String::with_capacity(document.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in document.chars() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if matches!(c, ' ' | '\t' | '\r' | '\n') {
+            continue;
+        } else {
+            in_string = c == '"';
+        }
+        compact.push(c);
+    }
+    Some(compact)
+}
+
 /// Inject `--format json` into args unless a format flag is already present.
 ///
 /// Shared by parsers that support `--format json` (docker ps, docker images).

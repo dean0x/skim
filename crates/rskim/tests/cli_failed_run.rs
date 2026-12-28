@@ -1405,7 +1405,9 @@ fn a_terraform_plan_with_changes_keeps_its_text_and_code() {
         .env("PATH", common::stub_path(dir.path()));
     let output = common::run_bounded(cmd);
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), plan);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let after_legend = &plan[plan.find("Terraform will perform").unwrap()..];
+    assert!(stdout.ends_with(after_legend), "{stdout}");
 }
 
 /// One run of skim over a fake tool: (exit code, stdout, stderr).

@@ -300,6 +300,7 @@ Uses `runner.run_stdout_degrade_through()` with a 64 MiB (`MAX_OUTPUT_BYTES`) ce
 
 These handlers build a view as text (`ParseResult<String>`), so each line that stays is byte for byte. They do not add a flag to the typed command.
 - **`terraform plan` / `apply`** (`cmd/infra/terraform.rs`): the view leaves out whole progress lines (`Refreshing state...`, `Reading...`, `Still ... elapsed]`) and the legend of the action symbols, behind a line that counts them. From `Outputs:` or `Changes to Outputs:` on, no line goes: an output value can have lines that are not indented. Each other line stays, `-json` output too. Never add `-json`: it skips the approval prompt.
+- **`aws`** (`cmd/infra/aws.rs`): skim adds no flag. The view is the same JSON without the whitespace between its tokens (`compact_json` in `cmd/infra/mod.rs`), so no key or `NextToken` goes and no number changes. Raw for `aws s3` (it can print the bytes of an object), for a typed `--output` other than `json`, and for each text that is not one object or array.
 
 
 ## Error Handling

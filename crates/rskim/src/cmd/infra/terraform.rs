@@ -150,19 +150,14 @@ mod tests {
 
     #[test]
     fn a_text_with_no_known_line_is_raw() {
-        for fixture in [
-            "terraform_plan_text.txt",
-            "terraform_plan_no_changes.txt",
-        ] {
-            let text = load_fixture("infra", fixture);
+        let text = load_fixture("infra", "terraform_plan_no_changes.txt");
 
-            let result = parse_impl(&make_output(&text));
+        let result = parse_impl(&make_output(&text));
 
-            assert!(
-                matches!(&result, ParseResult::Passthrough(raw) if *raw == text),
-                "{fixture}: {result:?}"
-            );
-        }
+        assert!(
+            matches!(&result, ParseResult::Passthrough(raw) if *raw == text),
+            "{result:?}"
+        );
     }
 
     #[test]
