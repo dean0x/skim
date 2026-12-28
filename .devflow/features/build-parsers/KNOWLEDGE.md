@@ -268,16 +268,25 @@ The helpers live in `crate::cmd` (not inside `cmd/build/`):
 
 Gradle and Maven do not inject flags — they have no native structured output mode, so their `run()` functions pass `&[]` as `env_vars` and perform no flag mutation.
 
+## Proofs of a Passed Run
+
+A passed run has a short view only if its parser matched each line that the view leaves out against a known form. A search for words such as `error` is no proof. A line that no form matches gives the text of the tool.
+
+A proof of a build parser covers both streams: the build runner shows no stderr next to the view of a passed run.
+
+| Tool | A short view needs | Stays in the view | Raw |
+|---|---|---|---|
+| `cargo build`, `check`, `clippy` (`is_quiet_success`) | JSON events `compiler-artifact`, `build-script-executed`, `build-finished` with success, and on stderr only cargo steps (`only_cargo_steps`) | counts | any compiler message, also a warning; `-v`; a typed `--message-format` |
+| `cargo test` (`passed_libtest`) | stdout lines of libtest | each ignored test with its reason; the count of filtered tests | a printed line; `--nocapture`, `--show-output`; dots without `--quiet` |
+| `cargo nextest run` (`passed_nextest`) | the header, `PASS` lines and a `Summary` of passed and skipped tests only, all on stderr | counts | `SLOW`, flaky, leaky, a printed line; `--no-capture` |
+
+`cargo test` proves stderr apart (`CargoView::knows_stderr`): a stderr line that is no cargo step shows next to the view. Piped text holds both streams, so cargo steps are known lines there.
+
 ## `cargo check` and `cargo fmt` Handlers
 
 `cargo check` (`run_check`) uses the exact same `run_with_json_format("check", ...)` path as `cargo build` — it injects `--message-format=json` and runs the same three-tier NDJSON parser. The JSON schema for `cargo check` is identical to `cargo build` (both go through the rustc compiler message pipeline).
 
-`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves the write form as typed. Its parser is different from the build parser:
-
-- **No flag injection**: `cargo fmt` has no structured output mode. `run_fmt` directly calls `run_parsed_command("cargo", &full_args, &[("CARGO_TERM_COLOR", "never")], ..., parse_fmt)` — no `--message-format` injection occurs.
-- **Two-tier parser** (`parse_fmt`): If combined stdout+stderr (trimmed) is empty, returns `ParseResult::Full(BuildResult::new(success, ...))` where `success = output.exit_code == Some(0)`. If combined output is non-empty, returns `ParseResult::Passthrough(trimmed)` — no `Degraded` tier exists for fmt.
-- **Signal-killed treated as failure**: `output.exit_code == Some(0)` strictly — `None` (signal kill) and non-zero both produce `success = false`.
-- **Module placement**: `run_fmt` lives in `cmd/build/cargo.rs` despite `cargo fmt` being categorized as a LINT operation by the rewrite engine. This is intentional: `cargo fmt` shares the `cargo` executable, `run_parsed_command`, and all cargo plumbing. The rewrite engine's categorization and the handler's module location are deliberately decoupled.
+`cargo fmt` (`run_fmt`) runs on explicit use or through a wrapper link. The hook leaves it as typed. No flag is added, and `parse_fmt` gives both streams as `Passthrough`: a clean run prints nothing, so there is no view to serve. The handler lives in `cmd/build/cargo.rs` because it shares the cargo start and the recording.
 
 Both `run_check` and `run_fmt` are dispatched through `build/mod.rs`: `"check" => cargo::run_check(...)`, `"fmt" => cargo::run_fmt(...)`. The dispatcher in `cmd/dispatch.rs` also routes `"check"` and `"fmt"` via `build::run(&prepend_without(...), analytics)`.
 
