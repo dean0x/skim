@@ -21,7 +21,7 @@ referencedFiles:
   - crates/rskim/src/cmd/search/hooks.rs
   - crates/rskim/src/cmd/search/legacy_cache.rs
 created: 2026-06-21
-updated: 2026-12-25
+updated: 2026-12-28
 version: 15
 ---
 
@@ -40,7 +40,7 @@ version: 15
   Nothing is dropped without a count.
 - **KB-INV-5** Roles come from syntax. The `def` role uses the `rskim-core` declaration rule (`Declaration.name_bytes`,
   `DeclScan.truncated`). For code, `HolderIndex` agrees with `enclosing_declaration`. Markdown uses a separate section index, never `declarations`.
-  Word-view comment evidence changes the selected definition, not the hit roles or the name evidence for file rank.
+  Word-view comment evidence adds a pointer. It does not remove the best name line, and it does not change hit roles or file order.
   Search uses plain `parse` with no time bound. The parse budget counts files and bytes. A call is a hit in callee position.
   A function variable inside a block can be a definition in TypeScript, TSX and JavaScript, but never a holder.
   In the identifier view, a call can name the one definition in its file if the shape, import and block rules permit it.
@@ -69,7 +69,8 @@ version: 15
 - **KB-AP-1** Do not add a flag that starts a program or reads a file the query did not list. The closed flag set and the
   `Containment` open are the trust boundary.
 - **KB-AP-2** Do not decide a bound's behaviour in the output code, and do not infer the cause of a cut from sums. Phase A
-  of `scan` assigns the stored-line quota from the exact counts, in parse order. Phase B spends the context budget in
+  of `scan` assigns the stored-line quota from the exact counts, in parse order. If the word-view cap would cut lines, it first
+  reserves records for possible first-page files. Parse eligibility and file order do not change. Phase B spends the context budget in
   parse order, on the lines each file needs. Each cap that cuts lines is recorded where it cuts (`CapsHit` in
   `ScanOutput`; `context_hidden` for the context cap), so the result does not depend on thread scheduling and the output
   only reads the record.
@@ -278,18 +279,20 @@ Then apply the byte cap on whole lines to each view separately. In text, `escape
 bidi controls, and each line ends in LF. The byte cap counts these escaped lines and their LF ends, not the marker.
 If the first line alone exceeds the byte cap for a view, that view has no body lines.
 
-**Budgeted bodies.** `file_budget_definitions` keeps the sites with the best `WordDefinition::score` in each file:
-most distinct words in name or comment, then most in name. A bare identifier needs an equal whole name.
+**Budgeted bodies.** `file_budget_definitions` keeps the eligible name sites and comment candidates in each file, up to the site limit.
+A comment body needs two counted words in name and comment together. A bare identifier needs an equal whole name.
 Sort by start line, then longest range on that line, then name position. Apply `MAX_WORD_DEFS_PER_FILE` after the sort.
 `FileBodyStore` keeps only whole escaped bodies from the verified text. A body above the two caps, or past 24,000 stored
 bytes in its file, stays as a site with a `BodyOmission`. Definitions that start on one line share the stored bytes.
-`merge_budget_definitions` keeps the highest score pair across files. File prior comes first, then the full file rank,
-then each file's site order. Apply `MAX_WORD_DEFS` last. A cut before the comparison can keep a weaker site.
+`merge_budget_definitions` orders name sites by name word count. Ties go by file prior, base word rank, then site order.
+It finds the best pair of total words and name words among the printable sites. It keeps all equal comment answers, unless a best name
+match already has that pair. Apply `MAX_WORD_DEFS` last. A cut before the comparison can keep a weaker site.
 Each site that is not stored is in exactly one count: `weaker_sites`, `file_site_cap` or `global_site_cap`.
 
 **Best site.** For a word query, phase B calls `Labels::word_definitions` once on the verified parse.
 `best_word_declaration` supplies `FileScan.best_declaration`. `file_budget_definitions` reuses the scored code sites.
-`collect_lines` gives the name or heading line priority within its quota, if that line matches.
+`best_name_declaration` selects a separate name site and excludes supplemental C sites. `collect_lines` gives the best name line
+priority within its quota. It keeps an unmatched name line separately and does not change the match count. A heading takes no line slot.
 A changed or unparsed file has no best site. The scorer skips and counts names and headings above `MAX_NAME_BYTES`.
 
 Word-view name links use only files phase B already parsed. They add no file read or parse.
@@ -312,7 +315,10 @@ declaration; `call` when the identifier is in a callee position; `comment` or `s
 line, no parse). `MAX_CALLEE_HOPS` bounds the call rule. The import rule uses the file's import ranges.
 `Labels::holder` builds a `HolderIndex` at the first lookup in a code file or a Markdown file with valid sections.
 A binary search finds the holder for a byte. For Markdown, the holder is the innermost section at the match, even for `partial`.
-`MarkdownSections::new` takes ranges from `rskim_core::markdown_sections`. It drops all sections if the walk stops or
+`MarkdownSections::new` takes selection ranges and optional holder ends from `rskim_core::markdown_search_sections`.
+Selection uses the same ranges as `--symbol`. Only a heading in the same container can end a holder. A heading in a block quote or list
+item ends at that container's end if no heading ends it sooner. Then the outer holder returns. With no such heading, the index uses
+the selection ranges. It drops all sections if the walk stops or
 starts do not strictly increase, as when two headings share an LF row. This does not make the file unlabelled.
 It clips long heading names with `MAX_NAME_BYTES` and a byte marker. It does not add headings to `declarations`.
 
@@ -365,6 +371,7 @@ Only an empty prefix, `r` or `u` qualifies, in either case. Joined strings, byte
 
 **Word-view headings.** `WordDefinitions::for_headings` needs two distinct query words in the heading name.
 Most words win. An equally strong heading inside the current best section replaces it. Otherwise the first stays.
+This comparison uses the selection ranges, not the container limits for holders.
 A clipped heading cannot win. Headings have zero `def_words` and no `doc_words`. They supply no body or name link.
 
 The link is by name, not import or type resolution. A renamed import can be missed; a same-name definition can be unrelated.
@@ -466,8 +473,10 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
   If the body is cut, `text_lines_hidden` gives the exact omitted line count. Without `--def`, output stays byte-identical.
 - With `--tokens N`, `budget::render` first joins the full answer. If it has at most N bytes, it prints and no tokenizer
   starts. If cl100k is not ready, N is a byte limit, a body prints only as part of the full answer, and a stderr note says so.
-- `fill` tries at most `MAX_COUNTED_BODIES` = 20 stored bodies in store order. A body that does not fit is left out and the
-  next one is tried. Then it adds names of left-out bodies (at most `MAX_OMISSION_NAMES` = 20), then a prefix of the usual groups.
+- `fill` tries at most `MAX_COUNTED_BODIES` = 20 stored bodies. First it tries all equal best names in base order. If none fits, it tries the
+  next name score. Then it tries all equal best comment answers in base order. A body that does not fit is left out and the next one is tried.
+  Then it adds names of left-out bodies (at most `MAX_OMISSION_NAMES` = 20), then a prefix of the usual groups, if there is space.
+  Details of a left-out comment body can stay on stderr if they would use the space of a name body.
   A list of words with a printed body gets no usual group, only `N matching lines not shown`. N is `total_lines()` minus the
   distinct (path, line) pairs of `DefinitionSite.match_lines` in the printed bodies. The scan fills that field only for a word query and a stored body.
 - The final joined text is counted again. If it is above N, `fill` drops the last group or body, at most
@@ -478,16 +487,21 @@ A tree bound returns `WalkCap` instead. A recovered tree can return formed sites
 - A cut labelled answer ends with `not all listed or counted (N summary lines cut)`. Only an uncut one may say `all listed or counted`.
 - `Omissions` gives each left-out body one `Reason`. `Inside` (a body in a printed body) is not a loss, so the marker does not count it.
   `N weaker` and `N unparsed files` are separate from the total. One body with nothing left out has no `bodies:` line.
-- The notice on stderr is unconditional and comes before stdout. N limits stdout only.
+- The notice on stderr is unconditional and comes before stdout. It names up to three left-out bodies with path, line range and name,
+  and gives the exact count of the rest. N limits stdout only.
 - Call assignments show only when the total definition count is at least two. Normal and `-C` call lines add `(def N)`.
   The compact layout separates assigned and other line numbers. An assigned JSON occurrence alone gets `def_line`; its role stays `call`.
   With no assignment, the clash note stays unchanged. Otherwise it adds `; call lines assigned to the one definition in their file: A; call lines not split by definition: U`.
   These are exact call-line counts, not counts of individual calls.
-- `best_word_lines` puts the best site's name or heading line first if stored. The limit stays two matched lines.
+- `best_word_lines` puts the best name line first if it matches. The limit stays two matched lines. A comment or heading pointer does not replace a line.
   `word_definition_is_shown` tests the full name at its byte column. If the name is not visible or `doc_words` is not empty,
   text prints `def PATH:FIRST-LAST: NAME` under the file header, with `quote_path` and `escape_text`.
+  For a Markdown pointer or holder, `heading_label` also escapes `doc:`, an initial `def` word and Unicode line separators. It keeps
+  balanced brackets. It escapes all brackets if the printed name is not balanced or holds `[doc limited]`. JSON keeps the stored name.
   `append_doc_words` adds `, doc: WORD, WORD` when needed. A pointer does not count as a match or change any totals.
 - `file_json` gives a best site as `definition` (`name`, `line`, `first_line`, `end_line`). It adds `doc_words` only when not empty.
+  A heading uses the same fields, with no heading flag, no `doc_words` and no body.
+  Optional `name_match` gives the best name site if it differs or has no literal hit. In the second case, `text` holds the clipped source line, not a new occurrence.
   Budgeted body headers add `doc: WORD, WORD` after `def PATH:FIRST-LAST:`. `budget::identity` adds the same reason to the body lists.
 - For Markdown hits, `holder_prefix` puts `[HEADING]` before the text except on the heading's own line.
   JSON keeps `holder` and `holder_range` on the heading line too. `markdown_sections_notice` counts files whose sections
