@@ -14,8 +14,8 @@ An older Homebrew has no `brew trust` command. There, install skim with `brew in
 Use `npx rskim` to try skim. For regular use, install it, because `npx` adds about 100 to 500 ms to each call.
 
 ## Command rewriting
-- Only the Claude Code hook changes commands. Cursor, Copilot, Gemini and Crush run commands as typed. For these agents, opt in to PATH wrappers with `skim init --wrappers`.
-- `skim doctor` reports old Cursor and Copilot hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.
+- Only the Claude Code hook changes commands. Other agents run commands as typed. Use `skim <tool>` or opt in to PATH wrappers with `skim init --wrappers`.
+- `skim doctor` reports old hook entries in the global scope and the current project. It exits with code 1 and shows the `skim init --agent` command to remove the entries.
 - If skim is missing or cannot start, your commands run as typed.
 - PreToolUse hook rewrites `ls`, `gh`, `cargo test`, `vitest`, `git diff` into skim equivalents
 - `cat` of a code file is not rewritten, so the agent gets the exact bytes of the file. `cat` of declaration files only (`.d.ts`, `.pyi`) becomes a structure view (`skim types.d.ts --mode=structure`). `head` and `tail` on code files become direct skim reads. Skim writes a one-line stderr notice before the output when the view differs from the raw file, so an agent that sees only the start of a large output still sees it. `head -20 file.ts` becomes `skim file.ts --mode=full --max-lines 20` (verbatim lines; when the file is longer, one slot goes to the elision marker, so the bound is N lines *total* — with one documented exception at `N=1`, which emits 1 content line plus the marker), and `tail -5 file.ts` likewise with `--last-lines 5`; bare `head`/`tail` default to 10 lines
@@ -45,29 +45,36 @@ In auto permission mode, Claude Code runs a command without the PreToolUse rewri
 `skim init` adds instructions for code reads and for when to use `skim search` or `rg`.
 Global scope is the default. With `--project`, guidance paths are relative to the current folder.
 
-| Agent | Default global file | Project file (`--project`) |
+| Agent | Default global file | Global folder variable | Project file (`--project`) |
+|---|---|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` | `CLAUDE_CONFIG_DIR` | `CLAUDE.md` |
+| Codex | `~/.codex/AGENTS.md` | `CODEX_HOME` | `AGENTS.md` |
+| Gemini | `~/.gemini/GEMINI.md` | `GEMINI_CLI_HOME` (contains `.gemini`) | `GEMINI.md` |
+| Copilot | `~/.copilot/copilot-instructions.md` | `COPILOT_HOME` | `.github/copilot-instructions.md` |
+| Crush | `~/.config/crush/CRUSH.md` | `CRUSH_GLOBAL_CONFIG`, then `$XDG_CONFIG_HOME/crush` | `AGENTS.md` |
+| Cursor | `~/.cursor/rules/skim.mdc` | None | `.cursor/rules/skim.mdc` |
+
+Skim treats empty values as unset and refuses relative paths. A variable moves only its own agent's setup.
+Auto-detect looks for folders. If a folder is absent, `--agent <name>` can use a program on `PATH` instead.
+Skim does not start the agent program.
+
+Skim works in Codex through the guide in `AGENTS.md`. If `AGENTS.override.md` is not empty, Codex ignores that guide.
+Cursor loads its home rule for projects inside the home folder. For other projects, run `skim init --agent cursor --project`.
+`CURSOR_CONFIG_DIR` does not move the Cursor rule file.
+
+Global auto-detect also adds guidance for these agents without hooks:
+
+| Agent | Default global file | Global folder variable |
 |---|---|---|
-| Claude Code | `~/.claude/CLAUDE.md` | `CLAUDE.md` |
-| Codex | `~/.codex/AGENTS.md` | `AGENTS.md` |
-| Gemini | `~/.gemini/GEMINI.md` | `GEMINI.md` |
-| Copilot | `~/.copilot/copilot-instructions.md` | `.github/copilot-instructions.md` |
-| Crush | `~/.crush/AGENTS.md` | `AGENTS.md` |
-| Cursor | None | `.cursor/rules/skim.mdc` |
+| Kiro | `~/.kiro/steering/skim.md` | `KIRO_HOME` |
+| Roo Code | `~/.roo/rules/skim.md` | None |
+| Cline | `~/.cline/rules/skim.md` | `CLINE_DIR` |
+| Augment | `~/.augment/rules/skim.md` | None |
+| Windsurf/Devin | `~/.devin/rules/skim.md` | None |
 
-Agent config-folder variables can change the global paths. Skim treats empty values as unset and refuses relative paths.
-Cursor needs project scope: in a repository, run `skim init --agent cursor --project`.
-
-Global auto-detect also adds guidance for these agents, without hooks, when their root folders exist under `HOME`:
-
-| Guidance-only agent | Global file |
-|---|---|
-| Kiro | `~/.kiro/steering/skim.md` |
-| Roo Code | `~/.roo/rules/skim.md` |
-| Cline | `~/.cline/rules/skim.md` |
-| Augment | `~/.augment/rules/skim.md` |
-| Windsurf | `~/.devin/rules/skim.md` |
-
-Skim never creates a missing agent root folder. Skim skips these guidance-only files with `--agent`, `--project` or `--no-guidance`.
+Crush also uses `~/.local/share/crush` as an install marker. Cursor also uses its desktop and CLI data folders.
+Skim finds Windsurf/Devin if `~/.devin` or `~/.config/devin` exists.
+Skim skips guidance-only agents with `--agent`, `--project` or `--no-guidance`.
 
 After an upgrade, run `skim init` again in the same scope to refresh the guidance.
 Keep the same `--agent` and `--project` options, if used. Hooks and wrappers do not refresh guidance.
@@ -81,7 +88,7 @@ Use `skim init --permissions` at a terminal to add allow entries.
 Use `skim init --wrappers` to install PATH wrappers.
 
 Use `--dry-run` to see the changes without a write.
-`skim init --uninstall` lists the changes, including old Cursor and Copilot files, and asks once for the whole run.
+`skim init --uninstall` lists the changes, including old setup files, and asks once for the whole run.
 Use `--yes` to skip that question.
 
 ## Check the installation (`skim doctor`)

@@ -14,12 +14,12 @@ In these agents, use an explicit `skim <tool>` command or opt in to PATH wrapper
 If no hook runs, a wrapper can shorten output that a program reads through a pipe.
 Use `SKIM_PASSTHROUGH=1` when the program needs the exact bytes.
 
-For old Cursor and Copilot hook entries, doctor, init and uninstall check the global scope and the current project.
+For old hook entries, doctor, init and uninstall check the global scope and the current project.
 If doctor finds an old entry, it exits with code 1 and shows the `skim init --agent` command to remove it.
 Doctor does not change the hook files. With `--agent`, init and uninstall check only the named agent.
 Run init or uninstall in each project that has old Copilot hook entries.
-After `skim init --project` removes an old entry, it keeps the script for one day, because an open session can still start it. A later run removes the script.
-The old global scripts stay until `skim init --uninstall`, because a hook in another project can start them.
+For Cursor and Copilot, `skim init --project` keeps the script for one day after it removes an old entry.
+The old global scripts for these two agents stay until `skim init --uninstall`.
 
 The hook leaves installs, fetches, commits, pushes and in-place edits as typed.
 For example, it does not add `skim` to `git fetch`, `npm ci` or `prettier --write src/`.
@@ -42,7 +42,9 @@ Use `--agent <name>` to select one agent. Use `--project` to set up the current 
 In the home folder, the project folder of most agents is their global folder. There, `skim init --project` stops with an error and changes nothing.
 An agent without a hook, such as Copilot, works there if you name it: `skim init --project --agent copilot`.
 There, `skim init --project --uninstall` removes only the project instructions and keeps the global hook.
-As in each folder, it also removes old hook entries for Cursor, Copilot and Crush that have no effect.
+Skim works in Codex through the guide in `AGENTS.md`. Cursor uses its home rule for projects inside the home folder.
+For a Cursor project elsewhere, use `skim init --agent cursor --project`.
+For global folders and override variables, see [Agent guidance](hooks.md#agent-guidance).
 Each agent gets one result line. It names changes, new files and copies of settings files.
 
 Install does not add allow entries or PATH wrappers by default.
