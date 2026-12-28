@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.18.1] - 2026-12-29
+
+`skim init` now sets up Codex, Copilot, Gemini, Crush, Cursor, Kiro and Cline in the folders that these agents read.
+
+**If you use 3.18.0 or an older version, run `skim init` one more time after the upgrade.** It repairs the files that the older version wrote.
+Use the same `--agent` and `--project` options as the first time. Until you do this, `skim doctor` reports the old files.
+
+**Read this before you upgrade:**
+
+- **Skim no longer reads `CODEX_CONFIG_DIR`, `COPILOT_CONFIG_DIR`, `GEMINI_CONFIG_DIR` and `CRUSH_CONFIG_DIR`.** The agents never read them. Use `CODEX_HOME`, `COPILOT_HOME`, `GEMINI_CLI_HOME` and `CRUSH_GLOBAL_CONFIG`.
+- **Skim has no hook in Codex.** Codex did not run the old one. Skim works there through the guide in `AGENTS.md`.
+
 ### Fixed
 
 - `skim init` finds agent folders independently and uses each agent's own folder variable.
