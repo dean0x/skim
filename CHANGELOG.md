@@ -7,18 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**After the upgrade, run `skim init` again.** Old agent instructions describe the old file order.
+**After the upgrade, run `skim init` again.** It updates the search guidance for your agent.
 Use the same `--agent` and `--project` options as the first time.
 
 ### Changed
 
-- `skim search` can use the comment above a definition to find the right code for a list of words.
-  In Python it uses the docstring. The result names the words that come only from the comment or docstring.
-- Markdown results name their sections. A word search can also show the best heading. Skim does not print Markdown bodies.
-- The first five files keep their order. From place six, files that hold all the words use word counts, with a penalty for changelogs and generated files.
-  In tests, places six to ten had more files about the subject.
-- In tests, `default buffer size` in ripgrep selected the wrong function. It selected the right one before.
-  For searches with several words, median answers grew by about 12% on skim and 9% on zod.
+- For a list of words, a comment or Python docstring can add a definition without replacing the best name match.
+  The `doc:` label names words found only in the comment or docstring. Check the code before you use the result.
+  Skim ignores common English words for this choice unless fewer than two distinct words remain.
+- With `--def --tokens N`, a word search tries the best name matches first, then the best matches that comments support.
+  It prints whole bodies that fit. A note on stderr names up to three omitted bodies and counts the rest.
+- Markdown results name their sections. A word search can show the best heading. `skim search` does not print Markdown bodies.
+- In JSON, `definition` can name a Markdown heading. Markdown matches can have `holder` and `holder_range`.
+  For code, `definition.doc_words` lists comment evidence, and `definition.doc_limited` marks a cut in that evidence.
+  `name_match` can show a separate name match, with `text` and `truncated_bytes` when applicable.
+- The first five files keep their order. From place six, full matches use word counts, with a penalty for changelogs and generated files.
+- On concept questions with a known right definition, the answer showed it for 24 of 64 on the first set (before: 16 of 64).
+  It showed it for 14 of 48 on a second set (before: 3 of 48) and 4 of 20 unseen questions (before: 2 of 20).
+  Many of these questions still find no right definition.
+- For searches with several words, median answers grew by about 12% on skim and 9% on zod.
   Over all searches on skim, nine of ten answers had at most about 4.0 KB before and have at most about 4.6 KB now (14% more). A fixed token limit can leave room for fewer files.
   Across four repositories, the largest average increase in CPU instructions for search was 4.5%.
 
