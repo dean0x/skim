@@ -689,11 +689,13 @@ fn the_long_name_note_counts_matching_calls_and_all_long_declaration_names() {
         "{}",
         run.stdout
     );
-    assert!(
-        !run.stdout
-            .lines()
-            .any(|line| line.starts_with("called:") || line.starts_with("def "))
-    );
+    assert!(!run.stdout.lines().any(|line| line.starts_with("called:")));
+    let pointers: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("def "))
+        .collect();
+    assert_eq!(pointers, ["def src/main.rs:2-2: run, doc: alpha, beta"]);
     let value = json_of(&repo.search(&["alpha beta", "--limit", "1", "--json"]));
     assert_eq!(value["called_definitions"], serde_json::json!([]));
     assert!(

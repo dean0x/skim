@@ -222,25 +222,34 @@ fn assignment_scan() -> ScanOutput {
 // ============================================================================
 
 fn scan_definition(source: &str) -> ScanOutput {
+    scan_fixture(source, &["needle", "--def"], DefinitionMode::Unique).1
+}
+
+fn scan_fixture(
+    source: &str,
+    args: &[&str],
+    definition_mode: DefinitionMode,
+) -> (QueryInfo, ScanOutput) {
     use crate::cmd::search::{args, build_query, scan, universe};
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.rs"), source).unwrap();
-    let args = ["needle".to_owned(), "--def".to_owned()];
+    let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
     let args::SearchAction::Query(flags) = args::parse_flags(&args).unwrap() else {
         panic!("expected query flags");
     };
-    let (query, _) = build_query(&flags).unwrap();
+    let (query, info) = build_query(&flags).unwrap();
     let config = scan::ScanConfig {
         root: dir.path(),
         query: &query,
         limits: Limits::default(),
         context: 0,
-        definition_mode: DefinitionMode::Unique,
+        definition_mode,
     };
-    scan::count(&config, universe::list_universe(dir.path()).unwrap())
+    let scan = scan::count(&config, universe::list_universe(dir.path()).unwrap())
         .unwrap()
-        .label()
+        .label();
+    (info, scan)
 }
 
 fn def_layout() -> Layout {
@@ -1616,6 +1625,7 @@ fn a_word_definition_pointer_adds_metadata_but_not_an_occurrence() {
             end_line: 7,
         },
         def_words: 2,
+        doc_words: Vec::new(),
         name_column: 7,
     });
     let scan = scan_of(vec![file]);
@@ -1659,6 +1669,7 @@ fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
                 end_line: 2,
             },
             def_words: 2,
+            doc_words: Vec::new(),
             name_column: 7,
         });
         let scan = scan_of(vec![file]);
@@ -1667,6 +1678,47 @@ fn the_word_definition_pointer_shows_when_the_name_line_is_not_listed() {
 
         assert!(output.contains("\ndef a.rs:1-2: FetchData\n"), "{output}");
     }
+}
+
+#[test]
+fn doc_only_words_show_a_pointer_even_when_the_name_line_is_listed() {
+    let (query, scan) = scan_fixture(
+        "// fetch data\nfn fetch() {}\n",
+        &["fetch data"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+
+    assert!(
+        output.contains("\ndef a.rs:2-2: fetch, doc: data\na.rs:2: [fetch] fn fetch() {}\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn doc_only_words_keep_query_order_and_spelling_in_the_pointer_and_json() {
+    let (query, scan) = scan_fixture(
+        "// Phone Number fetch phone\nstruct Fetch {}\n",
+        &["Number Phone fetch phone"],
+        DefinitionMode::Ordinary,
+    );
+
+    let output = text(&query, &scan);
+    let value = json_of(&query, &scan, Layout::default());
+
+    assert!(
+        output.contains("\ndef a.rs:2-2: Fetch, doc: Number, Phone\na.rs:1: "),
+        "{output}"
+    );
+    assert_eq!(
+        value["files"][0]["definition"],
+        json!({"name":"Fetch", "line":2, "first_line":2, "end_line":2, "doc_words":["Number", "Phone"]})
+    );
+    assert_eq!(
+        value["files"][0]["occurrences"].as_array().unwrap().len(),
+        1
+    );
 }
 
 #[test]

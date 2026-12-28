@@ -268,6 +268,8 @@ pub(super) struct WordDeclaration {
 pub(super) struct BestDeclaration {
     pub(super) site: WordDeclaration,
     pub(super) def_words: usize,
+    /// The winner's comment evidence that its name does not supply.
+    pub(super) doc_words: Vec<String>,
     /// Zero-based byte offset of the name on its line.
     pub(super) name_column: usize,
 }
@@ -304,6 +306,20 @@ impl<'a> WordDefinition<'a> {
             self.name_mask.count_ones() as usize,
         )
     }
+
+    /// Keep the first query spelling of each word supplied only by the comment.
+    pub(super) fn doc_words(&self, distinct_words: &[&str]) -> Vec<String> {
+        let mask = self.comment_mask & !self.name_mask;
+        if mask == 0 {
+            return Vec::new();
+        }
+        distinct_words
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| mask & (1 << index) != 0)
+            .map(|(_, &word)| word.to_owned())
+            .collect()
+    }
 }
 
 impl WordDefinitions<'_> {
@@ -326,6 +342,7 @@ impl WordDefinitions<'_> {
                 end_line: row_to_line(decl.last_row),
             },
             def_words: self.best_name_count,
+            doc_words: best.doc_words(&self.distinct_words),
             name_column: point.column,
         })
     }

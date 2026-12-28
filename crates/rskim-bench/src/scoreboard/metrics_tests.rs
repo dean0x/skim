@@ -1100,6 +1100,48 @@ fn the_concept_name_must_be_visible_at_the_frozen_site() {
 }
 
 #[test]
+fn a_concept_pointer_accepts_only_the_exact_doc_word_suffix() {
+    let def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
+    for (pointer, shown) in [
+        ("build_lock", true),
+        ("build_lock, doc: Phone", true),
+        ("build_lock, doc: Phone, number", true),
+        ("build_lock, doc: ", false),
+        ("build_lock, doc: , number", false),
+        ("build_lock, doc: Phone, , number", false),
+        ("build_lock, doc: Phone,number", false),
+        ("build_lock, doc: Phone,  number", false),
+        ("build_lock, doc: Phone number", false),
+        ("build_lock, doc: Phone\tnumber", false),
+        ("build_lock, doc: Phone,", false),
+        ("build_lock, doc: Phone, ", false),
+        ("build_lock, doc: Phone, called from other.rs:5", false),
+        ("build_lock, words: Phone", false),
+        ("build_lock_other, doc: Phone", false),
+    ] {
+        let line = format!("def lib.rs:2-4: {pointer}\n");
+        assert_eq!(
+            concept_def_shown(line.as_bytes(), &def).unwrap(),
+            shown,
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pointer_with_a_called_suffix_requires_a_called_block() {
+    let def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
+    let pointer = "def lib.rs:2-4: build_lock, called from other.rs:5";
+    for prefix in ["", "called: 1 definition\nother.rs  build=1 lock=1\n"] {
+        let stdout = format!("{prefix}{pointer}\n");
+        assert!(
+            !concept_def_shown(stdout.as_bytes(), &def).unwrap(),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn the_byte_count_of_a_clipped_line_cannot_show_a_definition_name() {
     let mut def = golden_with(RANKED_CONCEPT).concepts.remove(0).def.unwrap();
     for (name, count) in [("byte", 1), ("bytes", 24)] {

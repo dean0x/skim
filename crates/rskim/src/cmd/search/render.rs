@@ -1462,6 +1462,21 @@ impl WordHeading {
     }
 }
 
+/// Append the reason only when a comment adds evidence. The caller supplies
+/// the separator between the existing text and the reason.
+pub(super) fn append_doc_words(out: &mut String, separator: &str, doc_words: &[String]) {
+    let Some((first, rest)) = doc_words.split_first() else {
+        return;
+    };
+    out.push_str(separator);
+    out.push_str("doc: ");
+    out.push_str(&escape_text(first));
+    for word in rest {
+        out.push_str(", ");
+        out.push_str(&escape_text(word));
+    }
+}
+
 fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
@@ -1491,17 +1506,20 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
         ));
         let best = best_word_lines(file);
         if let Some(definition) = &file.best_declaration
-            && best
-                .first()
-                .is_none_or(|r| !word_definition_is_shown(definition, r))
+            && (!definition.doc_words.is_empty()
+                || best
+                    .first()
+                    .is_none_or(|r| !word_definition_is_shown(definition, r)))
         {
             let site = &definition.site;
-            out.push_line(&format!(
+            let mut line = format!(
                 "def {path}:{}-{}: {}",
                 site.first_line,
                 site.end_line,
                 escape_text(&site.name)
-            ));
+            );
+            append_doc_words(&mut line, ", ", &definition.doc_words);
+            out.push_line(&line);
         }
         shortfall.add(
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
@@ -1654,15 +1672,16 @@ fn file_json(
         map.insert("word_counts".to_owned(), json!(file.word_lines));
         if let Some(best) = &file.best_declaration {
             let site = &best.site;
-            map.insert(
-                "definition".to_owned(),
-                json!({
-                    "name": site.name,
-                    "line": site.line,
-                    "first_line": site.first_line,
-                    "end_line": site.end_line,
-                }),
-            );
+            let mut definition = json!({
+                "name": site.name,
+                "line": site.line,
+                "first_line": site.first_line,
+                "end_line": site.end_line,
+            });
+            if !best.doc_words.is_empty() {
+                definition["doc_words"] = json!(best.doc_words);
+            }
+            map.insert("definition".to_owned(), definition);
         }
     }
     map.insert("line_count".to_owned(), json!(file.lines));

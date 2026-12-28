@@ -1966,6 +1966,7 @@ fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
     let run = repo.search(&["fetch data"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(word_headers(&run.stdout), ["src/a.rs", "src/b.rs"]);
+    assert!(!run.stdout.contains("\ndef src/a.rs:"), "{}", run.stdout);
     let lines: Vec<_> = run
         .lines()
         .into_iter()
@@ -1982,6 +1983,37 @@ fn a_word_query_shows_the_best_declaration_before_earlier_comments() {
     );
     assert_eq!(file["occurrences"][0]["line"], 3);
     assert_eq!(file["occurrences"][1]["line"], 1);
+}
+
+#[test]
+fn a_word_query_explains_a_comment_match_even_with_a_listed_name_line() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "// fetch data\nfn fetch() {}\n");
+    repo.track_all();
+
+    let run = repo.search(&["fetch data"]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("\ndef src/a.rs:2-2: fetch, doc: data\nsrc/a.rs:2: [fetch] fn fetch() {}\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn word_query_json_lists_only_comment_words_in_query_order() {
+    let repo = SearchRepo::new();
+    repo.write("src/a.rs", "// Phone Number fetch phone\nfn fetch() {}\n");
+    repo.track_all();
+
+    let value = json_of(&repo.search(&["Number Phone fetch phone", "--json"]));
+
+    assert_eq!(
+        value["files"][0]["definition"],
+        serde_json::json!({"name":"fetch", "line":2, "first_line":2, "end_line":2, "doc_words":["Number", "Phone"]})
+    );
 }
 
 #[test]
