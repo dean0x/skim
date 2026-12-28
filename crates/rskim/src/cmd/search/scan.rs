@@ -281,6 +281,8 @@ pub(super) struct Record {
     pub(super) holder: Option<Holder>,
     /// For a `def`: the 1-based first and last line of the declaration.
     pub(super) def_lines: Option<(u32, u32)>,
+    /// Name of the innermost macro invocation that exposed this definition.
+    pub(super) def_macro: Option<Arc<str>>,
     /// The name line of the assigned same-file definition, if any.
     pub(super) call_def: Option<u32>,
     /// Shapes of the exact-name calls on this line.
@@ -370,6 +372,8 @@ pub(super) struct FileScan {
     pub(super) defs: Vec<Record>,
     /// Matching declarations in the verified parse, only counted for `--def`.
     pub(super) def_declarations: u64,
+    /// Unread brace invocations with a whole-name match in the verified source.
+    pub(super) macro_blocks_not_read: usize,
     pub(super) def_body: Option<DefBody>,
     /// Other stored lines, in line order.
     pub(super) records: Vec<Record>,
@@ -1144,6 +1148,7 @@ fn file_scan(
         rank_name_words: 0,
         defs: Vec::new(),
         def_declarations: 0,
+        macro_blocks_not_read: 0,
         def_body: None,
         records: Vec::new(),
         context: Vec::new(),
@@ -1200,11 +1205,13 @@ fn phase_b_file(
         (Plan::Text, _) | (Plan::Parse, None) => (Labelling::Labelled(Labels::text()), None),
         (Plan::Skip(reason), _) => (Labelling::Unlabelled(reason), None),
         (Plan::Parse, Some(lang)) => {
-            let labelling = match Labels::new(&text, lang, &ext) {
+            let parsed = Labels::new(&text, lang, &ext);
+            let extra = parsed.as_ref().map_or(0, Labels::extra_parse_bytes);
+            let labelling = match parsed {
                 Ok(labels) => Labelling::Labelled(labels),
                 Err(reason) => Labelling::Unlabelled(reason),
             };
-            (labelling, Some(text.len()))
+            (labelling, Some(text.len() + extra))
         }
     };
     let (unlabelled, markdown_sections_not_shown) = match &labelling {
@@ -1213,6 +1220,18 @@ fn phase_b_file(
     };
 
     let mut file = file_scan(candidate, m, unlabelled, RoleCounts::default());
+    if let (QueryPlan::Pattern(matcher), Labelling::Labelled(labels)) =
+        (&config.query.plan, &labelling)
+        && config.query.identifier
+    {
+        file.macro_blocks_not_read = labels.macro_blocks_not_read(&text, |block| {
+            block.lines().any(|line| {
+                matcher
+                    .matches(line)
+                    .any(|hit| !super::roles::is_partial(line, &hit))
+            })
+        });
+    }
     let word_definitions = if let (QueryPlan::Words(_), Labelling::Labelled(labels)) =
         (&config.query.plan, &labelling)
     {
@@ -1752,6 +1771,7 @@ fn collect_lines(
             role: hit.role,
             holder: hit.holder,
             def_lines: hit.def_lines,
+            def_macro: hit.def_macro,
             call_def: None,
             call_shapes: call_shapes.unwrap_or_default(),
             text,

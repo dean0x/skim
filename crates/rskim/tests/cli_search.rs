@@ -1912,6 +1912,29 @@ fn one_query_run_many_times_under_parallel_load_gives_one_order() {
 // ============================================================================
 
 #[test]
+fn a_rust_macro_block_shows_the_original_definition_range_and_call_holder() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "src/lib.rs",
+        "cfg_rt! {\n    fn task() {\n        task();\n    }\n}\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["task"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.lines().contains(&"def src/lib.rs:2-4: fn task() {"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.lines().contains(&"src/lib.rs:3: [task] task();"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn two_rust_definitions_of_one_name_print_both_and_the_clash_note() {
     let repo = SearchRepo::new();
     repo.write("a/one.rs", "pub fn dup() {}\n");

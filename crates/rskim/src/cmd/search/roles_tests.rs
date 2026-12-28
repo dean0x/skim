@@ -16,16 +16,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rskim_core::Language;
+use rskim_core::{AstWalkConfig, Language};
 use rskim_oracle::roles::{RoleSites, role_sites};
 use rskim_oracle::structural::OracleLang;
 
 use crate::cmd::test_utils::{blank_rust_source, names_assignment_variant, rust_source_tokens};
 
 use super::{
-    CallShape, CallSite, CallSites, Holder, Labelling, Labels, Parts, Role, Unlabelled,
-    declaration_keywords, has_declaration_keyword, is_callee, is_identifier, is_import_node,
-    is_macro_argument_callee, is_partial, node_at,
+    CallShape, CallSite, CallSites, Holder, Labelling, Labels, NameCap, Parts, Role, Unlabelled,
+    UseRole, declaration_keywords, has_declaration_keyword, is_callee, is_identifier,
+    is_import_node, is_macro_argument_callee, is_partial, node_at,
 };
 
 fn below_import(node: tree_sitter::Node<'_>, lang: Language) -> bool {
@@ -2640,6 +2640,88 @@ fn a_receiver_a_path_segment_and_an_argument_are_references_not_calls() {
         role_of(Language::Rust, "rs", rust, "apply(", "render"),
         Role::Ref
     );
+}
+
+#[test]
+fn macro_block_tokens_keep_their_roles_and_source_order() {
+    let source = "tools::outer! {\nfn first() { later(); }\n\
+                  tools::inner! { fn second() { later(); } }\n}";
+    let labels = Labels::new(source, Language::Rust, "rs").unwrap();
+    let inner = source.find("inner!").unwrap();
+    assert_eq!(labels.role(&(inner..inner + "inner".len())), Role::Call);
+    assert_eq!(
+        labels.call_shape(source, inner),
+        (CallShape::Other, Some("inner"))
+    );
+    assert_eq!(labels.role(&(0.."tools".len())), Role::Ref);
+    let calls = labels.called_names(
+        source,
+        |_| true,
+        NameCap {
+            count: 3,
+            bytes: 30,
+        },
+    );
+    assert_eq!(
+        calls
+            .kept
+            .iter()
+            .map(|c| (c.name.as_str(), c.line))
+            .collect::<Vec<_>>(),
+        [("outer", 1), ("later", 2), ("inner", 3)]
+    );
+
+    let seeds = Labels::seed_scan(source, Language::Rust, "rs").unwrap();
+    assert_eq!(seeds.names, ["first", "second"]);
+    let graph = Labels::for_graph(source, Language::Rust, "rs").unwrap();
+    assert!(matches!(
+        graph.call_sites(source, 3, None, 0),
+        CallSites::CallCap
+    ));
+    let CallSites::Complete { sites, uses, .. } = graph.call_sites(
+        source,
+        4,
+        Some(&|name| name == "tools" || name == "inner"),
+        2,
+    ) else {
+        panic!("four call sites fit")
+    };
+    assert_eq!(
+        sites
+            .iter()
+            .map(|s| (&source[s.name.clone()], s.is_macro, s.holder))
+            .collect::<Vec<_>>(),
+        [
+            ("outer", true, None),
+            ("later", false, Some(0)),
+            ("inner", true, None),
+            ("later", false, Some(1))
+        ]
+    );
+    assert_eq!(
+        uses.iter()
+            .map(|s| (&source[s.name.clone()], s.line, s.role))
+            .collect::<Vec<_>>(),
+        [("tools", 1, UseRole::Ref), ("tools", 3, UseRole::Ref)]
+    );
+}
+
+#[test]
+fn macro_block_cut_copy_preserves_the_first_tree_labels() {
+    let nesting = (AstWalkConfig::DEFAULT_MAX_DEPTH / 4) as usize;
+    let body = format!(" const DEEP: u16 = {}0; ", "1+".repeat(2 * nesting));
+    let source = format!(
+        "{}wrap! {{{body}}}{}",
+        "mod m {".repeat(nesting),
+        "}".repeat(nesting)
+    );
+    let labels = Labels::new(&source, Language::Rust, "rs").unwrap();
+    assert!(labels.extra_parse_bytes() > source.len());
+    let macro_start = source.find("wrap!").unwrap();
+    let deep_start = source.find("DEEP").unwrap();
+    assert_eq!(labels.role(&(macro_start..macro_start + 4)), Role::Call);
+    assert_eq!(labels.role(&(deep_start..deep_start + 4)), Role::Ref);
+    assert_eq!(labels.holder(deep_start).unwrap().name, "m");
 }
 
 #[test]

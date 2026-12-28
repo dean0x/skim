@@ -26,6 +26,7 @@ fn record(line: u32, role: Role, holder: Option<&str>, text: &str) -> Record {
             last_line: line,
         }),
         def_lines: None,
+        def_macro: None,
         call_def: None,
         call_shapes: Default::default(),
         text: text.to_owned(),
@@ -70,6 +71,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         rank_name_words: 0,
         defs,
         def_declarations: 0,
+        macro_blocks_not_read: 0,
         def_body: None,
         records: rest,
         context: Vec::new(),
@@ -1728,6 +1730,24 @@ fn doc_only_words_keep_query_order_and_spelling_in_the_pointer_and_json() {
     assert_eq!(
         value["files"][0]["occurrences"].as_array().unwrap().len(),
         1
+    );
+}
+
+#[test]
+fn a_plain_word_definition_wins_equal_evidence_over_a_macro_block() {
+    let source = "discard! { fn earlier_task_poll() {} }\nfn later_task_poll() {}\n";
+    let labels =
+        super::super::roles::Labels::new(source, rskim_core::Language::Rust, "rs").unwrap();
+    let scored = labels.word_definitions(source, &["task", "poll"], 256);
+
+    assert_eq!(scored.matches.len(), 2);
+    assert_eq!(
+        scored.best_word_declaration().unwrap().site.name,
+        "later_task_poll"
+    );
+    assert_eq!(
+        scored.best_name_declaration().unwrap().site.name,
+        "later_task_poll"
     );
 }
 

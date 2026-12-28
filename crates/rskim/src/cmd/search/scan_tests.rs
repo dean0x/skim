@@ -1146,6 +1146,77 @@ fn the_parse_byte_budget_skips_a_file_it_cannot_fit_and_keeps_a_smaller_one() {
     assert!(out.parse.budget_hit);
 }
 
+#[test]
+fn macro_block_extra_bytes_count_as_cost_but_not_as_budget() {
+    let tree = Tree::new();
+    let body = " fn needle() {} ";
+    let wrapped = format!("wrap! {{{body}}}\n");
+    let plain = "fn other() { needle(); }\n";
+    tree.write("a.rs", &wrapped);
+    tree.write("b.rs", plain);
+    let limits = Limits {
+        parse_bytes: wrapped.len() + plain.len(),
+        ..Limits::default()
+    };
+
+    let out = scan(&tree, &pattern("needle", true), limits, 0);
+    assert!(!out.parse.budget_hit);
+    assert_eq!(out.cost.files_parsed, 2);
+    assert_eq!(
+        out.cost.bytes_parsed,
+        (2 * wrapped.len() + plain.len() + body.len()) as u64
+    );
+    assert_eq!(file(&out, "b.rs").roles.get(Role::Call), 1);
+}
+
+#[test]
+fn macro_block_metadata_counts_files_and_keeps_the_innermost_origin() {
+    let tree = Tree::new();
+    tree.write("a.rs", "outer! {\n    fn other() {}\n    inner! { fn needle() {} }\n    bad! { needle => needle }\n    bad! { needle_extra => ignored }\n}\n");
+    tree.write(
+        "b.rs",
+        "bad! { needle => nothing }\nbad! { needle => nothing }\n",
+    );
+    let out = scan(&tree, &pattern("needle", true), Limits::default(), 0);
+
+    assert_eq!(
+        (
+            file(&out, "a.rs")
+                .defs
+                .first()
+                .and_then(|def| def.def_macro.as_deref()),
+            out.files
+                .iter()
+                .map(|f| f.macro_blocks_not_read)
+                .collect::<Vec<_>>(),
+        ),
+        (Some("inner"), vec![1, 2]),
+    );
+}
+
+#[test]
+fn macro_block_records_and_definition_body_keep_original_source() {
+    let tree = Tree::new();
+    let source = "cfg_rt! { fn needle() {\r\n    std::hint::black_box(1);\r\n} }\r\n";
+    tree.write("a.rs", source);
+    let query = pattern("needle", true);
+    let mut config = config(&tree.root, &query, Limits::default(), 0);
+    config.definition_mode = DefinitionMode::Unique;
+    let out = count(&config, list_universe(&tree.root).unwrap())
+        .unwrap()
+        .label();
+    let file = file(&out, "a.rs");
+
+    assert_eq!(
+        file.defs.first().map(|r| r.text.as_str()),
+        source.lines().next()
+    );
+    assert_eq!(
+        file.def_body.as_ref().map(|b| b.text.as_str()),
+        Some(source)
+    );
+}
+
 // ============================================================================
 // Caps reach the output: the scan names the cap that cut lines
 // ============================================================================
