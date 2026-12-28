@@ -204,7 +204,7 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["biome", ..] => &[&["--reporter=json"]],
         ["cargo", "build" | "check" | "clippy", ..] => &[&["--message-format=json"]],
         ["cypress", ..] | ["swiftlint", ..] => &[&["--reporter", "json"]],
-        ["docker", "images" | "ps", ..] | ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
+        ["eslint" | "rubocop", ..] => &[&["--format", "json"]],
         ["dotnet", "test", ..] => &[&["--logger", "trx"]],
         ["dprint", ..] => &[&["--list-different"]],
         ["gh", "issue", "list", ..] => &[&["--json", "number,title,state,labels"]],
@@ -234,7 +234,6 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["go", "test", ..] => &[&["-json"]],
         ["golangci-lint", ..] => &[&["--out-format", "json"]],
         ["jest", ..] => &[&["--json"]],
-        ["kubectl", "get", ..] => &[&["-o", "json"]],
         ["oxlint", ..] => &[&["--format=json"]],
         ["playwright", ..] => &[&["--reporter=json"]],
         ["pytest", ..] => &[&["--tb=short"]],
@@ -275,6 +274,10 @@ fn exact_call(typed: &[&str], calls: &[Vec<String>]) -> bool {
         let mut query = vec!["git", "status", "--porcelain=v2", "--branch"];
         query.extend(&typed[2..]);
         return args(0) == typed && args(1) == query;
+    }
+    // A `gh` body that is not a view comes from one run of the typed command.
+    if typed.starts_with(&["gh"]) && calls.len() == 2 {
+        return matches_with_flags(&typed, &args(0)) && args(1) == typed;
     }
     if calls.len() != 1 {
         return false;
@@ -685,11 +688,6 @@ fn wrapper_skip_flags_preserve_tool_streams() {
             "HTTP request sent, awaiting response... 200 OK\nSaving to: 'sample'\n'sample' saved [10/10]\n",
         ),
         (
-            "docker",
-            &["build --push", "build --load", "build --debug"],
-            "Step 1/1 : FROM scratch\nSuccessfully built abc123\nSuccessfully tagged example:latest\n",
-        ),
-        (
             "terraform",
             &["apply -auto-approve", "apply -destroy"],
             "Apply complete! Resources: 1 added, 0 changed, 0 destroyed.\n",
@@ -865,7 +863,6 @@ const MUTATING_COMMANDS: &[&str] = &[
     "terraform apply",
     "terraform plan -out plan",
     "terraform plan -out=plan",
-    "docker build .",
     "wget example.invalid",
     "gh api route -X POST",
     "gh api route -XPOST",

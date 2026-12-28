@@ -22,6 +22,8 @@ In Claude Code, the hook adds `skim` for you. It leaves `grep` and `rg` as typed
 | Databases | `psql`, `mysql`, `sqlite3` |
 | Logs | `skim log` reads JSON or plain text from stdin, joins repeated lines, removes debug lines and shortens stack traces |
 
+For `docker` and `kubectl`, only `logs` (also `docker compose logs`) has a shorter view. It joins lines that are equal apart from the time, and keeps debug lines. With `--timestamps` or `-t`, you get the log as it is. All other commands of these two tools print their own output.
+
 If skim cannot make the output shorter, it prints the output of the tool. For the raw output of one command, set `SKIM_PASSTHROUGH=1`:
 
 ```bash

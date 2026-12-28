@@ -1034,6 +1034,9 @@ pub(crate) struct InfraResult {
     /// See [`ReportsFailure::is_complete`]. A note for skim, not a part of `--json`.
     #[serde(skip)]
     complete: bool,
+    /// See [`ReportsFailure::knows_stderr`].
+    #[serde(skip)]
+    knows_stderr: bool,
     #[serde(default, skip_serializing)]
     rendered: String,
 }
@@ -1052,6 +1055,10 @@ impl ReportsFailure for InfraResult {
     fn complete_if(mut self, proof: bool) -> Self {
         self.complete = proof;
         self
+    }
+
+    fn knows_stderr(&self) -> bool {
+        self.knows_stderr
     }
 }
 
@@ -1076,8 +1083,16 @@ impl InfraResult {
             summary,
             items,
             complete: false,
+            knows_stderr: false,
             rendered,
         }
+    }
+
+    /// Set [`ReportsFailure::knows_stderr`].
+    #[must_use]
+    pub(crate) fn knows_stderr_if(mut self, proof: bool) -> Self {
+        self.knows_stderr = proof;
+        self
     }
 
     /// Recompute rendered field if empty (e.g., after deserialization)
@@ -1540,12 +1555,11 @@ pub(crate) struct LogResult {
     /// True when --debug-only mode was requested.
     #[serde(default)]
     pub(crate) debug_only: bool,
-    /// Number of stack frames elided from all captured traces (last 3 per trace kept).
+    /// Number of stack frames left out of long traces (the first and last frames stay).
     ///
     /// # AD-LOG-10 (2026-04-11)
-    /// When non-zero, a `(+{n} frames elided)` footer is appended to the text
-    /// render so agents know stack traces were truncated. Zero means either no
-    /// traces were encountered or all frames fit within the 3-frame window.
+    /// When non-zero, the text render has a footer with the total and the
+    /// `SKIM_PASSTHROUGH=1` hint.
     #[serde(default)]
     pub(crate) stack_frames_elided: usize,
     #[serde(default, skip_serializing)]
@@ -1673,7 +1687,10 @@ impl LogResult {
 
         // AD-LOG-10: append elision footer when frames were truncated.
         if stack_frames_elided > 0 {
-            let _ = write!(output, "\n(+{stack_frames_elided} frames elided)");
+            let _ = write!(
+                output,
+                "\n(+{stack_frames_elided} frames elided \u{2014} SKIM_PASSTHROUGH=1 for full output)"
+            );
         }
 
         output
@@ -2456,6 +2473,7 @@ mod tests {
             summary: "200 OK".to_string(),
             items: vec![],
             complete: false,
+            knows_stderr: false,
             rendered: String::new(),
         };
         assert_eq!(result.as_ref(), "");

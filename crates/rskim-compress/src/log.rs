@@ -31,7 +31,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 // ============================================================================
 // Public types (ParseResult, LogEntry, LogResult, LogFlags)
@@ -186,11 +186,11 @@ pub struct LogResult {
     /// True when `--debug-only` mode was requested.
     #[serde(default)]
     pub debug_only: bool,
-    /// Number of stack frames elided from all captured traces (last 3 per trace kept).
+    /// Number of stack frames left out of long traces (the first and last frames stay).
     ///
     /// # AD-LOG-10 (2026-04-11)
-    /// When non-zero, a `(+{n} frames elided)` footer is appended to the text
-    /// render so agents know stack traces were truncated.
+    /// When non-zero, the text render has a line at each gap and a footer with the
+    /// total and the `SKIM_PASSTHROUGH=1` hint.
     #[serde(default)]
     pub stack_frames_elided: usize,
     /// Pre-rendered display string (not serialized; recomputed after deserialization).
@@ -316,7 +316,10 @@ impl LogResult {
 
         // AD-LOG-10: append elision footer when frames were truncated.
         if stack_frames_elided > 0 {
-            let _ = write!(output, "\n(+{stack_frames_elided} frames elided)");
+            let _ = write!(
+                output,
+                "\n(+{stack_frames_elided} frames elided \u{2014} SKIM_PASSTHROUGH=1 for full output)"
+            );
         }
 
         output
@@ -363,24 +366,20 @@ pub struct LogFlags {
 // Internal constants
 // ============================================================================
 
-/// Maximum input lines before truncation.
+/// The most input lines that get a view. A longer input goes out as it is: a view
+/// of its first lines would lose the newest ones.
 const MAX_INPUT_LINES: usize = 100_000;
 
-/// Maximum logical frames buffered in `pending_stack` before the oldest is dropped.
-///
-/// Keeps memory at O(PENDING_STACK_CAP) regardless of input length.
-/// `flush_stack_frames` retains only the last 3 frames.
+/// The frames that stay at the start and at the end of a long stack trace.
+const FIRST_FRAMES: usize = 3;
+const LAST_FRAMES: usize = 3;
+
+/// The most frames that the lossless path buffers. With more, it gives the input.
 const PENDING_STACK_CAP: usize = 4;
 
-/// Maximum continuation lines (source-preview / PEP 657 caret) appended to a
-/// single logical frame.
+/// The most continuation lines (source-preview / PEP 657 caret) of one frame that
+/// the lossless path keeps. With more, it gives the input.
 const MAX_CONTINUATIONS_PER_FRAME: usize = 4;
-
-/// Maximum byte length for a JSON log-level field.
-const MAX_JSON_LEVEL_LEN: usize = 32;
-
-/// Maximum byte length for a JSON log-message field.
-const MAX_JSON_MSG_LEN: usize = 16 * 1024;
 
 // ============================================================================
 // Static regex patterns
@@ -468,6 +467,10 @@ enum FrameContext {
 pub fn compress_log(input: &str, flags: &LogFlags) -> ParseResult<LogResult> {
     if flags.losslessness == Losslessness::Lossless {
         return compress_log_lossless(input, flags);
+    }
+    // The parsers below hold an entry for each line, so this bounds them too.
+    if input.lines().count() > MAX_INPUT_LINES {
+        return ParseResult::Passthrough(input.to_string());
     }
     if let Some(result) = try_parse_json_logs(input, flags) {
         return ParseResult::Full(result);
@@ -785,54 +788,70 @@ fn try_parse_json_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
     let mut all_entries: Vec<(Option<String>, String)> = Vec::with_capacity(256);
     let mut total_lines = 0usize;
 
-    for line in input.lines().take(MAX_INPUT_LINES) {
+    for line in input.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         total_lines += 1;
 
-        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
-            all_entries.push((None, trimmed.to_string()));
-            continue;
-        };
-
-        let level = extract_json_level(&obj);
-        let message = extract_json_message(&obj).unwrap_or_else(|| trimmed.to_string());
-        all_entries.push((level, message));
+        all_entries.push(match serde_json::from_str::<Value>(trimmed) {
+            Ok(Value::Object(fields)) => json_entry(&fields, flags.keep_timestamps),
+            _ => (None, trimmed.to_string()),
+        });
     }
 
     Some(apply_compression(all_entries, total_lines, 0, flags))
 }
 
-fn extract_json_level(obj: &Value) -> Option<String> {
-    for key in &["level", "severity", "lvl", "log_level"] {
-        if let Some(v) = obj.get(key).and_then(|v| v.as_str()) {
-            if v.len() <= MAX_JSON_LEVEL_LEN {
-                return Some(v.to_uppercase());
-            }
-            let truncated: String = v.chars().take(MAX_JSON_LEVEL_LEN).collect();
-            return Some(truncated.to_uppercase());
+const LEVEL_KEYS: &[&str] = &["level", "severity", "lvl", "log_level"];
+const MESSAGE_KEYS: &[&str] = &["msg", "message", "text", "body"];
+const TIME_KEYS: &[&str] = &["time", "ts", "timestamp", "@timestamp"];
+
+/// The level of a JSON line, and its message with each other field after it.
+///
+/// Only the time goes away, and not with `keep_timestamps`. A level that is not
+/// text (`"level":50`) stays with the other fields.
+fn json_entry(fields: &Map<String, Value>, keep_timestamps: bool) -> (Option<String>, String) {
+    let text_field = |keys: &[&'static str]| {
+        keys.iter()
+            .find_map(|key| fields.get(*key)?.as_str().map(|value| (*key, value)))
+    };
+    let level = text_field(LEVEL_KEYS);
+    let message = text_field(MESSAGE_KEYS);
+    let rest: Map<String, Value> = fields
+        .iter()
+        .filter(|(key, value)| {
+            let shown = [level, message]
+                .iter()
+                .any(|taken| taken.is_some_and(|(taken, _)| taken == key.as_str()));
+            !shown && (keep_timestamps || !is_time_field(key, value))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+
+    let mut text = message.map_or_else(String::new, |(_, value)| value.to_string());
+    if !rest.is_empty() {
+        if !text.is_empty() {
+            text.push(' ');
         }
+        text.push_str(&Value::Object(rest).to_string());
     }
-    None
+    (level.map(|(_, value)| value.to_uppercase()), text)
 }
 
-fn extract_json_message(obj: &Value) -> Option<String> {
-    for key in &["msg", "message", "text", "body"] {
-        if let Some(v) = obj.get(key).and_then(|v| v.as_str()) {
-            if v.len() <= MAX_JSON_MSG_LEN {
-                return Some(v.to_string());
-            }
-            let mut s = String::with_capacity(MAX_JSON_MSG_LEN + 11);
-            for c in v.chars().take(MAX_JSON_MSG_LEN) {
-                s.push(c);
-            }
-            s.push_str("[truncated]");
-            return Some(s);
+/// Whether a field is the time of the line. The key alone is no proof:
+/// `"time":"35ms"` is a duration.
+fn is_time_field(key: &str, value: &Value) -> bool {
+    TIME_KEYS.contains(&key)
+        && match value {
+            Value::String(text) => RE_LOG_TIMESTAMP
+                .find(text)
+                .is_some_and(|found| found.end() == text.len()),
+            // Seconds or a smaller unit since 1970.
+            Value::Number(number) => number.as_f64().is_some_and(|since| since >= 1e9),
+            _ => false,
         }
-    }
-    None
 }
 
 // ============================================================================
@@ -846,11 +865,11 @@ fn is_python_continuation(line: &str) -> bool {
 
 /// Parse regex-based log formats into a `LogResult`.
 ///
-/// # AD-LOG-10 (2026-04-11) — Stack trace capture and last-3-frame elision
+/// # AD-LOG-10 (2026-04-11) — Stack trace capture and elision
 ///
 /// Stack trace lines are buffered in `pending_stack`. When the next log line
 /// arrives, the accumulated frames are attached to the previous entry's message.
-/// Only the last 3 frames are kept; the rest are counted in `stack_frames_elided`.
+/// See [`flush_stack_frames`] for the frames of a long trace that stay.
 fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
     let mut all_entries: Vec<(Option<String>, String)> = Vec::with_capacity(256);
     let mut total_lines = 0usize;
@@ -859,25 +878,21 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
     let mut total_stack_frames_elided: usize = 0;
     let mut frame_ctx = FrameContext::Idle;
 
-    for line in input.lines().take(MAX_INPUT_LINES) {
+    for line in input.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            try_flush_stack(
+            flush_stack_frames(
                 &mut all_entries,
                 &mut pending_stack,
+                &mut total_lines,
                 &mut total_stack_frames_elided,
             );
-            pending_stack.clear();
             frame_ctx = FrameContext::Idle;
             continue;
         }
 
         // Step 2: stack trace detection (original untrimmed line for leading whitespace).
         if RE_LOG_STACK_TRACE.is_match(line) {
-            if pending_stack.len() >= PENDING_STACK_CAP {
-                pending_stack.pop_front();
-                total_stack_frames_elided += 1;
-            }
             pending_stack.push_back(trimmed.to_string());
             frame_ctx = if trimmed.starts_with("File ") {
                 FrameContext::PythonFrame {
@@ -891,21 +906,14 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         }
 
         // Step 3: Python source-preview / PEP 657 caret continuation.
-        if let FrameContext::PythonFrame {
-            ref mut continuation_count,
-        } = frame_ctx
-            && is_python_continuation(line)
-        {
+        if matches!(frame_ctx, FrameContext::PythonFrame { .. }) && is_python_continuation(line) {
             debug_assert!(
                 !pending_stack.is_empty(),
                 "FrameContext::PythonFrame requires a frame in pending_stack"
             );
-            if *continuation_count < MAX_CONTINUATIONS_PER_FRAME {
-                if let Some(last_frame) = pending_stack.back_mut() {
-                    last_frame.push('\n');
-                    last_frame.push_str(trimmed);
-                }
-                *continuation_count += 1;
+            if let Some(last_frame) = pending_stack.back_mut() {
+                last_frame.push('\n');
+                last_frame.push_str(trimmed);
             }
             // P1.1: count every non-blank input line that is handled here so
             // total_lines >= unique_messages + debug_hidden always holds.
@@ -935,9 +943,10 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         if without_ts.starts_with("During handling of the above exception")
             || without_ts.starts_with("The above exception was the direct cause")
         {
-            try_flush_stack(
+            flush_stack_frames(
                 &mut all_entries,
                 &mut pending_stack,
+                &mut total_lines,
                 &mut total_stack_frames_elided,
             );
             frame_ctx = FrameContext::Idle;
@@ -951,9 +960,10 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         frame_ctx = FrameContext::Idle;
 
         // Step 8: new log line — flush stack frames onto previous entry.
-        try_flush_stack(
+        flush_stack_frames(
             &mut all_entries,
             &mut pending_stack,
+            &mut total_lines,
             &mut total_stack_frames_elided,
         );
 
@@ -967,12 +977,15 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
         }
     }
 
-    // Flush trailing stack frames.
-    try_flush_stack(
-        &mut all_entries,
-        &mut pending_stack,
-        &mut total_stack_frames_elided,
-    );
+    // An input of stack frames only has no view.
+    if !all_entries.is_empty() {
+        flush_stack_frames(
+            &mut all_entries,
+            &mut pending_stack,
+            &mut total_lines,
+            &mut total_stack_frames_elided,
+        );
+    }
 
     if !found_structured || all_entries.is_empty() {
         return None;
@@ -986,35 +999,44 @@ fn try_parse_regex_logs(input: &str, flags: &LogFlags) -> Option<LogResult> {
     ))
 }
 
-#[allow(clippy::ptr_arg)]
+/// Attach the buffered frames to the entry before them, or give them an entry of
+/// their own if there is none (a log that starts inside a trace).
+///
+/// A long trace keeps its first and its last frames. A line at the gap has the count.
 fn flush_stack_frames(
     all_entries: &mut Vec<(Option<String>, String)>,
     pending_stack: &mut VecDeque<String>,
+    total_lines: &mut usize,
     elided: &mut usize,
 ) {
     let total = pending_stack.len();
-    let skip = total.saturating_sub(3);
+    if total == 0 {
+        return;
+    }
+    // A marker for one frame is no shorter than the frame.
+    let skip = match total.checked_sub(FIRST_FRAMES + LAST_FRAMES) {
+        Some(skip) if skip > 1 => skip,
+        _ => 0,
+    };
     *elided += skip;
 
-    if let Some((_, msg)) = all_entries.last_mut() {
-        for frame in pending_stack.iter().skip(skip) {
-            msg.push('\n');
-            msg.push_str(frame);
-        }
+    let mut frames: Vec<String> = pending_stack.drain(..).collect();
+    if skip > 0 {
+        frames.splice(
+            FIRST_FRAMES..FIRST_FRAMES + skip,
+            [format!("(+{skip} frames elided)")],
+        );
     }
-
-    pending_stack.clear();
-}
-
-#[allow(clippy::ptr_arg)]
-#[inline]
-fn try_flush_stack(
-    all_entries: &mut Vec<(Option<String>, String)>,
-    pending_stack: &mut VecDeque<String>,
-    elided: &mut usize,
-) {
-    if !pending_stack.is_empty() && !all_entries.is_empty() {
-        flush_stack_frames(all_entries, pending_stack, elided);
+    let trace = frames.join("\n");
+    match all_entries.last_mut() {
+        Some((_, message)) => {
+            message.push('\n');
+            message.push_str(&trace);
+        }
+        None => {
+            *total_lines += 1;
+            all_entries.push((None, trace));
+        }
     }
 }
 
@@ -1070,48 +1092,56 @@ fn filter_debug_entries(
     (filtered, debug_hidden)
 }
 
-/// Deduplicate entries by level-aware normalized key.
+/// Merge entries that are equal apart from the time.
 ///
-/// # AD-LOG-10 (2026-04-11) — Level-aware dedup
+/// A line merges with the line before it. A line with a level also merges with an
+/// earlier equal line, unless a line with no level follows one of the two: that
+/// line can belong to it (a detail, a dump) and would get another owner. The level
+/// is a part of the key, so ERROR and WARN with the same text stay apart.
 ///
-/// The dedup key is `"{level}|{normalized_message}"`. ERROR and WARN with the
-/// same text remain separate entries.
+/// The entry of the newest line goes to the end.
 fn deduplicate_entries(entries: Vec<(Option<String>, String)>, no_dedup: bool) -> Vec<LogEntry> {
-    let mut dedup_map: HashMap<String, usize> = HashMap::with_capacity(1024);
+    let mut mergeable: HashMap<(Option<String>, String), usize> = HashMap::with_capacity(1024);
     let mut output_entries: Vec<LogEntry> = Vec::with_capacity(256);
-    let mut key_buf = String::with_capacity(128);
+    let mut newest = 0usize;
+    let mut entries = entries.into_iter().peekable();
 
-    for (level, message) in entries {
-        key_buf.clear();
-        key_buf.push_str(level.as_deref().unwrap_or("-"));
-        key_buf.push('|');
-        for c in message.chars() {
-            for lc in c.to_lowercase() {
-                key_buf.push(lc);
+    while let Some((level, message)) = entries.next() {
+        let stands_alone = level.is_some() && entries.peek().is_none_or(|(next, _)| next.is_some());
+        let key = (level, message);
+        let last = output_entries.len().checked_sub(1).filter(|&last| {
+            let entry = &output_entries[last];
+            (&entry.level, &entry.message) == (&key.0, &key.1)
+        });
+        let earlier = last.or_else(|| stands_alone.then(|| mergeable.get(&key).copied())?);
+
+        match earlier.filter(|_| !no_dedup) {
+            Some(index) => {
+                output_entries[index].count += 1;
+                newest = index;
+                if !stands_alone {
+                    mergeable.remove(&key);
+                }
             }
-        }
-
-        if no_dedup {
-            output_entries.push(LogEntry {
-                level,
-                message,
-                count: 1,
-                ..Default::default()
-            });
-        } else if let Some(&idx) = dedup_map.get(key_buf.as_str()) {
-            output_entries[idx].count += 1;
-        } else {
-            let idx = output_entries.len();
-            dedup_map.insert(key_buf.clone(), idx);
-            output_entries.push(LogEntry {
-                level,
-                message,
-                count: 1,
-                ..Default::default()
-            });
+            None => {
+                newest = output_entries.len();
+                output_entries.push(LogEntry {
+                    level: key.0.clone(),
+                    message: key.1.clone(),
+                    count: 1,
+                    ..Default::default()
+                });
+                if stands_alone {
+                    mergeable.insert(key, newest);
+                }
+            }
         }
     }
 
+    if newest + 1 < output_entries.len() {
+        let entry = output_entries.remove(newest);
+        output_entries.push(entry);
+    }
     output_entries
 }
 
@@ -1557,52 +1587,41 @@ mod tests {
     mod json_field_tests {
         use super::*;
 
-        #[test]
-        fn test_extract_json_level_variants() {
-            let obj: serde_json::Value =
-                serde_json::from_str(r#"{"level": "info", "msg": "test"}"#).unwrap();
-            let level = extract_json_level(&obj);
-            assert_eq!(level.as_deref(), Some("INFO"));
-
-            let obj2: serde_json::Value =
-                serde_json::from_str(r#"{"severity": "warn", "message": "test"}"#).unwrap();
-            let level2 = extract_json_level(&obj2);
-            assert_eq!(level2.as_deref(), Some("WARN"));
+        fn entry(line: &str) -> (Option<String>, String) {
+            let value: Value = serde_json::from_str(line).unwrap();
+            json_entry(value.as_object().unwrap(), false)
         }
 
-        /// Regression test: extract_json_message truncates oversized fields.
-        ///
-        /// A pathological JSON line with a message field larger than MAX_JSON_MSG_LEN
-        /// must be truncated to MAX_JSON_MSG_LEN chars and suffixed with "[truncated]".
         #[test]
-        fn test_extract_json_message_truncates_large_field() {
-            let large_msg = "A".repeat(MAX_JSON_MSG_LEN + 100);
-            let obj = serde_json::json!({ "msg": large_msg });
-            let result = extract_json_message(&obj).unwrap();
-            assert!(
-                result.ends_with("[truncated]"),
-                "Oversized message must end with [truncated]; got len={}",
-                result.len()
-            );
-            // The result must not exceed MAX_JSON_MSG_LEN chars + len("[truncated]").
-            assert!(
-                result.chars().count() <= MAX_JSON_MSG_LEN + 11,
-                "Truncated message must not exceed bound; got len={}",
-                result.len()
-            );
-        }
-
-        /// Regression test: extract_json_level truncates oversized level fields.
-        #[test]
-        fn test_extract_json_level_truncates_large_field() {
-            let large_level = "X".repeat(MAX_JSON_LEVEL_LEN + 50);
-            let obj = serde_json::json!({ "level": large_level });
-            let result = extract_json_level(&obj).unwrap();
+        fn json_entry_reads_the_level_and_keeps_each_other_field() {
             assert_eq!(
-                result.chars().count(),
-                MAX_JSON_LEVEL_LEN,
-                "Level must be truncated to MAX_JSON_LEVEL_LEN chars"
+                entry(r#"{"level":"info","msg":"test","ts":"2024-01-15T10:00:00Z"}"#),
+                (Some("INFO".into()), "test".into())
             );
+            assert_eq!(
+                entry(r#"{"severity":"warn","message":"slow","path":"/a","ms":12}"#),
+                (Some("WARN".into()), r#"slow {"path":"/a","ms":12}"#.into())
+            );
+            assert_eq!(
+                entry(r#"{"level":50,"msg":"numbered"}"#),
+                (None, r#"numbered {"level":50}"#.into())
+            );
+        }
+
+        /// The key alone does not make a field the time of the line.
+        #[test]
+        fn json_entry_drops_only_a_time() {
+            assert_eq!(
+                entry(r#"{"msg":"done","time":"35ms","timestamp":1705312800}"#),
+                (None, r#"done {"time":"35ms"}"#.into())
+            );
+        }
+
+        #[test]
+        fn json_entry_does_not_cut_a_long_message() {
+            let message = "A".repeat(20_000);
+            let line = serde_json::json!({ "msg": message }).to_string();
+            assert_eq!(entry(&line), (None, message));
         }
     }
 
@@ -1661,108 +1680,109 @@ mod tests {
             );
         }
 
-        /// AD-LOG-10: 5-frame Java trace → last 3 kept, 2 elided.
+        /// A long trace keeps its first and its last frames, and says how many it
+        /// left out.
         #[test]
-        fn test_log_stack_elision_keeps_last_3() {
-            let input = load_fixture("stack_trace_java.txt");
-            let flags = make_flags();
-            let result = try_parse_regex_logs(&input, &flags).unwrap();
-            let error_entry = result
-                .entries
-                .iter()
-                .find(|e| e.level.as_deref() == Some("ERROR"))
-                .expect("ERROR entry must exist");
-            // Last 3 of the 5 frames must be present.
-            assert!(
-                error_entry.message.contains("OrderService.run"),
-                "3rd-from-last frame must be kept: {}",
-                error_entry.message
-            );
-            assert!(
-                error_entry.message.contains("Main.main"),
-                "Last frame must be kept: {}",
-                error_entry.message
-            );
-            // First 2 frames (process, handle) must be absent.
-            assert!(
-                !error_entry.message.contains("OrderService.process"),
-                "Elided frame must not appear: {}",
-                error_entry.message
-            );
-        }
-
-        /// AD-LOG-10: elided count renders in the footer when non-zero.
-        #[test]
-        fn test_log_stack_elision_footer() {
-            let input = load_fixture("stack_trace_java.txt");
-            let flags = make_flags();
-            let result = try_parse_regex_logs(&input, &flags).unwrap();
-            // 5 frames total, 3 kept → 2 elided.
-            assert_eq!(result.stack_frames_elided, 2, "Should elide 2 of 5 frames");
-            let display = result.as_ref();
-            assert!(
-                display.contains("+2 frames elided"),
-                "Footer must appear when frames are elided: {display}"
-            );
-        }
-
-        /// Regression test for the unbounded `pending_stack` growth fix (batch-3-log).
-        ///
-        /// Feeds an ERROR line followed by 20 stack-trace frames. Before the fix,
-        /// all 20 frames would be accumulated in `pending_stack` before
-        /// `flush_stack_frames` discarded 17 of them — wasting ~17× the necessary
-        /// allocation. After the fix, `pending_stack` never exceeds PENDING_STACK_CAP
-        /// frames; the elision is counted incrementally as frames arrive.
-        ///
-        /// Invariants verified:
-        /// 1. `stack_frames_elided` == 20 - 3 == 17 (last 3 kept, rest elided).
-        /// 2. The rendered output contains the elision summary line.
-        /// 3. None of the elided frames appear in the rendered output.
-        #[test]
-        fn test_pending_stack_cap_elides_excess_frames() {
-            // Build input: one ERROR line + 20 stack frames + a follow-up INFO line
-            // to trigger the final flush.
+        fn a_long_trace_keeps_its_first_and_last_frames() {
             let mut input = String::from("ERROR: something went wrong\n");
             for i in 1..=20 {
                 input.push_str(&format!(
-                    "    at com.example.Service.frame{i}(Service.java:{i})\n"
+                    "    at com.example.Service.step{i}(Service.java:{i})\n"
                 ));
             }
             input.push_str("INFO: recovered\n");
 
-            let flags = make_flags();
-            let result = try_parse_regex_logs(&input, &flags).unwrap();
+            let result = try_parse_regex_logs(&input, &make_flags()).unwrap();
 
-            // 20 frames total, last 3 kept → 17 elided.
-            assert_eq!(
-                result.stack_frames_elided, 17,
-                "Expected 17 elided frames (20 total, last 3 kept), got {}",
-                result.stack_frames_elided
-            );
-
+            assert_eq!(result.stack_frames_elided, 14);
             let display = result.as_ref();
+            for part in [
+                "step1(",
+                "step3(",
+                "step18(",
+                "step20(",
+                "(+14 frames elided)",
+                "(+14 frames elided \u{2014} SKIM_PASSTHROUGH=1 for full output)",
+            ] {
+                assert!(display.contains(part), "{part}: {display}");
+            }
+            assert!(!display.contains("step4("), "{display}");
+            assert!(!display.contains("step17("), "{display}");
+        }
 
-            // Rendered output must surface the elision count.
-            assert!(
-                display.contains("+17 frames elided"),
-                "Output must contain elision summary; got: {display}"
-            );
+        /// Seven frames would lose one frame for one marker, so all seven stay.
+        #[test]
+        fn a_trace_of_seven_frames_stays_whole() {
+            let mut input = String::from("ERROR: x\n");
+            for i in 1..=7 {
+                input.push_str(&format!("    at a.B.step{i}(B.java:{i})\n"));
+            }
+            let result = try_parse_regex_logs(&input, &make_flags()).unwrap();
+            assert_eq!(result.stack_frames_elided, 0);
+            assert!(result.as_ref().contains("step4("));
+        }
 
-            // Frame 1 must have been dropped by the cap.
-            assert!(
-                !display.contains("frame1(Service.java:1)"),
-                "Elided frame1 must not appear in output; got: {display}"
-            );
+        #[test]
+        fn the_newest_entry_goes_to_the_end() {
+            let input = "ERROR: down\nINFO: recovered\nERROR: down\n";
+            let result = try_parse_regex_logs(input, &make_flags()).unwrap();
+            let messages: Vec<_> = result
+                .entries
+                .iter()
+                .map(|e| (e.message.as_str(), e.count))
+                .collect();
+            assert_eq!(messages, vec![("recovered", 1), ("down", 2)]);
+        }
 
-            // The last 3 frames (18, 19, 20) must be present.
-            assert!(
-                display.contains("frame18"),
-                "frame18 (3rd-from-last) must be kept; got: {display}"
+        #[test]
+        fn lines_that_differ_in_case_stay_apart() {
+            let input = "ERROR: id AbC\nERROR: id abc\n";
+            let result = try_parse_regex_logs(input, &make_flags()).unwrap();
+            assert_eq!(result.entries.len(), 2);
+        }
+
+        /// A line with no level can belong to the line before it, so that line does not
+        /// merge with an earlier equal one. Else the detail gets another owner.
+        #[test]
+        fn a_line_with_a_detail_keeps_its_place() {
+            let input = "ERROR: failed\ndetail one\nINFO: next\nERROR: failed\ndetail two\n";
+            let result = try_parse_regex_logs(input, &make_flags()).unwrap();
+            let messages: Vec<_> = result.entries.iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(
+                messages,
+                vec!["failed", "detail one", "next", "failed", "detail two"]
             );
-            assert!(
-                display.contains("frame20"),
-                "frame20 (last) must be kept; got: {display}"
+        }
+
+        /// Lines with no level merge only if one follows the other.
+        #[test]
+        fn lines_with_no_level_merge_only_in_a_row() {
+            let input = "INFO: start\nx\nx\n}\ny\n}\n";
+            let result = try_parse_regex_logs(input, &make_flags()).unwrap();
+            let messages: Vec<_> = result
+                .entries
+                .iter()
+                .map(|e| (e.message.as_str(), e.count))
+                .collect();
+            assert_eq!(
+                messages,
+                vec![("start", 1), ("x", 2), ("}", 1), ("y", 1), ("}", 1)]
             );
+        }
+
+        #[test]
+        fn frames_before_the_first_entry_stay() {
+            let input = "    at a.B.lost(B.java:1)\n\nERROR: next\n";
+            let result = try_parse_regex_logs(input, &make_flags()).unwrap();
+            assert!(result.as_ref().contains("a.B.lost"), "{}", result.as_ref());
+        }
+
+        #[test]
+        fn a_log_above_the_line_limit_goes_out_as_it_is() {
+            let input = format!("{}ERROR: newest\n", "INFO: tick\n".repeat(MAX_INPUT_LINES));
+            let result = compress_log(&input, &make_flags());
+            assert!(result.is_passthrough());
+            assert_eq!(result.content(), input);
         }
     }
 
@@ -1847,76 +1867,29 @@ mod tests {
                 "Source-preview of last frame must be kept: {}",
                 error_entry.message
             );
-            // 4 logical frames, 3 kept → 1 elided.
-            assert_eq!(
-                result.stack_frames_elided, 1,
-                "Should elide 1 of 4 Python logical frames"
-            );
+            // 4 logical frames: each stays.
+            assert_eq!(result.stack_frames_elided, 0);
         }
 
-        /// MAX_CONTINUATIONS_PER_FRAME cap: a single `File "..."` frame with more than
-        /// 4 continuation lines must keep only the first 4; excess lines are silently
-        /// dropped (not counted as frames or new entries).
-        ///
-        /// Input: ERROR + 1 File frame + 6 continuation lines + INFO.
-        /// Expected: only the first 4 continuation lines are appended to the frame;
-        /// lines 5 and 6 are dropped. The INFO entry is a clean, separate entry.
+        /// Each line of a frame stays: the lossy path drops none of them.
         #[test]
-        fn test_max_continuations_per_frame_enforced() {
+        fn each_continuation_of_a_frame_stays() {
             let input = concat!(
-                "ERROR: too many continuations\n",
+                "ERROR: many continuations\n",
                 "  File \"/app/m.py\", line 1, in fn\n",
                 "    continuation_1\n",
                 "    continuation_2\n",
                 "    continuation_3\n",
                 "    continuation_4\n",
-                "    continuation_5\n", // beyond cap — must be dropped
-                "    continuation_6\n", // beyond cap — must be dropped
+                "    continuation_5\n",
+                "    continuation_6\n",
                 "INFO: done\n",
             );
-            let flags = make_flags();
-            let result = try_parse_regex_logs(input, &flags).unwrap();
-
-            let error_entry = result
-                .entries
-                .iter()
-                .find(|e| e.level.as_deref() == Some("ERROR"))
-                .expect("ERROR entry must exist");
-
-            // First 4 continuations must be kept.
+            let result = try_parse_regex_logs(input, &make_flags()).unwrap();
             assert!(
-                error_entry.message.contains("continuation_1"),
-                "continuation_1 must be kept: {}",
-                error_entry.message
-            );
-            assert!(
-                error_entry.message.contains("continuation_4"),
-                "continuation_4 must be kept: {}",
-                error_entry.message
-            );
-
-            // Lines 5 and 6 must be dropped (beyond MAX_CONTINUATIONS_PER_FRAME = 4).
-            assert!(
-                !error_entry.message.contains("continuation_5"),
-                "continuation_5 must be dropped (beyond cap): {}",
-                error_entry.message
-            );
-            assert!(
-                !error_entry.message.contains("continuation_6"),
-                "continuation_6 must be dropped (beyond cap): {}",
-                error_entry.message
-            );
-
-            // INFO must be a separate, clean entry — not contaminated by excess continuations.
-            let info_entry = result
-                .entries
-                .iter()
-                .find(|e| e.level.as_deref() == Some("INFO"))
-                .expect("INFO entry must exist");
-            assert!(
-                !info_entry.message.contains("continuation"),
-                "INFO entry must not contain dropped continuation text: {}",
-                info_entry.message
+                result.as_ref().contains("continuation_6"),
+                "{}",
+                result.as_ref()
             );
         }
 
@@ -2020,26 +1993,21 @@ mod tests {
                 "Source-preview of 2nd-from-last frame must be present: {}",
                 error_entry.message
             );
-            // First logical frame (parse_value) is elided — its source must be absent.
             assert!(
-                !error_entry.message.contains("result = int(value)"),
-                "Source-preview of elided frame must not appear: {}",
+                error_entry.message.contains("result = int(value)"),
+                "Source-preview of the first frame must be present: {}",
                 error_entry.message
             );
         }
 
         /// issue #137: Source-preview lines must not inflate the logical frame count.
-        /// 4 `File` lines → 4 logical frames → 1 elided (not 8 lines → 7 elided).
+        /// 4 `File` lines → 4 logical frames → none elided (8 lines would elide 2).
         #[test]
         fn test_python_source_preview_not_counted_as_frame() {
             let input = load_fixture("stack_trace_python.txt");
             let flags = make_flags();
             let result = try_parse_regex_logs(&input, &flags).unwrap();
-            assert_eq!(
-                result.stack_frames_elided, 1,
-                "4 logical frames with source-preview → 1 elided; got {}",
-                result.stack_frames_elided
-            );
+            assert_eq!(result.stack_frames_elided, 0);
         }
 
         /// issue #137: Traceback headers must be attached to the preceding entry,
@@ -2223,10 +2191,10 @@ mod tests {
             let flags = make_flags();
             let result = try_parse_regex_logs(&input, &flags).unwrap();
 
-            // 10 logical frames: cap evicts 7 incrementally, flush drops 0 more (3 kept) → 7 elided.
+            // 10 logical frames: the first 3 and the last 3 stay.
             assert_eq!(
-                result.stack_frames_elided, 7,
-                "10 logical frames → 7 elided (last 3 kept); got {}",
+                result.stack_frames_elided, 4,
+                "10 logical frames → 4 elided; got {}",
                 result.stack_frames_elided
             );
 
@@ -2242,10 +2210,15 @@ mod tests {
                 "Last frame source-preview must be kept: {}",
                 error_entry.message
             );
-            // First frame (call1) source must be absent (evicted by cap).
+            // The first frames stay, and a middle one does not.
             assert!(
-                !error_entry.message.contains("call1()"),
-                "Evicted frame source-preview must not appear: {}",
+                error_entry.message.contains("call1()"),
+                "First frame source-preview must be kept: {}",
+                error_entry.message
+            );
+            assert!(
+                !error_entry.message.contains("call5()"),
+                "Elided frame source-preview must not appear: {}",
                 error_entry.message
             );
         }
@@ -2286,7 +2259,7 @@ mod tests {
         }
 
         /// issue #137: The rendered output from the Python fixture must be coherent —
-        /// contains ValueError, the elision marker, and both log levels.
+        /// contains ValueError and both log levels.
         #[test]
         fn test_python_rendered_output_coherent() {
             let input = load_fixture("stack_trace_python.txt");
@@ -2296,10 +2269,6 @@ mod tests {
             assert!(
                 display.contains("ValueError"),
                 "Rendered output must contain exception type: {display}"
-            );
-            assert!(
-                display.contains("frames elided"),
-                "Rendered output must contain elision marker: {display}"
             );
             assert!(
                 display.contains("ERROR:"),
@@ -2800,16 +2769,11 @@ mod tests {
 
         // ---- Axis 7: Message truncation → passthrough (JSON tier) ----
 
-        /// Axis 7: `extract_json_message` truncates messages exceeding MAX_JSON_MSG_LEN.
-        /// In Lossless mode, the JSON tier is skipped entirely — the whole block is
-        /// Passthrough, preserving the raw JSON verbatim.
-        ///
-        /// Discriminating: if the JSON tier is exercised in Lossless mode and
-        /// truncation is applied, the `[truncated]` suffix appears — failing
-        /// the Passthrough assertion.
+        /// Axis 7: in Lossless mode the JSON tier is skipped, so a long message goes
+        /// out as it is.
         #[test]
         fn lossless_axis7_message_truncation_passthrough() {
-            let large_msg = "x".repeat(MAX_JSON_MSG_LEN + 100);
+            let large_msg = "x".repeat(20_000);
             let json_line = format!(r#"{{"level":"error","msg":"{large_msg}"}}"#);
             let result = compress_log(&json_line, &lossless_flags());
             assert!(
@@ -2826,15 +2790,11 @@ mod tests {
 
         // ---- Axis 8: Level truncation → passthrough (JSON tier) ----
 
-        /// Axis 8: `extract_json_level` truncates level fields exceeding MAX_JSON_LEVEL_LEN.
-        /// In Lossless mode, the JSON tier is skipped — whole block is Passthrough.
-        ///
-        /// Discriminating: if the JSON tier runs and truncates the level, the
-        /// preserved level in output is shorter than the input — the Passthrough
-        /// assertion catches this.
+        /// Axis 8: in Lossless mode the JSON tier is skipped, so a long level goes out
+        /// as it is.
         #[test]
         fn lossless_axis8_level_truncation_passthrough() {
-            let large_level = "CUSTOM_LEVEL_".repeat(5); // > MAX_JSON_LEVEL_LEN (32)
+            let large_level = "CUSTOM_LEVEL_".repeat(5);
             let json_line = format!(r#"{{"level":"{large_level}","msg":"test"}}"#);
             let result = compress_log(&json_line, &lossless_flags());
             assert!(

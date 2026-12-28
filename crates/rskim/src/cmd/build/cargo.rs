@@ -397,38 +397,12 @@ fn format_diagnostic(level: &str, code: &str, msg_text: &str, location: &str) ->
 /// Above this the build's warnings are rendered as the by-lint-code roll-up
 /// instead — never both (see [`summarise_warnings`]).
 ///
-/// 50 is not a new number. It is the crate's existing bound for how many
-/// warning items a build-family parser enumerates before it stops:
-/// `cmd::infra::docker::build::MAX_WARNINGS`, which caps a docker build's
-/// `WARNING:` lines at the same figure for the same reason (`pip`/`npm`/`apt`
-/// can emit hundreds). Reusing it keeps one answer to one question rather than
-/// two build handlers disagreeing about when a warning list stops being a list
-/// a reader reads and becomes a wall they skim for the distribution.
-///
-/// # The FIGURE is shared with docker's `MAX_WARNINGS`; the SEMANTICS are not
-///
-/// Borrow the number, never the disclosure behaviour. Above their common bound
-/// the two parsers do opposite things to the reader, and each owes a different
-/// obligation:
-///
-/// - **This bound AGGREGATES.** `warning_messages` becomes the by-lint-code
-///   roll-up, whose buckets sum to the build's total warning count by
-///   construction (see [`UNCODED_WARNING_KEY`]). No warning leaves the
-///   accounting, so nothing is elided in the #317 sense and no
-///   `output::elision_marker` is owed. What the roll-up *does* drop is the
-///   per-warning message text and `file:line` location, which is why
-///   [`summarise_warnings`] reports the switch back to its caller — the
-///   ADR-011 class-1 marker has to name that, or it describes a smaller loss
-///   than the one it fired for.
-/// - **`docker::build::MAX_WARNINGS` TRUNCATES.** Its collector is
-///   `if warnings.len() < MAX_WARNINGS { warnings.push(msg) }` — the 51st line
-///   onward is dropped on the floor with no count kept and nothing in the
-///   output saying it existed. That is a silent #317 loss and owes an
-///   unconditional elision marker with exact counts.
-///
-/// Aggregation with complete counts and truncation are not the same act. A
-/// third parser borrowing "50" has to decide which of the two it is building
-/// before it copies either one's disclosure behaviour.
+/// The bound aggregates, it does not truncate. `warning_messages` becomes the
+/// by-lint-code roll-up, whose counts sum to the total of the build (see
+/// [`UNCODED_WARNING_KEY`]). No warning leaves the accounting, so no
+/// `output::elision_marker` is owed. The roll-up does drop the message and the
+/// `file:line` of each warning, so [`summarise_warnings`] reports the switch to
+/// its caller: the ADR-011 class-1 marker has to name that loss.
 const WARNING_DETAIL_MAX: usize = 50;
 
 /// Bucket label for warnings rustc emitted without a lint code.

@@ -1,25 +1,12 @@
-//! Kubectl CLI parser with three-tier degradation (#117).
+//! `skim kubectl`: a view of the logs, and the text of the tool for all else.
 //!
-//! Executes `kubectl` and parses the output into structured `InfraResult`.
+//! - `kubectl logs` → [`super::run_log`]
 //!
-//! Dispatches to sub-parsers based on `(subcmd, action)`:
-//! - `kubectl get`      → [`get`] — inject `-o json`, parse PodList/etc.
-//! - `kubectl describe` → [`describe`] — text-only (NEVER inject `-o json`)
-//! - `kubectl logs`     → [`logs`] — delegate to log compression pipeline
-//!
-//! # Safety invariants
-//!
-//! - `kubectl describe`: NEVER inject `-o json` — `describe` does not support it
-
-pub(crate) mod describe;
-pub(crate) mod get;
-pub(crate) mod logs;
+//! No other command gets a view. The table of `get` is compact, and each field of
+//! it and of `describe` can tell the cause.
 
 use std::process::ExitCode;
 
-/// Re-exports for sub-module use.
-pub(super) use super::combine_stdout_stderr;
-pub(super) use super::log_result_to_infra;
 use crate::analytics::CommandType;
 use crate::cmd::{ToolRunConfig, run_tool};
 
@@ -65,15 +52,7 @@ pub(crate) fn run(args: &[String], ctx: &crate::cmd::RunContext) -> anyhow::Resu
     let subcmd = args.get(sub_idx).map(|s| s.as_str()).unwrap_or("");
 
     match subcmd {
-        "get" => run_tool(CONFIG, args, ctx, get::prepare_args, get::parse_impl),
-        "describe" => run_tool(
-            CONFIG,
-            args,
-            ctx,
-            describe::prepare_args,
-            describe::parse_impl,
-        ),
-        "logs" => run_tool(CONFIG, args, ctx, logs::prepare_args, logs::parse_impl),
+        "logs" => super::run_log(CONFIG, args, ctx, "logs"),
         _ => run_tool(CONFIG, args, ctx, |_| {}, super::passthrough_parse),
     }
 }

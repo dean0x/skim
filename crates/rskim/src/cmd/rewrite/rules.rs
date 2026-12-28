@@ -1004,10 +1004,10 @@ const PKG_RULES: &[RewriteRule] = &[
 ];
 
 // ============================================================================
-// INFRA rules (28)
+// INFRA rules (21)
 // ============================================================================
 
-/// Docker global value-consuming flags used by all seven docker rules.
+/// Docker global value-consuming flags used by the docker rules.
 ///
 /// These flags accept the following token as a value (e.g. `--host tcp://...`),
 /// so the rewrite engine must skip both the flag and its value when locating
@@ -1015,7 +1015,7 @@ const PKG_RULES: &[RewriteRule] = &[
 const DOCKER_GLOBAL_FLAGS: &[&str] =
     &["--host", "-H", "--context", "--config", "--log-level", "-l"];
 
-/// Kubectl global value-consuming flags used by all three kubectl rules.
+/// Kubectl global value-consuming flags used by the kubectl rule.
 ///
 /// SEE: DESIGN NOTE (Fix 3) in the rule definitions.
 const KUBECTL_GLOBAL_FLAGS: &[&str] = &[
@@ -1295,67 +1295,20 @@ const INFRA_RULES: &[RewriteRule] = &[
         global_value_flags: &[],
         require_flag: &[],
     },
-    // docker compose (3-token prefix first — must precede 2-token docker rules)
+    // docker
     //
-    // DESIGN NOTE: 3-token prefix rules listed first so `docker compose ps`
-    // matches before the 2-token `docker ps` rule. The engine processes rules
-    // in order, so longer prefixes take precedence when listed first.
+    // Only the logs have a view, so no other docker or kubectl command is
+    // rewritten. A typed `--timestamps` keeps the log as it is.
     //
     // DESIGN NOTE (Fix 3): docker supports global flags between the binary
-    // name and the subcommand, e.g. `docker --host tcp://host:2376 ps` or
-    // `docker -H unix:///var/run/docker.sock ps`.  `DOCKER_GLOBAL_FLAGS`
+    // name and the subcommand, e.g. `docker --host tcp://host:2376 logs` or
+    // `docker -H unix:///var/run/docker.sock logs`.  `DOCKER_GLOBAL_FLAGS`
     // lists flags that consume the following token so the engine can skip
     // them when matching the subcommand position.
     RewriteRule {
-        prefix: &["docker", "compose", "ps"],
-        rewrite_to: &["skim", "docker", "compose", "ps"],
-        skip_if_flag_prefix: &["--format", "--debug"],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: DOCKER_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    RewriteRule {
         prefix: &["docker", "compose", "logs"],
         rewrite_to: &["skim", "docker", "compose", "logs"],
-        skip_if_flag_prefix: &["-f", "--follow", "--debug"],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: DOCKER_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    // docker (2-token prefix)
-    RewriteRule {
-        prefix: &["docker", "ps"],
-        rewrite_to: &["skim", "docker", "ps"],
-        skip_if_flag_prefix: &["--format", "--debug"],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: DOCKER_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["docker", "images"],
-        rewrite_to: &["skim", "docker", "images"],
-        skip_if_flag_prefix: &["--format", "--debug"],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: DOCKER_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["docker", "build"],
-        rewrite_to: &["skim", "docker", "build"],
-        skip_if_flag_prefix: &[AFTER_RUN_ONLY, "--push", "--load", "--debug"],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: DOCKER_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["docker", "inspect"],
-        rewrite_to: &["skim", "docker", "inspect"],
-        skip_if_flag_prefix: &["--format", "--debug"],
+        skip_if_flag_prefix: &["-f", "--follow", "-t", "--timestamps", "--debug"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: DOCKER_GLOBAL_FLAGS,
@@ -1364,7 +1317,7 @@ const INFRA_RULES: &[RewriteRule] = &[
     RewriteRule {
         prefix: &["docker", "logs"],
         rewrite_to: &["skim", "docker", "logs"],
-        skip_if_flag_prefix: &["-f", "--follow", "--debug"],
+        skip_if_flag_prefix: &["-f", "--follow", "-t", "--timestamps", "--debug"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: DOCKER_GLOBAL_FLAGS,
@@ -1373,32 +1326,14 @@ const INFRA_RULES: &[RewriteRule] = &[
     // kubectl
     //
     // DESIGN NOTE (Fix 3): kubectl supports global flags between the binary
-    // name and the subcommand, e.g. `kubectl -n mynamespace get pods` or
-    // `kubectl --context prod get pods`.  `KUBECTL_GLOBAL_FLAGS` lists flags
+    // name and the subcommand, e.g. `kubectl -n mynamespace logs api` or
+    // `kubectl --context prod logs api`.  `KUBECTL_GLOBAL_FLAGS` lists flags
     // that consume the following token so the engine can skip them to find
     // the real subcommand position.
     RewriteRule {
-        prefix: &["kubectl", "get"],
-        rewrite_to: &["skim", "kubectl", "get"],
-        skip_if_flag_prefix: &["-o", "--output", "-w", "--watch"],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: KUBECTL_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    RewriteRule {
-        prefix: &["kubectl", "describe"],
-        rewrite_to: &["skim", "kubectl", "describe"],
-        skip_if_flag_prefix: &[],
-        category: RewriteCategory::Infra,
-        skip_if_middle_contains_eq: false,
-        global_value_flags: KUBECTL_GLOBAL_FLAGS,
-        require_flag: &[],
-    },
-    RewriteRule {
         prefix: &["kubectl", "logs"],
         rewrite_to: &["skim", "kubectl", "logs"],
-        skip_if_flag_prefix: &["-f", "--follow"],
+        skip_if_flag_prefix: &["-f", "--follow", "--timestamps"],
         category: RewriteCategory::Infra,
         skip_if_middle_contains_eq: false,
         global_value_flags: KUBECTL_GLOBAL_FLAGS,
@@ -1840,7 +1775,7 @@ mod tests {
     }
 
     /// Expected number of rows across all category arrays.
-    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 28 + 3 + 11;
+    const EXPECTED_RULE_COUNT: usize = 16 + 12 + 5 + 30 + 14 + 21 + 3 + 11;
 
     #[test]
     fn test_rule_count_matches_expected() {
@@ -1863,12 +1798,11 @@ mod tests {
         "./gradlew", "./mvnw", "aws", "biome", "biome check", "biome format", "biome lint",
         "black --check", "cargo audit", "cargo build", "cargo check", "cargo clippy",
         "cargo nextest run", "cargo test", "curl", "cypress run", "df", "dig",
-        "docker compose logs", "docker compose ps", "docker images", "docker inspect",
-        "docker logs", "docker ps", "dotnet test", "dprint check", "du", "env", "eslint",
+        "docker compose logs", "docker logs", "dotnet test", "dprint check", "du", "env", "eslint",
         "gh api", "gh issue list", "gh issue view", "gh pr checks", "gh pr list", "gh pr view",
         "gh release list", "gh release view", "gh run list", "gh run view", "gh run watch",
         "git log", "git show", "git status", "go test", "gofmt", "gofmt -d", "gofmt -l",
-        "golangci-lint run", "gradle", "gradlew", "jest", "kubectl describe", "kubectl get",
+        "golangci-lint run", "gradle", "gradlew", "jest",
         "kubectl logs", "make", "mvn", "mvnw", "mypy", "mysql", "npm audit", "npm list",
         "npm ls", "npm outdated", "npm run", "npm run-script", "npm t", "npm test", "npx biome",
         "npx biome check", "npx biome format", "npx biome lint", "npx eslint", "npx oxlint",

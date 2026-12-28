@@ -66,12 +66,10 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
         // `npm list 4 total 0 flagged`
         r"\w+ list \d+ total 0 flagged",
         // Infrastructure tools. These forms have no place for a failure.
-        // `docker build 6 steps (BuildKit)`, `docker ps 5 containers`
-        r"docker (?:build \d+ steps|ps \d+ containers).*",
         // `terraform plan no changes`, `terraform apply +2 ~1 -0`
         r"terraform (?:plan|apply) (?:no changes|\+\d+ ~\d+ -\d+)",
-        // `aws Buckets 3 items`, `gh list 3 items`, `kubectl get 5 Pods`
-        r"(?:aws|gh|kubectl) \w+ \d+ \w+",
+        // `aws Buckets 3 items`, `gh list 3 items`
+        r"(?:aws|gh) \w+ \d+ \w+",
         // `curl response array with 3 elements`, `wget download 200 OK`
         r"(?:curl response|wget download) .+",
         // `skim eslint --json`: `{"tool":"eslint","errors":0,"warnings":0,"groups":[]}`,
@@ -1365,8 +1363,11 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
             &["docker", "build", "."],
             File("infra/docker_build_buildkit.txt"),
         )
-        .forwarded(),
-        row(&["docker", "ps"], File("infra/docker_ps.json")).forwarded(),
+        .forwarded()
+        .summary_never_shows(),
+        row(&["docker", "ps"], File("infra/docker_ps.json"))
+            .forwarded()
+            .summary_never_shows(),
         row(
             &["terraform", "plan"],
             File("infra/terraform_plan_no_changes.txt"),
@@ -1392,7 +1393,8 @@ fn a_failed_infra_tool_never_looks_like_a_success() {
             &["kubectl", "get", "pods"],
             File("infra/kubectl_get_pods.json"),
         )
-        .forwarded(),
+        .forwarded()
+        .summary_never_shows(),
         row(&["gh", "pr", "list"], File("infra/gh_pr_list.json")).forwarded(),
     ]);
 }

@@ -38,7 +38,7 @@ Claude Sonnet agents, 14 tasks on real Rust and TypeScript projects, three runs 
 | `skim cargo test` | Failures and counts, not a wall of green |
 | `skim git log -5 v3.13.0` | 5 commits of this repo: 3,707 tokens become **164** |
 
-Test runners, compilers, linters, git, package managers, `gh`, `docker`, `kubectl`: same command, same pass or fail, only the lines that count.
+Test runners, compilers, linters, git, package managers, `gh`, and the logs of `docker` and `kubectl`: same command, same pass or fail, only the lines that count.
 
 In Claude Code, your agent types `cargo test`, and Skim does the rest. In auto mode, a failed run stays whole, so your agent sees every line of the failure. Every other agent gets the same power with one word: `skim cargo test`. [All commands](https://github.com/dean0x/skim/blob/main/docs/commands.md)
 

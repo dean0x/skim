@@ -1295,15 +1295,6 @@ fn a_run_that_passes_counts_the_warnings_that_it_hides() {
 fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
     let swiftlint = "swiftlint 0 errors, 1 warnings\n line_length (1 warning):\n  a.swift:1\n";
     let issue = "a.swift:1:2: warning: Line is too long (line_length)\n";
-    let docker = "Sending build context to Docker daemon  2.048kB\n\
-                  Step 1/2 : FROM python:3.12\n ---> 5c6d7e8f9a0b\n\
-                  Step 2/2 : RUN pip install a\n ---> Running in 1a2b3c4d5e6f\n\
-                  Collecting a\nInstalling collected packages: a\nSuccessfully installed a-1.0\n\
-                  WARNING: Running pip as the 'root' user can break permissions\n\
-                  Successfully built 0123456789ab\nSuccessfully tagged demo:latest\n";
-    let docker_view = "docker build 2 steps (legacy)\n step 1: Step 1/2: FROM python:3.12\n \
-                       step 2: Step 2/2: RUN pip install a\n image: 0123456789ab\n \
-                       warning: Running pip as the 'root' user can break permissions\n";
     let mixed = format!("warning: rule 'x' is not known\n{issue}");
     for (argv, stderr, view, notice) in [
         (&["swiftlint"][..], issue, swiftlint, String::new()),
@@ -1312,12 +1303,6 @@ fn a_warning_that_the_view_shows_in_another_form_is_not_hidden() {
             &mixed,
             swiftlint,
             not_shown("swiftlint", "1 warning"),
-        ),
-        (
-            &["docker", "build", "."],
-            docker,
-            docker_view,
-            String::new(),
         ),
     ] {
         assert_shows(argv, ("", stderr), (view, &notice));

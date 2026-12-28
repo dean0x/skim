@@ -15,8 +15,10 @@ pub(crate) mod wget;
 use std::process::ExitCode;
 
 use super::extract_show_stats;
+use crate::cmd::log::{LogFlags, compress_log};
+use crate::cmd::{RunContext, ToolRunConfig, run_tool};
 use crate::output::ParseResult;
-use crate::output::canonical::InfraResult;
+use crate::output::canonical::{InfraItem, InfraResult, LogResult, ReportsFailure};
 use crate::runner::CommandOutput;
 
 /// Known infra tools that the infra handler can dispatch to.
@@ -240,43 +242,72 @@ pub(crate) fn passthrough_parse(output: &CommandOutput) -> ParseResult<InfraResu
     ParseResult::Passthrough(combined.into_owned())
 }
 
-/// Inject `--format json` into args unless a format flag is already present.
+/// `docker logs`, `docker compose logs` and `kubectl logs`: a view that merges the
+/// lines that are equal apart from the time.
 ///
-/// Shared by parsers that support `--format json` (docker ps, docker images).
-/// Checks for both `--format` and `--format=<value>` forms.
-pub(crate) fn inject_format_json(args: &mut Vec<String>) {
-    let has_format = args
-        .iter()
-        .any(|a| a == "--format" || a.starts_with("--format="));
-    if !has_format {
-        crate::cmd::inject_flag_before_separator(args, "--format");
-        crate::cmd::inject_flag_before_separator(args, "json");
+/// With a typed `--timestamps` the times stay, so the reader gets the log as it is.
+pub(crate) fn run_log(
+    config: ToolRunConfig<'_>,
+    args: &[String],
+    ctx: &RunContext,
+    operation: &'static str,
+) -> anyhow::Result<ExitCode> {
+    if asks_for_timestamps(args) {
+        return run_tool(config, args, ctx, |_| {}, passthrough_parse);
+    }
+    let tool = config.program;
+    run_tool(
+        config,
+        args,
+        ctx,
+        |_| {},
+        move |output| parse_log(output, tool, operation),
+    )
+}
+
+/// Whether the typed command asks for a time on each line: `--timestamps`, or `-t`
+/// of `docker logs`, alone or with `-f`. A value such as `-ctoolbox` is no flag.
+fn asks_for_timestamps(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--timestamps" | "--timestamps=true" | "-t" | "-tf" | "-ft"
+        )
+    })
+}
+
+/// The view of a log. It reads both streams, keeps each line (equal lines merge,
+/// and the middle of a long stack trace has a count) and so stands for stderr too.
+fn parse_log(output: &CommandOutput, tool: &str, operation: &str) -> ParseResult<InfraResult> {
+    let combined = combine_stdout_stderr(output);
+    // Debug lines stay: one can hold the cause.
+    let flags = LogFlags {
+        keep_debug: true,
+        ..LogFlags::default()
+    };
+    let view = |log: LogResult| {
+        let proof = log.debug_hidden == 0;
+        let mut summary = format!("{} lines, {} unique", log.total_lines, log.unique_messages);
+        if log.deduplicated_count > 0 || log.stack_frames_elided > 0 {
+            summary.push_str("; ");
+            summary.push_str(crate::output::ELISION_HINT);
+        }
+        let items = vec![InfraItem {
+            label: "log".to_string(),
+            value: log.to_string(),
+        }];
+        InfraResult::new(tool.to_string(), operation.to_string(), summary, items)
+            .complete_if(proof)
+            .knows_stderr_if(proof)
+    };
+    match compress_log(&combined, &flags) {
+        ParseResult::Full(log) => ParseResult::Full(view(log)),
+        ParseResult::Degraded(log, warnings) => ParseResult::Degraded(view(log), warnings),
+        ParseResult::Passthrough(_) | ParseResult::RawPassthrough => {
+            ParseResult::Passthrough(combined.into_owned())
+        }
     }
 }
-
-/// Convert a `LogResult` into an `InfraResult` for a given tool and operation.
-///
-/// Shared by docker/logs, docker/compose, and kubectl/logs so they don't each
-/// duplicate this mapping.
-pub(crate) fn log_result_to_infra(
-    log_result: crate::output::canonical::LogResult,
-    tool: &str,
-    operation: &str,
-) -> InfraResult {
-    let summary = format!(
-        "{} lines, {} unique",
-        log_result.total_lines, log_result.unique_messages
-    );
-    let items = vec![crate::output::canonical::InfraItem {
-        label: "log".to_string(),
-        value: log_result.to_string(),
-    }];
-    InfraResult::new(tool.to_string(), operation.to_string(), summary, items)
-}
-
-// ============================================================================
-// Unit tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {

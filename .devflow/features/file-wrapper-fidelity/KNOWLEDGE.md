@@ -12,7 +12,7 @@ directories:
   - crates/rskim/src/cascade.rs
   - crates/rskim/src/runner.rs
 created: 2026-07-25
-updated: 2026-12-24
+updated: 2026-12-29
 ---
 
 # File-Wrapper Output Fidelity
@@ -27,6 +27,8 @@ updated: 2026-12-24
 - **KB-INV-6** Write a marker before the stdout content that it describes. An agent can show only the start of a long output, so a marker at the end is not seen. See "Stderr Notices: Order and Cost".
 - **KB-INV-7** A view of an `infra` or `db` tool goes out only if its parser proved that it knows each line or field that the view leaves out (`complete_if`, default `false`; `build-parsers` KB-INV-10). Else the reader gets the text of the tool. On a route with `run_tool_rerunnable`, where skim added an argument, that text comes from one run of the typed command: so it is for each body that is not a view, also a text that the parser gives. Piped text starts no second run.
 - **KB-INV-8** The stderr of a passed `infra` or `db` run shows byte for byte on stderr, unless a proven view stands for it (`knows_stderr`) or the body holds it (`build-parsers` KB-INV-14).
+- **KB-INV-9** `docker` and `kubectl` have a view for `logs` only (`cmd::infra::run_log`, also `docker compose logs`). Do not add a table, `describe`, `inspect` or `build` view, or a rewrite rule with no view: a field or a line that such a view leaves out can tell the cause. A typed `--timestamps` or `-t` keeps the log as the tool wrote it, and the hook does not rewrite that command.
+- **KB-INV-10** The log engine (`rskim-compress/src/log.rs`, lossy path; also `skim log`) merges two lines only if they are equal apart from the time, with the same case. A line with no level merges only with the line before it, and so does a record with a detail after it. The group of the newest line goes last. A JSON line keeps each field but the time. A long stack trace keeps its first 3 and last 3 frames with an exact count. Input above `MAX_INPUT_LINES` gets no view. `docker` and `kubectl` logs keep debug lines.
 - **KB-AP-1** Do not collapse the exit code of git to 0/1: a caller loses the code that carries the answer.
 - **KB-AP-2** Do not use `shared::scrub_lines` for the passthrough scrub: it rewrites `\r\n` and drops the trailing newline, which a byte-faithful serve must not do.
 - **KB-AP-3** `strip_git_view_flags` drops the token after a bare `--mode` only when `rskim_core::Mode::parse` accepts it; any other token is the caller's revision or pathspec and is forwarded. Dropping it makes git answer a different question at exit 0.

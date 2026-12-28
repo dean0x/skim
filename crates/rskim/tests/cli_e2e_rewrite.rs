@@ -2258,42 +2258,6 @@ fn test_rewrite_npx_oxlint() {
 // ============================================================================
 
 #[test]
-fn test_rewrite_docker_ps() {
-    skim_cmd()
-        .args(["rewrite", "docker", "ps"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker ps"));
-}
-
-#[test]
-fn test_rewrite_docker_images() {
-    skim_cmd()
-        .args(["rewrite", "docker", "images"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker images"));
-}
-
-#[test]
-fn test_rewrite_docker_build() {
-    skim_cmd()
-        .args(["rewrite", "docker", "build", "."])
-        .assert()
-        .failure()
-        .stdout("");
-}
-
-#[test]
-fn test_rewrite_docker_compose_ps() {
-    skim_cmd()
-        .args(["rewrite", "docker", "compose", "ps"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim docker compose ps"));
-}
-
-#[test]
 fn test_rewrite_docker_compose_logs() {
     skim_cmd()
         .args(["rewrite", "docker", "compose", "logs"])
@@ -2302,65 +2266,9 @@ fn test_rewrite_docker_compose_logs() {
         .stdout(predicate::str::contains("skim docker compose logs"));
 }
 
-#[test]
-fn test_rewrite_docker_ps_skip_format() {
-    // --format skips rewrite
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "docker",
-            "ps",
-            "--format",
-            "table {{.ID}}",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_docker_build_skip_push() {
-    // --push uploads to registry — skip rewrite to avoid interfering with
-    // push semantics in the skim handler.
-    skim_cmd()
-        .args(["rewrite", "--suggest", "docker", "build", "--push", "."])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
-#[test]
-fn test_rewrite_docker_build_skip_load() {
-    // --load loads the built image into the local docker daemon — skip rewrite.
-    skim_cmd()
-        .args(["rewrite", "--suggest", "docker", "build", "--load", "."])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
-}
-
 // ============================================================================
 // Infra: kubectl rewrite rules (#117)
 // ============================================================================
-
-#[test]
-fn test_rewrite_kubectl_get() {
-    skim_cmd()
-        .args(["rewrite", "kubectl", "get", "pods"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim kubectl get pods"));
-}
-
-#[test]
-fn test_rewrite_kubectl_describe() {
-    skim_cmd()
-        .args(["rewrite", "kubectl", "describe", "pod", "foo"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("skim kubectl describe pod foo"));
-}
 
 #[test]
 fn test_rewrite_kubectl_logs() {
@@ -2371,22 +2279,21 @@ fn test_rewrite_kubectl_logs() {
         .stdout(predicate::str::contains("skim kubectl logs pod"));
 }
 
+/// A typed `--timestamps` keeps the log as it is, so nothing is rewritten.
 #[test]
-fn test_rewrite_kubectl_get_skip_output() {
-    // -o yaml skips rewrite
-    skim_cmd()
-        .args([
-            "rewrite",
-            "--suggest",
-            "kubectl",
-            "get",
-            "pods",
-            "-o",
-            "yaml",
-        ])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\"match\":false"));
+fn test_rewrite_logs_skip_timestamps() {
+    for command in [
+        &["docker", "logs", "-t", "c"][..],
+        &["docker", "compose", "logs", "--timestamps"],
+        &["kubectl", "logs", "--timestamps", "pod"],
+    ] {
+        skim_cmd()
+            .args(["rewrite", "--suggest"])
+            .args(command)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"match\":false"));
+    }
 }
 
 #[test]
@@ -2641,8 +2548,8 @@ fn test_rewrite_mysql_no_e_flag_no_rewrite() {
 // ============================================================================
 
 #[test]
-fn test_rewrite_kubectl_namespace_before_get() {
-    // `kubectl -n mynamespace get pods` — global -n flag before subcommand.
+fn test_rewrite_kubectl_namespace_before_logs() {
+    // `kubectl -n mynamespace logs api` — global -n flag before subcommand.
     skim_cmd()
         .args([
             "rewrite",
@@ -2650,8 +2557,8 @@ fn test_rewrite_kubectl_namespace_before_get() {
             "kubectl",
             "-n",
             "mynamespace",
-            "get",
-            "pods",
+            "logs",
+            "api",
         ])
         .assert()
         .success()
@@ -2659,8 +2566,8 @@ fn test_rewrite_kubectl_namespace_before_get() {
 }
 
 #[test]
-fn test_rewrite_kubectl_context_before_get() {
-    // `kubectl --context production get pods` — --context before subcommand.
+fn test_rewrite_kubectl_context_before_logs() {
+    // `kubectl --context production logs api` — --context before subcommand.
     skim_cmd()
         .args([
             "rewrite",
@@ -2668,8 +2575,8 @@ fn test_rewrite_kubectl_context_before_get() {
             "kubectl",
             "--context",
             "production",
-            "get",
-            "pods",
+            "logs",
+            "api",
         ])
         .assert()
         .success()
@@ -2678,17 +2585,17 @@ fn test_rewrite_kubectl_context_before_get() {
 
 #[test]
 fn test_rewrite_kubectl_no_global_flags_still_rewrites() {
-    // `kubectl get pods` — no global flags, normal match still works.
+    // `kubectl logs api` — no global flags, normal match still works.
     skim_cmd()
-        .args(["rewrite", "--suggest", "kubectl", "get", "pods"])
+        .args(["rewrite", "--suggest", "kubectl", "logs", "api"])
         .assert()
         .success()
         .stdout(predicate::str::contains("\"match\":true"));
 }
 
 #[test]
-fn test_rewrite_docker_host_before_ps() {
-    // `docker --host tcp://remote:2376 ps` — global --host flag before subcommand.
+fn test_rewrite_docker_host_before_logs() {
+    // `docker --host tcp://remote:2376 logs` — global --host flag before subcommand.
     skim_cmd()
         .args([
             "rewrite",
@@ -2696,7 +2603,7 @@ fn test_rewrite_docker_host_before_ps() {
             "docker",
             "--host",
             "tcp://remote:2376",
-            "ps",
+            "logs",
         ])
         .assert()
         .success()
