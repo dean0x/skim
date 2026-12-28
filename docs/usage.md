@@ -42,8 +42,8 @@ Use `--agent <name>` to select one agent. Use `--project` to set up the current 
 In the home folder, the project folder of most agents is their global folder. There, `skim init --project` stops with an error and changes nothing.
 An agent without a hook, such as Copilot, works there if you name it: `skim init --project --agent copilot`.
 There, `skim init --project --uninstall` removes only the project instructions and keeps the global hook.
-Skim works in Codex through the guide in `AGENTS.md`. Cursor uses its home rule for projects inside the home folder.
-For a Cursor project elsewhere, use `skim init --agent cursor --project`.
+Skim works in Codex through the guide in `AGENTS.md`. For Cursor, it writes a rule in `~/.cursor/rules`.
+The Cursor desktop app may not read that folder. For the app, run `skim init --agent cursor --project` in your project.
 For global folders and override variables, see [Agent guidance](hooks.md#agent-guidance).
 Each agent gets one result line. It names changes, new files and copies of settings files.
 

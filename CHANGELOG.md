@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `skim init` finds agent folders independently and uses each agent's own folder variable.
   Copilot uses `~/.copilot`, and Crush uses `~/.config/crush/CRUSH.md` by default.
-- Cursor gets a home rule. Codex uses `AGENTS.md` without a hook. Run `skim init` to refresh both setups.
+- Cursor gets a rule in `~/.cursor/rules`. The desktop app may not read that folder, so `skim init` names the project command for it.
+- Codex uses `AGENTS.md` without a hook. Run `skim init` to refresh the setup.
 - If a variable moves an agent folder, `skim init --uninstall` also removes the skim guide and allow entries
   from the default folder. `skim init` removes only the old Copilot allow entries there.
 - The guide for agents without a command hook shows how to run tests, builds, and linters with `skim <tool>`.

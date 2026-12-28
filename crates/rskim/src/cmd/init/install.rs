@@ -48,6 +48,10 @@ impl DetectedState {
     }
 }
 
+/// The public docs of Cursor do not say that the desktop app applies the rules in
+/// the home folder to each project.
+const CURSOR_APP_NOTE: &str = "  Note: The Cursor desktop app may not read ~/.cursor/rules. For the app, run `skim init --agent cursor --project` in your project.";
+
 /// Verify that the target agent appears to be installed on this system.
 ///
 /// Checks for the expected config directory. If the agent's config dir
@@ -502,8 +506,12 @@ fn run_install_single(
             agent.display_name()
         );
     }
-    if agent == AgentKind::CodexCli && !flags.project {
-        report.note = super::codex_override_note(env);
+    if !flags.project {
+        report.note = match agent {
+            AgentKind::CodexCli => super::codex_override_note(env),
+            AgentKind::Cursor if !flags.no_guidance => Some(CURSOR_APP_NOTE.to_owned()),
+            _ => None,
+        };
         if flags.dry_run
             && let Some(note) = &report.note
         {

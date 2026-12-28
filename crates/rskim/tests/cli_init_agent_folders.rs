@@ -130,7 +130,8 @@ fn cursor_uses_home_rules_even_with_a_separate_cli_config() {
         .env("CURSOR_CONFIG_DIR", &custom)
         .arg("init")
         .assert()
-        .success();
+        .success()
+        .stdout(predicates::str::contains("skim init --agent cursor --project").count(1));
 
     let guide = fs::read_to_string(home.path().join(".cursor/rules/skim.mdc")).unwrap();
     assert!(guide.contains("alwaysApply: true"));

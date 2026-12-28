@@ -586,7 +586,9 @@ pub(super) fn print_help() {
     println!();
     println!("  Claude Code: the hook, which changes commands, and the instructions.");
     println!("  Gemini: instructions and a hook that does not change commands.");
-    println!("  Codex: instructions in AGENTS.md. Cursor: a home rule for projects in HOME.");
+    println!(
+        "  Codex: instructions in AGENTS.md. Cursor: a rule file; for the app, use --project."
+    );
     println!("  Other agents: instructions. Use skim <tool> where skim has no rewrite hook.");
     println!();
     println!("Usage: skim init [OPTIONS]");

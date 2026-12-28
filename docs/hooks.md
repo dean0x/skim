@@ -59,7 +59,7 @@ Auto-detect looks for folders. If a folder is absent, `--agent <name>` can use a
 Skim does not start the agent program.
 
 Skim works in Codex through the guide in `AGENTS.md`. If `AGENTS.override.md` is not empty, Codex ignores that guide.
-Cursor loads its home rule for projects inside the home folder. For other projects, run `skim init --agent cursor --project`.
+The public docs of Cursor do not say that the desktop app applies `~/.cursor/rules` to each project. For the app, or for a project outside the home folder, run `skim init --agent cursor --project` in the project.
 `CURSOR_CONFIG_DIR` does not move the Cursor rule file.
 
 Global auto-detect also adds guidance for these agents without hooks:
