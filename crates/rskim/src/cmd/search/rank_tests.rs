@@ -565,6 +565,14 @@ fn the_word_tail_does_not_start_when_only_five_or_fewer_files_hold_all_words() {
             rank_words(&inputs),
             "{full} full files"
         );
+
+        // With equal counts in each group, only the path decides, not the input order.
+        let reversed: Vec<_> = inputs.iter().rev().copied().collect();
+        assert_eq!(
+            order(&rank_word_view(&reversed)),
+            [7, 6, 5, 4, 3, 2, 1, 0],
+            "{full} full files"
+        );
     }
 }
 

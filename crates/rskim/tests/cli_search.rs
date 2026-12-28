@@ -708,6 +708,16 @@ fn a_markdown_heading_does_not_add_a_definition_of_the_same_name() {
         );
         assert!(!run.stdout.contains("Only Markdown."));
     }
+    for args in [&["Setup"][..], &["-w", "Setup"]] {
+        let run = repo.search(args);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let definitions: Vec<_> = run
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with("def "))
+            .collect();
+        assert_eq!(definitions, ["def main.rs:1-3: fn Setup() {"], "{args:?}");
+    }
     let word = json_of(&repo.search(&["Setup guide", "--json"]));
     assert_eq!(word["files"][0]["definition"]["name"], "Setup guide");
 }

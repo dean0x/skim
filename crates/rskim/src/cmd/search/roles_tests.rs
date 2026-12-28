@@ -3215,6 +3215,34 @@ fn comment_selection_accepts_touching_comments_in_code_grammars() {
 }
 
 #[test]
+fn comment_selection_accepts_each_comment_form_alone_in_each_grammar() {
+    for (lang, ext, before, definition) in [
+        (Language::Rust, "rs", "", "fn run() {}"),
+        (Language::TypeScript, "ts", "", "function run() {}"),
+        (Language::Go, "go", "package p\n", "func run() {}"),
+        (Language::Java, "java", "class C {\n", "void run() {}\n}"),
+    ] {
+        for comment in [
+            "// fetch data",
+            "/* fetch data */",
+            "/** fetch data */",
+            "/*\n * fetch data\n */",
+        ] {
+            let source = format!("{before}{comment}\n{definition}");
+            assert_eq!(
+                comment_winner(&source, lang, ext, DOC_QUERY).as_deref(),
+                Some("run"),
+                "{source}"
+            );
+        }
+    }
+    assert_eq!(
+        rust_comment_winner("/// fetch data\nfn run() {}").as_deref(),
+        Some("run")
+    );
+}
+
+#[test]
 fn comment_selection_checks_the_opener_not_the_closer_and_rejects_inner_docs() {
     for prefix in [
         "fn other() {} // fetch data\n",

@@ -277,6 +277,14 @@ fn the_body_reason_counts_against_the_exact_token_limit() {
     assert_eq!(run(&scan, limit), plain);
 
     scan.budget_definitions.sites[0].doc_words = vec!["lamp".into()];
+    let whole = run(&scan, usize::MAX);
+    assert!(
+        whole
+            .stdout
+            .starts_with("def src.rs:2-4: doc: lamp\nfn north() {\n"),
+        "{}",
+        whole.stdout
+    );
     let cut = run(&scan, limit);
     assert!(!cut.stdout.contains("fn north()"), "{}", cut.stdout);
     assert!(count(&cut.stdout) <= limit, "{}", cut.stdout);
