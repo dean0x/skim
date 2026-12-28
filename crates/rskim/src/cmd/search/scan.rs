@@ -999,16 +999,7 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                 ));
             }
         }
-        QueryPlan::Words(_) => {
-            jobs = plan_word_group(
-                &word_group(false),
-                counted,
-                &mut quota,
-                &mut stored_left,
-                false,
-            );
-        }
-        QueryPlan::Counted(_) => {
+        QueryPlan::Counted(words) if words.exact.is_some() => {
             jobs = plan_word_group(
                 &word_group(true),
                 counted,
@@ -1037,6 +1028,15 @@ fn plan_jobs(counted: &Counted<'_>) -> (Vec<Job>, bool) {
                 false,
             ));
             counted_budget_hit = reserve.hit;
+        }
+        QueryPlan::Words(_) | QueryPlan::Counted(_) => {
+            jobs = plan_word_group(
+                &word_group(false),
+                counted,
+                &mut quota,
+                &mut stored_left,
+                false,
+            );
         }
     }
     (jobs, quota.hit || counted_budget_hit)

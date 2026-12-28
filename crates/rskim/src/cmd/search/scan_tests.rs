@@ -2703,6 +2703,23 @@ fn counted_words_use_a_separate_parse_reserve() {
 }
 
 #[test]
+fn counted_words_without_an_exact_group_use_the_normal_parse_budget() {
+    let tree = Tree::new();
+    for index in 0..12 {
+        tree.write(&format!("new{index:02}.rs"), "fn cache_buffer() {}\n");
+    }
+    let limits = Limits::default();
+    let phrase = "Cache Buffer a an the is are was were be been do does did can could will";
+    let without_exact_group = scan(&tree, &default_query(phrase), limits, 0);
+    assert_eq!(without_exact_group.cost.files_parsed, 12);
+    assert_eq!(without_exact_group.parse.unlabelled_files, 0);
+
+    let without_exact_hits = scan(&tree, &default_query("Cache Buffer"), limits, 0);
+    assert_eq!(without_exact_hits.cost.files_parsed, 10);
+    assert_eq!(without_exact_hits.parse.unlabelled_files, 2);
+}
+
+#[test]
 fn extra_hits_do_not_take_later_exact_records_or_definitions() {
     let tree = Tree::new();
     tree.write(
