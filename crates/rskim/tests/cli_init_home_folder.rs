@@ -15,17 +15,19 @@ struct Agent {
     flag: &'static str,
     name: &'static str,
     folder: &'static str,
+    hook: bool,
     /// The instruction file in the global folder, and the one of a project.
     global_file: &'static str,
     project_file: &'static str,
 }
 
-/// Each agent that gets a hook.
-const HOOK_AGENTS: &[Agent] = &[
+/// Agents with a global setup folder that is also a project folder in HOME.
+const HOME_AGENTS: &[Agent] = &[
     Agent {
         flag: "claude",
         name: "Claude Code",
         folder: ".claude",
+        hook: true,
         global_file: ".claude/CLAUDE.md",
         project_file: "CLAUDE.md",
     },
@@ -33,6 +35,7 @@ const HOOK_AGENTS: &[Agent] = &[
         flag: "codex",
         name: "Codex CLI",
         folder: ".codex",
+        hook: false,
         global_file: ".codex/AGENTS.md",
         project_file: "AGENTS.md",
     },
@@ -40,6 +43,7 @@ const HOOK_AGENTS: &[Agent] = &[
         flag: "gemini",
         name: "Gemini CLI",
         folder: ".gemini",
+        hook: true,
         global_file: ".gemini/GEMINI.md",
         project_file: "GEMINI.md",
     },
@@ -66,7 +70,7 @@ impl Home {
     fn new() -> Self {
         let root = TempDir::new().expect("scratch folder");
         let path = root.path().canonicalize().expect("real path").join("home");
-        for agent in HOOK_AGENTS {
+        for agent in HOME_AGENTS {
             fs::create_dir_all(path.join(agent.folder)).expect("agent folder");
         }
         Self { root, path }
@@ -94,7 +98,7 @@ impl Home {
     fn add_project_instructions(&self) {
         let project = self.project();
         init(&self.path, &project, &["--project"]);
-        for agent in HOOK_AGENTS {
+        for agent in HOME_AGENTS {
             let block = fs::read_to_string(project.join(agent.project_file)).expect("block");
             assert!(block.contains(BLOCK), "{}: {block}", agent.name);
             fs::write(
@@ -151,7 +155,7 @@ fn init(home: &Path, cwd: &Path, args: &[&str]) -> String {
 /// Install each hook, then check that a later run in `cwd` does not tell the
 /// user to remove it. `--force` stops the early end of a current install.
 fn check_no_warning(home: &Path, cwd: &Path) {
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         init(home, home, &["--agent", agent.flag]);
         for last in [&["--force", "--dry-run"][..], &["--force"]] {
             let args = [&["--agent", agent.flag][..], last].concat();
@@ -178,7 +182,7 @@ fn a_link_to_the_home_folder_gives_no_warning_about_a_second_hook() {
 fn a_project_folder_that_links_to_the_global_folder_gives_no_warning() {
     let home = Home::new();
     let project = home.project();
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         symlink(home.path.join(agent.folder), project.join(agent.folder)).expect("link");
     }
     check_no_warning(&home.path, &project);
@@ -188,7 +192,7 @@ fn a_project_folder_that_links_to_the_global_folder_gives_no_warning() {
 fn two_different_folders_still_give_the_warning() {
     let home = Home::new();
     let project = home.project();
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS.iter().filter(|agent| agent.hook) {
         home.init(&["--agent", agent.flag]);
         let stdout = init(&home.path, &project, &["--agent", agent.flag, "--project"]);
         assert!(
@@ -217,13 +221,13 @@ fn check_project_install_stops(home: &Home, home_var: &Path, cwd: &Path) {
         let ran = run(home_var, cwd, &args, "");
         assert!(!ran.is_success, "{args:?}: {}", ran.stdout);
         assert_eq!(ran.stdout, "", "{args:?}");
-        for agent in HOOK_AGENTS {
+        for agent in HOME_AGENTS {
             assert!(ran.stderr.contains(agent.name), "{args:?}: {}", ran.stderr);
         }
         assert!(ran.stderr.contains("`skim init`"), "{}", ran.stderr);
         assert!(home.files() == before, "{args:?} changed a file");
     }
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         let ran = run(home_var, cwd, &["--project", "--agent", agent.flag], "");
         assert!(!ran.is_success, "{}: {}", agent.name, ran.stdout);
         assert!(ran.stderr.contains(agent.name), "{}", ran.stderr);
@@ -245,11 +249,11 @@ fn a_project_install_stops_when_a_link_leads_to_the_global_folder() {
     check_project_install_stops(&home, &home.link(), &home.path);
 
     let project = home.project();
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         symlink(home.path.join(agent.folder), project.join(agent.folder)).expect("link");
     }
     check_project_install_stops(&home, &home.path, &project);
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         assert!(!project.join(agent.project_file).exists(), "{}", agent.name);
     }
 }
@@ -269,36 +273,20 @@ fn a_project_install_stops_when_the_agent_folder_does_not_exist_yet() {
     assert!(!home.path.join("CLAUDE.md").exists());
 }
 
-/// The global folder of Cursor is not `~/.cursor`, so its project setup in the
-/// home folder is a real second scope.
 #[test]
-fn an_agent_with_two_different_folders_installs_when_the_user_names_it() {
+fn a_cursor_cli_config_folder_does_not_move_the_home_rule() {
     let home = Home::new();
     let cursor = home.path.join(".config/Cursor");
-    fs::create_dir_all(&cursor).expect("Cursor folder");
-    let run_with_cursor = |args: &[&str]| {
-        common::skim_sandboxed(&home.path)
-            .arg("init")
-            .args(args)
-            .env("CURSOR_CONFIG_DIR", &cursor)
-            .current_dir(&home.path)
-            .output()
-            .expect("skim must start")
-    };
-
-    let output = run_with_cursor(&["--project"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
-    assert!(
-        stderr.contains("Claude Code") && !stderr.contains("Cursor"),
-        "{stderr}"
-    );
-    let rules = home.path.join(".cursor/rules/skim.mdc");
-    assert!(!rules.exists());
-
-    let output = run_with_cursor(&["--project", "--agent", "cursor"]);
-    assert!(output.status.success(), "{output:?}");
-    assert!(rules.exists());
+    fs::create_dir_all(&cursor).unwrap();
+    let output = common::skim_sandboxed(&home.path)
+        .env("CURSOR_CONFIG_DIR", &cursor)
+        .args(["init", "--project", "--agent", "cursor"])
+        .current_dir(&home.path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("global setup of Cursor"));
+    assert!(!home.path.join(".cursor/rules/skim.mdc").exists());
 }
 
 /// Copilot and Crush get no hook. Their project setup in the home folder is one
@@ -308,17 +296,22 @@ fn an_agent_without_a_hook_installs_in_the_home_folder() {
     for (agent, folder, global, project) in [
         (
             "copilot",
-            ".github",
+            ".copilot",
             ".copilot/copilot-instructions.md",
             ".github/copilot-instructions.md",
         ),
-        ("crush", ".crush", ".crush/AGENTS.md", "AGENTS.md"),
+        (
+            "crush",
+            ".config/crush",
+            ".config/crush/CRUSH.md",
+            "AGENTS.md",
+        ),
     ] {
         let home = Home::new();
         fs::create_dir_all(home.path.join(folder)).expect("agent folder");
         let skim = |args: &[&str]| {
             common::skim_sandboxed(&home.path)
-                .env_remove("COPILOT_CONFIG_DIR")
+                .env_remove("COPILOT_HOME")
                 .args(["init", "--project", "--agent", agent])
                 .args(args)
                 .current_dir(&home.path)
@@ -342,7 +335,7 @@ fn an_agent_without_a_hook_installs_in_the_home_folder() {
             let old = text.replace(env!("CARGO_PKG_VERSION"), "3.0.0");
             fs::write(home.path.join(project), old).expect("stale");
             let doctor = common::skim_sandboxed(&home.path)
-                .env_remove("COPILOT_CONFIG_DIR")
+                .env_remove("COPILOT_HOME")
                 .arg("doctor")
                 .output()
                 .expect("skim must start");
@@ -366,7 +359,7 @@ fn a_project_install_stops_when_its_instruction_file_is_global() {
     let folder = home.path.join(".github");
     fs::create_dir_all(&folder).expect("agent folder");
     let output = common::skim_sandboxed(&home.path)
-        .env("COPILOT_CONFIG_DIR", &folder)
+        .env("COPILOT_HOME", &folder)
         .args(["init", "--project", "--agent", "copilot"])
         .current_dir(&home.path)
         .output()
@@ -389,9 +382,10 @@ fn a_project_uninstall_in_the_home_folder_removes_only_the_project_instructions(
     let before = home.files();
 
     let check_text = |stdout: &str| {
-        for agent in HOOK_AGENTS {
-            assert!(
+        for agent in HOME_AGENTS {
+            assert_eq!(
                 stdout.contains(&format!("{}: the hook is global", agent.name)),
+                agent.hook,
                 "{stdout}"
             );
             assert!(stdout.contains(agent.project_file), "{stdout}");
@@ -411,7 +405,7 @@ fn a_project_uninstall_in_the_home_folder_removes_only_the_project_instructions(
     check_text(&asked.stdout);
 
     let mut after = home.files();
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         let own = after
             .remove(&home.path.join(agent.project_file))
             .expect("the file of the user stays");
@@ -434,9 +428,14 @@ fn the_uninstall_question_says_that_the_hook_stays() {
     let args = ["--project", "--uninstall"];
     let ran = run(&home.path, &home.path, &args, "n\n");
     let question = ran.stdout.split("Proceed?").next().expect("list");
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
+        let suffix = if agent.hook {
+            "; Keep the global hook"
+        } else {
+            ""
+        };
         let line = format!(
-            "{}: Remove guidance from {}; Keep the global hook",
+            "{}: Remove guidance from {}{suffix}",
             agent.name, agent.project_file
         );
         assert!(question.contains(&line), "{}", ran.stdout);
@@ -448,13 +447,13 @@ fn the_uninstall_question_says_that_the_hook_stays() {
 fn a_project_uninstall_keeps_a_global_file_that_the_project_file_links_to() {
     let home = Home::new();
     home.init(&[]);
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         symlink(agent.global_file, home.path.join(agent.project_file)).expect("link");
     }
     let before = home.files();
     for last in ["--dry-run", "--yes"] {
         let stdout = home.init(&["--project", "--uninstall", last]);
-        for agent in HOOK_AGENTS {
+        for agent in HOME_AGENTS {
             let note = format!("kept guidance in {}", agent.global_file);
             assert!(stdout.contains(&note), "{last}: {stdout}");
         }
@@ -483,7 +482,7 @@ fn doctor_names_a_command_that_removes_old_project_instructions() {
     let home = Home::new();
     home.init(&[]);
     home.add_project_instructions();
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         let file = home.path.join(agent.project_file);
         let text = fs::read_to_string(&file).expect("instructions");
         let current = format!("{BLOCK} v{}", env!("CARGO_PKG_VERSION"));
@@ -505,7 +504,7 @@ fn doctor_names_a_command_that_removes_old_project_instructions() {
         .filter_map(|text| text.strip_prefix("skim init --project --uninstall"))
         .map(|rest| rest.split_whitespace().collect())
         .collect();
-    assert_eq!(commands.len(), HOOK_AGENTS.len(), "{report}");
+    assert_eq!(commands.len(), HOME_AGENTS.len(), "{report}");
     for agent in commands {
         let args = [&["--project", "--uninstall", "--yes"][..], &agent].concat();
         home.init(&args);
@@ -514,12 +513,12 @@ fn doctor_names_a_command_that_removes_old_project_instructions() {
     assert!(!report.contains("stale"), "{report}");
 }
 
-/// Codex and Crush read one `AGENTS.md`. The global hook of Codex does not show
+/// Codex and Crush read one `AGENTS.md`. The global guide of Codex does not show
 /// that a project setup still uses the file.
 #[test]
 fn a_project_uninstall_in_the_home_folder_cleans_a_file_that_two_agents_read() {
     let home = Home::new();
-    fs::create_dir(home.path.join(".crush")).expect("Crush folder");
+    fs::create_dir_all(home.path.join(".config/crush")).expect("Crush folder");
     home.init(&[]);
     home.add_project_instructions();
 
@@ -545,7 +544,7 @@ fn a_project_uninstall_through_a_link_keeps_the_global_hook() {
 fn a_global_uninstall_removes_the_hook_and_the_global_instructions() {
     let home = Home::new();
     home.init(&[]);
-    for agent in HOOK_AGENTS {
+    for agent in HOME_AGENTS {
         let text = fs::read_to_string(home.path.join(agent.global_file)).expect("instructions");
         assert!(text.contains(BLOCK), "{}", agent.name);
     }

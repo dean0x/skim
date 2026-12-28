@@ -154,7 +154,7 @@ fn init_and_uninstall_keep_user_entries_in_cursor_and_copilot_files() {
         let init = |args: &[&str]| {
             common::skim_sandboxed(setup.home.path())
                 .current_dir(setup.path("proj"))
-                .env_remove("COPILOT_CONFIG_DIR")
+                .env_remove("COPILOT_HOME")
                 .arg("init")
                 .args(args)
                 .assert()
@@ -699,7 +699,12 @@ fn a_failed_config_write_fails_the_uninstall_only() {
         ),
     ] {
         let setup = Setup::new();
-        fs::create_dir_all(setup.path(&format!(".{agent}"))).unwrap();
+        let dir = if agent == "crush" {
+            ".config/crush"
+        } else {
+            ".cursor"
+        };
+        fs::create_dir_all(setup.path(dir)).unwrap();
         setup.write(file, text);
         let folder = setup.path(file).parent().unwrap().to_path_buf();
         let set_mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
@@ -1163,11 +1168,11 @@ fn init_writes_no_crush_hook_and_sets_up_the_instructions() {
         .stdout(contains("Crush: no change"));
     assert_eq!(setup.read("proj/AGENTS.md"), guidance);
 
-    fs::create_dir_all(setup.path(".crush")).unwrap();
+    fs::create_dir_all(setup.path(".config/crush")).unwrap();
     setup.init(&["--agent", "crush"]).success();
-    assert!(!setup.path(".crush/crush.json").exists());
-    assert!(!setup.path(".crush/hooks").exists());
-    let guidance = setup.read(".crush/AGENTS.md");
+    assert!(!setup.path(".config/crush/crush.json").exists());
+    assert!(!setup.path(".config/crush/hooks").exists());
+    let guidance = setup.read(".config/crush/CRUSH.md");
     assert!(guidance.contains("<!-- skim-start"), "{guidance}");
     assert!(!guidance.contains("rewrite hook"), "{guidance}");
 }
@@ -1183,6 +1188,7 @@ fn init_and_uninstall_remove_the_old_crush_entry_and_keep_the_rest() {
         &["--uninstall", "--yes"],
     ] {
         let setup = Setup::new();
+        fs::create_dir_all(setup.path(".config/crush")).unwrap();
         let expected = CRUSH_FILES.map(|file| write_mixed_config(&setup, file));
         let result = setup.init(args).success();
         for (file, expected) in CRUSH_FILES.iter().zip(&expected) {
@@ -1252,7 +1258,7 @@ fn a_crush_config_that_does_not_parse_stays_and_one_line_tells_it() {
     for args in [&["--agent", "crush"][..], &["--uninstall", "--yes"]] {
         for text in ["{ \"hooks\": // mine\n skim-rewrite.sh", "\u{0}"] {
             let setup = Setup::new();
-            fs::create_dir_all(setup.path(".crush")).unwrap();
+            fs::create_dir_all(setup.path(".config/crush")).unwrap();
             setup.write(CRUSH_FILES[0], text);
             let is_incomplete = args.contains(&"--uninstall") && text.contains("skim-rewrite.sh");
             let result = setup.init(args).code(i32::from(is_incomplete));
@@ -1279,6 +1285,7 @@ fn a_dry_run_and_an_install_for_another_agent_leave_the_crush_config() {
         (&["--agent", "claude-code"], false),
     ] {
         let setup = Setup::new();
+        fs::create_dir_all(setup.path(".config/crush")).unwrap();
         for file in CRUSH_FILES {
             write_mixed_config(&setup, file);
         }
@@ -1295,10 +1302,14 @@ fn a_dry_run_and_an_install_for_another_agent_leave_the_crush_config() {
 #[test]
 fn uninstall_removes_each_part_of_a_crush_setup() {
     let setup = Setup::new();
+    fs::create_dir_all(setup.path(".config/crush")).unwrap();
     let entry = old_entry(&setup.path(".crush"));
     let config = json!({ "hooks": { "PreToolUse": [entry] } });
     setup.write(CRUSH_FILES[1], &config.to_string());
-    setup.write(".crush/hooks/skim-rewrite.sh", "#!/usr/bin/env bash\n");
+    setup.write(
+        ".crush/hooks/skim-rewrite.sh",
+        "#!/usr/bin/env bash\n# skim-hook v3.0.0\n",
+    );
     setup.init(&["--agent", "crush", "--wrappers"]).success();
     let wrappers = setup.path(".skim/bin");
     assert!(wrappers.exists());
@@ -1307,7 +1318,7 @@ fn uninstall_removes_each_part_of_a_crush_setup() {
         .init(&["--uninstall", "--yes", "--agent", "crush"])
         .success();
     assert!(!setup.path(".crush/hooks/skim-rewrite.sh").exists());
-    assert!(!setup.path(".crush/AGENTS.md").exists());
+    assert!(!setup.path(".config/crush/CRUSH.md").exists());
     assert!(!wrappers.exists());
 
     // The same without a file of the old hook.
@@ -1316,7 +1327,7 @@ fn uninstall_removes_each_part_of_a_crush_setup() {
     setup
         .init(&["--uninstall", "--yes", "--agent", "crush"])
         .success();
-    assert!(!setup.path(".crush/AGENTS.md").exists());
+    assert!(!setup.path(".config/crush/CRUSH.md").exists());
     assert!(!wrappers.exists());
 }
 
@@ -1324,7 +1335,7 @@ fn uninstall_removes_each_part_of_a_crush_setup() {
 #[test]
 fn uninstall_of_crush_removes_wrapper_links_without_instructions() {
     let setup = Setup::new();
-    fs::create_dir_all(setup.path(".crush")).unwrap();
+    fs::create_dir_all(setup.path(".config/crush")).unwrap();
     setup
         .init(&["--agent", "crush", "--wrappers", "--no-guidance"])
         .success();
@@ -1432,7 +1443,12 @@ fn only_the_claude_code_instructions_speak_of_a_rewrite_hook() {
 fn a_permission_request_for_an_agent_without_them_gets_a_plain_answer() {
     let setup = Setup::new();
     for (agent, name) in [("gemini", "Gemini CLI"), ("crush", "Crush")] {
-        fs::create_dir_all(setup.path(&format!(".{agent}"))).unwrap();
+        let dir = if agent == "crush" {
+            ".config/crush"
+        } else {
+            ".gemini"
+        };
+        fs::create_dir_all(setup.path(dir)).unwrap();
         setup
             .init(&["--agent", agent, "--permissions"])
             .success()
@@ -1466,4 +1482,28 @@ fn a_gemini_policy_file_that_changed_or_a_dry_run_leaves_it() {
         .success()
         .stderr(contains("skim.toml"));
     assert_eq!(setup.read(POLICY), changed);
+}
+
+/// Crush reads more configuration files than skim checks, so a hook can still
+/// start the script after `init`.
+#[test]
+fn init_keeps_the_old_crush_script() {
+    let script = ".crush/hooks/skim-rewrite.sh";
+    for args in [
+        &["--agent", "crush"][..],
+        &["--agent", "crush", "--project"],
+        &["--yes"],
+    ] {
+        let setup = Setup::new();
+        fs::create_dir_all(setup.path(".config/crush")).unwrap();
+        setup.write(script, OLD_SCRIPT);
+        setup.write(&format!("proj/{script}"), OLD_SCRIPT);
+        setup.init(args).success();
+        assert_eq!(setup.read(script), OLD_SCRIPT, "{args:?}");
+        assert_eq!(
+            setup.read(&format!("proj/{script}")),
+            OLD_SCRIPT,
+            "{args:?}"
+        );
+    }
 }

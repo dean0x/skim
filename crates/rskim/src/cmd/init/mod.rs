@@ -40,8 +40,9 @@ use helpers::print_help;
 use install::run_install;
 use uninstall::run_uninstall;
 
-pub(crate) use flags::DetectionEnv;
+pub(crate) use crate::cmd::session::DetectionEnv;
 pub(crate) use flags::PermissionsTier;
+pub(crate) use guidance::{codex_override_note, has_global_guide, old_crush_guidance_path};
 pub(crate) use guidance_block::Marker;
 pub(crate) use guidance_report::{FileScope, GuidanceFact, GuidanceState, Reader, guidance_report};
 pub(crate) use helpers::atomic_write_settings;

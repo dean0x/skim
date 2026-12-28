@@ -19,6 +19,7 @@ mod commit;
 mod diff;
 mod fetch;
 mod log;
+mod log_text;
 mod push;
 pub(super) mod shared;
 mod show;

@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::flags::{DetectionEnv, InitFlags};
+use super::flags::InitFlags;
 use super::guidance_path::guidance_file_key;
 use super::helpers::{
-    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, display_entries, load_or_create_settings,
+    HOOK_SCRIPT_NAME, atomic_write_settings, check_mark, display_entries,
     resolve_real_settings_path,
 };
 use super::hook_scope::{
@@ -26,10 +26,11 @@ use crate::cmd::permissions::sidecar::SIDECAR_FILENAME;
 use crate::cmd::permissions::{
     PruneMode,
     copilot::{CONFIG_FILENAME as COPILOT_PERMISSIONS, remove_old_copilot_permissions},
-    remove_old_gemini_policy,
+    matches_record, permissions_protocol_for_agent, remove_old_gemini_policy,
 };
 use crate::cmd::safe_fs::{ReadFailure, read_regular_bounded};
 use crate::cmd::session::AgentKind;
+use crate::cmd::session::DetectionEnv;
 
 /// What one pass over the old entries did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -90,114 +91,6 @@ fn is_missing(error: &std::io::Error) -> bool {
 /// skim cannot inspect counts.
 pub(super) fn is_present(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if is_missing(&error))
-}
-
-/// Remove the old hook entry from the Crush configuration of this project and of
-/// the home folder.
-///
-/// It runs for Crush and when no agent is named. It does not depend on a Crush
-/// folder in the home folder, because Crush can keep its configuration elsewhere.
-/// The caller confirms the entire uninstall before it calls this function.
-pub(super) fn remove_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> Cleanup {
-    let mut run = Cleanup::default();
-    for (project, config) in crush_configs(flags, env) {
-        match config.and_then(|path| remove_from_config(&path, flags)) {
-            Ok(changed) => run.changed |= changed,
-            Err(error) => {
-                run.incomplete |= crush_config_path(project, env).map_or(true, |path| {
-                    may_hold_entry(&path, |settings| {
-                        remove_old_entry(settings, &crush_script(&path))
-                    })
-                });
-                let _ = write_line_to_stderr(&format!(
-                    "  Note: did not change the Crush configuration: {}",
-                    first_line(&error)
-                ));
-            }
-        }
-    }
-    run
-}
-
-/// Use the same files in the uninstall list and the cleanup. The flag tells
-/// whether the file is in the project folder.
-fn crush_configs(flags: &InitFlags, env: &DetectionEnv) -> Vec<(bool, anyhow::Result<PathBuf>)> {
-    if flags.agent.is_some_and(|agent| agent != AgentKind::Crush) {
-        return Vec::new();
-    }
-    let project = crush_config(true, env);
-    let global = crush_config(false, env);
-    if matches!((&project, &global), (Ok(a), Ok(b)) if a == b) {
-        vec![(true, project)]
-    } else {
-        vec![(true, project), (false, global)]
-    }
-}
-
-pub(super) fn plan_old_crush_hooks(flags: &InitFlags, env: &DetectionEnv) -> Vec<String> {
-    crush_configs(flags, env)
-        .into_iter()
-        .filter_map(|(_, config)| match config {
-            Ok(path) => match load_or_create_settings(&path) {
-                Ok(mut settings) => {
-                    remove_old_entry(&mut settings, &crush_script(&path)).then(|| {
-                        format!(
-                            "Crush: Remove the old skim hook entry from {}",
-                            display_path(&path)
-                        )
-                    })
-                }
-                Err(_) => Some(format!(
-                    "Crush: Check for an old skim hook entry in {}",
-                    display_path(&path)
-                )),
-            },
-            Err(_) => Some("Crush: Check for old skim hook entries".to_owned()),
-        })
-        .collect()
-}
-
-/// The configuration file of Crush, before a link in its path is resolved.
-fn crush_config_path(project: bool, env: &DetectionEnv) -> anyhow::Result<PathBuf> {
-    let file = protocol_for_agent(AgentKind::Crush).config_filename();
-    Ok(env.resolve(AgentKind::Crush, project)?.join(file))
-}
-
-/// The configuration file of Crush that a write goes to.
-fn crush_config(project: bool, env: &DetectionEnv) -> anyhow::Result<PathBuf> {
-    if project {
-        return ProjectHookScope::for_current_folder(AgentKind::Crush)?
-            .settings_path()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| anyhow::anyhow!("no checked path for project settings"));
-    }
-    let path = resolve_real_settings_path(&crush_config_path(false, env)?)?;
-    Ok(path.canonicalize().unwrap_or(path))
-}
-
-fn crush_script(config: &Path) -> PathBuf {
-    config.with_file_name("hooks").join(HOOK_SCRIPT_NAME)
-}
-
-fn remove_from_config(config: &Path, flags: &InitFlags) -> anyhow::Result<bool> {
-    let mut settings = load_or_create_settings(config)?;
-    if !remove_old_entry(&mut settings, &crush_script(config)) {
-        return Ok(false);
-    }
-    if flags.dry_run {
-        println!(
-            "  [dry-run] Would remove the old skim hook entry from {}",
-            display_path(config)
-        );
-        return Ok(true);
-    }
-    atomic_write_settings(&settings, config)?;
-    println!(
-        "  {} Removed the old skim hook entry from {}",
-        check_mark(true),
-        display_path(config)
-    );
-    Ok(true)
 }
 
 /// Take the hook script of skim out of the entries that Crush cannot read, and
@@ -268,6 +161,14 @@ fn names_hook_script(hook: &Value, field: &str, script: &Path) -> bool {
     };
     Path::new(path).file_name() == Some(HOOK_SCRIPT_NAME.as_ref())
 }
+
+const RETIRED_HOOK_AGENTS: [AgentKind; 5] = [
+    AgentKind::Cursor,
+    AgentKind::CopilotCli,
+    AgentKind::CodexCli,
+    AgentKind::GeminiCli,
+    AgentKind::Crush,
+];
 
 /// A read-only scan and the actual cleanup use the same checks.
 enum RetiredHookOutput<'a> {
@@ -352,7 +253,7 @@ fn retired_hooks(
     output: &mut RetiredHookOutput<'_>,
 ) -> Cleanup {
     let mut total = Cleanup::default();
-    for agent in [AgentKind::Cursor, AgentKind::CopilotCli] {
+    for agent in RETIRED_HOOK_AGENTS {
         if flags.agent.is_some_and(|named| named != agent) {
             continue;
         }
@@ -392,7 +293,7 @@ fn retired_hooks(
         let entry_removed = run.changed;
         if still_named {
             // A hook of the user starts the script.
-        } else if flags.uninstall {
+        } else if flags.uninstall || matches!(agent, AgentKind::CodexCli | AgentKind::GeminiCli) {
             let scripts = if unchecked {
                 keep_retired_scripts(flags, env, agent, output)
             } else {
@@ -406,6 +307,7 @@ fn retired_hooks(
                 }
             }));
         } else if flags.project
+            && matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli)
             && !entry_removed
             && !unchecked
             && !hooks_changed_recently(env, agent)
@@ -416,12 +318,23 @@ fn retired_hooks(
             // uninstall names it.
             run.add(clean_retired_scripts(flags, env, agent, output).unwrap_or_default());
         }
-        if agent == AgentKind::CopilotCli {
-            let is_in_use = entry_removed || (flags.uninstall && run.changed);
-            if is_in_use && !output.read_only() {
-                println!("  To finish, restart open Copilot sessions.");
+        match agent {
+            AgentKind::CopilotCli => {
+                let is_in_use = entry_removed || (flags.uninstall && run.changed);
+                if is_in_use && !output.read_only() {
+                    println!("  To finish, restart open Copilot sessions.");
+                }
+                run.add(clean_old_copilot_permissions(env, output));
             }
-            run.add(clean_old_copilot_permissions(env, output));
+            // Another shell can use Codex without the variable, so only an
+            // uninstall removes rules from the default folder.
+            AgentKind::CodexCli if !flags.project && flags.uninstall => {
+                run.add(clean_unused_codex_permissions(env, output));
+            }
+            AgentKind::GeminiCli if !flags.project && flags.uninstall => {
+                run.add(clean_unused_gemini_policy(env, output));
+            }
+            _ => {}
         }
         total.add(run);
     }
@@ -458,6 +371,42 @@ fn clean_old_copilot_permissions(
     env: &DetectionEnv,
     output: &mut RetiredHookOutput<'_>,
 ) -> Cleanup {
+    let mut run = Cleanup::default();
+    let mut checked = Vec::new();
+    for project in [true, false] {
+        match retired_folders(env, AgentKind::CopilotCli, project) {
+            Ok(folders) => {
+                for config in folders {
+                    // In the home folder both scopes can name one folder.
+                    let key = guidance_file_key(&config);
+                    if !checked.contains(&key) {
+                        checked.push(key);
+                        run.add(clean_copilot_record(&config, project, output));
+                    }
+                }
+            }
+            Err(error) => {
+                run.incomplete = true;
+                output.note(did_not_clean_copilot_permissions(&error));
+            }
+        }
+    }
+    run
+}
+
+fn did_not_clean_copilot_permissions(error: &anyhow::Error) -> String {
+    format!(
+        "  Note: GitHub Copilot CLI: could not complete the cleanup of {COPILOT_PERMISSIONS}: {}",
+        first_line(error)
+    )
+}
+
+/// Remove the allow entries that the record in `config` names.
+fn clean_copilot_record(
+    config: &Path,
+    project: bool,
+    output: &mut RetiredHookOutput<'_>,
+) -> Cleanup {
     let agent = AgentKind::CopilotCli;
     let mode = if output.read_only() {
         PruneMode::Plan
@@ -465,14 +414,12 @@ fn clean_old_copilot_permissions(
         PruneMode::Apply
     };
     let mut run = Cleanup::default();
-    for project in [true, false] {
-        let config = hook_folder(env, agent, project);
-        let record = config.as_ref().ok().map(|dir| dir.join(SIDECAR_FILENAME));
-        let result = config.and_then(|config| {
-            let scope = project
-                .then(|| ProjectHookScope::for_current_folder(agent))
-                .transpose()?;
-            let removed = remove_old_copilot_permissions(&config, mode, || {
+    let record = config.join(SIDECAR_FILENAME);
+    let result = project
+        .then(|| ProjectHookScope::for_current_folder(agent))
+        .transpose()
+        .and_then(|scope| {
+            remove_old_copilot_permissions(config, mode, || {
                 if let Some(scope) = &scope {
                     let scope = scope.recheck(agent)?;
                     return scope
@@ -481,39 +428,99 @@ fn clean_old_copilot_permissions(
                         .ok_or_else(|| anyhow::anyhow!("no checked path for Copilot permissions"));
                 }
                 resolve_real_settings_path(&config.join(COPILOT_PERMISSIONS))
-            })?;
-            Ok(removed.map(|(path, entries)| (path, entries, config.join(SIDECAR_FILENAME))))
+            })
         });
-        match result {
-            Ok(None) => {}
-            Ok(Some((path, entries, record))) => {
-                run.changed = true;
-                if !entries.is_empty() {
-                    let entries = display_entries(&entries);
-                    match output {
-                        RetiredHookOutput::DryRun => println!(
-                            "  [dry-run] Would remove entries that skim no longer seeds: {entries}"
-                        ),
-                        RetiredHookOutput::Plan { .. } | RetiredHookOutput::Apply => {
-                            output.change(format!(
-                                "old Copilot allow entries from {}: {entries}",
-                                display_path(&path)
-                            ))
-                        }
+    match result {
+        Ok(None) => {}
+        Ok(Some((path, entries))) => {
+            run.changed = true;
+            if !entries.is_empty() {
+                let entries = display_entries(&entries);
+                match output {
+                    RetiredHookOutput::DryRun => println!(
+                        "  [dry-run] Would remove entries that skim no longer seeds: {entries}"
+                    ),
+                    RetiredHookOutput::Plan { .. } | RetiredHookOutput::Apply => {
+                        output.change(format!(
+                            "old Copilot allow entries from {}: {entries}",
+                            display_path(&path)
+                        ))
                     }
                 }
-                output.change(format!(
-                    "the old Copilot permission record {}",
-                    display_path(&record)
-                ));
+            }
+            output.change(format!(
+                "the old Copilot permission record {}",
+                display_path(&record)
+            ));
+        }
+        Err(error) => {
+            run.incomplete = is_present(&record);
+            output.note(did_not_clean_copilot_permissions(&error));
+        }
+    }
+    run
+}
+
+/// Remove the Codex allow rules that skim wrote in a folder that Codex does not
+/// use now. A rules file without a record is a file of the user.
+fn clean_unused_codex_permissions(
+    env: &DetectionEnv,
+    output: &mut RetiredHookOutput<'_>,
+) -> Cleanup {
+    let agent = AgentKind::CodexCli;
+    let mut run = Cleanup::default();
+    let Some(writer) = permissions_protocol_for_agent(agent) else {
+        return run;
+    };
+    // A relative variable stops the command for Codex at its own step.
+    for config in unused_folders(env, agent).unwrap_or_default() {
+        let rules = config.join(writer.config_filename());
+        let is_file = rules.symlink_metadata().is_ok_and(|meta| meta.is_file());
+        if !is_file || !is_present(&config.join(SIDECAR_FILENAME)) {
+            continue;
+        }
+        let result = if !matches_record(&config, &rules) {
+            Err(anyhow::anyhow!("it does not match its record"))
+        } else if output.read_only() {
+            Ok(())
+        } else {
+            writer.remove_seeded(&config).map(|_| ())
+        };
+        match result {
+            Ok(()) => {
+                run.changed = true;
+                output.change(format!("skim allow entries from {}", display_path(&rules)));
             }
             Err(error) => {
-                run.incomplete |= record.is_none_or(|record| is_present(&record));
+                run.incomplete = true;
                 output.note(format!(
-                    "  Note: GitHub Copilot CLI: could not complete the cleanup of {COPILOT_PERMISSIONS}: {}",
+                    "  Note: did not change {}: {}",
+                    display_path(&rules),
                     first_line(&error)
                 ));
             }
+        }
+    }
+    run
+}
+
+/// Remove the policy file that skim wrote in a folder that Gemini CLI does not
+/// use now. A file that the user changed stays, and that is not a failure.
+fn clean_unused_gemini_policy(env: &DetectionEnv, output: &mut RetiredHookOutput<'_>) -> Cleanup {
+    let mode = if output.read_only() {
+        PruneMode::Plan
+    } else {
+        PruneMode::Apply
+    };
+    let mut run = Cleanup::default();
+    for config in unused_folders(env, AgentKind::GeminiCli).unwrap_or_default() {
+        match remove_old_gemini_policy(&config, mode) {
+            Ok(None) => {}
+            Ok(Some(path)) => {
+                run.changed = true;
+                output.change(format!("the old skim policy file {}", display_path(&path)));
+            }
+            Err(error) => output.note(format!("  Note: Gemini CLI: {}", first_line(&error))),
         }
     }
     run
@@ -529,7 +536,7 @@ type HookChange = (PathBuf, anyhow::Result<HookEffect>);
 
 /// List the files that cleanup would change. Skip files that cannot be checked.
 pub(crate) fn retired_hook_paths(env: &DetectionEnv, agent: AgentKind) -> Vec<PathBuf> {
-    if !matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli) {
+    if !RETIRED_HOOK_AGENTS.contains(&agent) {
         return Vec::new();
     }
     let mut paths = Vec::new();
@@ -545,11 +552,64 @@ pub(crate) fn retired_hook_paths(env: &DetectionEnv, agent: AgentKind) -> Vec<Pa
     paths
 }
 
-/// The folder of the hook files that earlier versions wrote for an agent.
-fn hook_folder(env: &DetectionEnv, agent: AgentKind, project: bool) -> anyhow::Result<PathBuf> {
-    let dir = env.resolve(agent, project)?;
-    let is_override = env.override_for(agent).is_some();
-    Ok(protocol_for_agent(agent).hook_config_dir(&dir, project, is_override))
+/// Folders that can hold retired files. Gemini still uses its active folders.
+fn retired_folders(
+    env: &DetectionEnv,
+    agent: AgentKind,
+    project: bool,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let active = env.resolve(agent, project)?;
+    if project {
+        return Ok(if agent == AgentKind::GeminiCli {
+            Vec::new()
+        } else {
+            vec![active]
+        });
+    }
+    let mut folders = if agent == AgentKind::GeminiCli {
+        Vec::new()
+    } else {
+        vec![active.clone()]
+    };
+    if let Some(home) = &env.home_dir {
+        let extra: &[&str] = match agent {
+            AgentKind::Cursor => &["Library/Application Support/Cursor", ".config/Cursor"],
+            AgentKind::CopilotCli => &[".copilot", ".github"],
+            AgentKind::CodexCli => &[".codex"],
+            AgentKind::GeminiCli => &[".gemini"],
+            AgentKind::Crush => &[".crush"],
+            _ => &[],
+        };
+        if home.is_absolute() {
+            for relative in extra {
+                let folder = home.join(relative);
+                let key = guidance_file_key(&folder);
+                if key != guidance_file_key(&active)
+                    && !folders.iter().any(|path| guidance_file_key(path) == key)
+                {
+                    folders.push(folder);
+                }
+            }
+        }
+    }
+    if agent == AgentKind::Cursor
+        && let Some(override_dir) = env.checked_override(agent)?
+    {
+        let key = guidance_file_key(override_dir);
+        if !folders.iter().any(|path| guidance_file_key(path) == key) {
+            folders.push(override_dir.to_path_buf());
+        }
+    }
+    Ok(folders)
+}
+
+/// Global folders that `agent` does not use now and that skim can have written to.
+pub(super) fn unused_folders(env: &DetectionEnv, agent: AgentKind) -> anyhow::Result<Vec<PathBuf>> {
+    let active = guidance_file_key(&env.resolve(agent, false)?);
+    Ok(retired_folders(env, agent, false)?
+        .into_iter()
+        .filter(|folder| guidance_file_key(folder) != active)
+        .collect())
 }
 
 /// The files of one scope that can hold an old hook entry.
@@ -558,20 +618,18 @@ fn retired_hook_files(
     agent: AgentKind,
     project: bool,
 ) -> anyhow::Result<Vec<(PathBuf, SettingsFile)>> {
-    let dir = env.resolve(agent, project)?;
-    let hook_dir = hook_folder(env, agent, project)?;
     let protocol = protocol_for_agent(agent);
     let mut files = Vec::new();
-    if agent == AgentKind::Cursor {
+    for dir in retired_folders(env, agent, project)? {
+        if agent == AgentKind::CopilotCli {
+            files.push((dir.join("hooks").join(SKIM_JSON_NAME), SettingsFile::Agent));
+            if project {
+                continue;
+            }
+        }
         files.push((dir.join(protocol.config_filename()), SettingsFile::Agent));
-        files.push((dir.join(CURSOR_LEGACY_SETTINGS), SettingsFile::CursorLegacy));
-    } else {
-        files.push((
-            hook_dir.join("hooks").join(SKIM_JSON_NAME),
-            SettingsFile::Agent,
-        ));
-        if !project {
-            files.push((dir.join(protocol.config_filename()), SettingsFile::Agent));
+        if agent == AgentKind::Cursor {
+            files.push((dir.join(CURSOR_LEGACY_SETTINGS), SettingsFile::CursorLegacy));
         }
     }
     Ok(files)
@@ -599,6 +657,9 @@ fn retired_hook_changes(
     project: bool,
 ) -> anyhow::Result<Vec<HookChange>> {
     let files = retired_hook_files(env, agent, project)?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
     let scope = project
         .then(|| ProjectHookScope::for_current_folder(agent))
         .transpose()?;
@@ -679,6 +740,9 @@ fn keep_other_commands(entry: &mut Value, field: &str) -> bool {
 }
 
 fn prune_before_hooks(settings: &mut Value, agent: AgentKind, script: &Path) -> bool {
+    if agent == AgentKind::Crush {
+        return remove_old_entry(settings, script);
+    }
     let Some(root) = settings.as_object_mut() else {
         return false;
     };
@@ -687,7 +751,13 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind, script: &Path) -> 
         return false;
     };
     let mut changed = false;
-    for event in ["PreToolUse", "preToolUse"] {
+    let events: &[&str] = if agent == AgentKind::GeminiCli {
+        &["BeforeTool"]
+    } else {
+        &["PreToolUse", "preToolUse"]
+    };
+    let expected = (agent == AgentKind::CodexCli).then(|| guidance_file_key(script));
+    for &event in events {
         let Some(entries) = hooks.get_mut(event).and_then(Value::as_array_mut) else {
             continue;
         };
@@ -698,6 +768,9 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind, script: &Path) -> 
             } else {
                 "command"
             };
+            if agent == AgentKind::CodexCli && entry.get(field).is_some() {
+                return true;
+            }
             if agent == AgentKind::CopilotCli || entry.get(field).is_some() {
                 if !names_hook_script(entry, field, script) {
                     return true;
@@ -709,7 +782,21 @@ fn prune_before_hooks(settings: &mut Value, agent: AgentKind, script: &Path) -> 
                 return true;
             };
             let before = commands.len();
-            commands.retain(|command| !names_hook_script(command, "command", script));
+            commands.retain(|command| {
+                if let Some(expected) = &expected {
+                    // The old installer wrote one absolute path. Do not remove a
+                    // user entry that names a different script with the same name.
+                    command
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .is_none_or(|path| {
+                            let path = Path::new(path);
+                            !path.is_absolute() || guidance_file_key(path) != *expected
+                        })
+                } else {
+                    !names_hook_script(command, "command", script)
+                }
+            });
             let removed = commands.len() < before;
             changed |= removed;
             !removed
@@ -756,25 +843,20 @@ impl ScriptFolder {
 fn script_folders(env: &DetectionEnv, agent: AgentKind) -> anyhow::Result<Vec<ScriptFolder>> {
     let mut folders = Vec::new();
     for project in [true, false] {
-        let dir = env.resolve(agent, project)?;
-        let config = hook_folder(env, agent, project)?;
-        let legacy = (config != dir).then_some(ScriptFolder {
-            config: dir,
-            project,
-            legacy: true,
-        });
-        let current = ScriptFolder {
-            config,
-            project,
-            legacy: false,
-        };
-        for folder in legacy.into_iter().chain([current]) {
-            // In the home folder, both scopes can have the same folder.
-            if folders
+        for config in retired_folders(env, agent, project)? {
+            let key = guidance_file_key(&config);
+            // In the home folder both scopes can name the same script.
+            if !folders
                 .iter()
-                .all(|other: &ScriptFolder| other.config != folder.config)
+                .any(|other: &ScriptFolder| guidance_file_key(&other.config) == key)
             {
-                folders.push(folder);
+                let legacy =
+                    agent == AgentKind::CopilotCli && !project && config.ends_with(".github");
+                folders.push(ScriptFolder {
+                    config,
+                    project,
+                    legacy,
+                });
             }
         }
     }
@@ -808,8 +890,15 @@ fn clean_retired_scripts(
     output: &mut RetiredHookOutput<'_>,
 ) -> anyhow::Result<Cleanup> {
     let folders = script_folders(env, agent)?;
-    let scope = ProjectHookScope::for_current_folder(agent)?;
     let mut run = Cleanup::default();
+    if folders.is_empty() {
+        return Ok(run);
+    }
+    let scope = folders
+        .iter()
+        .any(|folder| folder.project)
+        .then(|| ProjectHookScope::for_current_folder(agent))
+        .transpose()?;
     if agent == AgentKind::CopilotCli {
         let mut checked = Vec::new();
         for project in [true, false] {
@@ -836,15 +925,18 @@ fn clean_retired_scripts(
     }
     // The project folder can also be a global one: in the home folder, or
     // through a link. Compare the real paths.
-    let global_scripts: Vec<_> = [env.resolve(agent, false)?, hook_folder(env, agent, false)?]
+    let global_scripts: Vec<_> = retired_folders(env, agent, false)?
         .into_iter()
         .map(|config| guidance_file_key(&config.join("hooks").join(HOOK_SCRIPT_NAME)))
         .collect();
     for folder in folders {
-        if !flags.uninstall && global_scripts.contains(&guidance_file_key(&folder.script())) {
+        if !flags.uninstall
+            && matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli)
+            && global_scripts.contains(&guidance_file_key(&folder.script()))
+        {
             continue;
         }
-        let scope = folder.project.then_some(&scope);
+        let scope = scope.as_ref().filter(|_| folder.project);
         let script = folder.script();
         let result = remove_retired_script(
             output.read_only(),

@@ -209,7 +209,7 @@ const HOOK_INTRO: &str = "\
 shell commands. For explicit use, call `skim` via Bash.";
 
 /// The opening line of a render for an agent with no skim hook.
-const NO_HOOK_INTRO: &str = "`skim` is installed. Call `skim` via Bash.";
+const NO_HOOK_INTRO: &str = "Call `skim` via Bash.";
 
 /// What a hook render says about the rewrite hook, the after-run view and the
 /// allowlist. It ends with a blank line.
@@ -249,15 +249,22 @@ tells you how to get the raw output.
 /// What a no-hook render says in place of [`HOOK_NOTES`]: no claim about a
 /// hook, but the two rules that hold for any agent. It ends with a blank line.
 const NO_HOOK_NOTES: &str = "\
-Compression changes how results are presented: skim shows a structured view,
-not exact file contents. If compressed output ever looks incomplete,
-garbled, or inconsistent with what you expected, flag it to the user
-rather than silently working around it.
+If output looks wrong, flag it to the user.
+Do not change permission or allowlist settings.
 
-The user may have approved a small allowlist of skim commands.
-Do not change permission or allowlist settings yourself to avoid a
-prompt. If a skim command is denied when you did not expect it,
-surface the denial to the user rather than working around it.
+## Tests, builds, and linters
+
+Run tests, builds, and linters as `skim <tool>`.
+
+- `skim cargo test`
+- `skim cargo build`
+- `skim pytest`
+- `skim tsc --via-npx`
+- `skim eslint --via-npx .`
+
+`--via-npx` uses project tools. Skim returns the tool's exit code. Set `SKIM_PASSTHROUGH=1` for raw output.
+For a command with an ask or deny rule, run the plain command.
+Never use `skim <tool>` for a command the user refused.
 
 ";
 
@@ -578,8 +585,11 @@ pub(super) fn print_help() {
     println!("  Set up skim for your coding agents");
     println!();
     println!("  Claude Code: the hook, which changes commands, and the instructions.");
-    println!("  Cursor, Copilot, Gemini, Crush: the instructions. Commands are not changed yet.");
-    println!("  Codex: the instructions only.");
+    println!("  Gemini: instructions and a hook that does not change commands.");
+    println!(
+        "  Codex: instructions in AGENTS.md. Cursor: a rule file; for the app, use --project."
+    );
+    println!("  Other agents: instructions. Use skim <tool> where skim has no rewrite hook.");
     println!();
     println!("Usage: skim init [OPTIONS]");
     println!();
@@ -590,6 +600,9 @@ pub(super) fn print_help() {
     );
     println!("  --agent <name>      Set up one agent only (default: each agent that skim finds)");
     println!("                      Supported: claude-code, cursor, gemini, copilot, codex, crush");
+    println!(
+        "                      If the folder is absent, skim checks PATH for the agent program."
+    );
     println!("  --yes, -y           Skip the one uninstall question. Install asks no questions.");
     println!("  --dry-run           Print actions without writing");
     println!("  --uninstall         Remove skim from each agent that it finds. Ask once.");

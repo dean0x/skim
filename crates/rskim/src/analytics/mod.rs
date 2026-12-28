@@ -34,6 +34,7 @@
 
 mod command_rows;
 mod schema;
+mod unsaved;
 
 pub(crate) use command_rows::{
     CommandLabelRow, CommandRowFold, RawCommandGroup, TooManyCommandLabels,
@@ -2093,6 +2094,7 @@ pub(crate) fn flush_pending() {
     for handle in handles.drain(..) {
         let _ = handle.join();
     }
+    unsaved::report();
 }
 
 /// Persist a record to the default database, with auto-pruning.
@@ -2111,17 +2113,21 @@ pub(crate) fn flush_pending() {
 /// build's fixed 15-column INSERT violates a constraint on every row, a
 /// same-named foreign column adopted with different semantics, a concurrent
 /// unreconciled open losing the presence-gate race with `duplicate column name`
-/// — surfaces HERE and nowhere else. `SKIM_DEBUG=1` is now the whole diagnosis
-/// path for all of them.
+/// — surfaces HERE and nowhere else. [`unsaved`] prints a short cause once a day,
+/// and `SKIM_DEBUG=1` prints the full error of each run.
 fn persist_record(record: &TokenSavingsRecord) {
     match AnalyticsDb::open_default() {
         Ok(db) => {
             if let Err(e) = db.record(record) {
                 crate::debug_log!("[skim:debug] analytics: record discarded: {e}");
+                unsaved::note(&e);
             }
             db.maybe_prune();
         }
-        Err(e) => crate::debug_log!("[skim:debug] analytics: open_default failed: {e}"),
+        Err(e) => {
+            crate::debug_log!("[skim:debug] analytics: open_default failed: {e}");
+            unsaved::note(&e);
+        }
     }
 }
 
@@ -2491,12 +2497,16 @@ pub(crate) fn record_file_ops(enabled: bool, rows: Vec<FileOpRow>, common: FileO
                     crate::debug_log!(
                         "[skim:debug] analytics: {failed} of {total} file-op records discarded; first error: {e}"
                     );
+                    unsaved::note(&e);
                 }
                 if total > 0 {
                     db.maybe_prune();
                 }
             }
-            Err(e) => crate::debug_log!("[skim:debug] analytics: open_default failed: {e}"),
+            Err(e) => {
+                crate::debug_log!("[skim:debug] analytics: open_default failed: {e}");
+                unsaved::note(&e);
+            }
         }
     }));
 }

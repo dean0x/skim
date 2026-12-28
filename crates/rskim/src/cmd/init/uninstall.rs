@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::flags::{DetectionEnv, InitFlags, detect_installed_agents};
+use super::flags::{InitFlags, detect_installed_agents};
 use super::guidance::{
     GuidanceTarget, TargetRefusal, agents_reading_file, agents_sharing_file,
     clean_legacy_cursorrules, guidance_target, holds_block, kept_shared_note,
@@ -14,8 +14,7 @@ use super::helpers::{
 };
 use super::hook_scope::{ProjectHookScope, SettingsFile, settings_write_path};
 use super::old_entries::{
-    Cleanup, clean_retired_hooks, is_present, may_hold_entry, plan_old_crush_hooks,
-    plan_retired_hooks, remove_old_crush_hooks, remove_old_policy,
+    Cleanup, clean_retired_hooks, is_present, may_hold_entry, plan_retired_hooks, remove_old_policy,
 };
 use super::state::{
     DetectedState, detect_state, has_skim_hook_entry, read_settings_json, skim_event_keys,
@@ -27,7 +26,7 @@ use crate::cmd::hooks::{HookProtocol, protocol_for_agent};
 use crate::cmd::permissions::{
     PruneMode, permissions_protocol_for_agent, remove_old_gemini_policy,
 };
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 /// Remove skim hook entries from a settings value.
 ///
@@ -77,7 +76,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     {
         ProjectHookScope::for_current_folder(agent)?;
     }
-    let env = InstructionEnv::from_process();
+    let env = &det_env;
     let agents = flags
         .agent
         .map_or_else(|| detect_installed_agents(&det_env), |agent| vec![agent]);
@@ -85,7 +84,7 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     let mut notes = Vec::new();
     let mut plan: Vec<_> = agents
         .iter()
-        .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, &env, &mut notes))
+        .filter_map(|&agent| plan_agent_removal(flags, agent, &det_env, env, &mut notes))
         .collect();
     // The wrappers serve each agent. A named agent without skim takes none away.
     // An agent that gets no hook can have only the wrappers.
@@ -95,8 +94,14 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
     let wrapper_work =
         !flags.project && takes_wrappers && !matches!(super::wrappers::count_wrappers(), Ok(0));
     if !flags.yes && !flags.dry_run {
-        plan.extend(plan_remove_targets(flags, &env, &mut notes));
-        plan.extend(plan_old_crush_hooks(flags, &det_env));
+        plan.extend(plan_remove_targets(flags, env, &mut notes));
+        for (agent, target) in super::guidance::unused_guides(flags, &det_env) {
+            plan.push(format!(
+                "{}: Remove guidance from {}",
+                agent.display_name(),
+                display_path(&target.shown)
+            ));
+        }
         let retired = plan_retired_hooks(flags, &det_env, &mut plan, &mut notes);
         if let Some(finding) = super::install::old_search_hooks_finding() {
             plan.push(format!(
@@ -131,9 +136,9 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
 
     // The old search git hooks belong to the repository, not to an agent.
     super::install::remove_legacy_search_hooks(flags.dry_run);
-    cleanup.add(remove_old_crush_hooks(flags, &det_env));
+    cleanup.add(super::guidance::clean_unused_guides(flags, &det_env));
     let mut other_work = wrapper_work || cleanup.changed || cleanup.incomplete;
-    let targets = remove_targets(flags, &env);
+    let targets = remove_targets(flags, env);
     let outcome = match agents.as_slice() {
         [] => {
             if targets.handled == 0 && !other_work {
@@ -144,11 +149,11 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
             }
             Ok(ExitCode::SUCCESS)
         }
-        &[agent] => uninstall_agent(flags, agent, &det_env, &env, other_work),
+        &[agent] => uninstall_agent(flags, agent, &det_env, env, other_work),
         _ => {
             let mut code = ExitCode::SUCCESS;
             for agent in agents {
-                match uninstall_agent(flags, agent, &det_env, &env, other_work) {
+                match uninstall_agent(flags, agent, &det_env, env, other_work) {
                     Ok(result) if result == ExitCode::SUCCESS => {}
                     Ok(result) => {
                         code = ExitCode::FAILURE;
@@ -206,7 +211,7 @@ fn plan_agent_removal(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     notes: &mut Vec<String>,
 ) -> Option<String> {
     let name = agent.display_name();
@@ -239,13 +244,7 @@ fn plan_agent_removal(
                 notes.push(kept_global_note(&target));
             }
             Ok(Some(target)) if holds_block(&target) => {
-                // Without `--agent`, the other agents go too, and the last one
-                // removes the block of a shared file.
-                let still_using = if flags.agent.is_some() {
-                    agents_still_using_guidance(agent, flags.project, env, det_env)
-                } else {
-                    Vec::new()
-                };
+                let still_using = agents_still_using_guidance(agent, flags, env, det_env);
                 if still_using.is_empty() {
                     parts.push(format!(
                         "Remove guidance from {}",
@@ -368,7 +367,7 @@ fn is_kept_global_file(
     agent: AgentKind,
     target: &GuidanceTarget,
     det_env: &DetectionEnv,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> bool {
     flags.project
         && det_env.project_is_global(agent)
@@ -383,19 +382,26 @@ fn kept_global_note(target: &GuidanceTarget) -> String {
 }
 
 fn agent_removes_script(agent: AgentKind) -> bool {
-    !matches!(agent, AgentKind::Cursor | AgentKind::CopilotCli)
+    !matches!(
+        agent,
+        AgentKind::Cursor | AgentKind::CopilotCli | AgentKind::CodexCli | AgentKind::Crush
+    )
 }
 
 /// The agents that read the guidance file of `agent` and are still set up.
+///
+/// Without `--agent`, each agent goes in this run, so a configuration folder of
+/// an agent without a hook does not keep the block.
 ///
 /// Fails toward keeping: an agent whose state cannot be read counts as set up.
 /// It returns no error, so the uninstall cannot stop after the hook is gone.
 fn agents_still_using_guidance(
     agent: AgentKind,
-    project: bool,
-    env: &InstructionEnv,
+    flags: &InitFlags,
+    env: &DetectionEnv,
     det_env: &DetectionEnv,
 ) -> Vec<AgentKind> {
+    let project = flags.project;
     let Ok(scope) = super::install::GuidanceScope::for_flag(!project) else {
         return Vec::new();
     };
@@ -405,10 +411,10 @@ fn agents_still_using_guidance(
         .filter(|&other| !(project && det_env.project_is_global(other)))
         .filter(|&other| {
             let has_hook = protocol_for_agent(other).registers_hook();
-            counts_as_set_up(
-                detect_state(other, project, det_env)
-                    .map(|state| state.hook_installed || (!has_hook && state.config_dir.is_dir())),
-            )
+            let stays_without_hook = !has_hook && flags.agent.is_some();
+            counts_as_set_up(detect_state(other, project, det_env).map(|state| {
+                state.hook_installed || (stays_without_hook && state.config_dir.is_dir())
+            }))
         })
         .collect()
 }
@@ -425,7 +431,7 @@ fn uninstall_agent(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     other_work: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
     // Before any change: a relative guidance path is refused up front, so the
@@ -452,13 +458,7 @@ fn uninstall_agent(
         .then(|| ProjectHookScope::for_current_folder(agent))
         .transpose()?;
 
-    // Resolve hook artifact directory via the protocol seam.
-    // For all agents except Copilot CLI this equals config_dir.
-    let hook_config_dir = protocol.hook_config_dir(
-        &config_dir,
-        flags.project,
-        det_env.override_for(agent).is_some(),
-    );
+    let hook_config_dir = config_dir.clone();
 
     let settings_path = config_dir.join(protocol.config_filename());
     let hook_script_path = hook_config_dir.join("hooks").join(HOOK_SCRIPT_NAME);
@@ -575,7 +575,7 @@ fn uninstall_agent(
     // Remove guidance from instruction file. A file that another set-up agent
     // still reads keeps its block.
     let global = !flags.project;
-    let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
+    let still_using = agents_still_using_guidance(agent, flags, env, det_env);
     super::install::remove_guidance(agent, global, env, &still_using)?;
 
     println!();
@@ -699,7 +699,7 @@ fn uninstall_guidance_without_hook(
     flags: &InitFlags,
     agent: AgentKind,
     det_env: &DetectionEnv,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     other_work: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
     let scope = GuidanceScope::for_flag(!flags.project)?;
@@ -727,7 +727,11 @@ fn uninstall_guidance_without_hook(
     };
     if target.is_none() {
         if !other_work && !legacy_rules {
-            println!("  skim hook not found. Nothing to uninstall.");
+            if agent == AgentKind::CodexCli {
+                println!("  Codex CLI: no skim guidance or allow entries to remove.");
+            } else {
+                println!("  skim hook not found. Nothing to uninstall.");
+            }
         }
         return Ok(std::process::ExitCode::SUCCESS);
     }
@@ -737,7 +741,7 @@ fn uninstall_guidance_without_hook(
         println!("{}", kept_global_note(target));
         return Ok(std::process::ExitCode::SUCCESS);
     }
-    let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
+    let still_using = agents_still_using_guidance(agent, flags, env, det_env);
     if let Some(target) = target.as_ref().filter(|_| !still_using.is_empty()) {
         println!("{}", kept_shared_note(&target.shown, &still_using));
     }
@@ -909,7 +913,7 @@ mod tests {
             claude_config_dir: Some(claude.clone()),
             ..DetectionEnv::default()
         };
-        let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |_| {
+        let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |_| {
             Some(std::ffi::OsString::from("relative-config-folder"))
         });
         let flags = InitFlags {

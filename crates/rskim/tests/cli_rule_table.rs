@@ -227,7 +227,9 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ]],
         ["gh", "run", "view", ..] => &[&["--json", "name,status,conclusion,event,jobs,databaseId"]],
         ["git", "diff" | "show", ..] => &[&["--no-color"]],
-        ["git", "log", ..] => &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00"]],
+        ["git", "log", ..] => {
+            &[&["--format=%h %s (%cr) <%an>%x00%<(2,trunc)%b%x00%H%n%p%n%aN <%aE>%n%ad%n%B%x00"]]
+        }
         ["git", "push", ..] => &[&["--porcelain"]],
         ["go", "test", ..] => &[&["-json"]],
         ["golangci-lint", ..] => &[&["--out-format", "json"]],
@@ -235,7 +237,7 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["kubectl", "get", ..] => &[&["-o", "json"]],
         ["oxlint", ..] => &[&["--format=json"]],
         ["playwright", ..] => &[&["--reporter=json"]],
-        ["pytest", ..] => &[&["--tb=short"], &["-q"]],
+        ["pytest", ..] => &[&["--tb=short"]],
         ["ruff", ..] => &[&["--output-format", "json"]],
         ["sqlite3", ..] => &[&["-header"], &["-separator", "|"]],
         ["tree", ..] => &[&["--charset=ascii"]],

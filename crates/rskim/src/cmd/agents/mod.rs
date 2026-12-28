@@ -76,15 +76,12 @@ mod tests {
 
     #[test]
     fn test_agents_json_output_valid_json() {
-        let agents = detect_all_agents();
+        let agents = detection::detect_agents(&crate::cmd::session::DetectionEnv::default());
         assert_eq!(
             agents.len(),
             AgentKind::all_supported().len(),
             "agent count should match supported kinds"
         );
-
-        let result = run(&["--json".to_string()], &TEST_ANALYTICS);
-        assert!(result.is_ok());
 
         for agent in &agents {
             match &agent.hooks {

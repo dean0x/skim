@@ -12,6 +12,10 @@ impl HookProtocol for CodexCliHook {
         HookSupport::AwarenessOnly
     }
 
+    fn registers_hook(&self) -> bool {
+        false
+    }
+
     fn parse_input(&self, _json: &serde_json::Value) -> Option<super::HookInput> {
         None
     }

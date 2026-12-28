@@ -13,7 +13,7 @@ use crate::cmd::init::guidance::guidance_target;
 use crate::cmd::init::guidance_block::Marker;
 use crate::cmd::init::guidance_path::GuidanceScope;
 use crate::cmd::init::targets::TARGETS;
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 // ============================================================================
 // Helpers
@@ -24,8 +24,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// A stale skim block: it names a version no binary has.
 const STALE_BLOCK: &str = "<!-- skim-start v0.0.1 -->\nold text\n<!-- skim-end -->\n";
 
-fn env_at(home: &Path) -> InstructionEnv {
-    InstructionEnv::from_lookup(Some(home.to_path_buf()), |_| None)
+fn env_at(home: &Path) -> DetectionEnv {
+    DetectionEnv::from_lookup(Some(home.to_path_buf()), |_| None)
 }
 
 fn write(path: &Path, text: &str) {
@@ -35,7 +35,7 @@ fn write(path: &Path, text: &str) {
 
 /// The file text that `skim init` writes for `agent` in the global scope: the
 /// render and the final newline that the writer adds.
-fn current_global_text(agent: AgentKind, env: &InstructionEnv) -> String {
+fn current_global_text(agent: AgentKind, env: &DetectionEnv) -> String {
     let render = guidance_target(agent, &GuidanceScope::Global, env)
         .unwrap()
         .unwrap()
@@ -44,7 +44,7 @@ fn current_global_text(agent: AgentKind, env: &InstructionEnv) -> String {
 }
 
 /// The file text that `skim init --project` writes for `agent` under `root`.
-fn current_project_text(agent: AgentKind, root: &Path, env: &InstructionEnv) -> String {
+fn current_project_text(agent: AgentKind, root: &Path, env: &DetectionEnv) -> String {
     let scope = GuidanceScope::Project {
         root: root.to_path_buf(),
     };
@@ -55,7 +55,7 @@ fn current_project_text(agent: AgentKind, root: &Path, env: &InstructionEnv) -> 
     format!("{render}\n")
 }
 
-fn global_path(agent: AgentKind, env: &InstructionEnv) -> PathBuf {
+fn global_path(agent: AgentKind, env: &DetectionEnv) -> PathBuf {
     agent.instruction_file(true, env).unwrap()
 }
 
@@ -206,7 +206,7 @@ fn a_codex_file_with_no_hook_is_current_when_it_holds_the_no_hook_text() {
 }
 
 #[test]
-fn cursor_has_no_global_file_to_report() {
+fn cursor_reports_its_global_file() {
     let home = TempDir::new().unwrap();
     let env = env_at(home.path());
     write(
@@ -214,7 +214,10 @@ fn cursor_has_no_global_file_to_report() {
         &current_global_text(AgentKind::ClaudeCode, &env),
     );
 
-    assert_eq!(guidance_report(&env, None), Vec::new());
+    assert_eq!(
+        only(guidance_report(&env, None)).readers,
+        vec![Reader::Agent(AgentKind::Cursor)]
+    );
 }
 
 // ============================================================================
@@ -224,7 +227,7 @@ fn cursor_has_no_global_file_to_report() {
 #[test]
 fn a_relative_config_variable_is_not_checked_and_names_the_variable() {
     let home = TempDir::new().unwrap();
-    let env = InstructionEnv::from_lookup(Some(home.path().to_path_buf()), |name| {
+    let env = DetectionEnv::from_lookup(Some(home.path().to_path_buf()), |name| {
         (name == "CLAUDE_CONFIG_DIR").then(|| OsString::from("relative-claude"))
     });
 
@@ -239,11 +242,11 @@ fn a_relative_config_variable_is_not_checked_and_names_the_variable() {
 
 #[test]
 fn a_relative_home_folder_is_not_checked_for_any_agent() {
-    let env = InstructionEnv::from_lookup(Some(PathBuf::from("relative-home")), |_| None);
+    let env = DetectionEnv::from_lookup(Some(PathBuf::from("relative-home")), |_| None);
 
     let facts = guidance_report(&env, None);
 
-    let global_agents = AgentKind::all_supported().len() - 1; // Cursor has no global file
+    let global_agents = AgentKind::all_supported().len();
     assert_eq!(facts.len(), global_agents, "{facts:#?}");
     assert!(
         facts

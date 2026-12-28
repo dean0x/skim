@@ -195,7 +195,11 @@ By Command merges rows by the printed label. The SQL query has no row limit; aft
 
 ## Error Handling and Recovery
 
-- `persist_record` opens a fresh `AnalyticsDb` connection each time; failure is silently discarded. This is intentional — analytics must never crash the main path.
+- `persist_record` opens a fresh `AnalyticsDb` connection each time. A failure drops the row and never changes stdout or the exit code: analytics must never crash the main path.
+- **A dropped row has a message** (`analytics/unsaved.rs`). `persist_record` and `record_file_ops` keep the first cause with `unsaved::note`. `flush_pending` joins the threads and then prints one stderr line, so the line comes after all output of the command. `SKIM_DEBUG=1` still prints the full error of each run.
+  - It shows at most once a day (UTC) for each database path. The stamp is an empty file `skim-stats-<hash>` in `std::env::temp_dir()`, made with `create_new`, which never follows a link. If skim cannot make the stamp, the line shows each time.
+  - `skim rewrite --hook` must write nothing to stderr. It records nothing, so it has no cause to print. Do not record a row in hook mode.
+  - A test with a broken database must set `TMPDIR` and `SKIM_ANALYTICS_DB` (`tests/cli_analytics_unsaved.rs`).
 - `PENDING_THREADS` mutex: poison-recovered via `into_inner()` in both `register_thread` and `flush_pending`.
 - `filter_map` in `record_file_ops` drops rows where `read_source` or `count_tokens` fails — deleted/changed files produce no row, not a panic.
 - `savings_percentage` returns 0.0 when `compressed_tokens >= raw_tokens` (expansion rows) — these are valid, not data errors.

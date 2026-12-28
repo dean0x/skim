@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::flags::DetectionEnv;
 use super::helpers::HOOK_SCRIPT_NAME;
 use super::hook_scope::ProjectHookScope;
 use crate::cmd::hooks::claude::POST_TOOL_USE_EVENT;
@@ -10,6 +9,7 @@ use crate::cmd::hooks::{
     HookMode, HookProtocol, honour_dev_declaration, parse_mode_from_script, protocol_for_agent,
 };
 use crate::cmd::integrity::{ScriptIntegrity, classify_script_integrity};
+use crate::cmd::session::DetectionEnv;
 
 /// Maximum settings.json size we'll read (10 MB). Anything larger is almost
 /// certainly not a real Claude Code settings file and could cause OOM.
@@ -20,9 +20,6 @@ pub(super) struct DetectedState {
     pub(super) skim_version: String,
     pub(super) config_dir: PathBuf,
     /// Where hook artifacts (script, SHA sidecar, hook registration) live.
-    ///
-    /// Equals `config_dir` for all agents except Copilot CLI, which routes hook
-    /// artifacts to `~/.copilot/` via `HookProtocol::hook_config_dir`.
     pub(super) hook_config_dir: PathBuf,
     pub(super) project_scope: Option<ProjectHookScope>,
     /// Used for detection and display, not directly for writes.
@@ -195,9 +192,8 @@ impl DetectedState {
 ///
 /// `project` is that scope — `true` for a project-level install (`<cwd>/.claude`
 /// and friends), `false` for the global one. It is the whole of what detection
-/// needs: it picks the config directory (through [`DetectionEnv::resolve`] and
-/// `HookProtocol::hook_config_dir`) and, by negation, the directory
-/// [`check_dual_scope`] looks in. Everything else reported here is read off the
+/// needs: it picks the config directory (through [`DetectionEnv::resolve`]) and,
+/// by negation, the directory [`check_dual_scope`] looks in. Everything else reported here is read off the
 /// artefacts found there.
 ///
 /// # Why the scope and not `&InitFlags`
@@ -225,11 +221,7 @@ pub(super) fn detect_state(
         .transpose()?;
     let protocol = protocol_for_agent(agent);
 
-    // Compute the hook artifact directory via the protocol seam.
-    // For all agents except Copilot CLI this equals config_dir (passthrough).
-    // For Copilot CLI it redirects to ~/.copilot (or $COPILOT_CONFIG_DIR).
-    let hook_config_dir =
-        protocol.hook_config_dir(&config_dir, project, env.override_for(agent).is_some());
+    let hook_config_dir = config_dir.clone();
 
     let settings_path = config_dir.join(protocol.config_filename());
     let registers_hook = protocol.registers_hook();
@@ -1582,6 +1574,7 @@ mod tests {
                 copilot_config_dir: Some(dir.path().to_path_buf()),
                 codex_config_dir: Some(dir.path().to_path_buf()),
                 crush_config_dir: Some(dir.path().to_path_buf()),
+                ..DetectionEnv::default()
             };
 
             let state =
@@ -1654,6 +1647,7 @@ mod tests {
                 copilot_config_dir: Some(dir.path().to_path_buf()),
                 codex_config_dir: Some(dir.path().to_path_buf()),
                 crush_config_dir: Some(dir.path().to_path_buf()),
+                ..DetectionEnv::default()
             };
 
             let state =

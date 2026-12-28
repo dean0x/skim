@@ -6,10 +6,11 @@
 //!
 //! - **Where.** [`TARGETS`] lists each agent: the folder that shows the agent is
 //!   installed (`root`), the rules folder inside it (`dir`) and the file skim
-//!   owns (`file`). Paths come from the home folder only. These agents have no
-//!   variable that moves the folder.
-//! - **When.** A file is written only when `root` exists. Skim creates the rules
-//!   folder inside `root`, never `root` itself.
+//!   owns (`file`). `KIRO_HOME` moves the folder of Kiro, and `CLINE_DIR` the
+//!   folder of Cline. The others stay in the home folder.
+//! - **When.** A file is written only when the folder of the agent exists, and
+//!   skim creates only the rules folder inside it. Windsurf also counts with only
+//!   `~/.config/devin`; then skim creates `~/.devin`.
 //! - **What.** The file is owned by skim and has no hook text. It goes through
 //!   the one writer and the one remover of `guidance.rs`, so the currency check,
 //!   the owned-file rules and the link rules are the same as for an agent.
@@ -20,22 +21,23 @@
 //! No row names a file that an agent reads before it reads other instruction
 //! files (`AGENTS.md`, `global_rules.md`): such a file could hide the user's own.
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use super::flags::InitFlags;
 use super::guidance::{GuidanceTarget, block_is_current, holds_block, inject_into, remove_from};
 use super::guidance_block::{GuidanceFormat, GuidanceHooks};
-use super::guidance_path::{GuidanceScope, PathRefusal, resolve_guidance_path};
+use super::guidance_path::{GuidanceScope, PathRefusal, guidance_file_key, resolve_guidance_path};
 use super::install_report::AgentInstall;
 use crate::cmd::display_path;
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv, require_absolute_override};
 
 /// An agent that skim gives a guidance file and no hook.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct GuidanceOnlyAgent {
     /// The name shown in messages.
     pub(super) name: &'static str,
-    /// The folder in the home folder that shows the agent is installed.
+    /// The default folder of the agent, in the home folder.
     pub(super) root: &'static str,
     /// The rules folder, relative to the home folder. It lies inside `root`.
     pub(super) dir: &'static str,
@@ -96,18 +98,63 @@ impl GuidanceOnlyAgent {
 
     /// The guidance file of this agent after the path policy.
     ///
-    /// Returns `None` when the agent is not installed: there is no home folder,
-    /// or `root` is not a folder in it. Reads the file system and changes
+    /// Returns `None` when the agent is not installed: its folder is not there,
+    /// or there is no home folder to find it in. Reads the file system and changes
     /// nothing.
     pub(super) fn resolve(
         &self,
-        env: &InstructionEnv,
+        env: &DetectionEnv,
     ) -> Option<Result<GuidanceTarget, PathRefusal>> {
-        let home = env.home_dir.as_deref()?;
-        if !home.join(self.root).is_dir() {
+        let (var, override_dir) = self.override_dir(env);
+        let dir = match require_absolute_override(var, override_dir) {
+            Ok(Some(dir)) => dir.to_path_buf(),
+            Ok(None) => {
+                let home = env.home_dir.as_deref()?;
+                home.join(self.root)
+            }
+            Err(error) => {
+                return Some(Err(PathRefusal::Unchecked {
+                    path: override_dir?.to_path_buf(),
+                    error: std::io::Error::other(error),
+                }));
+            }
+        };
+        let installed = dir.is_dir()
+            || (self.root == ".devin"
+                && env
+                    .home_dir
+                    .as_ref()
+                    .is_some_and(|home| home.join(".config/devin").is_dir()));
+        if !dir.is_absolute() || !installed {
             return None;
         }
-        let file = home.join(self.dir).join(self.file);
+        self.target_in(&dir)
+    }
+
+    /// The variable that moves the folder of this agent, and its value.
+    fn override_dir<'a>(&self, env: &'a DetectionEnv) -> (&'static str, Option<&'a Path>) {
+        match self.root {
+            ".kiro" => ("KIRO_HOME", env.kiro_home.as_deref()),
+            ".cline" => ("CLINE_DIR", env.cline_dir.as_deref()),
+            _ => ("", None),
+        }
+    }
+
+    /// The file in the default folder, when a variable moved the agent away from
+    /// it.
+    fn resolve_unused(&self, env: &DetectionEnv) -> Option<Result<GuidanceTarget, PathRefusal>> {
+        let active = self.override_dir(env).1.filter(|dir| dir.is_absolute())?;
+        let default = env.home_dir.as_deref()?.join(self.root);
+        if !default.is_dir() || guidance_file_key(&default) == guidance_file_key(active) {
+            return None;
+        }
+        self.target_in(&default)
+    }
+
+    /// The guidance file in the folder `dir` of this agent, after the path policy.
+    fn target_in(&self, dir: &Path) -> Option<Result<GuidanceTarget, PathRefusal>> {
+        let subdir = self.dir.strip_prefix(self.root)?.strip_prefix('/')?;
+        let file = dir.join(subdir).join(self.file);
         Some(
             resolve_guidance_path(&file, &GuidanceScope::Global).map(|resolved| GuidanceTarget {
                 path: resolved.path,
@@ -168,7 +215,7 @@ impl TargetsRun {
 /// the policy refuses prints a note and is not a failure.
 pub(super) fn install_targets(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     reports: &mut Vec<AgentInstall>,
 ) -> TargetsRun {
     install_with(flags, env, reports, inject_into)
@@ -177,7 +224,7 @@ pub(super) fn install_targets(
 /// Accept the writer so a test can make one target fail.
 fn install_with(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     reports: &mut Vec<AgentInstall>,
     write: impl Fn(&GuidanceTarget) -> anyhow::Result<Option<String>>,
 ) -> TargetsRun {
@@ -227,7 +274,7 @@ fn install_with(
 /// Only a file that holds a skim block is touched, and the remover decides
 /// whether the whole file goes or only the block. With `--dry-run` it prints
 /// what it would remove and removes nothing.
-pub(super) fn remove_targets(flags: &InitFlags, env: &InstructionEnv) -> TargetsRun {
+pub(super) fn remove_targets(flags: &InitFlags, env: &DetectionEnv) -> TargetsRun {
     remove_with(flags, env, |target| remove_from(target, &[]))
 }
 
@@ -235,7 +282,7 @@ pub(super) fn remove_targets(flags: &InitFlags, env: &InstructionEnv) -> Targets
 /// fail.
 fn remove_with(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     remove: impl Fn(&GuidanceTarget) -> anyhow::Result<()>,
 ) -> TargetsRun {
     let mut run = TargetsRun::default();
@@ -268,14 +315,14 @@ fn remove_with(
 }
 
 fn removal_targets(
-    env: &InstructionEnv,
+    env: &DetectionEnv,
 ) -> impl Iterator<Item = (&GuidanceOnlyAgent, Result<GuidanceTarget, PathRefusal>)> {
-    TARGETS.iter().filter_map(|agent| {
-        let target = agent.resolve(env)?;
-        match &target {
-            Ok(target) if !holds_block(target) => None,
-            _ => Some((agent, target)),
-        }
+    TARGETS.iter().flat_map(|agent| {
+        [agent.resolve(env), agent.resolve_unused(env)]
+            .into_iter()
+            .flatten()
+            .filter(|target| !matches!(target, Ok(target) if !holds_block(target)))
+            .map(move |target| (agent, target))
     })
 }
 
@@ -283,7 +330,7 @@ fn removal_targets(
 /// file that skim leaves alone to `notes`.
 pub(super) fn plan_remove_targets(
     flags: &InitFlags,
-    env: &InstructionEnv,
+    env: &DetectionEnv,
     notes: &mut Vec<String>,
 ) -> Vec<String> {
     let mut plan = Vec::new();

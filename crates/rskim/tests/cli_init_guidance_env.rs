@@ -62,6 +62,12 @@ fn relative_guidance_folder_stops_uninstall_before_the_hook_is_removed() {
         .args(["init", "--agent", "codex", "--yes", "--no-wrappers"])
         .assert()
         .success();
+    let script = home.path().join(".codex/hooks/skim-rewrite.sh");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(&script, "#!/bin/sh\n# skim-hook v3.0.0\n").unwrap();
+    fs::write(home.path().join(".codex/settings.json"), serde_json::json!({
+        "hooks": {"PreToolUse": [{ "matcher": "Bash", "hooks": [{"type": "command", "command": script}]}]}
+    }).to_string()).unwrap();
     let paths = [
         ".codex/AGENTS.md",
         ".codex/settings.json",

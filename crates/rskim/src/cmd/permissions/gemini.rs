@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::sidecar::{SIDECAR_FILENAME, load_sidecar};
-use super::{PruneMode, hash_if_bounded};
+use super::sidecar::SIDECAR_FILENAME;
+use super::{PruneMode, matches_record};
 
 /// The policy file, relative to the configuration folder.
 pub(crate) const GEMINI_POLICY: &str = "policies/skim.toml";
@@ -27,10 +27,7 @@ pub(crate) fn remove_old_gemini_policy(
         }
         return Ok(None);
     }
-    let is_unchanged = load_sidecar(&record).is_ok_and(|recorded| {
-        matches!(hash_if_bounded(&policy), Ok(Some(hash)) if hash == recorded.config_hash)
-    });
-    if !is_unchanged {
+    if !matches_record(config_dir, &policy) {
         anyhow::bail!(
             "{} is not as skim wrote it; Gemini CLI cannot read its old rules, \
              so delete the file if you do not need it",

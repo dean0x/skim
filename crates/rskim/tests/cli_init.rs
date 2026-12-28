@@ -66,7 +66,7 @@ impl Sandbox {
 
     /// A sandbox with `.claude/` already present — the common case.
     ///
-    /// `detect_installed_agents()` in override mode only considers an agent
+    /// `detect_installed_agents()` only considers an agent
     /// whose override path is an existing directory (`p.is_dir()`), so a
     /// missing `.claude/` silently reduces an auto-detect install to a no-op.
     fn new() -> Self {
@@ -1891,6 +1891,8 @@ fn test_project_guidance_path_display_filters_shared_file_notes() {
     let project = sandbox.project_dir("proj");
     let file = link_guidance(&project, "CLAUDE.md", STALE_GUIDANCE);
     std::os::unix::fs::symlink(&file, project.join("AGENTS.md")).unwrap();
+    // The project folder of Codex shows that Codex is set up there.
+    fs::create_dir(project.join(".codex")).unwrap();
     for agent in ["codex", "claude"] {
         sandbox
             .init()
@@ -3090,7 +3092,7 @@ fn test_init_no_marketplace_in_settings() {
 #[test]
 fn test_init_multi_agent_auto_detect_installs_claude_and_gemini() {
     // The sandbox sets an override for every agent, and detect_installed_agents
-    // in override mode only picks up agents whose override path EXISTS. Creating
+    // only picks up agents whose config path exists. Creating
     // just .claude/ and .gemini/ therefore scopes detection to those two.
     let sandbox = Sandbox::new();
     sandbox.config_dir(".gemini");
@@ -4256,9 +4258,8 @@ fn init_test_files(tests_root: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn test_sandbox_env_block_classifies_every_env_var_the_binary_reads() {
     /// Indirect reads (`env::var(SOMETHING)`) whose argument is neither a string
     /// literal nor a resolvable `const`. `name` is the `|name: &str|` parameter
-    /// of the `read` closures in `DetectionEnv::from_process` and
-    /// `InstructionEnv::from_process`; their call sites are string literals and
-    /// are covered by the `read("…")` pattern below.
+    /// of the `read` closure in `DetectionEnv::from_process`; its call sites are
+    /// string literals and are covered by the `read("…")` pattern below.
     const EXPECTED_INDIRECT_READS: &[&str] = &["name"];
 
     /// Crate directories under the workspace `crates/`, per the scope note.
@@ -4691,76 +4692,49 @@ fn bodyless_module_name(trimmed: &str) -> Option<&str> {
 }
 
 // ============================================================================
-// Cursor has no global guidance file
+// Cursor global guidance
 // ============================================================================
 
 /// A `.cursorrules` file that holds an old skim block between user text.
 const CURSORRULES_WITH_BLOCK: &str = "# User rules\n\n<!-- skim-start v1.0.0 -->\nold guidance\n<!-- skim-end -->\n\n# More user rules\n";
 
-/// The line that a global run with Cursor prints instead of writing a file.
-const CURSOR_GLOBAL_NOTE: &str = "Note: Cursor has no global guidance file. \
-     In a repository, run `skim init --agent cursor --project` to add it.";
-const CURSOR_GLOBAL_REPORT: &str = "no global guidance file \
-     (in a repository, run `skim init --agent cursor --project`)";
-
-/// A global init with Cursor writes nothing in the current folder, leaves a
-/// `.cursorrules` file as it is, and prints the project command.
 #[test]
-fn test_global_init_with_cursor_writes_nothing_in_the_cwd_and_prints_the_project_command() {
+fn test_global_init_with_cursor_writes_the_home_rule_and_leaves_the_cwd_unchanged() {
     let sandbox = Sandbox::bare();
     sandbox.config_dir(".cursor");
     let project = sandbox.project_dir("proj");
     fs::write(project.join(".cursorrules"), CURSORRULES_WITH_BLOCK).unwrap();
     let before = snapshot_tree(&project);
+    let guide = sandbox.home().join(".cursor/rules/skim.mdc");
 
     sandbox
         .init()
-        .args(["--yes", "--agent", "cursor"])
+        .args(["--agent", "cursor", "--dry-run"])
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains(CURSOR_GLOBAL_REPORT))
-        .stderr(predicate::str::contains("Using project scope").not());
-
-    for extra in [None, Some("--dry-run")] {
-        let (no_change, note) = if extra.is_some() {
-            ("[dry-run] No change", CURSOR_GLOBAL_NOTE)
-        } else {
-            ("Cursor: no change", CURSOR_GLOBAL_REPORT)
-        };
-        sandbox
-            .init()
-            .args(["--yes", "--agent", "cursor"])
-            .args(extra)
-            .current_dir(&project)
-            .assert()
-            .success()
-            .stdout(predicate::str::contains(no_change))
-            .stdout(predicate::str::contains(note));
-    }
-    assert_eq!(snapshot_tree(&project), before);
-}
-
-/// The dry-run of a global Cursor init prints the same line and writes nothing.
-#[test]
-fn test_dry_run_of_a_global_init_with_cursor_prints_the_project_command() {
-    let sandbox = Sandbox::bare();
-    sandbox.config_dir(".cursor");
-    let project = sandbox.project_dir("proj");
-    fs::write(project.join(".cursorrules"), CURSORRULES_WITH_BLOCK).unwrap();
-    let before = snapshot_tree(&project);
-    let home_before = snapshot_tree(sandbox.home());
-
+        .stdout(predicate::str::contains("Would inject guidance into"));
+    assert!(!guide.exists());
     sandbox
         .init()
-        .args(["--yes", "--dry-run", "--agent", "cursor"])
+        .args(["--agent", "cursor"])
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains(CURSOR_GLOBAL_NOTE));
-
+        .stdout(predicate::str::contains("instructions added to"));
+    assert!(
+        fs::read_to_string(guide)
+            .unwrap()
+            .contains("alwaysApply: true")
+    );
+    sandbox
+        .init()
+        .args(["--agent", "cursor"])
+        .current_dir(&project)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Cursor: no change"));
     assert_eq!(snapshot_tree(&project), before);
-    assert_eq!(snapshot_tree(sandbox.home()), home_before);
 }
 
 /// A global uninstall with Cursor leaves the current folder as it is: the
@@ -4786,7 +4760,7 @@ fn test_global_uninstall_with_cursor_leaves_the_cwd_unchanged() {
         .current_dir(&project)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Nothing to uninstall"));
+        .stdout(predicate::str::contains("Removed guidance from"));
 
     assert_eq!(snapshot_tree(&project), before);
 }
@@ -4934,6 +4908,8 @@ fn test_uninstall_of_crush_keeps_the_agents_md_block_while_codex_is_set_up() {
     let sandbox = Sandbox::bare();
     let project = sandbox.project_dir("proj");
     fs::write(project.join("AGENTS.md"), "# My notes\n").unwrap();
+    fs::create_dir(project.join(".codex")).unwrap();
+    sandbox.config_dir(".codex");
     install_codex_and_crush(&sandbox, &project);
     let agents_md = project.join("AGENTS.md");
 
@@ -4947,7 +4923,12 @@ fn test_uninstall_of_crush_keeps_the_agents_md_block_while_codex_is_set_up() {
     uninstall_project_agent(&sandbox, &project, "codex").stdout(predicate::str::contains(
         "Note: kept guidance in AGENTS.md; Crush still uses it",
     ));
-    uninstall_project_agent(&sandbox, &project, "crush")
+    sandbox
+        .init()
+        .args(["--project", "--uninstall", "--yes"])
+        .current_dir(&project)
+        .assert()
+        .success()
         .stdout(predicate::str::contains("kept guidance").not());
     let removed = fs::read_to_string(&agents_md).unwrap();
     assert!(!removed.contains("skim-start"), "{removed}");

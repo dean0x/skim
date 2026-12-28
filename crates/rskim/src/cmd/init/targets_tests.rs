@@ -16,7 +16,7 @@ use crate::cmd::init::flags::{InitFlags, PermissionsTier};
 use crate::cmd::init::guidance::{inject_into, remove_from};
 use crate::cmd::init::guidance_block::GuidanceHooks;
 use crate::cmd::init::helpers::guidance_content;
-use crate::cmd::session::{AgentKind, InstructionEnv};
+use crate::cmd::session::{AgentKind, DetectionEnv};
 
 // ============================================================================
 // Helpers
@@ -39,12 +39,12 @@ fn flags() -> InitFlags {
     }
 }
 
-fn install_targets(flags: &InitFlags, env: &InstructionEnv) -> TargetsRun {
+fn install_targets(flags: &InitFlags, env: &DetectionEnv) -> TargetsRun {
     super::install_targets(flags, env, &mut Vec::new())
 }
 
-fn env_at(home: &Path) -> InstructionEnv {
-    InstructionEnv::from_lookup(Some(home.to_path_buf()), |_| None)
+fn env_at(home: &Path) -> DetectionEnv {
+    DetectionEnv::from_lookup(Some(home.to_path_buf()), |_| None)
 }
 
 /// A home folder that holds the root folder of each agent in `roots`.
@@ -580,7 +580,7 @@ fn install_writes_through_a_link_to_a_regular_file_and_keeps_the_link() {
 
 #[test]
 fn no_home_folder_means_no_target() {
-    let env = InstructionEnv::from_lookup(None, |_| None);
+    let env = DetectionEnv::from_lookup(None, |_| None);
 
     assert_eq!(install_targets(&flags(), &env), TargetsRun::default());
     assert_eq!(remove_targets(&flags(), &env), TargetsRun::default());

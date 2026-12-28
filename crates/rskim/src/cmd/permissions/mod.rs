@@ -281,6 +281,13 @@ pub(super) fn hash_if_bounded(path: &std::path::Path) -> anyhow::Result<Option<S
     crate::cmd::integrity::compute_file_hash(path).map(Some)
 }
 
+/// Whether `file` is still exactly what the record in `config_dir` names.
+pub(crate) fn matches_record(config_dir: &std::path::Path, file: &std::path::Path) -> bool {
+    sidecar::load_sidecar(&config_dir.join(sidecar::SIDECAR_FILENAME)).is_ok_and(
+        |record| matches!(hash_if_bounded(file), Ok(Some(hash)) if hash == record.config_hash),
+    )
+}
+
 // ============================================================================
 // Seed derivation helper
 // ============================================================================

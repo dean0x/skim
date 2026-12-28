@@ -20,6 +20,14 @@ The ledger counts a `head`-style or `tail`-style read against the requested line
 
 Only `skim stats --clear` writes to the database; other views open it read-only, create no file and delete no row. Stats shows no data if it finds no database, a zero-byte file with no sidecars, or a WAL file without an SHM file. If a closed WAL snapshot changes, stats retries the read. If all attempts fail or the database stays locked, stats exits 1 with one error line. If a text view reads an invalid row type or token value, stats exits 1 with one error line and no report. An unknown flag or invalid value exits 1 with a usage line on stderr.
 
+Stats does not count `skim search`, `skim graph`, `--symbol` reads, or a run with `SKIM_PASSTHROUGH=1`.
+
+For `git log`, stats counts the default text of git for the listed commits. For a log of more than 1 MiB, the count is too low. With `format.pretty` or `log.abbrevCommit` in the git config, stats counts only the short view and shows no saving.
+
+Skim runs `pytest` with `--tb=short`, so the count of a failed run is a little low.
+
+If skim cannot save the count of a run, it prints one line on stderr with the cause and the database path. A usual cause is an agent sandbox with a read-only cache folder. The line shows at most once a day for each database path. If the temp folder is read-only too, skim can not remember the day, and the line shows on each run. The output and the exit code of the command stay the same.
+
 Use `--disable-analytics` to record nothing for one run.
 
 **Environment variables:**
