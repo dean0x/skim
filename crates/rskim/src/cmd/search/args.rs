@@ -785,14 +785,18 @@ The PATTERN is a literal. It gives one of two views.
                        A line is assigned only if every call match fits.
                        If any call line is assigned, the clash note counts assigned and other
                        call lines, not individual calls. Other calls stay not split.
-  Several words in     The word view. The files that hold all the words come
-  one argument         first, ranked by
-                       file kind, then a definition name with two or more of the words,
-                       then a file-name word, then count.
+  Several words in     The word view. Files that hold all the words come first.
+  one argument         For the first five files: file kind, then a definition name
+                       with two or more of the words, then a file-name word, then count.
+                       From place six, full matches rank by word counts, with a penalty
+                       for changelogs and generated files.
                        If fewer than 3 files hold all words, files with fewer words follow.
                        The name test ignores case and matches whole tokens.
-                       Each file shows its best such definition first. If no listed line
-                       shows the name, a pointer does: def PATH:FIRST-LAST: NAME
+                       Each file shows its best definition first. At least two query words
+                       must occur in its name or the comment directly above it.
+                       In Python, only the docstring supplies words apart from the name.
+                       If no listed line shows the name, a pointer does: def PATH:FIRST-LAST: NAME
+                       If only the comment holds a word, the pointer lists it after doc:.
                        Fields, enum variants, modules, C and C++ functions, Python variables
                        and Go type aliases do not count.
                        The called-definitions block lists, by name, callable definitions
@@ -801,6 +805,8 @@ The PATTERN is a literal. It gives one of two views.
                        Function variables inside blocks are not link targets.
                        These are name links, not resolved calls.
 Any other pattern, and every -E pattern, gives the labelled view with --all.
+In Markdown, [NAME] gives the innermost section of a match.
+The word view can also show the best heading. A Markdown section never prints as a body.
 
 Use search once as the subcommand. A repeated search before another pattern exits 2:
   skim search: one pattern only; \"search\" is the subcommand, drop it

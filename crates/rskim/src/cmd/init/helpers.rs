@@ -328,7 +328,7 @@ Use `--symbol NAME` (file only) or `--max-lines N` for more. Use `SKIM_PASSTHROU
 
 {search_when}
 - One name: definition range, calls with holders, then role counts (`--all` lists them).
-- Quoted words: all-word files first; no `-C`/`--all`/`--full`. Rank: file kind, definition name, file name, count.
+- Quoted words: all-word files first; no `-C`/`--all`/`--full`. Top 5: file kind, definition name, file name, count.
 - `--tokens N` limits text. `--def --tokens N` shows the best bodies whole.
 - As in `rg`: `-E`, `-i`, `-S`, `-w`, `-g GLOB`, `-t TYPE`, `-C N`, `-l`, `-c`. Default: case-sensitive literal.
 - Roles use syntax, not types. With several definitions, calls that fit the one in their file show `(def N)`.
@@ -907,7 +907,7 @@ mod tests {
         for (name, content) in all_renders() {
             let text = search_section(&content).join("\n");
             let missing: Vec<_> = [
-                "file kind, definition name, file name, count",
+                "Top 5: file kind, definition name, file name, count",
                 "(def N)",
                 "Quoted words: all-word files first; no `-C`/`--all`/`--full`.",
             ]

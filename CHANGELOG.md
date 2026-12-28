@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**After the upgrade, run `skim init` again.** Old agent instructions describe the old file order.
+Use the same `--agent` and `--project` options as the first time.
+
+### Changed
+
+- `skim search` can use the comment above a definition to find the right code for a list of words.
+  In Python it uses the docstring. The result names the words that come only from the comment or docstring.
+- Markdown results name their sections. A word search can also show the best heading. Skim does not print Markdown bodies.
+- The first five files keep their order. From place six, files that hold all the words use word counts, with a penalty for changelogs and generated files.
+  In tests, places six to ten had more files about the subject.
+- In tests, `default buffer size` in ripgrep selected the wrong function. It selected the right one before.
+  Median answers grew by about 12% on skim and 9% on zod. A fixed token limit can leave room for fewer files.
+  Search also used up to 6% more CPU instructions per repository on average in a trial.
+
 ## [3.17.0] - 2026-12-25
 
 `skim search` can now keep its answer below a token limit, and it can print the best definitions in one call.
