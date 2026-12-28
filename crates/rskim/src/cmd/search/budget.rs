@@ -201,27 +201,29 @@ impl<'a> Bodies<'a> {
             .filter_map(|(index, site)| site.body.is_ok().then_some(index))
     }
 
-    /// Give the first name that fits priority over the comment and the other names.
+    /// Try all names at the best score that fits before any additional comment body.
     fn select(&self, include_comment: bool, mut fits: impl FnMut(&[usize]) -> bool) -> Vec<usize> {
-        let mut kept = Vec::new();
-        let best = self
+        let mut names: Vec<_> = self
             .available()
-            .find(|&index| self.sites[index].source.name_words > 0 && fits(&[index]));
-        if let Some(index) = best {
-            kept.push(index);
-        }
-        if include_comment
-            && let Some(index) = self
-                .available()
-                .find(|&i| self.sites[i].source.comment_answer)
-        {
+            .filter(|&i| self.sites[i].source.name_words > 0)
+            .collect();
+        names.sort_by_key(|&i| std::cmp::Reverse(self.sites[i].source.name_words));
+        let mut kept = Vec::new();
+        let mut words = None;
+        for index in names {
+            let score = self.sites[index].source.name_words;
+            if words.is_some_and(|best| score < best) {
+                break;
+            }
             self.try_body(index, &mut kept, &mut fits);
+            if !kept.is_empty() {
+                words = Some(score);
+            }
         }
-        if let Some(best) = best {
-            let words = self.sites[best].source.name_words;
+        if include_comment {
             for index in self
                 .available()
-                .filter(|&i| self.sites[i].source.name_words == words)
+                .filter(|&i| self.sites[i].source.comment_answer)
             {
                 self.try_body(index, &mut kept, &mut fits);
             }

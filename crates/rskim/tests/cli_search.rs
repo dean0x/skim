@@ -3094,7 +3094,7 @@ fn protected_word_view_keeps_the_two_full_lines_before_a_partial_heading() {
 }
 
 #[test]
-fn protected_word_budget_prefers_source_then_comment_then_an_equal_name() {
+fn protected_word_budget_prefers_both_source_names_before_the_comment() {
     let repo = SearchRepo::new();
     repo.write("src/a.rs", "// jitter\n\nfn transport_retry_first() {}\n");
     repo.write("src/b.rs", "// jitter\n\nfn transport_retry_second() {}\n");
@@ -3118,8 +3118,8 @@ fn protected_word_budget_prefers_source_then_comment_then_an_equal_name() {
         bodies,
         [
             "fn transport_retry_first() {}",
-            "fn diagnostic() {}",
-            "fn transport_retry_second() {}"
+            "fn transport_retry_second() {}",
+            "fn diagnostic() {}"
         ],
         "{}",
         run.stdout
@@ -3187,12 +3187,12 @@ fn protected_word_budget_tries_the_next_name_and_lists_omissions_at_one_token() 
 #[test]
 fn protected_word_budget_keeps_the_file_list_for_a_weak_comment() {
     let repo = SearchRepo::new();
-    repo.write("dispatch.rs", "// transport retry\nfn diagnostic() {}\n");
+    repo.write("dispatch.rs", "// transport\nfn diagnostic() {}\n");
     repo.track_all();
 
     let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
     assert!(
-        run.stdout.contains("dispatch.rs  transport=1 retry=1"),
+        run.stdout.contains("dispatch.rs  transport=1"),
         "{}",
         run.stdout
     );
@@ -3228,4 +3228,105 @@ fn protected_word_budget_keeps_the_source_name_before_a_generated_comment() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn corrected_body_tiers_try_equal_names_before_a_smaller_comment() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "// jitter\n\nfn transport_retry_first() {}\n");
+    repo.write(
+        "b.rs",
+        format!(
+            "// jitter\n\nfn transport_retry_second() {{\n{}}}\n",
+            "    consume(17892, 89324, 45651);\n".repeat(12)
+        ),
+    );
+    repo.track_all();
+    let full = repo.search(&["transport retry jitter", "--def", "--tokens", "1000"]);
+    let n = (budget_tokens(&full.stdout) + 12).to_string();
+    repo.write(
+        "c.rs",
+        "// transport retry jitter\nfn diagnostic() { refresh(17892, 89324, 45651); }\n",
+    );
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", &n]);
+    assert!(
+        run.stdout.contains("\nfn transport_retry_first() {}\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("\nfn transport_retry_second() {"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stderr.contains("c.rs:2-2 diagnostic"), "{}", run.stderr);
+}
+
+#[test]
+fn corrected_body_tiers_keep_equal_comments_in_file_order() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "\n\n// transport retry jitter\nfn alpha() {}\n");
+    repo.write("b.rs", "// transport retry jitter\nfn beta() {}\n");
+    repo.track_all();
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    let lines: Vec<_> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fn "))
+        .collect();
+    assert_eq!(lines, ["fn alpha() {}", "fn beta() {}"], "{}", run.stdout);
+}
+
+#[test]
+fn corrected_body_tiers_accept_two_of_three_counted_words() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", "// transport retry\nfn diagnostic() {}\n");
+    repo.track_all();
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    assert!(
+        run.stdout.contains("\nfn diagnostic() {}\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn corrected_body_tiers_skip_a_comment_body_above_the_line_limit() {
+    let repo = SearchRepo::new();
+    repo.write("a.rs", format!("// transport retry jitter\nfn diagnostic() {{\n{}}}\n\n// transport retry\nfn counter() {{}}\n", "    // filler\n".repeat(205)));
+    repo.track_all();
+    let run = repo.search(&["transport retry jitter", "--def", "--tokens", "500"]);
+    assert!(run.stdout.contains("\nfn counter() {}\n"), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("a.rs:2-208 diagnostic"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn corrected_body_tiers_only_print_a_whole_name_for_one_word() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "a.rs",
+        "// transport\nfn helper() {}\nfn transport_retry() {}\nfn transport() {}\n",
+    );
+    repo.track_all();
+    let bare = repo.search(&["transport", "--def", "--tokens", "300"]);
+    assert!(
+        bare.stdout.contains("\nfn transport() {}\n"),
+        "{}",
+        bare.stdout
+    );
+    assert!(
+        !bare.stdout.contains("\nfn helper() {}\n")
+            && !bare.stdout.contains("\nfn transport_retry() {}\n")
+    );
+    let repeated = repo.search(&["transport Transport", "--def", "--tokens", "300"]);
+    assert!(
+        repeated.stdout.contains("a.rs  transport=3"),
+        "{}",
+        repeated.stdout
+    );
+    assert!(!repeated.stdout.contains("\nfn transport() {}\n"));
 }

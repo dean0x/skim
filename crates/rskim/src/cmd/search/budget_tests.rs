@@ -16,6 +16,7 @@ fn site(path: &str, first: u32, last: u32, text: &str) -> DefinitionSite {
         last_line: last,
         word_count: 2,
         name_words: 2,
+        name_count: 2,
         comment_answer: false,
         doc_words: Vec::new(),
         doc_limited: false,

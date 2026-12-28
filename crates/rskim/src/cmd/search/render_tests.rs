@@ -164,6 +164,7 @@ fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
         last_line: 10,
         word_count: 1,
         name_words: 1,
+        name_count: 1,
         comment_answer: false,
         doc_words: Vec::new(),
         doc_limited: false,

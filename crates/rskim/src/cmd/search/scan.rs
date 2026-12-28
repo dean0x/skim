@@ -506,6 +506,7 @@ pub(super) struct DefinitionSite {
     pub(super) last_line: u32,
     pub(super) word_count: usize,
     pub(super) name_words: usize,
+    pub(super) name_count: usize,
     pub(super) comment_answer: bool,
     /// Query words supplied only by the comment, in query order.
     pub(super) doc_words: Vec<String>,
@@ -1275,7 +1276,6 @@ fn whole_name_match(matcher: &Matcher, name: &str) -> bool {
 
 /// One file's retained sites and counts, even when the site cap is zero.
 struct FileDefinitions {
-    weaker_sites: usize,
     site_cap: usize,
     sites: Vec<DefinitionSite>,
 }
@@ -1302,20 +1302,9 @@ fn file_budget_definitions(
             1,
         ),
     };
-    let comment = candidates
-        .iter()
-        .filter(|site| {
-            site.adds_comment_words() && (site.is_name_match() || site.score().0 == counted_words)
-        })
-        .min_by_key(|site| (Reverse(site.score()), site.declaration.name_bytes.start))
-        .map(|site| site.declaration.name_bytes.start);
-    let all_sites = candidates.len();
-    candidates.retain(|site| {
-        counted_words == 1
-            || site.is_name_match()
-            || Some(site.declaration.name_bytes.start) == comment
-    });
-    let weaker_sites = all_sites - candidates.len();
+    if candidates.is_empty() {
+        return None;
+    }
     candidates.sort_by_key(|site| {
         let decl = &site.declaration;
         (
@@ -1330,7 +1319,7 @@ fn file_budget_definitions(
         .saturating_sub(limits.max_word_defs_per_file);
     candidates.truncate(limits.max_word_defs_per_file);
     let mut bodies = FileBodyStore::new(text, limits);
-    let sites = candidates
+    let mut sites: Vec<_> = candidates
         .into_iter()
         .map(|site| {
             let decl = site.declaration.as_ref();
@@ -1346,7 +1335,8 @@ fn file_budget_definitions(
                 last_line: decl.last_row as u32 + 1,
                 word_count: site.score().0,
                 name_words: budget_name_words(&site, counted_words),
-                comment_answer: comment == Some(decl.name_bytes.start),
+                name_count: site.score().1,
+                comment_answer: site.adds_comment_words(),
                 doc_words: site.doc_words(&distinct_words),
                 doc_limited: site.doc_limited,
                 body,
@@ -1354,11 +1344,8 @@ fn file_budget_definitions(
             }
         })
         .collect();
-    Some(FileDefinitions {
-        weaker_sites,
-        site_cap,
-        sites,
-    })
+    sites.sort_by_key(|site| (site.first_line, Reverse(site.last_line)));
+    Some(FileDefinitions { site_cap, sites })
 }
 
 fn budget_name_words(site: &WordDefinition<'_>, counted_words: usize) -> usize {
@@ -1482,7 +1469,6 @@ fn merge_budget_definitions(
     definitions.sort_by_key(|&(index, _)| (files[index].prior, ranks[index]));
     for (_, file) in definitions {
         store.file_site_cap += file.site_cap;
-        store.weaker_sites += file.weaker_sites;
         store.sites.extend(file.sites);
     }
     order_budget_sites(&mut store, config.limits.max_word_defs);
@@ -1490,37 +1476,35 @@ fn merge_budget_definitions(
 }
 
 fn order_budget_sites(store: &mut BudgetDefinitions, cap: usize) {
-    let comment = store
-        .sites
-        .iter()
-        .enumerate()
-        .filter(|(_, site)| site.comment_answer)
-        .min_by_key(|(index, site)| {
-            (
-                Reverse((site.word_count, site.name_words)),
-                site.first_line,
-                *index,
-            )
-        })
-        .map(|(index, _)| index);
-    let mut index = 0;
+    let printable = store.sites.iter().filter(|site| site.body.is_ok());
+    let best_name = printable
+        .clone()
+        .map(|site| site.name_words)
+        .max()
+        .unwrap_or(0);
+    let pair = |site: &DefinitionSite| (site.word_count, site.name_count);
+    let best_pair = printable.clone().map(pair).max();
+    let name_supplies_answer = best_name > 0
+        && printable
+            .into_iter()
+            .any(|site| site.name_words == best_name && Some(pair(site)) == best_pair);
     store.sites.retain_mut(|site| {
-        site.comment_answer = Some(index) == comment;
-        index += 1;
-        let keep = site.name_words > 0 || site.comment_answer;
+        let extra = site.comment_answer && !name_supplies_answer;
+        let capped = site.comment_answer && site.body.is_err() && Some(pair(site)) >= best_pair;
+        site.comment_answer = extra && Some(pair(site)) == best_pair;
+        let keep = site.name_words > 0 || site.comment_answer || capped;
         store.weaker_sites += usize::from(!keep);
         keep
     });
-    store.sites.sort_by_key(|site| Reverse(site.name_words));
-    if let Some(index) = store
-        .sites
-        .iter()
-        .position(|site| site.comment_answer && site.name_words == 0)
-        && index > 1
-        && cap > 1
-    {
-        store.sites[1..=index].rotate_right(1);
-    }
+    store.sites.sort_by_key(|site| {
+        if site.name_words >= best_name && site.name_words > 0 {
+            (0, Reverse(site.name_words))
+        } else if site.comment_answer || site.name_words == 0 {
+            (1, Reverse(0))
+        } else {
+            (2, Reverse(site.name_words))
+        }
+    });
     store.global_site_cap += store.sites.len().saturating_sub(cap);
     store.sites.truncate(cap);
 }

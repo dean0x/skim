@@ -851,7 +851,7 @@ Output:
                           If one file has several, use skim FILE --symbol NAME.
                           For a list of words, --def needs --tokens N.
                           --def --tokens N prints whole bodies that fit.
-                          It tries the best name, the comment answer, then other names.
+                          It tries all equal best names first, then all equal comment answers.
                           A note names up to three bodies left out and counts the rest.
   --tokens N              Set a limit of N cl100k tokens (1 to 10000000).
                           This is an estimate. Other tokenizers count differently.
