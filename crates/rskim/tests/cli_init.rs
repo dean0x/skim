@@ -1891,6 +1891,8 @@ fn test_project_guidance_path_display_filters_shared_file_notes() {
     let project = sandbox.project_dir("proj");
     let file = link_guidance(&project, "CLAUDE.md", STALE_GUIDANCE);
     std::os::unix::fs::symlink(&file, project.join("AGENTS.md")).unwrap();
+    // The project folder of Codex shows that Codex is set up there.
+    fs::create_dir(project.join(".codex")).unwrap();
     for agent in ["codex", "claude"] {
         sandbox
             .init()
@@ -4256,9 +4258,8 @@ fn init_test_files(tests_root: &std::path::Path) -> Vec<std::path::PathBuf> {
 fn test_sandbox_env_block_classifies_every_env_var_the_binary_reads() {
     /// Indirect reads (`env::var(SOMETHING)`) whose argument is neither a string
     /// literal nor a resolvable `const`. `name` is the `|name: &str|` parameter
-    /// of the `read` closures in `DetectionEnv::from_process` and
-    /// `InstructionEnv::from_process`; their call sites are string literals and
-    /// are covered by the `read("…")` pattern below.
+    /// of the `read` closure in `DetectionEnv::from_process`; its call sites are
+    /// string literals and are covered by the `read("…")` pattern below.
     const EXPECTED_INDIRECT_READS: &[&str] = &["name"];
 
     /// Crate directories under the workspace `crates/`, per the scope note.
@@ -4907,6 +4908,8 @@ fn test_uninstall_of_crush_keeps_the_agents_md_block_while_codex_is_set_up() {
     let sandbox = Sandbox::bare();
     let project = sandbox.project_dir("proj");
     fs::write(project.join("AGENTS.md"), "# My notes\n").unwrap();
+    fs::create_dir(project.join(".codex")).unwrap();
+    sandbox.config_dir(".codex");
     install_codex_and_crush(&sandbox, &project);
     let agents_md = project.join("AGENTS.md");
 
@@ -4920,7 +4923,12 @@ fn test_uninstall_of_crush_keeps_the_agents_md_block_while_codex_is_set_up() {
     uninstall_project_agent(&sandbox, &project, "codex").stdout(predicate::str::contains(
         "Note: kept guidance in AGENTS.md; Crush still uses it",
     ));
-    uninstall_project_agent(&sandbox, &project, "crush")
+    sandbox
+        .init()
+        .args(["--project", "--uninstall", "--yes"])
+        .current_dir(&project)
+        .assert()
+        .success()
         .stdout(predicate::str::contains("kept guidance").not());
     let removed = fs::read_to_string(&agents_md).unwrap();
     assert!(!removed.contains("skim-start"), "{removed}");

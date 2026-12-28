@@ -1483,3 +1483,27 @@ fn a_gemini_policy_file_that_changed_or_a_dry_run_leaves_it() {
         .stderr(contains("skim.toml"));
     assert_eq!(setup.read(POLICY), changed);
 }
+
+/// Crush reads more configuration files than skim checks, so a hook can still
+/// start the script after `init`.
+#[test]
+fn init_keeps_the_old_crush_script() {
+    let script = ".crush/hooks/skim-rewrite.sh";
+    for args in [
+        &["--agent", "crush"][..],
+        &["--agent", "crush", "--project"],
+        &["--yes"],
+    ] {
+        let setup = Setup::new();
+        fs::create_dir_all(setup.path(".config/crush")).unwrap();
+        setup.write(script, OLD_SCRIPT);
+        setup.write(&format!("proj/{script}"), OLD_SCRIPT);
+        setup.init(args).success();
+        assert_eq!(setup.read(script), OLD_SCRIPT, "{args:?}");
+        assert_eq!(
+            setup.read(&format!("proj/{script}")),
+            OLD_SCRIPT,
+            "{args:?}"
+        );
+    }
+}

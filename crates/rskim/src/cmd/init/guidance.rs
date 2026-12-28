@@ -17,7 +17,9 @@ use super::guidance_path::{
     require_absolute_global, resolve_guidance_path,
 };
 use super::helpers::{check_mark, guidance_content, render_file};
+use super::old_entries::Cleanup;
 use crate::cmd::display_path;
+use crate::cmd::execution::write_line_to_stderr;
 use crate::cmd::hooks::protocol_for_agent;
 use crate::cmd::safe_fs::{self, ReadFailure};
 use crate::cmd::session::{AgentKind, DetectionEnv};
@@ -322,7 +324,7 @@ impl UpdateOutcome {
     fn print_note(&self, shown: &Path) {
         if let Some(line) = self.message(shown) {
             if matches!(self, Self::Left(LeftReason::BrokenMarkers)) {
-                let _ = crate::cmd::execution::write_line_to_stderr(&line);
+                let _ = write_line_to_stderr(&line);
             } else {
                 println!("{line}");
             }
@@ -412,44 +414,20 @@ pub(super) fn inject_into(target: &GuidanceTarget) -> anyhow::Result<Option<Stri
     Ok(Some(format!("instructions added to {shown}")))
 }
 
-const CODEX_GUIDE_RECORD: &str = "skim-guidance";
-const CODEX_GUIDE_RECORD_TEXT: &str = "skim project guidance\n";
-
-/// Whether a project install of the hookless Codex setup uses AGENTS.md.
-/// Check the record as a bounded regular file. Other agents can share AGENTS.md.
-pub(super) fn has_codex_guide_record(config: &Path) -> bool {
-    safe_fs::read_regular_bounded(
-        &config.join(CODEX_GUIDE_RECORD),
-        CODEX_GUIDE_RECORD_TEXT.len() as u64,
-    )
-    .ok()
-    .and_then(|input| input.into_text().ok())
-    .is_some_and(|(text, _)| text == CODEX_GUIDE_RECORD_TEXT)
-}
-
-/// Update the project record after the caller checks the config folder.
-pub(super) fn set_codex_guide_record(config: &Path, install: bool) -> anyhow::Result<()> {
-    let path = config.join(CODEX_GUIDE_RECORD);
-    if install && !super::old_entries::is_present(&path) {
-        std::fs::create_dir_all(config)?;
-        safe_fs::write_atomic(&path, CODEX_GUIDE_RECORD_TEXT, None)?;
-    } else if !install && has_codex_guide_record(config) {
-        std::fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
 /// Find the old Crush guidance block without changing the file.
 pub(crate) fn old_crush_guidance_path(env: &DetectionEnv) -> Option<PathBuf> {
-    legacy_crush_target(env)
-        .filter(holds_block)
-        .map(|target| target.shown)
+    legacy_crush_target(env).map(|target| target.shown)
 }
 
 fn legacy_crush_target(env: &DetectionEnv) -> Option<GuidanceTarget> {
     env.checked_override(AgentKind::Crush).ok()?;
     let path = env.home_dir.as_ref()?.join(".crush/AGENTS.md");
-    let ResolvedPath { path, shown } = resolve_guidance_path(&path, &GuidanceScope::Global).ok()?;
+    unread_guide(&path, env)
+}
+
+/// The global file at `path`, when it holds a skim block and no agent reads it now.
+fn unread_guide(path: &Path, env: &DetectionEnv) -> Option<GuidanceTarget> {
+    let ResolvedPath { path, shown } = resolve_guidance_path(path, &GuidanceScope::Global).ok()?;
     if !agents_reading_file(&path, &GuidanceScope::Global, env).is_empty() {
         return None;
     }
@@ -458,27 +436,90 @@ fn legacy_crush_target(env: &DetectionEnv) -> Option<GuidanceTarget> {
         path,
         shown,
     })
+    .filter(holds_block)
 }
 
-pub(super) fn clean_old_crush_guidance(
+/// The guides in the folders that a variable moved `agent` away from.
+fn moved_guides(agent: AgentKind, env: &DetectionEnv) -> Vec<GuidanceTarget> {
+    if !matches!(
+        agent,
+        AgentKind::CodexCli | AgentKind::CopilotCli | AgentKind::GeminiCli
+    ) {
+        return Vec::new();
+    }
+    let Some(file) = agent.instruction_file(true, env) else {
+        return Vec::new();
+    };
+    let Some(name) = file.file_name() else {
+        return Vec::new();
+    };
+    super::old_entries::unused_folders(env, agent)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|folder| unread_guide(&folder.join(name), env))
+        .collect()
+}
+
+/// The global guides that this command removes and that no agent reads now: the
+/// old Crush file, and at uninstall the guides in the folders that agents left.
+pub(super) fn unused_guides(
     flags: &super::flags::InitFlags,
     env: &DetectionEnv,
-) -> anyhow::Result<bool> {
-    if flags.project || flags.agent.is_some_and(|agent| agent != AgentKind::Crush) {
-        return Ok(false);
+) -> Vec<(AgentKind, GuidanceTarget)> {
+    let mut guides = Vec::new();
+    if flags.project {
+        return guides;
     }
-    let Some(target) = legacy_crush_target(env).filter(holds_block) else {
-        return Ok(false);
-    };
-    if flags.dry_run {
-        println!(
-            "  [dry-run] Would remove guidance from {}",
-            display_path(&target.shown)
-        );
-    } else {
-        remove_from(&target, &[])?;
+    for &agent in AgentKind::all_supported() {
+        if flags.agent.is_some_and(|named| named != agent) {
+            continue;
+        }
+        if agent == AgentKind::Crush {
+            guides.extend(legacy_crush_target(env).map(|target| (agent, target)));
+        } else if flags.uninstall {
+            guides.extend(
+                moved_guides(agent, env)
+                    .into_iter()
+                    .map(|target| (agent, target)),
+            );
+        }
     }
-    Ok(true)
+    guides
+}
+
+/// Remove the guides of [`unused_guides`]. A file that skim cannot write gives a
+/// note, and the command goes on.
+pub(super) fn clean_unused_guides(flags: &super::flags::InitFlags, env: &DetectionEnv) -> Cleanup {
+    let mut run = Cleanup::default();
+    for (agent, target) in unused_guides(flags, env) {
+        if flags.dry_run {
+            println!(
+                "  [dry-run] Would remove guidance from {}",
+                display_path(&target.shown)
+            );
+            run.changed = true;
+            continue;
+        }
+        match remove_from(&target, &[]) {
+            Ok(()) => run.changed = true,
+            Err(error) => {
+                run.incomplete = true;
+                let _ = write_line_to_stderr(&format!(
+                    "  Note: {}: did not remove the old guidance: {error}",
+                    agent.display_name()
+                ));
+            }
+        }
+    }
+    run
+}
+
+/// Whether the global guide of `agent` holds a skim block.
+pub(crate) fn has_global_guide(agent: AgentKind, env: &DetectionEnv) -> bool {
+    guidance_target(agent, &GuidanceScope::Global, env)
+        .ok()
+        .flatten()
+        .is_some_and(|target| holds_block(&target))
 }
 
 /// Explain why Codex skips the global AGENTS.md. Do not open the override file.

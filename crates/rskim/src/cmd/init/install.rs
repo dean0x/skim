@@ -325,7 +325,7 @@ pub(super) fn run_install(flags: &InitFlags) -> anyhow::Result<std::process::Exi
         refuse_global_scope(flags, &det_env)?;
     }
     clean_retired_hooks(flags, &det_env);
-    super::guidance::clean_old_crush_guidance(flags, &det_env)?;
+    super::guidance::clean_unused_guides(flags, &det_env);
     let mut reports = Vec::new();
     let outcome = if let Some(agent) = resolve_single_agent(flags) {
         install_agent(flags, agent, &det_env, true, &mut reports)
@@ -553,17 +553,6 @@ fn run_install_single(
             &state.skim_version,
             env,
         )?);
-        if agent == AgentKind::CodexCli
-            && flags.project
-            && !flags.dry_run
-            && !flags.no_guidance
-            && is_guidance_current(agent, flags, &state.skim_version, env)
-        {
-            if let Some(scope) = &state.project_scope {
-                scope.recheck(agent)?;
-            }
-            super::guidance::set_codex_guide_record(perm_dir, true)?;
-        }
         return Ok(());
     }
 

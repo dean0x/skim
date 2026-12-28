@@ -656,7 +656,14 @@ fn print_hook_section(
             continue;
         }
         if agent == AgentKind::CodexCli && env.is_installed(agent).unwrap_or(false) {
-            println!("  –  codex  (works through the guide in AGENTS.md; no hook)");
+            let guide = if !crate::cmd::init::has_global_guide(agent, &env) {
+                "no guide in AGENTS.md; run `skim init --agent codex`"
+            } else if crate::cmd::init::codex_override_note(&env).is_some() {
+                "Codex does not read the guide, because AGENTS.override.md is not empty"
+            } else {
+                "works through the guide in AGENTS.md; no hook"
+            };
+            println!("  –  codex  ({guide})");
             continue;
         }
         let facts = match crate::cmd::init::hook_facts(agent) {

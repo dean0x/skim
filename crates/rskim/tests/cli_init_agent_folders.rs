@@ -1,9 +1,11 @@
 //! Global agent detection and setup with isolated homes.
 #![cfg(unix)]
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -292,4 +294,392 @@ fn retired_codex_hook_in_the_default_folder_is_removed_after_a_move() {
         );
         assert!(!custom.join("settings.json").exists());
     }
+}
+
+const USER_GUIDE: &str = "my rule\n\n<!-- skim-start v3.0.0 -->\nold guide\n<!-- skim-end -->\n";
+
+/// A sandbox home with the project folder `proj`, where each command runs.
+struct Sandbox {
+    home: TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let home = TempDir::new().unwrap();
+        fs::create_dir_all(home.path().join("proj")).unwrap();
+        Self { home }
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.home.path().join(file)
+    }
+
+    fn mkdir(&self, folder: &str) {
+        fs::create_dir_all(self.path(folder)).unwrap();
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::create_dir_all(self.path(file).parent().unwrap()).unwrap();
+        fs::write(self.path(file), text).unwrap();
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).unwrap()
+    }
+
+    /// `skim` with `args` and the variables `vars`, each a folder in the home.
+    fn run(&self, vars: &[(&str, &str)], args: &[&str]) -> Output {
+        let mut command = common::skim_sandboxed(self.home.path());
+        command
+            .current_dir(self.path("proj"))
+            .env("PATH", common::hermetic_path())
+            .args(args);
+        for (name, folder) in vars {
+            command.env(name, self.path(folder));
+        }
+        command.output().unwrap()
+    }
+
+    fn succeeds(&self, vars: &[(&str, &str)], args: &[&str]) -> String {
+        let output = self.run(vars, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Each file and link below the home folder, with its bytes. The cache of
+    /// skim is not a part of a setup.
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.home.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.ends_with(".cache") {
+                    continue;
+                }
+                let kind = fs::symlink_metadata(&path).unwrap().file_type();
+                if kind.is_dir() {
+                    files.insert(path.clone(), Vec::new());
+                    folders.push(path);
+                } else {
+                    let bytes = fs::read(&path).unwrap_or_default();
+                    files.insert(path, bytes);
+                }
+            }
+        }
+        files
+    }
+
+    /// The allow rules and record that skim wrote for Codex in `folder`.
+    fn write_codex_rules(&self, folder: &str) {
+        let rules = "allow(\"Bash\", \"skim df\")\n";
+        self.write(&format!("{folder}/rules/skim.rules"), rules);
+        self.write_record(folder, "df", &format!("{:x}", Sha256::digest(rules)));
+    }
+
+    fn write_record(&self, folder: &str, entry: &str, hash: &str) {
+        let record = serde_json::json!({
+            "version": 1, "tier": "seed", "entries": [entry],
+            "source_mirrors": {}, "config_hash": hash,
+        });
+        self.write(
+            &format!("{folder}/skim-permissions.json"),
+            &record.to_string(),
+        );
+    }
+
+    /// The old hook entry, script and record of Codex in `.codex`.
+    fn write_codex_hook(&self) {
+        let script = self.path(".codex/hooks/skim-rewrite.sh");
+        let contents = "#!/bin/sh\n# skim-hook v3.0.0\n";
+        self.write(".codex/hooks/skim-rewrite.sh", contents);
+        let hash = Sha256::digest(contents);
+        self.write(
+            ".codex/hooks/skim-codex.sha256",
+            &format!("sha256:{hash:x}  skim-rewrite.sh\n"),
+        );
+        let settings = serde_json::json!({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"command": script, "type": "command"}]}
+        ]}});
+        self.write(".codex/settings.json", &settings.to_string());
+    }
+}
+
+#[test]
+fn a_second_init_after_the_codex_repair_changes_no_file() {
+    let sandbox = Sandbox::new();
+    sandbox.write_codex_hook();
+    sandbox.succeeds(&[], &["init"]);
+    assert!(!sandbox.path(".codex/hooks/skim-rewrite.sh").exists());
+
+    let before = sandbox.files();
+    sandbox.succeeds(&[], &["init"]);
+    assert!(sandbox.files() == before, "the second init changed a file");
+}
+
+#[test]
+fn a_dry_run_with_an_old_codex_hook_writes_nothing() {
+    let sandbox = Sandbox::new();
+    sandbox.write_codex_hook();
+    let before = sandbox.files();
+    let stdout = sandbox.succeeds(&[], &["init", "--dry-run"]);
+    assert!(
+        stdout.contains("Would remove the old skim hook"),
+        "{stdout}"
+    );
+    assert!(sandbox.files() == before, "a dry run changed a file");
+}
+
+#[test]
+fn old_codex_allow_rules_in_the_default_folder_go_after_a_move() {
+    let vars = [("CODEX_HOME", "custom")];
+    for args in [&["init"][..], &["init", "--uninstall", "--yes"]] {
+        let sandbox = Sandbox::new();
+        sandbox.mkdir("custom");
+        sandbox.write_codex_rules(".codex");
+
+        let before = sandbox.files();
+        let mut dry_run = args.to_vec();
+        dry_run.push("--dry-run");
+        let stdout = sandbox.succeeds(&vars, &dry_run);
+        assert!(stdout.contains("skim.rules"), "{dry_run:?}: {stdout}");
+        assert!(sandbox.files() == before, "a dry run changed a file");
+
+        sandbox.succeeds(&vars, args);
+        assert!(
+            !sandbox.path(".codex/rules/skim.rules").exists(),
+            "{args:?}"
+        );
+        assert!(
+            !sandbox.path(".codex/skim-permissions.json").exists(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn changed_codex_allow_rules_in_the_default_folder_stay() {
+    let vars = [("CODEX_HOME", "custom")];
+    for (args, code) in [(&["init"][..], 0), (&["init", "--uninstall", "--yes"], 1)] {
+        let sandbox = Sandbox::new();
+        sandbox.mkdir("custom");
+        sandbox.write_codex_rules(".codex");
+        sandbox.write(".codex/rules/skim.rules", "my own rule\n");
+
+        let output = sandbox.run(&vars, args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        assert_eq!(sandbox.read(".codex/rules/skim.rules"), "my own rule\n");
+        assert!(sandbox.path(".codex/skim-permissions.json").exists());
+    }
+}
+
+#[test]
+fn old_copilot_allow_entries_in_the_default_folder_go_after_a_move() {
+    let vars = [("COPILOT_HOME", "custom")];
+    for args in [&["init"][..], &["init", "--uninstall", "--yes"]] {
+        let sandbox = Sandbox::new();
+        sandbox.mkdir("custom");
+        sandbox.write_record(".copilot", "Shell(skim df:*)", "unused");
+        sandbox.write(
+            ".copilot/permissions-config.json",
+            r#"{"/p":{"allow":["Shell(skim df:*)","mine"]}}"#,
+        );
+
+        sandbox.succeeds(&vars, args);
+        let text = sandbox.read(".copilot/permissions-config.json");
+        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            config["/p"]["allow"],
+            serde_json::json!(["mine"]),
+            "{args:?}"
+        );
+        assert!(!sandbox.path(".copilot/skim-permissions.json").exists());
+    }
+}
+
+/// Each guide that a variable moves away from its default folder.
+const MOVED_GUIDES: [(&str, &str, &str); 5] = [
+    ("COPILOT_HOME", "custom", ".copilot/copilot-instructions.md"),
+    ("GEMINI_CLI_HOME", "custom", ".gemini/GEMINI.md"),
+    ("CODEX_HOME", "custom-codex", ".codex/AGENTS.md"),
+    ("KIRO_HOME", "custom-kiro", ".kiro/steering/skim.md"),
+    ("CLINE_DIR", "custom-cline", ".cline/rules/skim.md"),
+];
+
+fn moved_guides() -> (Sandbox, Vec<(&'static str, &'static str)>) {
+    let sandbox = Sandbox::new();
+    let mut vars = Vec::new();
+    for (var, folder, guide) in MOVED_GUIDES {
+        sandbox.mkdir(folder);
+        sandbox.write(guide, USER_GUIDE);
+        vars.push((var, folder));
+    }
+    sandbox.mkdir("custom/.gemini");
+    (sandbox, vars)
+}
+
+#[test]
+fn init_leaves_the_guides_in_the_default_folders() {
+    let (sandbox, vars) = moved_guides();
+    sandbox.succeeds(&vars, &["init"]);
+    for (.., guide) in MOVED_GUIDES {
+        assert_eq!(sandbox.read(guide), USER_GUIDE, "{guide}");
+    }
+}
+
+#[test]
+fn uninstall_removes_the_guides_in_the_default_folders() {
+    let (sandbox, vars) = moved_guides();
+    let before = sandbox.files();
+    let stdout = sandbox.succeeds(&vars, &["init", "--uninstall", "--yes", "--dry-run"]);
+    for (.., guide) in MOVED_GUIDES {
+        assert!(stdout.contains(guide), "{guide}: {stdout}");
+    }
+    assert!(sandbox.files() == before, "a dry run changed a file");
+
+    sandbox.succeeds(&vars, &["init", "--uninstall", "--yes"]);
+    for (.., guide) in MOVED_GUIDES {
+        assert_eq!(sandbox.read(guide), "my rule\n", "{guide}");
+    }
+}
+
+#[test]
+fn uninstall_keeps_a_default_guide_that_another_agent_reads() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("custom");
+    sandbox.mkdir(".claude");
+    sandbox.write(".claude/CLAUDE.md", USER_GUIDE);
+    sandbox.mkdir(".codex");
+    symlink(
+        sandbox.path(".claude/CLAUDE.md"),
+        sandbox.path(".codex/AGENTS.md"),
+    )
+    .unwrap();
+
+    sandbox.succeeds(
+        &[("CODEX_HOME", "custom")],
+        &["init", "--uninstall", "--yes", "--agent", "codex"],
+    );
+    assert_eq!(sandbox.read(".claude/CLAUDE.md"), USER_GUIDE);
+}
+
+#[test]
+fn a_gemini_folder_link_that_leaves_the_project_stops_nothing() {
+    for args in [&["init"][..], &["init", "--uninstall", "--yes"]] {
+        let sandbox = Sandbox::new();
+        sandbox.mkdir(".gemini");
+        sandbox.mkdir("elsewhere");
+        symlink(sandbox.path("elsewhere"), sandbox.path("proj/.gemini")).unwrap();
+
+        let output = sandbox.run(&[], args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("Gemini CLI hooks"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn doctor_says_what_codex_has() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir(".codex");
+    let line = |stdout: &str| {
+        stdout
+            .lines()
+            .find(|line| line.starts_with("  –  codex"))
+            .unwrap_or_else(|| panic!("no Codex line: {stdout}"))
+            .to_owned()
+    };
+
+    let missing = line(&sandbox.succeeds(&[], &["doctor"]));
+    assert!(missing.contains("skim init --agent codex"), "{missing}");
+    assert!(!missing.contains("works through"), "{missing}");
+
+    sandbox.succeeds(&[], &["init", "--agent", "codex"]);
+    let present = line(&sandbox.succeeds(&[], &["doctor"]));
+    assert!(present.contains("works through the guide"), "{present}");
+
+    sandbox.write(".codex/AGENTS.override.md", "user override\n");
+    let hidden = line(&sandbox.succeeds(&[], &["doctor"]));
+    assert!(hidden.contains("AGENTS.override.md"), "{hidden}");
+    assert!(!hidden.contains("works through"), "{hidden}");
+}
+
+#[test]
+fn an_old_crush_guide_that_cannot_change_does_not_stop_the_run() {
+    for (args, code) in [(&["init"][..], 0), (&["init", "--uninstall", "--yes"], 1)] {
+        let sandbox = Sandbox::new();
+        sandbox.mkdir(".claude");
+        sandbox.mkdir(".config/crush");
+        sandbox.write(".crush/AGENTS.md", USER_GUIDE);
+        let folder = sandbox.path(".crush");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let output = sandbox.run(&[], args);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Note:"), "{args:?}: {stderr}");
+        assert!(stderr.contains(".crush/AGENTS.md"), "{args:?}: {stderr}");
+        assert_eq!(sandbox.read(".crush/AGENTS.md"), USER_GUIDE);
+        // The run went on to Claude Code.
+        assert_eq!(sandbox.path(".claude/CLAUDE.md").exists(), args.len() == 1);
+    }
+}
+
+#[test]
+fn a_project_install_makes_no_codex_folder_and_no_extra_file() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir(".codex");
+    sandbox.succeeds(&[], &["init", "--project", "--agent", "codex"]);
+    assert!(sandbox.path("proj/AGENTS.md").is_file());
+    assert!(!sandbox.path("proj/.codex").exists());
+
+    sandbox.mkdir("proj/.codex");
+    sandbox.succeeds(&[], &["init", "--project", "--agent", "codex"]);
+    assert_eq!(
+        fs::read_dir(sandbox.path("proj/.codex")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn a_project_codex_folder_keeps_the_shared_block_only_for_another_agent() {
+    for (agent_args, kept) in [
+        (&["--agent", "crush"][..], true),
+        (&["--agent", "codex"], false),
+        (&[], false),
+    ] {
+        let sandbox = Sandbox::new();
+        sandbox.mkdir(".codex");
+        sandbox.mkdir(".config/crush");
+        sandbox.mkdir("proj/.codex");
+        sandbox.succeeds(&[], &["init", "--project", "--agent", "codex"]);
+        let installed = sandbox.read("proj/AGENTS.md");
+
+        let mut args = vec!["init", "--project", "--uninstall", "--yes"];
+        args.extend(agent_args);
+        sandbox.succeeds(&[], &args);
+
+        if kept {
+            assert_eq!(sandbox.read("proj/AGENTS.md"), installed, "{args:?}");
+        } else {
+            assert!(!sandbox.path("proj/AGENTS.md").exists(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn an_old_gemini_policy_in_the_default_folder_goes_at_uninstall() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("custom/.gemini");
+    let policy = "rules\n";
+    sandbox.write(".gemini/policies/skim.toml", policy);
+    sandbox.write_record(".gemini", "df", &format!("{:x}", Sha256::digest(policy)));
+
+    sandbox.succeeds(
+        &[("GEMINI_CLI_HOME", "custom")],
+        &["init", "--uninstall", "--yes"],
+    );
+    assert!(!sandbox.path(".gemini/policies/skim.toml").exists());
 }

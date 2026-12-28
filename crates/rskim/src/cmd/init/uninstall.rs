@@ -95,13 +95,11 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
         !flags.project && takes_wrappers && !matches!(super::wrappers::count_wrappers(), Ok(0));
     if !flags.yes && !flags.dry_run {
         plan.extend(plan_remove_targets(flags, env, &mut notes));
-        if !flags.project
-            && flags.agent.is_none_or(|agent| agent == AgentKind::Crush)
-            && let Some(path) = super::old_crush_guidance_path(&det_env)
-        {
+        for (agent, target) in super::guidance::unused_guides(flags, &det_env) {
             plan.push(format!(
-                "Crush: Remove guidance from {}",
-                display_path(&path)
+                "{}: Remove guidance from {}",
+                agent.display_name(),
+                display_path(&target.shown)
             ));
         }
         let retired = plan_retired_hooks(flags, &det_env, &mut plan, &mut notes);
@@ -138,8 +136,8 @@ pub(super) fn run_uninstall(flags: &InitFlags) -> anyhow::Result<std::process::E
 
     // The old search git hooks belong to the repository, not to an agent.
     super::install::remove_legacy_search_hooks(flags.dry_run);
-    let old_guidance = super::guidance::clean_old_crush_guidance(flags, &det_env)?;
-    let mut other_work = wrapper_work || old_guidance || cleanup.changed || cleanup.incomplete;
+    cleanup.add(super::guidance::clean_unused_guides(flags, &det_env));
+    let mut other_work = wrapper_work || cleanup.changed || cleanup.incomplete;
     let targets = remove_targets(flags, env);
     let outcome = match agents.as_slice() {
         [] => {
@@ -234,15 +232,6 @@ fn plan_agent_removal(
         }
         plan_hook_removal(agent, &state)
     };
-    if agent == AgentKind::CodexCli
-        && flags.project
-        && !det_env.project_is_global(agent)
-        && det_env
-            .resolve(agent, true)
-            .is_ok_and(|dir| super::guidance::has_codex_guide_record(&dir))
-    {
-        parts.push("Remove the Codex project guidance record".to_owned());
-    }
     if agent == AgentKind::Cursor && flags.project && legacy_cursorrules_holds_block() {
         parts.push("Remove guidance from .cursorrules".to_owned());
     }
@@ -255,13 +244,7 @@ fn plan_agent_removal(
                 notes.push(kept_global_note(&target));
             }
             Ok(Some(target)) if holds_block(&target) => {
-                // Without `--agent`, the other agents go too, and the last one
-                // removes the block of a shared file.
-                let still_using = if flags.agent.is_some() {
-                    agents_still_using_guidance(agent, flags.project, env, det_env)
-                } else {
-                    Vec::new()
-                };
+                let still_using = agents_still_using_guidance(agent, flags, env, det_env);
                 if still_using.is_empty() {
                     parts.push(format!(
                         "Remove guidance from {}",
@@ -407,14 +390,18 @@ fn agent_removes_script(agent: AgentKind) -> bool {
 
 /// The agents that read the guidance file of `agent` and are still set up.
 ///
+/// Without `--agent`, each agent goes in this run, so a configuration folder of
+/// an agent without a hook does not keep the block.
+///
 /// Fails toward keeping: an agent whose state cannot be read counts as set up.
 /// It returns no error, so the uninstall cannot stop after the hook is gone.
 fn agents_still_using_guidance(
     agent: AgentKind,
-    project: bool,
+    flags: &InitFlags,
     env: &DetectionEnv,
     det_env: &DetectionEnv,
 ) -> Vec<AgentKind> {
+    let project = flags.project;
     let Ok(scope) = super::install::GuidanceScope::for_flag(!project) else {
         return Vec::new();
     };
@@ -424,12 +411,9 @@ fn agents_still_using_guidance(
         .filter(|&other| !(project && det_env.project_is_global(other)))
         .filter(|&other| {
             let has_hook = protocol_for_agent(other).registers_hook();
+            let stays_without_hook = !has_hook && flags.agent.is_some();
             counts_as_set_up(detect_state(other, project, det_env).map(|state| {
-                if project && other == AgentKind::CodexCli {
-                    super::guidance::has_codex_guide_record(&state.config_dir)
-                } else {
-                    state.hook_installed || (!has_hook && state.config_dir.is_dir())
-                }
+                state.hook_installed || (stays_without_hook && state.config_dir.is_dir())
             }))
         })
         .collect()
@@ -505,18 +489,7 @@ fn uninstall_agent(
         if agent_removes_script(agent) {
             run.add(remove_hook_record(agent, &hook_config_dir, flags.dry_run));
         }
-        let mut other_work = other_work || run.changed || run.incomplete;
-        if agent == AgentKind::CodexCli
-            && flags.project
-            && super::guidance::has_codex_guide_record(&config_dir)
-        {
-            if flags.dry_run {
-                println!("  [dry-run] Would remove the Codex project guidance record");
-            } else {
-                super::guidance::set_codex_guide_record(&config_dir, false)?;
-            }
-            other_work = true;
-        }
+        let other_work = other_work || run.changed || run.incomplete;
         let code = uninstall_guidance_without_hook(flags, agent, det_env, env, other_work)?;
         return Ok(if run.incomplete {
             std::process::ExitCode::FAILURE
@@ -602,7 +575,7 @@ fn uninstall_agent(
     // Remove guidance from instruction file. A file that another set-up agent
     // still reads keeps its block.
     let global = !flags.project;
-    let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
+    let still_using = agents_still_using_guidance(agent, flags, env, det_env);
     super::install::remove_guidance(agent, global, env, &still_using)?;
 
     println!();
@@ -768,7 +741,7 @@ fn uninstall_guidance_without_hook(
         println!("{}", kept_global_note(target));
         return Ok(std::process::ExitCode::SUCCESS);
     }
-    let still_using = agents_still_using_guidance(agent, flags.project, env, det_env);
+    let still_using = agents_still_using_guidance(agent, flags, env, det_env);
     if let Some(target) = target.as_ref().filter(|_| !still_using.is_empty()) {
         println!("{}", kept_shared_note(&target.shown, &still_using));
     }
