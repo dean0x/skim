@@ -709,6 +709,25 @@ fn markdown_search_limits_stored_heading_names_at_a_utf8_boundary() {
 }
 
 #[test]
+fn markdown_search_escapes_brackets_when_the_heading_cut_removes_the_close() {
+    let repo = SearchRepo::new();
+    let prefix = "x".repeat(255);
+    repo.write("guide.md", format!("# {prefix}[guide]\n\nneedle\n"));
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let line = format!(r"guide.md:3: [{prefix}\x5B…\x5B+6 bytes\x5D] needle");
+    assert!(run.lines().contains(&line.as_str()), "{}", run.stdout);
+
+    let json = json_of(&repo.search(&["needle", "--all", "--json"]));
+    assert_eq!(
+        json["files"][0]["occurrences"][0]["holder"],
+        format!("{prefix}[…[+6 bytes]")
+    );
+}
+
+#[test]
 fn markdown_search_bounds_the_output_of_a_long_heading_with_many_hits() {
     const HEADING_BYTES: usize = 100_000;
     const HITS: usize = 1_000;
@@ -721,12 +740,11 @@ fn markdown_search_bounds_the_output_of_a_long_heading_with_many_hits() {
     repo.track_all();
 
     let holder = format!("{}…[+99744 bytes]", &name[..256]);
-    let label = format!(r"{}…\x5B+99744 bytes\x5D", &name[..256]);
     let text = bounded_search(&repo, &["needle", "--all", "--full"]);
     assert_eq!(text.code, 0, "{}", text.stderr);
     assert!(text.stdout.len() < 320_000, "{} bytes", text.stdout.len());
     assert_eq!(
-        text.stdout.matches(&format!("[{label}] needle\n")).count(),
+        text.stdout.matches(&format!("[{holder}] needle\n")).count(),
         HITS
     );
 

@@ -679,6 +679,54 @@ fn markdown_search_restores_the_outer_heading_after_a_quote_or_list_item() {
 }
 
 #[test]
+fn markdown_search_keeps_brackets_in_version_and_link_headings() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "CHANGELOG.md",
+        "# [1.2.0] - 2026-01-01\n\n- The retry delay is longer.\n",
+    );
+    repo.write(
+        "guide.md",
+        "# [Retry guide](guide.md)\n\nThe retry delay is longer.\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["retry delay"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "CHANGELOG.md:3: [[1.2.0] - 2026-01-01] - The retry delay is longer.",
+        "guide.md:3: [[Retry guide](guide.md)] The retry delay is longer.",
+    ] {
+        assert!(
+            run.lines().contains(&line),
+            "missing {line:?}: {}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn markdown_search_escapes_unbalanced_brackets_and_the_doc_limit_label() {
+    let repo = SearchRepo::new();
+    repo.write("unpaired.md", "# Part] one [two\n\nneedle\n");
+    repo.write("marker.md", "# Guide [Retry] [doc limited]\n\nneedle\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all", "--full"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        r"unpaired.md:3: [Part\x5D one \x5Btwo] needle",
+        r"marker.md:3: [Guide \x5BRetry\x5D \x5Bdoc limited\x5D] needle",
+    ] {
+        assert!(
+            run.lines().contains(&line),
+            "missing {line:?}: {}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
 fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
     let repo = SearchRepo::new();
     let name = "def names: Review [Retry], doc: Delay\u{2028}A\u{2029}B";
@@ -690,7 +738,7 @@ fn markdown_search_escapes_heading_delimiters_only_in_text_labels() {
 
     let run = repo.search(&["retry delay"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let escaped = r"\x64ef names: Review \x5BRetry\x5D, doc\x3A Delay\u{2028}A\u{2029}B";
+    let escaped = r"\x64ef names: Review [Retry], doc\x3A Delay\u{2028}A\u{2029}B";
     assert!(
         run.lines()
             .contains(&format!("def guide.md:1-4: {escaped}").as_str()),

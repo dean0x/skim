@@ -96,7 +96,7 @@ guide.md:7: [Guide] The retry delay is five seconds.
 
 With `--json`, a file can have a `definition` with `name`, `line`, `first_line`, and `end_line`. There is no separate heading flag. Use the file extension, not the `prior` field, to tell a heading from a code definition. An occurrence in a section has `holder` and `holder_range` even on the heading line. The range uses inclusive line numbers. In the example, `definition` is `{"name":"RetryDelay","line":3,"first_line":3,"end_line":7}`. The match on line 5 has `"holder":"RetryDelay"` and `"holder_range":[3,5]`.
 
-In text labels, skim escapes brackets and the `doc:` mark in heading names. It also escapes an initial `def` word, control characters, bidirectional text controls, and Unicode line separators. JSON keeps the unescaped names.
+In text labels, skim keeps balanced brackets in heading names. It checks the name after any byte cut. Skim escapes all brackets if a bracket has no pair or the name contains `[doc limited]`. Skim also escapes `doc:`, an initial `def` word, control characters, bidirectional text controls, and Unicode line separators. JSON keeps the unescaped names.
 
 Skim caps a heading name at 256 bytes before it adds a cut marker. It does not choose a name above this limit as the best heading. If a file has more than 10,000 headings or two headings on one line, skim omits its section names. Skim keeps the other labels and counts the affected files in a note.
 

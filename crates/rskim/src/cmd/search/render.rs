@@ -937,14 +937,31 @@ fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinit
 // Text lines
 // ============================================================================
 
+const DOC_LIMIT_MARK: &str = "[doc limited]";
+
+fn heading_brackets_need_escape(text: &str) -> bool {
+    let mut depth = 0_usize;
+    for (offset, byte) in text.bytes().enumerate() {
+        match byte {
+            b'[' if text[offset..].starts_with(DOC_LIMIT_MARK) => return true,
+            b'[' => depth += 1,
+            b']' if depth == 0 => return true,
+            b']' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth != 0
+}
+
 /// Keep Markdown names in the label field, not in the surrounding frame.
 fn heading_label(name: &str) -> Cow<'_, str> {
     let text = escape_text(name);
     let starts_with_def = name.split_ascii_whitespace().next() == Some("def");
+    let escape_brackets = heading_brackets_need_escape(&text);
     let mut escapes = text.char_indices().filter_map(|(byte, ch)| {
         let escaped = match ch {
-            '[' => "\\x5B",
-            ']' => "\\x5D",
+            '[' if escape_brackets => "\\x5B",
+            ']' if escape_brackets => "\\x5D",
             ':' if text[..byte].ends_with("doc") => "\\x3A",
             'd' if byte == 0 && starts_with_def => "\\x64",
             '\u{2028}' => "\\u{2028}",
@@ -1544,7 +1561,8 @@ pub(super) fn append_doc_words(out: &mut String, separator: &str, doc_words: &[S
 
 pub(super) fn append_doc_limit(out: &mut String, limited: bool) {
     if limited {
-        out.push_str(" [doc limited]");
+        out.push(' ');
+        out.push_str(DOC_LIMIT_MARK);
     }
 }
 
