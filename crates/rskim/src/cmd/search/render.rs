@@ -1025,17 +1025,20 @@ fn heading_label(name: &str) -> Cow<'_, str> {
 /// one. A heading already names its own Markdown section.
 fn holder_prefix(record: &Record) -> String {
     match &record.holder {
-        // Only a Markdown section can hold a text or partial match.
-        Some(holder)
-            if matches!(record.role, Role::Text | Role::Partial)
-                && record.line == holder.first_line =>
-        {
-            String::new()
+        Some(holder) => {
+            let Some(heading_last_line) = holder.heading_last_line else {
+                return format!("[{}] ", escape_text(&holder.name));
+            };
+            if (holder.first_line..=heading_last_line).contains(&record.line) {
+                return String::new();
+            }
+            let label = heading_label(&holder.name);
+            if label.is_empty() {
+                String::new()
+            } else {
+                format!("[{label}] ")
+            }
         }
-        Some(holder) if matches!(record.role, Role::Text | Role::Partial) => {
-            format!("[{}] ", heading_label(&holder.name))
-        }
-        Some(holder) => format!("[{}] ", escape_text(&holder.name)),
         None if matches!(
             record.role,
             Role::Def | Role::Call | Role::Ref | Role::Comment | Role::StringLit

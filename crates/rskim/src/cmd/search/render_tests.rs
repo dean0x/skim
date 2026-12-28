@@ -24,6 +24,7 @@ fn record(line: u32, role: Role, holder: Option<&str>, text: &str) -> Record {
             name: name.to_owned(),
             first_line: line,
             last_line: line,
+            heading_last_line: None,
         }),
         def_lines: None,
         def_macro: None,
@@ -2894,4 +2895,89 @@ fn the_match_modes_have_the_json_names() {
     .collect();
 
     assert_eq!(names, ["literal", "word", "regex", "words"]);
+}
+
+fn markdown_record(source: &str, line: u32, role: Role, text: &str) -> Record {
+    let labels =
+        crate::cmd::search::roles::Labels::new(source, rskim_core::Language::Markdown, "md")
+            .unwrap();
+    Record {
+        holder: labels.holder(source.find(text).unwrap()),
+        ..record(line, role, None, text)
+    }
+}
+
+#[test]
+fn markdown_empty_headings_omit_only_the_text_prefix() {
+    for heading in ["#", "#  ", "## ###"] {
+        let source = format!("{heading}\n\nbody alpha\n");
+        let record = markdown_record(&source, 3, Role::Text, "body alpha");
+        let json = occurrence_json(&record, false);
+
+        assert_eq!(
+            match_line("a.md", &record, false),
+            "a.md:3: body alpha",
+            "{heading:?}"
+        );
+        assert_eq!(json["holder"], "");
+        assert_eq!(json["holder_range"], json!([1, 3]));
+    }
+}
+
+#[test]
+fn markdown_setext_rows_omit_the_prefix_but_the_first_body_row_keeps_it() {
+    let source = "Title alpha\nmore alpha\n==========\nbody alpha\n";
+    for (line, role, text, expected) in [
+        (1, Role::Text, "Title alpha", "a.md:1: Title alpha"),
+        (2, Role::Partial, "more alpha", "a.md:2: more alpha"),
+        (3, Role::Text, "==========", "a.md:3: =========="),
+        (
+            4,
+            Role::Text,
+            "body alpha",
+            "a.md:4: [Title alpha] body alpha",
+        ),
+    ] {
+        let record = markdown_record(source, line, role, text);
+        let json = occurrence_json(&record, false);
+
+        assert_eq!(match_line("a.md", &record, false), expected);
+        assert_eq!(json["holder"], "Title alpha");
+        assert_eq!(json["holder_range"], json!([1, 4]));
+    }
+}
+
+#[test]
+fn markdown_word_view_omits_the_prefix_on_a_later_heading_row() {
+    let source = "Title\nalpha beta\n==========\nbody alpha beta\n";
+    let records = [(2, "alpha beta"), (4, "body alpha beta")].map(|(line, text)| Record {
+        distinct_words: 2,
+        ..markdown_record(source, line, Role::Text, text)
+    });
+    let scan = scan_of(vec![word_file(
+        "a.md",
+        FilePrior::Docs,
+        &[2, 2],
+        2,
+        records.into(),
+    )]);
+
+    let output = text(&words(&["alpha", "beta"]), &scan);
+
+    assert!(
+        output.contains("\na.md:2: alpha beta\na.md:4: [Title] body alpha beta\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn code_call_prefixes_keep_the_holder_on_its_first_line_and_top_without_one() {
+    let inside = record(1, Role::Call, Some("run"), "fn run() { call(); }");
+    let top = record(2, Role::Call, None, "call();");
+
+    assert_eq!(
+        match_line("a.rs", &inside, false),
+        "a.rs:1: [run] fn run() { call(); }"
+    );
+    assert_eq!(match_line("a.rs", &top, false), "a.rs:2: [top] call();");
 }

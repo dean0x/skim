@@ -187,14 +187,17 @@ pub(super) struct Holder {
     /// 1-based first and last line of the holder.
     pub(super) first_line: u32,
     pub(super) last_line: u32,
+    /// Last line of the Markdown heading, not of its section. `None` for code.
+    pub(super) heading_last_line: Option<u32>,
 }
 
 impl Holder {
-    fn with_last_row(decl: &Declaration, last_row: usize) -> Self {
+    fn with_last_row(decl: &Declaration, last_row: usize, heading_last_row: Option<usize>) -> Self {
         Self {
             name: decl.name.clone(),
             first_line: row_to_line(decl.first_row),
             last_line: row_to_line(last_row),
+            heading_last_line: heading_last_row.map(row_to_line),
         }
     }
 }
@@ -847,6 +850,7 @@ enum Parts {
 enum MarkdownSections {
     Indexed {
         headings: Vec<Declaration>,
+        heading_last_rows: Vec<usize>,
         holder_ends: Option<Vec<MarkdownSectionEnd>>,
         holders: OnceLock<HolderIndex>,
     },
@@ -876,8 +880,13 @@ impl MarkdownSections {
                 heading.name = format!("{prefix}…[+{hidden} {unit}]");
             }
         }
+        let heading_last_rows = headings
+            .iter()
+            .map(|heading| heading_last_row(tree, heading))
+            .collect();
         Self::Indexed {
             headings,
+            heading_last_rows,
             holder_ends,
             holders: OnceLock::new(),
         }
@@ -886,6 +895,7 @@ impl MarkdownSections {
     fn holder(&self, byte: usize) -> Option<Holder> {
         let Self::Indexed {
             headings,
+            heading_last_rows,
             holder_ends,
             holders,
         } = self
@@ -902,8 +912,38 @@ impl MarkdownSections {
         let last_row = holder_ends
             .as_ref()
             .map_or(heading.last_row, |ends| ends[index].last_row);
-        Some(Holder::with_last_row(heading, last_row))
+        Some(Holder::with_last_row(
+            heading,
+            last_row,
+            Some(heading_last_rows[index]),
+        ))
     }
+}
+
+fn heading_last_row(tree: &Tree, heading: &Declaration) -> usize {
+    if heading.kind == "atx_heading" {
+        return heading.first_row;
+    }
+    // The section starts at column zero, which can be outside a quoted or
+    // indented heading node. Start at its name instead.
+    let node = std::iter::successors(node_at(tree, heading.name_bytes.start), |node| {
+        node.parent()
+    })
+    .take(AstWalkConfig::DEFAULT_MAX_DEPTH as usize + 1)
+    .find(|node| node.kind() == heading.kind && node.start_position().row == heading.first_row);
+    node.map_or(heading.first_row, |node| {
+        // A quote or list continuation can extend the heading node into the
+        // first body row. The underline still marks the last heading row.
+        let mut cursor = node.walk();
+        if let Some(underline) = node
+            .children(&mut cursor)
+            .find(|child| matches!(child.kind(), "setext_h1_underline" | "setext_h2_underline"))
+        {
+            return underline.start_position().row;
+        }
+        let end = node.end_position();
+        end.row - usize::from(end.column == 0 && end.row > heading.first_row)
+    })
 }
 
 #[derive(Default)]
@@ -1518,7 +1558,7 @@ impl Labels {
             Parts::Code { decls, holders, .. } => {
                 let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
                 let decl = &decls[index];
-                Some(Holder::with_last_row(decl, decl.last_row))
+                Some(Holder::with_last_row(decl, decl.last_row, None))
             }
             Parts::Fields {
                 sections: Some(sections),

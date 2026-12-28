@@ -1246,6 +1246,7 @@ fn graph_call_sites_match_per_identifier_search_rules() {
                     name: decl.name.clone(),
                     first_line: super::row_to_line(decl.first_row),
                     last_line: super::row_to_line(decl.last_row),
+                    heading_last_line: None,
                 }
             });
             assert!(
@@ -1373,6 +1374,7 @@ fn check_holders(labels: &Labels, last: usize, fixture: &str) {
             name: decl.name.clone(),
             first_line: super::row_to_line(decl.first_row),
             last_line: super::row_to_line(decl.last_row),
+            heading_last_line: None,
         });
         assert_eq!(labels.holder(byte), expected, "{fixture}:{byte}");
     }
@@ -4291,4 +4293,58 @@ fn comment_selection_shares_evidence_for_many_definitions_and_walks_deep_bodies(
     assert!((MANY..=3 * nodes_in(&labels)).contains(&nodes));
     assert!(bytes <= 4 * MANY * "fetch data".len());
     assert_eq!(tests, 2 * MANY * DOC_QUERY.len());
+}
+
+#[test]
+fn markdown_empty_headings_still_hold_their_section() {
+    for heading in ["#", "#  ", "## ###"] {
+        let source = format!("{heading}\n\nbody\n");
+        let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
+        let holder = labels.holder(source.find("body").unwrap()).unwrap();
+
+        assert_eq!(
+            (
+                holder.name.as_str(),
+                holder.first_line,
+                holder.last_line,
+                holder.heading_last_line
+            ),
+            ("", 1, 3, Some(1))
+        );
+    }
+}
+
+#[test]
+fn markdown_setext_sections_keep_nested_quote_bounds_with_crlf() {
+    let source = "> Outer\r\n> =====\r\n> Outer body\r\n>\r\n> Inner\r\n> more\r\n> -----\r\n> Inner body\r\n";
+    let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+    for (text, name, first_line, last_line, heading_last_line) in [
+        ("Outer body", "Outer", 1, 8, 2),
+        ("more", "Inner", 5, 8, 7),
+        ("-----", "Inner", 5, 8, 7),
+        ("Inner body", "Inner", 5, 8, 7),
+    ] {
+        let holder = labels.holder(source.find(text).unwrap()).unwrap();
+        assert_eq!(
+            (
+                holder.name.as_str(),
+                holder.first_line,
+                holder.last_line,
+                holder.heading_last_line
+            ),
+            (name, first_line, last_line, Some(heading_last_line)),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_setext_syntax_without_a_final_line_end_has_no_holder() {
+    for underline in ["=====", "-----"] {
+        let source = format!("Title\n{underline}");
+        let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
+
+        assert_eq!(labels.holder(0), None);
+        assert_eq!(labels.holder("Title\n".len()), None);
+    }
 }
