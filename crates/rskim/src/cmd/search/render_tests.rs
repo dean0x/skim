@@ -160,6 +160,7 @@ fn printed_bodies_remove_calls_before_packing_but_keep_the_counts() {
         first_line: 1,
         last_line: 10,
         word_count: 1,
+        doc_words: Vec::new(),
         body: Ok(super::super::scan::WholeDefText::fixture(
             "fn north_lamp() {}\n",
         )),

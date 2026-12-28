@@ -53,7 +53,7 @@ use super::rank::{
 };
 use super::roles::{
     BestDeclaration, CallShape, CalledName, Holder, Labelling, Labels, NameCap, Role, RoleCounts,
-    SingleDef, Unlabelled, WordDeclaration, WordDefinition, declaration_keywords,
+    SingleDef, Unlabelled, WordDeclaration, WordDefinition, WordDefinitions, declaration_keywords,
     has_declaration_keyword, is_partial, scope_holds,
 };
 use super::universe::{Candidate, Containment, LeftOut, LeftOutCounts, Listing, Read};
@@ -497,6 +497,8 @@ pub(super) struct DefinitionSite {
     pub(super) first_line: u32,
     pub(super) last_line: u32,
     pub(super) word_count: usize,
+    /// Query words supplied only by the comment, in query order.
+    pub(super) doc_words: Vec<String>,
     pub(super) body: Result<WholeDefText, BodyOmission>,
     /// The 1-based matching lines in the range of a stored body, in order. Empty
     /// for a query that is not a list of words.
@@ -1161,9 +1163,9 @@ fn phase_b_file(
             config.limits,
             scored.long_names,
         );
-        scored.matches
+        Some(scored)
     } else {
-        Vec::new()
+        None
     };
     let select = match config.query.plan {
         QueryPlan::Pattern(_) => Select::First,
@@ -1218,15 +1220,21 @@ fn file_budget_definitions(
     labels: &Labels,
     path: &Path,
     config: &ScanConfig<'_>,
-    word_definitions: Vec<WordDefinition<'_>>,
+    word_definitions: Option<WordDefinitions<'_>>,
 ) -> Option<FileDefinitions> {
     let limits = config.limits;
-    let mut candidates = match &config.query.plan {
-        QueryPlan::Words(_) => word_definitions,
-        QueryPlan::Pattern(matcher) => labels
-            .matching_declarations(|name| whole_name_match(matcher, name))
-            .map(WordDefinition::exact)
-            .collect(),
+    let (mut candidates, distinct_words) = match &config.query.plan {
+        QueryPlan::Words(_) => {
+            let scored = word_definitions?;
+            (scored.matches, scored.distinct_words)
+        }
+        QueryPlan::Pattern(matcher) => (
+            labels
+                .matching_declarations(|name| whole_name_match(matcher, name))
+                .map(WordDefinition::exact)
+                .collect(),
+            Vec::new(),
+        ),
     };
     let score = candidates.iter().map(WordDefinition::score).max()?;
     let all_sites = candidates.len();
@@ -1262,6 +1270,7 @@ fn file_budget_definitions(
                 first_line: decl.first_row as u32 + 1,
                 last_line: decl.last_row as u32 + 1,
                 word_count: score.0,
+                doc_words: site.doc_words(&distinct_words),
                 body,
                 match_lines,
             }

@@ -2426,20 +2426,44 @@ fn budgeted_sites_use_verified_text_and_count_changed_and_unparsed_files_apart()
 }
 
 #[test]
-fn comment_selection_budget_compares_both_counts_over_all_files() {
+fn comment_selection_budget_names_only_the_best_pairs_over_all_files() {
     let tree = Tree::new();
-    tree.write("a.rs", "// pack item now\nfn a() {}\n");
-    tree.write("b.rs", "// now\nfn pack_item() {}\n");
-    tree.write(
-        "c.rs",
-        "// pack item now\nfn now_first() {}\nfn now_second() {}\n",
-    );
-    let out = budgeted_scan(&tree, &words(&["pack", "item", "now"]), Limits::default());
-    let [site] = out.budget_definitions.sites.as_slice() else {
-        panic!("expected one site with the best pair");
+    tree.write("a.rs", "// pack item now soon\nfn a() {}\n");
+    tree.write("b.rs", "// now soon pack\nfn pack_item() {}\n");
+    tree.write("c.rs", "// pack item soon\nfn now_first() {}\n");
+    tree.write("d.rs", "// now soon\nfn pack_item_next() {}\n");
+    let query = words(&["Soon", "now", "pack", "item", "soon"]);
+    let out = budgeted_scan(&tree, &query, Limits::default());
+    let info = QueryInfo {
+        text: "Soon now pack item soon".into(),
+        words: query.words,
+        mode: MatchMode::Words,
+        ignore_case: false,
     };
-    assert_eq!((&*site.name, site.word_count), ("pack_item", 3));
+    let report = Report {
+        query: &info,
+        scan: &out,
+        layout: Layout {
+            def: true,
+            ..Layout::default()
+        },
+        duration_ms: 0,
+    };
+    let text = super::super::budget::render(&report, 800, || true, str::len).stdout;
+
     assert_eq!(out.budget_definitions.weaker_sites, 2);
+    assert!(
+        text.starts_with(concat!(
+            "bodies: 2 of 2; 2 weaker\n",
+            "  b.rs:2-2 pack_item, doc: Soon, now\n",
+            "  d.rs:2-2 pack_item_next, doc: Soon, now\n",
+            "def b.rs:2-2: doc: Soon, now\n",
+            "fn pack_item() {}\n",
+            "def d.rs:2-2: doc: Soon, now\n",
+            "fn pack_item_next() {}\n",
+        )),
+        "{text}"
+    );
 }
 
 #[test]

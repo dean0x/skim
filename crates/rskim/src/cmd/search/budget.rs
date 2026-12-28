@@ -173,8 +173,12 @@ impl<'a> Bodies<'a> {
                 Ok(_) if count == MAX_COUNTED_BODIES => Err(Reason::BodyLimit),
                 Ok(body) => {
                     count += 1;
+                    let mut text = format!("def {}:", place(source));
+                    render::append_doc_words(&mut text, " ", &source.doc_words);
+                    text.push('\n');
+                    text.push_str(body.as_str());
                     Ok(Body {
-                        text: format!("def {}:\n{}", place(source), body.as_str()),
+                        text,
                         escaped: body.lines_escaped,
                     })
                 }
@@ -353,7 +357,9 @@ fn place(site: &DefinitionSite) -> String {
 }
 
 fn identity(site: &DefinitionSite) -> String {
-    format!("{} {}", place(site), escape_text(&site.name))
+    let mut text = format!("{} {}", place(site), escape_text(&site.name));
+    render::append_doc_words(&mut text, ", ", &site.doc_words);
+    text
 }
 
 struct NamedOmission<'a> {
