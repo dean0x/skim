@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - If skim cannot save the count of a run for `skim stats`, it now says so on stderr, with the cause and the database path.
   Before, it said nothing. The line shows at most once a day for each database path. A usual cause is an agent sandbox with a read-only cache folder.
+- `skim pytest` no longer adds `-q`, so `skim stats` counts a run that passed against the text of your own command.
+  Before, the count was too low. A small failed run can now show the session header and the file names of pytest, about 300 bytes more in our tests.
 
 ## [3.18.0] - 2026-12-28
 

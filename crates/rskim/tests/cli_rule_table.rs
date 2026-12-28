@@ -235,7 +235,7 @@ fn output_flags(command: &[&str]) -> &'static [&'static [&'static str]] {
         ["kubectl", "get", ..] => &[&["-o", "json"]],
         ["oxlint", ..] => &[&["--format=json"]],
         ["playwright", ..] => &[&["--reporter=json"]],
-        ["pytest", ..] => &[&["--tb=short"], &["-q"]],
+        ["pytest", ..] => &[&["--tb=short"]],
         ["ruff", ..] => &[&["--output-format", "json"]],
         ["sqlite3", ..] => &[&["-header"], &["-separator", "|"]],
         ["tree", ..] => &[&["--charset=ascii"]],

@@ -150,13 +150,12 @@ fn print_pytest_help() {
     println!("  Run pytest and parse its output into a structured summary.");
     println!();
     println!("  BEHAVIOR:");
-    println!("    - Injects --tb=short and -q unless you override them");
+    println!("    - Injects --tb=short unless you set --tb");
     println!("    - Parses output into PASS/FAIL/SKIP counts with failure details");
     println!("    - Supports piped input: pytest ... | skim pytest");
     println!();
     println!("  FLAGS MANAGED BY SKIM:");
     println!("    --tb=short     Injected unless --tb is already set");
-    println!("    -q             Injected unless -q/-v/--quiet/--verbose is set");
     println!();
     println!("--- pytest native help follows ---");
     println!();
@@ -168,17 +167,14 @@ fn print_pytest_help() {
 
 /// Build the final argument list for pytest.
 ///
-/// If the user hasn't set `--tb` or `-q`/`--quiet` or `-v`/`--verbose`,
-/// inject `--tb=short` and `-q` for cleaner parseable output.
+/// Inject `--tb=short` unless the user set `--tb`. The verbosity stays as typed:
+/// the text of this run is the raw size that `skim stats` counts, and only a
+/// failed run has a traceback.
 fn build_args(user_args: &[String]) -> Vec<String> {
     let mut args: Vec<String> = user_args.to_vec();
 
     if !user_has_flag(user_args, &["--tb"]) {
         args.push("--tb=short".to_string());
-    }
-
-    if !user_has_flag(user_args, &["-q", "--quiet", "-v", "--verbose"]) {
-        args.push("-q".to_string());
     }
 
     args
@@ -740,63 +736,16 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_flag_injection_skipped_with_verbose() {
-        let user_args: Vec<String> = vec!["-v".to_string(), "tests/".to_string()];
-        let built = build_args(&user_args);
-
-        // Should NOT inject -q (because -v is present)
-        assert!(
-            !built.contains(&"-q".to_string()),
-            "-q should not be injected when -v is present: {built:?}"
-        );
-        // Should still inject --tb=short (no --tb present)
-        assert!(
-            built.contains(&"--tb=short".to_string()),
-            "--tb=short should be injected: {built:?}"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_skipped_with_tb() {
-        let user_args: Vec<String> = vec!["--tb=long".to_string()];
-        let built = build_args(&user_args);
-
-        // Should NOT inject --tb=short (because --tb=long is present)
-        assert!(
-            !built.contains(&"--tb=short".to_string()),
-            "--tb=short should not be injected when --tb=long is present: {built:?}"
-        );
-        // Should inject -q (no -q/-v/--quiet/--verbose present)
-        assert!(
-            built.contains(&"-q".to_string()),
-            "-q should be injected: {built:?}"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_default() {
-        let user_args: Vec<String> = vec!["tests/".to_string()];
-        let built = build_args(&user_args);
-
-        assert!(
-            built.contains(&"--tb=short".to_string()),
-            "--tb=short should be injected by default: {built:?}"
-        );
-        assert!(
-            built.contains(&"-q".to_string()),
-            "-q should be injected by default: {built:?}"
-        );
-    }
-
-    #[test]
-    fn test_flag_injection_skipped_with_quiet() {
-        let user_args: Vec<String> = vec!["--quiet".to_string()];
-        let built = build_args(&user_args);
-
-        assert!(
-            !built.contains(&"-q".to_string()),
-            "-q should not be injected when --quiet is present: {built:?}"
-        );
+    fn only_a_short_traceback_is_added_and_the_verbosity_stays_as_typed() {
+        for (typed, built) in [
+            (&["tests/"][..], &["tests/", "--tb=short"][..]),
+            (&["-v", "tests/"], &["-v", "tests/", "--tb=short"]),
+            (&["--quiet"], &["--quiet", "--tb=short"]),
+            (&["--tb=long"], &["--tb=long"]),
+        ] {
+            let typed: Vec<String> = typed.iter().map(ToString::to_string).collect();
+            assert_eq!(build_args(&typed), built, "{typed:?}");
+        }
     }
 
     // ========================================================================

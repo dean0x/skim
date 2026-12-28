@@ -42,6 +42,52 @@ fn test_pytest_forwards_help_after_separator_without_skim_help() {
         .stderr("");
 }
 
+/// The raw tokens that one `skim pytest` run recorded.
+fn recorded_raw_tokens(configure: impl FnOnce(&mut Command)) -> i64 {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("analytics.db");
+    let mut cmd = common::skim_with_analytics(&db);
+    cmd.env("SKIM_CACHE_DIR", dir.path().join("cache"))
+        .env_remove("SKIM_PASSTHROUGH")
+        .arg("pytest");
+    configure(&mut cmd);
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("pass: 5"));
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT raw_tokens FROM token_savings", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// `skim stats` counts a run that passed against the text of the typed command.
+/// The stub prints less with `-q`, as pytest does.
+#[cfg(unix)]
+#[test]
+fn test_pytest_records_the_default_text_of_a_passed_run() {
+    let fixture = include_str!("fixtures/cmd/test/pytest_pass.txt");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("default.txt"), fixture).unwrap();
+    common::write_stub_script(
+        dir.path(),
+        "pytest",
+        "#!/bin/sh\n\
+         for arg in \"$@\"; do\n\
+         if [ \"$arg\" = -q ]; then echo '5 passed in 0.12s'; exit 0; fi\n\
+         done\n\
+         cat \"${0%/*}/default.txt\"\n",
+    );
+    let path = format!("{}:{}", dir.path().display(), common::hermetic_path());
+
+    let child = recorded_raw_tokens(|cmd| {
+        cmd.env("PATH", path).arg("tests/");
+    });
+    let default_text = recorded_raw_tokens(|cmd| {
+        cmd.write_stdin(fixture);
+    });
+    assert_eq!(child, default_text);
+}
+
 #[test]
 fn test_skim_pytest_help() {
     // v2.8.0: `skim pytest --help` — "test" is no longer a subcommand.
