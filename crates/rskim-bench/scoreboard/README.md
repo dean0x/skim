@@ -358,6 +358,12 @@ A nonzero exit or invalid UTF-8 on stdout is a harness error (exit 2). A signal,
 If the symbol call fails or its output does not hold the complete frozen range, the run stops with a harness error (exit 2).
 `info.concepts` of each corpus in `report.json` has the values per entry.
 
+`bless` records both grades by question ID in each corpus's `concept_question_states` in `baseline.json`.
+A missing budget call has a `null` body grade. `report.md` lists lost, gained, added and removed IDs for each grade,
+in ID order, even when the mean stays the same. A loss or gain requires a grade on both sides.
+If the baseline has no question states, the report says so and does not infer any changes.
+These lists do not affect the gate or require `--accept-regression`.
+
 The entries `C21` and higher come from a separate writer, who did not know the rank rule.
 But the writer searched for names in the source first, so these questions are not fully blind.
 Read their values as a comparison of two skim versions, not as the success rate of real questions.

@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::scoreboard::metrics::{RatchetChange, compare_ratchet};
 use crate::scoreboard::read_optional;
-use crate::scoreboard::report::{Outcome, Report};
+use crate::scoreboard::report::{ConceptQuestionState, Outcome, Report};
 
 /// `baseline.json` schema version.
 pub const BASELINE_SCHEMA: u32 = 1;
@@ -67,6 +67,9 @@ pub struct BaselineCorpus {
     /// HARD outcomes by query id, then dotted check name.
     pub hard: BTreeMap<String, BTreeMap<String, HardState>>,
     pub ratchet: BTreeMap<String, f64>,
+    /// INFO by question ID. `None` means the baseline did not record these states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept_question_states: Option<BTreeMap<String, ConceptQuestionState>>,
 }
 
 /// One accepted batch of HARD downgrades and RATCHET regressions.
@@ -281,6 +284,12 @@ fn baseline_from(report: &Report, accepted_regressions: Vec<AcceptedRegression>)
                     golden_sha256: c.golden_sha256.clone(),
                     hard,
                     ratchet: c.ratchet.clone(),
+                    concept_question_states: Some(
+                        c.info
+                            .concept_question_states()
+                            .map(|(id, state)| (id.to_owned(), state))
+                            .collect(),
+                    ),
                 },
             )
         })
@@ -702,6 +711,7 @@ mod tests {
                     BTreeMap::from([("lexical.recall".to_string(), HardState::Pass)]),
                 )]),
                 ratchet: BTreeMap::new(),
+                concept_question_states: None,
             },
         );
         // A complete run without zod: corpora.toml dropped it.
