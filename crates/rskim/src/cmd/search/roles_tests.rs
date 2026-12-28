@@ -1416,6 +1416,64 @@ fn holder_lookup_uses_source_order_at_equal_boundaries() {
 }
 
 #[test]
+fn markdown_sections_use_nested_setext_headings_but_ignore_fenced_headings() {
+    let source = "lead\n\n# Outer\n\nInner\n-----\n\n```md\n# Not a heading\n```\n\nafter fence\n\n# Next\n\nlast\n";
+    let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+    assert!(labels.holder(0).is_none());
+    for (text, name, first_line, last_line) in [
+        ("# Outer", "Outer", 3, 13),
+        ("Inner", "Inner", 5, 13),
+        ("# Not a heading", "Inner", 5, 13),
+        ("after fence", "Inner", 5, 13),
+        ("last", "Next", 14, 16),
+    ] {
+        let holder = labels.holder(source.find(text).unwrap()).unwrap();
+        assert_eq!(
+            (holder.name.as_str(), holder.first_line, holder.last_line),
+            (name, first_line, last_line)
+        );
+    }
+}
+
+#[test]
+fn markdown_sections_drop_all_names_for_shared_rows_in_both_level_orders() {
+    let source = "# First\n\n## Lower\n# Higher\n\nbody\n";
+    let labels = Labels::new(source, Language::Markdown, "md").unwrap();
+    assert_eq!(
+        labels.holder(source.find("body").unwrap()).unwrap().name,
+        "Higher"
+    );
+
+    for pair in ["## Lower\r# Higher", "# Higher\r## Lower"] {
+        let source = format!("# First\n\n{pair}\n\nbody\n");
+        let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
+        assert_eq!(labels.role(&(2..7)), Role::Text);
+        assert!(labels.holder(2).is_none(), "{pair:?}");
+        assert!(
+            labels.holder(source.find("body").unwrap()).is_none(),
+            "{pair:?}"
+        );
+    }
+}
+
+#[test]
+fn markdown_sections_keep_labels_but_drop_names_above_the_heading_cap() {
+    const CAP: usize = 10_000;
+    let headings = "# Part\n".repeat(CAP);
+    for (last, expected) in [("", Some("Part")), ("# Extra\n", None)] {
+        let source = format!("{headings}{last}\nbody\n");
+        let labels = Labels::new(&source, Language::Markdown, "md").unwrap();
+        let start = source.find("body").unwrap();
+        assert_eq!(labels.role(&(start..start + 4)), Role::Text);
+        assert_eq!(
+            labels.holder(start).as_ref().map(|h| h.name.as_str()),
+            expected
+        );
+        assert_eq!(labels.holder(2).as_ref().map(|h| h.name.as_str()), expected);
+    }
+}
+
+#[test]
 fn holder_index_work_is_per_file() {
     let work = || super::HOLDER_WORK.with(std::cell::Cell::get);
     let n = 12;

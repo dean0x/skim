@@ -33,14 +33,16 @@ use std::sync::OnceLock;
 
 use rskim_core::{
     AstWalkConfig, AstWalkIter, Declaration, Language, Parser, declarations, enclosing_declaration,
-    is_function_variable, scan_top_level_declarations,
+    is_function_variable, markdown_sections, scan_top_level_declarations,
 };
 use tree_sitter::{Node, Tree, TreeCursor};
+
+use crate::output::counted_form;
 
 use super::classifier::{classify_data_format, classify_tree};
 use super::doc_comment::{word_mask, word_masks};
 use super::field::SearchField;
-use super::scan::MAX_NAME_BYTES;
+use super::scan::{MAX_NAME_BYTES, clip_line};
 
 /// How many wrapper nodes (a scoped name, a member access) are climbed from an
 /// identifier to a call node.
@@ -177,11 +179,11 @@ impl Unlabelled {
 // Labels of one file
 // ============================================================================
 
-/// The declaration a line sits in.
+/// The declaration or Markdown section a line sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Holder {
     pub(super) name: String,
-    /// 1-based first and last line of the declaration.
+    /// 1-based first and last line of the holder.
     pub(super) first_line: u32,
     pub(super) last_line: u32,
 }
@@ -192,7 +194,7 @@ pub(super) struct LineHit {
     pub(super) role: Role,
     /// Byte offset in the line of the match that gave the role.
     pub(super) column: usize,
-    /// The enclosing declaration, `None` at the top level.
+    /// The enclosing declaration or Markdown section, `None` at the top level.
     pub(super) holder: Option<Holder>,
     /// For a `def`: the 1-based first and last line of the declaration.
     pub(super) def_lines: Option<(u32, u32)>,
@@ -486,8 +488,11 @@ pub(in crate::cmd) struct Labels {
 enum Parts {
     /// No grammar: every hit is `text`.
     Text,
-    /// Markdown and the data formats: the classifier fields only.
-    Fields(Vec<(Range<usize>, SearchField)>),
+    /// Markdown and data formats have no code declarations.
+    Fields {
+        fields: Vec<(Range<usize>, SearchField)>,
+        sections: Option<MarkdownSections>,
+    },
     /// A code file for graph: no search name index or classifier fields.
     Graph {
         lang: Language,
@@ -507,6 +512,44 @@ enum Parts {
         /// The holder segments of the file, collected on first use.
         holders: OnceLock<HolderIndex>,
     },
+}
+
+enum MarkdownSections {
+    Indexed {
+        headings: Vec<Declaration>,
+        holders: OnceLock<HolderIndex>,
+    },
+    /// An incomplete walk or shared heading row makes all ranges unreliable.
+    NotShown,
+}
+
+impl MarkdownSections {
+    /// Preserve the core heading ranges, but bound the names that hits clone.
+    fn new(tree: &Tree, source: &str) -> Self {
+        let scan = markdown_sections(tree, source);
+        let mut headings = scan.decls;
+        // The core derives starts and ends from LF rows. A bare CR can put
+        // two headings on one row and give the first one an incorrect end.
+        if scan.truncated
+            || headings
+                .windows(2)
+                .any(|pair| pair[0].byte_range.start >= pair[1].byte_range.start)
+        {
+            return Self::NotShown;
+        }
+        for heading in &mut headings {
+            if heading.name.len() > MAX_NAME_BYTES {
+                let (prefix, hidden) = clip_line(&heading.name, MAX_NAME_BYTES);
+                let unit = counted_form(hidden == 1, "byte", "bytes");
+                // Keep the name raw for JSON; text views escape it on output.
+                heading.name = format!("{prefix}…[+{hidden} {unit}]");
+            }
+        }
+        Self::Indexed {
+            headings,
+            holders: OnceLock::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -699,7 +742,10 @@ impl Labels {
     pub(super) fn new(source: &str, lang: Language, ext: &str) -> Result<Self, Unlabelled> {
         if let Some(fields) = classify_data_format(source, lang) {
             return Ok(Labels {
-                parts: Parts::Fields(fields),
+                parts: Parts::Fields {
+                    fields,
+                    sections: None,
+                },
             });
         }
         let mut parser =
@@ -716,7 +762,10 @@ impl Labels {
                 })
                 .collect();
             return Ok(Labels {
-                parts: Parts::Fields(fields),
+                parts: Parts::Fields {
+                    fields,
+                    sections: Some(MarkdownSections::new(&tree, source)),
+                },
             });
         }
         // The declaration walk is bounded by node and depth caps; a file past
@@ -811,7 +860,7 @@ impl Labels {
     ) -> impl Iterator<Item = &Declaration> {
         let decls = match &self.parts {
             Parts::Code { decls, .. } => decls.as_slice(),
-            Parts::Text | Parts::Fields(_) | Parts::Graph { .. } => &[],
+            Parts::Text | Parts::Fields { .. } | Parts::Graph { .. } => &[],
         };
         decls.iter().filter(move |decl| is_name(&decl.name))
     }
@@ -1002,7 +1051,7 @@ impl Labels {
     pub(super) fn role(&self, range: &Range<usize>) -> Role {
         match &self.parts {
             Parts::Text | Parts::Graph { .. } => Role::Text,
-            Parts::Fields(fields) => match field_at(fields, range.start) {
+            Parts::Fields { fields, .. } => match field_at(fields, range.start) {
                 SearchField::Comment => Role::Comment,
                 SearchField::StringLiteral => Role::StringLit,
                 _ => Role::Text,
@@ -1037,13 +1086,28 @@ impl Labels {
         }
     }
 
-    /// The innermost function or container that holds `byte`.
+    fn is_markdown(&self) -> bool {
+        matches!(
+            self.parts,
+            Parts::Fields {
+                sections: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// The innermost declaration or Markdown section that holds `byte`.
     pub(super) fn holder(&self, byte: usize) -> Option<Holder> {
-        let Parts::Code { decls, holders, .. } = &self.parts else {
-            return None;
+        let (ranges, holders) = match &self.parts {
+            Parts::Code { decls, holders, .. } => (decls, holders),
+            Parts::Fields {
+                sections: Some(MarkdownSections::Indexed { headings, holders }),
+                ..
+            } => (headings, holders),
+            _ => return None,
         };
-        let index = holders.get_or_init(|| HolderIndex::new(decls)).at(byte)?;
-        let decl = &decls[index];
+        let index = holders.get_or_init(|| HolderIndex::new(ranges)).at(byte)?;
+        let decl = &ranges[index];
         Some(Holder {
             name: decl.name.clone(),
             first_line: row_to_line(decl.first_row),
@@ -1879,7 +1943,7 @@ impl Labelling {
         let (role, range) = best?;
         let absolute = line_start + range.start..line_start + range.end;
         let (holder, def) = match self {
-            Labelling::Labelled(labels) if role != Role::Partial => (
+            Labelling::Labelled(labels) if role != Role::Partial || labels.is_markdown() => (
                 labels.holder(absolute.start),
                 (role == Role::Def)
                     .then(|| labels.definition_at(&absolute))

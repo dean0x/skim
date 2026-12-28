@@ -618,6 +618,83 @@ fn a_word_definition_pointer_quotes_the_path_and_escapes_the_name() {
 }
 
 #[test]
+fn markdown_search_omits_section_names_for_shared_heading_rows() {
+    let repo = SearchRepo::new();
+    repo.write("valid.md", "# Control\n\nneedle\n");
+    repo.write("lower-first.md", "## Lower\r# Higher\n\nneedle\n");
+    repo.write("higher-first.md", "# Higher\r## Lower\n\nneedle\n");
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "higher-first.md:3: needle",
+        "lower-first.md:3: needle",
+        "valid.md:3: [Control] needle",
+    ] {
+        assert!(run.lines().contains(&line), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn markdown_search_escapes_controls_in_section_prefixes_and_source() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "guide.md",
+        "Alpha\x1b\u{202e}\rBeta needle\n-----\n\nneedle below it\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains(['\x1b', '\u{202e}', '\r']));
+    for line in [
+        r"guide.md:1: Alpha\x1B\u{202e}\x0DBeta needle",
+        r"guide.md:4: [Alpha\x1B\u{202e}\x0DBeta needle] needle below it",
+    ] {
+        assert!(run.lines().contains(&line), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn markdown_search_limits_stored_heading_names_at_a_utf8_boundary() {
+    let repo = SearchRepo::new();
+    let prefix = "x".repeat(255);
+    repo.write("guide.md", format!("# {prefix}é-tail\n\nneedle\n"));
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json = json_of(&run);
+    let holder = &json["files"][0]["occurrences"][0]["holder"];
+    assert_eq!(holder, &format!("{prefix}…[+7 bytes]"));
+}
+
+#[test]
+fn markdown_search_names_sections_only_in_markdown_files() {
+    let repo = SearchRepo::new();
+    for file in [".env", "data.yaml", "data.toml", "data.json", "guide.md"] {
+        repo.write(file, "# Alpha beta\n\nneedle = 1\n");
+    }
+    repo.track_all();
+
+    let run = repo.search(&["needle", "--all", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json = json_of(&run);
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 5);
+    for file in files {
+        let hit = &file["occurrences"][0];
+        assert_eq!(hit["line"], 3);
+        if file["path"] == "guide.md" {
+            assert_eq!(hit["holder"], "Alpha beta");
+        } else {
+            assert_eq!(hit["holder"], Value::Null, "{file}");
+        }
+    }
+}
+
+#[test]
 fn a_called_name_with_bidi_and_del_prints_escaped() {
     let repo = SearchRepo::new();
     let name = "alpha_\u{202e}\u{7f}";

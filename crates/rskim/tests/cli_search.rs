@@ -602,6 +602,74 @@ fn markdown_search_output_matches_the_golden_file() {
 }
 
 #[test]
+fn markdown_search_names_the_innermost_section_for_full_and_partial_hits() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "nested.md",
+        "target before\n\n# Outer\n\n## target heading\n\ntarget inside\n\ntargetable\n",
+    );
+    repo.track_all();
+
+    let run = repo.search(&["target", "--all", "--full"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for line in [
+        "nested.md:1: target before",
+        "nested.md:5: ## target heading",
+        "nested.md:7: [target heading] target inside",
+        "nested.md:9: [target heading] targetable",
+    ] {
+        assert!(run.lines().contains(&line), "{}", run.stdout);
+    }
+}
+
+#[test]
+fn markdown_search_json_keeps_the_holder_on_body_and_heading_lines() {
+    let repo = SearchRepo::new();
+    repo.write(
+        "guide.md",
+        include_bytes!("fixtures/markdown_section/guide.md"),
+    );
+    repo.track_all();
+
+    let run = repo.search(&["Setup", "--all", "--json"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let json = json_of(&run);
+    assert_eq!(json["definitions"]["count"], 0);
+    let occurrences = json["files"][0]["occurrences"].as_array().unwrap();
+    let [atx, body, setext] = occurrences.as_slice() else {
+        panic!("expected two headings and a body line: {json}");
+    };
+    for (hit, line, range) in [(atx, 1, [1, 8]), (body, 3, [1, 8]), (setext, 9, [9, 12])] {
+        assert_eq!(hit["line"], line);
+        assert_eq!(hit["role"], "text");
+        assert_eq!(hit["holder"], "Setup");
+        assert_eq!(hit["holder_range"], serde_json::json!(range));
+    }
+}
+
+#[test]
+fn markdown_sections_are_not_definition_bodies() {
+    let repo = SearchRepo::new();
+    repo.write("guide.md", "# Setup\n\nSetup and test\n\nSetupTools\n");
+    repo.track_all();
+
+    let unique = repo.search(&["-w", "Setup", "--all", "--def"]);
+    assert_eq!(unique.code, 0, "{}", unique.stderr);
+    assert!(unique.stderr.contains("0 definitions (needs exactly 1)"));
+    assert!(
+        unique
+            .lines()
+            .contains(&"guide.md:3: [Setup] Setup and test")
+    );
+    assert!(!unique.stdout.contains("SetupTools"));
+
+    let budget = repo.search(&["-w", "Setup", "--def", "--tokens", "5000"]);
+    assert_eq!(budget.code, 0, "{}", budget.stderr);
+    assert!(budget.stderr.contains("no qualifying definition"));
+    assert!(budget.lines().contains(&"def: none in labelled files"));
+}
+
+#[test]
 fn a_bare_identifier_gives_the_definition_the_calls_and_counts_that_add_up() {
     let repo = launch_repo();
     let run = repo.search(&["launch_worker"]);
@@ -702,7 +770,7 @@ fn all_lists_every_section_and_a_regex_implies_it() {
          src/commands/worker.rs:3: [top] // launch_worker starts one pane\n\
          text: 3 lines in 3 files\n\
          .env:1: SECRET=launch_worker\n\
-         docs/design.md:3: launch_worker starts one pane\n\
+         docs/design.md:3: [Design] launch_worker starts one pane\n\
          notes.txt:1: launch_worker=1\n\
          partial: 1 line in 1 file\n\
          src/workers/launch.rs:7: pub fn launch_worker_pool() {}\n\

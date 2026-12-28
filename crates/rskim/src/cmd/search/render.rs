@@ -913,9 +913,16 @@ fn called_definitions<'a>(report: &Report<'a>, page: &[Ranked]) -> CalledDefinit
 // ============================================================================
 
 /// `[holder] ` for a line with a holder, and `[top] ` for a code line without
-/// one. Roles that never sit in a declaration get no prefix.
+/// one. A heading already names its own Markdown section.
 fn holder_prefix(record: &Record) -> String {
     match &record.holder {
+        // Only a Markdown section can hold a text or partial match.
+        Some(holder)
+            if matches!(record.role, Role::Text | Role::Partial)
+                && record.line == holder.first_line =>
+        {
+            String::new()
+        }
         Some(holder) => format!("[{}] ", escape_text(&holder.name)),
         None if matches!(
             record.role,
