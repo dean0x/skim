@@ -1832,7 +1832,8 @@ fn a_markdown_section_cut_counts_the_file_but_keeps_its_labels() {
 
     for query in [pattern("fetch", true), words(&["fetch", "data"])] {
         let out = scan(&tree, &query, Limits::default(), 0);
-        assert_eq!(out.parse.markdown_sections_not_shown, 1);
+        assert!(!file(&out, "a.md").markdown_sections_not_shown);
+        assert!(file(&out, "b.md").markdown_sections_not_shown);
         assert_eq!(out.parse.unlabelled_files, 0);
         assert_eq!(
             file(&out, "a.md").records[0].holder.as_ref().unwrap().name,

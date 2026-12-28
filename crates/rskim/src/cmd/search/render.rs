@@ -207,11 +207,10 @@ pub(super) struct Rendered {
 
 impl Rendered {
     /// Keep this note before stdout and outside the token budget.
-    pub(super) fn with_markdown_sections_notice(mut self, scan: &ScanOutput) -> Self {
-        if let Some(note) = markdown_sections_notice(scan) {
+    pub(super) fn prepend_markdown_sections_notice(&mut self, note: Option<String>) {
+        if let Some(note) = note {
             self.stderr.insert(0, format!("skim search: {note}"));
         }
-        self
     }
 }
 
@@ -252,11 +251,7 @@ pub(super) fn render(report: &Report<'_>, format: Format) -> Rendered {
         }
         _ => {}
     }
-    if format == Format::Text {
-        rendered.with_markdown_sections_notice(report.scan)
-    } else {
-        rendered
-    }
+    rendered
 }
 
 /// The JSON object of an error, on one line.
@@ -443,8 +438,29 @@ fn cap_remedy(caps: &CapsHit) -> String {
     clauses.join(", ")
 }
 
-fn markdown_sections_notice(scan: &ScanOutput) -> Option<String> {
-    let count = scan.parse.markdown_sections_not_shown;
+/// The first printed match group for each file whose Markdown sections are
+/// not shown. Unbudgeted text and JSON put all visible matches in group zero.
+#[derive(Default)]
+struct PrintedMarkdown<'a>(BTreeMap<&'a Path, usize>);
+
+impl<'a> PrintedMarkdown<'a> {
+    fn record(&mut self, file: &'a FileScan, group: usize) {
+        if file.markdown_sections_not_shown {
+            self.0.entry(&file.path).or_insert(group);
+        }
+    }
+
+    fn notice(&self, prefix: usize) -> Option<String> {
+        markdown_sections_notice(
+            self.0
+                .iter()
+                .filter_map(|(&path, &group)| (group < prefix).then_some(path)),
+        )
+    }
+}
+
+fn markdown_sections_notice<'a>(files: impl Iterator<Item = &'a Path>) -> Option<String> {
+    let count = files.count();
     let (subject, outcome) = match count {
         0 => return None,
         1 => ("file has", "its sections are not shown"),
@@ -649,12 +665,16 @@ struct Groups {
 
 /// Unbudgeted text uses the same writer without the group index.
 #[derive(Default)]
-struct Text(String, Option<Groups>);
+struct Text<'a> {
+    text: String,
+    groups: Option<Groups>,
+    markdown: PrintedMarkdown<'a>,
+}
 
-impl Text {
+impl<'a> Text<'a> {
     fn push_line(&mut self, line: &str) {
-        self.0.push_str(line);
-        self.0.push('\n');
+        self.text.push_str(line);
+        self.text.push('\n');
     }
 
     fn line(&mut self, line: &str) {
@@ -662,7 +682,18 @@ impl Text {
         self.end_group(false, std::iter::empty());
     }
 
-    fn match_line(&mut self, line: &str, ranges: impl IntoIterator<Item = RangeInclusive<u32>>) {
+    fn record_match(&mut self, file: &'a FileScan) {
+        let group = self.groups.as_ref().map_or(0, |groups| groups.items.len());
+        self.markdown.record(file, group);
+    }
+
+    fn match_line(
+        &mut self,
+        file: &'a FileScan,
+        line: &str,
+        ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
+    ) {
+        self.record_match(file);
         self.push_line(line);
         self.end_group(false, ranges);
     }
@@ -672,9 +703,9 @@ impl Text {
         word_file: bool,
         ranges: impl IntoIterator<Item = RangeInclusive<u32>>,
     ) {
-        if let Some(groups) = &mut self.1 {
+        if let Some(groups) = &mut self.groups {
             groups.items.push(Group {
-                end: self.0.len(),
+                end: self.text.len(),
                 ranges: ranges.into_iter().collect(),
                 word_file,
             });
@@ -682,14 +713,14 @@ impl Text {
     }
 
     fn word_fallback(&mut self, heading: WordHeading) {
-        if let Some(groups) = &mut self.1 {
+        if let Some(groups) = &mut self.groups {
             groups.word_fallback = Some((groups.items.len(), heading));
         }
         self.line(&heading.fallback_note(true));
     }
 
     fn word_heading(&mut self, heading: WordHeading, listed: usize) {
-        if let Some(groups) = &mut self.1 {
+        if let Some(groups) = &mut self.groups {
             groups.word_head = Some((groups.items.len(), heading));
         }
         self.line(&heading.line(listed));
@@ -697,13 +728,14 @@ impl Text {
 }
 
 /// Access to the usual view in print order, without the fixed total line.
-pub(super) struct UsualView {
+pub(super) struct UsualView<'a> {
     text: String,
     groups: Groups,
+    markdown: PrintedMarkdown<'a>,
     pub(super) stderr: Vec<String>,
 }
 
-impl UsualView {
+impl UsualView<'_> {
     pub(super) fn len(&self) -> usize {
         self.groups.items.len()
     }
@@ -735,11 +767,16 @@ impl UsualView {
         (!dropped.is_empty()).then(|| dropped.iter().filter(|g| g.ranges.is_empty()).count())
     }
 
-    pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) {
+    pub(super) fn write_prefix(&self, out: &mut String, prefix: usize) -> Option<String> {
         if prefix == self.len() {
             out.push_str(&self.text);
-            return;
+        } else {
+            self.write_cut_prefix(out, prefix);
         }
+        self.markdown.notice(prefix)
+    }
+
+    fn write_cut_prefix(&self, out: &mut String, prefix: usize) {
         let listed = self.groups.items[..prefix]
             .iter()
             .filter(|g| g.word_file)
@@ -1140,7 +1177,7 @@ fn def_line(file: &FileScan, record: &Record) -> String {
 fn write_definition_text(out: &mut Text, file: &FileScan, record: &Record, text: &DefText) {
     let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
     out.line(&format!("def {}:{first}-{last}:", quote_path(&file.path)));
-    out.0.push_str(&text.text);
+    out.text.push_str(&text.text);
     if let Some(marker) = elision_marker_with_remedy(
         text.lines_shown,
         text.lines_shown + text.lines_hidden,
@@ -1216,9 +1253,9 @@ fn compact_line<'a>(
 /// The lines of one role in one file with `context` lines around each, as
 /// blocks. A block that touches the one before it joins it; any other block
 /// follows a `--` line.
-fn context_blocks(
-    out: &mut Text,
-    file: &FileScan,
+fn context_blocks<'a>(
+    out: &mut Text<'a>,
+    file: &'a FileScan,
     role: Role,
     context: usize,
     first: &mut bool,
@@ -1255,7 +1292,11 @@ fn context_blocks(
         *first = false;
         for number in from..=to {
             if let Some(record) = matches.get(&number) {
-                out.line(&match_line(&path, record, assignments));
+                out.match_line(
+                    file,
+                    &match_line(&path, record, assignments),
+                    std::iter::once(record.line..=record.line),
+                );
             } else if let Some((text, truncated)) = lookup.get(&number) {
                 out.line(&format!(
                     "{path}-{number}-{}",
@@ -1267,9 +1308,9 @@ fn context_blocks(
 }
 
 /// One section of the labelled view.
-fn section(
-    out: &mut Text,
-    report: &Report<'_>,
+fn section<'a>(
+    out: &mut Text<'a>,
+    report: &Report<'a>,
     ranked: &[Ranked],
     role: Role,
     assignments: bool,
@@ -1312,7 +1353,7 @@ fn section(
         };
         if compact {
             if let Some(line) = compact_line(file, records(), assignments) {
-                out.match_line(&line, records().map(|r| r.line..=r.line));
+                out.match_line(file, &line, records().map(|r| r.line..=r.line));
             }
         } else if layout.context > 0 {
             context_blocks(
@@ -1327,6 +1368,7 @@ fn section(
             let path = quote_path(&file.path);
             for record in records() {
                 out.match_line(
+                    file,
                     &match_line(&path, record, assignments),
                     std::iter::once(record.line..=record.line),
                 );
@@ -1403,21 +1445,27 @@ fn render_text(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Re
         View::Words => words_text(&mut out, report),
     };
     out.line(&total_line(report, None));
-    Rendered {
-        stdout: out.0,
+    let mut rendered = Rendered {
+        stdout: out.text,
         stderr,
-    }
+    };
+    rendered.prepend_markdown_sections_notice(out.markdown.notice(1));
+    rendered
 }
 
-pub(super) fn usual_view(report: &Report<'_>, bodies: &[&DefinitionSite]) -> UsualView {
-    let mut out = Text(String::new(), Some(Groups::default()));
+pub(super) fn usual_view<'a>(report: &Report<'a>, bodies: &[&DefinitionSite]) -> UsualView<'a> {
+    let mut out = Text {
+        groups: Some(Groups::default()),
+        ..Text::default()
+    };
     let stderr = match report.query.view() {
         View::Labelled => labelled_text(&mut out, report, None, bodies),
         View::Words => words_text(&mut out, report),
     };
     UsualView {
-        text: out.0,
-        groups: out.1.unwrap_or_default(),
+        text: out.text,
+        groups: out.groups.unwrap_or_default(),
+        markdown: out.markdown,
         stderr,
     }
 }
@@ -1447,9 +1495,9 @@ pub(super) fn total_line(report: &Report<'_>, cut: Option<usize>) -> String {
     format!("total: {matches}{detail}; {}", searched_clause(scan))
 }
 
-fn labelled_text(
-    out: &mut Text,
-    report: &Report<'_>,
+fn labelled_text<'a>(
+    out: &mut Text<'a>,
+    report: &Report<'a>,
     answer: Option<&DefinitionAnswer<'_>>,
     bodies: &[&DefinitionSite],
 ) -> Vec<String> {
@@ -1477,7 +1525,7 @@ fn labelled_text(
                 write_definition_text(out, file, record, &body.text_view);
             } else {
                 let (first, last) = record.def_lines.unwrap_or((record.line, record.line));
-                out.match_line(&def_line(file, record), std::iter::once(first..=last));
+                out.match_line(file, &def_line(file, record), std::iter::once(first..=last));
             }
         }
     }
@@ -1633,7 +1681,7 @@ fn word_pointer(path: &str, definition: &BestDeclaration) -> String {
     line
 }
 
-fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
+fn words_text<'a>(out: &mut Text<'a>, report: &Report<'a>) -> Vec<String> {
     let scan = report.scan;
     let words_total = report.query.words.len();
     let ranked = ranked_files(report);
@@ -1689,6 +1737,9 @@ fn words_text(out: &mut Text, report: &Report<'_>) -> Vec<String> {
             u64::from(file.lines).min(WORD_VIEW_BEST_LINES as u64),
             best.len() as u64,
         );
+        if !best.is_empty() {
+            out.record_match(file);
+        }
         for record in &best {
             out.push_line(&match_line(&path, record, false));
         }
@@ -1752,7 +1803,7 @@ fn files_with_matches(report: &Report<'_>) -> Rendered {
         out.line(&quote_path(&file.path));
     }
     Rendered {
-        stdout: out.0,
+        stdout: out.text,
         stderr: vec![summary_stderr(report.scan)],
     }
 }
@@ -1763,7 +1814,7 @@ fn counts(report: &Report<'_>) -> Rendered {
         out.line(&format!("{}:{}", quote_path(&file.path), file.lines));
     }
     Rendered {
-        stdout: out.0,
+        stdout: out.text,
         stderr: vec![summary_stderr(report.scan)],
     }
 }
@@ -1813,12 +1864,13 @@ fn word_site_json(site: &WordDeclaration) -> Value {
     json!({ "name": site.name, "line": site.line, "first_line": site.first_line, "end_line": site.end_line })
 }
 
-fn file_json(
+fn file_json<'a>(
     report: &Report<'_>,
-    file: &FileScan,
+    file: &'a FileScan,
     rank: usize,
     score: f64,
     assignments: bool,
+    markdown: &mut PrintedMarkdown<'a>,
 ) -> Value {
     let view = report.query.view();
     let mut map = Map::new();
@@ -1880,6 +1932,9 @@ fn file_json(
         }
         View::Words => best_word_lines(file),
     };
+    if !listed.is_empty() {
+        markdown.record(file, 0);
+    }
     let elided = u64::from(file.lines).saturating_sub(listed.len() as u64);
     map.insert(
         "occurrences".to_owned(),
@@ -1964,6 +2019,7 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
     let offset = report.layout.offset.min(list.len());
     let assignments = view == View::Labelled && definition_count(scan) >= 2;
 
+    let mut markdown = PrintedMarkdown::default();
     let files: Vec<Value> = page
         .iter()
         .enumerate()
@@ -1974,6 +2030,7 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
                 offset + position + 1,
                 r.score,
                 assignments,
+                &mut markdown,
             )
         })
         .collect();
@@ -2052,7 +2109,7 @@ fn json_line(report: &Report<'_>, answer: Option<&DefinitionAnswer<'_>>) -> Stri
         }),
     );
     let mut notes = notices(report, shortfall, (view == View::Words).then_some(&called));
-    if let Some(note) = markdown_sections_notice(scan) {
+    if let Some(note) = markdown.notice(1) {
         notes.insert(0, note);
     }
     envelope.insert("notices".to_owned(), json!(notes));

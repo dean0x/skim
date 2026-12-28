@@ -352,6 +352,8 @@ pub(super) struct FileScan {
     pub(super) name_hit: bool,
     /// `None` when the file has labels; the reason when it has none.
     pub(super) unlabelled: Option<Unlabelled>,
+    /// The Markdown parse discarded its section ranges, but kept its labels.
+    pub(super) markdown_sections_not_shown: bool,
     /// Exact role counts over all matching lines. Empty after a counts-only
     /// scan.
     pub(super) roles: RoleCounts,
@@ -432,8 +434,6 @@ pub(super) struct ParseStats {
     /// Matched files with no labels, for any reason.
     pub(super) unlabelled_files: u64,
     pub(super) by_reason: BTreeMap<Unlabelled, u64>,
-    /// Labelled Markdown files whose section ranges were discarded.
-    pub(super) markdown_sections_not_shown: u64,
 }
 
 /// The caps that cut lines from a result. The scan sets each flag where the cut
@@ -1106,7 +1106,6 @@ impl Counted<'_> {
                 parse.unlabelled_files += 1;
                 *parse.by_reason.entry(reason).or_insert(0) += 1;
             }
-            parse.markdown_sections_not_shown += u64::from(result.markdown_sections_not_shown);
             context_hidden += result.context_hidden;
             files.push(result.file);
         }
@@ -1138,6 +1137,7 @@ fn file_scan(
         word_lines: m.word_lines.clone(),
         name_hit: m.name_hit,
         unlabelled,
+        markdown_sections_not_shown: false,
         roles,
         assigned_calls: 0,
         call_shape_counts: [0; CallShapeMask::COUNT],
@@ -1159,7 +1159,6 @@ struct Labelled {
     file: FileScan,
     budget_definitions: Option<FileDefinitions>,
     parsed_bytes: Option<usize>,
-    markdown_sections_not_shown: bool,
     /// The caps that cut lines of this file.
     caps: CapsHit,
     /// The text of the file, held until its context lines are chosen. `None`
@@ -1220,6 +1219,7 @@ fn phase_b_file(
     };
 
     let mut file = file_scan(candidate, m, unlabelled, RoleCounts::default());
+    file.markdown_sections_not_shown = markdown_sections_not_shown;
     if let (QueryPlan::Pattern(matcher), Labelling::Labelled(labels)) =
         (&config.query.plan, &labelling)
         && config.query.identifier
@@ -1282,7 +1282,6 @@ fn phase_b_file(
         file,
         budget_definitions,
         parsed_bytes,
-        markdown_sections_not_shown,
         caps,
         text,
         context_hidden: 0,
@@ -1656,7 +1655,6 @@ fn changed(candidate: &Candidate, m: &Matched) -> Labelled {
         file: file_scan(candidate, m, Some(Unlabelled::Changed), roles),
         budget_definitions: None,
         parsed_bytes: None,
-        markdown_sections_not_shown: false,
         caps: CapsHit::default(),
         text: None,
         context_hidden: 0,

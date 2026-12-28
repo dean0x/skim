@@ -61,6 +61,7 @@ fn file(path: impl Into<PathBuf>, prior: FilePrior, records: Vec<Record>) -> Fil
         word_lines: Vec::new(),
         name_hit: false,
         unlabelled: None,
+        markdown_sections_not_shown: false,
         roles,
         assigned_calls: rest.iter().filter(|r| r.call_def.is_some()).count() as u32,
         call_shape_counts: Default::default(),
@@ -2161,15 +2162,118 @@ fn one_markdown_section_cut_has_a_singular_notice_in_text_and_json() {
         FilePrior::Docs,
         vec![record(3, Role::Text, None, "needle")],
     )]);
-    scan.parse.markdown_sections_not_shown = 1;
+    scan.files[0].markdown_sections_not_shown = true;
     let query = pattern("needle");
     let note = "1 Markdown file has too many headings or headings that share a line; its sections are not shown";
-    let output = render_with(&query, &scan, Layout::default(), Format::Text);
+    let layout = Layout {
+        all: true,
+        ..Layout::default()
+    };
+    let output = render_with(&query, &scan, layout, Format::Text);
     assert_eq!(output.stderr, [format!("skim search: {note}")]);
     assert!(!output.stdout.contains(note));
-    assert_eq!(
-        json_of(&query, &scan, Layout::default())["notices"],
-        json!([note])
+    assert_eq!(json_of(&query, &scan, layout)["notices"], json!([note]));
+}
+
+#[test]
+fn markdown_section_notes_count_only_files_with_match_lines_on_the_page() {
+    let mut scan = scan_of(
+        ["a.md", "b.md", "c.md"]
+            .map(|path| {
+                file(
+                    path,
+                    FilePrior::Docs,
+                    vec![record(3, Role::Text, None, "needle")],
+                )
+            })
+            .into(),
+    );
+    scan.files[0].markdown_sections_not_shown = true;
+    scan.files[1].markdown_sections_not_shown = true;
+    let query = pattern("needle");
+    for (offset, path, count) in [(0, "a.md", 1), (1, "b.md", 1), (2, "c.md", 0)] {
+        let layout = Layout {
+            all: true,
+            limit: Some(1),
+            offset,
+            ..Layout::default()
+        };
+        let output = render_with(&query, &scan, layout, Format::Text);
+        let json = json_of(&query, &scan, layout);
+        assert!(output.stdout.contains(&format!("{path}:3: needle")));
+        assert_eq!(json["files"][0]["path"], path);
+        let text_note = output
+            .stderr
+            .iter()
+            .find(|line| line.contains("sections are not shown"));
+        let json_note = json["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|value| {
+                value
+                    .as_str()
+                    .filter(|line| line.contains("sections are not shown"))
+            });
+        assert_eq!(
+            text_note.map(|line| line.trim_start_matches("skim search: ")),
+            json_note
+        );
+        if count == 0 {
+            assert!(json_note.is_none(), "{path}: {json}");
+        } else {
+            assert!(
+                json_note.unwrap().starts_with("1 Markdown file has"),
+                "{path}: {json}"
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_section_notes_do_not_count_text_roles_only_summarized_in_other() {
+    let mut scan = scan_of(vec![file(
+        "guide.md",
+        FilePrior::Docs,
+        vec![record(3, Role::Text, None, "needle")],
+    )]);
+    scan.files[0].markdown_sections_not_shown = true;
+    let output = render_with(&pattern("needle"), &scan, Layout::default(), Format::Text);
+    assert!(output.stdout.contains("other: 1 text"), "{}", output.stdout);
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
+fn markdown_section_notes_do_not_count_files_with_no_stored_match_lines() {
+    let mut scan = scan_of(vec![file(
+        "guide.md",
+        FilePrior::Docs,
+        vec![record(3, Role::Text, None, "needle")],
+    )]);
+    scan.files[0].markdown_sections_not_shown = true;
+    scan.files[0].records.clear();
+    scan.caps.stored_lines = true;
+    let query = pattern("needle");
+    let layout = Layout {
+        all: true,
+        ..Layout::default()
+    };
+    let output = render_with(&query, &scan, layout, Format::Text);
+    let json = json_of(&query, &scan, layout);
+    assert_eq!(json["files"][0]["occurrences"], json!([]));
+    assert!(
+        !output
+            .stderr
+            .iter()
+            .any(|line| line.contains("sections are not shown")),
+        "{:?}",
+        output.stderr
+    );
+    assert!(
+        !json["notices"]
+            .to_string()
+            .contains("sections are not shown"),
+        "{json}"
     );
 }
 

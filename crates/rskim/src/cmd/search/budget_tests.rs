@@ -43,6 +43,7 @@ fn scan(lines: &[&str]) -> ScanOutput {
         word_lines: vec![lines.len() as u32; 2],
         name_hit: false,
         unlabelled: None,
+        markdown_sections_not_shown: false,
         roles: Default::default(),
         assigned_calls: 0,
         call_shape_counts: Default::default(),
@@ -205,6 +206,40 @@ fn a_cut_word_view_keeps_each_file_block_whole() {
         kept_counts.is_superset(&[0, 1, 2].into()),
         "{kept_counts:?}"
     );
+}
+
+#[test]
+fn markdown_section_notes_follow_the_kept_word_file_blocks() {
+    let q = query(true);
+    let mut scan = scan(&["north lamp"]);
+    let big = format!("north lamp {}", "x".repeat(600));
+    let mut markdown = self::scan(&[&big]).files.remove(0);
+    markdown.path = "guide.md".into();
+    markdown.prior = FilePrior::Docs;
+    markdown.markdown_sections_not_shown = true;
+    scan.files.insert(0, markdown);
+    let report = report(&q, &scan, false);
+    let note = "skim search: 1 Markdown file has too many headings or headings that share a line; its sections are not shown";
+    let full = Fake::default().run(&report, usize::MAX, true);
+    assert!(full.stdout.contains("guide.md:1:"), "{}", full.stdout);
+    assert_eq!(full.stderr, [note]);
+    for ready in [true, false] {
+        let kept = Fake::default().run(&report, 400, ready);
+        assert!(kept.stdout.contains("src.rs:1:"), "{}", kept.stdout);
+        assert!(!kept.stdout.contains("guide.md:1:"), "{}", kept.stdout);
+        assert!(
+            !kept.stderr.iter().any(|line| line == note),
+            "{:?}",
+            kept.stderr
+        );
+        let marker = Fake::default().run(&report, 1, ready);
+        assert!(!marker.stdout.contains("guide.md:1:"), "{}", marker.stdout);
+        assert!(
+            !marker.stderr.iter().any(|line| line == note),
+            "{:?}",
+            marker.stderr
+        );
+    }
 }
 
 #[test]
